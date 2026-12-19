@@ -91,6 +91,11 @@ The file holds:
   together the decisions its links and their words show to be one; these are the pairs left apart that
   share a behaviour or a file.
 
+A pair can also be a walkthrough risk or point worth raising beside a finding. The finding then
+arrives as a decision too, with its title as the question and its problem as what was chosen. A
+finding's title stands as a question in the same way ("Clear the search when Older is pressed" asks
+whether the search should clear), so judge it as you would any decision.
+
 The idea of "the same" here, put as one question: **if one answer settles both, they are one
 decision; if they answer the same question differently, they disagree.**
 

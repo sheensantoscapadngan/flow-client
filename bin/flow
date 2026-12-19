@@ -9067,7 +9067,7 @@ def answered_decisions(t, key):
     when the code goes the other way (`against`), instead of standing as a decision of its own (skills/walkthrough-doc,
     How it works; one decision, one entry). The plan's answered questions (plan:Q1), the discussion's decided changes
     (discuss:D1) and the decisions recorded on the card (rec:2), less what a later decision replaced, notes about the
-    work (`process`), and answers to the walkthrough's own risks and points. Local files only."""
+    work (`process`), and answers to the walkthrough's own risks, points and faults. Local files only."""
     if key != "flows":
         return ""
     words = lambda s: " ".join(str(s or "").split())[:240]
@@ -9092,8 +9092,8 @@ def answered_decisions(t, key):
             for p in points if isinstance(p, dict) and p.get("id") and p.get("decision") == "change"
             and not (p.get("finding") or p.get("risk") or p.get("change_of"))]
     out += [(d["id"], d.get("question"), d["chosen"]) for d in own if d.get("id") and d.get("chosen")
-            and d.get("kind") != "process" and not str(d.get("subject") or "").startswith(("risk:", "raise:"))
-            and not str(d.get("question") or "").startswith(("Risk: ", "Raise: "))]
+            and d.get("kind") != "process" and not str(d.get("subject") or "").startswith(("risk:", "raise:", "fault:"))
+            and not str(d.get("question") or "").startswith(("Risk: ", "Raise: ", "Fault: "))]
     out = [x for x in out if x[0] not in gone]
     if not out:
         return ""
@@ -15802,10 +15802,18 @@ def address_where(th):
     return "%s:%s" % (th["path"], th["line"]) if th["line"] else th["path"]
 
 
+def address_who(th):
+    """Who left a thread's comment, for words: "sam's comment", or "a reviewer's comment". The comment is named by who
+    and where, never by its GitHub id or link: what the discussion is told it may write on the record, which people
+    read (the nothing-raw rule)."""
+    who = next((c.get("author") for c in th.get("comments") or [] if isinstance(c, dict) and c.get("author")), None)
+    return "%s's comment" % who if isinstance(who, str) and who.strip() else "a reviewer's comment"
+
+
 def address_fix_message(threads, proposals):
     """What the card's discussion is asked to fix, as the app's fixMessage words it."""
-    lines = ['%d. %s (%s). The reviewer said: "%s". The change: %s'
-             % (i, address_where(th), th["url"], address_said(th), proposals[th["key"]].get("change") or "as the reviewer asks")
+    lines = ['%d. %s, %s. The reviewer said: "%s". The change: %s'
+             % (i, address_where(th), address_who(th), address_said(th), proposals[th["key"]].get("change") or "as the reviewer asks")
              for i, th in enumerate(threads, 1)]
     return ("Make these fixes for the review comments on my PR, together, then tell me in a few lines what you "
             "changed:\n\n%s\n\nChange only what these need; do not commit, push or post anything." % "\n".join(lines))
@@ -15853,8 +15861,8 @@ def address_undo(t, th):
                       % th["key"])
     if d["decision"] == "fix" and d.get("status") == "applied":
         address_card_fix(t, ('Take back out the fix you made for this review comment on my PR, and leave the other '
-                             'fixes as they are: %s (%s). The reviewer said: "%s". %s. Do not commit, push or post '
-                             'anything.' % (address_where(th), th["url"], address_said(th), d.get("note") or "")),
+                             'fixes as they are: %s, %s. The reviewer said: "%s". %s. Do not commit, push or post '
+                             'anything.' % (address_where(th), address_who(th), address_said(th), d.get("note") or "")),
                          "address-undo")
     with notes_locked(t):
         write_address_notes(t, [x for x in notes_json(notes, "decisions")
@@ -22078,7 +22086,8 @@ def print_findings(title, found):
 # A review card's list (review_open) has `finding` (to decide: comment, drop or ask), `step`, `replay` and `conflict`.
 # `fault`: a fault the walkthrough marked that the Behaviour page does not show and no point worth raising is at
 # (lib/flowattention.py, app/docs/shapes-decisions.md), on Decisions: `ask` says how it is answered, as a decision on a
-# build card or a finding to raise on a review; it needs the person until an answer names its key; holds no gate.
+# build card or a finding to raise on a review; `detail` what goes wrong when the title alone does not say it, `refs`
+# where it is in the code; it needs the person until an answer names its key; holds no gate.
 OPEN_KINDS = ("finding", "fix", "question", "plan_finding", "revise", "step", "choice", "conflict", "replay", "comment",
               "fault")
 OPEN_TABS = ("decisions", "evidence")
@@ -22269,7 +22278,8 @@ def open_from_record(t, out):
         for o in att.get("off_page") or []:
             if o.get("fault_of") is None and o["key"] in (att.get("needs") or []):
                 view["items"].append(open_item("fault", o["key"], o.get("title"), "decisions", "record",
-                                               ask="finding" if t.kind == "review" else "decision"))
+                                               ask="finding" if t.kind == "review" else "decision",
+                                               detail=o.get("detail"), refs=o.get("refs")))
     except Exception as e:  # noqa: BLE001 - the list is worth having, never worth a broken status
         print("note: the walkthrough's choices were not listed as open: %s" % e, file=sys.stderr)
     for stop in out.get("needs_you") or []:

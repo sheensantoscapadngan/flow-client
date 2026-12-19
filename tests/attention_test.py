@@ -263,12 +263,12 @@ def attention_test():
           and look["deviation:1"]["why"] == "unasked",
           "on a build, the deviation people would notice, and the serious finding the fix loop set aside (%s)"
           % {k: v["why"] for k, v in look.items()})
-    check(att["rest"]["count"] == 6 and att["rest"]["unseen"] == 1 and "walkthrough:DC3" in att["rest"]["ids"],
+    check(att["rest"]["count"] == 5 and att["rest"]["unseen"] == 1 and "walkthrough:DC3" in att["rest"]["ids"],
           "a contested choice nobody sees and nothing costly is in the rest; one not seen running yet is counted "
           "(%s)" % att["rest"])
     broken = rec["page"]["broken"]
     check([r["against"] for r in broken] == [["plan:Q2"]] and "plan:Q2" not in look
-          and "plan:Q2" in att["rest"]["ids"],
+          and "plan:Q2" not in att["rest"]["ids"],
           "the person's answer the running app breaks is on its Doesn't work row, and only there (%s)"
           % [r["against"] for r in broken])
     check(broken[0]["cause"] and all(set(c) == {"file", "line"} for c in broken[0]["cause"]),
@@ -288,10 +288,14 @@ def faults_test():
     ds = by_id(rec)
     check(not [i for i in att["look"] + [{"id": i} for i in att["rest"]["ids"]] if ds[i["id"]]["role"] == "fault"],
           "no fault is listed as a choice")
+    line = lambda r: next(x for x in fa.text(r).splitlines() if "Clear the search when Older is pressed (" in x)
+    check(line(rec).endswith("(needs you)"), "the CLI says a fault no one answered needs you (%s)" % line(rec))
     # Answered under its key, it no longer needs the person.
     fr.add_decision(d, {"subject": "fault:DC2", "question": "Clear the search when Older is pressed",
                         "chosen": "Comment on it", "who": "user"}, "abc")
-    check("fault:DC2" not in build(d, status)["attention"]["needs"], "a fault answered under its key is answered")
+    after = build(d, status)
+    check("fault:DC2" not in after["attention"]["needs"], "a fault answered under its key is answered")
+    check(line(after).endswith("(answered)"), "and the CLI says it is answered, not that it needs you (%s)" % line(after))
 
 
 def keep_test():
@@ -428,30 +432,124 @@ def guards_test():
               "%s: what needs the person's answer is never also worth a second look (%s)" % (variant, sorted(twice)))
 
 
+def open_list(variant, rec):
+    """The open list's items that only the record knows (bin/flow open_from_record), as the card's status has them."""
+    ds = by_id(rec)
+    att = rec["attention"]
+    off = {o["key"]: o for o in att["off_page"]}
+    items = []
+    for k in att["needs"]:
+        if k in ds:
+            items.append({"kind": "finding", "key": k, "title": ds[k]["question"], "tab": "decisions",
+                          "source": "review", "needs": True, "blocks": []})
+        elif k in off:
+            items.append(dict({"kind": "fault", "key": k, "title": off[k]["title"], "tab": "decisions",
+                               "source": "record", "needs": True, "blocks": [],
+                               "ask": "finding" if variant == "review" else "decision"},
+                              **{f: off[k][f] for f in ("detail", "refs") if off[k].get(f)}))
+        else:
+            items.append({"kind": "choice", "key": k, "title": next(
+                c["title"] for c in fr.walk_choices(json.loads((ROOT / "tests" / "fixtures" / "page" / "shop-orders"
+                                                                / "walkthrough.json").read_text())) or []
+                if c["id"] == k), "tab": "decisions", "source": "walkthrough", "needs": True, "blocks": [],
+                "choice": "raise"})
+    return items
+
+
+def placed(rec, items):
+    """Where each key the Decisions tab, the Findings rows and the Behaviour page could show is, as the card shows it
+    with its open list: {key: [places]}. A conflict's item stands for the decision it is on."""
+    att = rec["attention"]
+    page = rec.get("page") or {}
+    ds = by_id(rec)
+    out = {}
+
+    def put(key, where):
+        out.setdefault(key, []).append(where)
+    conflicts = {i["key"]: i.get("decision") for i in items if i.get("kind") == "conflict"}
+    needs = [conflicts.get(k) or k for k in att["needs"]]
+    for k in needs:
+        put(k, "needs")
+    for x in att["look"]:
+        put(x["id"], "look")
+    for i in att["rest"]["ids"]:
+        put(i, "rest")
+    for k in set(page.get("claimed_findings") or []) | {i for r in page.get("broken") or [] for i in
+                                                         r.get("against") or []}:
+        put(k, "behaviour")
+    # A call on a finding lives with its finding (the Findings rows, the fix loop's ledger), unless it is listed above.
+    for d in rec["decisions"]:
+        key = d.get("subject") or d["id"]
+        if d.get("role") == "finding" and d.get("status") in ("current", "open") and key not in out \
+                and d["id"] not in out:
+            put(key, "findings")
+    return out
+
+
+def one_place_guard_test():
+    print("== guard: on the built cards, every key is in exactly one place")
+    for variant in ("review", "build"):
+        _, _, rec = answered(variant, "one-place-" + variant)
+        items = open_list(variant, rec)
+        if variant == "build":
+            # And a conflict the open list says waits on the person (its stop), on a decision the record would list as
+            # worth a second look or in the rest.
+            items.append({"kind": "conflict", "key": "deviation:1|plan:Q3", "decision": "deviation:1",
+                          "title": "Sorted by date goes against the plan's best match", "tab": "decisions",
+                          "source": "record", "needs": True, "blocks": []})
+        fa.one_place(rec, items)
+        where = placed(rec, items)
+        twice = {k: v for k, v in where.items() if len(v) != 1}
+        check(not twice, "%s: no key is in two places across needs, look, the rest, Behaviour rows and Findings (%s)"
+              % (variant, twice))
+        ds = by_id(rec)
+        lost = [d["id"] for d in rec["decisions"] if d.get("status") == "current"
+                and d.get("role") in ("choice", "answer") and d["id"] not in where]
+        check(not lost, "%s: every current choice and answer is somewhere (%s)" % (variant, lost))
+        hidden = [d["id"] for d in rec["decisions"] if d.get("role") in ("fault", "note") and d["id"] in where]
+        check(not hidden, "%s: a fault or a note is in none of them (%s)" % (variant, hidden))
+        if variant == "build":
+            check(where.get("deviation:1") == ["needs"],
+                  "build: a conflict waiting on the person is only under what needs them (%s)" % where.get("deviation:1"))
+        check(all(ds[i]["role"] != "fault" for i in where if i in ds), "%s: no fault is placed" % variant)
+
+
+def raw_ids_test():
+    print("== guard: no review comment id reaches the person in a decision's words")
+    d, status = card("build", "raw-ids")
+    fr.add_decision(d, {"question": "What should the export button say?",
+                        "chosen": "Download. Answers review comment r1234567890.", "who": "user"}, "abc")
+    status = dict(status, discuss={"points": [{"id": "D9", "decision": "change", "status": "applied",
+                                               "note": "Name the export button Download (comment r2233445566)",
+                                               "summary": "The button says Download"}]})
+    status["decisions"] = list(status.get("decisions") or []) + [
+        {"subject": "discuss:D9", "source": "discuss", "question": "Name the export button Download (comment "
+         "r2233445566)", "answer": "change", "reason": "The button says Download"}]
+    rec = build(d, status)
+    att = rec["attention"]
+    shown = set(att["needs"]) | {x["id"] for x in att["look"]} | set(att["rest"]["ids"])
+    raw = re.compile(r"\br\d{6,}\b")
+    said = [(x["id"], k, x.get(k)) for x in rec["decisions"] for k in ("question", "chosen", "why")
+            if x["id"] in shown and raw.search(str(x.get(k) or ""))]
+    check(not said, "nothing shown in the decisions view names a review comment by its id (%s)" % said)
+    check(any(x.get("chosen") == "Download." for x in rec["decisions"]),
+          "the sentence that only named the comment goes; the answer stays")
+    store = Path(TMP) / "store-raw"
+    (store / fr.CARDS).mkdir(parents=True)
+    (store / fr.CARDS / "kept.json").write_text(json.dumps({"name": "kept", "saved": "2026-12-01", "record": {
+        "decisions": [{"id": "rec:1", "question": "Export name", "chosen": "Download",
+                       "why": "Short. Answers review comment r9876543210."}]}}))
+    kept = fr.load_cards([store])[0]["record"]["decisions"][0]
+    check(kept["why"] == "Short.", "a card kept before reads the same, without the id (%r)" % kept["why"])
+
+
 def write_app_fixture():
     """app/fixtures/record/shop-orders-decisions.json: both cards' records as the engine builds them, with the open
     list's items that only the record knows (bin/flow open_from_record), for lane DA's tests."""
     out = {}
     for variant in ("build", "review"):
         _, status, rec = answered(variant, NAMES[variant])
-        ds = by_id(rec)
-        att = rec["attention"]
-        off = {o["key"]: o for o in att["off_page"]}
-        items = []
-        for k in att["needs"]:
-            if k in ds:
-                items.append({"kind": "finding", "key": k, "title": ds[k]["question"], "tab": "decisions",
-                              "source": "review", "needs": True, "blocks": []})
-            elif k in off:
-                items.append({"kind": "fault", "key": k, "title": off[k]["title"], "tab": "decisions",
-                              "source": "record", "needs": True, "blocks": [],
-                              "ask": "finding" if variant == "review" else "decision"})
-            else:
-                items.append({"kind": "choice", "key": k, "title": next(
-                    c["title"] for c in fr.walk_choices(json.loads((ROOT / "tests" / "fixtures" / "page" / "shop-orders"
-                                                                    / "walkthrough.json").read_text())) or []
-                    if c["id"] == k), "tab": "decisions", "source": "walkthrough", "needs": True, "blocks": [],
-                    "choice": "raise"})
+        items = open_list(variant, rec)
         fa.one_place(rec, items)
         out[variant] = {"kind": variant, "record": rec, "open": {"items": items}}
     APP_FIXTURE.write_text(json.dumps(out, indent=1) + "\n")
@@ -472,6 +570,8 @@ def main():
             text_test()
             one_place_test()
         guards_test()
+        one_place_guard_test()
+        raw_ids_test()
         if "--write-app-fixture" in sys.argv:
             write_app_fixture()
     finally:

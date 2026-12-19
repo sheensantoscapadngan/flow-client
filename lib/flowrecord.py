@@ -1063,6 +1063,29 @@ def scenario_behaviour(sc, name, behaviours):
     return found
 
 
+# A GitHub review comment's id in a decision's words ("… Answers review comment r1234567890."), as a discussion wrote it
+# from the comment's link before it was told to name a comment by who left it and where (bin/flow address_who). The
+# id means nothing to the person (the nothing-raw rule): the sentence that only names it goes, and a bare id with it.
+COMMENT_ID_SENTENCE = re.compile(r"\s*\b(?:Answers|Addresses|For|Re:?) (?:a |the )?(?:review )?comment r\d{6,}\b\.?",
+                                 re.I)
+COMMENT_ID = re.compile(r"\s*\(?\b(?:review )?(?:comment )?r\d{6,}\b\)?")
+
+
+def without_comment_ids(text):
+    """`text` without a review comment's GitHub id (COMMENT_ID_SENTENCE); anything else as it was."""
+    if not isinstance(text, str) or not re.search(r"\br\d{6,}\b", text):
+        return text
+    return re.sub(r"\s+([.,;:])", r"\1", COMMENT_ID.sub("", COMMENT_ID_SENTENCE.sub("", text))).strip()
+
+
+def plain_decision(d):
+    """A decision's words as people read them: no review comment ids, also in a stored record from before."""
+    for k in ("question", "chosen", "why"):
+        if d.get(k):
+            d[k] = without_comment_ids(d[k])
+    return d
+
+
 def plain_words(v):
     """A plain-words field of the test report: its text, or None when it is missing or empty."""
     return v.strip() if isinstance(v, str) and v.strip() else None
@@ -1938,7 +1961,7 @@ def build(task_dir, status, diff_hash=None, head=None, rests=None, asks=None):
     walk = walkthrough_data(task_dir)
     behaviours = build_behaviours(task_dir, status, walk)
     evidence = build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests)
-    decisions = build_decisions(task_dir, status, walk, behaviours, asks)
+    decisions = [plain_decision(d) for d in build_decisions(task_dir, status, walk, behaviours, asks)]
     # What a later plan changed (flow plan --reopen, then approve) is kept, marked out of date (lib/flowreplan.py).
     import flowreplan
     flowreplan.mark_outdated(task_dir, behaviours, decisions, evidence)
@@ -2491,6 +2514,10 @@ def load_cards(stores):
             data = read_json(path)
             if isinstance(data, dict) and isinstance(data.get("record"), dict):
                 data["store"] = str(store)
+                # A card kept before decisions were worded without review comment ids reads the same as a new one.
+                for d in data["record"].get("decisions") or []:
+                    if isinstance(d, dict):
+                        plain_decision(d)
                 out.append(data)
     return sorted(out, key=lambda c: c.get("saved") or "", reverse=True)
 

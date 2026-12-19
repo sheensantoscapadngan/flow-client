@@ -550,7 +550,8 @@ def faults(task_dir, decisions, behaviours, status, page, walk):
     off = []
     for bid, b in by_item.items():
         if b.get("fault") and bid not in on_page:
-            off.append({"key": "fault:%s" % bid, "item": bid, "title": fr.clip(b.get("statement"), 300),
+            # Its statement says what goes wrong, in a user's words: nothing more to add.
+            off.append({"key": "fault:%s" % bid, "item": bid, "title": fr.clip(b.get("statement"), 300), "detail": None,
                         "refs": list(b.get("code") or []),
                         "fault_of": home(b.get("code"), near=True) or home(b.get("code"))})
     off_by_item = {o["item"]: o for o in off}
@@ -573,8 +574,12 @@ def faults(task_dir, decisions, behaviours, status, page, walk):
             home(d.get("code"))
         if of is None:
             item = d["id"].split(":", 1)[-1]
+            # What goes wrong: the code takes this answer where the other one was the working one.
+            instead = next((o for o in d.get("options") or [] if o and o != d.get("chosen")), None)
             off.append({"key": "fault:%s" % item, "item": item, "title": fr.clip(d.get("chosen") or d.get("question"),
                                                                                  300),
+                        "detail": fr.clip("The code does this instead of %s." % instead.rstrip("."), 300)
+                        if instead else None,
                         "refs": list(d.get("code") or []), "fault_of": None})
             of = off[-1]["key"]
         out.append({"id": d["id"], "fault_of": of})
@@ -659,7 +664,9 @@ def build(task_dir, record, status, walk, behaviours, asks=None):
         if d.get("source") == "review_fix_loop" and d.get("chosen") in SET_ASIDE \
                 and severity.get(d.get("subject")) == "high":
             add(d, "set_aside")
-    rest = [d for d in current if d.get("role") in ("choice", "answer") and d["id"] not in listed]
+    # The rest, less what a Doesn't work row goes against: that decision is on its row, in one place.
+    rest = [d for d in current if d.get("role") in ("choice", "answer") and d["id"] not in listed
+            and d["id"] not in against]
     # A fault the page does not show needs the person until they answer it: the point worth raising it is at, else
     # the fault itself (its key is the subject of their answer).
     answered = {d.get("subject") for d in current}
@@ -743,7 +750,9 @@ def text(record, items=()):
         lines += ["", "Notes about the work (%d)" % len(att["notes"])] + ["  - %s" % said(i) for i in att["notes"]]
     if att["off_page"]:
         lines += ["", "Faults the Behaviour page does not show (%d)" % len(att["off_page"])]
-        of = lambda k: "needs you" if k is None or k.startswith("raise:") else \
-            "shown on its Doesn't work row" if k.startswith("problem:") else "shown with its finding"
-        lines += ["  - %s (%s)" % (o["title"], of(o["fault_of"])) for o in att["off_page"]]
+        # Needs you only while it is unanswered (its key, or the point it is at, is in `needs`).
+        of = lambda o: ("needs you" if (o["fault_of"] or o["key"]) in att["needs"] else "answered") \
+            if o["fault_of"] is None or o["fault_of"].startswith("raise:") else \
+            "shown on its Doesn't work row" if o["fault_of"].startswith("problem:") else "shown with its finding"
+        lines += ["  - %s (%s)" % (o["title"], of(o)) for o in att["off_page"]]
     return "\n".join(lines)

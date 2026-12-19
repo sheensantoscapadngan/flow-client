@@ -193,6 +193,9 @@ with the change.
 
 Rewrite the notes file after each point so the next session can continue: one short section per
 point with its ID (D1, D2, ...), the point, the decision, and for an applied change what changed.
+A point's `note` and `summary` are what the person reads on the change's record: say them in plain
+words, and name a review comment by who left it and where ("sam's comment on the export button"),
+never by a GitHub id or link.
 End with this JSON block, listing every point:
 
 ```json

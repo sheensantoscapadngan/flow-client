@@ -1755,12 +1755,17 @@ def answered_decisions_test():
         {"id": "rec:3", "question": "How Flow lists a test's recordings", "chosen": "Newest first", "kind": "process"},
         {"id": "rec:4", "question": "Search by customer email too", "chosen": "Yes, by email"},
         {"id": "rec:5", "question": "Search by customer email too", "chosen": "No, names only",
-         "replaces": [{"id": "rec:4", "why": "Both decide whether email is searched."}]}]}))
+         "replaces": [{"id": "rec:4", "why": "Both decide whether email is searched."}]},
+        # A fault the Behaviour page does not show, answered: a call on a fault, never a design decision.
+        {"id": "rec:6", "question": "Fault: Clear the search when Older is pressed", "chosen": "Raise it",
+         "options": ["Raise it", "Drop it"], "subject": "fault:DC2"},
+        {"id": "rec:7", "question": "Fault: A search of one letter loads every order", "chosen": "Drop it",
+         "options": ["Raise it", "Drop it"]}]}))
     said = flow.answered_decisions(t, "flows")
     ids = re.findall(r"\b(plan:Q\d|discuss:D\d|rec:\d)\b", said)
     check(ids == ["plan:Q1", "discuss:D1", "rec:1", "rec:5"],
           "the plan's answers, the discussion's decided changes and the recorded decisions, each by its id; not the "
-          "unanswered, the replaced, notes about the work, a finding's call or a risk's answer (%r)" % ids)
+          "unanswered, the replaced, notes about the work, a finding's call, a risk's answer or a fault's (%r)" % ids)
     check('plan:Q1 "Should the order search run on the server or in the browser?": On the server' in said
           and "`settles`" in said and "`against`" in said,
           "each is said with its question and answer, and the writer is told to link it")

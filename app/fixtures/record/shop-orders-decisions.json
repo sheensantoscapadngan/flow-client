@@ -2359,7 +2359,7 @@
     },
     "attention": {
      "look": 2,
-     "rest": 6,
+     "rest": 5,
      "unseen": 1
     }
    },
@@ -4129,9 +4129,8 @@
      }
     ],
     "rest": {
-     "count": 6,
+     "count": 5,
      "ids": [
-      "plan:Q2",
       "plan:Q3",
       "walkthrough:DC2",
       "walkthrough:DC3",
@@ -4149,6 +4148,7 @@
       "key": "fault:R9",
       "item": "R9",
       "title": "A search of one letter loads every order before it shows any",
+      "detail": null,
       "refs": [
        "src/orders/OrdersPage.jsx:30"
       ],
@@ -8466,6 +8466,7 @@
       "key": "fault:R9",
       "item": "R9",
       "title": "A search of one letter loads every order before it shows any",
+      "detail": null,
       "refs": [
        "src/orders/OrdersPage.jsx:30"
       ],
@@ -8475,6 +8476,7 @@
       "key": "fault:DC2",
       "item": "DC2",
       "title": "Clear the search when Older is pressed",
+      "detail": "The code does this instead of keeping the search across pages.",
       "refs": [
        "src/orders/OrdersPage.jsx:70"
       ],
@@ -8515,7 +8517,11 @@
      "source": "record",
      "needs": true,
      "blocks": [],
-     "ask": "finding"
+     "ask": "finding",
+     "detail": "The code does this instead of keeping the search across pages.",
+     "refs": [
+      "src/orders/OrdersPage.jsx:70"
+     ]
     },
     {
      "kind": "choice",
