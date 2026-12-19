@@ -8,6 +8,7 @@ Flow's own test pass to its rows. Task folders are written by hand; no agent run
 `flow test --show` with the stand-in agent).
 """
 import json
+import time
 import os
 import shutil
 import sys
@@ -26,13 +27,13 @@ failures = []
 
 def read_only(status):
     """The behaviours whose only proof is a reading of the code (the app's shared/showit.ts proofKind 'code'): what
-    Show it working is offered for."""
+    Show it working is offered for. Since 0.5.0 such a row is `built`, never proven (only what was seen proves)."""
     rec = status.get("record") or {}
     ev = {e.get("id"): e for e in rec.get("evidence") or []}
     seen = lambda e: e.get("kind") in ("test", "observation", "read") and e.get("fresh") is not False \
         and e.get("result") == "holds"  # noqa: E731
     return [b["id"] for b in rec.get("behaviours") or []
-            if b.get("status") == "proven" and not (b.get("shows") or b.get("context") or b.get("origin") == "threatened")
+            if b.get("status") in ("proven", "built") and not (b.get("shows") or b.get("context") or b.get("origin") == "threatened")
             and [ev[i] for i in b.get("evidence") or [] if i in ev]
             and not any(seen(ev[i]) for i in b.get("evidence") or [] if i in ev)]
 
@@ -184,7 +185,10 @@ def record_unit_test():
              {"id": "FC1", "where": "Orders page", "text": "No orders yet", "scenarios": ["T1"]},
              {"id": "FC2", "where": "Shipping docs", "text": "Orders ship within 2 days", "ref": "docs/shipping.md:3"},
              {"id": "FC3", "where": "Orders page, footer", "text": "Prices include tax"}]}}]
-    (d / "walkthrough.json").write_text(json.dumps({"generated": "2026-12-01 10:00", "sections": sections}))
+    # Written once the test pass had reported, as each part says (bin/flow part_written): its links hold.
+    written = time.strftime("%Y-%m-%dT%H:%M:%S")
+    (d / "walkthrough.json").write_text(json.dumps({"generated": "2026-12-01 10:00", "sections": [
+        dict(s, written=written) for s in sections]}))
     status = {"task": {"name": "rec", "kind": "review"}, "stages": [{"name": "test", "status": "done"}],
               "walkthrough": {"fresh": True, "code_fresh": True},
               "test": {"status": "done", "scenarios": [{"id": "T1", "fresh": True}, {"id": "T2", "fresh": True}]}}
@@ -211,7 +215,7 @@ def record_unit_test():
     later = fr.build(d, status, diff_hash="xyz", head="h2")
     read = {e["id"]: e for e in later["evidence"]}["read:1"]
     check([e["id"] for e in later["evidence"] if e["kind"] == "read"] == ["read:1"] and read["fresh"]
-          and "root" not in read and {b["id"]: b for b in later["behaviours"]}["FC2"]["status"] == "proven",
+          and "root" not in read and {b["id"]: b for b in later["behaviours"]}["FC2"]["status"] == "built",
           "read again, it takes the place of the last reading; and it holds after other changes while the file still "
           "says those words")
     (wt / "docs" / "shipping.md").write_text("Orders ship within 3 days.\n")

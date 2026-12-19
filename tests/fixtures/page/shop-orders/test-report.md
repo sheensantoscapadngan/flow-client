@@ -14,7 +14,7 @@ Invented: acme's shop, search your orders ten at a time.
    "main": true,
    "did": "Orders page, typed lamp in the search box and pressed Enter",
    "expected": "only orders whose note says lamp, under a heading Results for lamp",
-   "actual": "orders 42, 38 and 31 listed under Results for lamp",
+   "actual": "the ten newest of 20 lamp orders, 42 down to 24, listed under Results for lamp",
    "result": "pass",
    "parts": [
     "src/orders/search.js::searchOrders",
@@ -47,7 +47,7 @@ Invented: acme's shop, search your orders ten at a time.
      "id": "c2",
      "what": "only orders whose note says lamp are listed",
      "result": "pass",
-     "seen": "Searching for lamp listed orders 42, 38 and 31, each with lamp in its note",
+     "seen": "Searching for lamp listed the ten newest lamp orders, 42 down to 24, each with lamp in its note",
      "shot": "test-shots/T1-2-results.png",
      "step": 1,
      "input": "lamp"
@@ -164,11 +164,11 @@ Invented: acme's shop, search your orders ten at a time.
      "result": "fail",
      "seen": "Older was still there on page 2 and opened an empty page 3",
      "actual": "Older visible; page 3 empty",
-     "shot": "test-shots/T4-2-empty.png",
-     "file": "src/orders/search.js",
-     "line": 92
+     "shot": "test-shots/T4-2-empty.png"
     }
-   ]
+   ],
+   "file": "src/orders/search.js",
+   "line": 92
   },
   {
    "id": "T5",
@@ -257,11 +257,11 @@ Invented: acme's shop, search your orders ten at a time.
      "result": "fail",
      "seen": "The last full page still gave a cursor, which led to an empty page",
      "actual": "next: c3 on page 2 of 2",
-     "exchange": 1,
-     "file": "src/orders/search.js",
-     "line": 88
+     "exchange": 1
     }
-   ]
+   ],
+   "file": "src/orders/search.js",
+   "line": 88
   },
   {
    "id": "X1",
@@ -296,11 +296,11 @@ Invented: acme's shop, search your orders ten at a time.
      "what": "Print opens the print dialog",
      "result": "fail",
      "seen": "Pressing Print did nothing",
-     "shot": "test-shots/X1-2-print.png",
-     "file": "src/orders/print.js",
-     "line": 12
+     "shot": "test-shots/X1-2-print.png"
     }
-   ]
+   ],
+   "file": "src/orders/print.js",
+   "line": 12
   },
   {
    "id": "X2",

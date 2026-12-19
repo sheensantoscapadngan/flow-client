@@ -22,6 +22,8 @@ import flowrecord as fr  # noqa: E402
 FIXTURE = ROOT / "tests" / "fixtures" / "page" / "shop-orders"
 APP_FIXTURE = ROOT / "app" / "fixtures" / "record" / "shop-orders-page.json"
 TMP = tempfile.mkdtemp(prefix="flow-page-tests-")
+# The fixture's change: about 200 changed lines, for the reading-cost tripwire (D12).
+DIFF_LINES = 204
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
        b"\x00\x00\x00\rIDATx\x9cc\xf8\xff\xff?\x00\x05\xfe\x02\xfe\xa7V\xbd\xfa\x00\x00\x00\x00IEND\xaeB`\x82")
 failures = []
@@ -124,7 +126,7 @@ def guards_test():
           and set(page["claimed_findings"]) == {"BUG-1@a1b2c3", "TEST-1@0d1e2f", "TEST-2@3a4b5c"},
           "the findings folded into rows are claimed, and no key is both on the page and on Findings (%r)"
           % page["claimed_findings"])
-    check("SEC-1@9f8e7d" in tabs and not any(u.get("finding") for u in page["unseen"]["items"])
+    check("SEC-1@9f8e7d" in tabs
           and "SEC-1@9f8e7d" not in json.dumps(page),
           "a finding only read in the code stays on Findings and is nowhere on the page")
     # A fault only read in the code is a finding, never on this page: not never seen running, not anywhere.
@@ -149,11 +151,18 @@ def guards_test():
           and not any(u["items"] and set(u["items"]) <= feel for u in page["unseen"]["items"])
           and not any(o["id"].startswith("copy:FC") and o["id"] != "copy:FC6" for o in obs.values()),
           "quick waits, new words and screen states are neither rows nor never-seen lines")
-    # 5. The renumbered pass: no frame under an item linked to the scenario's earlier meaning.
+    # 5. The renumbered pass: no frame under an item linked to the scenario's earlier meaning, on the page or in the
+    # record the old view reads (the walkthrough's links are checked as they are read).
     t3 = [o for o in obs.values() if o["scenario"] == "T3"]
     t4 = [o for o in obs.values() if o["scenario"] == "T4"]
     check(all("R1" not in o["items"] for o in t3) and all("R2" not in o["items"] for o in t4),
           "the paging rule never carries the markup test's picture, nor the markup rule the paging test's")
+    ev_of = {x["id"]: x["evidence"] for x in rec["behaviours"]}
+    proves = {e["id"]: e["proves"] for e in rec["evidence"]}
+    check("test:T3" not in ev_of["R1"] and "test:T4" not in ev_of["R2"] and "R1" not in proves["test:T3"]
+          and "R2" not in proves["test:T4"],
+          "in the record too, the paging rule is not proved by the markup test, nor the markup rule by the paging test "
+          "(%r, %r)" % (ev_of["R1"], ev_of["R2"]))
     unseen = {u["key"]: u for u in page["unseen"]["items"]}
     check("item:R2" in unseen and unseen["item:R2"]["why"] == "read_in_code",
           "a rule whose only link was to the earlier test is never seen running, read in the code, until relinked")
@@ -164,7 +173,7 @@ def guards_test():
         ev[e]["kind"] in ("codex", "contract", "read") for e in x["evidence"])]
     check(code_only and all(x["status"] != "proven" for x in code_only)
           and not any(set(r["items"]) & {x["id"] for x in code_only} and all(
-              set(obs[o]["items"]) & {x["id"] for x in code_only} == set() for o in r["obs"]) for r in rows(page)),
+              set(obs[o]["items"]) & {x["id"] for x in code_only} == set() for o in r["obs"]) for r in page["working"]),
           "a row only read in the code is never proven in the record and never seen working on the page (%r)"
           % [x["id"] for x in code_only])
     check(b["R1"]["status"] != "proven" and "fault" in (b["R1"]["why_not"] or ""),
@@ -174,6 +183,10 @@ def guards_test():
     check(c == {"working": len(page["working"]), "broken": len(page["broken"]), "unseen": page["unseen"]["count"],
                 "unchanged": page["unchanged"]["count"]} and page["unseen"]["count"] == len(page["unseen"]["items"]),
           "the strip's counts are the groups' lengths (%r)" % c)
+    check(all("fault" not in u and "finding" not in u for u in page["unseen"]["items"])
+          and unseen.get("scenario:H1", {}).get("scenario") == "H1"
+          and all(u["scenario"] is None for k, u in unseen.items() if not k.startswith("scenario:")),
+          "a never-seen line never carries a fault or a finding; a test's line names its scenario, for its pane's step")
     check(unseen.get("scenario:H1", {}).get("why") == "waits_on_you" and unseen["scenario:H1"]["action"] == "step"
           and "item:R7" in unseen and "item:R8" in unseen
           and {k for k in unseen if k.startswith("part:")} == {"part:src/orders/OrdersPage.jsx::EmptyResults"},
@@ -188,7 +201,7 @@ def guards_test():
     # The change in action, the person's own observation, the headline.
     check(page["action"] and page["action"]["from"] == "main" and page["action"]["row"] == "scenario:T1"
           and [f["obs"] for f in page["action"]["frames"]] == ["T1/c1", "T1/c2"]
-          and page["action"]["video"] == "test-videos/T1.mp4",
+          and page["action"]["video"] == "test-videos/T1.webm",
           "the change in action is the main scenario's key frames in step order, with its recording (%r)"
           % page["action"])
     check(by_key.get("you:obs:1") and by_key["you:obs:1"]["frames"][0]["src"] == "attachments/phone-search.png",
@@ -196,7 +209,7 @@ def guards_test():
     check(all(i in page["detail"] for r in rows(page) for i in r["items"]),
           "every item a row names has its detail for the pane, so a click needs no fetch")
     # 9. Reading cost (D12 proxy): the opened page costs at most half of reading the diff.
-    diff_s = json.loads((d / "changed-parts.json").read_text())["changed_lines"] * 1.5
+    diff_s = DIFF_LINES * 1.5
     page_s = words(page) / 200.0 * 60 + 3 * frames_shown(page)
     check(page_s <= diff_s / 2, "the page reads in %.0f s, at most half the diff's %.0f s (%d words, %d pictures)"
           % (page_s, diff_s, words(page), frames_shown(page)))
@@ -253,9 +266,8 @@ def fold_pass_test():
     status["findings"]["open"] = [f for f in status["findings"]["open"] if not f["id"].startswith("BUG")]
     report = fr.last_block(d / "test-report.md")
     for sc in report["scenarios"]:
-        for c in sc.get("checks") or []:
-            if c.get("result") == "fail" and c.get("file") == "src/orders/search.js":
-                c["line"] = 30 if sc["id"] == "T4" else 140
+        if sc.get("file") == "src/orders/search.js":
+            sc["line"] = 30 if sc["id"] == "T4" else 140
     (d / "test-report.md").write_text("# Test report\n\n```json\n%s\n```\n" % json.dumps(report))
     for f in status["findings"]["open"]:
         if f["id"] in ("TEST-1", "TEST-2"):
@@ -274,6 +286,26 @@ def fold_pass_test():
     check(len(page["broken"]) == 1 and sorted(page["broken"][0]["obs"]) == ["T4/c2", "T6/c2"]
           and len(page["broken"][0]["frames"]) == 2,
           "one fix makes both go away: one row, with both pictures (%r)" % [r["key"] for r in page["broken"]])
+
+
+def on_base_test():
+    print("== how a failing existing test went on the base branch decides whether it is the change's")
+    d, status = task("on-base")
+    report = fr.last_block(d / "test-report.md")
+    x1 = next(s for s in report["scenarios"] if s["id"] == "X1")
+    x1["on_base"] = "pass"
+    (d / "test-report.md").write_text("# Test report\n\n```json\n%s\n```\n" % json.dumps(report))
+    _, page = build(d, status)
+    check(page["observations"]["X1/c3"]["related"] and any("X1/c3" in r["obs"] for r in page["broken"])
+          and "TEST-3@6d7e8f" in page["claimed_findings"],
+          "it passed on the base branch: a regression, so a Doesn't work row that decides its finding, though it went "
+          "through no changed part")
+    x1["on_base"] = "fail"
+    x1["parts"] = ["src/orders/OrdersPage.jsx::OrdersPage"]
+    (d / "test-report.md").write_text("# Test report\n\n```json\n%s\n```\n" % json.dumps(report))
+    _, page = build(d, status)
+    check(not page["observations"]["X1/c3"]["related"] and not any("X1/c3" in r["obs"] for r in page["broken"]),
+          "it fails on the base branch too: not the change's, though its path went through a changed part")
 
 
 def older_report_test():
@@ -314,6 +346,7 @@ def main():
         page = guards_test()
         captions_test()
         fold_pass_test()
+        on_base_test()
         older_report_test()
         no_report_test()
         if "--write-app-fixture" in sys.argv[1:]:

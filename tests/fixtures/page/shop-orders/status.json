@@ -28,7 +28,7 @@
      "test-shots/T1-1-orders.png",
      "test-shots/T1-2-results.png"
     ],
-    "video": "test-videos/T1.mp4"
+    "video": "test-videos/T1.webm"
    },
    {
     "id": "T2",
@@ -114,7 +114,12 @@
     "verified": "confirmed",
     "confirmation_verdict": "valid",
     "failure_scenario": "A shopper on the last full page presses Older and gets an empty page.",
-    "fix": "Stop paging when the page is the last one."
+    "fix": "Stop paging when the page is the last one.",
+    "kind": "defect",
+    "likelihood": "everyday",
+    "who": "Every shopper whose results end on a full page",
+    "context": "The orders page lists a shopper's orders ten at a time, newest first, with Older and Newer to page through a search.",
+    "problem": "searchOrders asks for one more page whenever the last page it read was full, so a search whose matches fill the last page exactly still offers Older."
    },
    {
     "id": "TEST-1",
@@ -129,7 +134,11 @@
     "verified": "observed",
     "confirmation_verdict": "observed",
     "explained": true,
-    "failure_scenario": "Older shows on the last full page and opens an empty page 3."
+    "failure_scenario": "Older shows on the last full page and opens an empty page 3.",
+    "kind": "defect",
+    "likelihood": "everyday",
+    "who": "Every shopper whose results end on a full page",
+    "problem": "Older stayed on page 2 of a search with twenty matches and opened an empty page 3."
    },
    {
     "id": "TEST-2",
@@ -144,7 +153,11 @@
     "verified": "observed",
     "confirmation_verdict": "observed",
     "explained": true,
-    "failure_scenario": "The API gives a cursor on the last full page, and it leads to an empty page."
+    "failure_scenario": "The API gives a cursor on the last full page, and it leads to an empty page.",
+    "kind": "defect",
+    "likelihood": "everyday",
+    "who": "Every client of the orders API that pages to the end",
+    "problem": "The last full page of the orders API still gave a next cursor, which led to an empty page."
    },
    {
     "id": "TEST-3",
@@ -159,7 +172,11 @@
     "verified": "observed",
     "confirmation_verdict": "observed",
     "explained": true,
-    "failure_scenario": "Pressing Print on an order's page does nothing."
+    "failure_scenario": "Pressing Print on an order's page does nothing.",
+    "kind": "defect",
+    "likelihood": "realistic",
+    "who": "Shoppers who print an order",
+    "problem": "Pressing Print on an order's page did nothing; the print code was not changed by this PR."
    },
    {
     "id": "SEC-1",
@@ -172,7 +189,12 @@
     "question": "behaves",
     "verified": "confirmed",
     "confirmation_verdict": "valid",
-    "failure_scenario": "A request that leaves out the shop id gets other shops' orders."
+    "failure_scenario": "A request that leaves out the shop id gets other shops' orders.",
+    "kind": "defect",
+    "likelihood": "rare",
+    "who": "Any signed-in shopper who calls the API by hand",
+    "context": "The orders API answers the orders page's search; each request names the shop it is for.",
+    "problem": "searchRoute takes the shop id from the query and falls back to every shop when it is missing, so a hand-made request reads other shops' orders."
    }
   ]
  }

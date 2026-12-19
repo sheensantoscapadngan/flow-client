@@ -32,7 +32,6 @@ V = 1
 SLOW_MS = 3000
 # Two causes this close in one file, outside any changed part's lines, are one place.
 PLACE_LINES = 15
-PARTS_FILE = "changed-parts.json"
 RESULT = {"pass": "works", "fail": "broken", "needs-you": "waits", "untestable": "couldnt"}
 # The walkthrough items that can be never seen running; Feel rows and what changed underneath are detail only.
 UNSEEN_KINDS = ("criterion", "scenario", "journeys", "screens", "rules", "contracts", "existing_users", "outputs")
@@ -59,32 +58,20 @@ def checked(f):
 
 
 def changed_parts(task_dir):
-    """The change's parts: [{key, file, function, lines}], from lib/flowscenarios.py when it has them, else the task
-    folder's changed-parts.json; None when neither says."""
-    found = None
-    get = getattr(flowscenarios, "changed_parts", None)
-    if callable(get):
-        try:
-            found = get(task_dir)
-        except Exception:  # noqa: BLE001 - the parts only add a line; the page stands without them
-            found = None
+    """The changed parts the last test pass was aimed at (lib/flowscenarios.py parts_of): [{key, file, function,
+    lines: [[first, last], ...]}], or None before any pass was aimed at them."""
+    found = flowscenarios.parts_of(task_dir)
     if found is None:
-        data = fr.read_json(Path(task_dir) / PARTS_FILE)
-        found = data.get("parts") if isinstance(data, dict) else None
-    if not isinstance(found, list):
         return None
-    return [{"key": str(p["key"]), "file": p.get("file"), "function": p.get("function"),
-             "lines": p.get("lines") if isinstance(p.get("lines"), str) else None}
-            for p in found if isinstance(p, dict) and p.get("key")]
-
-
-def line_range(text):
-    m = re.match(r"^(\d+)(?:-(\d+))?$", str(text or ""))
-    return (int(m.group(1)), int(m.group(2) or m.group(1))) if m else None
+    return [{"key": p["key"], "file": p.get("file") if isinstance(p.get("file"), str) else None,
+             "function": p.get("function") if isinstance(p.get("function"), str) else None,
+             "lines": [r for r in p.get("lines") or [] if isinstance(r, list) and len(r) == 2
+                       and all(isinstance(n, int) for n in r)]}
+            for p in found["parts"]]
 
 
 def same_place(a, b, parts):
-    """Whether two causes ({file, line}) are one place: the same file, and inside one changed part's lines, or within
+    """Whether two causes ({file, line}) are one place: the same file, and inside one changed hunk of a part, or within
     PLACE_LINES of each other."""
     if not a or not b or not a.get("file") or a.get("file") != b.get("file"):
         return False
@@ -92,8 +79,7 @@ def same_place(a, b, parts):
     if not isinstance(la, int) or not isinstance(lb, int):
         return False
     for p in parts or ():
-        r = line_range(p.get("lines"))
-        if p.get("file") == a["file"] and r and r[0] <= la <= r[1] and r[0] <= lb <= r[1]:
+        if p.get("file") == a["file"] and any(lo <= la <= hi and lo <= lb <= hi for lo, hi in p["lines"]):
             return True
     return abs(la - lb) <= PLACE_LINES
 
@@ -106,57 +92,32 @@ def place_of(refs):
     return None
 
 
-def cases(sc, folder):
-    """A scenario's cases as the page reads them: its checks with ids (c1, c2, ... by position when the pass gave
-    none), each frame reference checked against the scenario's own media; a scenario with no checks is one case, c0,
-    from its expected outcome and what it saw. Lane T's flowscenarios.cases is used when the engine has it."""
-    own = getattr(flowscenarios, "cases", None)
-    if callable(own):
-        try:
-            found = own(sc)
-            if isinstance(found, list) and found:
-                return found
-        except Exception:  # noqa: BLE001 - fall back to reading the checks here
-            pass
-    shots = [p for p in sc.get("screenshots") or [] if isinstance(p, str)]
-    n_ex = len(flowscenarios.exchanges(sc))
-    n_steps = len([s for s in sc.get("steps") or [] if isinstance(s, dict)])
-    checks = [c for c in sc.get("checks") or [] if isinstance(c, dict) and clean(c.get("what"))]
-    if not checks:
-        return [{"id": "c0", "what": clean(sc.get("expected")) or clean(sc.get("name")),
-                 "result": sc.get("result"), "seen": clean(sc.get("seen")) or None,
-                 "actual": clean(sc.get("actual")) or None, "shot": None, "exchange": None, "step": None,
-                 "input": None, "file": sc.get("file"), "line": sc.get("line")}]
-    out, used = [], set()
-    for n, c in enumerate(checks, 1):
-        cid = str(c.get("id")) if re.match(r"^c\d{1,3}$", str(c.get("id") or "")) else "c%d" % n
-        cid = cid if cid not in used else "c%d" % n
-        used.add(cid)
-        shot = c.get("shot") if c.get("shot") in shots else None
-        ex = c.get("exchange") if isinstance(c.get("exchange"), int) and 0 <= c["exchange"] < n_ex else None
-        step = c.get("step") if isinstance(c.get("step"), int) and 0 <= c["step"] < n_steps else None
-        result = c.get("result") if c.get("result") in ("pass", "fail") else (
-            None if sc.get("result") in ("pass", "fail") else sc.get("result"))
-        out.append({"id": cid, "what": clean(c.get("what")), "result": result, "seen": clean(c.get("seen")) or None,
-                    "actual": clean(c.get("actual")) or None, "shot": shot, "exchange": ex, "step": step,
-                    "input": clean(c.get("input")) or None, "file": c.get("file") or None,
-                    "line": c.get("line") if isinstance(c.get("line"), int) else None})
-    return out
+def media_ok(folder, reg, sid, path):
+    """Whether a picture or recording named after scenario `sid` is of the scenario the id means now: the file is there
+    and was made once that meaning began (lib/flowscenarios.py media_holds)."""
+    try:
+        made = (folder / path).stat().st_mtime
+    except OSError:
+        return False
+    entry = (reg.get("items") or {}).get(sid)
+    return entry is None or flowscenarios.media_holds(entry, made)
 
 
-def fallback_frames(sc, view, folder, n_cases):
+def poster_of(folder, reg, sid, video):
+    """The recording's first frame (test-videos/T1.jpg beside T1.mp4), task-relative, when it is this scenario's."""
+    poster = str(Path(video).with_suffix(".jpg")) if isinstance(video, str) else None
+    return poster if poster and media_ok(folder, reg, sid, poster) else None
+
+
+def fallback_frames(sc, shots, poster, n_cases):
     """The frames a scenario gives cases that name none: its screenshots in order, then its exchanges, then its
     video's poster."""
-    shots = [p for p in (view.get("screenshots") or sc.get("screenshots") or []) if isinstance(p, str)
-             and (folder / p).is_file()]
     if shots:
         return [{"kind": "shot", "src": shots[min(i, len(shots) - 1)]} for i in range(n_cases)]
     ex = flowscenarios.exchanges(sc)
     if ex:
         return [{"kind": "exchange", "exchange": ex[min(i, len(ex) - 1)]} for i in range(n_cases)]
-    video = view.get("video")
-    poster = str(Path(video).with_suffix(".jpg")) if isinstance(video, str) else None
-    if poster and (folder / poster).is_file():
+    if poster:
         return [{"kind": "poster", "src": poster}] * n_cases
     return [None] * n_cases
 
@@ -165,15 +126,22 @@ def pending(task_dir):
     """Whether the caption pass has words to write: a case that needs a caption, or a changed part with no name, and
     no answer kept for it. Cheap (the report, the parts and the kept answers), for deciding to start the pass."""
     cache = flowplain.captions(task_dir)
-    folder = Path(task_dir)
     for sc in fr.test_scenarios(task_dir):
         if fr.project_check(sc):
             continue
-        for case in cases(sc, folder):
-            c = dict(case, result=case["result"] or sc.get("result"))
+        for case in flowscenarios.cases(sc):
+            c = dict(case, result=case.get("result") or sc.get("result"))
             if flowplain.needs_caption(c, sc) and flowplain.slot_key(
                     "captions", flowplain.case_input(sc, c)) not in cache.get("captions", {}):
                 return True
+    # The parts are named once the pass they were aimed for has reported, in the same caption pass as its cases.
+    aimed = flowscenarios.parts_of(task_dir)
+    try:
+        reported = (Path(task_dir) / "test-report.md").stat().st_mtime
+    except OSError:
+        return False
+    if not aimed or (flowscenarios.when(aimed.get("at")) or 0) > reported:
+        return False
     return any(flowplain.slot_key("parts", flowplain.part_input(p)) not in cache.get("parts", {})
                for p in changed_parts(task_dir) or [])
 
@@ -207,63 +175,55 @@ class Builder:
         return text
 
     def items_of(self):
-        """{scenario id: [behaviour ids]} the scenario shows: what the record links it to, less the walkthrough's
-        links made against an earlier meaning of its id (lib/flowscenarios.py holding)."""
-        reg = flowscenarios.registry(self.folder) if hasattr(flowscenarios, "registry") else {}
-        holding = getattr(flowscenarios, "holding", None)
-        written = {s.get("id"): s.get("written") or self.walk.get("generated")
-                   for s in self.walk.get("sections") or [] if isinstance(s, dict)}
-        stale = set()
-        if callable(holding) and (reg.get("items") or {}):
-            for b in self.behaviours.values():
-                links = [str(s) for s in b.get("_scenarios") or []]
-                if not links or not b.get("_section"):
-                    continue
-                kept = set(holding(reg, links, written.get(b["_section"]), fr.said(b), self.report))
-                stale |= {(b["id"], s) for s in links if s not in kept}
-        out = {}
-        for e in self.evidence.values():
-            if e.get("kind") == "test":
-                sid = str(e.get("scenario"))
-                out[sid] = [p for p in e.get("proves") or [] if (p, sid) not in stale and p in self.behaviours]
-        return out
+        """{scenario id: [behaviour ids]} the scenario shows, as the record's evidence links it: the walkthrough's links
+        were checked against the scenario registry as they were read (lib/flowrecord.py walkthrough_data), so none is
+        to an earlier meaning of the id."""
+        return {str(e.get("scenario")): [p for p in e.get("proves") or [] if p in self.behaviours]
+                for e in self.evidence.values() if e.get("kind") == "test"}
 
     # ------------------------------------------------------------------------------------------- observations
 
     def observations(self):
         items_of = self.items_of()
+        reg = flowscenarios.registry(self.folder)
         names = {}
-        aimed = any(isinstance(sc.get("parts"), list) for sc in self.report)
+        facts = {str(sc["id"]): flowscenarios.scenario_facts(sc) for sc in self.report}
+        aimed = any("parts" in f for f in facts.values())
         for sc in self.report:
             if fr.project_check(sc):
                 continue
             sid = str(sc["id"])
             view = self.views.get(sid, {})
             ev = self.evidence.get("test:%s" % sid) or {}
-            kind = sc.get("kind") if sc.get("kind") in ("change", "existing") else "change"
-            parts = [str(p) for p in sc.get("parts") or [] if isinstance(p, str)] if isinstance(sc.get("parts"),
-                                                                                                list) else []
-            how = sc.get("parts_how") if sc.get("parts_how") in ("ran", "aimed") else ("aimed" if parts else None)
+            fact = facts[sid]
+            kind = fact.get("kind", "change")
+            parts = fact.get("parts", [])
+            how = "aimed" if parts else None
             skipped = flowscenarios.person_skipped(sc)
-            found = cases(sc, self.folder)
-            backs = fallback_frames(sc, view, self.folder, len(found))
+            video = view.get("video") if isinstance(view.get("video"), str) else None
+            poster = poster_of(self.folder, reg, sid, video)
+            shots = [p for p in sc.get("screenshots") or [] if isinstance(p, str)
+                     and media_ok(self.folder, reg, sid, p)] if isinstance(sc.get("screenshots"), list) else []
+            found = flowscenarios.cases(dict(sc, screenshots=shots), poster)
+            backs = fallback_frames(sc, shots, poster, len(found))
             exchanges = flowscenarios.exchanges(sc)
             steps = [s for s in sc.get("steps") or [] if isinstance(s, dict)]
-            video = view.get("video") if isinstance(view.get("video"), str) else None
             names[sid] = clean(sc.get("name"))
             for case, back in zip(found, backs):
-                raw = case["result"] or sc.get("result")
+                raw = case.get("result") or sc.get("result")
                 result = "skipped" if skipped else RESULT.get(raw, "couldnt")
                 oid = "%s/%s" % (sid, case["id"])
                 given = flowplain.case_input(sc, dict(case, result=raw))
-                # A scenario with no checks of its own is one case, said by its plain words (lib/flowplain.py).
-                caption = case["seen"] or (fr.plain_words(ev.get("saw_plain")) if case["id"] == "c0" else None) \
-                    or (self.ask("captions", given)
-                                           if flowplain.needs_caption(dict(case, result=raw), sc) else None) \
+                # A scenario with no checks of its own is one case, said by what it saw, else its plain words
+                # (lib/flowplain.py), before the shorthand it noted.
+                own = clean(sc.get("seen")) or fr.plain_words(ev.get("saw_plain")) if case["id"] == "c0" \
+                    else case["seen"]
+                caption = own or (self.ask("captions", given)
+                                  if flowplain.needs_caption(dict(case, result=raw), sc) else None) \
                     or (case["what"] if result == "works" else None) or case["actual"] \
                     or clean(sc.get("note")) or case["what"]
-                if case["shot"] and (self.folder / case["shot"]).is_file():
-                    frame = {"kind": "shot", "src": case["shot"]}
+                if case["shot"]:
+                    frame = {"kind": "shot" if case["shot"] != poster else "poster", "src": case["shot"]}
                 elif case["exchange"] is not None:
                     frame = {"kind": "exchange", "exchange": exchanges[case["exchange"]]}
                 else:
@@ -277,27 +237,27 @@ class Builder:
                     "step": {"name": clean(step.get("name")), "ms": step.get("ms")} if step else None,
                     "input": case["input"], "items": items_of.get(sid, []), "parts": parts, "parts_how": how,
                     "finding": None, "related": True,
-                    "cause": {"file": case["file"], "line": case["line"]} if case["file"] else (
-                        {"file": sc.get("file"), "line": sc.get("line")} if sc.get("file") else None),
-                    "regression": sc.get("regression") is True, "main": sc.get("main") is True,
+                    # Where the test pass suspected the cause, for a failure (explain-failure's reading wins, below).
+                    "cause": {"file": sc["file"], "line": sc.get("line") if isinstance(sc.get("line"), int) else None}
+                    if isinstance(sc.get("file"), str) and sc["file"] else None,
+                    "on_base": fact.get("on_base"), "main": fact.get("main") is True,
                     "at": ev.get("at") or view.get("ran_at"), "fresh": bool(ev.get("fresh", True)),
                     **({"older": True} if ev.get("older") else {}),
                     **({"kept": ev["kept"]} if ev.get("kept") else {}),
                     **({"accepted": ev["accepted"]} if ev.get("accepted") else {})}
-            self.slow_steps(sc, sid, kind, steps, items_of.get(sid, []), parts, how, ev, view)
-        # A failure is about the change unless it is on existing behaviour, went through no changed part, and passed
-        # on the base branch no differently (the person's rule, 2026-12-19). A pass that named no parts says nothing
-        # either way, so every failure counts.
+            self.slow_steps(sc, sid, kind, steps, items_of.get(sid, []), parts, how, ev, shots)
+        # A failure is about the change unless the base branch fails it too, or it is on existing behaviour, went
+        # through no changed part and is no regression (it did not pass on the base branch): the person's rule,
+        # 2026-12-19. A pass that named no parts says nothing about them, so then only the base branch decides.
         for o in self.obs.values():
-            if o["result"] == "broken" and o["kind"] == "existing" and aimed and not o["parts"] \
-                    and not o["regression"]:
+            if o["result"] == "broken" and o["kind"] == "existing" and (
+                    o["on_base"] == "fail" or (aimed and not o["parts"] and o["on_base"] != "pass")):
                 o["related"] = False
         self.observed_by_you()
         self.slow_waits(names, items_of)
         self.changed_words()
 
-    def slow_steps(self, sc, sid, kind, steps, items, parts, how, ev, view):
-        shots = [p for p in (view.get("screenshots") or sc.get("screenshots") or []) if isinstance(p, str)]
+    def slow_steps(self, sc, sid, kind, steps, items, parts, how, ev, shots):
         n = 0
         for i, s in enumerate(steps):
             ms = s.get("ms")
@@ -310,8 +270,7 @@ class Builder:
                          and c.get("shot") in shots), None)
             self.obs[oid] = {"id": oid, "scenario": sid, "case": None, "source": "test", "kind": kind,
                              "result": "works", "what": caption, "caption": caption, "expected": None,
-                             "frames": [{"kind": "shot", "src": shot, "caption": caption, "obs": oid}]
-                             if shot and (self.folder / shot).is_file() else [],
+                             "frames": [{"kind": "shot", "src": shot, "caption": caption, "obs": oid}] if shot else [],
                              "video": None, "step": {"name": clean(s.get("name")), "ms": ms}, "input": None,
                              "items": items, "parts": parts, "parts_how": how, "finding": None, "related": True,
                              "slow": True, "at": ev.get("at"), "fresh": bool(ev.get("fresh", True))}
@@ -420,13 +379,14 @@ class Builder:
                     union("f:" + f["key"], "o:" + o["id"])
                     if f.get("scenario") == sid:
                         o["finding"] = o["finding"] or f["key"]
-        # 2. The place of the cause: the failing case's own, its test finding's, and each finding's file and line.
+        # 2. The place of the cause: where explain-failure found it (the failing test's finding, read against the
+        # code), else where the test pass suspected it; and each finding's file and line.
         cause = {}
         for o in bad:
             own = o.get("cause")
             via = findings.get(o["finding"]) if o["finding"] else None
-            cause["o:" + o["id"]] = own if own and own.get("line") else (
-                {"file": via.get("file"), "line": via.get("line")} if via and via.get("file") else own)
+            cause["o:" + o["id"]] = {"file": via["file"], "line": via.get("line")} \
+                if via and via.get("file") and isinstance(via.get("line"), int) else own
         for f in findings.values():
             if f.get("file") and isinstance(f.get("line"), int) and not (f.get("scenario") in unrelated):
                 cause["f:" + f["key"]] = {"file": f["file"], "line": f["line"]}
@@ -590,7 +550,7 @@ class Builder:
             if bid in shown or any(f in shown for f in b.get("facets") or []):
                 continue
             out.append({"key": "item:%s" % bid, "title": clean(b.get("statement")),
-                        "why": "read_in_code" if bid in self.read else "not_tested", "finding": None,
+                        "why": "read_in_code" if bid in self.read else "not_tested", "scenario": None,
                         "items": [bid], "refs": list(b.get("code") or []), "action": "show"})
         waits = {}
         for o in self.obs.values():
@@ -600,17 +560,16 @@ class Builder:
             sc = next((s for s in self.report if str(s["id"]) == sid), {})
             why = {"waits": "waits_on_you", "couldnt": "couldnt_run", "skipped": "skipped"}[o["result"]]
             out.append({"key": "scenario:%s" % sid, "title": clean(sc.get("name")) or o["what"], "why": why,
-                        "finding": None, "items": o["items"], "refs": [],
+                        "scenario": sid, "items": o["items"], "refs": [],
                         "action": {"waits_on_you": "step", "couldnt_run": "retest"}.get(why)})
         if self.parts is not None:
             reached = {p for o in self.obs.values() for p in o["parts"] if o["result"] in ("works", "broken")}
             for p in self.parts:
                 if p["key"] not in reached:
                     out.append({"key": "part:%s" % p["key"], "title": self.part_name(p), "why": "code_not_run",
-                                "finding": None, "items": [], "refs": [
-                                    "%s:%s" % (p["file"], line_range(p["lines"])[0]) if p.get("file")
-                                    and line_range(p.get("lines")) else p.get("file")] if p.get("file") else [],
-                                "action": None})
+                                "scenario": None, "items": [], "refs": [
+                                    "%s:%d" % (p["file"], p["lines"][0][0]) if p["lines"] else p["file"]]
+                                if p.get("file") else [], "action": None})
         out.sort(key=lambda u: UNSEEN_ORDER.index(u["why"]))
         return out
 
@@ -623,7 +582,7 @@ class Builder:
         """The change in action: the main scenario's row, else the first change scenario with a video, else the
         first with a frame; its key frames in step order."""
         test_rows = [r for r in rows if any(self.obs[o]["source"] == "test" for o in r["obs"])]
-        main = next((str(s["id"]) for s in self.report if s.get("main") is True), None)
+        main = next((str(s["id"]) for s in self.report if flowscenarios.scenario_facts(s).get("main")), None)
         pick, how = None, "first"
         if main:
             pick = next((r for r in test_rows if any(self.obs[o]["scenario"] == main for o in r["obs"])), None)
@@ -718,15 +677,15 @@ class Builder:
         action = self.action(broken + working)
         action_rows = [r for r in broken + working if action and r["key"] == action["row"]]
         reached = {p for o in self.obs.values() for p in o["parts"] if o["result"] in ("works", "broken")}
-        how = next((o["parts_how"] for o in self.obs.values() if o["parts_how"] == "ran"), None) or "aimed"
-        parts = {"how": how, "total": len(self.parts), "seen": sum(1 for p in self.parts if p["key"] in reached),
+        # What the tests claim they went through ("aimed"); measured coverage ("ran") is not in 0.5.0.
+        parts = {"how": "aimed", "total": len(self.parts), "seen": sum(1 for p in self.parts if p["key"] in reached),
                  "items": [dict(p, name=self.part_name(p), by=[o["id"] for o in self.obs.values()
                                                               if p["key"] in o["parts"]]) for p in self.parts]} \
             if self.parts is not None else None
         claimed = list(dict.fromkeys(k for r in broken for k in r["findings"]))
         ids = list(dict.fromkeys([i for r in working + broken for i in r["items"]] +
                                  [i for u in unseen for i in u["items"]]))
-        observations = {k: {f: v for f, v in o.items() if f not in ("cause", "regression", "main")}
+        observations = {k: {f: v for f, v in o.items() if f not in ("cause", "on_base", "main")}
                         for k, o in self.obs.items()}
         return {"v": V, "headline": self.headline(action_rows),
                 "counts": {"working": len(working), "broken": len(broken), "unseen": len(unseen),

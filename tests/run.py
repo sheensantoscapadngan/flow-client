@@ -10858,6 +10858,10 @@ def rests_on_test():
           and fc.answer_of("test", {"id": "T4", "name": "empty"}, points) is None,
           "a failure the person dropped or noted is answered under the key its finding has now or had; a fix is no "
           "acceptance, and another scenario is not answered")
+    check(fc.answer_of("test", {"id": "T2", "name": "", "renumbered": True}, points) is None
+          and fc.answer_of("test", {"id": "T2", "name": "empty cart", "renumbered": True}, points) is None
+          and fc.answer_of("test", {"id": "T2", "name": "Empty", "renumbered": True}, points) == points[0],
+          "once the id meant another scenario, a drop on it answers only the scenario it named, never one by the id alone")
     walks = [{"id": "walkthrough:DC1", "question": "Queue the export as a job, or build it in the request?",
               "chosen": "Queue the export as a job", "about": ["A1"]}]
     said = [{"id": "dec-1", "question": "Where does the export run?", "chosen": "Queue the export as a job", "about": []},

@@ -1164,7 +1164,8 @@ def test_answer(sc, points, keys=None, leads=None):
     failing-test finding has now (`keys`: {scenario id: key}, tier a), else one on the finding the failing test was
     placed under (`leads`: {scenario id: that finding's key}; the test shows its problem, so a Drop or a Note on it
     accepts the failure), else one on a failing-test finding that named the same scenario (its mark's title), the
-    words of the name still alike (KEY_FLOOR)."""
+    words of the name still alike (KEY_FLOOR); the same name exactly when the id has meant another scenario since
+    (`renumbered`, from the card's scenario registry)."""
     sid = str(sc.get("id") or "")
     now = (keys or {}).get(sid)
     lead = (leads or {}).get(sid)
@@ -1185,7 +1186,12 @@ def test_answer(sc, points, keys=None, leads=None):
         if not m or m.group(1) != sid:
             continue
         name = title[m.end():].replace("fails end to end", "")
-        if not sc.get("name") or not words(name) or similarity(name, sc.get("name")) >= KEY_FLOOR:
+        if sc.get("renumbered"):
+            # The id has meant another scenario since (lib/flowscenarios.py registry): the point is about this one only
+            # when the name it saw is this scenario's, never by the id alone.
+            if same_words(name) and same_words(name) == same_words(sc.get("name") or ""):
+                best = p
+        elif not sc.get("name") or not words(name) or similarity(name, sc.get("name")) >= KEY_FLOOR:
             best = p
     return best
 

@@ -580,9 +580,36 @@ def scenario_lines(task_dir):
     return out
 
 
+def card_registry(task_dir):
+    """What each scenario id of the card means (lib/flowscenarios.py registry), the plan's own scenarios owned outright
+    (`fixed`) even in a registry seeded in memory for a card from before it: the plan gives them their ids, so they
+    never mean another test."""
+    reg = flowscenarios.registry(task_dir)
+    planned = {str(s["id"]) for s in plan_data(task_dir).get("test_scenarios") or [] if isinstance(s, dict)
+               and s.get("id")}
+    items = {k: dict(e, fixed=True) if k in planned else e for k, e in (reg.get("items") or {}).items()}
+    return dict(reg, items=items)
+
+
 def walkthrough_data(task_dir):
+    """The card's walkthrough.json, each part's links to test scenarios checked as they are read: a link made before
+    its scenario's id took the meaning it has now is taken out (lib/flowscenarios.py checked_block, against when the
+    part was written), so nothing built from the walkthrough joins a test it was not written about. The file is
+    assembled once per walkthrough build and a later test pass can renumber, so the check is here, on every read."""
     data = read_json(Path(task_dir) / "walkthrough.json")
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    reg = card_registry(task_dir)
+    if not reg.get("items"):
+        return data
+    report = test_scenarios(task_dir)
+    sections = []
+    for s in data.get("sections") or []:
+        block = section_block(s) if isinstance(s, dict) else None
+        if block is not None:
+            s = dict(s, data=flowscenarios.checked_block(json.loads(json.dumps(block)), reg, s.get("written"), report))
+        sections.append(s)
+    return dict(data, sections=sections)
 
 
 def section_block(section):
@@ -899,6 +926,33 @@ def stage_status(status, name):
     return next((s.get("status") for s in status.get("stages") or [] if s.get("name") == name), None)
 
 
+SHOT_OF = re.compile(r"(?:.*/)?([TX]\d+)-")
+
+
+def shot_links(item):
+    """[(scenario id, path)] for each of a walkthrough item's screenshots named after the test that took it."""
+    out = []
+    for sh in item.get("shots") or []:
+        path = str((sh or {}).get("shot") or "") if isinstance(sh, dict) else ""
+        m = SHOT_OF.match(path)
+        if m:
+            out.append((m.group(1), path))
+    return out
+
+
+def shot_holds(task_dir, registry, sid, path):
+    """Whether a screenshot named after scenario `sid` is of the scenario the id means now (lib/flowscenarios.py
+    media_holds, by the file's own time); an id the registry does not know has had no other meaning."""
+    entry = ((registry or {}).get("items") or {}).get(sid)
+    if entry is None:
+        return True
+    try:
+        made = (Path(task_dir) / path).stat().st_mtime
+    except OSError:
+        made = None
+    return flowscenarios.media_holds(entry, made)
+
+
 def build_behaviours(task_dir, status, walk):
     """The card's behaviours, in reading order: the plan's intended ones, the walkthrough's built ones, and the
     findings that threaten one. Each keeps internal links (`_scenarios`, `_section`) for the evidence."""
@@ -950,6 +1004,7 @@ def build_behaviours(task_dir, status, walk):
              "_scenarios": [sid], "_section": None})
 
     sections = {s.get("id"): s for s in walk.get("sections") or [] if isinstance(s, dict)}
+    registry = card_registry(task_dir)
     contracts = {str(c["id"]): ids(c.get("criteria")) for c in (section_block(sections.get("surface") or {}) or {})
                  .get("contracts") or [] if isinstance(c, dict) and c.get("id")}
     for key, field, question, statement, before, after in BUILT:
@@ -968,9 +1023,9 @@ def build_behaviours(task_dir, status, walk):
             # its one `scenario`.
             linked = ids(evidence.get("scenarios")) + ids(item.get("scenarios")) + (
                 [str(item["scenario"])] if item.get("scenario") else [])
-            # A screen's screenshots from the test pass are named after the scenario that took them (T1-2-saved.png).
-            linked += [m.group(1) for m in (re.match(r"(?:.*/)?([TX]\d+)-", str((sh or {}).get("shot") or ""))
-                                            for sh in item.get("shots") or [] if isinstance(sh, dict)) if m]
+            # A screen's screenshots from the test pass are named after the scenario that took them (T1-2-saved.png):
+            # one taken before the id took the meaning it has now is of an earlier scenario (media_holds).
+            linked += [sid for sid, path in shot_links(item) if shot_holds(task_dir, registry, sid, path)]
             if field in UNDERNEATH:
                 # A route is about the criteria of the contract that shows its shapes, when it names none itself.
                 item = dict(item, criteria=ids(item.get("criteria")) or contracts.get(str(item.get("contract")), []))

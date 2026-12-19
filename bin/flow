@@ -1167,12 +1167,23 @@ def test_extras(data, kind):
     return list(kept.values())
 
 
-def merge_test_extras(old, new):
+def merge_test_extras(old, new, moved=()):
     """`logins` and `values` from an earlier report and a rerun of some of its scenarios: the union, a rerun's entry
-    replacing the earlier one with the same key in its place. A kind that neither report has stays out."""
+    replacing the earlier one with the same key in its place. A kind that neither report has stays out. `moved`: the
+    ids the rerun gave another scenario (lib/flowscenarios.py same_scenario), so an earlier entry's link to one is to a
+    test no longer on the card: a value forgets it (`used_in`), and a login made by it (`made_by`, which every login
+    names) goes with it, rather than reading as made by the test that has the id now."""
+    moved = set(moved or ())
     merged = {}
     for kind, (_, _, key) in TEST_EXTRAS.items():
-        rows = {tuple(e[f] for f in key): e for e in test_extras(old, kind)}
+        earlier = []
+        for e in test_extras(old, kind):
+            if kind == "logins" and e["made_by"] in moved:
+                continue
+            if kind == "values" and "used_in" in e:
+                e = dict(e, used_in=[i for i in e["used_in"] if i not in moved])
+            earlier.append(e)
+        rows = {tuple(e[f] for f in key): e for e in earlier}
         rows.update((tuple(e[f] for f in key), e) for e in test_extras(new, kind))
         if rows:
             merged[kind] = list(rows.values())
@@ -18965,6 +18976,11 @@ def merge_test_report(t, new, only, kept=None, since=None):
         old = last_json(old_path) if old_path.exists() else {}
     except FlowError:
         old = {}
+    # A rerun id that now names another scenario than the one the registry knows: earlier links to it are not to it.
+    fs = scenarios_lib()
+    known = fs.registry(t.dir).get("items") or {}
+    moved = {i for i, sc in rerun.items() if i in known and not known[i].get("fixed") and known[i].get("name")
+             and isinstance(sc, dict) and sc.get("name") and not fs.same_scenario(known[i], sc)}
     scenarios = []
     for sc in old.get("scenarios") or []:
         scenarios.append(rerun.pop(sc.get("id"), sc) if isinstance(sc, dict) else sc)
@@ -18973,7 +18989,7 @@ def merge_test_report(t, new, only, kept=None, since=None):
     still = [{"id": i, "why": w} for i, w in kept.items()] if kept is not None else [
         k for k in old.get("kept") or [] if isinstance(k, dict) and k.get("id") not in only]
     data = dict({k: v for k, v in old.items() if k not in TEST_EXTRAS and k != "kept"}, report="test-report",
-                scenarios=scenarios, **dict(merge_test_extras(old, fresh), **({"kept": still} if still else {})))
+                scenarios=scenarios, **dict(merge_test_extras(old, fresh, moved), **({"kept": still} if still else {})))
     block = re.compile(r"^```json[^\n]*\n.*?\n```\s*$", re.S | re.M)
     head = block.split(old_path.read_text())[0].rstrip() if old_path.exists() else "# Test report"
     body = block.split(new.read_text())[0].strip()
@@ -21769,9 +21785,14 @@ def kept_failures(t, leads=None):
         return {}
     fc, out = carry_lib(), {}
     leads = test_leads(t) if leads is None else leads
+    # An id the card's tests gave another scenario since (lib/flowscenarios.py registry): a point that named it by its
+    # earlier meaning is not this scenario's.
+    items = scenarios_lib().registry(t.dir).get("items") or {}
     for f in findings:
-        p = fc.answer_of("test", {"id": f["scenario"], "name": f.get("scenario_name")}, points, keys=keys,
-                         leads=leads)
+        entry = items.get(str(f["scenario"])) or {}
+        renumbered = int(entry.get("epoch") or 1) > 1 and not entry.get("fixed")
+        p = fc.answer_of("test", dict({"id": f["scenario"], "name": f.get("scenario_name")},
+                                      **({"renumbered": True} if renumbered else {})), points, keys=keys, leads=leads)
         if p:
             out[f["scenario"]] = "%s (%s)" % (p.get("id"), p.get("decision"))
     return out

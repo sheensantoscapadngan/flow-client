@@ -7,6 +7,7 @@ words, the pass's input, parsing an answer, keeping it per scenario as reported,
 test saw. The cli part runs `flow test` on a real card with tests/fake_agent.py, whose report says what one test saw
 in shorthand: the background pass says it plainly once, and a rerun asks nothing.
 """
+import glob
 import json
 import os
 import sys
@@ -85,6 +86,13 @@ def record_test():
           "after it, the plain words lead and the test's own stay beside them (%r)" % ev["test:T1"]["saw_plain"])
 
 
+def running_plain(task):
+    """Whether a background `flow record --plain` (bin/flow plain_later) has not finished: its log is made before it
+    starts, and its last line says how many tests it put into plain words."""
+    logs = glob.glob(os.path.join(task, "logs", "record-plain-*.log"))
+    return any("into plain words" not in open(f).read() for f in logs)
+
+
 def cli_test():
     print("== cli: a test pass's shorthand is said plainly in the background, once")
     e = rt.Env("plain-cli")
@@ -92,16 +100,20 @@ def cli_test():
     e.run("approve")
     task = os.path.join(e.work, "ACME-9")
     fields = json.dumps({"actual": TERSE})
+    # The build's own test pass names the changed parts in a pass of its own (lib/flowpage.py pending): count from
+    # here.
+    rt.wait_for(lambda: not running_plain(task), 60)
+    n0 = e.n("plain-words")
     e.run("test", env={"FAKE_T2_FIELDS": fields, "FAKE_PLAIN": "1"})
     kept = os.path.join(task, fp.FILE)
-    ok = rt.wait_for(lambda: os.path.exists(kept), 60)
-    check(ok and e.n("plain-words") == 1, "the test's shorthand went to one pass after the test pass")
+    ok = rt.wait_for(lambda: os.path.exists(kept) and e.n("plain-words") > n0, 60)
+    check(ok and e.n("plain-words") == n0 + 1, "the test's shorthand went to one pass after the test pass")
     given = json.load(open(e.count + "/plain-words-given.json")) if ok else {"scenarios": []}
     check([s["id"] for s in given["scenarios"]] == ["T2"], "only the test that wrote shorthand was asked about")
     words = list(fp.kept(task).values())
     check(len(words) == 1 and words[0]["seen"].startswith("The sync fetched"), "its plain words are kept")
     out = e.run("record", "--plain", env={"FAKE_PLAIN": "1"}).stdout
-    check("Put 0 tests' words into plain words" in out and e.n("plain-words") == 1,
+    check("Put 0 tests' words into plain words" in out and e.n("plain-words") == n0 + 1,
           "running it again asks nothing: the words are kept")
 
 
@@ -116,11 +128,13 @@ def captions_cli_test():
     answer = {"captions": [{"id": "T2/c1", "caption": "The sync never tried the overdue order again in six runs"},
                            {"id": "T7/c1", "caption": "Not asked"}],
               "rows": [{"title": "A row the pass made up"}], "headline": "Overdue orders are retried by the sync"}
+    rt.wait_for(lambda: not running_plain(task), 60)
+    n0 = e.n("plain-words")
     e.run("test", env={"FAKE_T2_FIELDS": fields, "FAKE_CAPTIONS": json.dumps(answer)})
     kept = os.path.join(task, fp.CAPTIONS)
-    ok = rt.wait_for(lambda: os.path.exists(kept), 60)
+    ok = rt.wait_for(lambda: os.path.exists(kept) and e.n("plain-words") > n0 and not running_plain(task), 60)
     given = json.load(open(e.count + "/plain-words-given.json")) if ok else {}
-    check(ok and e.n("plain-words") == 1 and [c["id"] for c in given.get("cases") or []] == ["T2/c1"]
+    check(ok and e.n("plain-words") == n0 + 1 and [c["id"] for c in given.get("cases") or []] == ["T2/c1"]
           and given.get("headline"),
           "after the test pass, one pass is asked for the failing check's caption and the headline (%r)"
           % [c["id"] for c in given.get("cases") or []])
@@ -140,7 +154,7 @@ def captions_cli_test():
     check("Doesn't work:" in text and "The sync never tried the overdue order again in six runs" in text
           and "T2" not in text, "`flow record --page` says the page in plain lines, without ids:\n%s" % text)
     e.run("record", "--plain", env={"FAKE_CAPTIONS": json.dumps(answer)})
-    check(e.n("plain-words") == 1, "running it again asks nothing: the captions are kept")
+    check(e.n("plain-words") == n0 + 1, "running it again asks nothing: the captions are kept")
 
 
 def main():

@@ -1258,6 +1258,23 @@ def test_extras_test():
     report("test-report.md", [{"id": "T2", "result": "fail"}])
     new = report("pending-report.md", [{"id": "T2", "result": "pass"}])
     check("logins" not in flow.merge_test_report(t, new, ["T2"])[0], "with none on either side, none are added")
+    # A rerun that gives an id to another scenario: what the earlier report linked to that id was another test's.
+    report("test-report.md", [{"id": "T1", "name": "Members can export the list", "result": "pass"},
+                              {"id": "T3", "name": "An invite code works once", "result": "pass"}],
+           logins=[login, other], values=[{"label": "Invite code", "value": "111111", "used_in": ["T1", "T3"]}])
+    (t.dir / "scenarios.json").unlink(missing_ok=True)
+    new = report("pending-report.md", [{"id": "T3", "name": "The CSV has one column per field", "result": "pass"}])
+    data, _ = flow.merge_test_report(t, new, ["T3"])
+    check([l["user"] for l in data["logins"]] == ["flow-test-admin@example.com"]
+          and data["values"][0]["used_in"] == ["T1"],
+          "a rerun that gives an id to another scenario drops the login the earlier one made and forgets it in the "
+          "values it used (%r)" % data)
+    report("test-report.md", [{"id": "T3", "name": "An invite code works once", "result": "pass"}],
+           logins=[other], values=[{"label": "Invite code", "value": "111111", "used_in": ["T3"]}])
+    new = report("pending-report.md", [{"id": "T3", "name": "An invite code works once", "result": "fail"}])
+    data, _ = flow.merge_test_report(t, new, ["T3"])
+    check(data["logins"] == [other] and data["values"][0]["used_in"] == ["T3"],
+          "a rerun of the same scenario keeps them")
 
 
 def decide_stale_test_finding_test():

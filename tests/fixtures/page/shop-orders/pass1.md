@@ -12,7 +12,7 @@ Invented: acme's shop, search your orders ten at a time.
    "via": "ui",
    "did": "Orders page, typed lamp in the search box and pressed Enter",
    "expected": "only orders whose note says lamp, under a heading Results for lamp",
-   "actual": "orders 42, 38 and 31 listed under Results for lamp",
+   "actual": "the ten newest of 20 lamp orders, 42 down to 24, listed under Results for lamp",
    "result": "pass"
   },
   {
