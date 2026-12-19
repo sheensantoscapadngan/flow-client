@@ -481,6 +481,22 @@ is the one table of what each input got before and gets now: link to it rather t
    **exception to the pattern** so the reviewer can judge it. This is the table a reviewer uses to
    call out a wrong pattern, so include reuse of shared modules (approvals, alerting, object storage,
    the event outbox, a shared client) and anything done differently from the nearest sibling.
+   - **A row is a choice between two answers that would both work.** Code that is simply wrong is not
+     a choice, even when it can be put as one ("compare dates before the end date, instead of up to
+     the end of it" when orders on the last day go missing): it is a fault. Leave it out of the table.
+     Say what happens in the journey it breaks and mark that journey `fault: true` (see "Mark an item
+     that states a fault"), so it reaches the person as a point worth raising, never as a choice
+     someone made.
+   - **A choice the person already made is that decision, not a new one.** Your prompt may list what
+     the person already answered on this change, each with its id. A row that says one of those again,
+     in any words, names it in its JSON row: `"settles": "<id>"`. A row whose code goes the other way
+     from one names it in `"against": "<id>"`, and its Choice says what the code does. Either way the
+     row is the person's decision seen in the code, and Flow shows it once, as theirs; the table names
+     the decision in words, never by its id.
+   - **A row says what someone would see only when someone could.** Give it `expect` when a person
+     using the product could tell which answer was taken, written as a plan's expectations are:
+     `[{"what": "<what they would see>", "via": "test|screen|timing|mock|output"}]`. A choice only the
+     code shows (where a check lives, which module holds it) has no `expect`.
 4. `### What it commits us to`: short bullets on internal commitments other code must now respect: a
    new table or column, data stored in a new form, a new concept. Leave it out when there are none.
    Invariants and guarantees ("a reconnect always beats a racing refresh") are rules: they live in
@@ -499,7 +515,12 @@ choice is in this change, as `path:line` or `path:start-end` of the changed file
 reviewer reads to see it, not the whole file); `precedent_code` is where the existing code it copies
 is, at its lines on the branch. The app opens each beside the choice, so a reviewer sees the choice in
 the code and the code it follows. Leave either out (or empty) when there is nothing to point at, such
-as a new pattern.
+as a new pattern. `settles`, `against` and `expect` are there only when the row has them, as Decisions
+says:
+
+```json
+{"id": "DC2", "choice": "Search orders on the server", "instead_of": "Filtering them in the browser", "why": "a shop can have more orders than a page holds", "precedent": "the customers search does the same", "about": ["J2"], "code": ["src/orders/search.js:40-58"], "settles": "plan:Q1", "expect": [{"what": "A search finds an order from last year that is not on the first page", "via": "test"}]}
+```
 
 ## Rules
 
@@ -879,7 +900,9 @@ the part left something out until the code shows it did not.
      visual's title and the fix naming the visual that would answer it (a before/after table, runs on
      a timeline, a decision tree).
    - **Risk rows:** each answer holds, and no row is silent or answered without evidence.
-   - **Decisions:** the alternative was a real option and the reason matches what the code does.
+   - **Decisions:** the alternative was a real option and the reason matches what the code does. A
+     row whose other answer is only the code working as it should is a fault, not a choice: `wrong`,
+     with the fix to take it out of Decisions and mark the journey it breaks `fault: true`.
    - **Database and routes:** every migration, schema change, and new kind of stored data in the diff
      is in the At a glance Database line and in What changed underneath, with the right types,
      defaults, and effect on existing rows, and every route the diff adds, changes or removes is in

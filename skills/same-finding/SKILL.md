@@ -1,6 +1,6 @@
 ---
 name: same-finding
-description: Say which of a review's later findings (a follow-up round's, or ones that turned up after the review was posted) make the same point as a finding the reviewer already decided or posted, so the earlier decision stands and the person is not asked again. Unattended, cheap, and read-only. Used by flow after a test pass, a review, or a follow-up round on someone else's PR (`flow findings --same-as`). In problems mode, says which failures a test saw are one problem, for the evidence page (`flow record --plain`).
+description: Say which of a review's later findings (a follow-up round's, or ones that turned up after the review was posted) make the same point as a finding the reviewer already decided or posted, so the earlier decision stands and the person is not asked again. Unattended, cheap, and read-only. Used by flow after a test pass, a review, or a follow-up round on someone else's PR (`flow findings --same-as`). In problems mode, says which failures a test saw are one problem, for the evidence page; in decisions mode, which of a change's decisions are one decision said twice and which answer the same question differently, so each decision is listed once (`flow record --plain`).
 ---
 
 # Find later findings that restate earlier ones
@@ -70,3 +70,49 @@ End your final message with one JSON block and nothing after it:
 
 Each group lists two or more member keys exactly as given, each key in one group at most. A failure
 that is a problem of its own is in no group. Give `{"groups": []}` when none are one.
+
+## Decisions mode
+
+When your prompt says "Decisions mode", the file holds decisions on one change, not findings. The
+same decision often arrives from several places: the person answered a question in the plan, the
+walkthrough described the code that follows it, and a later chat said it again in other words. Shown
+three times, it reads as three decisions, and the person cannot tell which one is theirs. You say
+which of them are one decision, so each is listed once.
+
+**Writing:** write everything a person reads by flow's writing rules: `writing-rules.md` in the `skills` folder above this skill's folder (flow's `skills/writing-rules.md`). It covers short sentences with one fact each, the active voice, one word for one thing, and no code or ids in plain text.
+
+The file holds:
+
+- `decisions`: each with its `id`, the `question` it answers, what was `chosen`, `why`, `by` (`person`
+  when the person made it, `flow` when Flow made it while building, `author` when the PR's author made
+  it on someone else's PR), `about` (the statements of the behaviours it is about) and `code` (where it
+  is in the code, as `path:line`, when known).
+- `pairs`: the pairs to judge, each as `a` and `b`, two ids from `decisions`. Flow has already put
+  together the decisions its links and their words show to be one; these are the pairs left apart that
+  share a behaviour or a file.
+
+The idea of "the same" here, put as one question: **if one answer settles both, they are one
+decision; if they answer the same question differently, they disagree.**
+
+- `decision`: one answer settles both, however differently they are worded, and whoever made them. "Run
+  the order search on the server" and "Filter orders in the database query" are one decision when the
+  second is how the first is done.
+- `disagree`: they answer the same question, and the answers cannot both hold ("links expire after 7
+  days" and "links never expire"). The person is asked which stands.
+- `different`: they answer different questions, even about the same screen, behaviour or file, or one
+  only adds a detail the other leaves open.
+
+When in doubt, they are `different`: a missed pair costs the person one more line in the record,
+while a wrong `decision` hides a choice under another's title and a wrong `disagree` asks them about
+nothing. Judge only from the file. Do not read code, run anything, or edit anything.
+
+End your final message with one JSON block and nothing after it:
+
+```json
+{"pairs": [{"a": "plan:Q1", "b": "walkthrough:DC1", "same": "decision", "why": "Both decide that the order search runs on the server."}, {"a": "rec:2", "b": "walkthrough:DC3", "same": "disagree", "why": "One says download links expire after 7 days, the other that they never expire."}, {"a": "rec:3", "b": "deviation:1", "same": "different"}]}
+```
+
+One entry per pair given, with `a` and `b` exactly as given and `same` one of `decision`, `disagree`
+or `different`. `why` says in one plain sentence what both settle, or what cannot both hold. For
+`disagree` the person reads it as it is, beside the two decisions: name the behaviour in words, never
+a decision by its id or any other internal name (the writing rules' "Ids stay in Flow's files").

@@ -1168,6 +1168,34 @@ def fake_claude():
                for f in given["failures"]] if os.environ.get("FAKE_EXPLAIN") == "1" else []
         print("Explained.\n\n```json\n%s\n```" % json.dumps({"explanations": out}))
         return
+    # ---- Decisions shown by what needs attention (0.5.1): the stand-ins for the second look and the same-decision pass.
+    if "-p" in args and "skills/second-look/SKILL.md" in prompt:
+        # skills/second-look: one verdict per choice given (`The choices: <file>. `). By default a behaviour choice is
+        # one someone would see and a build choice is not; FAKE_SECOND_LOOK is a JSON map of a choice's id to the
+        # fields its verdict says instead, and FAKE_SECOND_LOOK=fail makes the pass fail.
+        bump("second-look")
+        if os.environ.get("FAKE_SECOND_LOOK") == "fail":
+            sys.exit(1)
+        given = json.load(open(re.search(r"The choices: (\S+?)\. ", prompt).group(1)))
+        open(os.path.join(C, "second-look-given.json"), "w").write(json.dumps(given))
+        want = json.loads(os.environ.get("FAKE_SECOND_LOOK") or "{}")
+        print("Judged.\n\n```json\n%s\n```" % json.dumps({"choices": [dict({
+            "id": c["id"], "sees": c.get("kind") == "behaviour", "costly": False, "contested": False,
+            "effect": "Someone using the shop would get %s, not %s." % (c.get("choice"), c.get("instead"))},
+            **want.get(c["id"], {})) for c in given.get("choices") or []]}))
+        return
+    if "-p" in args and "skills/same-finding/SKILL.md" in prompt and "The decisions: " in prompt:
+        # skills/same-finding, decisions mode: one answer per pair given (`The decisions: <file>. `). FAKE_SAME_DECISION
+        # is a JSON map of "a|b" to `decision` or `disagree`; every other pair is `different`.
+        bump("same-decision")
+        given = json.load(open(re.search(r"The decisions: (\S+?)\. ", prompt).group(1)))
+        open(os.path.join(C, "same-decision-given.json"), "w").write(json.dumps(given))
+        want = json.loads(os.environ.get("FAKE_SAME_DECISION") or "{}")
+        print("Compared.\n\n```json\n%s\n```" % json.dumps({"pairs": [
+            dict({"a": p["a"], "b": p["b"], "same": want.get("%s|%s" % (p["a"], p["b"]), "different")},
+                 **({"why": "Both settle where the order search runs."}
+                    if "%s|%s" % (p["a"], p["b"]) in want else {})) for p in given.get("pairs") or []]}))
+        return
     if "-p" in args and "skills/same-finding/SKILL.md" in prompt and "The failures: " in prompt:
         # The fold pass's problems mode (flow record --plain): FAKE_SAME_PROBLEM is a JSON list of groups of member
         # keys; nothing is folded without it.
@@ -2038,6 +2066,19 @@ def fake_exec(out):
                     "screen": "S1", "state": "before"} for s in shots if "-before-" in s]
         open(out, "w").write(json.dumps({"illustrations": placed}) + "\n")
         return
+    # ---- Decisions shown by what needs attention (0.5.1): How it works is given what the person already decided. Its
+    # prompt is kept (doc-flows-prompt); with FAKE_DOC_SETTLES (`settles` or `against`) its Decisions row names the
+    # first decision it was given in that field.
+    if skill == "walkthrough-doc" and "Part: the flows section," in prompt:
+        open(os.path.join(C, "doc-flows-prompt"), "w").write(prompt)
+        named = re.search(r"each under its id: ([\w:#-]+) ", prompt)
+        if os.environ.get("FAKE_DOC_SETTLES") and named:
+            bump("doc-flows")
+            block = json.loads(json.dumps(PART_DATA["flows"]))
+            block["decisions"][0][os.environ["FAKE_DOC_SETTLES"]] = named.group(1)
+            open(out, "w").write("<part>\n### About flows\n\nThe flows section.\n\n```json\n%s\n```\n</part>\n"
+                                 % json.dumps(block))
+            return
     if skill == "walkthrough-doc":
         section = re.search(r"Part: the (\w+) section,", prompt)
         part = ("outline" if "Part: the outline" in prompt else "overview" if "Part: the overview" in prompt
