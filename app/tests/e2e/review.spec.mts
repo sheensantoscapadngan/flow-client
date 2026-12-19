@@ -411,6 +411,11 @@ test('comments: edit a draft, then post each one by itself, at once', async () =
   for (const i of [0, 1, 2]) await expect(drafts.nth(i).getByTestId('draft-post')).toBeEnabled()
   await expect(page.getByTestId('post-button')).toHaveCount(0)
   await expect(page.getByTestId('post-progress')).toHaveCount(0)
+  // Posting several at once is opt-in: a checkbox on each, Select all, and nothing picked until the person picks.
+  await expect(drafts.getByTestId('draft-pick')).toHaveCount(3)
+  for (const i of [0, 1, 2]) await expect(drafts.nth(i).getByTestId('draft-pick')).not.toBeChecked()
+  await expect(page.getByTestId('pick-all')).not.toBeChecked()
+  await expect(page.getByTestId('post-picked')).toHaveCount(0)
   await expect(page.getByTestId('next-secondary')).toHaveCount(0)
   // Before the review is up there are no threads with the author yet.
   await expect(page.getByTestId('threads-part')).toHaveCount(0)
@@ -465,14 +470,60 @@ test('comments: edit a draft, then post each one by itself, at once', async () =
   await expect(drafts.nth(1).getByTestId('draft-post-retry')).toHaveText('Try again')
   await expect(drafts.nth(1)).toHaveAttribute('data-posted', 'false')
   await page.screenshot({ path: join(shots, 'r8-post-failed.png') })
-  await drafts.nth(1).getByTestId('draft-post').click()
-  await expect(drafts.nth(1)).toHaveAttribute('data-posted', 'true')
-  await expect(drafts.nth(1).getByTestId('draft-post-error')).toHaveCount(0)
-  await drafts.nth(2).getByTestId('draft-post').click()
-  await expect(drafts.nth(2)).toHaveAttribute('data-posted', 'true')
-  // Each went up by itself, as its own review.
-  const posts = await app.evaluate(() => (globalThis as unknown as G).__flowCommentPosts ?? [])
-  expect(posts.map((p) => p.length)).toEqual([1, 1, 1])
+
+  // The two left, picked and posted together: one Post names them, one confirm sends them as one review. A posted
+  // comment has no checkbox; Cancel posts nothing and keeps the pick.
+  const posts = () => app.evaluate(() => ((globalThis as unknown as G).__flowCommentPosts ?? []).map((p) => p.length))
+  await expect(drafts.first().getByTestId('draft-pick')).toHaveCount(0)
+  await drafts.nth(1).getByTestId('draft-pick').check()
+  await expect(page.getByTestId('post-picked')).toHaveText('Post 1 comment')
+  await drafts.nth(2).getByTestId('draft-pick').check()
+  await expect(page.getByTestId('pick-all')).toBeChecked()
+  await expect(page.getByTestId('post-picked')).toHaveText('Post 2 comments')
+  // Each one's own Post is still there, as it was.
+  for (const i of [1, 2]) await expect(drafts.nth(i).getByTestId('draft-post')).toBeEnabled()
+  await page.getByTestId('post-picked').click()
+  await expect(page.getByTestId('post-picked-confirm')).toContainText('Post 2 comments to the PR as one review?')
+  await page.getByTestId('post-picked-confirm').getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByTestId('post-picked-confirm')).toHaveCount(0)
+  expect(await posts()).toEqual([1])
+  for (const i of [1, 2]) await expect(drafts.nth(i).getByTestId('draft-pick')).toBeChecked()
+
+  // GitHub refusing the review: why, on each of the two, and both stay picked.
+  await app.evaluate(() => {
+    ;(globalThis as unknown as G).__flowPostFail = 'GitHub did not accept the review: the pull request is locked.'
+  })
+  await page.getByTestId('post-picked').click()
+  await page.getByTestId('post-picked-confirm-ok').click()
+  for (const i of [1, 2]) {
+    await expect(drafts.nth(i).getByTestId('draft-post-why')).toHaveText("Couldn't post it: GitHub did not accept the review: the pull request is locked.")
+    await expect(drafts.nth(i).getByTestId('draft-pick')).toBeChecked()
+    await expect(drafts.nth(i)).toHaveAttribute('data-posted', 'false')
+  }
+  expect(await posts()).toEqual([1])
+
+  // Posted again: each shows going up the moment Post is confirmed, then Posted with its link, in one review.
+  await app.evaluate(() => {
+    const g = globalThis as unknown as G
+    g.__flowPostGate = new Promise<void>((done) => (g.__flowPostOpen = done))
+  })
+  await page.getByTestId('post-picked').click()
+  await page.getByTestId('post-picked-confirm-ok').click()
+  for (const i of [1, 2]) await expect(drafts.nth(i).getByTestId('draft-post')).toHaveAttribute('aria-busy', 'true', { timeout: 1000 })
+  await expect(page.getByTestId('post-picked')).toHaveCount(0)
+  await app.evaluate(() => {
+    const g = globalThis as unknown as G
+    g.__flowPostGate = undefined
+    g.__flowPostOpen?.()
+  })
+  for (const i of [1, 2]) {
+    await expect(drafts.nth(i)).toHaveAttribute('data-posted', 'true')
+    await expect(drafts.nth(i).getByTestId('draft-post-error')).toHaveCount(0)
+    await expect(drafts.nth(i).getByTestId('draft-posted-link')).toBeVisible()
+  }
+  // The first by itself, the other two together: two reviews.
+  expect(await posts()).toEqual([1, 2])
+  await expect(page.getByTestId('pick-row')).toHaveCount(0)
 
   // The last one up: the review waits on the author.
   await expect(page.getByTestId('next-says')).toHaveText('Waiting on teammate. Flow says when they push or reply.', { timeout: 5000 })
@@ -507,6 +558,69 @@ test('follow-up: Review what changed once the author pushed; each comment says w
   await threads.first().getByTestId('thread-where').click()
   // A comment opens its thread on GitHub.
   expect((await opened()).at(-1)).toBe('https://github.com/acme/app/pull/21#discussion_r100')
+})
+
+test('after a round: the new comment and two replies, picked, go up from one confirm', async () => {
+  type G = { __flowPostGate?: Promise<void>; __flowPostOpen?: () => void; __flowCommentPosts?: string[][][]; __flowRoundPosts?: { id: string }[][] }
+  // The round's new finding, kept as a comment: Flow drafts it, above the threads.
+  await page.getByTestId('tab-comments').click()
+  await page.getByTestId('round-findings-go').click()
+  const row = page.locator('[data-testid=findings-needs] [data-testid=findings-round][data-round="2"]').getByTestId('finding-row')
+  await row.getByTestId('finding-comment').click()
+  await row.getByTestId('finding-choose-go').click()
+  await expect(page.getByTestId('findings-needs-none')).toBeVisible()
+  await page.getByTestId('tab-comments').click()
+  const draft = page.getByTestId('to-post').getByTestId('draft')
+  await expect(draft).toHaveCount(1, { timeout: 10_000 })
+  const threads = page.getByTestId('thread')
+
+  // Nothing picked: each item has its checkbox and its own Post, and no Post for several shows.
+  await expect(draft.getByTestId('draft-pick')).not.toBeChecked()
+  await expect(threads.getByTestId('reply-pick')).toHaveCount(3)
+  await expect(page.getByTestId('post-picked')).toHaveCount(0)
+  // Select all, then leave one reply out (by keyboard: a real checkbox).
+  await page.getByTestId('pick-all').check()
+  await expect(page.getByTestId('post-picked')).toHaveText('Post 1 comment and 3 replies')
+  await threads.nth(2).getByTestId('reply-pick').focus()
+  await page.keyboard.press('Space')
+  await expect(threads.nth(2).getByTestId('reply-pick')).not.toBeChecked()
+  await expect(page.getByTestId('pick-all')).not.toBeChecked()
+  await expect(page.getByTestId('post-picked')).toHaveText('Post 1 comment and 2 replies')
+
+  const before = await app.evaluate(() => ((globalThis as unknown as G).__flowCommentPosts ?? []).length)
+  await app.evaluate(() => {
+    const g = globalThis as unknown as G
+    g.__flowPostGate = new Promise<void>((done) => (g.__flowPostOpen = done))
+  })
+  await page.getByTestId('post-picked').click()
+  await expect(page.getByTestId('post-picked-confirm')).toContainText('Post 1 comment and 2 replies to the PR?')
+  await page.getByTestId('post-picked-confirm-ok').click()
+  // Going up from the click, each where it is.
+  await expect(draft.getByTestId('draft-post')).toHaveAttribute('aria-busy', 'true', { timeout: 1000 })
+  for (const i of [0, 1]) await expect(threads.nth(i).getByTestId('reply-going')).toHaveText('· Posting…', { timeout: 1000 })
+  await expect(threads.nth(2).getByTestId('reply-post')).toBeEnabled()
+  await app.evaluate(() => {
+    const g = globalThis as unknown as G
+    g.__flowPostGate = undefined
+    g.__flowPostOpen?.()
+  })
+  await expect(draft).toHaveAttribute('data-posted', 'true')
+  for (const i of [0, 1]) await expect(threads.nth(i).getByTestId('reply-done')).toHaveAttribute('data-done', 'posted')
+  // One comments call with the comment, one replies call with both replies.
+  const sent = await app.evaluate(() => {
+    const g = globalThis as unknown as G
+    return { comments: g.__flowCommentPosts ?? [], replies: (g.__flowRoundPosts ?? []).map((p) => p.map((r) => r.id)) }
+  })
+  expect(sent.comments.length).toBe(before + 1)
+  expect(sent.comments.at(-1)).toEqual([['D1']])
+  expect(sent.replies).toEqual([['BUG-1', 'CDX-1']])
+
+  // The reply left out is still there to post by itself, unpicked.
+  await expect(threads.nth(2).getByTestId('reply-pick')).not.toBeChecked()
+  await expect(page.getByTestId('post-picked')).toHaveCount(0)
+  await threads.nth(2).getByTestId('reply-post').click()
+  await expect(threads.nth(2).getByTestId('reply-done')).toHaveAttribute('data-done', 'posted')
+  expect(await app.evaluate(() => ((globalThis as unknown as G).__flowRoundPosts ?? []).map((p) => p.map((r) => r.id)))).toEqual([['BUG-1', 'CDX-1'], ['IMP-1']])
 })
 
 test('a new review from the waiting list starts and lands ready to read', async () => {

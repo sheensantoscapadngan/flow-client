@@ -4487,6 +4487,20 @@ again ("Flow is drafting that comment again; post it once the new draft is in").
 and two posts never go up at once ("another comment or reply is going up now"). Comment on all N clear defects
 (section 32) posts its comments together, as one review, once Flow has drafted them all, with no other click.
 
+**Several at once, when you pick them.** Each drafted comment and drafted reply whose own Post can go up now
+has a checkbox, and Select all sits above them; nothing is picked until the person picks it, so with nothing picked
+the tab reads as before. Once something is picked, one button names exactly what goes up ("Post 3 comments", "Post 2
+comments and 1 reply", "Post 1 reply"), and one confirm says it again ("Post 3 comments to the PR as one review?",
+Post or Cancel). Post sends the picked comments in one `comments/post {drafts}` call, as one review, and the picked
+replies in one `followup/replies` call. Each item shows the post as its own Post would: going up at once, then Posted
+with its link, or why it did not go up with Try again. A review goes up whole or not at all, so a refused one says
+why on each of its comments, and Try again sends them together again; the replies go up one after another and stop
+at the first GitHub refuses, so only that reply says why, and its Try again sends it alone. What failed stays picked.
+An item that can no longer go up (posted, being drafted again, the review moved on) leaves the pick, and editing an
+item takes it out until it is picked again. Every item keeps its own Post. It is opt-in, never a queue: the person
+still goes through the items one at a time, and picking is for when they already know what they want to send.
+(`CommentsPanel`, `usePosting`; the words are `postPickedLabel` and `postPickedAsk`, shared/review.ts.)
+
 **Links to code are permalinks.** A drafted comment's link to the code names the PR's head commit
 (`https://github.com/o/r/blob/<sha>/<path>#L<line>`): the drafting prompt asks for that form, and bin/flow
 `fill_blob_links` fills any `blob//` left without the commit, when drafted and when posted (a reply's too). The app

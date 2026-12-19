@@ -79,6 +79,39 @@ export function togetherReady(v: Pick<ReviewView, 'drafts'>, ids: readonly strin
   return [...new Map(drafts.filter((d): d is Draft => Boolean(d) && !d!.posted).map((d) => [d.n, d])).values()]
 }
 
+/** Whether the review's comments and replies can go up from the Comments tab now: while the review is yours to post,
+ * and after a round, until the author pushes again. */
+export const postingOpen = (v: Pick<ReviewView, 'stage' | 'followup'>): boolean =>
+  (v.stage === 'comments' || v.stage === 'round') && !v.followup.author_pushed
+
+/** A drafted comment whose own Post can go up now (Flow is not drafting it again, and it is not up yet). One going up
+ * at this moment still counts: it stays picked until it is up, and stays picked when it fails. */
+export const draftPostable = (d: Pick<Draft, 'posted' | 'stale'>, open: boolean): boolean => open && !d.stale && !d.posted
+
+/** The picked items still postable, in the order they were picked: an item posted, drafted again or no longer open
+ * leaves the pick. */
+export const keepPicked = (picked: readonly string[], postable: ReadonlySet<string>): string[] => picked.filter((k) => postable.has(k))
+
+const several = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+const pickedWords = (comments: number, replies: number) =>
+  [comments && several(comments, 'comment', 'comments'), replies && several(replies, 'reply', 'replies')].filter(Boolean).join(' and ')
+
+/** The Comments tab's one Post for the items the person picked: "Post 3 comments", "Post 2 comments and 1 reply". */
+export const postPickedLabel = (comments: number, replies: number): string => `Post ${pickedWords(comments, replies)}`
+
+/** The one confirm before the picked items go up: what goes up, and how. The comments go up together as one review; each
+ * reply goes on its own thread. */
+export function postPickedAsk(comments: number, replies: number): { title: string; line: string } {
+  const what = pickedWords(comments, replies)
+  const together = comments > 1 ? 'The comments go up together as one review' : 'The comment goes up as a review'
+  const threads = replies > 1 ? 'each reply on its own thread' : 'the reply on its thread'
+  if (!replies) return comments > 1
+    ? { title: `Post ${what} to the PR as one review?`, line: 'They go up together, each where it was drafted.' }
+    : { title: `Post ${what} to the PR?`, line: 'It goes up as a review of its own.' }
+  if (!comments) return { title: `Post ${what} to the PR?`, line: replies > 1 ? 'Each goes on its own thread.' : 'It goes on its thread.' }
+  return { title: `Post ${what} to the PR?`, line: `${together}, and ${threads}.` }
+}
+
 export function toCommentsPosted(raw: unknown): CommentsPosted {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const list = Array.isArray(r.posted) ? r.posted.filter((p): p is Record<string, unknown> => Boolean(p) && typeof p === 'object') : []

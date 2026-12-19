@@ -10,6 +10,11 @@ import {
   fillBlobLinks,
   toCommentsPosted,
   togetherReady,
+  draftPostable,
+  keepPicked,
+  postingOpen,
+  postPickedAsk,
+  postPickedLabel,
   allKeys,
   autoReviewSoon,
   codeLink,
@@ -294,5 +299,40 @@ describe('posting one comment at a time', () => {
     expect(togetherReady({ drafts: [d(1, ['A']), d(2, ['B'], { stale: true })] }, ['A', 'B'])).toBeNull()
     expect(togetherReady({ drafts: [d(1, ['A', 'B']), d(2, ['C'], { posted: true })] }, ['A', 'B', 'C'])?.map((x) => x.n)).toEqual([1])
     expect(togetherReady({ drafts: [d(1, ['A'], { posted: true })] }, ['A'])).toEqual([])
+  })
+})
+
+describe('posting several picked at once', () => {
+  const followup = { author_pushed: false } as Parameters<typeof postingOpen>[0]['followup']
+  it('posts from the Comments tab only while the review is yours to post, or after a round', () => {
+    expect(postingOpen({ stage: 'comments', followup })).toBe(true)
+    expect(postingOpen({ stage: 'round', followup })).toBe(true)
+    expect(postingOpen({ stage: 'round', followup: { ...followup, author_pushed: true } })).toBe(false)
+    expect(postingOpen({ stage: 'waiting_on_author', followup })).toBe(false)
+    expect(postingOpen({ stage: 'triage', followup })).toBe(false)
+  })
+  it('lets a draft be picked exactly when its own Post can go up', () => {
+    expect(draftPostable({ posted: false }, true)).toBe(true)
+    expect(draftPostable({ posted: false, stale: true }, true)).toBe(false)
+    expect(draftPostable({ posted: true }, true)).toBe(false)
+    expect(draftPostable({ posted: false }, false)).toBe(false)
+  })
+  it('drops from the pick what can no longer go up, keeping the order picked', () => {
+    expect(keepPicked(['B', 'reply:X', 'A'], new Set(['A', 'B', 'C']))).toEqual(['B', 'A'])
+    expect(keepPicked([], new Set(['A']))).toEqual([])
+  })
+  it('names exactly what goes up, singular and plural', () => {
+    expect(postPickedLabel(3, 0)).toBe('Post 3 comments')
+    expect(postPickedLabel(1, 0)).toBe('Post 1 comment')
+    expect(postPickedLabel(2, 1)).toBe('Post 2 comments and 1 reply')
+    expect(postPickedLabel(1, 2)).toBe('Post 1 comment and 2 replies')
+    expect(postPickedLabel(0, 1)).toBe('Post 1 reply')
+  })
+  it('asks once, saying what goes up and how', () => {
+    expect(postPickedAsk(3, 0)).toEqual({ title: 'Post 3 comments to the PR as one review?', line: 'They go up together, each where it was drafted.' })
+    expect(postPickedAsk(1, 0).title).toBe('Post 1 comment to the PR?')
+    expect(postPickedAsk(2, 1)).toEqual({ title: 'Post 2 comments and 1 reply to the PR?', line: 'The comments go up together as one review, and the reply on its thread.' })
+    expect(postPickedAsk(0, 2)).toEqual({ title: 'Post 2 replies to the PR?', line: 'Each goes on its own thread.' })
+    expect(postPickedAsk(1, 2).line).toBe('The comment goes up as a review, and each reply on its own thread.')
   })
 })

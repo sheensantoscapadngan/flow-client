@@ -9,8 +9,13 @@ import {
   codeLink,
   drafting,
   draftsDue,
+  draftPostable,
   draftWork,
   fillBlobLinks,
+  keepPicked,
+  postingOpen,
+  postPickedAsk,
+  postPickedLabel,
   redraftWhy,
   toCommentsPosted,
   type ReviewView
@@ -25,6 +30,8 @@ import { Markdown } from './Markdown'
 import { FileChip } from './panels'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
+import { Checkbox } from '../ui/checkbox'
+import { Confirm } from '../ui/confirm'
 import { cn } from '../ui/cn'
 import { Banner, EmptyState } from '../ui/feedback'
 import { displayTitle } from '../../../shared/display'
@@ -60,6 +67,12 @@ export const draftKey = (d: Pick<Draft, 'ids'>) => [...d.ids].sort().join(',')
  * not go up, said on it, with Try again. */
 type PostState = { busy: true } | { busy: false; error: string; retry: () => void }
 
+/** One drafted reply to post, under its thread's key (`reply:<id>`). */
+export interface ReplyPost {
+  key: string
+  reply: RoundReply
+}
+
 export interface Posting {
   /** By draft (draftKey) or thread (`reply:<id>`). */
   state: Record<string, PostState>
@@ -71,6 +84,8 @@ export interface Posting {
   postDrafts: (drafts: Draft[], key?: string) => void
   /** Posts one reply on a thread after a round (or none: Don't reply), under `reply:<id>`. */
   postReply: (key: string, reply: RoundReply) => void
+  /** Posts these replies at once, in one call, each on its thread. */
+  postReplies: (replies: ReplyPost[]) => void
   /** A Flow too old to post one comment by itself (on another machine) posts every draft together: the drafts it
    * would post, while the person is asked. */
   all: Draft[] | null
@@ -80,25 +95,30 @@ export interface Posting {
 /** Comment on all clear defects' own post: no row shows it, so a failure is a toast with Try again. */
 export const TOGETHER = 'together'
 
+/** A post's request names every item it sends, by key, with spaces between (a key has none). */
+const keysOf = (target: string) => target.split(' ')
+
+/** The thread a replies post stopped on (the engine stops at the first reply GitHub refuses; the ones before it are
+ * up, the ones after it wait), by the post's request. Module-level, as the requests are. */
+const stoppedOn = new Map<string, string>()
+
 /**
- * Posting a review's comments and replies one at a time (design.md section 31): each Post sends its own at once, and
- * none waits for another. A Flow too old to post one comment by itself posts every draft together, as before: then
- * `all` asks first.
+ * Posting a review's comments and replies (design.md section 31): each Post sends its own at once, and none waits for
+ * another. Several picked together go up in one call: the comments as one review, the replies in one post; each item
+ * shows the post's state as its own. A Flow too old to post one comment by itself posts every draft together, as
+ * before: then `all` asks first.
  */
 export function usePosting(task: string, toast: Toast): Posting {
   const { run, all: requests } = useIntent(task, toast)
   const [posted, setPosted] = useState<Record<string, string | null>>({})
   const [all, setAll] = useState<Draft[] | null>(null)
-  const state = useMemo(() => {
-    const m: Record<string, PostState> = {}
-    for (const r of requests) {
-      if (!r.target || (r.kind !== 'post.comments' && r.kind !== 'post.replies')) continue
-      if (r.phase === 'failed') m[r.target] = { busy: false, error: r.line ?? '', retry: r.retry }
-      else if (r.phase !== 'done' && r.phase !== 'not_needed' && r.phase !== 'late') m[r.target] = { busy: true }
-    }
-    return m
-  }, [requests])
-  const postDrafts = (drafts: Draft[], key = drafts.map(draftKey).join(' ')) =>
+  // A new post on an item takes the place of an earlier failed one that sent it with others: that failure's line and
+  // Try again are over for every item it named.
+  const clearFailed = (keys: string[]) => {
+    for (const r of requests) if (r.phase === 'failed' && r.target && keysOf(r.target).some((k) => keys.includes(k))) r.dismiss()
+  }
+  const postDrafts = (drafts: Draft[], key = drafts.map(draftKey).join(' ')) => {
+    if (key !== TOGETHER) clearFailed(keysOf(key))
     void run('post.comments', { drafts: drafts.map((d) => d.ids) }, {
       target: key, line: key !== TOGETHER,
       onAnswer: (a) => {
@@ -108,15 +128,48 @@ export function usePosting(task: string, toast: Toast): Posting {
         setPosted((m) => ({ ...m, ...Object.fromEntries(up.map((p) => [draftKey(p), p.url])) }))
       }
     })
-  const postReply = (key: string, reply: RoundReply) =>
-    void run('post.replies', {}, {
-      target: key, line: true,
+  }
+  const postReplies = (list: ReplyPost[]) => {
+    if (!list.length) return
+    const keys = list.map((x) => x.key)
+    clearFailed(keys)
+    const req = run('post.replies', { replies: list.map((x) => x.reply) }, {
+      target: keys.join(' '), line: true,
       via: async () => {
-        const r = await flow().postReplies(task, [reply])
-        return !r.ok ? r : r.value?.failed ? { ok: false, error: r.value.failed.error } : { ok: true }
+        const r = await flow().postReplies(task, list.map((x) => x.reply))
+        if (!r.ok) return r
+        const failed = r.value?.failed
+        if (!failed) return { ok: true }
+        stoppedOn.set(req.id, `reply:${failed.id}`)
+        return { ok: false, error: failed.error }
       }
     })
-  return { state, busy: Object.values(state).some((x) => x.busy), posted, postDrafts, postReply, all, setAll }
+  }
+  const postReply = (key: string, reply: RoundReply) => postReplies([{ key, reply }])
+  const state = useMemo(() => {
+    const m: Record<string, PostState> = {}
+    for (const r of requests) {
+      if (!r.target || (r.kind !== 'post.comments' && r.kind !== 'post.replies')) continue
+      const keys = keysOf(r.target)
+      if (r.phase === 'failed') {
+        // Comments go up as one review, so all of them failed, and Try again sends them together again. Replies go up
+        // one after another: only the one GitHub refused says why (all of them, when the post itself failed), and its
+        // Try again sends that reply alone, never one that went up before it.
+        const replies = (r.args.replies ?? []) as RoundReply[]
+        const stop = stoppedOn.get(r.id)
+        for (const k of keys) {
+          if (r.kind === 'post.replies' && keys.length > 1) {
+            if (stop && stop !== k) continue
+            const reply = replies.find((x) => `reply:${x.id}` === k)
+            m[k] = { busy: false, error: r.line ?? '', retry: reply ? () => postReply(k, reply) : r.retry }
+          } else m[k] = { busy: false, error: r.line ?? '', retry: r.retry }
+        }
+      } else if (r.phase !== 'done' && r.phase !== 'not_needed' && r.phase !== 'late') for (const k of keys) m[k] = { busy: true }
+    }
+    return m
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requests])
+  return { state, busy: Object.values(state).some((x) => x.busy), posted, postDrafts, postReply, postReplies, all, setAll }
 }
 
 /** Comment on all clear defects: the decisions whose comments go up together once Flow has drafted them all
@@ -135,12 +188,16 @@ export function useTogether(task: string): [string[] | null, (ids: string[] | nu
  * The Comments tab (design.md section 31): everything between you and the PR's author, in two parts.
  *
  * At the top, the new comments Flow drafted from the findings you comment on, each with its words, Post and Edit:
- * Post sends that one comment to GitHub at once, on its line, and it then says Posted with a link to it. Nothing is
- * queued, and nothing goes up without its own Post.
+ * Post sends that one comment to GitHub at once, on its line, and it then says Posted with a link to it.
  *
  * Below, once your review is up, the threads with the author, round by round: a line says where the rounds stand, and
  * each comment you posted is one conversation with its state (Fixed, Answered, Still open, New since your last round).
  * After a round, each thread's drafted reply has its own Post this reply, Edit and Don't reply, which act at once.
+ *
+ * Posting several at once is the person's choice, never a queue: each comment and reply that can go up now has a
+ * checkbox, with Select all above them; nothing is picked until they pick it. Once something is, one Post names what
+ * goes up ("Post 2 comments and 1 reply"), and one confirm sends it: the comments together as one review, the replies
+ * in one post. Each then shows its own result, as its own Post would; what failed stays picked.
  */
 export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewChanges, newFindings = 0, onFindings }: {
   s: TaskStatus
@@ -181,7 +238,7 @@ export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewCha
   const up = v.posted.length > 0 || v.drafts.some((d) => d.posted) || list.length > 0 || v.followup.rounds.length > 0
 
   // What can go up now: the new comments while the review is yours to post, and the replies after a round.
-  const open = (v.stage === 'comments' || v.stage === 'round') && !v.followup.author_pushed
+  const open = postingOpen(v)
   const unposted = drafts.filter((d) => !d.posted)
   // A comment posted from here stays where it was, as Posted with its link, until the card is opened again.
   const shown = drafts.filter((d) => !d.posted || draftKey(d) in posting.posted)
@@ -191,6 +248,44 @@ export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewCha
 
   const nothing = !shown.length && !up
   const raisedOnly = !unposted.length && v.toDraft.length > 0 && v.stage === 'comments'
+
+  // Picking several to post at once (opt-in): by draftKey and `reply:<id>`. What can be picked is what its own Post
+  // could send; one going up now stays picked (and stays so when it fails), but is not sent twice.
+  const pickable = new Map<string, { draft: Draft } | { reply: Conversation }>([
+    ...shown.filter((d) => draftPostable(d, open) && !(draftKey(d) in posting.posted)).map((d) => [draftKey(d), { draft: d }] as const),
+    ...(open ? list.filter((c) => c.draft && replyToPost(c, c.draft.text)).map((c) => [`reply:${c.id}`, { reply: c }] as const) : [])
+  ])
+  const [picks, setPicks] = useState<string[]>([])
+  const picked = keepPicked(picks, new Set(pickable.keys()))
+  // What leaves the pick (posted, drafted again, no longer open) does not come back picked.
+  useEffect(() => {
+    if (picked.length !== picks.length) setPicks(picked)
+  }, [picked.length, picks.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  const pick = (key: string, on: boolean) => setPicks((p) => (on ? (p.includes(key) ? p : [...p, key]) : p.filter((k) => k !== key)))
+  const going = (key: string) => Boolean(posting.state[key]?.busy)
+  const ready = picked.filter((k) => !going(k))
+  const free = [...pickable.keys()].filter((k) => !going(k))
+  const allPicked = free.length > 0 && free.every((k) => picked.includes(k))
+  const count = (keys: string[]) => {
+    const drafts = keys.flatMap((k) => { const x = pickable.get(k); return x && 'draft' in x ? [x.draft] : [] })
+    const replies = keys.flatMap((k) => { const x = pickable.get(k); return x && 'reply' in x ? [{ key: k, reply: replyToPost(x.reply, x.reply.draft!.text)! }] : [] })
+    return { drafts, replies }
+  }
+  // The one confirm, for what was picked when Post was pressed (less what went since).
+  const [asking, setAsking] = useState<string[] | null>(null)
+  const ask = asking ? count(asking.filter((k) => pickable.has(k) && !going(k))) : null
+  const asked = ask ? ask.drafts.length + ask.replies.length : 0
+  useEffect(() => {
+    if (asking && !asked) setAsking(null)
+  }, [asking, asked])
+  const postPicked = () => {
+    if (!ask) return
+    setAsking(null)
+    // Shown going up at once on each item (usePosting); the engine posts in the background.
+    if (ask.drafts.length) posting.postDrafts(ask.drafts)
+    if (ask.replies.length) posting.postReplies(ask.replies)
+  }
+  const now = count(ready)
   return (
     <div className="flex flex-col gap-4" data-testid="comments">
       {replying && (
@@ -211,6 +306,30 @@ export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewCha
         </div>
       )}
 
+      {/* Select all, and once something is picked, the one Post for it. Nothing is picked until the person picks it. */}
+      {pickable.size > 0 && (
+        <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted" data-testid="pick-row">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 select-none hover:text-text">
+            <Checkbox checked={allPicked} disabled={!free.length} onChange={(e) => setPicks(e.currentTarget.checked ? [...new Set([...picked, ...free])] : picked.filter(going))}
+              data-testid="pick-all" />
+            Select all
+          </label>
+          {ready.length > 0 && (
+            <Button size="sm" className="ml-auto" onClick={() => setAsking(ready)} data-testid="post-picked">
+              {postPickedLabel(now.drafts.length, now.replies.length)}
+            </Button>
+          )}
+        </div>
+      )}
+      {ask && asked > 0 && (() => {
+        const q = postPickedAsk(ask.drafts.length, ask.replies.length)
+        return (
+          <Confirm title={q.title} action="Post" testid="post-picked-confirm" onCancel={() => setAsking(null)} onConfirm={postPicked}>
+            {q.line}
+          </Confirm>
+        )
+      })()}
+
       {/* The new comments, each with its own Post. What is posted is on GitHub, and its thread is below. */}
       {(note || shown.length > 0 || nothing) && (
         <div className="flex flex-col gap-3" data-testid="to-post">
@@ -228,6 +347,7 @@ export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewCha
             const st = posting.state[key]
             return (
               <DraftCard key={d.n} task={task} d={d} v={v} editable={open && !d.stale && !d.posted} redrafting={writing}
+                pick={open && !d.posted && !(key in posting.posted) ? { on: picked.includes(key), can: pickable.has(key) && !st?.busy, set: (on) => pick(key, on) } : null}
                 postedUrl={key in posting.posted ? posting.posted[key] : undefined}
                 // Posting waits only while Flow is still drafting this comment (its words would change).
                 canPost={open && !d.stale && !d.posted && !(st?.busy)} posting={Boolean(st?.busy)}
@@ -258,7 +378,8 @@ export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewCha
           {list.length > 0 && (
             <div className="flex flex-col gap-3" data-testid="threads">
               {list.map((c) => (
-                <ConversationCard key={c.id} c={c} v={v} posting={posting} open={open} />
+                <ConversationCard key={c.id} c={c} v={v} posting={posting} open={open}
+                  pick={pickable.has(`reply:${c.id}`) ? { on: picked.includes(`reply:${c.id}`), can: !going(`reply:${c.id}`), set: (on) => pick(`reply:${c.id}`, on) } : null} />
               ))}
             </div>
           )}
@@ -320,9 +441,17 @@ function DraftFailed({ s, onDraft, always = false }: { s: TaskStatus; onDraft?: 
   )
 }
 
+/** Picking an item to post with others: whether it is picked, whether it can be picked now, and the change. */
+type Picking = { on: boolean; can: boolean; set: (on: boolean) => void }
+
+/** An item's checkbox for posting it with others, named for what it is (a real checkbox, so keyboard and labels work). */
+function PickBox({ pick, label, testid }: { pick: Picking; label: string; testid: string }) {
+  return <Checkbox checked={pick.on} disabled={!pick.can} onChange={(e) => pick.set(e.currentTarget.checked)} aria-label={label} title={label} data-testid={testid} />
+}
+
 /** A drafted comment: what it is about and where it goes, its words, and Post (it goes up at once), Edit. Once posted
- * from here: Posted, with its link on GitHub. */
-function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedUrl, onPost, onSave, redrafting }: {
+ * from here: Posted, with its link on GitHub. Its checkbox picks it to post with others. */
+function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedUrl, onPost, onSave, redrafting, pick }: {
   task: string
   d: Draft
   v: ReviewView
@@ -339,8 +468,12 @@ function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedU
   /** Saves new words: shown at once. */
   onSave: (body: string) => void
   redrafting: boolean
+  /** Its checkbox, while it is still to post. */
+  pick: Picking | null
 }) {
   const [editing, setEditing] = useState(false)
+  // Editing takes it out of the pick: it goes up with others only as saved, once picked again.
+  const edit = () => (setEditing(true), pick?.set(false))
   const [body, setBody] = useState(d.body)
   useEffect(() => {
     if (!editing) setBody(d.body)
@@ -352,6 +485,7 @@ function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedU
   return (
     <div className="group/draft min-w-0 rounded-lg border border-border bg-surface px-4 py-3" data-testid="draft" data-posted={posted} data-stale={Boolean(d.stale)} data-intent-region="">
       <div className="mb-1.5 flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        {pick && !posted && <PickBox pick={{ ...pick, can: pick.can && !editing }} label={`Select the comment: ${about || 'this comment'}`} testid="draft-pick" />}
         <span className="min-w-0 flex-1 basis-40 truncate text-[12px] text-muted" title={about}>{about || (d.page ? `A comment on ${d.page}` : d.file ? 'A comment on the code' : 'A general comment')}</span>
         {d.stale && !posted && <span className="text-[12px] text-muted" data-testid="draft-stale">{redrafting ? 'Drafting it again…' : d.stale_reason === 'conversation' ? 'You said more about it since' : 'Its decision changed'}</span>}
         {/* Where it goes, beside Edit and Post: always there, quiet until the draft is hovered. */}
@@ -366,7 +500,7 @@ function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedU
           </span>
         ) : !editing && (
           <span className="flex flex-none items-center gap-1">
-            {editable && !posting && <Button variant="ghost" size="sm" onClick={() => setEditing(true)} data-testid="draft-edit">Edit</Button>}
+            {editable && !posting && <Button variant="ghost" size="sm" onClick={edit} data-testid="draft-edit">Edit</Button>}
             <Button size="sm" loading={posting} disabled={!canPost} onClick={onPost} data-testid="draft-post" data-intent="post.comments"
               title={why}>{posting ? 'Posting…' : 'Post'}</Button>
           </span>
@@ -382,7 +516,7 @@ function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedU
           </div>
         </div>
       ) : (
-        <div className="min-w-0 text-[13px] [&_p:last-child]:mb-0" onDoubleClick={() => editable && setEditing(true)}><Markdown text={fillBlobLinks(d.body, v.pr)} /></div>
+        <div className="min-w-0 text-[13px] [&_p:last-child]:mb-0" onDoubleClick={() => editable && edit()}><Markdown text={fillBlobLinks(d.body, v.pr)} /></div>
       )}
       {error && (
         <p role="alert" className="m-0 mt-1.5 flex flex-wrap items-center gap-x-2 text-[12px] text-failed" data-testid="draft-post-error">
@@ -439,11 +573,13 @@ function DraftShot({ task, shot, page, posted, link }: { task: string; shot: { i
 // ------------------------------------------------------------------------------------------------ threads
 
 /** One thread: its state, where it is, the turns, and after a round Flow's drafted reply with its own Post. */
-function ConversationCard({ c, v, posting, open }: {
+function ConversationCard({ c, v, posting, open, pick }: {
   c: Conversation
   v: ReviewView
   posting: Posting
   open: boolean
+  /** Its drafted reply's checkbox, while the reply can go up. */
+  pick: Picking | null
 }) {
   const link = c.url ?? codeLink(v.pr, c.file, c.line)
   return (
@@ -459,7 +595,7 @@ function ConversationCard({ c, v, posting, open }: {
         {c.round > 1 && <span className="text-[12px] text-muted">from round {c.round}</span>}
       </div>
       <Turns c={c} />
-      {c.draft && open && <ReplyDraft c={c} posting={posting} />}
+      {c.draft && open && <ReplyDraft c={c} posting={posting} pick={pick} />}
       {!c.draft && c.answered && <ReplyDone answered={c.answered} />}
     </div>
   )
@@ -467,8 +603,9 @@ function ConversationCard({ c, v, posting, open }: {
 
 /** Flow's draft reply on a thread after a round, each choice acting at once: Post this reply sends it to GitHub (as
  * drafted, or as edited with Edit); Don't reply posts nothing, and the thread counts as handled for this round. Either
- * shows going up from the press, and a failure says why on the reply, with Try again. */
-function ReplyDraft({ c, posting }: { c: Conversation; posting: Posting }) {
+ * shows going up from the press, and a failure says why on the reply, with Try again. Its checkbox picks it to post
+ * with others, as drafted. */
+function ReplyDraft({ c, posting, pick }: { c: Conversation; posting: Posting; pick: Picking | null }) {
   const [editing, setEditing] = useState(false)
   const [body, setBody] = useState(c.draft!.text)
   const key = `reply:${c.id}`
@@ -482,16 +619,19 @@ function ReplyDraft({ c, posting }: { c: Conversation; posting: Posting }) {
     posting.postReply(key, reply)
   }
   const busy = Boolean(st?.busy)
+  // Editing takes it out of the pick: an edited reply goes up from its own Post this reply.
+  const edit = () => (setBody(c.draft!.text), setEditing(true), pick?.set(false))
   return (
     <div className="flex min-w-0 flex-col gap-1.5 rounded-md bg-surface-2 px-3 py-2" data-testid="reply-draft" data-intent-region="">
       <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted">
+        {pick && <PickBox pick={{ ...pick, can: pick.can && !editing }} label={`Select the reply${c.file ? ` on ${c.file.split('/').pop()}${c.line ? `:${c.line}` : ''}` : ''}`} testid="reply-pick" />}
         <span className="font-medium text-text" data-testid="reply-label">Draft reply</span>
         {c.draft!.resolve && <span>· resolves the thread</span>}
         {busy && <span data-testid="reply-going">{which === 'skip' ? '· No reply this round' : '· Posting…'}</span>}
         {!editing && !busy && (
           <span className="ml-auto flex flex-none items-center gap-1">
             <Button size="sm" onClick={() => send(c.draft!.text)} data-testid="reply-post" data-intent="post.replies">Post this reply</Button>
-            <Button variant="ghost" size="sm" onClick={() => (setBody(c.draft!.text), setEditing(true))} data-testid="reply-edit">Edit</Button>
+            <Button variant="ghost" size="sm" onClick={edit} data-testid="reply-edit">Edit</Button>
             <Button variant="ghost" size="sm" onClick={() => send(null)} data-testid="reply-skip" data-intent="post.replies">Don't reply</Button>
           </span>
         )}
@@ -505,7 +645,7 @@ function ReplyDraft({ c, posting }: { c: Conversation; posting: Posting }) {
           </div>
         </div>
       ) : (
-        <div className="min-w-0 text-[13px] [&_p]:my-0.5" onDoubleClick={() => !busy && (setBody(c.draft!.text), setEditing(true))}><Markdown text={c.draft!.text} /></div>
+        <div className="min-w-0 text-[13px] [&_p]:my-0.5" onDoubleClick={() => !busy && edit()}><Markdown text={c.draft!.text} /></div>
       )}
       {st && !st.busy && (
         <p role="alert" className="m-0 flex flex-wrap items-center gap-x-2 text-[12px] text-failed" data-testid="reply-error">
