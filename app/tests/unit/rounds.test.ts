@@ -7,8 +7,8 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { reviewPrimary, reviewView } from '@shared/review'
 import { reviewNextView as nextReview } from '@shared/stages'
-import { cardRecord } from '@shared/record'
-import { decisionReadItems, readState } from '@shared/readmarks'
+import { cardRecord, decisionsModel } from '@shared/record'
+import { decisionReadItem, readState } from '@shared/readmarks'
 import { toAddress } from '@shared/address'
 import {
   addressConversation, commitLine, currentRound, pointState, replyToPost, reviewConversations, reviewerRound,
@@ -145,7 +145,10 @@ describe('a review in its second round', () => {
 describe('read marks across rounds', () => {
   it('keeps the mark on what did not change and takes it off what round 2 changed', () => {
     const rounds = new DemoRounds()
-    const items = (after: boolean) => decisionReadItems(cardRecord({ ...demo(after, rounds), record: rounds.record(after) } as TaskStatus))
+    const items = (after: boolean) => {
+      const r = cardRecord({ ...demo(after, rounds), record: rounds.record(after) } as TaskStatus)
+      return decisionsModel(r).current.filter((e) => e.d.source === 'discuss').map((e) => decisionReadItem(e.d, r))
+    }
     const first = items(false)
     expect(first.map((i) => i.key)).toEqual(['d:discuss:D8', 'd:discuss:D9'])
     const marks = Object.fromEntries(first.map((i) => [i.key, i.hash]))

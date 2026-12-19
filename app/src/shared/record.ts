@@ -163,7 +163,27 @@ export interface RecDecision {
   expect?: Expectation[]
   /** Whether it's followed, from evidence seen running (never from reading the code); null for no status. */
   followed?: Followed | null
+  /** What the decision is (0.5.1, lib/flowattention.py, app/docs/shapes-decisions.md): a finding's call, a fault phrased
+   * as a choice, a risk's answer, a note, one folded into another, or a choice. Absent from an older engine: the app
+   * works it out (shared/attention.ts roleOf). */
+  role?: Role
+  /** The decision it was folded into (`role: same_as`). */
+  sameAs?: string
+  /** Where in the code it applies (`path:line`): a walkthrough row's code. */
+  code?: string[]
+  /** On a review, the PR author's choice as the walkthrough inferred it (who stays `claude`). */
+  chosenBy?: 'author'
+  /** The person kept it as it is (Keep it, Fine as is): it no longer needs a second look while it says the same. */
+  accepted?: { at: string | null; key: string | null } | null
+  /** The second look's judgement of a choice made without the person (skills/second-look). */
+  judged?: { sees: boolean; costly: boolean; contested: boolean; effect: string | null } | null
+  /** What the engine keeps an answer to it under (lib/flowrecord.py decision_key): sent back with Keep it. */
+  key?: string
 }
+
+/** What a decision is, as lib/flowattention.py says (app/docs/shapes-decisions.md). */
+export type Role = 'finding' | 'fault' | 'answer' | 'note' | 'same_as' | 'choice'
+const ROLES: Role[] = ['finding', 'fault', 'answer', 'note', 'same_as', 'choice']
 
 /** Something you'd see if a decision is followed: "A name of only spaces says ‘Organization name is required’". */
 export interface Expectation {
@@ -191,6 +211,9 @@ export interface Followed {
   checkedAt: string | null
   /** What the failing test saw instead, for not followed. */
   instead: string | null
+  /** Whether what it expects was stated (by the plan, the person or the writer) or derived from the behaviours it
+   * settles; absent from an older engine. */
+  basis?: 'stated' | 'derived'
 }
 
 /** A decision folded into another, as lib/flowrecord.py keeps it under `also`. */
@@ -277,6 +300,9 @@ export interface CardRecord {
   /** Each walkthrough choice's standing against the earlier answers, as the engine matched it (lib/flowcarry.py
    * choice_standing): read by shared/behaviour.ts matchChoices. Absent from an older engine. */
   choices?: unknown
+  /** What needs a look, as the engine put it (`record.attention`, read by shared/attention.ts); absent from an older
+   * engine, whose record the app sorts itself. */
+  attention?: unknown
 }
 
 export interface RepoRecord {
@@ -516,8 +542,19 @@ export function toDecision(v: unknown, cards = new Map<string, CardLink>()): Rec
     ...(str(o.precedent) ? { precedent: str(o.precedent) } : {}),
     ...(o.kind === 'build' || o.kind === 'process' ? { kind: o.kind } : {}),
     ...(Array.isArray(o.expect) ? { expect: arr(o.expect).map(toExpectation).filter((x): x is Expectation => x !== null) } : {}),
-    ...(o.followed !== undefined ? { followed: toFollowed(o.followed) } : {})
+    ...(o.followed !== undefined ? { followed: toFollowed(o.followed) } : {}),
+    ...(ROLES.includes(o.role as Role) ? { role: o.role as Role } : {}),
+    ...(str(o.same_as) ? { sameAs: str(o.same_as) } : {}),
+    ...(strs(o.code).length ? { code: strs(o.code) } : {}),
+    ...(o.chosen_by === 'author' ? { chosenBy: 'author' as const } : {}),
+    ...(o.accepted && typeof o.accepted === 'object' ? { accepted: { at: strOrNull(obj(o.accepted).at), key: strOrNull(obj(o.accepted).key) } } : {}),
+    ...(o.judged && typeof o.judged === 'object' ? { judged: toJudged(obj(o.judged)) } : {}),
+    ...(str(o.key) ? { key: str(o.key) } : {})
   }
+}
+
+function toJudged(o: O): NonNullable<RecDecision['judged']> {
+  return { sees: o.sees === true, costly: o.costly === true, contested: o.contested === true, effect: strOrNull(o.effect) }
 }
 
 const SEEN: Record<string, Seen> = { followed: 'seen', seen: 'seen', holds: 'seen', not_followed: 'not_seen', not_seen: 'not_seen', fails: 'not_seen', stale: 'stale' }
@@ -533,7 +570,8 @@ function toExpectation(v: unknown, i: number): Expectation | null {
 function toFollowed(v: unknown): Followed | null {
   if (!v || typeof v !== 'object') return null
   const o = obj(v)
-  return { state: FOLLOWED[str(o.state)] ?? null, why: str(o.why), refs: strs(o.refs), checkedAt: strOrNull(o.checked_at), instead: strOrNull(o.instead) }
+  return { state: FOLLOWED[str(o.state)] ?? null, why: str(o.why), refs: strs(o.refs), checkedAt: strOrNull(o.checked_at), instead: strOrNull(o.instead),
+    ...(o.basis === 'stated' || o.basis === 'derived' ? { basis: o.basis } : {}) }
 }
 
 /** A decision about how it's built: it settles no question and puts no chip on a behaviour's row. */
@@ -629,7 +667,8 @@ export function toRecord(raw: unknown): CardRecord | null {
   // Followed: counted here from each decision, so the counts and the rows say the same; the engine's for an older record.
   const followed = mine.followed ?? toCounts(given.decisions_followed)
   return { ...r, summary: { decisions: n('decisions'), open: n('open'), behaviours: mine.behaviours, proven: mine.proven, stale: mine.stale, threatened: n('threatened'), conflicts: n('conflicts'), followed }, derived: false,
-    ...(o.choices && typeof o.choices === 'object' ? { choices: o.choices } : {}) }
+    ...(o.choices && typeof o.choices === 'object' ? { choices: o.choices } : {}),
+    ...(o.attention && typeof o.attention === 'object' ? { attention: o.attention } : {}) }
 }
 
 /** GET /api/record's answer. */
@@ -1312,23 +1351,8 @@ export function decisionsModel(r: Pick<CardRecord, 'decisions'>, also: RecDecisi
 
 export const WHO_LABEL: Record<Who, string> = { user: 'You', reviewer: 'Reviewer', claude: 'Flow', 'claude-recommended': 'You, as Flow recommended', unknown: 'Who decided isn’t recorded' }
 
-/** The groups of decided decisions on Decisions (design.md section 19), in page order: Flow's own choices first, made
- * with nobody asking, where agents make product calls; then the person's, picking Flow's recommendation included; then
- * reviewers'; then any whose maker the record does not say. */
-export type DecidedBy = 'claude' | 'user' | 'reviewer' | 'unknown'
-export const DECIDED_BY: { by: DecidedBy; label: string }[] = [
-  { by: 'claude', label: 'Flow decided' },
-  { by: 'user', label: 'You decided' },
-  { by: 'reviewer', label: 'Reviewers' },
-  { by: 'unknown', label: 'Who decided isn’t recorded' }
-]
-
-export const decidedBy = (who: Who): DecidedBy => (who === 'claude-recommended' ? 'user' : who)
-
-/** The decided entries by who decided, each group in the order given, empty groups left out. */
-export function decidedGroups<T extends { d: Pick<RecDecision, 'who'> }>(entries: T[]): { by: DecidedBy; label: string; entries: T[] }[] {
-  return DECIDED_BY.map((g) => ({ ...g, entries: entries.filter((e) => decidedBy(e.d.who) === g.by) })).filter((g) => g.entries.length > 0)
-}
+/** Who made it, as a row says it: the PR author for a choice the walkthrough inferred on a review. */
+export const whoLabel = (d: Pick<RecDecision, 'who' | 'chosenBy'>): string => (d.chosenBy === 'author' ? 'The author' : WHO_LABEL[d.who])
 
 const CONVERSATION: Record<string, string> = { plan: 'While planning', discuss: 'In discussion', triage: 'Going through findings', thread: 'In a finding’s thread' }
 
@@ -1946,9 +1970,8 @@ function hitsOf(r: RepoRecord): Indexed[] {
 
 /** Every behaviour, decision and piece of evidence matching all the words of `q`, by question and kind; best first. */
 export function searchRecord(r: RepoRecord, q: string, filter: { question?: Question | null; kind?: EntityKind | null } = {}): RecordHit[] {
-  // A path's parts are words of their own: "/v1/subscriptions" finds the request.
-  const raw = q.toLowerCase().split(/[\s/]+/).map((w) => w.replace(/[^\p{L}\p{N}-]/gu, ''))
-  const words = raw.filter((w) => w.length > 1 && !STOP.has(w)).map(stem)
+  const raw = rawWords(q)
+  const words = searchWords(q)
   // "Why …?" asks for a decision: decisions lead.
   const why = raw[0] === 'why'
   const scored = hitsOf(r)
@@ -1961,6 +1984,12 @@ export function searchRecord(r: RepoRecord, q: string, filter: { question?: Ques
     .filter((x): x is { h: RecordHit; score: number } => x !== null)
   return scored.sort((a, b) => b.score - a.score || (b.h.at ?? '').localeCompare(a.h.at ?? '')).map((x) => x.h)
 }
+
+// A path's parts are words of their own: "/v1/subscriptions" finds the request.
+const rawWords = (q: string) => q.toLowerCase().split(/[\s/]+/).map((w) => w.replace(/[^\p{L}\p{N}-]/gu, ''))
+
+/** The words a search looks for, each a plain stem, as searchRecord matches them: every one must be in the text. */
+export const searchWords = (q: string): string[] => rawWords(q).filter((w) => w.length > 1 && !STOP.has(w)).map(stem)
 
 // Words a question carries that say nothing about what it is looking for.
 const STOP = new Set(['why', 'do', 'does', 'did', 'the', 'a', 'an', 'is', 'are', 'what', 'how', 'when', 'who', 'after', 'we', 'it', 'of', 'to', 'in', 'on', 'for'])

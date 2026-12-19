@@ -150,6 +150,9 @@ export interface DataSource {
   /** Marks one item read as it is now, with what it says (`seen`), or unmarks it with a null hash (POST
    * /api/tasks/<id>/read); answers every mark. */
   markRead?(name: string, key: string, hash: string | null, seen?: ReadSeen | null): Promise<MarkSet>
+  /** Keeps a choice worth a second look as it is (Keep it, Fine as is: POST /api/decisions/keep, API level 25), while it
+   * says what it says now (`key`, the engine's decision_key). */
+  keepChoice?(name: string, id: string, key: string | null): Promise<void>
   /** Whether rows whose words changed since they were read still mean the same (POST /api/tasks/<id>/read/meaning):
    * the verdicts kept, and the keys a check started in the background is still on. */
   readMeaning?(name: string, pairs: MeaningAsk[]): Promise<MeaningAnswer>

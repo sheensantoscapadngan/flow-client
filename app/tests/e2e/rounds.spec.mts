@@ -4,8 +4,7 @@
 // conversation with its state and Flow's draft reply to post, edit or not reply to, on the Comments tab; the round's
 // new finding is on Findings, in round 2, decided as any other. The Comments tab says at its top what it is for, with
 // the new comment drafted from that finding; each reply and the new comment has its own Post, which sends that one at
-// once (to the stand-in of GitHub only), and Don't reply records nothing to post. Read marks keep what did not change
-// and say what did. On your own PR (FLOW_APP_DEMO_REVIEWERS=rounds), a reviewer's second round reads as
+// once (to the stand-in of GitHub only), and Don't reply records nothing to post. On your own PR (FLOW_APP_DEMO_REVIEWERS=rounds), a reviewer's second round reads as
 // one conversation, and View changes offers "Since sam's review". Saved in light and dark to docs/ux/rounds-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -57,7 +56,6 @@ const posts = () => app.evaluate(() => (globalThis as { __flowRoundPosts?: { id:
 const says = () => page.getByTestId('next').getByTestId('next-says')
 const threads = () => page.getByTestId('thread')
 const top = async (id: string) => (await page.getByTestId(id).first().boundingBox())!.y
-const decision = (id: string) => page.locator(`[data-testid=decision][data-read-key="d:${id}"]`)
 
 test('round 2 starts from what GitHub has: priya’s commits and replies, and one thing to do', async () => {
   await page.getByTestId('nav-review').click()
@@ -79,14 +77,6 @@ test('round 2 starts from what GitHub has: priya’s commits and replies, and on
   await expect(threads().first().locator('[data-testid=turn][data-fresh=true]')).toContainText('Returns 0 now')
   await expect(threads().nth(2)).toHaveAttribute('data-state', 'open')
   await shoot('before')
-})
-
-test('read marks: both decisions read in round 1', async () => {
-  await page.getByTestId('tab-decisions').click()
-  for (const id of ['discuss:D8', 'discuss:D9']) {
-    await decision(id).getByTestId('read-mark').click()
-    await expect(decision(id).getByTestId('read-mark')).toHaveAttribute('data-state', 'read')
-  }
 })
 
 test('View changes: all of them, or only what changed since your review', async () => {
@@ -136,15 +126,6 @@ test('Review what changed: each comment says where it stands, with what priya di
   await expect(page.getByTestId('post-button')).toHaveCount(0)
   expect(await top('round-head')).toBeLessThan(await top('thread'))
   await shoot('threads')
-})
-
-test('read marks across rounds: what did not change stays read, what round 2 changed says so', async () => {
-  await page.getByTestId('tab-decisions').click()
-  await expect(decision('discuss:D8').getByTestId('read-mark')).toHaveAttribute('data-state', 'read')
-  await expect(decision('discuss:D9').getByTestId('read-mark')).toHaveAttribute('data-state', 'changed')
-  await expect(decision('discuss:D9').getByTestId('read-mark')).toHaveText('Mark read again')
-  await expect(decision('discuss:D9').getByTestId('read-changes-lead')).toHaveText('Changed since your last round:')
-  await shoot('read-marks')
 })
 
 test('the round’s new finding: a whole row of Findings in round 2, Comment on it at once', async () => {

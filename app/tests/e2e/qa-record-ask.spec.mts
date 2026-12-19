@@ -74,7 +74,7 @@ async function highlight(el: Locator) {
   await el.dispatchEvent('mouseup')
 }
 
-test('Decisions on a card: followed chips, Show it, settling a conflict, About the work', async () => {
+test('Decisions on a card: followed chips, Show it, settling a conflict, the record', async () => {
   await scene('decisions', async () => {
     await openCard('Export members as CSV')
     await page.getByTestId('tab-decisions').click()
@@ -87,9 +87,9 @@ test('Decisions on a card: followed chips, Show it, settling a conflict, About t
   await scene('decisions-proof', async () => {
     await openCard('Organization name is required')
     await page.getByTestId('tab-decisions').click()
-    const work = page.getByTestId('decisions-work-toggle')
-    if ((await work.getAttribute('aria-expanded')) !== 'true') await work.click()
-    await work.scrollIntoViewIfNeeded()
+    const line = page.getByTestId('decisions-record-line')
+    if ((await line.getAttribute('aria-expanded')) !== 'true') await line.click()
+    await line.scrollIntoViewIfNeeded()
   })
 })
 
@@ -97,7 +97,7 @@ test('Ask: a row, a highlight, pinned, the narrow sheet, minimized, ⌘.', async
   await scene('ask-row', async () => {
     await openCard('Export members as CSV')
     await page.getByTestId('tab-decisions').click()
-    const row = page.locator('[data-testid=decision][data-entity="plan:Q4"]')
+    const row = page.locator('[data-testid=decision][data-entity="plan:Q2#2"]')
     await row.hover()
     await row.getByTestId('ask-row').click()
     await expect(page.getByTestId('inline-ask')).toBeVisible()
@@ -119,7 +119,7 @@ test('Ask: a row, a highlight, pinned, the narrow sheet, minimized, ⌘.', async
   await scene('ask-pinned', async () => {
     await openCard('Export members as CSV')
     await page.getByTestId('tab-decisions').click()
-    await page.locator('[data-testid=decision][data-entity="plan:Q4"]').getByTestId('ask-row').click()
+    await page.locator('[data-testid=decision][data-entity="plan:Q2#2"]').getByTestId('ask-row').click()
     await page.getByTestId('ask-pin').click()
   }, async () => {
     await page.getByTestId('ask-pin').click()
@@ -128,7 +128,7 @@ test('Ask: a row, a highlight, pinned, the narrow sheet, minimized, ⌘.', async
   await scene('ask-minimized', async () => {
     await openCard('Export members as CSV')
     await page.getByTestId('tab-decisions').click()
-    await page.locator('[data-testid=decision][data-entity="plan:Q4"]').getByTestId('ask-row').click()
+    await page.locator('[data-testid=decision][data-entity="plan:Q2#2"]').getByTestId('ask-row').click()
     await page.getByTestId('ask-minimize').click()
     await page.getByTestId('ask-dock-button').click()
   }, async () => void (await page.keyboard.press('Escape')))
@@ -137,7 +137,7 @@ test('Ask: a row, a highlight, pinned, the narrow sheet, minimized, ⌘.', async
     await setTheme(t)
     await openCard('Export members as CSV')
     await page.getByTestId('tab-decisions').click()
-    await page.locator('[data-testid=decision][data-entity="plan:Q4"]').getByTestId('ask-row').click()
+    await page.locator('[data-testid=decision][data-entity="plan:Q2#2"]').getByTestId('ask-row').click()
     await page.waitForTimeout(250)
     await page.screenshot({ path: join(out, `ask-sheet-700-${t}.png`), animations: 'disabled' })
     await page.getByTestId('inline-close').click()

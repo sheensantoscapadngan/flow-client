@@ -89,6 +89,9 @@ test('a decided finding says what happens, and says each thing once', async () =
     await page.getByTestId('tab-decisions').click()
     const view = page.getByTestId('decisions-view')
     await expect(view).toBeVisible()
+    // Settled, the calls are on the record (0.5.1): its one line opened, each row opened in place.
+    await view.getByTestId('decisions-record-line').click()
+    for (const id of ['review-impact/IMP-1#2', 'review-ux/UX-2#2']) await row(id).getByTestId('decision-fold').click()
     // No filler line on any row: the chip says Not seen yet, and Show it is beside the row's footer.
     await expect(view.getByText(FILLER)).toHaveCount(0)
 
@@ -101,7 +104,6 @@ test('a decided finding says what happens, and says each thing once', async () =
     await expect(dropped.getByTestId('decision-followed-why')).toHaveCount(0)
     await expect(dropped.getByTestId('decision-show')).toBeVisible()
     await expect(dropped.getByTestId('ask-row')).toBeVisible()
-    await expect(dropped.getByTestId('read-mark')).toBeVisible()
     await expect(dropped.getByTestId('decision-was')).toHaveText('Before: Left for later')
 
     // Changed in the code: its reason says what changed, so it shows, and only there.
@@ -111,11 +113,14 @@ test('a decided finding says what happens, and says each thing once', async () =
     expect(times(await changed.innerText(), SUMMARY)).toBe(1)
     await expect(changed.getByTestId('decision-was')).toHaveText('Before: Left for later')
 
-    // Kept as a note: the words `flow decide` put first are the chip's.
+    // Kept as a note: under Notes, and the words `flow decide` put first are the chip's.
+    await view.locator('[data-testid=decisions-record-filter][data-filter=notes]').click()
     const noted = row('review-ux/UX-3')
+    await noted.getByTestId('decision-fold').click()
     await expect(noted.getByTestId('decision-chosen')).toHaveText('Noted, no change')
     await expect(noted).toContainText('The empty state keeps its old wording until the copy review.')
     await expect(noted).not.toContainText('noted:')
+    await view.locator('[data-testid=decisions-record-filter][data-filter=all]').click()
 
     // A plan answer is still its own words, with its why and what it replaced.
     const plan = row('plan:Q2#2')
@@ -132,13 +137,12 @@ test('a decided finding says what happens, and says each thing once', async () =
   await page.getByTestId('nav-build').click()
   await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
   await page.getByTestId('tab-decisions').click()
+  await page.getByTestId('decisions-record-line').click()
   const dropped = row('review-impact/IMP-1#2')
+  await dropped.getByTestId('decision-fold').click()
   await dropped.getByTestId('decision-was').click()
   const history = dropped.getByTestId('decision-history')
   await expect(history).toContainText('Left for later')
   await expect(history).toContainText('It needs a product call.')
   await expect(history).not.toContainText('deferred')
-  // Mark read still marks it.
-  await dropped.getByTestId('read-mark').getByRole('checkbox').check()
-  await expect(dropped.getByTestId('read-mark')).toHaveAttribute('data-state', 'read')
 })

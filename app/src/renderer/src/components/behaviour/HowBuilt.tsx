@@ -15,6 +15,8 @@ import { buildChoices, deviationsOf, howItWorksPending, type BuildChoice, type D
 import { displayText } from '../../../../shared/display'
 import { seamsOf, type Seam } from '../../../../shared/multi'
 import { followedOf, type CardRecord } from '../../../../shared/record'
+import { attentionContext, attentionOf, reasonLabel } from '../../../../shared/attention'
+import { Badge } from '../../ui/badge'
 import type { TaskStatus } from '../../../../shared/types'
 import { DEVIATIONS_ASIDE } from '../../../../shared/verified'
 import { cn } from '../../ui/cn'
@@ -90,6 +92,8 @@ export function HowBuilt({ task, kind, s, session, record }: {
   // A build card shows the tab from the start of the build (Card.tsx), so before Flow has written how it works it
   // says when it will, and what the build already did differently from the plan.
   const deviations = kind === 'build' ? deviationsOf(s) : []
+  // A choice worth a second look carries the chip it has on Decisions: why it is there (shared/attention.ts).
+  const looks = useMemo(() => new Map(record ? attentionOf(record, attentionContext(s), kind).look.map((l) => [l.e.d.id, reasonLabel(l, kind)]) : []), [record, s, kind])
   const pending = kind === 'build' && read && !w ? howItWorksPending(s) : null
   // Opened at a choice (a decision not followed, from Decisions or the Next panel) or at a contract (from a Behaviour
   // row's "Request and response"): scrolled to it.
@@ -123,7 +127,7 @@ export function HowBuilt({ task, kind, s, session, record }: {
       </div>
     )
   return (
-    <Shell task={task} kind={kind} session={session} w={w} ended={ended} testid="how-built">
+    <Shell task={task} kind={kind} session={session} w={w} ended={ended} testid="how-built" record={record}>
       <BuiltReads.Provider value={readsValue}>
         <div ref={root}>
           {/* Sent here from a Behaviour row (Request and response): the way back to it. */}
@@ -146,7 +150,7 @@ export function HowBuilt({ task, kind, s, session, record }: {
                 {choices.length} {choices.length === 1 ? 'choice' : 'choices'} made while building
               </h3>
               <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid="build-choices">
-                {choices.map((c) => <Choice key={c.id} c={c} task={task} record={record} />)}
+                {choices.map((c) => <Choice key={c.id} c={c} task={task} record={record} look={c.decision ? looks.get(c.decision.id) ?? null : null} />)}
               </div>
             </section>
           )}
@@ -311,7 +315,7 @@ function Touched({ m }: { m: BehaviourModel }) {
  * One choice, each part saying what it is: the choice; "Rather than" what else was weighed; "Why:" the reason; and a
  * chip naming the existing code it copies ("Same as: …") or that it is new. Its status where the record has one.
  */
-function Choice({ c, task, record }: { c: BuildChoice; task: string; record: CardRecord | null }) {
+function Choice({ c, task, record, look }: { c: BuildChoice; task: string; record: CardRecord | null; look: string | null }) {
   const f = c.decision && record ? followedOf(record, c.decision) : null
   // Read, it folds to the choice's line (styles.css), its status and its mark still in view.
   const read = useBuiltRow(choiceKey(c))
@@ -322,6 +326,7 @@ function Choice({ c, task, record }: { c: BuildChoice; task: string; record: Car
       className="px-4 py-3 outline-none data-[focused=true]:bg-hover">
       <div className="flex min-w-0 items-start gap-2 pr-[var(--ask-gutter,4rem)]">
         <div className="min-w-0 flex-1 text-[13px] font-medium" data-testid="choice-made"><Inline text={c.choice} /></div>
+        {look && <Badge className="mt-px" data-testid="choice-look">{look}</Badge>}
         {f && <FollowedChip f={f} className="mt-px" />}
         {read.mark}
       </div>

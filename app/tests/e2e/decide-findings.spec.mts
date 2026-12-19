@@ -115,6 +115,8 @@ test('Fix it records the choice, the rest are decided at once even while Flow is
   await third.getByLabel('Reason').fill('A separate change covers the sign-in check')
   await third.getByTestId('decide-save').click()
   await expect(page.getByTestId('finding').filter({ hasText: 'Off by one in average()' })).toHaveCount(0, { timeout: 10_000 })
+  // Settled, the person's call on it is on the record (0.5.1), opened from its one line.
+  await page.getByTestId('decisions-record-line').click()
   await expect(page.getByTestId('decision').filter({ has: page.locator('[data-outcome=change]') })).toContainText('Off by one in average()')
 })
 

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourReadItem, carryMarks, contentHash, decisionReadItem, decisionReadItems, linkedMarks, markOf, meaningAsks, meaningPair, nextUnread, progressLine, readProgress, readState, slower, timing, toMarkSet, toMeaningAnswer, provenFoldLabel, unreadNote, whatChanged, type ReadItem, type ReadSeen } from '@shared/readmarks'
+import { behaviourReadItem, carryMarks, contentHash, decisionReadItem, linkedMarks, markOf, meaningAsks, meaningPair, nextUnread, progressLine, readProgress, readState, slower, timing, toMarkSet, toMeaningAnswer, provenFoldLabel, unreadNote, whatChanged, type ReadItem, type ReadSeen } from '@shared/readmarks'
 import { cardRecord, type CardRecord, type RecDecision } from '@shared/record'
 import { nextView, reviewNextView } from '@shared/stages'
 import { reviewView } from '@shared/review'
@@ -51,7 +51,7 @@ describe('read marks', () => {
     expect(behaviourReadItem(criterion({ id: null }), null).key).toBe(a.key)
   })
 
-  it('clears a decision read when its answer or why changes, and lists only the decided ones the page shows', () => {
+  it('clears a decision read when its answer or why changes', () => {
     const d = decision()
     const r = record({ decisions: [d, decision({ id: 'D2', chosen: null }), decision({ id: 'D3', source: 'triage' })] })
     const item = decisionReadItem(d, r)
@@ -60,9 +60,6 @@ describe('read marks', () => {
     expect(readState(marks, decisionReadItem({ ...d, chosen: '7 days' }, r))).toBe('changed')
     expect(readState(marks, decisionReadItem({ ...d, why: 'Users asked' }, r))).toBe('changed')
     expect(readState(marks, decisionReadItem({ ...d, at: '2026-12-11T00:00:00Z' }, r))).toBe('read')
-    // Open ones are answered, not read; a review leaves its triage findings to triage.
-    expect(decisionReadItems(r).map((i) => i.id).sort()).toEqual(['D1', 'D3'])
-    expect(decisionReadItems(r, (x) => x.source === 'triage').map((i) => i.id)).toEqual(['D1'])
   })
 
   it('counts progress and goes to the next unread in page order, wrapping round', () => {

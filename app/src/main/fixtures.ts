@@ -132,6 +132,7 @@ interface Card {
   proved?: Set<string> // scenarios rerun with Prove it (test --only): fresh again
   ticket?: TicketRef & Partial<Ticket> // the ticket a card was started from
   recorded?: { decisions: Record<string, unknown>[]; evidence: Record<string, unknown>[] } // what the person recorded
+  kept?: Map<string, { at: string; key: string | null }> // choices kept as they are (Keep it, Fine as is), by decision id
   setup?: StackSetup // setting up how the repo runs (stack-init), as stack-setup.json holds it
   stack?: boolean // the stack profile is written
   setupDone?: boolean // the setup ended ready (stack-init's done)
@@ -555,7 +556,7 @@ export class FixtureSource implements DataSource {
     }
     const rec = this.rounds.has(c.name) ? this.rounds.record(c.at === RAT['8-followup']) : this.records.get(c.name)
     const page = this.demoPage(c.name)
-    if (!rec && !page && !c.recorded && !c.proved?.size) return s
+    if (!rec && !page && !c.recorded && !c.proved?.size && !c.kept?.size) return s
     // Recorded on a card with no record file: lay it over what the app derives, as the engine would hold it.
     // The file's counts no longer hold once something is recorded: left out, the app counts for itself.
     const { summary, ...base } = (rec ?? cardRecord(s)) as unknown as Record<string, unknown[]>
@@ -566,7 +567,18 @@ export class FixtureSource implements DataSource {
       return o.kind === 'test' && c.proved?.has(String(o.scenario)) ? { ...o, fresh: true, result: 'holds', at: new Date().toISOString() } : o
     }
     const changed = c.recorded || c.proved?.size
-    return { ...s, record: { ...base, ...(changed ? {} : { summary }), ...(page ? { page } : { page: undefined }), decisions: [...(base.decisions ?? []), ...mine.decisions],
+    // A choice kept as it is: accepted on the decision, and out of Worth a second look into the record, as the engine
+    // builds `attention` again.
+    const kept = c.kept ?? new Map<string, { at: string; key: string | null }>()
+    const accept = (d: unknown) => {
+      const o = d as Record<string, unknown>
+      return kept.has(String(o.id)) ? { ...o, accepted: kept.get(String(o.id)) } : o
+    }
+    const att = (base as Record<string, unknown>).attention as { look?: { id: string }[]; rest?: { ids?: string[] } } | undefined
+    const attention = att && kept.size ? { ...att, look: (att.look ?? []).filter((x) => !kept.has(x.id)),
+      rest: { ...att.rest, ids: [...(att.rest?.ids ?? []), ...(att.look ?? []).filter((x) => kept.has(x.id)).map((x) => x.id)] } } : att
+    return { ...s, record: { ...base, ...(changed ? {} : { summary }), ...(page ? { page } : { page: undefined }), ...(attention ? { attention } : {}),
+      decisions: [...(base.decisions ?? []).map(accept), ...mine.decisions],
       evidence: [...(base.evidence ?? []).map(proved), ...mine.evidence] } } as TaskStatus
   }
 
@@ -1437,6 +1449,15 @@ export class FixtureSource implements DataSource {
   async markRead(name: string, key: string, hash: string | null, seen?: ReadSeen | null) {
     this.card(name)
     return this.reads.mark(name, key, hash, seen)
+  }
+
+  /** As POST /api/decisions/keep: the choice is kept as it is, and leaves Worth a second look (lib/flowrecord.py
+   * keep_choice), after a moment as the engine's write takes. */
+  async keepChoice(name: string, id: string, key: string | null) {
+    const c = this.card(name)
+    await sleep(300 / this.speed)
+    c.kept ??= new Map()
+    c.kept.set(id, { at: new Date().toISOString(), key })
   }
 
   async readMeaning(name: string, pairs: MeaningAsk[]) {

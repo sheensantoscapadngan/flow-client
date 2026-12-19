@@ -570,6 +570,16 @@ export class ServiceSource implements DataSource {
     return toMarkSet(await this.json(`${this.t(name)}/read`, { method: 'POST', body: JSON.stringify({ key, hash, ...(hash && seen ? { seen } : {}) }) }))
   }
 
+  async keepChoice(name: string, id: string, key: string | null) {
+    const r = await this.request('/api/decisions/keep', { method: 'POST', body: JSON.stringify({ task: name, id, ...(key ? { key } : {}) }) })
+    if (r.status === 404 || r.status === 405) {
+      drop(r)
+      throw new Error("This Flow can't keep a choice yet. Update Flow.")
+    }
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    drop(r)
+  }
+
   async readMeaning(name: string, pairs: MeaningAsk[]) {
     return toMeaningAnswer(await this.json(`${this.t(name)}/read/meaning`, { method: 'POST', body: JSON.stringify({ pairs }) }))
   }

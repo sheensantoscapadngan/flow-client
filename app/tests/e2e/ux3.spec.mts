@@ -79,7 +79,7 @@ test('a planning card lists its open question first in Decisions, with the answe
   await expect(page.getByTestId('decisions-empty')).toHaveCount(0)
   const open = page.getByTestId('decisions-open')
   // The tab counts it; the group's heading does not count it again.
-  await expect(open.getByText('Open', { exact: true })).toBeVisible()
+  await expect(open.getByText('Needs your answer', { exact: true })).toBeVisible()
   await expect(page.getByTestId('tab-decisions').locator('.badge')).toHaveText('1')
   await expect(open.getByTestId('decision-open')).toContainText('Round?')
   await expect(open.getByTestId('decision-open').getByRole('button').first()).toBeVisible()

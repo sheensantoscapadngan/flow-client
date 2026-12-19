@@ -97,6 +97,10 @@ test('Change what it does from the proposal: a decision, its fix made, no plan s
   await expect(building).toHaveAttribute('data-status', 'done')
   await shot('2-changed')
   await page.getByTestId('tab-decisions').click()
+  // The person's own decision, nothing wrong with it: on the record, its one line opened (0.5.1).
+  const line = page.getByTestId('decisions-record-line')
+  await expect(line).toBeVisible({ timeout: 10_000 })
+  if ((await line.getAttribute('aria-expanded')) !== 'true') await line.click()
   await expect(page.getByText('Drop the joined column instead of renaming it').first()).toBeVisible({ timeout: 10_000 })
   await page.getByTestId('tab-conversation').click()
   await expect(page.getByTestId('change-what-open')).toBeVisible({ timeout: 15_000 })

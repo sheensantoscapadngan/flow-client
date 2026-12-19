@@ -5,7 +5,7 @@ import {
 } from '@shared/builtread'
 import type { BuildChoice } from '@shared/built'
 import type { ContractCard, OtherChange, RouteChange, Underneath } from '@shared/behaviour'
-import { decisionReadItems, readProgress, readState, whatChanged } from '@shared/readmarks'
+import { readProgress, readState, whatChanged } from '@shared/readmarks'
 import { cardRecord, type CardRecord, type RecDecision } from '@shared/record'
 import type { TaskStatus } from '@shared/types'
 
@@ -152,10 +152,5 @@ describe('How it’s built read marks', () => {
     expect(flowsIntroReadItem('  ')).toBeNull()
     const items = builtReadItems(null, [choice()], null, { intro: 'The form talks to the API.', subs: [j, { ...j, id: 'J2', title: '2. Signing in' }] })
     expect(items.map((i) => i.key)).toEqual(['h:choice:F1', 'h:flows', 'h:flow:J1', 'h:flow:J2'])
-  })
-
-  it('leaves decisions about the code out of what Decisions counts: they are read on How it’s built', () => {
-    const r = record({ decisions: [decision(), decision({ id: 'D2', kind: 'build' } as Partial<RecDecision>), decision({ id: 'D3', kind: 'process' } as Partial<RecDecision>)] })
-    expect(decisionReadItems(r).map((i) => i.id).sort()).toEqual(['D1', 'D3'])
   })
 })

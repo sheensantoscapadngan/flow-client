@@ -54,6 +54,8 @@ export function EvidencePage({ task, page, record, ended }: { task: string; page
     return watchFocus((t) => t === task && go())
   }, [task, items])
   const changed = (row: PageRow) => changedSinceLook(marks, page, row)
+  const decisions = useMemo(() => new Map((record?.decisions ?? []).filter((d) => !d.superseded_by && d.chosen !== null).map((d) => [d.id, d])), [record])
+  const againstOf = (row: PageRow) => row.against.map((id) => decisions.get(id)).filter((d): d is NonNullable<typeof d> => Boolean(d))
   const parts = strip(page)
   const go = (g: PageGroup) => document.querySelector(`[data-testid="evidence-page"] [data-group="${g}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
   const action = page.action ? rows.get(page.action.row) ?? null : null
@@ -142,6 +144,10 @@ export function EvidencePage({ task, page, record, ended }: { task: string; page
                   <span className="font-medium" data-testid="item-title">{displayText(r.title)}</span>
                   <span data-testid="item-saw"><span className="text-muted">Saw: </span>{displayText(r.seen)}</span>
                   {r.expected && <span data-testid="item-expected"><span className="text-muted">Expected: </span>{displayText(r.expected)}</span>}
+                  {/* A decision what it saw goes against: said here, and nowhere else (0.5.1). */}
+                  {againstOf(r).map((d) => (
+                    <span key={d.id} className="text-failed" data-testid="item-against" data-entity={d.id}><span className="font-medium">Goes against: </span>{displayText(d.chosen ?? d.title)}</span>
+                  ))}
                   <Marks row={r} changed={changed(r)} />
                 </span>
               </button>

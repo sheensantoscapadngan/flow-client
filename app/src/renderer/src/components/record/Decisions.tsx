@@ -1,26 +1,24 @@
-// The Decisions view (design.md section 19): everything that needs or records a choice, and how the thinking on a card
-// moved. What needs the person on top: the comments on their own pull request, open decisions with their options and
-// Flow's recommendation, and the walkthrough's risks to decide and points worth raising, each worded as the choice
-// (behaviour/ToDecide.tsx). Then what was decided, grouped by who decided (Flow decided, You decided, Reviewers), each
-// with its why quoted from the conversation and a link back to it; decisions about code are the How it's built tab's,
-// and a line here points there, saying how many Flow made. What a decision replaced folds
-// under it ("was X, changed because Y"); a conflict with another decision (on this card or one before it) is flagged
-// in amber. On a review card, triage sits here too: deciding on findings
-// is deciding.
-import { CircleCheck, ChevronRight, MessageSquareQuote, TriangleAlert } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+// The Decisions view (design.md section 19, 0.5.1): only what needs the person is listed. Needs your answer on top:
+// the comments on their own pull request, open decisions with their options and Flow's recommendation, the
+// walkthrough's risks to decide and points worth raising, each worded as the choice (behaviour/ToDecide.tsx), and the
+// findings to decide. Then Worth a second look: a made choice shown again only for one reason, said on its chip (the
+// change does not follow it, it conflicts with another, or it was made without the person and it matters), with the
+// way to answer it there (Keep it or Change it; on a review Comment on it or Fine as is). Everything else is one line,
+// "9 choices on record", which opens in place to the record, with search and filters. Which decision goes where is
+// shared/attention.ts's (the engine's `record.attention`, or the same rules on an older record). On a review card the
+// same three parts are its Findings tab: deciding on findings is deciding.
+import { CircleCheck, ChevronRight, MessageSquareQuote, Search, TriangleAlert } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   acceptChange,
   answerChoices,
   conflictLine,
-  decisionsModel,
   alsoLine,
   decidedTitle,
   fromLabel,
   standaloneIds,
   askKey,
   chipNames,
-  isProcess,
   followedOf,
   ownQuote,
   quoteAdds,
@@ -28,10 +26,7 @@ import {
   settleConflictRequest,
   settledLine,
   wasLine,
-  followedCounts,
-  decidedBy,
-  decidedGroups,
-  WHO_LABEL,
+  whoLabel,
   type CardRecord,
   type DecisionEntry,
   type DecisionRequest,
@@ -40,11 +35,17 @@ import {
   type RecBehaviour,
   type RecDecision
 } from '../../../../shared/record'
+import { answerable, attentionContext, attentionOf, reasonLabel, RECORD_FILTERS, recordEntries, recordLine, withKept, type LookEntry, type RecordFilter } from '../../../../shared/attention'
+import { parseRef } from '../../../../shared/codeproof'
+import type { CodeRef } from '../../../../shared/behaviour'
 import { outcomeOf, outcomeTitle, rowReason } from '../../../../shared/decided'
 import { displayText } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
-import { timeAgo } from '../../api'
+import { itemTitle, pageEntity, pageItems, pageOf } from '../../../../shared/page'
+import { decisionReadItem, type ReadItem } from '../../../../shared/readmarks'
+import { flow, timeAgo } from '../../api'
 import { ask as askFlow } from '../../ask'
+import { useIntent } from '../../intent'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
@@ -54,12 +55,10 @@ import { RecordDecision } from './RecordDecision'
 import { AskButton, Replies, useAskThread, useRowKeys } from './Ask'
 import { FollowedChip, FollowedDetail, ShowIt, followedSays } from './Followed'
 import { peekFocus, takeFocus, usePublished, watchFocus } from './store'
-import { aboutCode, codeChoicesLine } from '../../../../shared/built'
-import { useHowBuilt } from '../behaviour/HowBuilt'
 import { useToDecide, type ToDecide } from '../behaviour/ToDecide'
-import { ReadBar, useReadProgress, useReadRow } from './ReadMark'
+import { CodeSheet, CommentSheet } from '../behaviour/Side'
+import { useReadMarks } from './ReadMark'
 import { useCardEngine } from '../Machines'
-import { decisionReadItem, type ReadItem } from '../../../../shared/readmarks'
 import type { TaskStatus } from '../../../../shared/types'
 
 export interface DecisionsProps {
@@ -77,8 +76,6 @@ export interface DecisionsProps {
   deciding?: ReactNode
   /** Leave out open decisions that `deciding` already shows (a review's untriaged findings). */
   hideOpen?: (d: RecDecision) => boolean
-  /** Leave out decided ones that `deciding` already shows in place (a review's triaged findings). */
-  hideCurrent?: (d: RecDecision) => boolean
   /** "Record a decision", at the foot. */
   footer?: ReactNode
   /** Around an open decision's answers: a planning card's earlier answer to it, with Use this. */
@@ -108,11 +105,7 @@ function WithChange(props: DecisionsProps & { change: NonNullable<DecisionsProps
   // On a review the walkthrough's risks and points are Findings rows (record/Findings.tsx), under the finding each
   // restates: not choices here as well.
   const extra = kind === 'review' ? { ...all, choices: null, count: 0 } : all
-  // How many choices How it's built lists, its walkthrough's too, not only the record's; and how many Flow made (a
-  // walkthrough choice the record does not hold is Flow's).
-  const choices = useHowBuilt(props.task, kind, s, props.record).choices
-  const built = { n: choices.length, flow: choices.filter((c) => !c.decision || decidedBy(c.decision.who) === 'claude').length }
-  return <DecisionsView {...props} extra={extra} built={built} />
+  return <DecisionsView {...props} extra={extra} />
 }
 
 /**
@@ -156,8 +149,10 @@ export function useFocus(task: string) {
 
 const panel = 'rounded-[10px] border border-border bg-surface transition-shadow duration-150 data-[focused=true]:ring-2 data-[focused=true]:ring-ring/60'
 
-function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, onRecord, deciding, hideOpen, hideCurrent, footer, session, onRecorded, answerOpen, threads, onShow = null, proving = [], change, extra, built: builtCount }: DecisionsProps & { extra?: ToDecide; built?: { n: number; flow: number } }) {
-  const m = decisionsModel(record)
+function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, onRecord, deciding, hideOpen, footer, session, onRecorded, answerOpen, threads, onShow = null, proving = [], change, extra }: DecisionsProps & { extra?: ToDecide }) {
+  const kind = change?.kind ?? 'build'
+  const s = change?.s
+  const v = useMemo(() => attentionOf(record, attentionContext(s), kind), [record, s, kind])
   const root = useFocus(task)
   // Ask about this on any decision: its own thread, from a click or `a` on the row in focus.
   const asking = useAskThread(task, session === 'plan' ? 'plan' : 'discuss', record)
@@ -170,76 +165,62 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
     replies: threads?.[askKey(task, d.id)],
     onAsk: () => asking.ask({ kind: 'decision', e: d })
   })
-  const open = m.open.filter((e) => !hideOpen?.(e.d))
-  const shown = m.current.filter((e) => !hideCurrent?.(e.d))
-  // What it behaves like; decisions about code, with any nothing you could see would show, are the
-  // How it's built tab's, and only a line here points there (2026-12-14); decisions about the work itself, not
-  // the product, fold under About the work.
-  const current = shown.filter((e) => !isProcess(e.d) && !aboutCode(e.d))
-  const built = shown.filter((e) => !isProcess(e.d) && aboutCode(e.d))
-  const work = shown.filter((e) => isProcess(e.d))
-  // Decided, by who decided: Flow's own first (design.md section 19, 2026-12-18). A review's decisions are its
-  // triage, all the person's: one group there, as before.
-  const review = change?.kind === 'review'
-  const groups = review ? (current.length ? [{ by: 'all', label: 'Decided', entries: current }] : []) : decidedGroups(current)
-  const builtOwn = { n: built.length, flow: built.filter((e) => decidedBy(e.d.who) === 'claude').length }
-  const toCode = builtCount && builtCount.n >= builtOwn.n ? builtCount : builtOwn
-  const openView = usePublished(task)?.open ?? null
-  const [workOpen, setWorkOpen] = useState(() => work.some((e) => e.d.id === peekFocus(task)))
-  // Sent here at a decision about code (the Next panel's "not followed"): it is on How it's built, so it opens there.
-  const builtIds = built.map((e) => e.d.id).join('\n')
-  useEffect(() => {
+  const open = v.open.filter((e) => !hideOpen?.(e.d))
+  // The record opens in place when it is what the view was sent to (a search hit, the Next panel), at a note under Notes.
+  const [recordOpen, setRecordOpen] = useState<RecordFilter | null>(() => {
     const id = peekFocus(task)
-    if (id && openView && builtIds.split('\n').includes(id)) openView('built', id)
-  }, [task, openView, builtIds])
-  const notFollowed = (entries: DecisionEntry[]) => entries.filter((e) => followedOf(record, e.d)?.state === 'not_followed')
-  // On a review, the record's whole count in its one heading, as before; on a build, each group's own, and the code's on
-  // the line pointing to How it's built.
-  const counts = review ? followedCounts(record) : null
-  const builtNot = review ? [] : notFollowed(built)
-  const jump = (id: string) => {
-    // A decision about code is on How it's built: opened there, at it.
-    if (built.some((e) => e.d.id === id) && openView) return openView('built', id)
-    const el = root.current?.querySelector<HTMLElement>(`[data-entity="${CSS.escape(id)}"]`)
-    if (!el) return
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' })
-    el.focus({ preventScroll: true })
-    el.dataset.focused = 'true'
-    setTimeout(() => delete el.dataset.focused, 1600)
-  }
-  // Each decided one as it is read (design.md section 28), in page order; Next unread opens a folded group first.
-  const reads = [...groups.flatMap((g) => g.entries), ...work].map((e) => decisionReadItem(e.d, record))
-  const readOf = new Map(reads.map((r) => [r.id, r]))
-  const reveal = (key: string) => {
-    if (work.some((e) => `d:${e.d.id}` === key)) setWorkOpen(true)
-  }
+    return v.notes.some((e) => e.d.id === id) ? 'notes' : v.rest.some((e) => e.d.id === id) ? 'all' : null
+  })
+  useEffect(() => watchFocus((t) => {
+    const id = t === task ? peekFocus(task) : null
+    if (id && v.notes.some((e) => e.d.id === id)) setRecordOpen('notes')
+    else if (id && v.rest.some((e) => e.d.id === id)) setRecordOpen((f) => f ?? 'all')
+  }), [task, v])
   const behaviours = new Map(record.behaviours.map((b) => [b.id, b]))
   const aboutOf = (d: RecDecision) => standaloneIds(record, d.about).map((a) => behaviours.get(a)).filter((b): b is RecBehaviour => Boolean(b))
-  const row = (e: DecisionEntry) => {
+  // Where a second-look choice applies, opened beside it: its code, or a review's comment on it.
+  const [code, setCode] = useState<CodeRef | null>(null)
+  const [commenting, setCommenting] = useState<RecDecision | null>(null)
+  const applies = useApplies(task, s, record)
+  const keeping = useKeep(task)
+  const engine = useCardEngine(task)
+  const row = (e: DecisionEntry, look?: LookEntry) => {
     const f = followedOf(record, e.d)
+    const where = look ? applies(e.d, look) : null
     return (
-      <Current key={e.d.id} task={task} kind={change?.kind} e={e} f={f} about={aboutOf(e.d)} onConversation={onConversation} onBehaviour={onBehaviour} onRecord={onRecord}
-        settle={session ? { task, session, onRecorded } : undefined} ask={askOf(e.d)} read={readOf.get(e.d.id) ?? null}
+      <Current key={e.d.id} task={task} kind={kind} e={e} f={f} about={aboutOf(e.d)} onConversation={onConversation} onBehaviour={onBehaviour} onRecord={onRecord}
+        settle={session ? { task, session, onRecorded } : undefined} ask={askOf(e.d)} compact={!look} readItem={look ? decisionReadItem(e.d, record) : null}
+        look={look ? {
+          label: reasonLabel(look, kind), why: look.why, effect: look.effect, judged: look.judged,
+          applies: where ? { ...where, go: () => (where.code ? setCode(where.code) : where.go?.()) } : null,
+          keep: answerable(look.why) && engine.has('keepChoice') ? () => keeping.keep(e.d) : null,
+          failed: keeping.failed(e.d.id),
+          comment: kind === 'review' && look.why === 'unasked' ? () => setCommenting(e.d) : null
+        } : undefined}
         onShow={f && onShow ? () => onShow(e.d, f) : null} showing={Boolean(f && proving.length && (f.tests.length ? f.tests.some((t) => proving.includes(t)) : proving.includes('*')))} />
     )
   }
   const choices = extra?.count ?? 0
   // The walkthrough's choices on the page: those left, and those answered here, which stay in place saying what was
-  // recorded and what follows, also once none is left (the answer itself folds under About the work).
+  // recorded and what follows, also once none is left (the answer itself is on the record).
   const choosing = Boolean(extra?.choices)
-  const toBuilt = toCode.n > 0 ? (
-    <BuiltLine n={toCode.n} flow={toCode.flow} onOpen={openView ? () => openView('built') : null}
-      notFollowed={builtNot.length ? { n: builtNot.length, onOpen: () => jump(builtNot[0].d.id) } : null} />
-  ) : null
-  if (!open.length && !current.length && !work.length && !deciding && !choosing)
+  const line = recordLine(v)
+  const sheets = (
+    <>
+      {asking.sheet}
+      {code && <CodeSheet key={code.repo + ':' + code.path} task={task} at={code} decisions={record.decisions} record={record} onClose={() => setCode(null)} />}
+      {commenting && <CommentSheet task={task} quote={commentQuote(commenting)} onClose={() => setCommenting(null)} />}
+    </>
+  )
+  if (!open.length && !v.look.length && !line && !deciding && !choosing)
     return (
       // The comments on the pull request are something to decide: with them, "No decisions yet" would be wrong.
       <div ref={root} className="flex flex-col gap-6 [&:has([data-testid=reviewers-section])_[data-testid=decisions-empty]]:hidden" data-testid="decisions-view">
         {extra?.top}
         <EmptyState title="No decisions yet" line="Choices made in the plan, the chat and the reviews land here, each with why." testid="decisions-empty" />
-        {toBuilt}
         {extra?.quiet}
         {footer && <div className="mt-6 flex justify-center">{footer}</div>}
+        {sheets}
       </div>
     )
   return (
@@ -248,87 +229,131 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
       {(open.length > 0 || deciding || choosing) && (
         <section className="flex flex-col gap-2" data-testid="decisions-open">
           {/* On a review the findings list (deciding) needs no label. The tab counts what needs the person. */}
-          {open.length + choices > 0 && <Label>Open</Label>}
+          {open.length + choices > 0 && <Label>Needs your answer</Label>}
           {open.map((e) => <OpenDecision key={e.d.id} e={e} about={aboutOf(e.d)} onChoose={onChoose} onBehaviour={onBehaviour} answerOpen={answerOpen} ask={askOf(e.d)} />)}
           {extra?.choices}
           {deciding}
         </section>
       )}
-      {reads.length > 0 && <ReadBar task={task} tab="decisions" items={reads} reveal={reveal} className="-mb-3" />}
-      {groups.length > 0 && (
-        // No Keep on each of Flow's decisions: they count as accepted when the person approves, and the heading says how
-        // many are read (2026-12-18).
-        <div className="flex flex-col gap-6" data-testid="decisions-current">
-          {groups.map((g) => {
-            const own = notFollowed(g.entries)
-            const not = counts ? (counts.not_followed ? { n: counts.not_followed, first: counts.first! } : null)
-              : own.length ? { n: own.length, first: own[0].d.id } : null
-            return (
-              <section key={g.by} className="flex flex-col gap-2" data-testid="decisions-group" data-by={g.by}>
-                <Label>
-                  {g.label} · {g.entries.length}
-                  {!review && <GroupRead task={task} items={g.entries.map((e) => readOf.get(e.d.id)).filter((x): x is ReadItem => Boolean(x))} />}
-                  {/* The one state that needs the person, said in its group (the stop above the tabs settles it). */}
-                  {not && <NotFollowed n={not.n} onOpen={() => jump(not.first)} />}
-                </Label>
-                <div className={cn(panel, 'divide-y divide-border')}>{g.entries.map(row)}</div>
-              </section>
-            )
-          })}
-        </div>
-      )}
-      {toBuilt}
-      {work.length > 0 && (
-        <section className="flex flex-col gap-2" data-testid="decisions-work">
-          <button type="button" onClick={() => setWorkOpen((v) => !v)} aria-expanded={workOpen} data-testid="decisions-work-toggle"
-            className="inline-flex w-fit cursor-pointer items-center gap-1 text-[12px] font-medium text-muted outline-none hover:text-text focus-visible:text-text">
-            <ChevronRight className={cn('size-3 transition-transform duration-150', workOpen && 'rotate-90')} aria-hidden />
-            About the work · {work.length}
-          </button>
-          {workOpen && <div className={cn(panel, 'divide-y divide-border')}>{work.map(row)}</div>}
+      {v.look.length > 0 && (
+        <section className="flex flex-col gap-2" data-testid="decisions-look">
+          <Label>Worth a second look · {v.look.length}</Label>
+          <div className={cn(panel, 'divide-y divide-border')}>{v.look.map((l) => row(l.e, l))}</div>
         </section>
+      )}
+      {line && (
+        <RecordPart line={line} filter={recordOpen} onFilter={setRecordOpen} entries={(f, q) => recordEntries(record, v, f, q)} row={(e) => row(e)} />
       )}
       {extra?.quiet}
       {footer && <div>{footer}</div>}
-      {asking.sheet}
+      {sheets}
     </div>
   )
 }
 
-/** ", 4 read" after a group's count, from the read marks; nothing until one is read, or where the engine keeps none. */
-function GroupRead({ task, items }: { task: string; items: ReadItem[] }) {
-  const p = useReadProgress(task, items)
-  if (!p || !p.read) return null
-  return <span className="tabular-nums" data-testid="decisions-group-read">, {p.read === p.total ? 'all read' : `${p.read} read`}</span>
+/** A review's walkthrough choice, quoted for a comment on it: the walkthrough's own item (`flows:DC2`) when it is one. */
+function commentQuote(d: RecDecision) {
+  const ref = /^walkthrough:(.+)$/.exec(d.id)?.[1]
+  return { text: [d.title, d.chosen].filter(Boolean).join(': '), where: 'How it’s built', item: ref ? `flows:${ref}` : null }
 }
 
-/** "· 1 not followed", amber, jumping to the first. */
-function NotFollowed({ n, onOpen }: { n: number; onOpen: () => void }) {
+/**
+ * Where a second-look choice applies, as its "Applies to" says it: the Behaviour page's row it is about (the pane
+ * opens at it), else its code (beside the view), else How it's built at the choice.
+ */
+function useApplies(task: string, s: TaskStatus | undefined, record: CardRecord) {
+  const openView = usePublished(task)?.open ?? null
+  const page = useMemo(() => pageOf(s), [s])
+  const items = useMemo(() => (page ? pageItems(page) : []), [page])
+  return (d: RecDecision, look: LookEntry): { label: string; code: CodeRef | null; go: (() => void) | null } | null => {
+    const about = new Set(standaloneIds(record, d.about).concat(d.about))
+    const at = items.find((x) => look.rows.includes(x.key))
+      ?? items.find((x) => x.kind === 'row' ? x.row.decisions.includes(d.id) || x.row.items.some((i) => about.has(i)) || (d.subject ? x.row.findings.includes(d.subject) : false)
+        : x.kind === 'unseen' ? x.unseen.items.some((i) => about.has(i)) : false)
+    if (at && openView) return { label: displayText(itemTitle(at)), code: null, go: () => openView('behaviour', pageEntity(at.key)) }
+    const ref = [...look.code, ...(d.code ?? [])].map((r) => parseRef(r)).find((r) => r !== null) ?? null
+    if (ref) return { label: `${ref.path.split('/').pop()}${ref.line ? `:${ref.line}` : ''}`, code: { ...ref, github: null }, go: null }
+    if (d.source === 'walkthrough' && openView) return { label: 'How it’s built', code: null, go: () => openView('built', d.id) }
+    return null
+  }
+}
+
+/**
+ * Keep it and Fine as is: the choice stays as it is. The row moves out of Worth a second look at the click (the shared
+ * click mechanism lays it over the card's record, renderer/src/intent.ts) and the engine keeps it in the background
+ * (POST /api/decisions/keep); a failure puts it back, saying why, with Try again.
+ */
+function useKeep(task: string) {
+  const intents = useIntent(task)
+  return {
+    keep: (d: RecDecision) => intents.run('record.decision', { id: d.id, key: d.key ?? null }, {
+      target: `keep:${d.id}`, line: true, status: (st) => withKept(st, d.id, d.key ?? null),
+      via: async () => {
+        const r = await flow().keepChoice(task, d.id, d.key ?? null)
+        return { ok: r.ok, error: r.error }
+      }
+    }),
+    failed: (id: string) => {
+      const x = intents.forTarget(`keep:${id}`).find((i) => i.phase === 'failed')
+      return x ? { line: x.line ?? couldnt('keep it', ''), retry: x.retry } : null
+    }
+  }
+}
+
+/** The one line for the rest of the made choices, opening in place to the record: search, filters, compact rows. */
+function RecordPart({ line, filter, onFilter, entries, row }: {
+  line: string
+  filter: RecordFilter | null
+  onFilter: (f: RecordFilter | null) => void
+  entries: (f: RecordFilter, q: string) => DecisionEntry[]
+  row: (e: DecisionEntry) => ReactNode
+}) {
+  const [q, setQ] = useState('')
+  const shown = filter ? entries(filter, q) : []
   return (
-    <>
-      <span aria-hidden className="text-faint"> · </span>
-      <button type="button" onClick={onOpen} data-testid="followed-not"
-        className="inline-flex cursor-pointer items-center gap-1 rounded-sm tabular-nums text-needs underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
-        <span className="size-1.5 rounded-full bg-needs" aria-hidden />{n} not followed
+    <section className="flex flex-col gap-2" data-testid="decisions-record">
+      <button type="button" onClick={() => onFilter(filter ? null : 'all')} aria-expanded={Boolean(filter)} data-testid="decisions-record-line"
+        className="inline-flex w-fit cursor-pointer items-center gap-1 text-[12px] font-medium text-muted outline-none hover:text-text focus-visible:text-text">
+        <ChevronRight className={cn('size-3 transition-transform duration-150', filter && 'rotate-90')} aria-hidden />
+        {line}
       </button>
-    </>
+      {filter && (
+        <div className="flex flex-col gap-2" data-testid="decisions-record-open">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex h-7 min-w-[220px] flex-1 items-center gap-1.5 rounded-md border border-border bg-bg px-2 text-[12px] focus-within:ring-2 focus-within:ring-ring/60">
+              <Search className="size-3.5 flex-none text-faint" aria-hidden />
+              <input value={q} onChange={(ev) => setQ(ev.target.value)} placeholder="Search the record" aria-label="Search the record" autoFocus
+                data-testid="decisions-record-search" className="min-w-0 flex-1 bg-transparent text-text outline-none placeholder:text-faint"
+                onKeyDown={(ev) => ev.key === 'Escape' && q && (ev.preventDefault(), ev.stopPropagation(), setQ(''))} />
+            </label>
+            <div className="flex flex-wrap gap-1" role="group" aria-label="Show" data-testid="decisions-record-filters">
+              {RECORD_FILTERS.map((f) => (
+                <Button key={f.id} size="sm" variant={filter === f.id ? 'outline' : 'ghost'} aria-pressed={filter === f.id} onClick={() => onFilter(f.id)}
+                  data-testid="decisions-record-filter" data-filter={f.id}>{f.label}</Button>
+              ))}
+            </div>
+          </div>
+          {shown.length ? <div className={cn(panel, 'divide-y divide-border')} data-testid="decisions-record-rows">{shown.map(row)}</div>
+            : <p className="m-0 text-[12px] text-muted" data-testid="decisions-record-none">{q.trim() ? 'Nothing on the record says that.' : filter === 'notes' ? 'No notes.' : 'None.'}</p>}
+        </div>
+      )}
+    </section>
   )
 }
 
-/** Where the decisions about code went: one line saying how many of them Flow made, with the way to the How it's built
- * tab. */
-function BuiltLine({ n, flow, onOpen, notFollowed }: { n: number; flow: number; onOpen: (() => void) | null; notFollowed: { n: number; onOpen: () => void } | null }) {
-  const tab = 'How it’s built'
-  return (
-    <p className="m-0 text-[12px] text-muted" data-testid="decisions-build">
-      {codeChoicesLine(n, flow)}{' '}
-      {onOpen ? (
-        <button type="button" onClick={onOpen} data-testid="decisions-build-link"
-          className="cursor-pointer rounded-sm font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">{tab}</button>
-      ) : tab}.
-      {notFollowed && <NotFollowed n={notFollowed.n} onOpen={notFollowed.onOpen} />}
-    </p>
-  )
+/**
+ * A second-look row's "changed since you looked" (`d:<id>`, as 0.5.0's page rows keep `p:<row key>`): looking is
+ * opening its thread, its comment or where it applies, never a Mark read; a later answer, reason or status says so.
+ */
+function useLooked(task: string, item: ReadItem | null) {
+  const { marks, set } = useReadMarks(task)
+  const was = item ? marks?.[item.key] : undefined
+  return {
+    changed: Boolean(item && was && was !== item.hash),
+    look: () => {
+      if (item && marks && was !== item.hash) void set(item, true)
+    }
+  }
 }
 
 /** A row's Ask about this: whether its thread is open, its replies, and what opens it. */
@@ -382,7 +407,7 @@ const Label = ({ children }: { children: ReactNode }) => <h3 className="m-0 text
 
 function Meta({ d, onConversation }: { d: RecDecision; onConversation?: (f: From) => void }) {
   const where = fromLabel(d.from)
-  const parts: ReactNode[] = [WHO_LABEL[d.who]]
+  const parts: ReactNode[] = [whoLabel(d)]
   if (where) parts.push(
     onConversation && d.from ? (
       <button key="from" type="button" className="cursor-pointer text-muted underline-offset-2 outline-none hover:text-text hover:underline focus-visible:underline"
@@ -534,12 +559,32 @@ function OwnAnswer({ busy, onSend, onCancel }: { busy: boolean; onSend: (answer:
   )
 }
 
-function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecord, settle, ask, onShow, showing, read }: {
+/** What a Worth-a-second-look row adds: why it is there, what a different answer would change, where it applies, and
+ * the way to answer it. */
+interface LookRow {
+  label: string
+  why: LookEntry['why']
+  effect: string | null
+  judged: boolean
+  applies: { label: string; go: () => void } | null
+  /** Keep it (Fine as is on a review); null where the card's Flow cannot keep a choice yet. */
+  keep: (() => void) | null
+  /** Keep it failed: why, with Try again. */
+  failed: { line: string; retry: () => void } | null
+  /** On a review, Comment on it. */
+  comment: (() => void) | null
+}
+
+function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecord, settle, ask, onShow, showing, compact = false, look, readItem }: {
   task: string
   /** The card's kind: dropping a point on someone else's PR is not raising it. */
   kind?: 'build' | 'review'
-  /** The decision as it is read: its Mark read, and folded to its answer once read. */
-  read: ReadItem | null
+  /** A row of the record (the one line, opened): what was asked, the answer, who chose it and its status. */
+  compact?: boolean
+  /** A row of Worth a second look. */
+  look?: LookRow
+  /** A second-look row as it was looked at: "changed since you looked". */
+  readItem?: ReadItem | null
   e: DecisionEntry
   /** Whether it's followed; null for no status (about the work, or nothing you could see shows it). */
   f: FollowedView | null
@@ -553,7 +598,9 @@ function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecor
   ask: RowAsk
 }) {
   const d = e.d
-  const r = useReadRow(task, read)
+  const seen = useLooked(task, readItem ?? null)
+  const [open, setOpen] = useState(() => peekFocus(task) === d.id)
+  useEffect(() => (compact ? watchFocus((t) => t === task && peekFocus(task) === d.id && setOpen(true)) : undefined), [compact, task, d.id])
   // An answer on a finding or a review point, said as what happens to it ("Won’t fix"), as a chip under the title.
   const outcome = outcomeOf(d, kind)
   // Whether it is followed says more than its chip and Show it; when not, Show it sits on the footer line.
@@ -583,14 +630,46 @@ function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecor
   useEffect(() => {
     const el = self.current
     if (!el || !settle) return
-    const change = () => setSettling('record')
+    const change = () => (setOpen(true), setSettling('record'))
     el.addEventListener('flow-change', change)
     return () => el.removeEventListener('flow-change', change)
-  }, [settle])
+  }, [settle, open])
+  const onAsk = () => (seen.look(), ask.onAsk())
+  // A row of the record is its one line until opened (a click on it, or sent to it): then all of it, as before.
+  const fold = compact ? (
+    <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} data-testid="decision-fold"
+      className="inline-flex flex-none cursor-pointer items-center rounded-sm p-0.5 text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60"
+      title={open ? 'Fold it' : 'Open it'}>
+      <ChevronRight className={cn('size-3.5 transition-transform duration-150', open && 'rotate-90')} aria-hidden />
+    </button>
+  ) : null
+  if (compact && !open) return (
+    <div ref={self} className="group/ask flex flex-col gap-1 px-4 py-2.5 outline-none focus-visible:bg-hover data-[focused=true]:bg-hover" data-entity={d.id} data-testid="decision"
+      data-followed={f?.state} data-compact="" {...askRow(d.id)}>
+      <div className="flex min-w-0 items-start gap-2">
+        {fold}
+        <div className="min-w-0 flex-1 cursor-pointer text-[13px]" onClick={() => setOpen(true)}>
+          <span className="text-muted">{displayText(outcome ? outcomeTitle(d) : decidedTitle(d))}</span>
+          <div className="mt-0.5 font-medium text-text" data-testid="decision-chosen" data-outcome={outcome ? d.chosen?.toLowerCase() : undefined}>{outcome ? outcome.label : sentenceStart(displayText(d.chosen))}</div>
+        </div>
+        <Replies n={ask.replies} onClick={onAsk} />
+        <AskButton onClick={onAsk} open={ask.open} />
+        {f && <FollowedChip f={f} className="mt-px" />}
+      </div>
+      <div className="pl-5"><Meta d={d} onConversation={onConversation} /></div>
+    </div>
+  )
   return (
     <div ref={self} className="group/ask flex flex-col gap-2 px-4 py-3 outline-none focus-visible:bg-hover data-[focused=true]:bg-hover" data-entity={d.id} data-testid="decision"
-      data-followed={f?.state} {...askRow(d.id)} {...r.props}>
+      data-followed={f?.state} data-look={look?.why} {...askRow(d.id)}>
+      {look && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge tone={look.why === 'unasked' ? 'neutral' : look.why === 'not_followed' ? 'failed' : 'needs'} data-testid="decision-reason">{look.label}</Badge>
+          {!look.judged && <span className="text-[11px] text-muted" data-testid="decision-not-judged">Not judged yet</span>}
+        </div>
+      )}
       <div className="flex min-w-0 items-start gap-2">
+        {fold}
         <div className="min-w-0 flex-1 text-[13px]">
           {outcome ? (
             <>
@@ -606,12 +685,14 @@ function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecor
             </>
           )}
         </div>
-        <Replies n={ask.replies} onClick={ask.onAsk} />
-        <AskButton onClick={ask.onAsk} open={ask.open} />
-        {f && <FollowedChip f={f} className="mt-px" />}
-        {r.mark}
+        <Replies n={ask.replies} onClick={onAsk} />
+        <AskButton onClick={onAsk} open={ask.open} />
+        {/* Not followed is already why it is here, said once by its reason chip. */}
+        {f && look?.why !== 'not_followed' && <FollowedChip f={f} className="mt-px" />}
       </div>
-      {r.changes}
+      {seen.changed && <p className="m-0 text-[12px] text-needs" data-testid="decision-changed">Changed since you looked</p>}
+      {/* What a different answer would change, in the person's words. */}
+      {look?.effect && <p className="m-0 text-[13px] text-text" data-testid="decision-effect">{displayText(look.effect)}</p>}
       {/* The reason, unless it only says the title again. */}
       <Why d={{ ...d, why: rowReason(d) }} />
       {f && says && <FollowedDetail task={d.card?.task ?? task} f={f} onBehaviour={onBehaviour} onShow={onShow} showing={showing} />}
@@ -672,6 +753,25 @@ function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecor
         <div className="min-w-0 flex-1"><Meta d={d} onConversation={onConversation} /></div>
         {f && !says && <ShowIt f={f} onShow={onShow} showing={showing} />}
       </div>
+      {look && (look.keep || look.comment || (settle && look.why !== 'conflict') || look.applies) && !settling && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="decision-look-actions">
+          {look.comment && <Button size="sm" onClick={() => (seen.look(), look.comment!())} data-testid="decision-comment">Comment on it</Button>}
+          {look.keep && <Button size="sm" onClick={look.keep} data-testid="decision-keep">{kind === 'review' ? 'Fine as is' : 'Keep it'}</Button>}
+          {kind !== 'review' && settle && look.why !== 'conflict' && <Button variant="ghost" size="sm" onClick={() => setSettling('record')} data-testid="decision-change">Change it</Button>}
+          {look.applies && (
+            <button type="button" onClick={() => (seen.look(), look.applies!.go())} data-testid="decision-applies"
+              className="ml-auto inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-sm text-[12px] text-muted underline-offset-2 outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
+              <span className="flex-none">Applies to:</span><span className="min-w-0 truncate font-medium text-text">{look.applies.label}</span><ChevronRight className="size-3 flex-none" aria-hidden />
+            </button>
+          )}
+        </div>
+      )}
+      {look?.failed && (
+        <p className="m-0 flex flex-wrap items-center gap-2 text-[12px] text-failed" role="alert" data-testid="decision-keep-failed">
+          {look.failed.line}
+          <button type="button" onClick={look.failed.retry} className="cursor-pointer font-medium underline-offset-2 outline-none hover:underline focus-visible:underline">Try again</button>
+        </p>
+      )}
       <About items={about} onBehaviour={onBehaviour} />
       {e.was.length > 0 && (
         <div>

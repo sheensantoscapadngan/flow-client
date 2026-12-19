@@ -1,4 +1,4 @@
-// Read marks (design.md section 28), on demo data: Mark read on each behaviour and each decided decision folds it to
+// Read marks (design.md section 28), on demo data: Mark read on each behaviour folds it to
 // its one dimmed line, with its status still in view; the tab's progress and its quiet count follow, Next unread (and
 // `n`) goes through what is left, Show unread only hides what is read. The marks outlast the app starting again, and
 // clear when what was read changes. The Next panel says how many are not read yet in a quiet line, never a gate: Open
@@ -73,7 +73,6 @@ async function openCard(board: 'build' | 'review', title: string) {
 }
 
 const behaviour = (id: string) => page.locator(`[data-testid=behaviour-item][data-read-key="b:${id}"]`)
-const decision = (id: string) => page.locator(`[data-testid=decision][data-read-key="d:${id}"]`)
 /** The project's own checks' line on Behaviour, read on its own before 0.4.3: never there now. */
 const checksRow = () => page.locator('[data-read-key="e:checks"]')
 const progress = (tab: string) => page.locator(`[data-testid=read-bar][data-tab=${tab}] [data-testid=read-progress]`)
@@ -171,24 +170,14 @@ test('Behaviour: Mark read folds a row to its line, and the progress, the tab co
   await expect(behaviour('A1')).toBeVisible()
 })
 
-test('Decisions: a decided one marked read folds to its answer, and the tab counts what is left', async () => {
+test('Decisions has no reading to do: no marks, no progress, and the tab counts only what needs an answer', async () => {
   await page.getByTestId('tab-decisions').click()
-  const d = decision('discuss:D1')
-  await expect(d).toBeVisible()
-  const total = (await counts('decisions')).total
-  // Open decisions still need answers: the tab keeps that count, in amber, and says nothing of reading beside it.
+  // Made choices are looked up, not read through (0.5.1): the view lists what needs attention, the rest on one line.
+  await expect(page.getByTestId('decisions-view')).toBeVisible()
+  await expect(page.getByTestId('decisions-view').getByTestId('read-mark')).toHaveCount(0)
+  await expect(page.locator('[data-testid=read-bar][data-tab=decisions]')).toHaveCount(0)
   await expect(page.getByTestId('tab-decisions').locator('.badge')).toBeVisible()
   await expect(unreadOn('decisions')).toHaveCount(0)
-  await d.getByTestId('read-mark').getByRole('checkbox').check()
-  await expect(d).toHaveAttribute('data-read-collapsed', '')
-  await expect(d.getByTestId('decision-chosen')).toBeVisible()
-  await expect(progress('decisions')).toHaveText(`1 of ${total} read`)
-  const box = await d.boundingBox()
-  expect(box!.height).toBeLessThan(48)
-  await shoot('read-marks-decisions')
-  // A click on its line opens it again.
-  await d.click({ position: { x: 40, y: 12 } })
-  await expect(d).not.toHaveAttribute('data-read-collapsed', '')
 })
 
 test('Each row’s proof reads on Behaviour too, with the tab’s progress and Next unread, and no checks line', async () => {
@@ -250,10 +239,9 @@ test('The marks outlast the app starting again, and a mark clears when what was 
   // for another that passes too: only a result changing counts, so A1 stays read.
   await app.evaluate(() => {
     type Ev = { id: string; uid: string; scenario: string; name: string; result: string; proves: string[] }
-    const f = (globalThis as unknown as { __flowFixtures: { records: Map<string, { evidence: Ev[]; behaviours: { id: string; evidence: string[] }[]; decisions: { id: string; why: string }[] }> } }).__flowFixtures
+    const f = (globalThis as unknown as { __flowFixtures: { records: Map<string, { evidence: Ev[]; behaviours: { id: string; evidence: string[] }[]}> } }).__flowFixtures
     const rec = f.records.get('members-csv')!
     rec.evidence.find((e) => e.id === 'test:T2')!.result = 'fails'
-    rec.decisions.find((d) => d.id === 'discuss:D1')!.why = 'Two at once would double the load on the database.'
     const t1 = rec.evidence.find((e) => e.id === 'test:T1')!
     rec.evidence.push({ ...t1, id: 'test:T9', uid: 'members-csv/test:T9', scenario: 'T9', name: 'An owner exports the members and the link arrives', proves: ['A1'] })
     t1.proves = t1.proves.filter((p) => p !== 'A1')
@@ -268,11 +256,6 @@ test('The marks outlast the app starting again, and a mark clears when what was 
   await shoot('read-marks-what-changed')
   await expect(behaviour('A1')).toHaveAttribute('data-read', 'read')
   await expect(page.locator('[data-testid=read-bar][data-tab=behaviour]')).toContainText('1 changed')
-  await page.getByTestId('tab-decisions').click()
-  await expect(decision('discuss:D1')).toHaveAttribute('data-read', 'changed')
-  // Its reason was rewritten: the meaning check (the demo's stand-in for it) says what changed in one phrase.
-  await expect(decision('discuss:D1').getByTestId('read-changes')).toContainText('A new reason: “Two at once would double the load on the database”')
-  await expect(decision('discuss:D1').getByTestId('read-changes')).not.toContainText('Why was')
   // Back on Behaviour, only the rows whose proof's results changed are unread again.
   await page.getByTestId('tab-behaviour').click()
   await openProven()

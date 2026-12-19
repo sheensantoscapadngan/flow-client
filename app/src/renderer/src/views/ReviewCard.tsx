@@ -88,8 +88,8 @@ const TABS: { id: ReviewTab; label: string }[] = [
   { id: 'comments', label: 'Comments' }
 ]
 
-/** What the Findings rows show, so it is not listed again with the decided ones (Decisions' hideCurrent): a finding's
- * own decision, and the answer to a walkthrough risk or point worth raising (shared/findings.ts). */
+/** The open decisions the Findings rows already ask (Decisions' hideOpen): a finding's own, and a walkthrough risk or
+ * point worth raising (shared/findings.ts). The decided ones are placed by their role (shared/attention.ts). */
 const onFindings = (d: RecDecision) => d.source === 'triage' || /^(Risk|Raise): /.test(d.title)
 
 /** Tabs that moved, as a stored tab or a link may still name them: `triage` is the Findings tab now, Conversation
@@ -220,7 +220,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   // Overview and back.
   const howBuilt = builtRead.has || (tab === 'built' && !builtRead.read && !builtRead.error)
   // What is left to read (design.md section 28): once Flow has read the PR, until the review ends.
-  const reading = useCardReading(name, 'review', s, record, Boolean(s && v && !cardEnded(s) && v.stage !== 'reviewing'), onFindings)
+  const reading = useCardReading(name, 'review', s, record, Boolean(s && v && !cardEnded(s) && v.stage !== 'reviewing'))
   // Findings, one row per problem (shared/findings.ts): the tab, its count and the Next panel's tally.
   const findings = useFindings(name, s, v, record)
 
@@ -306,7 +306,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
     plainError: displayText,
     merge: offer.kind === 'open' && readiness.ready ? { ready: readiness.ready.ready, canMerge: readiness.ready.canMerge } : null,
     closed: offer.kind === 'closed' ? offer.state : null,
-    read: reading ? { read: reading.behaviours.read + reading.decisions.read, total: reading.behaviours.total + reading.decisions.total } : null,
+    read: reading ? { read: reading.behaviours.read, total: reading.behaviours.total } : null,
     findings: findings ? { ...findings.tally, left: findingsLeft } : null
   }, cardEndLine(s))
   // Drafting shows where the drafts will appear, on the Comments tab: the panel says it, without a second bar.
@@ -462,8 +462,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           // Distinct problems still to decide, in any round (what came after your review is up counts too).
           count: t.id === 'decisions' && !ended && v.stage !== 'reviewing' ? findingsLeft : 0,
           // What is not read yet, quietly (design.md section 28).
-          unread: t.id === 'read' ? reading?.behaviours.unread.length : t.id === 'decisions' ? reading?.decisions.unread.length
-            : t.id === 'built' ? reading?.built.unread.length : 0
+          unread: t.id === 'read' ? reading?.behaviours.unread.length : t.id === 'built' ? reading?.built.unread.length : 0
         }))}
         current={current}
         onPick={setTab}
@@ -527,7 +526,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
         <RunGate s={s} kind="review" tab="decisions">
         {/* One row per problem (design.md section 32): the findings' own decisions, and the walkthrough's risks and
             points they restate, show there and nowhere else: decided items show once. */}
-        <Decisions task={name} record={record} threads={s.threads} onChoose={choose} hideOpen={onFindings} hideCurrent={onFindings} change={{ s, kind: 'review' }}
+        <Decisions task={name} record={record} threads={s.threads} onChoose={choose} hideOpen={onFindings} change={{ s, kind: 'review' }}
           deciding={findings ? <Findings s={s} v={v} model={findings} record={record} toast={toast} onChanged={refresh} onComments={inTab('comments', '')?.open}
             together={together} onTogether={setTogether} /> : undefined}
           onBehaviour={(id) => openView('behaviour', id)}

@@ -525,7 +525,8 @@
    "check": null,
    "status": "open",
    "pending": false,
-   "followed": null
+   "followed": null,
+   "role": "choice"
   },
   {
    "id": "plan:Q1",
@@ -583,8 +584,10 @@
      "ci:build/unit",
      "test:T1"
     ],
-    "checked_at": "2026-12-09T15:12:00"
-   }
+    "checked_at": "2026-12-09T15:12:00",
+    "basis": "stated"
+   },
+   "role": "choice"
   },
   {
    "id": "plan:Q2",
@@ -622,7 +625,8 @@
    "check": null,
    "status": "superseded",
    "pending": false,
-   "followed": null
+   "followed": null,
+   "role": "choice"
   },
   {
    "id": "plan:Q2#2",
@@ -685,8 +689,10 @@
     "state": "unchecked",
     "why": "No test has opened a link after 24 hours yet.",
     "refs": [],
-    "checked_at": "2026-12-09T15:12:00"
-   }
+    "checked_at": "2026-12-09T15:12:00",
+    "basis": "stated"
+   },
+   "role": "choice"
   },
   {
    "id": "plan:Q4",
@@ -743,8 +749,10 @@
      "obs:1",
      "test:T1"
     ],
-    "checked_at": "2026-12-09T15:12:00"
-   }
+    "checked_at": "2026-12-09T15:12:00",
+    "basis": "stated"
+   },
+   "role": "choice"
   },
   {
    "id": "walkthrough:DC1",
@@ -795,7 +803,19 @@
     "refs": [
      "test:T1"
     ],
-    "checked_at": "2026-12-09T15:12:00"
+    "checked_at": "2026-12-09T15:12:00",
+    "basis": "derived"
+   },
+   "role": "choice",
+   "key": "walkthrough:DC1@a1f3c9",
+   "code": [
+    "app/members/export.js:18"
+   ],
+   "judged": {
+    "sees": true,
+    "costly": false,
+    "contested": true,
+    "effect": "Exporting in the request would keep the page waiting until a big team’s file is ready, and a very big one would time out."
    }
   },
   {
@@ -851,10 +871,61 @@
     "refs": [
      "test:T5"
     ],
-    "checked_at": "2026-12-09T15:12:00"
-   }
+    "checked_at": "2026-12-09T15:12:00",
+    "basis": "stated"
+   },
+   "role": "choice"
   }
  ],
+ "attention": {
+  "v": 1,
+  "look": [
+   {
+    "id": "plan:Q2#2",
+    "why": "conflict",
+    "with": [
+     "org-invites/discuss:D1"
+    ],
+    "judged": true,
+    "where": {
+     "rows": [],
+     "code": []
+    }
+   },
+   {
+    "id": "walkthrough:DC1",
+    "why": "unasked",
+    "effect": "Exporting in the request would keep the page waiting until a big team’s file is ready, and a very big one would time out.",
+    "judged": true,
+    "where": {
+     "rows": [
+      "scenario:T1"
+     ],
+     "code": [
+      "app/members/export.js:18"
+     ]
+    }
+   }
+  ],
+  "rest": {
+   "count": 3,
+   "unseen": 1,
+   "ids": [
+    "discuss:D1",
+    "plan:Q4",
+    "plan:Q1"
+   ]
+  },
+  "notes": [],
+  "faults": [],
+  "needs": [
+   "plan:Q5"
+  ],
+  "from": {
+   "verdicts": "b7e2d41",
+   "built": "2026-12-12T12:05:00"
+  }
+ },
  "evidence": [
   {
    "id": "test:T1",
@@ -1093,6 +1164,11 @@
    "not_followed": 0,
    "unchecked": 1,
    "stale": 1
+  },
+  "attention": {
+   "look": 2,
+   "rest": 3,
+   "unseen": 1
   }
  }
 }
