@@ -198,11 +198,12 @@ export class DemoPlanReview {
       ...(due ? { revise: { started: true } } : {}) }
   }
 
-  /** `flow revise-plan`: the plan revised with the answers, then approved by the plan review. */
+  /** `flow revise-plan`: the plan revised with the answers, then approved by the plan review. Asked again while it runs,
+   * it is already doing what was asked (no refusal). */
   revise(name: string) {
     const a = this.cards.get(name)
     if (!a) return false
-    if (a.phase === 'revising') throw new Error('flow revise-plan (pid 1) is already running for this task')
+    if (a.phase === 'revising') return true
     a.phase = 'revising'
     setTimeout(() => {
       if (a.phase === 'revising') a.phase = 'reviewed'

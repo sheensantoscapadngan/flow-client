@@ -338,8 +338,6 @@ export interface Finding {
   /** How the fix will be made: the person's Say how line or what the thread settled, the newer (bin/flow
    * open_finding_view). */
   fix_how?: { text: string; from: 'you' | 'thread' }
-  /** A decision saved while Flow was busy, applied when its work ends (bin/flow decide): its choice. */
-  queued?: 'fix' | 'drop' | 'note' | 'defer'
   /** The review's own title, when the confirmation gave the finding a plain one (`title`). */
   review_title?: string
   /** Decided under the key an earlier check gave it, the code there changed since (bin/flow with_earlier): Keep that
@@ -572,6 +570,15 @@ export interface TaskStatus {
     /** On that first card: how many more cards the same ended sign-in stopped. */
     others?: number } | null }
   running?: { lock: string; command: string; pid: number }[]
+  /** What runs on the card now, one entry each, from its owner's registry (design.md section 43; shared/intent.ts):
+   * what it is, what it holds or waits for, who started it, where, and how to stop it. Absent from an older engine. */
+  entries?: import('./intent').RegistryEntry[]
+  /** The person's requests on the card still saved, starting or running, and the ones lately not needed or failed. */
+  intents?: import('./intent').CardIntent[]
+  /** The ids of the requests the card's owner applied lately: a click's overlay goes once its id is here. */
+  applied?: string[]
+  /** The owner's revision of the card's live state: a push or read older than the one shown is ignored. */
+  rev?: number
   events?: number | false
   phase?: Phase
   needs_you?: NeedsYou[]
@@ -587,8 +594,6 @@ export interface TaskStatus {
    * could not build them, carried for at most a minute. */
   carried?: import('./steady').Carried[]
   findings?: { open: Finding[]; blocking?: string[]; error?: string | null; folded?: unknown[]; stale?: unknown[] | boolean
-    /** Findings with a decision saved while Flow was busy, waiting for its work to end. */
-    queued?: string[]
     /** Every finding that needs the person is decided and a fix waits: the fixes start (one pass for all of them). */
     fixes_due?: boolean
     /** The build's reviews or fix rounds still run: what shows is early, needs nobody yet, and `blocking` is empty

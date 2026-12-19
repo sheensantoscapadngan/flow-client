@@ -15,11 +15,10 @@ export function demoOpen(s: TaskStatus): OpenView {
   const items: OpenItem[] = []
   const f = s.findings
   const blocking = new Set(f?.blocking ?? [])
-  const queued = new Set(f?.queued ?? [])
   const skip = Boolean((s as { pr_now?: { opened?: string | null } | null }).pr_now?.opened)
   const early: string[] = []
   for (const x of f?.open ?? []) {
-    if (x.confirmation_verdict === 'unconfirmed' || x.queued || queued.has(x.key)) continue
+    if (x.confirmation_verdict === 'unconfirmed') continue
     if (x.pending_fix) {
       items.push({ kind: 'fix', key: x.key, title: x.title, tab: 'decisions', source: 'discuss', needs: false, blocks: skip ? [] : SHIP })
       continue

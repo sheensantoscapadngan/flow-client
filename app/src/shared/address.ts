@@ -208,6 +208,11 @@ export function groupsOf(v: AddressView): ThreadGroup[] {
 export const threadsOf = (g: ThreadGroup) => [g.lead, ...g.also]
 export const decided = (g: ThreadGroup) => threadsOf(g).every((t) => t.decision)
 
+/** A thread decided as a fix or a reply whose reply has no words: nothing would go up for it, so it needs the person
+ * (group 2 item 5). */
+export const replyMissing = (t: ReviewThread): boolean =>
+  Boolean(t.decision && t.decision.decision !== 'skip' && !t.reply?.trim() && !t.posted)
+
 /**
  * "3 comments from lead and sam", or "4 comments in 3 threads from lead, sam and lint-bot" once Claude finds comments
  * asking the same thing. Comments are what the board's tile counts (GitHub's, before anything is grouped); threads are
@@ -259,7 +264,10 @@ const commentsIn = (gs: ThreadGroup[]) => gs.reduce((n, g) => n + threadsOf(g).l
 export function commentsNeed(v: AddressView | null): CommentsNeed {
   const groups = v ? groupsOf(v) : []
   const running = v?.auto?.running ?? false
-  const needs = groups.filter((g) => !decided(g) && (!running || Boolean(g.lead.needsYou)))
+  // A group decided with a reply that has no words still needs them: nothing would go up for it (replyMissing).
+  const waits = (g: ThreadGroup) => !decided(g) || threadsOf(g).some(replyMissing)
+  const needs = groups.filter((g) => running ? !decided(g) && Boolean(g.lead.needsYou) : waits(g))
+  // What Flow settled alone stays listed there, a reply missing in it shown in its row (it needs the person meanwhile).
   const handled = v ? handledByFlow(v) : []
   const yours = (t: ReviewThread) => t.decision?.by !== 'flow'
   const ownBatch = v ? fixesToMake(v).some(yours) || postList(v).some((p) => yours(p.thread)) : false

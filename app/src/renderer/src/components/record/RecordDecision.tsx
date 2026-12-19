@@ -14,6 +14,7 @@ import { decidedLine, dismissedKey, isChatProposal, proposalDecision, proposalEv
 import { couldnt } from '../../../../shared/errors'
 import { conflictLine, decisionMessage, decisionRequest, toDecision, type DecisionRequest, type Question, type RecDecision } from '../../../../shared/record'
 import { flow } from '../../api'
+import { ask as askFlow } from '../../ask'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { sendTurn, useChatSession } from '../Chat'
@@ -193,7 +194,7 @@ export function RecordDecision({ task, session, quote, topic, about = [], settle
 
   /** Records a decision request, then says it is recorded, or what it conflicts with. */
   const recordDecision = async (req: DecisionRequest) => {
-    const r = await flow().recordDecision(req)
+    const r = await askFlow<{ recorded?: boolean; decision?: unknown }>(req.task, 'record.decision', { ...req })
     if (!r.ok) return setError(couldnt('record the decision', r.error)), false
     // Flow without the record's route: say it in the conversation, which keeps it in the notes.
     const inChat = r.value?.recorded === false
@@ -219,7 +220,7 @@ export function RecordDecision({ task, session, quote, topic, about = [], settle
       if (!r.ok) setError(couldnt('add the finding', r.error))
       else (setDone({ text: p.title, lead: 'Added to your findings: ', conflicts: [] }), onRecorded?.(null))
     } else {
-      const r = await flow().addEvidence(proposalEvidence(task, p))
+      const r = await askFlow<{ recorded?: boolean }>(task, 'record.evidence', { ...proposalEvidence(task, p) })
       ok = r.ok && r.value?.recorded !== false
       if (!r.ok) setError(couldnt('add it as evidence', r.error))
       else if (r.value?.recorded === false) setError("This version of flow can't record evidence yet.")
@@ -323,7 +324,7 @@ function ProposalCard({ p, quiet, statement, accepting, changing, onAccept, onDi
   const said = p.kind === 'evidence' ? null : p.from.quote
   return (
     <div className={cn('rounded-[10px] border px-3 py-2.5', quiet ? 'border-border/70 bg-surface-2' : 'border-border bg-surface')}
-      data-testid="record-proposal" data-kind={p.kind} data-quiet={quiet ? 'true' : undefined} aria-busy={changing || undefined}>
+      data-testid="record-proposal" data-intent-region="" data-kind={p.kind} data-quiet={quiet ? 'true' : undefined} aria-busy={changing || undefined}>
       <div className="flex min-w-0 items-start gap-2.5">
         <Sparkles className="mt-[3px] size-3.5 flex-none text-muted" aria-hidden />
         <div className={cn('min-w-0 flex-1 text-[13px] leading-5', changing && 'opacity-60')} data-testid="record-proposal-text">
@@ -341,7 +342,8 @@ function ProposalCard({ p, quiet, statement, accepting, changing, onAccept, onDi
           )}
         </div>
         <div className="flex flex-none items-center gap-1">
-          <Button variant="outline" size="sm" onClick={onAccept} loading={accepting} disabled={changing} data-testid="record-proposal-accept">
+          <Button variant="outline" size="sm" onClick={onAccept} loading={accepting} disabled={changing} data-testid="record-proposal-accept"
+            data-intent={p.kind === 'decision' ? 'record.decision' : p.kind === 'evidence' ? 'record.evidence' : undefined}>
             {p.kind === 'finding' ? 'Add finding' : 'Record'}
           </Button>
           <Button variant="ghost" size="sm" onClick={onDismiss} disabled={accepting} data-testid="record-proposal-dismiss">Not now</Button>
@@ -407,7 +409,7 @@ function DecisionFields({ initial, title, busy, error, onSave, onCancel, classNa
   const [why, setWhy] = useState(initial.why)
   const kept = initial.quote
   return (
-    <form className={cn('flex flex-col gap-2 rounded-[10px] border border-border bg-surface p-3', className)} data-testid="record-decision-form"
+    <form className={cn('flex flex-col gap-2 rounded-[10px] border border-border bg-surface p-3', className)} data-testid="record-decision-form" data-intent-region=""
       onSubmit={(e) => (e.preventDefault(), onSave({ question, chosen, why, quote: kept, turn: initial.turn }))}
       onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), onCancel())}>
       <div className="text-[12px] font-medium text-muted">{title}</div>
@@ -434,8 +436,8 @@ function DecisionFields({ initial, title, busy, error, onSave, onCancel, classNa
       <div className="flex items-center justify-end gap-2">
         {/* Flow checks it against the repo's earlier decisions before it keeps it: that takes a few seconds. */}
         {busy && <span className="mr-auto text-[12px] text-muted" role="status" data-testid="decision-checking">Checking it against earlier decisions…</span>}
-        <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={busy}>Cancel</Button>
-        <Button type="submit" variant="outline" size="sm" loading={busy} data-testid="decision-save">Record</Button>
+        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>Cancel</Button>
+        <Button type="submit" variant="outline" size="sm" loading={busy} data-testid="decision-save" data-intent="record.decision">Record</Button>
       </div>
     </form>
   )

@@ -55,3 +55,37 @@ export function median(xs: (number | null)[]): number | null {
   const m = Math.floor(v.length / 2)
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2
 }
+
+/**
+ * Times a click to its first visible answer in the part of the page it changes: from the input event to the first
+ * frame after a change (a node added or removed, text, or an attribute other than class and style) inside the clicked
+ * element's nearest [data-intent-region], else the page, or that region going. A hover or focus ring is never an answer. `ms` null: nothing
+ * changed within `timeout`.
+ */
+export async function timeAnswer(page: Page, act: () => Promise<unknown>, o: { timeout?: number } = {}): Promise<{ ms: number | null; kind: string | null }> {
+  await page.evaluate((timeout) => {
+    const w = window as unknown as { __answer?: Promise<{ ms: number | null; kind: string | null }> }
+    w.__answer = new Promise((done) => {
+      document.addEventListener('pointerdown', (e) => {
+        const t0 = e.timeStamp
+        const el = e.target as Element
+        const clicked = el.closest('[data-intent]')
+        const kind = clicked?.getAttribute('data-intent') ?? null
+        const region = clicked?.closest('[data-intent-region]') ?? document.body
+        let over = false
+        const obs = new MutationObserver((list) => {
+          if (over || !list.some((m) => m.type !== 'attributes' || (m.attributeName !== 'class' && m.attributeName !== 'style'))) return
+          over = true
+          obs.disconnect()
+          requestAnimationFrame(() => done({ ms: performance.now() - t0, kind }))
+        })
+        obs.observe(region, { subtree: true, childList: true, characterData: true, attributes: true })
+        // The region itself going (a row decided away) is an answer too.
+        if (region.parentElement) obs.observe(region.parentElement, { childList: true })
+        setTimeout(() => !over && (obs.disconnect(), done({ ms: null, kind })), timeout)
+      }, { capture: true, once: true })
+    })
+  }, o.timeout ?? 3000)
+  await act()
+  return page.evaluate(() => (window as unknown as { __answer: Promise<{ ms: number | null; kind: string | null }> }).__answer)
+}

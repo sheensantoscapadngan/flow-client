@@ -62,10 +62,10 @@ export class DemoShow {
     this.queued.delete(name)
   }
 
-  /** As `flow test --show`: refused while another run holds the card, or for an id the card does not have. The rows on
-   * one screen are one test (bin/flow show_scenarios). */
+  /** As `flow test --show`: while another run holds the card the behaviours wait their turn (queue); refused for an id
+   * the card does not have. The rows on one screen are one test (bin/flow show_scenarios). */
   start(name: string, ids: string[], s: TaskStatus): void {
-    if (this.runs.has(name)) throw new Error('flow test (pid 1) is already running for this task')
+    if (this.runs.has(name)) return this.queue(name, ids)
     const rows = ((s as { record?: { behaviours?: Row[] } }).record?.behaviours ?? [])
     const unknown = ids.filter((id) => !rows.some((b) => b.id === id))
     if (unknown.length) throw new Error(`--show takes the ids of the card's behaviours; not ${unknown.join(', ')}`)

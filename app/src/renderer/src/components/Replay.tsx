@@ -7,10 +7,13 @@ import { AlertCircle, Check, ChevronLeft, ChevronRight, Loader2, MonitorPlay, Ro
 import { useEffect, useState, type ReactNode } from 'react'
 import { couldnt } from '../../../shared/errors'
 import {
-  CANT_REPLAY, refusalWords, replayControl, replayGoing, replayNote, replayOffer, replayPage, replayPhase, replaySteps, replayWords,
-  type ReplayAsk, type ReplayPhase, type ReplayStepState
+  CANT_REPLAY, replayControl, replayGoing, replayNote, replayOffer, replayPage, replayPhase, replaySteps, replayWords,
+  type ReplayAsk, type ReplayPhase, type ReplayStepState, type ReplayView
 } from '../../../shared/replay'
 import { flow } from '../api'
+import { ask as askFlow } from '../ask'
+import { useIntent, type IntentView } from '../intent'
+import { IntentLine } from './IntentLine'
 import { loadReplays, replaysNow, useReplayFollow, useReplays } from '../replay'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -28,8 +31,11 @@ import { AddressField, IconButton } from './PaneTabs'
 export function Replay({ task, scenario, className }: { task: string; scenario: string | null | undefined; className?: string }) {
   const view = useReplays(task)
   const offer = replayOffer(view, scenario)
-  const [busy, setBusy] = useState(false)
-  const [refused, setRefused] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const { run, forTarget } = useIntent(task)
+  const mine = scenario ? forTarget(`replay:${scenario}`) : []
+  const busy = loading || mine.some((v) => v.phase === 'pending')
+  useOpenOnceStarted(task, scenario, offer?.kind === 'replay' ? offer.name : null, mine, view)
   if (!offer || !scenario) return null
   if (offer.kind === 'cant')
     return (
@@ -40,30 +46,61 @@ export function Replay({ task, scenario, className }: { task: string; scenario: 
     )
   if (offer.kind === 'not-offered')
     return <span className={cn('self-center text-[12px] text-muted', className)} data-testid="replay-not-offered">{offer.why}</span>
+  // The press spins at once; Flow starts the replay, or saves it until its browser is free (said under it, with
+  // Cancel), or says why it can't (with Try again).
   const press = async () => {
-    setRefused(null)
     if (offer.playing) return openInPane(task, { kind: 'replay', scenario, name: offer.name, since: null })
-    setBusy(true)
+    setLoading(true)
     // Its last replay as it is now: the one this press starts is any other.
     await loadReplays(task).catch(() => {})
     const since = replaysNow(task)?.tests[scenario]?.last?.run ?? null
-    const r = await flow().replay.start(task, scenario)
-    setBusy(false)
-    if (!r.ok || !r.value) return setRefused(couldnt('start the replay', r.error))
-    const words = refusalWords(r.value)
-    if (words) return setRefused(words)
-    openInPane(task, { kind: 'replay', scenario, name: offer.name, since })
-    void loadReplays(task).catch(() => {})
+    setLoading(false)
+    const v = run('replay.start', { scenario }, { target: `replay:${scenario}`, line: true, onAnswer: (a) => {
+      if (a.state === 'saved') waitingToOpen.set(v.id, { task, scenario, since })
+      if (a.state !== 'started' && a.state !== 'done') return
+      // Playing: the replay's own tab follows it from here, so the request is over.
+      queueMicrotask(() => v.dismiss())
+      openInPane(task, { kind: 'replay', scenario, name: offer.name, since })
+      void loadReplays(task).catch(() => {})
+    } })
   }
   return (
     <span className={cn('inline-flex max-w-[260px] flex-col items-start gap-1 self-center', className)}>
-      <Button variant="outline" size="sm" loading={busy} onClick={() => void press()} data-testid="replay"
+      <Button variant="outline" size="sm" loading={busy} onClick={() => !busy && void press()} data-testid="replay" data-intent="replay.start"
         title="Plays this test again in Flow’s browser, step by step. Pause and take over at any point to use it yourself.">
         {busy ? <Loader2 className="animate-spin" /> : <MonitorPlay />}{offer.playing ? 'Show the replay' : 'Replay'}
       </Button>
-      {refused && <span className="text-[12px] text-needs" role="status" data-testid="replay-refused">{refused}</span>}
+      {/* Taken back (Cancel): nothing opens once the browser is free. */}
+      <IntentLine views={mine.map((v) => (v.phase === 'saved' ? { ...v, cancel: () => (waitingToOpen.delete(v.id), v.cancel()) } : v))} testid="replay-refused" />
     </span>
   )
+}
+
+/** The replays this window saved while Flow's browser was busy (their request's id), each with the replay before it:
+ * one opens its tab once, wherever its test shows, as the press asked. */
+const waitingToOpen = new Map<string, { task: string; scenario: string; since: string | null }>()
+
+/** A replay saved while Flow's browser was busy opens its tab once it plays: its replays are followed every second
+ * while it waits. Kept here, not on the saved request: the request is over as soon as Flow lists it running, which
+ * can be before its replay is read. One taken back (Cancel) plays nothing and opens nothing. */
+function useOpenOnceStarted(task: string, scenario: string | null | undefined, name: string | null, mine: IntentView[], view: ReplayView | null) {
+  const waiting = [...waitingToOpen].find(([, w]) => w.task === task && w.scenario === scenario) ?? null
+  useReplayFollow(task, Boolean(waiting))
+  const id = waiting?.[0] ?? null
+  const since = waiting?.[1].since ?? null
+  // Playing, or already over by the time it is read (a short replay ends between two reads): a replay newer than the
+  // one before the press is this one, and its tab says how it went.
+  const last = scenario ? view?.tests[scenario]?.last ?? null : null
+  const started = Boolean(scenario && ((view?.now?.state === 'playing' && view.now.scenario === scenario) || (last && last.run !== since)))
+  const over = mine.some((v) => v.id === id && (v.phase === 'failed' || v.phase === 'not_needed'))
+  useEffect(() => {
+    if (id && over) waitingToOpen.delete(id)
+    // Once, wherever the test shows: the first of its rows to see it started opens it.
+    if (!id || over || !started || !scenario || !name || !waitingToOpen.delete(id)) return
+    mine.find((v) => v.id === id)?.dismiss()
+    openInPane(task, { kind: 'replay', scenario, name, since })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per saved request (its views are new each render)
+  }, [task, scenario, name, id, started, over])
 }
 
 // ------------------------------------------------------------------------------------------------ the pane's tab
@@ -111,7 +148,7 @@ export function ReplayTab({ task, ask, taken, onTaken, tools }: {
   const takeOver = async () => {
     setPressing(true)
     setError(null)
-    const r = await flow().replay.stop(task, true, ask.scenario)
+    const r = await askFlow(task, 'replay.stop', { take_over: true, scenario: ask.scenario })
     setPressing(false)
     if (!r.ok) return setError(couldnt('take over', r.error))
     onTaken()
@@ -141,7 +178,7 @@ export function ReplayTab({ task, ask, taken, onTaken, tools }: {
         )}
         {!yours && <span className="flex-1" />}
         {control && (
-          <Button variant={control === 'pause' ? 'default' : 'outline'} size="sm" loading={pressing} onClick={() => void takeOver()}
+          <Button variant={control === 'pause' ? 'default' : 'outline'} size="sm" loading={pressing} onClick={() => !pressing && void takeOver()} data-intent="replay.stop"
             data-testid="replay-take-over" title="The replay stops where it is and the page is yours from here. Flow doesn’t take it back.">
             {control === 'pause' ? 'Pause and take over' : 'Take over'}
           </Button>

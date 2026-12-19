@@ -94,8 +94,8 @@ describe('Reviewers said', () => {
 
   it('reads what Flow handled alone, why the rest need you, and its round', () => {
     const flowFix = { decision: 'fix', status: 'applied', note: 'Flow decided alone: change 1', by: 'flow' }
-    const v = toAddress(raw([thread(1, { decision: flowFix }), thread(2, { needs_you: 'Goes against your decision to keep the old name' }),
-      thread(3, { decision: { decision: 'reply', note: 'decided in the app' } }), thread(4, { decision: { decision: 'skip', by: 'someone' } })],
+    const v = toAddress(raw([thread(1, { decision: flowFix, reply: 'Done.' }), thread(2, { needs_you: 'Goes against your decision to keep the old name' }),
+      thread(3, { decision: { decision: 'reply', note: 'decided in the app' }, reply: 'It stays.' }), thread(4, { decision: { decision: 'skip', by: 'someone' } })],
     { auto: { status: 'done', running: false, reason: null, finished: '2026-12-15T10:00:00Z' } }))
     expect(v.threads[0].decision).toMatchObject({ by: 'flow' })
     expect(v.threads[1].needsYou).toBe('Goes against your decision to keep the old name')
@@ -129,6 +129,9 @@ describe('Reviewers said', () => {
     // While Flow's round runs, only what it already left to you needs you.
     const running = commentsNeed(toAddress(raw([thread(1), thread(2, { needs_you: 'Asks why' })], { auto: { status: 'reading', running: true } })))
     expect(running.needs.map((g) => g.lead.key)).toEqual(['PRRT_2-200'])
+    // Decided with no words to post: nothing would go up for it, so it needs the person (in Flow's list, where it shows).
+    const bare = commentsNeed(toAddress(raw([thread(1, { decision: flowFix })], { auto: { status: 'done', running: false } })))
+    expect([bare.comments, bare.handledComments, bare.section]).toEqual([1, 1, true])
     expect(commentsNeed(null)).toEqual({ needs: [], comments: 0, handled: [], handledComments: 0, section: false })
   })
 

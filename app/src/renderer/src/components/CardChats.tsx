@@ -11,7 +11,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { cardStrip, chatSession, chatStrip, currentChat, DRAFT_CHAT, pickedKey, stillPending, toCardChats, type CardChat, type StripChat, type StripPlace } from '../../../shared/chats'
 import { couldnt } from '../../../shared/errors'
 import type { TaskStatus } from '../../../shared/types'
-import { flow } from '../api'
+import { ask } from '../ask'
+import { useIntent } from '../intent'
+import type { Toast } from '../intent'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { MoreMenu, useMenu } from '../ui/menu'
@@ -47,13 +49,22 @@ export interface CardChats {
   create: () => Promise<void>
   /** Sends from the box with no chat: a chat is made with this as its first message, and shown. */
   start: (text: string, files: Attachment[]) => Promise<void>
-  close: (id: string) => Promise<void>
-  reopen: (id: string) => Promise<void>
+  close: (id: string) => void
+  reopen: (id: string) => void
   rename: (id: string, title: string) => Promise<boolean>
 }
 
+/** The card's chats with one changed (closed, reopened, renamed), as the next status lists them: shown at once. */
+const chatChanged = (id: string, patch: Partial<CardChat>) => (s: TaskStatus): TaskStatus => {
+  const fix = (l: unknown[]) => l.map((c) => (c && typeof c === 'object' && (c as { id?: unknown }).id === id ? { ...c, ...patch } : c))
+  const v = s.chats
+  const list = v && typeof v === 'object' && !Array.isArray(v) ? (v as { chats?: unknown }).chats : null
+  return { ...s, chats: Array.isArray(v) ? fix(v) : Array.isArray(list) ? { ...(v as object), chats: fix(list) } : v }
+}
+
 /** A card's chats from its status, with what was just done here standing in until the status agrees. */
-export function useCardChats(task: string, s: TaskStatus | undefined, place: StripPlace, toast: (t: string) => void): CardChats {
+export function useCardChats(task: string, s: TaskStatus | undefined, place: StripPlace, toast: Toast): CardChats {
+  const { run } = useIntent(task, toast)
   const raw = JSON.stringify(s?.chats ?? null)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const known = useMemo(() => toCardChats(s?.chats), [raw])
@@ -78,9 +89,10 @@ export function useCardChats(task: string, s: TaskStatus | undefined, place: Str
   }
   const pick = (id: string) => (strip.closed.some((c) => c.id === id) ? setReading(id) : choose(id))
   const land = (c: CardChat) => setPending((p) => [...p.filter((x) => x.id !== c.id), c])
+  // A new chat needs its id from Flow before it can show: the button says it is on its way meanwhile.
   const made = async (): Promise<CardChat | null> => {
-    const r = await flow().chats.create(task)
-    if (!r.ok || !r.value) return (toast(couldnt('start a new chat', r.error)), null)
+    const r = await ask<CardChat | null>(task, 'chat.new', {})
+    if (!r.ok || !r.value) return (toast(couldnt('start a new chat', r.ok ? 'Flow did not answer.' : r.error), 'error'), null)
     land(r.value)
     return r.value
   }
@@ -97,23 +109,18 @@ export function useCardChats(task: string, s: TaskStatus | undefined, place: Str
     })
     if (id) choose(id)
   }
-  const close = async (id: string) => {
-    const r = await flow().chats.close(task, id)
-    if (!r.ok || !r.value) return toast(couldnt('close the chat', r.error))
-    land(r.value)
+  // Closed, reopened and renamed at once; a failure puts it back and says why, with Try again.
+  const close = (id: string) => {
+    run('chat.close', { chat: id }, { status: chatChanged(id, { closed: true }) })
     if (current === id) choose(strip.open.find((c) => c.id !== id)?.id ?? DRAFT_CHAT)
   }
-  const reopen = async (id: string) => {
-    const r = await flow().chats.reopen(task, id)
-    if (!r.ok || !r.value) return toast(couldnt('reopen the chat', r.error))
-    land(r.value)
+  const reopen = (id: string) => {
+    run('chat.reopen', { chat: id }, { status: chatChanged(id, { closed: false }) })
     choose(id)
   }
-  const rename = async (id: string, title: string) => {
-    const r = await flow().chats.rename(task, id, title)
-    if (!r.ok || !r.value) return (toast(couldnt('rename the chat', r.error)), false)
-    land(r.value)
-    return true
+  const rename = (id: string, title: string) => {
+    run('chat.rename', { chat: id, title }, { status: chatChanged(id, { title }) })
+    return Promise.resolve(true)
   }
   return { supported: Boolean(known), ...strip, current, entry, pick, create, start, close, reopen, rename }
 }
@@ -129,15 +136,15 @@ export function ChatStrip({ chats, ended, className }: { chats: CardChats; ended
   const reading = chats.entry && !chats.open.includes(chats.entry) ? chats.entry : null
   const mine = chats.entry?.own && !ended ? chats.entry : null
   return (
-    <div className={cn('flex min-w-0 flex-wrap items-center gap-1 py-2', className)} role="tablist" aria-label="Chats" data-testid="chat-strip">
+    <div className={cn('flex min-w-0 flex-wrap items-center gap-1 py-2', className)} role="tablist" aria-label="Chats" data-testid="chat-strip" data-intent-region="">
       {[...chats.open, ...(reading ? [reading] : [])].map((c) => (
         <Chip key={c.id} id={c.id} label={c.title} active={chats.current === c.id} running={c.running} onPick={() => chats.pick(c.id)}
           title={c.readOnly ? `${c.title} · to read` : undefined}
           renaming={renaming === c.id} onRenaming={(on) => setRenaming(on ? c.id : null)} onRename={c.own && !ended ? (t) => chats.rename(c.id, t) : undefined}
-          onClose={c.own && !ended && !c.readOnly ? () => void chats.close(c.id) : undefined} testid="chat-chip" />
+          onClose={c.own && !ended && !c.readOnly ? () => chats.close(c.id) : undefined} testid="chat-chip" />
       ))}
       {!ended && (
-        <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-[12px] font-normal" loading={creating} data-testid="chat-new"
+        <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-[12px] font-normal" loading={creating} data-testid="chat-new" data-intent="chat.new"
           onClick={() => {
             setCreating(true)
             void chats.create().finally(() => setCreating(false))
@@ -146,11 +153,11 @@ export function ChatStrip({ chats, ended, className }: { chats: CardChats; ended
         </Button>
       )}
       <span className="flex-1" />
-      {chats.closed.length > 0 && <ClosedMenu closed={chats.closed} ended={ended} onOpen={(c) => (c.own && !ended ? void chats.reopen(c.id) : chats.pick(c.id))} />}
+      {chats.closed.length > 0 && <ClosedMenu closed={chats.closed} ended={ended} onOpen={(c) => (c.own && !ended ? chats.reopen(c.id) : chats.pick(c.id))} />}
       {mine && (
         <MoreMenu label="This chat" testid="chat-more" items={[
           { label: 'Rename', onSelect: () => setRenaming(mine.id), testid: 'chat-rename' },
-          { label: 'Close', onSelect: () => void chats.close(mine.id), testid: 'chat-close-menu' }
+          { label: 'Close', onSelect: () => chats.close(mine.id), testid: 'chat-close-menu' }
         ]} />
       )}
     </div>
@@ -212,7 +219,7 @@ function Chip({ id, label, active, running, onPick, onClose, onRename, renaming,
         <span className="truncate" data-testid="chat-chip-title">{label}</span>
       </button>
       {onClose && (
-        <button type="button" onClick={onClose} aria-label={`Close ${label}`} title="Close this chat" data-testid="chat-close"
+        <button type="button" onClick={onClose} aria-label={`Close ${label}`} title="Close this chat" data-testid="chat-close" data-intent="chat.close"
           className={cn('mr-1 inline-flex size-5 flex-none cursor-pointer items-center justify-center rounded text-faint outline-none hover:bg-surface-2 hover:text-text focus-visible:opacity-100 [&_svg]:size-3',
             active ? 'opacity-100' : 'opacity-0 group-hover/chip:opacity-100')}>
           <X />

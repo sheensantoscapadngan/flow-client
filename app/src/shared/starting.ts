@@ -1,6 +1,6 @@
 // What a click says between the press and the work showing up (design.md section 30, "Clicks answer at once"): the
 // action's own words at once ("Starting the build…"), that it is still starting past a while, and that it didn't start
-// past a longer one, with Try again. The renderer's useAction (renderer/src/starting.ts) keeps the clock.
+// past a longer one, with Try again. The renderer's intents (renderer/src/intent.ts) keep the clock.
 
 /** Past this, still nothing from the engine: the line says it is still starting (never a quiet reset). */
 export const STILL_MS = 15_000
@@ -36,9 +36,6 @@ const WORDS: Record<string, [doing: string, what: string]> = {
   // A test played again in Flow's browser (design.md section 41): the pane's replay tab says it, not the card.
   replay: ['Starting the replay', 'The replay']
 }
-
-/** Whether the action starts a run the card then shows (it gets a starting line); any other is done when it answers. */
-export const startsRun = (action: string) => action in WORDS
 
 export type StartingPhase = 'starting' | 'slow' | 'late'
 

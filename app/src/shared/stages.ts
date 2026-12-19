@@ -19,7 +19,7 @@ import { failedNames, failedReviews, failedSays } from './failed'
 import { settingUp } from './unblock'
 import { planFindingKey, planReviewSection, planReviewWalk } from './planreview'
 import { onlyChangesPending } from './change'
-import { openOf, planFindingsOpen, questionsOpen } from './open'
+import { cardNeeds, nothingNeeded, openOf, planFindingsOpen, questionsOpen } from './open'
 import { afterPrLine, openedEarly, PR_NOW_LABEL, prNowLine, prNowWaiting } from './prnow'
 import { engineLine } from './display'
 import { handledLine } from './address'
@@ -200,8 +200,12 @@ export interface NextContext {
   notFollowed?: { id: string; title: string; instead?: string | null }[]
   /** Open decisions and conflicts in the record (beyond the stops). */
   open?: number
+  /** The open decisions by what they are, from the engine's one list: the plan's questions and the walkthrough's
+   * choices, said apart ("2 plan questions and 1 walkthrough choice to answer"). */
+  openParts?: { questions: number; choices: number } | null
   conflicts?: number
-  /** Comments on the person's own pull request that need them (Reviewers said, shared/address.ts commentsNeed). */
+  /** Comments on the person's own pull request that need them: the one count (shared/open.ts cardNeeds), the engine's
+   * list or, from an engine without it, Reviewers said's (shared/address.ts commentsNeed). */
   comments?: number
   /** None needs them and Flow handled this many alone: one quiet line that shows them. */
   handled?: number
@@ -226,6 +230,13 @@ export interface NextContext {
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/** "2 plan questions to answer", "2 walkthrough choices to make", "2 plan questions and 1 walkthrough choice to
+ * answer": the open decisions by what they are, so the count does not read as the comments' (group 2 item 6). */
+export function openWords({ questions, choices }: { questions: number; choices: number }): string {
+  if (questions && choices) return `${plural(questions, 'plan question')} and ${plural(choices, 'walkthrough choice')} to answer`
+  return questions ? `${plural(questions, 'plan question')} to answer` : `${plural(choices, 'walkthrough choice')} to make`
+}
 /** A test Flow couldn't finish by itself (Your step); `tried`: each is one Flow ran and couldn't, the person's to try. */
 const stepSays = (n: number, tried = false) =>
   tried ? (n === 1 ? 'Flow needs you to try a test yourself.' : `Flow needs you to try ${n} tests yourself.`)
@@ -266,6 +277,16 @@ export function nextState(s: TaskStatus): NextState {
   if ((s.needs_you ?? []).some((x) => x.blocks !== false)) return 'needs_you'
   if (s.task?.kind === 'review') return s.phase === 'waiting_on_author' ? 'ready' : 'needs_you'
   return ['plan', 'approve', 'needs-you', 'discuss'].includes(n?.action ?? 'plan') ? 'needs_you' : 'ready'
+}
+
+/** " Nothing needed from you." after a running sentence, only when nothing does (the engine's one list); an older
+ * engine without the list said it whenever its command ran. */
+const quietTail = (s: TaskStatus): string => (openOf(s) ? nothingNeeded(cardNeeds(s)) : ' Nothing needed from you.')
+
+/** The card as it is apart from what runs on it: what the Next panel would say once that ends, for what needs the
+ * person meanwhile. */
+function besideRuns(s: TaskStatus): TaskStatus {
+  return { ...s, running: [], entries: [], working: null, next: s.next ? { ...s.next, state: undefined, stopped: null } : s.next }
 }
 
 /** Whether the running command's step ended failed on a stop that holds the card (bin/flow run_test: It didn't
@@ -490,7 +511,8 @@ function notesOf(stage: BuildStage, ctx: NextContext, skip: Set<string>): NextNo
   if (ctx.conflicts && !skip.has('decision_conflict'))
     notes.push({ text: `${plural(ctx.conflicts, 'decision')} conflict${ctx.conflicts === 1 ? 's' : ''} with earlier ones`, tab: 'decisions', needs: true })
   if (ctx.open && !skip.has('open_decisions'))
-    notes.push({ text: `${plural(ctx.open, 'decision')} ${ctx.open === 1 ? 'is' : 'are'} open`, tab: 'decisions', needs: true })
+    notes.push({ text: ctx.openParts && ctx.openParts.questions + ctx.openParts.choices === ctx.open ? openWords(ctx.openParts)
+      : `${plural(ctx.open, 'decision')} ${ctx.open === 1 ? 'is' : 'are'} open`, tab: 'decisions', needs: true })
   if (ctx.handled)
     notes.push({ text: handledLine(ctx.handled), act: { kind: 'comments', label: 'Show' } })
   if (ctx.underneath?.database && (stage === 'discussion' || stage === 'in_review'))
@@ -516,7 +538,7 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
     // its agent is doing; an older engine's says only the sentence.
     // Beside a test pass it reports in `drafting` instead.
     const own = [toWorking(s.working), toWorking(s.drafting)].find((w) => w && (w.command === 'pr' || w.command === 'pr-now')) ?? null
-    return { ...v, state: 'running', says: 'Opening the pull request. Nothing needed from you.', notes: waiting ? [{ text: waiting }] : [],
+    return { ...v, state: 'running', says: `Opening the pull request.${quietTail(s)}`, notes: waiting ? [{ text: waiting }] : [],
       primary: null, secondary: null, working: own, fix: undefined }
   }
   if (openedEarly(s)) {
@@ -563,8 +585,17 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
     // The step and the time left are the progress line's, under the sentence (the engine's progress.json). Without
     // one (an older engine), the sentence names the step from the stages (QA fresh P14).
     const step = going ? null : stepNow(s)
-    return { ...base, state, working: going,
-      says: `${doing}${step ? `: ${step}` : ''}. Nothing needed from you.`, secondary: ctx.canStop ? { kind: 'stop', label: 'Stop' } : null }
+    const stop: NextAct | null = ctx.canStop ? { kind: 'stop', label: 'Stop' } : null
+    // What needs the person is the sentence whatever runs (design.md section 43, #84): the panel says it, with what
+    // runs on the line under it. Said only from the engine's one list (an older engine's stops hold nothing while
+    // its command runs).
+    const needs = cardNeeds(s)
+    if (openOf(s) && !needs.nothingNeeded) {
+      const beside = changeNextView(besideRuns(s), ctx, ended)
+      if (beside.state === 'needs_you') return { ...beside, working: going, secondary: beside.secondary ?? stop }
+      return { ...base, state, working: going, says: `${doing}${step ? `: ${step}` : ''}.`, notes: beside.notes.filter((n) => n.needs), secondary: stop }
+    }
+    return { ...base, state, working: going, says: `${doing}${step ? `: ${step}` : ''}.${quietTail(s)}`, secondary: stop }
   }
 
   if (state === 'stopped') {
@@ -610,7 +641,7 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
 
   // Comments on the person's own pull request come first in review: they are what the reviewers are waiting on.
   if (stage === 'in_review' && ctx.comments) {
-    return { ...base, state: 'needs_you', notes, says: `${plural(ctx.comments, 'new comment')} on your pull request.`,
+    return { ...base, state: 'needs_you', notes, says: `${plural(ctx.comments, 'new review comment')} on your pull request.`,
       primary: { kind: 'tab', label: 'Address them', tab: 'decisions' }, secondary: prLink(s) }
   }
 
@@ -779,7 +810,14 @@ export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
       const then = primary.kind === 'tab' ? `${plural(n, 'drafted comment')} to look at.` : "Flow didn't finish drafting your comments."
       return { ...base, state, working: shown, says: `${doing}. ${then}`, primary, secondary: stop }
     }
-    return { ...base, state, working: shown, says: `${doing}. Nothing needed from you.`, secondary: stop }
+    // What needs the person is the sentence whatever runs (as on a change's panel).
+    const needs = cardNeeds(s)
+    if (openOf(s) && !needs.nothingNeeded) {
+      const beside = reviewNextView(besideRuns(s), v, ctx, ended)
+      if (beside.state === 'needs_you') return { ...beside, working: shown, secondary: beside.secondary ?? stop }
+      return { ...base, state, working: shown, says: `${doing}.`, notes: beside.notes.filter((n) => n.needs), secondary: stop }
+    }
+    return { ...base, state, working: shown, says: `${doing}.${quietTail(s)}`, secondary: stop }
   }
   if (state === 'stopped') {
     const st = stoppedOf(s)

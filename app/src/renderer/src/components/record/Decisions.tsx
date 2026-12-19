@@ -43,7 +43,8 @@ import {
 import { outcomeOf, outcomeTitle, rowReason } from '../../../../shared/decided'
 import { displayText } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
-import { flow, timeAgo } from '../../api'
+import { timeAgo } from '../../api'
+import { ask as askFlow } from '../../ask'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
@@ -353,22 +354,22 @@ function AcceptChange({ other, accept, onRecord, onClose, onRecorded }: {
   const go = async () => {
     setBusy(true)
     setError(null)
-    const r = await flow().recordDecision(accept)
+    const r = await askFlow(accept.task, 'record.decision', { ...accept })
     setBusy(false)
     if (!r.ok) return setError(couldnt('accept the change', r.error))
     onRecorded()
   }
   return (
-    <div className="flex flex-col gap-2 rounded-md border border-border bg-bg px-3 py-2.5" data-testid="accept-change">
+    <div className="flex flex-col gap-2 rounded-md border border-border bg-bg px-3 py-2.5" data-testid="accept-change" data-intent-region="">
       <p className="m-0 text-[13px]">
         This change replaces what ‘{other.card?.title ?? 'an earlier change'}’ decided: <span className="font-medium">{displayText(accept.chosen)}</span> instead of {displayText(other.chosen ?? other.title)}.
       </p>
       {busy && <p className="m-0 text-[12px] text-muted" role="status">Checking it against earlier decisions…</p>}
       {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="default" size="sm" loading={busy} onClick={() => void go()} data-testid="accept-change-go">Accept the change</Button>
-        <Button size="sm" disabled={busy} onClick={onRecord} data-testid="conflict-record">Record a different answer</Button>
-        <Button variant="ghost" size="sm" disabled={busy} onClick={onClose}>Cancel</Button>
+        <Button variant="default" size="sm" loading={busy} onClick={() => !busy && void go()} data-testid="accept-change-go" data-intent="record.decision">Accept the change</Button>
+        <Button size="sm" onClick={onRecord} data-testid="conflict-record">Record a different answer</Button>
+        <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
       </div>
     </div>
   )
@@ -569,7 +570,8 @@ function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecor
     if (!settle) return
     setKeeping(withId)
     setKeepError(null)
-    const r = await flow().recordDecision(settleConflictRequest(settle.task, d, withId, how))
+    const req = settleConflictRequest(settle.task, d, withId, how)
+    const r = await askFlow(req.task, 'record.decision', { ...req })
     setKeeping(null)
     if (!r.ok) return setKeepError(couldnt(how === 'both' ? 'keep both' : 'settle it', r.error))
     settle.onRecorded?.()
@@ -633,10 +635,10 @@ function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecor
             {settle && !settling && engine.has('settleConflict') && (
               <span className="flex flex-none items-center gap-2">
                 <button type="button" disabled={keeping !== null} className="cursor-pointer font-medium underline-offset-2 outline-none hover:underline focus-visible:underline disabled:cursor-default disabled:opacity-60"
-                  onClick={() => void keep(typeof c === 'string' ? c : c.id, 'both')} data-testid="conflict-keep-both">Keep both</button>
+                  onClick={() => void keep(typeof c === 'string' ? c : c.id, 'both')} data-testid="conflict-keep-both" data-intent="record.decision">Keep both</button>
                 {(typeof c === 'string' ? !c.includes('/') : !c.card || c.card.task === d.card?.task) && (
                   <button type="button" disabled={keeping !== null} className="cursor-pointer font-medium underline-offset-2 outline-none hover:underline focus-visible:underline disabled:cursor-default disabled:opacity-60"
-                    onClick={() => void keep(typeof c === 'string' ? c : c.id, 'wins')} data-testid="conflict-wins">This one wins</button>
+                    onClick={() => void keep(typeof c === 'string' ? c : c.id, 'wins')} data-testid="conflict-wins" data-intent="record.decision">This one wins</button>
                 )}
               </span>
             )}

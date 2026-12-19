@@ -1,12 +1,11 @@
 // Deciding a build card's findings (design.md section 19, "Deciding never blocks"): each button only records the
 // choice, the fixes start by themselves once every finding that needs the person is decided and one is a fix (one pass
-// for all of them), and a decision made while Flow is busy is saved and applied when that work ends.
-import type { DecisionChoice, Finding, TaskStatus } from './types'
+// for all of them), and a decision is recorded at once whatever runs on the card: the row shows it decided in the same
+// frame (renderer/src/intent.ts lays `decidedHere` or `triageDecided` over the card's status until Flow has it).
+import type { DecisionChoice, Finding, TaskStatus, TriageChoice } from './types'
 
-/** What `flow decide` answered (bin/flow cmd_decide): saved for later, and whether the fixes are due now. */
+/** What `flow decide` answered (bin/flow cmd_decide): whether the fixes are due now. */
 export interface DecideOutcome {
-  /** Flow was busy on the change: saved, and applied when its current work ends. */
-  queued: boolean
   /** Every finding that needs the person is decided and a fix waits: start the fixes. */
   fixesDue: boolean
   /** An engine older than this: its Fix it records nothing until the fixes are made, so they start at once. */
@@ -15,15 +14,12 @@ export interface DecideOutcome {
 
 export function decideOutcome(value: unknown): DecideOutcome {
   const v = value && typeof value === 'object' ? value as Record<string, unknown> : {}
-  return { queued: v.queued === true, fixesDue: v.fixes_due === true, older: !('fixes_due' in v) }
+  return { fixesDue: v.fixes_due === true, older: !('fixes_due' in v) }
 }
-
-/** The toast for a decision saved while Flow is busy. */
-export const QUEUED_LINE = 'Saved. Flow applies it when its current work ends.'
 
 /** Whether the fixes should start after a decision: due now, or Fix it on an engine that decides nothing more. */
 export const startFixesAfter = (o: DecideOutcome, choice: DecisionChoice): boolean =>
-  !o.queued && (o.fixesDue || (o.older && choice === 'fix'))
+  o.fixesDue || (o.older && choice === 'fix')
 
 /** The fixes decided and not made yet. */
 export const fixesWaiting = (s: Pick<TaskStatus, 'findings'>): number =>
@@ -37,23 +33,67 @@ type Offer = { kind: string } | null
 export const fixNowOnList = (notice: { primary: Offer; secondary: Offer } | null): boolean =>
   !notice || ![notice.primary, notice.secondary].some((a) => a?.kind === 'fix')
 
-/** Decisions saved while Flow is busy that it has not applied yet. */
-export const queuedDecisions = (s: Pick<TaskStatus, 'findings'>): number =>
-  s.findings?.queued?.length ?? (s.findings?.open ?? []).filter((f) => f.queued).length
-
-/**
- * Whether the fixes this window was waiting to start can start now: a decision it saved while Flow was busy has been
- * applied, or Flow was busy when they became due, and now nothing runs on the card. Due or not, the wait then ends.
- */
-export function waitOver(s: Pick<TaskStatus, 'findings' | 'running'>): boolean {
-  return !(s.running ?? []).length && queuedDecisions(s) === 0
+/** A build card's finding decided, as its row shows once Flow has it: a fix waiting to be made, or gone from the open
+ * list (dropped, noted, later), its count down. The overlay a decision lays on the card's status at the click. */
+export function decidedHere(s: TaskStatus, key: string, choice: DecisionChoice, note: string): TaskStatus {
+  const f = s.findings
+  if (!f) return s
+  const open = choice === 'fix'
+    ? f.open.map((x) => (x.key === key ? { ...x, pending_fix: true, ...(note ? { fix_note: note } : {}) } : x))
+    : f.open.filter((x) => x.key !== key)
+  return { ...s, findings: { ...f, open, blocking: (f.blocking ?? []).filter((k) => k !== key) } }
 }
 
-const CHOICE_WORDS: Record<NonNullable<Finding['queued']>, string> = { fix: 'Fix it', drop: 'Drop', note: 'Note', defer: 'Later' }
+/** A review card's findings decided (comment, drop, or undecided again), with the person's note: as the Findings tab
+ * shows them once Flow has the decisions. The overlay a decision lays on the card's status at the click. A decision the
+ * status already shows changes nothing, so once Flow has them all the overlay returns the status as it is (the click
+ * lets go of it, renderer/src/intent.ts). */
+export function triageDecided(s: TaskStatus, all: { key: string; decision: TriageChoice | 'undecided'; said?: string }[]): TaskStatus {
+  const t = s.triage
+  const rounds = s.followup?.findings
+  if (!t && !rounds) return s
+  const items = all.filter((i) => !shown(s, i))
+  if (!items.length) return s
+  const keys = new Set(items.map((i) => i.key))
+  const by = new Map(items.map((i) => [i.key, i]))
+  const kept = (t?.decisions ?? []).filter((d) => !keys.has(d.key ?? d.id))
+  const added = items.filter((i) => i.decision !== 'undecided').map((i) => {
+    const was = t?.decisions.find((d) => (d.key ?? d.id) === i.key)
+    return { ...(was ?? { id: i.key }), key: i.key, decision: i.decision as TriageChoice, ...(i.said !== undefined ? { said: i.said } : {}) }
+  })
+  const undone = items.filter((i) => i.decision === 'undecided').map((i) => i.key)
+  return {
+    ...s,
+    ...(t ? { triage: { ...t, decisions: [...kept, ...added], undecided: [...t.undecided.filter((k) => !keys.has(k)), ...undone] } } : {}),
+    ...(s.followup && rounds ? { followup: { ...s.followup, findings: rounds.map((f) => {
+      const i = by.get(f.key)
+      return i ? { ...f, decision: i.decision === 'undecided' ? null : i.decision } : f
+    }) } } : {})
+  }
+}
 
-/** A finding's row while its decision waits for Flow: "Saved: Drop. Flow applies it when its current work ends." */
-export const queuedRowLine = (choice: NonNullable<Finding['queued']>): string =>
-  `Saved: ${CHOICE_WORDS[choice]}. Flow applies it when its current work ends.`
+/** Whether the status already shows a finding decided so: its decision, and its note when one is given. */
+function shown(s: TaskStatus, i: { key: string; decision: TriageChoice | 'undecided'; said?: string }): boolean {
+  const d = s.triage?.decisions.find((x) => (x.key ?? x.id) === i.key)
+  const f = s.followup?.findings?.find((x) => x.key === i.key)
+  const decided = (d ? d.decision : null) ?? (f?.decision || null)
+  if (i.decision === 'undecided') return !decided
+  return decided === i.decision && (!d || i.said === undefined || (d.said ?? '') === i.said)
+}
+
+/** A plan review finding answered (change, keep) or its answer taken back (undo), as its row shows once Flow has it. The
+ * overlay a plan answer lays on the card's status at the click. */
+export function planAnswered(s: TaskStatus, id: string, answer: 'change' | 'keep' | 'undo', text: string): TaskStatus {
+  const review = s.plan?.review
+  if (!s.plan || !review) return s
+  // Already so (Flow has it): the status as it is, so the click lets go of it.
+  const was = review.answers?.[id]
+  if (answer === 'undo' ? !was : was?.answer === answer && (was.text ?? '') === text) return s
+  const answers = { ...(review.answers ?? {}) }
+  if (answer === 'undo') delete answers[id]
+  else answers[id] = { answer, text }
+  return { ...s, plan: { ...s.plan, review: { ...review, answers } } }
+}
 
 /** How a finding's fix will be made, as its row says it, with where the line came from; null when nothing says. */
 export function fixHow(f: Pick<Finding, 'pending_fix' | 'fix_note' | 'fix_how' | 'agreed_fix' | 'thread'>):

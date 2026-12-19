@@ -15,13 +15,13 @@
 // says what Flow is doing or built, with Stop, and its chat opens from Open its chat; checking it by hand stays. Once
 // set up it stops there (2026-12-19): the step says so and offers Test again, the person's click.
 import{ ArrowUpRight, Check, ChevronRight, CircleDashed, CircleX, Hand, Loader2, MessageSquare, Play, Sparkles, Square } from 'lucide-react'
+import { cardNeeds, openOf } from '../../../shared/open'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { chatBusy, toChat } from '../../../shared/chat'
-import { couldnt } from '../../../shared/errors'
 import { pathEnds, stepGroups, yourSteps, type Unblock, type YourStep } from '../../../shared/step'
 import type { TaskStatus } from '../../../shared/types'
 import { canGoAhead, canSetUp, GO_AHEAD, selfSetupLine, selfSetupWorking, SETUP_FIRST, SETUP_LABEL, setupLine, setupSession, setupState } from '../../../shared/unblock'
-import { fileUrl, flow } from '../api'
+import { fileUrl } from '../api'
+import { useIntent } from '../intent'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { RowText } from '../ui/row-text'
@@ -29,6 +29,7 @@ import { Shot } from '../ui/shot'
 import { openInPane } from './BrowserPane'
 import { sendTurn, useChatSession } from './Chat'
 import { useInlineAsk } from './InlineAsk'
+import { IntentLine } from './IntentLine'
 import { CopyValue } from './TestLogins'
 import { MediaViewer, VideoTile, type Media, type Zoomed } from './Media'
 import { Replay } from './Replay'
@@ -50,9 +51,14 @@ export function useYourStep(task: string, s: TaskStatus | null | undefined, pane
   const run = s?.test?.running ?? null
   const steps = useMemo(() => {
     if (!s) return []
-    const listed = stop ? yourSteps(s.test, stop.scenarios) : []
+    // Which tests wait on the person: the engine's one list (shared/open.ts cardNeeds), the same the Next panel's
+    // sentence and the tab counts read, so Your step never disagrees with them (#84). An older engine's: its stop,
+    // less the tests a run going on tests again.
+    const open = openOf(s)
+    const ids = open ? cardNeeds(s).steps : null
+    const listed = ids ? (ids.length ? yourSteps(s.test, ids) : []) : stop ? yourSteps(s.test, stop.scenarios) : []
     const tried = yourSteps(s.test, null).filter((x) => x.tried && !listed.some((l) => l.id === x.id))
-    return [...listed, ...tried].filter((x) => !run || (run.only !== null && !run.only.includes(x.id)))
+    return [...listed, ...tried].filter((x) => open || !run || (run.only !== null && !run.only.includes(x.id)))
   }, [s, stop, run])
   // One ask per blocker: the steps the same login or inbox holds up, together (status `test.steps`).
   const groups = useMemo(() => stepGroups(steps, s?.test?.steps), [steps, s])
@@ -140,7 +146,32 @@ function Disclose({ open, onToggle, children, testid }: { open: boolean; onToggl
   )
 }
 
-type Busy = 'pass' | 'fail' | 'skip' | 'unblock' | null
+/** The tests set to how the person found them, as the next status shows them: the step goes from Your step at once. */
+const marked = (ids: string[], mark: 'pass' | 'fail' | 'skip') => (s: TaskStatus): TaskStatus => {
+  // As the engine records it, so the click's result and Flow's own are the same: "can't be proven" is left untested.
+  const result = mark === 'skip' ? 'untestable' : mark
+  return s.test ? { ...s, test: { ...s.test, scenarios: s.test.scenarios.map((sc) => (ids.includes(sc.id) ? { ...sc, result } : sc)) } } : s
+}
+
+/** These tests running again, as the next status shows them once Flow takes them over. */
+const testing = (ids: string[]) => (s: TaskStatus): TaskStatus =>
+  s.test ? { ...s, test: { ...s.test, running: { only: ids, progress: {} } } } : s
+
+/** Flow's own setup of a test stopped, as the next status shows it. */
+const setupStopped = (id: string) => (s: TaskStatus): TaskStatus =>
+  s.test ? { ...s, test: { ...s.test, scenarios: s.test.scenarios.map((sc) => (sc.id === id && sc.self_setup ? { ...sc, self_setup: { ...sc.self_setup, state: 'stopped' as const, why: null } } : sc)) } } : s
+
+/** Hands these tests to Flow (a stand-in allowed, a login given): they show running again at once; a request that
+ * waits for the app says so on the row (IntentLine). */
+function useUnblock(task: string, unblock: Unblock | null, onRerun: ((ids: string[]) => Promise<void>) | null) {
+  const { run } = useIntent(task)
+  return (ids: string[], value?: string) => {
+    if (!unblock) return
+    if (unblock.kind === 'flow') return void onRerun?.(ids)
+    run('step.unblock', { case: ids[0], kind: unblock.kind, ...(value ? { value } : {}), ...(ids.length > 1 ? { scenarios: ids.slice(1) } : {}) },
+      { target: ids[0], line: true, status: testing(ids) })
+  }
+}
 
 /**
  * Several tests one blocker holds up (the same login, the same inbox): asked once. Why Flow couldn't check them and
@@ -157,23 +188,9 @@ function StepGroup({ task, steps, onZoom, onWalk, onRerun, onMarked }: {
 }) {
   const lead = steps[0]
   const ids = steps.map((x) => x.id)
-  const [busy, setBusy] = useState<Busy>(null)
-  const [error, setError] = useState<string | null>(null)
   const unblock = lead.unblock?.kind === 'flow' && !onRerun ? null : lead.unblock
-  const doUnblock = async (value?: string) => {
-    if (!unblock) return
-    setBusy('unblock')
-    setError(null)
-    try {
-      if (unblock.kind === 'flow') return await onRerun?.(ids)
-      const r = await flow().unblockStep(task, lead.id, { kind: unblock.kind, ...(value ? { value } : {}), scenarios: ids.slice(1) })
-      if (!r.ok) return setError(couldnt('hand it to Flow', r.error))
-      if (r.value === false) return setError('This Flow can’t take that over yet. Update it on the machine that runs this change.')
-      onMarked()
-    } finally {
-      setBusy(null)
-    }
-  }
+  const give = useUnblock(task, unblock, onRerun)
+  const { forTarget } = useIntent(task)
   return (
     <div className="flex flex-col text-[13px]" data-testid="your-step-group" data-blocker={lead.blocker.kind} data-count={steps.length}>
       <div className="flex flex-col gap-3 px-4 pt-3 pb-2">
@@ -185,8 +202,8 @@ function StepGroup({ task, steps, onZoom, onWalk, onRerun, onMarked }: {
             {steps.map((x) => <li key={x.id} data-testid="your-step-group-test" data-id={x.id}><RowText text={x.name} /></li>)}
           </ul>
         </Part>
-        {unblock && <UnblockRow u={unblock} busy={busy} onGo={(v) => void doUnblock(v)} onWalk={() => onWalk(lead)} setUp={null} />}
-        {error && <p className="m-0 text-[12px] text-failed" role="alert" data-testid="your-step-error">{error}</p>}
+        {unblock && <UnblockRow u={unblock} onGo={(v) => give(ids, v)} onWalk={() => onWalk(lead)} setUp={null} />}
+        <IntentLine views={forTarget(lead.id)} testid="your-step-error" />
       </div>
       <div className="divide-y divide-border/50 border-l-2 border-border/70 ml-4">
         {steps.map((st) => <Step key={st.id} task={task} st={st} grouped onZoom={onZoom} onWalk={() => onWalk(st)} onRerun={onRerun} onMarked={onMarked} />)}
@@ -206,41 +223,21 @@ function Step({ task, st, grouped, onZoom, onWalk, onRerun, onMarked }: {
   onMarked: () => void
 }) {
   const [saw, setSaw] = useState('')
-  const [busy, setBusy] = useState<Busy>(null)
-  const [error, setError] = useState<string | null>(null)
   const [details, setDetails] = useState(false)
+  const { run, forTarget } = useIntent(task)
   // A way to unblock Flow puts checking it by hand behind a quiet link; with none, it is the way.
   const unblock = st.unblock?.kind === 'flow' && !onRerun ? null : st.unblock
   // In a group the one way to unblock Flow is the group's: here only checking it by hand, and setting it up.
   const ask = grouped ? null : unblock
   const [manual, setManual] = useState(!unblock)
   const media: Media[] = [...(st.video ? [{ src: fileUrl(task, st.video), video: true, caption: st.name }] : []), ...st.shots.map((p) => ({ src: fileUrl(task, p), caption: st.name }))]
-  const mark = async (result: 'pass' | 'fail' | 'skip') => {
-    setBusy(result)
-    setError(null)
-    const r = await flow().markStep(task, st.id, { result, ...(saw.trim() ? { saw: saw.trim() } : {}) })
-    setBusy(null)
-    if (!r.ok) return setError(couldnt('record how it went', r.error))
-    if (r.value === false) return setError('This Flow can’t record that yet. Update it on the machine that runs this change.')
-    onMarked()
-  }
-  const doUnblock = async (value?: string) => {
-    if (!unblock) return
-    setBusy('unblock')
-    setError(null)
-    try {
-      if (unblock.kind === 'flow') return await onRerun?.([st.id])
-      const r = await flow().unblockStep(task, st.id, { kind: unblock.kind, ...(value ? { value } : {}) })
-      if (!r.ok) return setError(couldnt('hand it to Flow', r.error))
-      if (r.value === false) return setError('This Flow can’t take that over yet. Update it on the machine that runs this change.')
-      onMarked()
-    } finally {
-      setBusy(null)
-    }
-  }
+  // The step goes from Your step at once, set to how it went; a failure brings it back with its reason and Try again.
+  const mark = (result: 'pass' | 'fail' | 'skip') =>
+    run('step.mark', { case: st.id, result, ...(saw.trim() ? { saw: saw.trim() } : {}) }, { target: st.id, line: true, status: marked([st.id], result) })
+  const give = useUnblock(task, unblock, onRerun)
   return (
     <div className={cn('flex flex-col gap-3 py-3 text-[13px]', grouped ? 'pr-4 pl-3' : 'px-4')} data-testid="your-step-item" data-id={st.id} data-blocker={st.blocker.kind}
-      data-grouped={grouped ? 'true' : undefined}>
+      data-grouped={grouped ? 'true' : undefined} data-intent-region="">
       {/* In plain parts (2026-12-15: the box read as the test's log): what Flow wants to know, why it couldn't check
           it, then how to check it and what you should see. */}
       <div className="font-medium" data-testid="your-step-name"><RowText text={st.name} /></div>
@@ -254,14 +251,14 @@ function Step({ task, st, grouped, onZoom, onWalk, onRerun, onMarked }: {
           <p className="m-0 leading-5" data-testid="your-step-why">{st.blocker.why}</p>
         </Part>
       )}
-      {st.selfSetup && <SelfSetupRow task={task} st={st} onStopped={onMarked} onRerun={onRerun} />}
+      {st.selfSetup && <SelfSetupRow task={task} st={st} onRerun={onRerun} />}
 
-      {ask && <UnblockRow u={ask} busy={busy} onGo={(v) => void doUnblock(v)} onWalk={onWalk}
-        setUp={canSetUp(st) ? <SetupButton task={task} st={st} disabled={Boolean(busy)} onDone={onMarked} /> : null} />}
+      {ask && <UnblockRow u={ask} onGo={(v) => give([st.id], v)} onWalk={onWalk}
+        setUp={canSetUp(st) ? <SetupButton task={task} st={st} onDone={onMarked} /> : null} />}
       {/* With no one thing that unblocks Flow here, Let Flow set it up leads, above checking it by hand. */}
       {!ask && canSetUp(st) && (
         <div className="flex flex-wrap items-center gap-1.5" data-testid="your-step-setup-row">
-          <SetupButton task={task} st={st} disabled={Boolean(busy)} onDone={onMarked} primary={!unblock} />
+          <SetupButton task={task} st={st} onDone={onMarked} primary={!unblock} />
         </div>
       )}
 
@@ -321,36 +318,36 @@ function Step({ task, st, grouped, onZoom, onWalk, onRerun, onMarked }: {
             </Part>
           )}
           <div className="flex flex-col gap-2">
-            <input value={saw} onChange={(e) => setSaw(e.target.value)} disabled={Boolean(busy)} aria-label="What you saw" data-testid="your-step-saw"
-              onKeyDown={(e) => e.key === 'Enter' && !busy && e.currentTarget.value.trim() && void mark('pass')}
+            <input value={saw} onChange={(e) => setSaw(e.target.value)} aria-label="What you saw" data-testid="your-step-saw"
+              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.value.trim() && void mark('pass')}
               placeholder="What you saw, or why it can’t be proven, in a line (optional)"
               className="h-8 w-full min-w-0 rounded-md border border-border bg-bg px-2.5 text-[13px] outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60" />
             <div className="flex flex-wrap items-center gap-1.5">
-              <Button variant={unblock || canSetUp(st) ? 'outline' : 'default'} size="sm" loading={busy === 'pass'} disabled={Boolean(busy)} onClick={() => void mark('pass')} data-testid="your-step-worked">
+              <Button variant={unblock || canSetUp(st) ? 'outline' : 'default'} size="sm" onClick={() => void mark('pass')} data-testid="your-step-worked" data-intent="step.mark">
                 <Check />It worked
               </Button>
-              <Button variant="outline" size="sm" loading={busy === 'fail'} disabled={Boolean(busy)} onClick={() => void mark('fail')} data-testid="your-step-failed">
+              <Button variant="outline" size="sm" onClick={() => void mark('fail')} data-testid="your-step-failed" data-intent="step.mark">
                 <CircleX />It didn’t
               </Button>
               {/* Flow tried every way round and the person can't either (a page not reachable until a launch): left
                   untested as their choice, with the line above as why, and not asked again (`flow test --mark ID skip`). */}
-              <Button variant="ghost" size="sm" loading={busy === 'skip'} disabled={Boolean(busy)} onClick={() => void mark('skip')} data-testid="your-step-skip"
+              <Button variant="ghost" size="sm" onClick={() => void mark('skip')} data-testid="your-step-skip" data-intent="step.mark"
                 title="Leave it untested for now. Flow won’t ask again; the line above, if any, says why.">
                 Can’t prove this now
               </Button>
               <span className="flex-1" />
               {/* Flow's other go at a test it couldn't run: just that test again (test --only). */}
               {st.tried && onRerun && (
-                <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => void onRerun([st.id])} data-testid="your-step-retry" title="Flow runs this test again">
+                <Button variant="ghost" size="sm" onClick={() => void onRerun([st.id])} data-testid="your-step-retry" title="Flow runs this test again">
                   <Play />Try again
                 </Button>
               )}
-              {!ask && <WalkButton onWalk={onWalk} disabled={Boolean(busy)} />}
+              {!ask && <WalkButton onWalk={onWalk} />}
             </div>
           </div>
         </div>
       )}
-      {error && <p className="m-0 text-[12px] text-failed" role="alert" data-testid="your-step-error">{error}</p>}
+      <IntentLine views={forTarget(st.id)} testid="your-step-error" />
     </div>
   )
 }
@@ -379,9 +376,9 @@ function StartAt({ task, path }: { task: string; path: string }) {
   )
 }
 
-function WalkButton({ onWalk, disabled }: { onWalk: () => void; disabled: boolean }) {
+function WalkButton({ onWalk }: { onWalk: () => void }) {
   return (
-    <Button variant="ghost" size="sm" disabled={disabled} onClick={onWalk} data-testid="your-step-walk" title="Go through it in this change’s chat">
+    <Button variant="ghost" size="sm" onClick={onWalk} data-testid="your-step-walk" title="Go through it in this change’s chat">
       <MessageSquare />Walk me through it
     </Button>
   )
@@ -389,7 +386,7 @@ function WalkButton({ onWalk, disabled }: { onWalk: () => void; disabled: boolea
 
 /** The one thing that lets Flow take over, Let Flow set it up, and Walk me through it. A login opens a field to paste
  * it in first. */
-function UnblockRow({ u, busy, onGo, onWalk, setUp }: { u: Unblock; busy: Busy; onGo: (value?: string) => void; onWalk: () => void; setUp: ReactNode }) {
+function UnblockRow({ u, onGo, onWalk, setUp }: { u: Unblock; onGo: (value?: string) => void; onWalk: () => void; setUp: ReactNode }) {
   const [asking, setAsking] = useState(false)
   const [value, setValue] = useState('')
   const field = useRef<HTMLInputElement>(null)
@@ -401,7 +398,7 @@ function UnblockRow({ u, busy, onGo, onWalk, setUp }: { u: Unblock; busy: Busy; 
     <div className="flex flex-col gap-2" data-testid="your-step-unblock-row">
       <div className="flex flex-wrap items-center gap-1.5">
         {!(u.kind === 'login' && asking) && (
-          <Button variant="default" size="sm" loading={busy === 'unblock'} disabled={Boolean(busy)} data-testid="your-step-unblock" data-kind={u.kind}
+          <Button variant="default" size="sm" data-testid="your-step-unblock" data-kind={u.kind} data-intent={u.kind === 'login' ? undefined : 'step.unblock'}
             onClick={() => (u.kind === 'login' ? setAsking(true) : onGo())}
             title={u.kind === 'login' ? 'Kept privately for this change; Flow then runs the test again' : 'Flow runs this test again by itself'}>
             <Play />{u.label}
@@ -409,17 +406,17 @@ function UnblockRow({ u, busy, onGo, onWalk, setUp }: { u: Unblock; busy: Busy; 
         )}
         {u.kind === 'login' && asking && (
           <>
-            <input ref={field} type="password" value={value} onChange={(e) => setValue(e.target.value)} disabled={Boolean(busy)} aria-label={u.placeholder}
+            <input ref={field} type="password" value={value} onChange={(e) => setValue(e.target.value)} aria-label={u.placeholder}
               onKeyDown={(e) => (e.key === 'Enter' ? give() : e.key === 'Escape' && setAsking(false))} placeholder={u.placeholder} data-testid="your-step-login"
               autoComplete="off" spellCheck={false}
               className="h-7 max-w-[280px] min-w-[160px] flex-1 rounded-md border border-border bg-bg px-2.5 text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60" />
-            <Button variant="default" size="sm" loading={busy === 'unblock'} disabled={Boolean(busy) || !value.trim()} onClick={give} data-testid="your-step-login-give">
+            <Button variant="default" size="sm" disabled={!value.trim()} title={value.trim() ? undefined : 'Paste the key or login first'} onClick={give} data-testid="your-step-login-give" data-intent="step.unblock">
               Give it to Flow
             </Button>
           </>
         )}
         {setUp}
-        <WalkButton onWalk={onWalk} disabled={Boolean(busy)} />
+        <WalkButton onWalk={onWalk} />
       </div>
       {u.kind === 'login' && asking && <p className="m-0 text-[12px] text-muted">Kept privately for this change. Flow uses it to run the test again, and never shows it.</p>}
     </div>
@@ -430,7 +427,7 @@ function UnblockRow({ u, busy, onGo, onWalk, setUp }: { u: Unblock; busy: Busy; 
  * Let Flow set it up: opens the test's own chat beside the card (InlineAsk's panel), sending the request the first
  * time so Flow's plan comes at once. While a setup runs, it says so.
  */
-function SetupButton({ task, st, disabled, onDone, primary }: { task: string; st: YourStep; disabled: boolean; onDone: () => void; primary?: boolean }) {
+function SetupButton({ task, st, onDone, primary }: { task: string; st: YourStep; onDone: () => void; primary?: boolean }) {
   const inline = useInlineAsk()
   const session = setupSession(st.id)
   // Read here so the conversation so far is loaded before the click.
@@ -448,7 +445,7 @@ function SetupButton({ task, st, disabled, onDone, primary }: { task: string; st
     if (snap.loaded && !snap.lines.length && !snap.running && !st.selfSetup) void sendTurn(task, session, SETUP_FIRST)
   }
   return (
-    <Button variant={primary ? 'default' : 'outline'} size="sm" disabled={disabled} onClick={(e) => open(e.currentTarget)} data-testid="your-step-setup"
+    <Button variant={primary ? 'default' : 'outline'} size="sm" onClick={(e) => open(e.currentTarget)} data-testid="your-step-setup"
       data-phase={state.phase} title="Flow says what it would set up for this change only; you talk it through, and it sets it up and tests it again">
       <Sparkles />{working ? 'Flow is setting it up…' : st.selfSetup || snap.lines.length ? 'Open its chat' : SETUP_LABEL}
     </Button>
@@ -460,22 +457,14 @@ function SetupButton({ task, st, disabled, onDone, primary }: { task: string; st
  * doing or what it built, in a line, and Stop while it works. Once set up, Test again: Flow never runs it again by
  * itself. Its chat opens from the button beside the other ways, and checking it by hand stays below.
  */
-function SelfSetupRow({ task, st, onStopped, onRerun }: { task: string; st: YourStep; onStopped: () => void; onRerun: ((ids: string[]) => Promise<void>) | null }) {
-  const [stopping, setStopping] = useState(false)
-  const [starting, setStarting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+function SelfSetupRow({ task, st, onRerun }: { task: string; st: YourStep; onRerun: ((ids: string[]) => Promise<void>) | null }) {
+  const { run, forTarget } = useIntent(task)
   const self = st.selfSetup!
   const working = selfSetupWorking(self)
   const line = selfSetupLine(self)
   if (!line) return null
-  const stop = async () => {
-    setStopping(true)
-    setError(null)
-    const r = await flow().stopTurn(task, setupSession(st.id))
-    setStopping(false)
-    if (!r.ok) return setError(couldnt('stop it', r.error))
-    onStopped()
-  }
+  // Shown stopped at once; the step stays the person's.
+  const stop = () => run('chat.stop', { session: setupSession(st.id) }, { target: `setup:${st.id}`, line: true, status: setupStopped(st.id) })
   return (
     <div className="flex min-w-0 flex-col gap-1" data-testid="your-step-self-setup" data-state={self.state}>
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md bg-surface-2 px-2.5 py-2">
@@ -484,19 +473,19 @@ function SelfSetupRow({ task, st, onStopped, onRerun }: { task: string; st: Your
           : <Sparkles className={cn('size-3.5 flex-none', self.state === 'failed' ? 'text-failed' : 'text-muted')} aria-hidden />}
         <span className="min-w-0 flex-1 text-[12px] leading-5" data-testid="your-step-self-setup-line">{line}</span>
         {working && self.state !== 'queued' && (
-          <Button variant="outline" size="sm" loading={stopping} disabled={stopping} onClick={() => void stop()} data-testid="your-step-self-setup-stop"
+          <Button variant="outline" size="sm" onClick={() => void stop()} data-testid="your-step-self-setup-stop" data-intent="chat.stop"
             title="Flow stops setting it up; the test stays yours to do, or to hand to Flow again">
             <Square />Stop
           </Button>
         )}
         {self.state === 'set-up' && onRerun && (
-          <Button variant="outline" size="sm" loading={starting} disabled={starting} data-testid="your-step-self-setup-retest" title="Flow runs this test again"
-            onClick={() => (setStarting(true), void onRerun([st.id]).finally(() => setStarting(false)))}>
+          <Button variant="outline" size="sm" data-testid="your-step-self-setup-retest" title="Flow runs this test again"
+            onClick={() => void onRerun([st.id])}>
             <Play />Test again
           </Button>
         )}
       </div>
-      {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}
+      <IntentLine views={forTarget(`setup:${st.id}`)} />
     </div>
   )
 }
@@ -506,35 +495,40 @@ function SetupEnd({ task, id, onDone }: { task: string; id: string; onDone: () =
   const session = setupSession(id)
   const snap = useChatSession(task, session)
   const state = setupState(snap.lines)
-  const busy = (snap.running && !snap.answered) || chatBusy(toChat(snap.lines))
-  const [kept, setKept] = useState<{ busy: boolean; done: boolean; error: string | null }>({ busy: false, done: false, error: null })
+  const { run, forTarget } = useIntent(task)
+  // Kept shows at once; a failure takes it back, its reason on the line below with Try again.
+  const [kept, setKept] = useState(false)
   // A setup that ended changed the test's result: the card reads it again.
   const ended = state.phase === 'tested' || state.phase === 'set-up'
   useEffect(() => {
     if (ended) onDone()
   }, [ended]) // eslint-disable-line react-hooks/exhaustive-deps
-  const line = kept.error ? `Couldn’t keep it: ${kept.error}` : kept.done ? 'Kept for the repository: the next change’s tests start with it.' : setupLine(state)
-  if (!line && !canGoAhead(state)) return null
+  const views = [...forTarget(`setup:${id}`), ...forTarget(`remember:${id}`)]
+  const line = kept ? 'Kept for the repository: the next change’s tests start with it.' : setupLine(state)
+  if (!line && !canGoAhead(state) && !views.length) return null
+  // Go ahead is a turn in the test's chat: sent at once, or queued behind Flow's reply (the chat shows it waiting).
+  const goAhead = () => run('go_ahead', { case: id }, { target: `setup:${id}`, line: true, via: () => sendTurn(task, session, GO_AHEAD) })
+  const remember = () => {
+    setKept(true)
+    run('step.remember', { case: id }, { target: `remember:${id}`, line: true, onAnswer: (a) => a.state === 'failed' && setKept(false) })
+  }
   return (
-    <div className="flex min-h-8 flex-wrap items-center gap-2 pl-3.5" data-testid="setup-end" data-phase={state.phase}>
-      {line && <span className={cn('min-w-0 flex-1 text-[12px]', kept.error || state.phase === 'failed' || state.phase === 'refused' ? 'text-failed' : 'text-muted')} data-testid="setup-line">{line}</span>}
+    <div className="flex min-h-8 flex-wrap items-center gap-2 pl-3.5" data-testid="setup-end" data-phase={state.phase} data-intent-region="">
+      {line && <span className={cn('min-w-0 flex-1 text-[12px]', state.phase === 'failed' || state.phase === 'refused' ? 'text-failed' : 'text-muted')} data-testid="setup-line">{line}</span>}
       {canGoAhead(state) && (
-        <Button variant="default" size="sm" disabled={busy} data-testid="setup-go" title="Flow sets it up for this change only, then tests it again"
-          onClick={() => void sendTurn(task, session, GO_AHEAD)}>
+        <Button variant="default" size="sm" data-testid="setup-go" data-intent="go_ahead" title="Flow sets it up for this change only, then tests it again"
+          onClick={goAhead}>
           <Play />Go ahead
         </Button>
       )}
-      {state.remember && !kept.done && (
-        <Button variant="outline" size="sm" loading={kept.busy} disabled={busy} data-testid="setup-remember"
+      {state.remember && !kept && (
+        <Button variant="outline" size="sm" data-testid="setup-remember" data-intent="step.remember"
           title={`${state.remember.summary} (${state.remember.files.join(', ')} in the repository’s stack profile)`}
-          onClick={async () => {
-            setKept({ busy: true, done: false, error: null })
-            const r = await flow().rememberSetup(task, id)
-            setKept({ busy: false, done: r.ok && r.value !== false, error: !r.ok ? r.error ?? 'it did not finish' : r.value === false ? 'this Flow can’t keep it yet' : null })
-          }}>
+          onClick={remember}>
           Remember this for the repository
         </Button>
       )}
+      <IntentLine views={views} className="basis-full" testid="setup-error" />
     </div>
   )
 }

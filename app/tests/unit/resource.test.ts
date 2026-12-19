@@ -263,55 +263,81 @@ describe('the transport is the caller\'s', () => {
 
 describe('a click shows its result at once', () => {
   afterEach(() => vi.useRealTimers())
+  type V = { done: boolean; n: number; applied?: string[]; rev?: number }
 
-  it('holds a click\'s value against polls and pushes until the engine confirms its intent', async () => {
+  it('lays a click over every value that comes in until the engine applies it', async () => {
     vi.useFakeTimers()
-    let engine = { done: false, n: 1 }
-    const r = createResource<{ done: boolean; n: number }>({ load: async () => ({ ...engine }), active: always })
+    let engine: V = { done: false, n: 1 }
+    const r = createResource<V>({ load: async () => ({ ...engine }), active: always, confirmed: (v) => v.applied ?? [] })
     r.want('k', { every: 1000, arg: undefined })
     await flush()
-    r.seed('k', { done: true, n: 1 }, { intent: 'i1' })
-    expect(r.get('k')).toMatchObject({ value: { done: true }, pending: ['i1'], changed: null })
-    // The engine has not applied it yet: a poll and a push say otherwise, and neither is shown.
+    r.overlay('k', 'i1', (v) => ({ ...v, done: true }))
+    // In the same tick: no await between the click and what shows.
+    expect(r.get('k')).toMatchObject({ value: { done: true, n: 1 }, pending: ['i1'], changed: null })
+    // The engine has not applied it yet: a poll and a push move the base, and the overlay stays on top of each.
+    engine = { done: false, n: 2 }
     await vi.advanceTimersByTimeAsync(1100)
-    r.seed('k', { done: false, n: 2 })
-    expect(r.get('k').value).toEqual({ done: true, n: 1 })
-    // Confirmed: the engine's latest shows.
-    engine = { done: true, n: 3 }
-    await r.refresh('k')
-    expect(r.get('k').value).toEqual({ done: true, n: 1 })
-    r.confirm('k', 'i1')
-    expect(r.get('k')).toMatchObject({ value: { done: true, n: 3 }, pending: [] })
+    expect(r.get('k').value).toEqual({ done: true, n: 2 })
+    r.seed('k', { done: false, n: 3 })
+    expect(r.get('k').value).toEqual({ done: true, n: 3 })
+    // Applied: the engine's value shows as it is.
+    r.seed('k', { done: true, n: 4, applied: ['i1'] })
+    expect(r.get('k')).toMatchObject({ value: { done: true, n: 4 }, pending: [] })
+    expect(r.overlays('k')).toEqual([])
   })
 
-  it('takes the engine\'s answer to the click as its confirmation', () => {
-    const r = createResource<{ done: boolean }>({ load: async () => ({ done: false }) })
-    r.seed('k', { done: false })
-    r.seed('k', { done: true }, { intent: 'i2' })
-    r.seed('k', { done: false })
-    expect(r.get('k').value).toEqual({ done: true })
-    r.seed('k', { done: true }, { confirms: 'i2' })
-    expect(r.get('k')).toMatchObject({ value: { done: true }, pending: [] })
-  })
-
-  it('takes a value that says it carries the intent as its confirmation', () => {
-    const r = createResource<{ done: boolean; applied: string[] }>({ load: async () => ({ done: false, applied: [] }), confirmed: (v) => v.applied })
-    r.seed('k', { done: false, applied: [] })
-    r.seed('k', { done: true, applied: [] }, { intent: 'i3' })
-    r.seed('k', { done: false, applied: [] })
+  it('rolls a click back when its overlay is dropped', () => {
+    const r = createResource<V>({ load: async () => ({ done: false, n: 1 }) })
+    r.seed('k', { done: false, n: 1 })
+    const before = r.get('k').value
+    r.overlay('k', 'i2', (v) => ({ ...v, done: true }))
     expect(r.get('k').value?.done).toBe(true)
-    r.seed('k', { done: true, applied: ['i3'] })
-    expect(r.get('k')).toMatchObject({ value: { done: true, applied: ['i3'] }, pending: [] })
+    r.drop('k', 'i2')
+    expect(r.get('k')).toMatchObject({ value: { done: false, n: 1 }, pending: [] })
+    // The same value as before the click: the same object, so nothing re-renders for the round trip.
+    expect(r.get('k').value).toBe(before)
   })
 
-  it('lets go of a click\'s value when its hold runs out, showing what the engine says', async () => {
+  it('lays overlays in the order they were made, and one made again keeps its place', () => {
+    const r = createResource<{ log: string[] }>({ load: async () => ({ log: [] }) })
+    r.seed('k', { log: [] })
+    r.overlay('k', 'a', (v) => ({ log: [...v.log, 'a'] }))
+    r.overlay('k', 'b', (v) => ({ log: [...v.log, 'b'] }))
+    r.overlay('k', 'a', (v) => ({ log: [...v.log, 'a2'] }))
+    expect(r.get('k').value).toEqual({ log: ['a2', 'b'] })
+    expect(r.overlays('k')).toEqual(['a', 'b'])
+  })
+
+  it('skips an overlay that no longer fits the value, never the value', () => {
+    const r = createResource<V>({ load: async () => ({ done: false, n: 1 }) })
+    r.seed('k', { done: false, n: 1 })
+    r.overlay('k', 'bad', () => {
+      throw new Error('row gone')
+    })
+    r.overlay('k', 'good', (v) => ({ ...v, n: 9 }))
+    expect(r.get('k').value).toEqual({ done: false, n: 9 })
+  })
+
+  it('ignores a value older than the revision it holds', () => {
+    const r = createResource<V>({ load: async () => ({ done: false, n: 0 }), revOf: (v) => v.rev })
+    r.seed('k', { done: false, n: 1, rev: 5 })
+    r.seed('k', { done: true, n: 2 }, { rev: 7 })
+    // A read that started before the push and answered after it: older, so not shown.
+    r.seed('k', { done: false, n: 3, rev: 6 })
+    expect(r.get('k').value).toEqual({ done: true, n: 2 })
+    // The same revision is shown: the rest of a card's status moves without the owner's rev.
+    r.seed('k', { done: true, n: 4, rev: 7 })
+    expect(r.get('k').value).toMatchObject({ n: 4 })
+  })
+
+  it('lets go of a click\'s overlay when its hold runs out, showing what the engine says', async () => {
     vi.useFakeTimers()
-    const r = createResource<{ done: boolean }>({ load: async () => ({ done: false }), active: always, holdMs: 5000 })
+    const r = createResource<V>({ load: async () => ({ done: false, n: 1 }), active: always, holdMs: 5000 })
     r.want('k', { every: 1000, arg: undefined })
     await flush()
-    r.seed('k', { done: true }, { intent: 'i4' })
+    r.overlay('k', 'i4', (v) => ({ ...v, done: true }))
     await vi.advanceTimersByTimeAsync(4000)
-    expect(r.get('k').value).toEqual({ done: true })
+    expect(r.get('k').value).toMatchObject({ done: true })
     await vi.advanceTimersByTimeAsync(1100)
     expect(r.get('k')).toMatchObject({ value: { done: false }, pending: [] })
   })

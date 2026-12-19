@@ -9,12 +9,13 @@ import { OUTCOME_WORDS } from '../../../shared/planreview'
 import { plainError } from '../../../shared/errors'
 import { displayText, displayTitle } from '../../../shared/display'
 import { answeredAlreadyLine, answeredLine, EXPLAIN_SIMPLY, repliesLine } from '../../../shared/record'
-import { fixesWaiting, fixHow, fixHowSource, queuedRowLine, rowDraft } from '../../../shared/deciding'
+import { fixesWaiting, fixHow, fixHowSource, rowDraft } from '../../../shared/deciding'
 import { LEDGER_FOLD, ledgerSummary, ledgerTotals, reviewsLabelFor, screenedLine } from '../../../shared/ledger'
 import { buildFindings } from '../../../shared/rungate'
 import { checkMark, EXPLAINED_LINE } from '../../../shared/verified'
 import { ASKED_AGAIN, decidedBeforeFold, decidedBeforeLabel, earlierLine, earlierWhyLine, EARLY_MARK, EARLY_TITLE } from '../../../shared/earlier'
 import { fileUrl } from '../api'
+import { useIntent } from '../intent'
 import { Badge, type Tone } from '../ui/badge'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -310,19 +311,20 @@ type RowChoice = 'fix' | 'drop' | 'note' | 'defer'
  * every serious finding is decided (Card.tsx). What is typed is kept (shared/deciding.ts rowDraft) until it is saved,
  * so a refresh or a save that fails never loses it.
  */
-export function DecideRow({ draftId, onDecide, onAsk, howDefault }: {
+export function DecideRow({ draftId, failed, onDecide, onAsk, howDefault }: {
   /** Where the row's typing is kept until it is saved: the task and the finding. */
   draftId: string
+  /** The decision clicked here that Flow did not save (its request failed): the field opens again with it. */
+  failed?: { choice: RowChoice; reason: string } | null
   /** Records the choice; true once saved. */
   onDecide: (choice: DecisionChoice, reason: string) => Promise<boolean>
   onAsk?: () => void
   /** What Say how's field starts with: the way the finding's thread settled. */
   howDefault?: string
 }) {
-  const kept = rowDraft.get(draftId)
+  const kept = rowDraft.get(draftId) ?? (failed && (failed.choice !== 'fix' || failed.reason) ? failed : null)
   const [choice, setChoice] = useState<RowChoice | null>(kept?.choice ?? null)
   const [reason, setReason] = useState(kept?.reason ?? '')
-  const [busy, setBusy] = useState<string | null>(null)
   const open = (c: RowChoice | null, r = '') => {
     setChoice(c)
     setReason(r)
@@ -332,11 +334,9 @@ export function DecideRow({ draftId, onDecide, onAsk, howDefault }: {
     setReason(r)
     if (choice) rowDraft.set(draftId, { choice, reason: r })
   }
-  const run = (c: RowChoice, r: string) => {
-    setBusy(c)
-    // Saved: the row moves on. Not saved: the field stays open with what was typed (the card says why).
-    void onDecide(c, r).then((ok) => ok && open(null)).finally(() => setBusy(null))
-  }
+  // The row shows it decided at once (the card lays the decision over its status); not saved, the row comes back with
+  // the field open on what was typed (`failed`), and the card says why, with Try again.
+  const run = (c: RowChoice, r: string) => void onDecide(c, r).then((ok) => ok && open(null))
   // How to fix it may be left empty: it is then the plain Fix it.
   const save = () => choice === 'fix' ? run('fix', reason.trim()) : choice && reason.trim() && run(choice, reason.trim())
   if (choice)
@@ -344,22 +344,22 @@ export function DecideRow({ draftId, onDecide, onAsk, howDefault }: {
       <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="decide-reason" data-choice={choice}>
         <label className="text-[12px] font-medium text-muted" htmlFor="decide-reason">{REASON[choice].field}</label>
         <input id="decide-reason" type="text" autoFocus value={reason} placeholder={REASON[choice].placeholder} className="h-7 min-w-[200px] flex-1 text-[13px]"
-          onChange={(e) => type(e.target.value)} disabled={Boolean(busy)}
+          onChange={(e) => type(e.target.value)}
           onKeyDown={(e) => (e.key === 'Enter' ? save() : e.key === 'Escape' ? (e.stopPropagation(), open(null)) : undefined)} />
-        <Button variant="outline" size="sm" disabled={choice !== 'fix' && !reason.trim()} loading={busy === choice} onClick={save}
-          data-testid="decide-save">{REASON[choice].save}</Button>
-        <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => open(null)}>Cancel</Button>
+        <Button variant="outline" size="sm" disabled={choice !== 'fix' && !reason.trim()} onClick={save}
+          title={choice !== 'fix' && !reason.trim() ? 'Say why first, in a line' : undefined}
+          data-testid="decide-save" data-intent="decide">{REASON[choice].save}</Button>
+        <Button variant="ghost" size="sm" onClick={() => open(null)}>Cancel</Button>
       </div>
     )
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="decide">
-      <Button variant="outline" size="sm" loading={busy === 'fix'} disabled={Boolean(busy)}
-        onClick={() => run('fix', '')} data-testid="decide-fix">Fix it</Button>
-      <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => open('fix', howDefault ?? '')} title="Fix it, with a line on how you want it fixed"
+      <Button variant="outline" size="sm" onClick={() => run('fix', '')} data-testid="decide-fix" data-intent="decide">Fix it</Button>
+      <Button variant="ghost" size="sm" onClick={() => open('fix', howDefault ?? '')} title="Fix it, with a line on how you want it fixed"
         data-testid="decide-fix-how">{REASON.fix.label}</Button>
       <span aria-hidden className="mx-1 h-4 w-px bg-border" />
       {(['drop', 'note', 'defer'] as const).map((c) => (
-        <Button key={c} variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => open(c)} data-testid={`decide-${c}`}>{REASON[c].label}</Button>
+        <Button key={c} variant="ghost" size="sm" onClick={() => open(c)} data-testid={`decide-${c}`}>{REASON[c].label}</Button>
       ))}
       {onAsk && (
         <>
@@ -427,15 +427,13 @@ function FixHow({ how, draftId, onSave }: {
 }) {
   const kept = rowDraft.get(draftId)
   const [text, setText] = useState<string | null>(kept ? kept.reason : null)
-  const [busy, setBusy] = useState(false)
   const edit = (t: string | null) => {
     setText(t)
     rowDraft.set(draftId, t === null ? null : { choice: 'fix', reason: t })
   }
   const save = () => {
     if (!onSave || !text?.trim()) return
-    setBusy(true)
-    void onSave(text.trim()).then((ok) => ok && edit(null)).finally(() => setBusy(false))
+    void onSave(text.trim()).then((ok) => ok && edit(null))
   }
   return (
     <div data-testid="fix-note" data-from={how.from}>
@@ -447,11 +445,12 @@ function FixHow({ how, draftId, onSave }: {
         </div>
       ) : (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <input id="fix-how-edit" type="text" autoFocus value={text} className="h-7 min-w-[200px] flex-1 text-[13px]" disabled={busy}
+          <input id="fix-how-edit" type="text" autoFocus value={text} className="h-7 min-w-[200px] flex-1 text-[13px]"
             onChange={(e) => edit(e.target.value)}
             onKeyDown={(e) => (e.key === 'Enter' ? save() : e.key === 'Escape' ? (e.stopPropagation(), edit(null)) : undefined)} />
-          <Button variant="outline" size="sm" disabled={!text.trim()} loading={busy} onClick={save} data-testid="fix-how-save">Save</Button>
-          <Button variant="ghost" size="sm" disabled={busy} onClick={() => edit(null)}>Cancel</Button>
+          <Button variant="outline" size="sm" disabled={!text.trim()} title={text.trim() ? undefined : 'Say how first, in a line'} onClick={save}
+            data-testid="fix-how-save" data-intent="decide">Save</Button>
+          <Button variant="ghost" size="sm" onClick={() => edit(null)}>Cancel</Button>
         </div>
       )}
       {how.from === 'thread' && <p className="m-0 mt-0.5 text-[12px] text-muted">{fixHowSource(how.from)}</p>}
@@ -478,11 +477,15 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
   onDecide: (key: string, c: DecisionChoice, r: string) => Promise<boolean>
 }) {
   // The finding the stop card on top asks about: one row here, pointing up; open, only its thread.
-  const above = decideAbove && !f.pending_fix && !f.queued
-  // Decided: a fix waits to be made, or a decision is saved until Flow's current work ends.
-  const decided = Boolean(f.pending_fix || f.queued)
+  const above = decideAbove && !f.pending_fix
+  // Decided: a fix waits to be made (shown the moment it is clicked: the decision's overlay, intent.ts).
+  const decided = Boolean(f.pending_fix)
   const how = fixHow(f)
   const mark = checkMark(f)
+  // A decision on it Flow did not save: what was chosen and typed, for the field to open on again.
+  const last = useIntent(task).forTarget(f.key).at(-1)
+  const failedDecision = last?.kind === 'decide' && last.phase === 'failed'
+    ? { choice: last.args.decision as RowChoice, reason: String(last.args.note ?? '') } : null
   // A highlight in the row (InlineAsk) or the palette's Ask about this opens its own thread here.
   const row = useRef<HTMLDivElement>(null)
   const ask = useRef(onAsk)
@@ -494,7 +497,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
     return () => el?.removeEventListener('flow-ask', on)
   }, [])
   return (
-    <div ref={row} className="finding min-w-0" data-testid="finding" data-key={f.key} data-entity={f.key} data-above={above || undefined}
+    <div ref={row} className="finding min-w-0" data-testid="finding" data-intent-region="" data-key={f.key} data-entity={f.key} data-above={above || undefined}
       onKeyDown={(e) => {
         if (e.key !== 'a' || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest('input, textarea, [contenteditable=true]')) return
         e.preventDefault()
@@ -516,8 +519,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
           {mark && <NotChecked text={mark} />}
           {!open && replies ? <span className="flex-none rounded-full bg-surface-2 px-2 text-[11px] font-medium leading-5 text-muted" data-testid="ask-replies">{repliesLine(replies)}</span> : null}
         </button>
-        {f.queued ? <Badge tone="running" className="flex-none" data-testid="finding-saved">Saved</Badge>
-          : f.pending_fix ? <Badge tone="running" className="flex-none" data-testid="finding-fix-pending">Fix pending</Badge>
+        {f.pending_fix ? <Badge tone="running" className="flex-none" data-testid="finding-fix-pending">Fix pending</Badge>
           : above ? (
             <button type="button" onClick={toStop} data-testid="decide-above"
               className="flex-none cursor-pointer rounded text-[12px] text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
@@ -567,7 +569,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
           )}
           {/* How the fix will be made, before the fixes start: the person's line, or what the finding's thread settled
               (the newer). While a fix waits, it can be changed here: it becomes the fix's Say how line. */}
-          {how && !f.queued && (f.pending_fix || how.from === 'thread') && (
+          {how && (f.pending_fix || how.from === 'thread') && (
             <FixHow how={how} draftId={`${task}\0how\0${f.key}`} onSave={f.pending_fix ? (text) => onDecide(f.key, 'fix', text) : null} />
           )}
           <ShowCode f={f} />
@@ -586,8 +588,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
             <Chat key={String(typing)} task={task} session={`thread:${f.key}`} empty="" compact chipsFirst autoFocus={typing} className="border-0 bg-transparent"
               suggestions={['Is this real?', 'How would you fix it?', 'What breaks if we leave it?', EXPLAIN_SIMPLY]} />
           </div>
-          {f.queued && <p className="m-0 text-[12px] text-muted" data-testid="finding-saved-line">{queuedRowLine(f.queued)}</p>}
-          {!decided && !above && <DecideRow draftId={`${task}\0${f.key}`} onDecide={(c, r) => onDecide(f.key, c, r)} howDefault={f.agreed_fix} />}
+          {!decided && !above && <DecideRow draftId={`${task}\0${f.key}`} failed={failedDecision} onDecide={(c, r) => onDecide(f.key, c, r)} howDefault={f.agreed_fix} />}
         </div>
       )}
     </div>

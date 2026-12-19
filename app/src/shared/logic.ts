@@ -186,12 +186,11 @@ export type TabId = 'behaviour' | 'conversation' | 'plan' | 'evidence' | 'built'
 
 /**
  * flow's stops, without the ones already answered: flow keeps a high finding in `high_findings` after you decide to
- * fix it, until the fix is made, and `fixes_pending` already asks for that. A decision saved while Flow is busy
- * (`queued`) is made too, waiting to be applied. A stop left with no keys goes.
+ * fix it, until the fix is made, and `fixes_pending` already asks for that. A stop left with no keys goes.
  */
 export function settleStops(s: TaskStatus): TaskStatus {
   if (!s.needs_you?.length) return s
-  const pending = new Set([...(s.findings?.open ?? []).filter((f) => f.pending_fix || f.queued).map((f) => f.key), ...(s.findings?.queued ?? [])])
+  const pending = new Set((s.findings?.open ?? []).filter((f) => f.pending_fix).map((f) => f.key))
   if (!pending.size) return s
   const needs = s.needs_you.flatMap((n) => {
     if (n.code !== 'high_findings' || !n.keys?.length) return [n]

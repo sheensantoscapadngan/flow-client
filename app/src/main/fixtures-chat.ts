@@ -119,7 +119,9 @@ export class ChatDemo {
     if ('log' in ask) return this.followLog(name, onLine)
     const cmd = ask.command.trim()
     if (!cmd || cmd.includes('\n')) throw new Error('command is one line of text')
-    if (this.tries.has(name)) throw new Error('a command is still running here; stop it first')
+    // One command at a time in the terminal: a new one ends the one still running, as Ctrl+C would.
+    const was = this.tries.get(name)
+    if (was) was.stopped = true
     const run = { stopped: false }
     this.tries.set(name, run)
     try {
@@ -140,7 +142,7 @@ export class ChatDemo {
       else out(`sh: ${cmd.split(/\s+/)[0]}: command not found`)
       onLine({ type: 'flow', event: 'exit', code: known ? 0 : 127, stopped: false })
     } finally {
-      this.tries.delete(name)
+      if (this.tries.get(name) === run) this.tries.delete(name)
     }
   }
 

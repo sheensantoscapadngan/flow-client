@@ -3,7 +3,7 @@
 // and what a click says while it starts (shared/starting.ts).
 import { describe, expect, it } from 'vitest'
 import { activityLine, actionAge, ago, clock, commandWords, insideList, latestAction, progressLine, recentActions, stallLine, tellsActivity, toActivity, toWorking, whenWords } from '../../src/shared/progress'
-import { GAVE_UP_MS, STILL_MS, startingPhase, startingWords, startsRun } from '../../src/shared/starting'
+import { GAVE_UP_MS, STILL_MS, startingPhase, startingWords } from '../../src/shared/starting'
 import { runGoing, withItemNames } from '../../src/shared/running'
 import { proofRun, runLine, thisPass } from '../../src/shared/autoprove'
 import { besideWork, draftWork } from '../../src/shared/review'
@@ -139,8 +139,7 @@ describe('a click while it starts', () => {
   })
 
   it('only an action that starts a run gets a line; any other is done when it answers', () => {
-    expect(startsRun('finish')).toBe(true)
-    expect(startsRun('keep-plan')).toBe(false)
+    expect(startingWords('finish', 'starting')).not.toBeNull()
     expect(startingWords('keep-plan', 'starting')).toBeNull()
   })
 })

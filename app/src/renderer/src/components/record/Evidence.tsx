@@ -40,6 +40,7 @@ import { readState, type ReadItem } from '../../../../shared/readmarks'
 import { couldnt } from '../../../../shared/errors'
 import { plainText } from '../../../../shared/display'
 import { fileUrl, flow, timeAgo } from '../../api'
+import { ask as askFlow } from '../../ask'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { RowText } from '../../ui/row-text'
@@ -123,7 +124,7 @@ export interface StepSetup {
 const RetestCtx = createContext<Retest | null>(null)
 
 /** Each test's full run (its steps, checks, timings, requests to mocks, media), for a test's line to open to. */
-const RunCtx = createContext<{ rows: Map<string, TestRow>; label: (id: string) => string | null; onRefresh: () => void; test: TaskStatus['test'] } | null>(null)
+const RunCtx = createContext<{ rows: Map<string, TestRow>; label: (id: string) => string | null; test: TaskStatus['test'] } | null>(null)
 
 // What kind of evidence it is, never an action: nothing here may read as a button (a play triangle did, ux feedback).
 const KIND_ICON: Record<EvidenceKind, ReactNode> = {
@@ -348,8 +349,8 @@ export function ProofProvider({ task, setup, children }: { task: string; setup: 
     <RetestCtx.Provider value={retest}>
     <FindingCtx.Provider value={findingOf}>
     <ScenariosCtx.Provider value={checksOf}>
-    <RunCtx.Provider value={{ rows: runRows, label, onRefresh: tests?.onRefresh ?? (() => {}), test: testView }}>
-      <div ref={root} className="contents" data-testid="proof-root">
+    <RunCtx.Provider value={{ rows: runRows, label, test: testView }}>
+      <div ref={root} className="contents" data-testid="proof-root" data-intent-region="">
         {children}
       </div>
       {zoom && <MediaViewer zoom={zoom} onClose={() => setZoom(null)} />}
@@ -476,17 +477,17 @@ function ProofRow({ g, mode }: { g: EvidenceGroup; mode: 'row' | 'part' }) {
   const queued = !run && retest?.state(scenarios) === 'queued'
   const quiet = 'inline-flex h-7 flex-none items-center gap-1.5 text-[12px] text-muted'
   const link = 'cursor-pointer font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:underline disabled:cursor-default disabled:text-faint disabled:no-underline'
-  const retry = onProve && <button type="button" className={link} disabled={starting} title={waitWhy} onClick={start} data-testid="prove-retry">{starting ? 'Starting…' : 'Try again'}</button>
+  const retry = onProve && <button type="button" className={link} disabled={starting} title={waitWhy} onClick={start} data-testid="prove-retry" data-intent="test.again">{starting ? 'Starting…' : 'Try again'}</button>
   // The status and button slot: the spinner only where Test again was clicked; the rows the same test proves say it
   // quietly; where Flow could not prove it, the row says why instead of a button. Out of date offers Test again: Flow
   // never tests it again by itself (design.md section 18).
   const prove = run === 'clicked'
     ? <span role="status" className={quiet} data-testid="proving"><Loader2 className="size-3.5 animate-spin" aria-hidden />Testing it again…</span>
     : run === 'also' ? <span className={cn(quiet, 'text-faint')} data-testid="also-rechecked" title="The test that shows this is part of the run going on">Also rechecked by this run</span>
-    : queued && retest ? <Queued onCancel={() => void retest.cancel(scenarios)} />
+    : queued && retest ? <Queued onCancel={() => retest.cancel(scenarios)} />
     : slot?.kind === 'prove' && onProve
       ? <Button variant="outline" size="sm" loading={starting} title={waitWhy}
-          onClick={start} data-testid="prove-it">{plan.stays.length || g.items.some((e) => e.kind === 'scenario') ? 'Test again' : 'Prove it'}</Button>
+          onClick={start} data-testid="prove-it" data-intent="test.again">{plan.stays.length || g.items.some((e) => e.kind === 'scenario') ? 'Test again' : 'Prove it'}</Button>
     : slot?.kind === 'try-it' ? retry
     : retest && scenarios.length && !show && (g.state !== 'proven' || scenarios.some((id) => !ownTests.has(id)))
       ? <RetestLink retest={retest} ids={scenarios} strong={g.state === 'fails'} quietWhileTesting />
@@ -749,7 +750,6 @@ export function CapturedFold() {
 export function AddBehaviour() {
   const p = useProof()
   const [open, setOpen] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   if (!p?.setup.tests) return null
   const { tests } = p.setup
   const waiting = drafts(tests.test).filter((d) => !d.of)
@@ -757,7 +757,7 @@ export function AddBehaviour() {
   return (
     <div className="mt-2 flex flex-col gap-2" data-testid="add-behaviour">
       {open ? (
-        <AddCase task={p.task} onDrafted={() => (setOpen(false), tests.onRefresh())} onError={setError}
+        <AddCase task={p.task} onDrafted={() => setOpen(false)}
           placeholder="Say what else it should do, e.g. “a name with an emoji is accepted”" label="Describe a behaviour to check" />
       ) : (
         <button type="button" onClick={() => setOpen(true)} data-testid="add-behaviour-open"
@@ -766,10 +766,9 @@ export function AddBehaviour() {
         </button>
       )}
       {waiting.map((d) => (
-        <DraftCard key={d.id} task={p.task} d={d} label={p.label} canRun={Boolean(tests.onRun) && !running} onError={setError} onRefresh={tests.onRefresh}
+        <DraftCard key={d.id} task={p.task} d={d} label={p.label} canRun={Boolean(tests.onRun) && !running}
           onRun={async (id) => void (await tests.onRun?.([id]))} />
       ))}
-      {error && <p className="m-0 text-[12px] text-failed" role="alert" data-testid="tests-error">{error}</p>}
     </div>
   )
 }
@@ -880,7 +879,7 @@ export function ProofItem({ task, e, onZoom, result = false, below, line = false
             {/* An API or command-line test has no screen to picture: what Flow sent and what came back stands in. */}
             {e.exchanges && e.exchanges.length > 0 && <Exchanges items={e.exchanges} max={2} className="mt-2" />}
             {/* The test's full run: its steps and timings, checks, requests to mocks, video and screenshots. */}
-            {run && runs && <RunDetail task={task} r={run} test={runs.test} label={runs.label} onZoom={onZoom} onRefresh={runs.onRefresh} />}
+            {run && runs && <RunDetail task={task} r={run} test={runs.test} label={runs.label} onZoom={onZoom} />}
           </div>
         )}
       </div>
@@ -1023,7 +1022,7 @@ function AddObservation({ task, behaviours, session, onPane, onClose, onRecorded
       screenshot = up.value.id
     }
     const req = { ...pre, screenshot }
-    const r = await flow().addEvidence(req)
+    const r = await askFlow<{ recorded?: boolean }>(task, 'record.evidence', { ...req })
     setBusy(false)
     if (!r.ok) return setError(couldnt('record what you saw', r.error))
     if (r.value?.recorded === false) {
@@ -1035,7 +1034,7 @@ function AddObservation({ task, behaviours, session, onPane, onClose, onRecorded
   }
 
   return (
-    <form className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-surface p-4" data-testid="observation-form"
+    <form className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-surface p-4" data-testid="observation-form" data-intent-region=""
       onSubmit={(e) => (e.preventDefault(), void next())}>
       <div className="flex items-center gap-2">
         <div className="flex-1 text-[13px] font-medium">Add what you saw</div>
@@ -1085,7 +1084,7 @@ function AddObservation({ task, behaviours, session, onPane, onClose, onRecorded
         {!editing && !proposal && (
           <button type="button" onClick={() => setEditing(true)} className="cursor-pointer text-[12px] text-faint hover:text-text" data-testid="observation-edit">Edit fields</button>
         )}
-        {!proposal && <Button type="submit" variant="outline" size="sm" loading={busy} data-testid="observation-save">Record</Button>}
+        {!proposal && <Button type="submit" variant="outline" size="sm" loading={busy} data-testid="observation-save" data-intent="record.evidence">Record</Button>}
       </div>
       {error && <span className="text-[12px] text-failed" role="alert">{error}</span>}
       {proposal && (
@@ -1097,7 +1096,7 @@ function AddObservation({ task, behaviours, session, onPane, onClose, onRecorded
             <span className="text-muted"> {result === 'holds' ? 'holds' : result === 'fails' ? 'does not hold' : 'may not hold'}</span>
           </div>
           <button type="button" onClick={() => (setProposal(null), setEditing(true))} className="flex-none cursor-pointer self-center text-[12px] text-faint hover:text-text" data-testid="observation-proposal-edit">Edit fields</button>
-          <Button type="submit" variant="outline" size="sm" loading={busy} data-testid="observation-confirm">Record</Button>
+          <Button type="submit" variant="outline" size="sm" loading={busy} data-testid="observation-confirm" data-intent="record.evidence">Record</Button>
         </div>
       )}
     </form>

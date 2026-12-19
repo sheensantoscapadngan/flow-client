@@ -1,8 +1,8 @@
 // The answer a thread's reply suggests, as a button under it (design.md section 19, "Suggested in the chat"), on the
 // demo build card's serious finding: asked what to do, the stand-in ends its reply with "Choose: Drop · <reason>",
-// which shows as a button with that reason, not as text to copy. A click shows the answer recorded at once, before
-// the engine answers; a save that fails brings the button back with why; "Change the reason" lets the person say it
-// their way first; once saved, the finding is decided, the engine holding that reason. Saved in light and dark to
+// which shows as a button with that reason, not as text to copy. A click decides the finding at once, before the
+// engine answers (it leaves what is open in the same frame); a save that fails brings it back, its button with why and
+// Try again; "Change the reason" lets the person say it their way first; once saved, the engine holds that reason. Saved in light and dark to
 // docs/ux/choose-buttons-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -83,25 +83,25 @@ test('a suggested answer is a button with its reason: a click records it at once
   await turn.getByTestId('choose-line').scrollIntoViewIfNeeded()
   await shot('choose-buttons')
 
-  // The click shows the answer recorded before the engine has answered.
+  // The click decides it before the engine has answered: the finding leaves what is open at once.
   await setFlag('__flowDemoDecideHold', true)
   await turn.getByTestId('choose-button').click()
-  await expect(turn.getByTestId('choose-made')).toContainText(`Recorded: Drop · ${REASON}`)
-  await expect(turn.getByTestId('choose-saving')).toHaveText('Saving…')
-  await expect(turn.getByTestId('choose-button')).toHaveCount(0)
+  await expect(row).toHaveCount(0, { timeout: 1000 })
   await setFlag('__flowDemoDecideHold', false)
-  // Saved: the finding leaves what is open and is decided with the reason the reply gave.
-  await expect(row).toHaveCount(0, { timeout: 10_000 })
-  expect((await recorded()).at(-1)).toBe(`drop · ${REASON}`)
+  // Saved, with the reason the reply gave; it stays decided.
+  await expect.poll(async () => (await recorded()).at(-1), { timeout: 10_000 }).toBe(`drop · ${REASON}`)
+  await expect(row).toHaveCount(0)
 })
 
 test('a save that fails brings the button back with why, and the person can give their own reason', async () => {
   const { row, turn } = await asked()
   await setFlag('__flowDemoDecideFails', true)
   await turn.getByTestId('choose-button').click()
-  await expect(turn.getByTestId('choose-error')).toContainText('Click it to try again.')
-  await expect(turn.getByTestId('choose-button')).toBeVisible()
+  // Not saved: the finding is back, its button with why and Try again.
   await expect(row).toHaveCount(1)
+  await expect(turn.getByTestId('choose-error')).toContainText('Flow could not reach the change to save it.')
+  await expect(turn.getByTestId('choose-retry')).toHaveText('Try again')
+  await expect(turn.getByTestId('choose-button')).toBeVisible()
   await setFlag('__flowDemoDecideFails', false)
 
   // Their own reason: the field starts from the reply's, and the answer is recorded with theirs.
@@ -109,10 +109,7 @@ test('a save that fails brings the button back with why, and the person can give
   const field = turn.getByTestId('choose-reason').getByRole('textbox')
   await expect(field).toHaveValue(REASON)
   await field.fill('Only the admin page calls it, and it never passes an empty list')
-  await setFlag('__flowDemoDecideHold', true)
   await field.press('Enter')
-  await expect(turn.getByTestId('choose-made')).toContainText('Recorded: Drop · Only the admin page calls it, and it never passes an empty list')
-  await setFlag('__flowDemoDecideHold', false)
-  await expect(row).toHaveCount(0, { timeout: 10_000 })
-  expect((await recorded()).at(-1)).toBe('drop · Only the admin page calls it, and it never passes an empty list')
+  await expect(row).toHaveCount(0, { timeout: 1000 })
+  await expect.poll(async () => (await recorded()).at(-1), { timeout: 10_000 }).toBe('drop · Only the admin page calls it, and it never passes an empty list')
 })

@@ -213,13 +213,14 @@ export class DemoSteps {
 
   /** As POST .../scenarios/<id>/unblock: a stand-in allowed or a key given, then Flow runs that test again (`start`),
    * with the others the same blocker holds up (`scenarios`). */
-  unblock(name: string, s: TaskStatus, id: string, u: StepUnblock, start: (only: string[]) => boolean) {
+  unblock(name: string, s: TaskStatus, id: string, u: StepUnblock, start: (only: string[]) => void) {
     const ids = [...new Set([id, ...(u.scenarios ?? [])])]
     for (const x of ids) this.waiting(s, x)
     if (u.kind !== 'stand-in' && u.kind !== 'login') throw new Error('kind is one of stand-in, login')
     if (u.kind === 'login' && !u.value?.trim()) throw new Error('give the key or login Flow should use')
-    if (!start(ids)) throw new Error('flow test is already running for this card.')
     for (const x of ids) this.unblocked.set(`${name}/${x}`, u)
+    // While a run holds the card, the test waits its turn and runs once the card is free, as the engine saves it.
+    start(ids)
   }
 
   /** Flow's plan for setting up a step (`go` false), or what it set up on the go ahead, with the plan's shape. */

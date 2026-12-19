@@ -1,8 +1,8 @@
 // The plan review asking for changes (design.md section 24), on demo data (FLOW_APP_DEMO_PLAN_REVIEW,
 // fixtures-planreview.ts): on "Add retries to webhook delivery" the review of the plan left three findings open, two
 // serious. Answer them opens Decisions at the Plan review section, a row per finding as the build's findings show,
-// the first one open with what goes wrong and the suggested change. Each row's buttons record the answer at once,
-// with a toast, and the next row opens; Keep the plan needs a reason. Once both serious ones are answered Flow revises
+// the first one open with what goes wrong and the suggested change. Each row's buttons show the answer on the row at
+// once, and the next row opens (a toast only once every finding is answered); Keep the plan needs a reason. Once both serious ones are answered Flow revises
 // the plan by itself (the rows take no answers while it does), then the plan review approves it and the card offers
 // Approve plan. Nothing tells the person to run a terminal command. Saved in light and dark to
 // docs/ux/plan-review-*.png, and checked in a narrow window. After the build, findings the change had already settled
@@ -108,10 +108,10 @@ test('each plan review finding is a row on Decisions, answered there; the plan i
   await shoot('narrow')
   await size(1200, 860)
 
-  // Change the plan: recorded at once, said in a toast, and the next serious one opens.
+  // Change the plan: shown on the row at once, and the next serious one opens; the row says it, no toast repeats it.
   await row('PLAN-1').getByTestId('plan-review-change').click()
-  await expect(toast()).toContainText('The plan changes for that one when Flow revises it.')
-  await expect(row('PLAN-1')).toHaveAttribute('data-state', 'change')
+  await expect(row('PLAN-1')).toHaveAttribute('data-state', 'change', { timeout: 1000 })
+  await expect(toast()).toHaveCount(0)
   await expect(row('PLAN-1').getByTestId('plan-review-row-answer')).toHaveText('Change the plan')
   await expect(row('PLAN-2').getByTestId('plan-review-row-body')).toBeVisible()
   await expect(panel().getByTestId('next-says')).toHaveText('The plan review asked for changes to the plan. 1 finding still needs your answer.')

@@ -15532,8 +15532,11 @@ def address_open(t):
     item per group of threads asking the same thing (its first thread's key, `threads` listing the rest), from what
     the last read of GitHub saved (threads.json) and the decisions made since. It needs the person while a thread of
     it is not decided, or is decided to fix or answer with no reply written (address_missing_replies); decided with
-    its reply written and not posted yet, it is Flow's to post. Posted ones are not on it. Local files only, nothing
-    written: a card with no address task, or none read yet, has none."""
+    its reply written and not posted yet, it is Flow's to post. While Flow's own round runs on them, only an undecided
+    one the round already left to the person needs them (address_needs_you), as the app's section reads it
+    (app/src/shared/address.ts commentsNeed).
+    Posted ones are not on it. Local files only, nothing written: a card with no address task, or none read yet, has
+    none."""
     try:
         a = t.sibling("address")
     except (FlowError, OSError):
@@ -15545,13 +15548,16 @@ def address_open(t):
     posted = set((a.state.get("address") or {}).get("posted") or [])
     missing = address_missing_replies(a, decided)
     briefs = a.p("address-briefs") / ADDRESS_BRIEFS
+    round_runs = bool(holding_res(a, "conversation:address-round"))
     items, groups = [], {}
     for th in saved["threads"]:
         key = th.get("key") if isinstance(th, dict) else None
         if not key or key in posted:
             continue
-        needs = key not in decided or key in missing
-        lead = groups.get(((address_proposal(briefs / brief_name(key)) or {}).get("same_as")))
+        proposal = address_proposal(briefs / brief_name(key))
+        needs = key not in decided and bool(address_needs_you(a, th, proposal, decided, posted)) if round_runs \
+            else key not in decided or key in missing
+        lead = groups.get((proposal or {}).get("same_as"))
         if lead is not None:
             lead["needs"] = lead["needs"] or needs
             lead["threads"] = (lead.get("threads") or [lead["key"]]) + [key]

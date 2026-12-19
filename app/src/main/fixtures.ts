@@ -3,6 +3,8 @@
 // would, so the whole slice can be driven (and tested) without the engine's service. Review snapshots are shaped per
 // design.md section 6 until R1 lands (see fixtures/review/README.md).
 import type { MeaningAsk, ReadSeen } from '../shared/readmarks'
+import { DemoBusy } from './fixtures-busy'
+import type { IntentAnswer, IntentBody } from '../shared/intent'
 import { standInStatus } from './behaviour'
 import { readFileSync, existsSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
@@ -93,6 +95,7 @@ import { DemoChats, demoChatBranches, demoChatRepo, FIX_MESSAGE, flowRound, oldD
 import { browserTurn, HOLD } from './fixtures-chat-browser'
 import type { ChatRepo, ChatRepoRequest } from '../shared/chats'
 import { thisMachine } from '../shared/platform'
+import { DemoFeed, demoFeedOn } from './fixtures-feed'
 
 const SNAPSHOTS = ['1-planning-open-decision', '2-plan-ready', '3-approved', '4-building', '5-needs-you',
   '6-ready-to-test', '7-finished'] as const
@@ -344,9 +347,15 @@ export class FixtureSource implements DataSource {
 
   /** Replaying a test in Flow's browser (design.md section 41, fixtures-replay.ts). */
   private replayDemo: DemoReplay
+  /** Push (FLOW_APP_DEMO_FEED, fixtures-feed.ts): absent otherwise, as on an older Flow, so every view polls. */
+  readonly feed?: DataSource['feed']
 
   constructor(private dir: string, private speed = 1) {
     this.replayDemo = new DemoReplay(speed)
+    if (demoFeedOn()) {
+      const demo = new DemoFeed()
+      this.feed = (cards, board, onLine, signal) => demo.feed(cards, board, onLine, signal)
+    }
     // The findings in today's words (fixtures-words.ts): what a confirmation writes for a reviewer with no context.
     this.snapshots = SNAPSHOTS.map((s) => withReaderWords(JSON.parse(readFileSync(join(dir, 'status', `${s}.json`), 'utf8'))))
     this.reviewSnapshots = REVIEW_SNAPSHOTS.map((s) => withReaderWords(JSON.parse(readFileSync(join(dir, 'review', 'status', `${s}.json`), 'utf8'))))
@@ -394,6 +403,8 @@ export class FixtureSource implements DataSource {
   private tests = new DemoTests()
   /** Show it working (`flow test --show`, fixtures-showit.ts). */
   private show = new DemoShow()
+  /** Two things running on every card at once (FLOW_APP_DEMO_BUSY, fixtures-busy.ts). */
+  private busyDemo = new DemoBusy()
   /** Test again asked while the card was busy (fixtures-retest.ts). */
   private retests = new DemoRetest()
   /** The steps a test pass left for the person (FLOW_APP_DEMO_STEP, fixtures-step.ts). */
@@ -437,6 +448,10 @@ export class FixtureSource implements DataSource {
   /** A card's status, with its end laid over (FLOW_APP_DEMO_DONE), and an app that didn't start
    * (FLOW_APP_DEMO_NOT_STARTED, fixtures-repair.ts). */
   private status(c: Card): TaskStatus {
+    return this.busyDemo.over(c.name, this.statusEnded(c))
+  }
+
+  private statusEnded(c: Card): TaskStatus {
     return this.ending.over(c.name, c.kind === 'build' ? this.reachedOf(c, this.repairDemo.over(c.name, forwardDemo(c.name, this.statusOf(c)))) : this.statusOf(c))
   }
 
@@ -815,11 +830,6 @@ export class FixtureSource implements DataSource {
     this.stops.add(`${name}\u0000${session}`)
   }
 
-  /** Take it over: the terminal session the demo's message waits behind ends, and the message goes on. */
-  async stopEntry(name: string, entry: string) {
-    if (!this.held.delete(`${name}\u0000${entry}`)) throw new Error('That session has already ended.')
-  }
-
   async turn(name: string, session: SessionKind | `thread:${string}`, message: string, attachments: string[], onLine: (l: StreamLine) => void,
     opts?: TurnOptions) {
     if (session === 'repair') return this.repairDemo.turn(name, message, onLine)
@@ -835,8 +845,8 @@ export class FixtureSource implements DataSource {
     // editing turn on the card at a time, the main discussion's included.
     const st = this.status(c)
     const planning = st.phase === 'planning' || Boolean(st.replan?.open)
-    if (session === 'discuss' && c.kind === 'build' && this.chatsDemo.holds(name, session))
-      throw new Error('another chat on this change is working; try again when it finishes')
+    // As the engine: a turn that would edit while another chat edits waits for it (the code is one at a time).
+    while (session === 'discuss' && c.kind === 'build' && this.chatsDemo.holds(name, session)) await sleep(100)
     let finished: (() => void) | null = null
     if (session.startsWith('chat:')) {
       finished = this.chatsDemo.begin(name, session, message, c.kind === 'build' && !planning)
@@ -977,22 +987,17 @@ export class FixtureSource implements DataSource {
       end()
       return result({ phase: 'planned', waiting: true, plan: { feasible: setup.feasible, summary: setup.summary, missing: null, steps: [], needs: [] }, remember: null })
     }
-    // As the engine: refused before anything runs while something else works on the card.
-    if (c.busy || this.tests.running(c.name)) {
-      end()
-      const why = 'Flow is busy with this change, and setting up now could disturb it. Say go ahead again once it finishes.'
-      note('refused', why)
-      return result({ phase: 'refused', why })
+    // As the engine: it waits, said once, while another job drives the app, then sets it up (nothing is refused).
+    if (this.busyOn(c)) {
+      note('setting-up', 'Saved: sets it up when the test pass ends.')
+      await this.whenFree(c)
     }
     note('setting-up', 'Setting it up for this change only…')
     await sleep(400 / this.speed)
     if (!(await play(say(setup.did, `msg_setup_${id}_${before}`), 12))) return
     end()
-    if (!this.startTest(c, [id])) {
-      const why = 'Flow is busy with this change, and setting up now could disturb it. Say go ahead again once it finishes.'
-      note('refused', why)
-      return result({ phase: 'refused', why })
-    }
+    await this.whenFree(c)
+    this.startTest(c, [id])
     note('testing', `Set up: ${setup.summary}. Testing it again…`)
     for (let waited = 0; waited < 30_000 && (this.tests.running(c.name) || !this.tests.ran(c.name, id)); waited += 100) await sleep(100)
     const sc = (await this.task(c.name)).test?.scenarios?.find((x) => x.id === id)
@@ -1188,8 +1193,28 @@ export class FixtureSource implements DataSource {
     }
   }
 
+  /** A request on a busy demo card (fixtures-busy.ts), or a replay while Flow's browser is busy (fixtures-replay.ts):
+   * saved while it is held; null for one done by its call (main/intents.ts legacyIntent), as an engine without an
+   * owner does it. */
+  async intent(name: string, body: IntentBody): Promise<IntentAnswer | null> {
+    this.card(name)
+    return this.replayDemo.intent(name, body) ?? this.busyDemo.intent(name, body)
+  }
+
+  async cancelIntent(name: string, id: string): Promise<IntentAnswer> {
+    return this.replayDemo.cancel(name, id) ?? this.busyDemo.cancel(name, id)
+  }
+
+  /** Stop on one thing running; or Take it over: the terminal session the demo's message waits behind ends, and the
+   * message goes on. */
+  async stopEntry(name: string, entry: string) {
+    if (!this.held.delete(`${name}\u0000${entry}`) && !this.busyDemo.stop(name, entry)) await this.action(name, 'stop')
+    return { stopping: [entry] }
+  }
+
   async action(name: string, action: ActionName, opts?: ActionOptions) {
     const c = this.card(name)
+    if (action === 'stop') this.busyDemo.stop(name, null)
     // FLOW_APP_DEMO_SLOW_START=<action>: the engine takes it and never starts it (a click whose run never shows).
     if (process.env.FLOW_APP_DEMO_SLOW_START === action) return
     if (action === 'test' && opts?.show?.length) {
@@ -1216,8 +1241,9 @@ export class FixtureSource implements DataSource {
     if (action === 'approve') this.planReview.done(name)
     if (action === 'approve' && this.demoProgress.unreviewed(c.name)) {
       // With demo progress, sending the plan for review takes approve's two steps (running, so the card shows them),
-      // then it builds. A second one while it runs is refused, as the engine's lock refuses it.
-      if (c.busy) throw new Error(`flow ${c.busy} (pid 1) is already running for this task`)
+      // then it builds. A second one while it runs is not needed: it is already going.
+      if (c.busy === 'approve') return
+      if (this.busyOn(c)) return void this.whenFree(c).then(() => this.action(name, action, opts))
       c.busy = 'approve'
       this.demoProgress.start(c.name, 'approve', () => {
         c.busy = null
@@ -1231,8 +1257,9 @@ export class FixtureSource implements DataSource {
         if (c.at === AT['4-building']) c.at = AT['5-needs-you']
       }, 2500 / this.speed)
     } else if (action === 'merge-check') {
-      // flow merge-check: refused while something holds the card, or with nothing left to check.
-      if (c.busy) throw new Error(`flow ${c.busy} is already running for this task`)
+      // flow merge-check: waits its turn while something holds the code; refused with nothing left to check.
+      if (c.busy === 'merge-check') return
+      if (this.busyOn(c)) return void this.whenFree(c).then(() => this.action(name, action, opts))
       if (c.merge !== 'unchecked') throw new Error('Every merge from the base branch is checked.')
       c.busy = 'merge-check'
       // Not scaled by the speed: the card's poll has to see the check running.
@@ -1260,7 +1287,8 @@ export class FixtureSource implements DataSource {
       const only = opts?.only?.length ? opts.only : null
       const unknown = (only ?? []).filter((id) => !known.has(id))
       if (unknown.length) throw new Error(`No test scenario ${unknown.join(', ')} in this card.`)
-      if (c.busy || this.tests.running(c.name)) throw new Error(`${c.busy ?? 'flow test'} is already running for this card.`)
+      // As the engine: saved while the app is in use, and started once it is free.
+      if (this.busyOn(c)) return void this.whenFree(c).then(() => this.action(name, action, opts))
       // Try again on a card whose app didn't start (FLOW_APP_DEMO_NOT_STARTED, fixtures-repair.ts): it starts now.
       this.repairDemo.retried(c.name)
       c.busy = 'test'
@@ -1640,12 +1668,12 @@ export class FixtureSource implements DataSource {
       if (this.laterDecide(c, subject, choice, reason)) return
       return this.triage(c, [{ key: subject, decision: choice as TriageChoice, note: reason }])
     }
-    // Recorded only (or saved while the demo is busy); the run goes on once nothing serious is left to decide and no
-    // fix waits, and the answer says when the fixes are due (fixtures-decide.ts).
+    // Recorded only, busy or not; the run goes on once nothing serious is left to decide and no fix waits, and the
+    // answer says when the fixes are due (fixtures-decide.ts).
     const extra = demoFindingsCards().has(c.name)
     const raw = c.at === AT['5-needs-you'] ? structuredClone(this.snapshots[c.at]) : null
     const out = demoDecide(c, raw, subject, choice, reason, extra)
-    if (raw && !out.queued && allSettled(c, raw, extra)) c.at = AT['6-ready-to-test']
+    if (raw && allSettled(c, raw, extra)) c.at = AT['6-ready-to-test']
     return out
   }
 
@@ -1956,11 +1984,19 @@ export class FixtureSource implements DataSource {
     return this.replayDemo.standIn(name, page)
   }
 
-  /** A test run of just these scenarios, started by Flow itself; false while something else holds the card. */
-  private startTest(c: Card, only: string[]): boolean {
-    if (c.busy || this.tests.running(c.name)) return false
+  /** A test run of just these scenarios, started by Flow itself (it waits its turn, as any test run does). */
+  private startTest(c: Card, only: string[]) {
     void this.action(c.name, 'test', { only }).catch(() => {})
-    return true
+  }
+
+  /** Something holds the card's app or code: a command, or a test run. */
+  private busyOn(c: Card): boolean {
+    return Boolean(c.busy) || this.tests.running(c.name)
+  }
+
+  /** Resolves once nothing holds the card, as the owner starts saved work when what it waits for is free. */
+  private async whenFree(c: Card) {
+    while (this.busyOn(c)) await sleep(100)
   }
 
   /** As POST /api/tasks/<id>/record/draft: the demo's stand-in for the draft pass (fixtures-draft.ts), in a moment. */

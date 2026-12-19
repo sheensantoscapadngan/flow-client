@@ -74,7 +74,7 @@ async function openCard() {
 
 /** The Next panel counts the comments that need you, and the Decisions tab, where they are answered, says the same. */
 async function needYou(n: number) {
-  await expect(page.getByTestId('next').getByTestId('next-says')).toHaveText(`${n} new comment${n === 1 ? '' : 's'} on your pull request.`)
+  await expect(page.getByTestId('next').getByTestId('next-says')).toHaveText(`${n} new review comment${n === 1 ? '' : 's'} on your pull request.`)
   await expect(page.getByTestId('tab-decisions').locator('.badge')).toHaveText(String(n))
 }
 

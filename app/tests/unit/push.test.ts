@@ -1,0 +1,121 @@
+// A card's changes pushed by Flow (renderer/src/push.ts): a `card` line lays its sections over the status shown at
+// once, a line older than what is shown is ignored, a `stale` line reads again what it names, a click's overlay stays on
+// top of a push until the engine lists it applied, and the feed's health is kept per machine (unknown: the app polls).
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { CardPush, FeedState } from '../../src/shared/feed'
+import type { TaskStatus } from '../../src/shared/types'
+
+let reads: string[]
+let base: TaskStatus
+
+beforeEach(() => {
+  reads = []
+  base = { phase: 'ready_to_test', rev: 4, entries: [], findings: { open: [{ key: 'k1', id: 'F1', severity: 'high', title: 'A' }] } } as unknown as TaskStatus
+  ;(globalThis as { window?: unknown }).window = {
+    flow: {
+      task: async (name: string) => (reads.push(`status:${name}`), structuredClone(base)),
+      address: async (name: string) => (reads.push(`address:${name}`), null),
+      behaviour: async (name: string) => (reads.push(`walkthrough:${name}`), null),
+      intent: () => new Promise(() => {}),
+      onCaughtUp: () => () => {}
+    }
+  }
+})
+
+afterEach(async () => {
+  const { resetPush } = await import('../../src/renderer/src/push')
+  const { clearIntents } = await import('../../src/renderer/src/intent')
+  const { taskStatus } = await import('../../src/renderer/src/resources')
+  resetPush()
+  clearIntents()
+  taskStatus.clear()
+})
+
+const load = async () => {
+  const push = await import('../../src/renderer/src/push')
+  const { taskStatus } = await import('../../src/renderer/src/resources')
+  return { ...push, taskStatus }
+}
+const card = (rev: number, sections: object): CardPush => ({ key: 'shop', machine: null, line: { type: 'card', card: 'shop', rev, sections } })
+const entry = { id: 'e1', what: { code: 'running.test' }, by: 'you' }
+
+describe('a pushed change', () => {
+  it('lays its sections over the status shown, at once, and keeps the rest', async () => {
+    const { onPush, taskStatus } = await load()
+    taskStatus.seed('shop', structuredClone(base))
+    onPush(card(5, { entries: [entry] }))
+    const s = taskStatus.get('shop').value!
+    expect(s.entries).toEqual([entry])
+    expect(s.rev).toBe(5)
+    expect(s.findings?.open.map((f) => f.key)).toEqual(['k1'])
+    expect(reads).toEqual([])
+  })
+
+  it('ignores a line older than what is shown', async () => {
+    const { onPush, taskStatus } = await load()
+    taskStatus.seed('shop', structuredClone(base))
+    onPush(card(6, { entries: [entry] }))
+    onPush(card(5, { entries: [] }))
+    expect(taskStatus.get('shop').value?.entries).toEqual([entry])
+  })
+
+  it('reads the whole status when nothing is shown yet, and what a stale line names', async () => {
+    const { onPush } = await load()
+    onPush(card(5, { entries: [entry] }))
+    onPush({ key: 'shop', machine: null, line: { type: 'stale', card: 'shop', rev: 6, what: ['walkthrough', 'address'] } })
+    onPush({ key: 'shop', machine: null, line: { type: 'stale', card: 'shop', rev: 7, what: [] } })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(reads).toEqual(expect.arrayContaining(['status:shop', 'walkthrough:shop', 'address:shop']))
+  })
+
+  it('keeps a click’s result on top of a push until the engine lists it applied', async () => {
+    const { onPush, taskStatus } = await load()
+    const { runIntent } = await import('../../src/renderer/src/intent')
+    taskStatus.seed('shop', structuredClone(base))
+    const v = runIntent('shop', 'decide', { key: 'k1', decision: 'drop' }, { status: (s) => ({ ...s, findings: { ...s.findings!, open: [] } }) })
+    onPush(card(5, { entries: [entry] }))
+    expect(taskStatus.get('shop').value?.findings?.open).toEqual([])
+    expect(taskStatus.get('shop').value?.entries).toEqual([entry])
+    // The engine applied it, and its next status has it: the overlay goes, nothing flashes back.
+    base = { ...base, rev: 6, findings: { open: [] } } as unknown as TaskStatus
+    onPush(card(6, { applied: [v.id] }))
+    expect(taskStatus.overlays('shop')).not.toContain(v.id)
+  })
+
+  it('keeps the feed’s health per machine, from the watch and from what the feed says after; unknown is not healthy', async () => {
+    const { feedHealthy, watchCard } = await load()
+    expect(feedHealthy('build-box:shop')).toBe(false)
+    let said: (s: FeedState) => void = () => {}
+    const watched: string[] = []
+    Object.assign((window as unknown as { flow: object }).flow, {
+      onFeedState: (cb: (s: FeedState) => void) => ((said = cb), () => {}),
+      onCardPush: () => () => {},
+      feedWatch: async (key: string) => (watched.push(`+${key}`), { machine: 'build-box', healthy: true }),
+      feedUnwatch: async (key: string) => void watched.push(`-${key}`)
+    })
+    const off = watchCard('build-box:shop')
+    const again = watchCard('build-box:shop')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(feedHealthy('build-box:shop')).toBe(true)
+    expect(feedHealthy('shop')).toBe(false)
+    said({ machine: 'build-box', healthy: false, why: 'dying' })
+    expect(feedHealthy('build-box:shop')).toBe(false)
+    off()
+    again()
+    expect(watched).toEqual(['+build-box:shop', '-build-box:shop'])
+  })
+
+  it('stays unhealthy where the machine’s Flow has no feed (an older one): the card polls', async () => {
+    const { watchCard, feedHealthy } = await load()
+    Object.assign((window as unknown as { flow: object }).flow, {
+      onFeedState: () => () => {},
+      onCardPush: () => () => {},
+      feedWatch: async () => ({ machine: null, healthy: false, why: 'old' }),
+      feedUnwatch: async () => {}
+    })
+    const off = watchCard('shop')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(feedHealthy('shop')).toBe(false)
+    expect(() => off()).not.toThrow()
+  })
+})

@@ -47,6 +47,7 @@ import type { DeleteCheck, MergeMethod, MergeReadiness } from '../shared/done'
 import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '../shared/address'
 import type { SavedLogin, SavedLogins } from '../shared/test-logins'
 import type { FeedLine } from '../shared/feed'
+import type { IntentAnswer, IntentBody } from '../shared/intent'
 
 /** A card's conversations, the machine's repair, and the chats (shared/chats.ts): `chat:<id>` is a card's extra chat,
  * and `repo` a repository chat, named by its id where a card's name goes. */
@@ -86,12 +87,20 @@ export interface DataSource {
   /** The person is about to write in a conversation (its box took focus): Flow gets its next turn and its agent ready,
    * with no message and so no tokens (POST .../warm, design.md section 45). Nothing from an engine without it. */
   warmTurn?(name: string, session: SessionKind | `thread:${string}`): Promise<void>
-  /** Stops one thing working on the card (POST /api/tasks/<name>/work/<entry>/stop): a session in a terminal, which
-   * ends someone's conversation, only once the person confirmed. */
-  stopEntry?(name: string, entry: string): Promise<void>
   /** What leaving a session does in the terminal: validate the plan and run Fable's review, or the fixes check. */
   done(name: string, session: SessionKind, onLine: (l: StreamLine) => void): Promise<void>
   action(name: string, action: ActionName, opts?: ActionOptions): Promise<void>
+  /**
+   * One of the person's requests, as an intent (design.md section 43, POST /api/tasks/<id>/intents): done, started, or
+   * saved until what it needs is free, never refused for being busy. Null from a Flow without an owner (API level
+   * below 21), and absent from the demo data: the main process then carries it out by the older call (main/intents.ts).
+   */
+  intent?(name: string, body: IntentBody): Promise<IntentAnswer | null>
+  /** Takes back a saved request (DELETE /api/tasks/<id>/intents/<intent>). */
+  cancelIntent?(name: string, id: string): Promise<IntentAnswer>
+  /** Stops one thing running on the card (POST /api/tasks/<id>/work/<entry>/stop); `confirm` for one that asks first (a
+   * session in a terminal, which ends someone's conversation: Take it over, once the person confirmed). */
+  stopEntry?(name: string, entry: string, confirm: boolean): Promise<unknown>
   /**
    * Repair with Claude's Undo (`flow fix --undo`, POST /api/machine/repair/undo): the private folder back from the
    * backup this repair made, and only that one. `name` is the repair's (shared/machines.ts repairTask), or a card's

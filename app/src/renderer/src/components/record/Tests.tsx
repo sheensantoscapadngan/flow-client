@@ -11,7 +11,6 @@
 import { Check, ChevronRight, CircleDashed, CircleSlash, CircleX, Hand, Loader2, Play, Plus, RotateCcw, Sparkles, X } from 'lucide-react'
 import { isCheckRow } from '../../../../shared/evidence'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { couldnt } from '../../../../shared/errors'
 import { triedBlocker, triedForYou } from '../../../../shared/step'
 import { active, toWorking } from '../../../../shared/progress'
 import {
@@ -28,16 +27,17 @@ import {
   testRows,
   testsLine,
   type AddedCase,
-  type CaseOp,
   type TestResult,
   type TestRow
 } from '../../../../shared/tests'
 import type { TaskStatus } from '../../../../shared/types'
-import { fileUrl, flow, timeAgo } from '../../api'
+import { fileUrl, timeAgo } from '../../api'
+import { useIntent, type IntentView } from '../../intent'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { RowText } from '../../ui/row-text'
 import { Shot } from '../../ui/shot'
+import { IntentLine } from '../IntentLine'
 import { ButtonProgress, LiveLine } from '../Progress'
 import { AskButton } from './Ask'
 import { RetestLink, type Retest } from './Retest'
@@ -53,7 +53,6 @@ export interface TestsProps {
   onRun: ((ids: string[] | null) => Promise<void>) | null
   /** Why Run is not offered now, in words ("Tests run once the build is done"). */
   blocked?: string | null
-  onRefresh: () => void
   /** No stack to run the app in: set one up (the browser pane's setup). */
   onSetup?: () => void
   /** The card's progress (status `working`): a pass running shows how far along it is in its button. */
@@ -76,15 +75,55 @@ function Mark({ result, small }: { result: TestResult; small?: boolean }) {
   return <span className={cn('flex flex-none items-center justify-center', small ? 'size-3.5 [&_svg]:size-3' : 'size-4 [&_svg]:size-3.5', m.className)} aria-hidden>{m.icon}</span>
 }
 
-/** Calls the case routes; an older flow (null) says so. */
-async function caseCall(task: string, op: CaseOp): Promise<{ ok: true; item: AddedCase | null } | { ok: false; error: string }> {
-  const r = await flow().cases(task, op)
-  if (!r.ok) return { ok: false, error: r.error ?? 'Flow did not answer.' }
-  if (r.value === null || r.value === undefined) return { ok: false, error: 'This Flow cannot add test cases yet. Update it on the machine that runs this change.' }
-  return { ok: true, item: r.value.draft ?? r.value.kept ?? r.value.removed ?? null }
+/** The card's added cases and checks with one changed, as the next status shows them. */
+const withAdded = (s: TaskStatus, change: (c: AddedCase[]) => AddedCase[]): TaskStatus =>
+  s.test?.added ? { ...s, test: { ...s.test, added: { scenarios: change(s.test.added.scenarios), checks: change(s.test.added.checks) } } } : s
+
+/** A draft kept: it leaves the drafts and is listed with the card's tests. */
+const keptHere = (id: string) => (s: TaskStatus): TaskStatus => withAdded(s, (c) => c.map((x) => (x.id === id ? { ...x, status: 'kept' as const } : x)))
+
+/** A draft dropped or a case removed: gone from the list. */
+const removedHere = (id: string) => (s: TaskStatus): TaskStatus => {
+  const v = withAdded(s, (c) => c.filter((x) => x.id !== id))
+  return v.test ? { ...v, test: { ...v.test, scenarios: v.test.scenarios.filter((x) => x.id !== id) } } : v
 }
 
-export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, working, retest = null, onAsk, asking, onZoom, label, open: openAt, adding = true }: TestsProps & {
+/** Where a draft in the person's words shows while Flow drafts it: a new case, a correction, a check on a test. */
+const draftTarget = (o: { correct?: string; check_of?: string }) => (o.correct ? `correct:${o.correct}` : o.check_of ? `check:${o.check_of}` : 'case:new')
+
+/**
+ * The person's words drafted into a case (the `case.draft` request): the words show at once as "Drafting…" (Drafting),
+ * the draft replaces them once Flow has written it. `onDone` once it has.
+ */
+function useDraft(task: string) {
+  const { run } = useIntent(task)
+  return (words: string, o: { correct?: string; check_of?: string } = {}, onDone?: () => void) =>
+    run('case.draft', { words, ...o }, { target: draftTarget(o), line: true, onAnswer: (a) => a.state === 'done' && onDone?.() })
+}
+
+/** The words being drafted here, each "Drafting…", and a draft that failed, with why and Try again. */
+function Drafting({ task, at, className }: { task: string; at: string; className?: string }) {
+  const views = useIntent(task).forTarget(at)
+  const going = views.filter((v) => v.phase === 'pending' || v.phase === 'started')
+  if (!views.length) return null
+  return (
+    <div className={cn('flex flex-col gap-1', className)} data-testid="test-drafting">
+      {going.map((v) => <DraftingLine key={v.id} v={v} />)}
+      <IntentLine views={views} testid="tests-error" />
+    </div>
+  )
+}
+
+function DraftingLine({ v }: { v: IntentView }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2 text-[12px] text-muted" role="status" data-testid="test-drafting-line">
+      <Loader2 className="size-3.5 flex-none animate-spin motion-reduce:animate-none" aria-hidden />
+      <span className="min-w-0 truncate">Drafting “{String(v.args.words ?? '')}”…</span>
+    </div>
+  )
+}
+
+export function Tests({ task, test, kind, onRun, blocked, onSetup, working, retest = null, onAsk, asking, onZoom, label, open: openAt, adding = true }: TestsProps & {
   onAsk: (row: TestRow, at: Element) => void
   asking: (id: string) => boolean
   onZoom: (z: Zoomed) => void
@@ -99,7 +138,6 @@ export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, wo
   const rows = testRows(test).filter((r) => !isCheckRow(r))
   const waiting = drafts(test)
   const [opened, setOpened] = useState<Set<string>>(() => new Set(openAt ? [openAt] : []))
-  const [error, setError] = useState<string | null>(null)
   const [starting, setStarting] = useState<string | null>(null)
   const running = Boolean(test?.running)
   // The pass running now, as the engine reports it (lib/flowprogress.py): its button says how far along it is.
@@ -118,7 +156,6 @@ export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, wo
   const run = async (ids: string[] | null, key: string) => {
     if (!onRun) return
     setStarting(key)
-    setError(null)
     try {
       await onRun(ids)
     } finally {
@@ -129,19 +166,17 @@ export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, wo
   const progress = test?.running ? `Testing… ${done.filter((r) => r.result !== 'running').length} of ${done.length} done` : null
 
   return (
-    <div className="flex flex-col gap-4" data-testid="tests-view">
+    <div className="flex flex-col gap-4" data-testid="tests-view" data-intent-region="">
       {noRun && (
         <div className="flex min-w-0 items-center gap-3 rounded-[10px] border border-border bg-surface-2 px-4 py-3 text-[13px]" data-testid="tests-no-stack">
           <span className="min-w-0 flex-1">{noRun}</span>
           {onSetup && <Button variant="outline" size="sm" onClick={onSetup} data-testid="tests-setup">Set up how it runs</Button>}
         </div>
       )}
-      {adding && <AddCase task={task} onDrafted={onRefresh} onError={setError} />}
+      {adding && <AddCase task={task} />}
       {adding && waiting.filter((d) => !d.of).map((d) => (
-        <DraftCard key={d.id} task={task} d={d} label={label} canRun={Boolean(onRun) && !running} onError={setError} onRefresh={onRefresh}
-          onRun={(id) => run([id], id)} />
+        <DraftCard key={d.id} task={task} d={d} label={label} canRun={Boolean(onRun) && !running} onRun={(id) => run([id], id)} />
       ))}
-      {error && <p className="m-0 text-[12px] text-failed" role="alert" data-testid="tests-error">{error}</p>}
       <div className="flex min-h-7 flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1 text-[12px] text-muted" data-testid="tests-summary" role={progress ? 'status' : undefined}>
           {progress ?? testsLine(test)}
@@ -166,7 +201,7 @@ export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, wo
         <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid="tests-list">
           {rows.map((r) => (
             <Row key={r.id} task={task} r={r} yours={triedForYou(r)} open={opened.has(r.id)} onToggle={() => toggle(r.id)} label={label} onZoom={onZoom}
-              onAsk={onAsk} asking={asking(r.id)} checkDrafts={waiting.filter((d) => d.of === r.id)} onError={setError} onRefresh={onRefresh}
+              onAsk={onAsk} asking={asking(r.id)} checkDrafts={waiting.filter((d) => d.of === r.id)}
               onRun={onRun ? () => void run([r.id], r.id) : null} starting={starting === r.id} retest={retest} />
           ))}
         </div>
@@ -182,88 +217,70 @@ export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, wo
 const field = 'h-8 w-full min-w-0 rounded-md border border-border bg-bg px-2.5 text-[13px] outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60'
 
 /** A case in plain words, which Claude drafts into steps and checks: "+ a behaviour to check" (Evidence.tsx). */
-export function AddCase({ task, onDrafted, onError, placeholder = 'Describe a case to try, e.g. “a name with an emoji should be accepted”', label = 'Describe a case to try' }: {
+export function AddCase({ task, onDrafted, placeholder = 'Describe a case to try, e.g. “a name with an emoji should be accepted”', label = 'Describe a case to try' }: {
   task: string
-  onDrafted: () => void
-  onError: (e: string | null) => void
+  /** Flow has drafted it: its draft shows with the card's drafts. */
+  onDrafted?: () => void
   placeholder?: string
   label?: string
 }) {
   const [words, setWords] = useState('')
-  const [busy, setBusy] = useState(false)
-  const submit = async () => {
-    if (!words.trim() || busy) return
-    setBusy(true)
-    onError(null)
-    const r = await caseCall(task, { op: 'draft', words: words.trim() })
-    setBusy(false)
-    if (!r.ok) return onError(couldnt('draft the case', r.error))
+  const draft = useDraft(task)
+  // The words leave the box at once and show as "Drafting…" below it; another can be typed meanwhile.
+  const submit = () => {
+    if (!words.trim()) return
+    draft(words.trim(), {}, onDrafted)
     setWords('')
-    onDrafted()
   }
   return (
-    <form className="flex min-w-0 items-center gap-2" onSubmit={(e) => (e.preventDefault(), void submit())} data-testid="tests-add">
-      <input value={words} onChange={(e) => setWords(e.target.value)} disabled={busy} aria-label={label} data-testid="tests-add-input" autoFocus
-        placeholder={placeholder} className={field} />
-      <Button type="submit" variant="outline" size="sm" loading={busy} disabled={!words.trim()} data-testid="tests-add-submit">
-        {busy ? 'Drafting…' : <><Plus />Add</>}
-      </Button>
-    </form>
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <form className="flex min-w-0 items-center gap-2" onSubmit={(e) => (e.preventDefault(), submit())} data-testid="tests-add">
+        <input value={words} onChange={(e) => setWords(e.target.value)} aria-label={label} data-testid="tests-add-input" autoFocus
+          placeholder={placeholder} className={field} />
+        <Button type="submit" variant="outline" size="sm" disabled={!words.trim()} title={words.trim() ? undefined : 'Describe the case first'} data-testid="tests-add-submit" data-intent="case.draft">
+          <Plus />Add
+        </Button>
+      </form>
+      <Drafting task={task} at="case:new" />
+    </div>
   )
 }
 
 /** A line to correct a draft in the person's words. */
-function Correct({ task, id, placeholder, onDone, onError }: { task: string; id: string; placeholder: string; onDone: () => void; onError: (e: string | null) => void }) {
+function Correct({ task, id, placeholder }: { task: string; id: string; placeholder: string }) {
   const [hint, setHint] = useState('')
-  const [busy, setBusy] = useState(false)
-  const submit = async () => {
+  const draft = useDraft(task)
+  const submit = () => {
     if (!hint.trim()) return
-    setBusy(true)
-    const r = await caseCall(task, { op: 'draft', words: hint.trim(), correct: id })
-    setBusy(false)
-    if (!r.ok) return onError(couldnt('change the draft', r.error))
+    draft(hint.trim(), { correct: id })
     setHint('')
-    onDone()
   }
   return (
-    <form className="flex min-w-0 items-center gap-2" onSubmit={(e) => (e.preventDefault(), void submit())}>
-      <input value={hint} onChange={(e) => setHint(e.target.value)} disabled={busy} aria-label="Correct it in your own words" data-testid="test-draft-correct"
-        placeholder={busy ? 'Changing it…' : placeholder}
-        className="h-7 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-1.5 text-[12px] outline-none placeholder:text-faint hover:border-border focus-visible:border-border focus-visible:bg-bg" />
-    </form>
+    <div className="flex min-w-0 flex-col gap-1">
+      <form className="flex min-w-0 items-center gap-2" onSubmit={(e) => (e.preventDefault(), submit())}>
+        <input value={hint} onChange={(e) => setHint(e.target.value)} aria-label="Correct it in your own words" data-testid="test-draft-correct"
+          placeholder={placeholder}
+          className="h-7 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-1.5 text-[12px] outline-none placeholder:text-faint hover:border-border focus-visible:border-border focus-visible:bg-bg" />
+      </form>
+      <Drafting task={task} at={`correct:${id}`} />
+    </div>
   )
 }
 
 /** Claude's draft of the person's case: its steps and checks, Run it (it is kept, and runs now), Not now, a line to
  * correct it. */
-export function DraftCard({ task, d, label, canRun, onRun, onError, onRefresh }: {
+export function DraftCard({ task, d, label, canRun, onRun }: {
   task: string
   d: AddedCase
   label: (id: string) => string | null
   canRun: boolean
   onRun: (id: string) => Promise<void>
-  onError: (e: string | null) => void
-  onRefresh: () => void
 }) {
-  const [busy, setBusy] = useState<'keep' | 'drop' | null>(null)
-  const keep = async (andRun: boolean) => {
-    setBusy('keep')
-    const r = await caseCall(task, { op: 'keep', id: d.id })
-    if (!r.ok) {
-      setBusy(null)
-      return onError(couldnt('keep the case', r.error))
-    }
-    onRefresh()
-    if (andRun) await onRun(d.id)
-    setBusy(null)
-  }
-  const drop = async () => {
-    setBusy('drop')
-    const r = await caseCall(task, { op: 'remove', id: d.id })
-    setBusy(null)
-    if (!r.ok) return onError(couldnt('drop the draft', r.error))
-    onRefresh()
-  }
+  const { run, forTarget } = useIntent(task)
+  // Kept or dropped at once (it leaves the drafts); a failure brings it back with why and Try again.
+  const keep = (andRun: boolean) => run('case.keep', { case: d.id }, { target: d.id, line: true, status: keptHere(d.id),
+    onAnswer: (a) => a.state === 'done' && andRun && void onRun(d.id) })
+  const drop = () => run('case.remove', { case: d.id }, { target: d.id, line: true, status: removedHere(d.id) })
   const about = [...(d.proves ?? []), ...(d.decisions ?? [])].map((id) => label(id)).filter(Boolean)
   return (
     <div className="rounded-[10px] border border-border bg-surface px-3 py-2.5" data-testid="test-draft" data-id={d.id}>
@@ -285,15 +302,16 @@ export function DraftCard({ task, d, label, canRun, onRun, onError, onRefresh }:
           {d.asked && <div className="mt-0.5 truncate text-[12px] text-faint" title={d.asked}>You said “{d.asked}”</div>}
         </div>
         <div className="flex flex-none items-center gap-1">
-          <Button variant="outline" size="sm" loading={busy === 'keep'} disabled={Boolean(busy)} onClick={() => void keep(canRun)} data-testid="test-draft-run"
+          <Button variant="outline" size="sm" onClick={() => void keep(canRun)} data-testid="test-draft-run" data-intent="case.keep"
             title={canRun ? 'Keep it with this change and run it now' : 'Keep it with this change: the next test pass runs it'}>
             {canRun ? <><Play />Run it</> : 'Keep it'}
           </Button>
-          <Button variant="ghost" size="sm" loading={busy === 'drop'} disabled={Boolean(busy)} onClick={() => void drop()} data-testid="test-draft-dismiss">Not now</Button>
+          <Button variant="ghost" size="sm" onClick={() => void drop()} data-testid="test-draft-dismiss" data-intent="case.remove">Not now</Button>
         </div>
       </div>
       <div className="mt-1 pl-6">
-        <Correct task={task} id={d.id} placeholder="Correct it in your words, e.g. “use the API, not the page”" onDone={onRefresh} onError={onError} />
+        <Correct task={task} id={d.id} placeholder="Correct it in your words, e.g. “use the API, not the page”" />
+        <IntentLine views={forTarget(d.id)} />
       </div>
     </div>
   )
@@ -305,7 +323,7 @@ function testMedia(task: string, r: TestRow): Media[] {
   return [...(r.video ? [{ src: fileUrl(task, r.video), video: true, caption: r.name }] : []), ...r.shots.map((p) => ({ src: fileUrl(task, p), caption: r.name }))]
 }
 
-function Row({ task, r, yours, open, onToggle, label, onZoom, onAsk, asking, checkDrafts, onError, onRefresh, onRun, starting, retest }: {
+function Row({ task, r, yours, open, onToggle, label, onZoom, onAsk, asking, checkDrafts, onRun, starting, retest }: {
   /** Test again on this one, from its line: the link, or Up next while it waits its turn. */
   retest: Retest | null
   /** A test Flow couldn't run that is the person's to try (Your step): why in a plain line, the note in its detail. */
@@ -319,8 +337,6 @@ function Row({ task, r, yours, open, onToggle, label, onZoom, onAsk, asking, che
   onAsk: (row: TestRow, at: Element) => void
   asking: boolean
   checkDrafts: AddedCase[]
-  onError: (e: string | null) => void
-  onRefresh: () => void
   onRun: (() => void) | null
   starting: boolean
 }) {
@@ -364,7 +380,7 @@ function Row({ task, r, yours, open, onToggle, label, onZoom, onAsk, asking, che
       </div>
       {broke && <ReplayBrokeNote task={task} scenario={r.id} c={broke} retest={retest} className="mx-4 mb-2 ml-11" />}
       {open && (
-        <Detail task={task} r={r} note={yours ? r.why : null} label={label} onZoom={onZoom} checkDrafts={checkDrafts} onError={onError} onRefresh={onRefresh}
+        <Detail task={task} r={r} note={yours ? r.why : null} label={label} onZoom={onZoom} checkDrafts={checkDrafts}
           onAsk={() => ref.current && onAsk(r, ref.current)} asking={asking} starting={starting}
           onRun={onRun && r.result !== 'running' && retest?.state([r.id]) !== 'queued' ? onRun : null} />
       )}
@@ -383,18 +399,16 @@ function Section({ title, children, testid }: { title: string; children: ReactNo
 
 /** A test's full run, opened from its line in a behaviour's row (Evidence.tsx ProofItem): what Detail shows here, but
  * its Ask and Test again, which the line has. */
-export function RunDetail({ task, r, test, label, onZoom, onRefresh }: { task: string; r: TestRow; test: TaskStatus['test']; label: (id: string) => string | null; onZoom: (z: Zoomed) => void; onRefresh: () => void }) {
-  const [error, setError] = useState<string | null>(null)
+export function RunDetail({ task, r, test, label, onZoom }: { task: string; r: TestRow; test: TaskStatus['test']; label: (id: string) => string | null; onZoom: (z: Zoomed) => void }) {
   return (
     <div className="mt-2 overflow-hidden rounded-md border border-border/70 [&_[data-testid=test-detail]]:border-t-0 [&_[data-testid=test-detail]]:pl-4" data-testid="evidence-run">
-      <Detail task={task} r={r} note={null} label={label} onZoom={onZoom} checkDrafts={drafts(test).filter((d) => d.of === r.id)} onError={setError} onRefresh={onRefresh}
+      <Detail task={task} r={r} note={null} label={label} onZoom={onZoom} checkDrafts={drafts(test).filter((d) => d.of === r.id)}
         onAsk={null} asking={false} onRun={null} starting={false} />
-      {error && <p className="m-0 px-4 pb-2 text-[12px] text-failed" role="alert">{error}</p>}
     </div>
   )
 }
 
-function Detail({ task, r, note, label, onZoom, checkDrafts, onError, onRefresh, onAsk, asking, onRun, starting }: {
+function Detail({ task, r, note, label, onZoom, checkDrafts, onAsk, asking, onRun, starting }: {
   task: string
   r: TestRow
   /** Why Flow couldn't run it, as Flow wrote it, where its line says it plainly. */
@@ -402,8 +416,6 @@ function Detail({ task, r, note, label, onZoom, checkDrafts, onError, onRefresh,
   label: (id: string) => string | null
   onZoom: (z: Zoomed) => void
   checkDrafts: AddedCase[]
-  onError: (e: string | null) => void
-  onRefresh: () => void
   /** Ask about this test; null where its line has the Ask. */
   onAsk: (() => void) | null
   asking: boolean
@@ -411,16 +423,11 @@ function Detail({ task, r, note, label, onZoom, checkDrafts, onError, onRefresh,
   starting: boolean
 }) {
   const [adding, setAdding] = useState(false)
-  const [removing, setRemoving] = useState(false)
+  const { run, forTarget } = useIntent(task)
   const proves = r.proves.map((id) => ({ id, text: label(id) })).filter((x) => x.text)
   const decisions = r.decisions.map((id) => ({ id, text: label(id.split('/E')[0]) })).filter((x) => x.text)
-  const remove = async () => {
-    setRemoving(true)
-    const res = await caseCall(task, { op: 'remove', id: r.id })
-    setRemoving(false)
-    if (!res.ok) return onError(couldnt('remove the case', res.error))
-    onRefresh()
-  }
+  // Gone from the list at once; a failure brings it back with why and Try again (on its row, Tests).
+  const remove = () => run('case.remove', { case: r.id }, { target: r.id, line: true, status: removedHere(r.id) })
   return (
     <div className="flex flex-col gap-3 border-t border-border/70 bg-surface-2/40 px-4 py-3 pl-[42px] text-[13px]" data-testid="test-detail">
       {r.asked && <p className="m-0 text-[12px] text-muted">You asked: “{r.asked}”</p>}
@@ -443,9 +450,10 @@ function Detail({ task, r, note, label, onZoom, checkDrafts, onError, onRefresh,
       <Section title="What it checks" testid="test-checks">
         <ul className="m-0 flex list-none flex-col gap-1 p-0">
           {r.checks.map((c, i) => <CheckLine key={i} c={c} />)}
-          {checkDrafts.map((d) => <CheckDraft key={d.id} task={task} d={d} onError={onError} onRefresh={onRefresh} />)}
+          {checkDrafts.map((d) => <CheckDraft key={d.id} task={task} d={d} />)}
         </ul>
-        {adding ? <AddCheck task={task} of={r.id} onDone={() => (setAdding(false), onRefresh())} onCancel={() => setAdding(false)} onError={onError} />
+        <Drafting task={task} at={`check:${r.id}`} />
+        {adding ? <AddCheck task={task} of={r.id} onDone={() => setAdding(false)} onCancel={() => setAdding(false)} />
           : <button type="button" onClick={() => setAdding(true)} className="mt-0.5 inline-flex w-fit cursor-pointer items-center gap-1 text-[12px] text-muted hover:text-text" data-testid="test-add-check"><Plus className="size-3" aria-hidden />Add a check</button>}
       </Section>
       {(r.video || r.shots.length > 0) && (
@@ -480,8 +488,9 @@ function Detail({ task, r, note, label, onZoom, checkDrafts, onError, onRefresh,
         {onRun && <Button variant="outline" size="sm" loading={starting} onClick={onRun} data-testid="test-run-one"><RotateCcw />{r.result === 'not-run' ? 'Run it' : 'Test again'}</Button>}
         {onAsk && <AskButton onClick={onAsk} open={asking} />}
         <span className="flex-1" />
-        {r.added && <Button variant="ghost" size="sm" loading={removing} onClick={() => void remove()} data-testid="test-remove"><X />Remove</Button>}
+        {r.added && <Button variant="ghost" size="sm" onClick={() => void remove()} data-testid="test-remove" data-intent="case.remove"><X />Remove</Button>}
       </div>
+      <IntentLine views={forTarget(r.id)} />
     </div>
   )
 }
@@ -503,45 +512,39 @@ export function CheckLine({ c }: { c: TestRow['checks'][number] }) {
 }
 
 /** "Add a check" on a scenario: one line, which Claude turns into a check that runs with the scenario. */
-function AddCheck({ task, of, onDone, onCancel, onError }: { task: string; of: string; onDone: () => void; onCancel: () => void; onError: (e: string | null) => void }) {
+function AddCheck({ task, of, onDone, onCancel }: { task: string; of: string; onDone: () => void; onCancel: () => void }) {
   const [words, setWords] = useState('')
-  const [busy, setBusy] = useState(false)
+  const draft = useDraft(task)
   const input = useRef<HTMLInputElement>(null)
   useEffect(() => input.current?.focus(), [])
-  const submit = async () => {
+  // The box closes at once; the words show as "Drafting…" under the checks until Flow has written the check.
+  const submit = () => {
     if (!words.trim()) return
-    setBusy(true)
-    const r = await caseCall(task, { op: 'draft', words: words.trim(), check_of: of })
-    setBusy(false)
-    if (!r.ok) return onError(couldnt('draft the check', r.error))
+    draft(words.trim(), { check_of: of })
     onDone()
   }
   return (
-    <form className="mt-1 flex min-w-0 items-center gap-2" onSubmit={(e) => (e.preventDefault(), void submit())}
-      onKeyDown={(e) => e.key === 'Escape' && !busy && (e.stopPropagation(), onCancel())}>
-      <input ref={input} value={words} onChange={(e) => setWords(e.target.value)} disabled={busy} aria-label="What else to check" data-testid="test-add-check-input"
+    <form className="mt-1 flex min-w-0 items-center gap-2" onSubmit={(e) => (e.preventDefault(), submit())}
+      onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), onCancel())}>
+      <input ref={input} value={words} onChange={(e) => setWords(e.target.value)} aria-label="What else to check" data-testid="test-add-check-input"
         placeholder="e.g. “also check that no request is sent”" className={cn(field, 'h-7 text-[12px]')} />
-      <Button type="submit" variant="outline" size="sm" loading={busy} disabled={!words.trim()} data-testid="test-add-check-submit">Add</Button>
+      <Button type="submit" variant="outline" size="sm" disabled={!words.trim()} title={words.trim() ? undefined : 'Say what to check first'} data-testid="test-add-check-submit" data-intent="case.draft">Add</Button>
     </form>
   )
 }
 
 /** A check Claude drafted onto this scenario: Keep, Not now. */
-function CheckDraft({ task, d, onError, onRefresh }: { task: string; d: AddedCase; onError: (e: string | null) => void; onRefresh: () => void }) {
-  const [busy, setBusy] = useState(false)
-  const act = async (op: 'keep' | 'remove') => {
-    setBusy(true)
-    const r = await caseCall(task, { op, id: d.id })
-    setBusy(false)
-    if (!r.ok) return onError(couldnt(op === 'keep' ? 'keep the check' : 'drop the check', r.error))
-    onRefresh()
-  }
+function CheckDraft({ task, d }: { task: string; d: AddedCase }) {
+  const { run, forTarget } = useIntent(task)
+  const act = (op: 'keep' | 'remove') =>
+    run(op === 'keep' ? 'case.keep' : 'case.remove', { case: d.id }, { target: d.id, line: true, status: op === 'keep' ? keptHere(d.id) : removedHere(d.id) })
   return (
-    <li className="flex min-w-0 items-center gap-2 rounded-md border border-dashed border-border px-2 py-1" data-testid="test-check-draft" data-id={d.id}>
+    <li className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-dashed border-border px-2 py-1" data-testid="test-check-draft" data-id={d.id}>
       <Sparkles className="size-3 flex-none text-muted" aria-hidden />
       <span className="min-w-0 flex-1 text-[12px]"><span className="text-muted">Also check: </span>{d.what}</span>
-      <Button variant="outline" size="sm" disabled={busy} onClick={() => void act('keep')} data-testid="test-check-keep">Keep</Button>
-      <Button variant="ghost" size="sm" disabled={busy} onClick={() => void act('remove')} data-testid="test-check-dismiss">Not now</Button>
+      <Button variant="outline" size="sm" onClick={() => void act('keep')} data-testid="test-check-keep" data-intent="case.keep">Keep</Button>
+      <Button variant="ghost" size="sm" onClick={() => void act('remove')} data-testid="test-check-dismiss" data-intent="case.remove">Not now</Button>
+      <IntentLine views={forTarget(d.id)} className="basis-full" />
     </li>
   )
 }

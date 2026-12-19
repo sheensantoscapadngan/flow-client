@@ -196,15 +196,16 @@ test("each reply and the new comment go up from their own Post, at once; Don't r
   await expect(draft.getByTestId('draft-post')).toBeEnabled()
   expect(await top('to-post')).toBeLessThan(await top('threads-part'))
 
-  // Post this reply sends it at once: a spinner on it while it goes up, the other Posts wait for it.
+  // Post this reply sends it at once: it reads Posting from the press, and the other Posts never wait for it.
   await app.evaluate(() => {
     const g = globalThis as unknown as G
     g.__flowPostGate = new Promise<void>((done) => (g.__flowPostOpen = done))
   })
   await threads().nth(0).getByTestId('reply-post').click()
-  await expect(threads().nth(0).getByTestId('reply-post')).toHaveAttribute('aria-busy', 'true')
-  await expect(threads().nth(1).getByTestId('reply-post')).toBeDisabled()
-  await expect(draft.getByTestId('draft-post')).toBeDisabled()
+  await expect(threads().nth(0).getByTestId('reply-going')).toHaveText('· Posting…', { timeout: 1000 })
+  await expect(threads().nth(0).getByTestId('reply-post')).toHaveCount(0)
+  await expect(threads().nth(1).getByTestId('reply-post')).toBeEnabled()
+  await expect(draft.getByTestId('draft-post')).toBeEnabled()
   await shoot('posting')
   await app.evaluate(() => {
     const g = globalThis as unknown as G
@@ -236,7 +237,8 @@ test("each reply and the new comment go up from their own Post, at once; Don't r
     ;(globalThis as unknown as G).__flowPostFail = 'GitHub did not accept the reply: the thread is locked.'
   })
   await third.getByTestId('reply-post').click()
-  await expect(third.getByTestId('reply-error')).toHaveText("Couldn't post it: GitHub did not accept the reply: the thread is locked.")
+  await expect(third.getByTestId('reply-error')).toContainText('GitHub did not accept the reply: the thread is locked.')
+  await expect(third.getByTestId('reply-retry')).toHaveText('Try again')
   await expect(third.getByTestId('reply-draft')).toBeVisible()
   // Don't reply: nothing goes up, and the thread says so.
   await third.getByTestId('reply-skip').click()

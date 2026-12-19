@@ -28,6 +28,7 @@ import { PromptInput, PromptInputAddFiles, PromptInputAttachments, PromptInputFo
 import { Reasoning } from '../ai-elements/reasoning'
 import { Shimmer } from '../ai-elements/shimmer'
 import { Tool } from '../ai-elements/tool'
+import { plainError } from '../../../shared/errors'
 import { fileUrl, flow, timeAgo } from '../api'
 import { drivesBrowser, paneAddress, watchTurn } from '../chat-browser'
 import { prepare } from '../attach'
@@ -57,6 +58,8 @@ interface Session {
   answered: boolean
   finishing: boolean
   stopping: boolean
+  /** Done was clicked while Flow's reply runs: it goes once the reply (and what was queued) ends. */
+  after: boolean
   error: string | null
   queue: Queued[]
   /** Set by Stop: the turn ends and the queue goes back to the box instead of going out. */
@@ -76,6 +79,7 @@ interface Snapshot {
   answered: boolean
   finishing: boolean
   stopping: boolean
+  after: boolean
   error: string | null
   queue: Queued[]
   returned: Queued[]
@@ -89,8 +93,8 @@ function sessionOf(task: string, session: string): Session {
   const key = `${task}\u0000${session}`
   let s = sessions.get(key)
   if (!s) {
-    const snapshot: Snapshot = { lines: [], running: false, answered: false, finishing: false, stopping: false, error: null, queue: [], returned: [], loaded: false }
-    s = { task, session, lines: [], running: false, answered: false, finishing: false, stopping: false, error: null, queue: [], stopped: false, returned: [], loaded: false, listeners: new Set(), snapshot }
+    const snapshot: Snapshot = { lines: [], running: false, answered: false, finishing: false, stopping: false, after: false, error: null, queue: [], returned: [], loaded: false }
+    s = { task, session, lines: [], running: false, answered: false, finishing: false, stopping: false, after: false, error: null, queue: [], stopped: false, returned: [], loaded: false, listeners: new Set(), snapshot }
     sessions.set(key, s)
     const ss = s
     // The box with no chat yet (shared/chats.ts DRAFT_SESSION) has nothing to read: sending starts a chat.
@@ -113,7 +117,7 @@ function sessionOf(task: string, session: string): Session {
 }
 
 function emit(s: Session) {
-  s.snapshot = { lines: s.lines, running: s.running, answered: s.answered, finishing: s.finishing, stopping: s.stopping, error: s.error, queue: s.queue, returned: s.returned, loaded: s.loaded }
+  s.snapshot = { lines: s.lines, running: s.running, answered: s.answered, finishing: s.finishing, stopping: s.stopping, after: s.after, error: s.error, queue: s.queue, returned: s.returned, loaded: s.loaded }
   for (const l of s.listeners) l()
 }
 
@@ -141,7 +145,7 @@ async function stream(s: Session, call: (onLine: (l: StreamLine) => void) => Pro
   s.running = false
   s.answered = false
   s.stopping = false
-  if (!r.ok) s.error = r.error ?? 'The turn did not finish'
+  if (!r.ok) s.error = r.error ? plainError(r.error) : 'The turn did not finish'
   emit(s)
   return r
 }
@@ -245,11 +249,12 @@ export async function stopTurn(task: string, session: string) {
   s.stopping = true
   s.stopped = true
   emit(s)
+  // Not an intent: a repository's chat (no card) stops the same way.
   const r = await flow().stopTurn(task, session)
   if (!r.ok) {
     s.stopped = false
     s.stopping = false
-    s.error = r.error ?? 'Flow did not stop'
+    s.error = r.error ? plainError(r.error) : 'Flow did not stop'
     emit(s)
   }
 }
@@ -268,11 +273,37 @@ export function resetSession(task: string, session: string) {
   emit(s)
 }
 
+/** Resolves once nothing runs in the session and nothing waits to go out. */
+function idle(s: Session): Promise<void> {
+  return new Promise((done) => {
+    const heard = () => {
+      if (s.running || s.queue.length) return
+      s.listeners.delete(heard)
+      done()
+    }
+    s.listeners.add(heard)
+    heard()
+  })
+}
+
+/** Ends the session. Clicked while Flow's reply runs, it shows at once that it goes when the reply ends, and does. */
 export async function finishSession(task: string, session: 'plan' | 'discuss' | 'stack-init' | 'repair' | `chat:${string}`) {
   const s = sessionOf(task, session)
   s.finishing = true
+  if (s.running || s.queue.length) {
+    s.after = true
+    emit(s)
+    await idle(s)
+    s.after = false
+  }
   const r = await stream(s, (onLine) => flow().done(task, session, onLine))
   s.finishing = false
+  // The box is never refused while Done runs: what was sent meanwhile goes out now, as the next turn.
+  const next = s.queue[0]
+  if (next) {
+    s.queue = s.queue.slice(1)
+    void runTurn(s, next)
+  }
   emit(s)
   return r
 }
@@ -281,13 +312,15 @@ export async function finishSession(task: string, session: 'plan' | 'discuss' | 
  * edit, `chat:<id>`); it always reads "Done". */
 export function ChatDone({ task, session, onDone }: { task: string; session: 'plan' | 'discuss' | `chat:${string}`; onDone?: () => void }) {
   const snap = useSession(task, session)
-  const busy = useMemo(() => snap.running || snap.finishing || chatBusy(toChat(snap.lines)), [snap])
   // Nothing said yet, nothing to end: no standing button.
   if (!snap.lines.length) return null
+  const label = session === 'plan' ? 'Done planning' : 'Done discussing'
+  // Never refused while Flow answers: it says it goes once the reply ends.
   return (
-    <Button variant="outline" size="sm" disabled={busy} data-testid="chat-done"
-      onClick={() => void finishSession(task, session).then((r) => r.ok && onDone?.())}>
-      {session === 'plan' ? 'Done planning' : 'Done discussing'}
+    <Button variant="outline" size="sm" data-testid="chat-done" data-phase={snap.after ? 'saved' : snap.finishing ? 'running' : undefined}
+      data-intent={session.startsWith('chat:') ? 'chat.card_done' : 'check.edits'} loading={snap.finishing && !snap.after}
+      onClick={() => !snap.finishing && void finishSession(task, session).then((r) => r.ok && onDone?.())}>
+      {snap.after ? `${label}: goes when Flow’s reply ends` : session === 'plan' ? 'Done planning' : 'Done discussing'}
     </Button>
   )
 }
@@ -625,6 +658,7 @@ export function Chat({
       data-testid="chat"
       data-session={session}
       data-busy={busy}
+      data-intent-region=""
     >
       {title && !bare && (
         <div className="flex h-11 shrink-0 items-center border-b border-border px-3.5">
@@ -702,11 +736,10 @@ export function Chat({
               onPasteFiles={addFiles}
               onRemoveLast={files.length ? () => setFiles((fs) => fs.slice(0, -1)) : undefined}
               onFocus={live ? () => warmTurn(task, session) : undefined}
-              disabled={snap.finishing}
               placeholder={shotHint && files.length ? 'Say what’s wrong with this screen, or what to change' : busy ? 'Queue a message' : placeholder ?? 'Message Flow'}
             />
             <PromptInputFooter>
-              <PromptInputAddFiles onFiles={addFiles} disabled={snap.finishing} />
+              <PromptInputAddFiles onFiles={addFiles} />
               <span className={cn('min-w-0 flex-1 truncate px-1 text-[11px]', failed ? 'text-failed' : 'text-muted', !reason && 'text-right')} data-testid="composer-note">
                 {reason ?? (busy ? 'Esc to stop' : '')}
               </span>
@@ -1006,7 +1039,8 @@ function WaitingNote({ text, behind, task }: { text: string; behind?: string; ta
     setAsking(false)
     setState('busy')
     setError(null)
-    const r = await flow().stopEntry(task, behind!)
+    // Confirmed above: the session in the terminal ends.
+    const r = await flow().stopEntry(task, behind!, true)
     if (r.ok) setState('done')
     else {
       setState('idle')

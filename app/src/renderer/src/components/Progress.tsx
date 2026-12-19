@@ -193,22 +193,23 @@ function LiveDot({ at, tone = 'bg-running' }: { at: string; tone?: string }) {
 }
 
 /**
- * Between a click and its run showing up (renderer/src/starting.ts useAction): the action's own words at once, with
+ * Between a click and its run showing up (renderer/src/intent.ts startsOf): the action's own words at once, with
  * a clock ("Starting the build… 0:04"); past 15 s "Still starting the build · Flow hasn't picked it up yet"; past a
  * minute, "The build didn't start within a minute." with Try again.
  */
 export function StartingLine({ start, onRetry, onDismiss, className }: {
-  start: { action: string; at: number; late: boolean }
+  start: { action: string; at: number; late: boolean; error?: string | null }
   onRetry?: () => void
   onDismiss?: () => void
   className?: string
 }) {
   const now = useNow(!start.late)
   const phase = start.late ? 'late' : startingPhase(now - start.at)
-  const words = startingWords(start.action, phase)
+  const words = start.error ?? startingWords(start.action, phase)
   if (!words) return null
   return (
-    <div className={cn('flex min-h-6 min-w-0 items-center gap-2 text-[12px]', phase === 'late' ? 'text-needs' : 'text-muted', className)}
+    // What didn't start reads at full contrast; the dot beside it carries the colour.
+    <div className={cn('flex min-h-6 min-w-0 items-center gap-2 text-[12px]', phase === 'late' ? 'text-text' : 'text-muted', className)}
       data-testid="starting-line" data-phase={phase} data-action={start.action} role="status">
       {phase === 'late' ? <span aria-hidden className="size-1.5 flex-none rounded-full bg-needs" />
         : <LoaderCircle className="size-3 flex-none animate-spin text-faint" aria-hidden />}

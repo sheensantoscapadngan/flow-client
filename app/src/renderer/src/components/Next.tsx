@@ -3,11 +3,17 @@
 // settled), and at most two buttons (three on a stop of Flow's own running, with Fix it with Flow); while Flow works it
 // shows how far along it is. shared/stages.ts decides all of it.
 import { Check, ChevronRight, LoaderCircle, Minus } from 'lucide-react'
-import { active } from '../../../shared/progress'
+import { runningEntries, savedIntents, savedLine, startKind, type CardIntent, type RegistryEntry } from '../../../shared/intent'
+import { active, toWorking, whenWords } from '../../../shared/progress'
+import { entryLine } from '../../../shared/reasons'
+import { startingPhase } from '../../../shared/starting'
 import type { NextAct, NextNote, NextView, ReviewAct, StepView } from '../../../shared/stages'
+import type { TaskStatus } from '../../../shared/types'
+import { cancelSaved, stopWork } from '../intent'
+import type { Toast } from '../intent'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
-import { ProgressLine, StartingLine } from './Progress'
+import { ProgressLine, StartingLine, useNow } from './Progress'
 
 /** Every step named at all times: done ones ticked, the current one highlighted, amber when it needs the person. */
 export function Stepper({ steps, className }: { steps: StepView[]; className?: string }) {
@@ -54,10 +60,11 @@ const TONE: Record<NextView['state'], string> = {
 type Act = NextAct | ReviewAct
 
 /**
- * The Next panel, a change's or a review's. `onAct` does what a button says; `busy` names the action starting (its button shows it); `disabled`
- * holds every button (Flow unreachable, or Claude still answering in the chat).
+ * The Next panel, a change's or a review's. `onAct` does what a button says; `busy` names the action on its way (its
+ * button shows it until Flow answers). Nothing holds the panel's buttons while other work runs on the card (design.md
+ * section 43): what runs is listed under the sentence, each with its own Stop, and what waits its turn with Cancel.
  */
-export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, extra, onStop, onRetry, compact, fix, start, onRetryStart, onDismissStart, flowLine }: {
+export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, disabled, extra, onStop, onRetry, compact, fix, start, onRetryStart, onDismissStart, flowLine, card, s, toast }: {
   view: Omit<NextView, 'primary' | 'secondary' | 'fix'> & { primary: A | null; secondary: A | null }
   onAct: (a: A) => void
   onNote: (n: NextNote) => void
@@ -73,18 +80,27 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, 
   compact?: boolean
   /** Fix it with Flow (components/Repair.tsx), first of the buttons on a stop whose cause is Flow's own running. */
   fix?: React.ReactNode
-  /** A click whose run has not shown yet (renderer/src/starting.ts): its own line until the progress takes over. */
-  start?: { action: string; at: number; late: boolean } | null
+  /** A click whose run has not shown yet (renderer/src/intent.ts startsOf): its own line, or why it failed, until the progress takes over. */
+  start?: { action: string; at: number; late: boolean; error?: string | null } | null
   onRetryStart?: () => void
   onDismissStart?: () => void
   /** How Flow's latest round of its own went ("Flow made the fixes · they check out"), one quiet line that opens What
    * Flow did (design.md section 37); null before Flow has done any, and while it runs (the progress line says it). */
   flowLine?: { text: string; onOpen: () => void } | null
+  /** The card, its status and its toast: what runs on it and what waits, listed with Stop and Cancel (WorkList). */
+  card?: string
+  s?: TaskStatus
+  toast?: Toast
 }) {
+  // The button spins while its work is on its way, and is free again once its line says it didn't start (by the
+  // line's own clock).
+  const now = useNow(Boolean(start && !start.late))
+  const busy = start && (start.late || startingPhase(now - start.at) === 'late') ? null : asked
   const button = (a: A | null, primary: boolean) =>
     a && (
       <Button key={a.label} variant={primary ? 'default' : 'outline'} size="sm" loading={busy === actKey(a)} disabled={disabled}
         onClick={() => onAct(a)} data-testid={primary ? 'primary' : a.kind === 'stop' ? 'stop-run' : 'next-secondary'}
+        data-intent={a.kind === 'action' ? startKind(a.action) : a.kind === 'keep' ? 'start.keep-plan' : a.kind === 'stop' ? 'stop' : undefined}
         // ⌘K offers what the page offers (design.md section 22): Check the merge, from wherever it shows.
         data-palette={actKey(a) === 'merge-check' ? a.label : undefined}
         kbd={primary && actKey(a) === 'approve' ? '⌘↵' : undefined}>
@@ -93,7 +109,7 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, 
     )
   return (
     <section className={cn('next flex min-w-0 flex-col gap-2.5 rounded-[10px] border bg-surface px-4', compact ? 'mb-2 py-2' : 'mb-4 py-3', TONE[view.state])}
-      data-testid="next" data-state={view.state} data-compact={compact ? '' : undefined} aria-label="What happens next">
+      data-testid="next" data-state={view.state} data-compact={compact ? '' : undefined} aria-label="What happens next" data-intent-region="">
       <div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2.5">
         <div className="flex min-w-0 flex-1 basis-[280px] items-start gap-2.5">
           <span aria-hidden className={cn('mt-[7px] size-2 flex-none rounded-full',
@@ -107,9 +123,10 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, 
                     {n.needs && <span aria-hidden className="size-1.5 flex-none rounded-full bg-needs" />}
                     {n.tab || n.act ? (
                       <button type="button" onClick={() => onNote(n)} data-testid="next-note" data-palette={n.act?.label}
-                        // A note that starts something (Open the PR now) holds while an action starts, and spins from
-                        // the press while it is the one starting.
-                        disabled={Boolean(n.act) && Boolean(busy)} aria-busy={n.act && busy === actKey(n.act as A) ? true : undefined}
+                        // A note that starts something (Open the PR now) spins from the press while it is the one
+                        // starting; nothing holds it while other work runs.
+                        data-intent={n.act && (n.act as Act).kind === 'action' ? startKind((n.act as Act & { action: string }).action) : undefined}
+                        aria-busy={n.act && busy === actKey(n.act as A) ? true : undefined}
                         className={cn('inline-flex min-w-0 cursor-pointer items-center gap-0.5 rounded-sm text-left outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2 disabled:cursor-default disabled:no-underline',
                           n.needs ? 'text-text' : 'text-muted')}>
                         <span className="min-w-0">{n.text}</span>
@@ -140,6 +157,7 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, 
       </div>
       {start && !(start.action !== 'stop' && active(view.working)) ? <StartingLine start={start} onRetry={onRetryStart} onDismiss={onDismissStart} />
         : view.working && <ProgressLine w={view.working} onStop={onStop} onRetry={onRetry} named={false} />}
+      {card && s && <WorkList card={card} s={s} toast={toast ?? null} lead={view.state === 'running'} compact={compact} />}
       {flowLine && !view.working && (
         <button type="button" onClick={flowLine.onOpen} data-testid="flow-log-line" data-palette="What Flow did"
           className="inline-flex w-fit min-w-0 cursor-pointer items-center gap-1 rounded-sm text-left text-[12px] text-muted outline-none underline-offset-2 hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 active:text-text">
@@ -153,5 +171,59 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, 
   )
 }
 
-/** The name an act starts under (useAction's `starting`), to show its button busy. */
+/** The name an act starts under (startsOf's `busy`), to show its button busy. */
 export const actKey = (a: Act): string => (a.kind === 'action' ? a.action : a.kind === 'keep' ? 'keep-plan' : a.kind)
+
+/**
+ * What runs on the card and what waits its turn (design.md section 43, "One list of what needs you"), under the
+ * panel's sentence: each running entry with its own line, how long it has left, where it runs when that is a terminal,
+ * and Stop (Stopping… from the click); each saved request with what it waits for and Cancel. While the panel's own
+ * sentence says what runs (`lead`), the first entry is that one and is not listed twice.
+ */
+export function WorkList({ card, s, toast, lead, compact }: { card: string; s: TaskStatus; toast: Toast | null; lead: boolean; compact?: boolean }) {
+  const entries = runningEntries(s)
+  const shown = lead ? entries.slice(1) : entries
+  const saved = savedIntents(s)
+  if (!shown.length && !saved.length) return null
+  return (
+    <ul className={cn('m-0 flex list-none flex-col gap-1 p-0 text-[12px]', compact && 'gap-0.5')} data-testid="work-list" data-intent-region="">
+      {shown.map((e) => <EntryRow key={e.id} card={card} e={e} toast={toast} also={!lead} />)}
+      {saved.map((i) => <SavedRow key={i.id} card={card} i={i} />)}
+    </ul>
+  )
+}
+
+function EntryRow({ card, e, toast, also }: { card: string; e: RegistryEntry; toast: Toast | null; also: boolean }) {
+  const w = toWorking(e.working)
+  const when = w ? whenWords(w) : ''
+  const where = e.where?.kind === 'terminal' ? (e.where.name ? `in ${e.where.name}` : 'in a terminal') : ''
+  const words = [`${also ? 'Also running: ' : ''}${also ? entryLine(e).replace(/^./, (c) => c.toLowerCase()) : entryLine(e)}`, where, when].filter(Boolean).join(' · ')
+  return (
+    <li className="flex min-w-0 items-center gap-1.5 text-muted" data-testid="work-entry" data-pending={e.pending ? '' : undefined}>
+      {e.pending || e.stopping ? <LoaderCircle className="size-3 flex-none animate-spin text-faint" aria-hidden />
+        : <span aria-hidden className="size-1.5 flex-none animate-pulse rounded-full bg-running" />}
+      <span className="min-w-0 truncate">{e.stopping ? `Stopping: ${entryLine(e).replace(/^./, (c) => c.toLowerCase())}` : words}</span>
+      {!e.pending && !e.reserve && !e.stopping && (
+        <button type="button" data-testid="work-stop" data-intent="stop"
+          className="flex-none cursor-pointer rounded-sm text-muted outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2"
+          onClick={() => stopWork(card, e.id, toast)}>
+          · Stop
+        </button>
+      )}
+    </li>
+  )
+}
+
+function SavedRow({ card, i }: { card: string; i: CardIntent }) {
+  return (
+    <li className="flex min-w-0 items-center gap-1.5 text-muted" data-testid="work-saved" data-kind={i.kind}>
+      <span aria-hidden className="size-1.5 flex-none rounded-full border border-border-strong" />
+      <span className="min-w-0 truncate">{savedLine(i.kind, i.waits)}</span>
+      <button type="button" data-testid="work-cancel" data-intent="intent.cancel"
+        className="flex-none cursor-pointer rounded-sm text-muted outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2"
+        onClick={() => cancelSaved(card, i.id)}>
+        · Cancel
+      </button>
+    </li>
+  )
+}

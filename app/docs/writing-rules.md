@@ -252,3 +252,24 @@ The other reasons change the same way:
 | "… is out of date since the code changed" | "… is out of date: the code changed after it ran." |
 | "… wasn’t confirmed" | "… doesn’t confirm it." |
 | "no test or check shows it yet" | "No test or check shows it yet." |
+
+## Words are the app's: a wait, not a refusal (0.4.3)
+
+The engine says why something waits, what runs and why a request failed as a reason code (`lib/flowreasons.json`);
+the app writes the sentence (`src/shared/reasons.ts`). A request that has to wait is never refused: it says what it
+waits for, roughly how long, and how to take it back.
+
+**Before:** a refusal, the engine's own words, nothing to do but try later.
+
+> flow test is already running for this card. Try again once it ends.
+
+**After:** saved, in the app's words, with Cancel beside it.
+
+> Testing it again · Saved: starts when the review’s test pass finishes (about 6 min).
+
+| Before | After |
+|---|---|
+| "Saved. Flow applies it when its current work ends." | The decision shows decided at once; nothing is said. |
+| "another chat on this change is working; try again when it finishes" | "Done discussing: goes when Flow’s reply ends" |
+| "Flow is busy with this change, and setting up now could disturb it." | "Saved: sets it up when the test pass ends." |
+| "refused (409)" | "Flow couldn’t do that. Try again." with Try again |

@@ -45,13 +45,13 @@ export function ledgerSummary(ledger: LedgerEntry[]): LedgerSummary {
 /**
  * The section's label: what needs the person, never the totals, which only weigh on them. "Needs you" is
  * the rows' own split: a serious finding (status `findings.blocking`, the row's Needs you chip) not decided yet; the
- * other undecided rows are "to look at". A row whose decision is saved or whose fix waits needs nothing. `checking`:
+ * other undecided rows are "to look at". A row whose fix waits needs nothing. `checking`:
  * the reviews still run or their candidates wait for the check (shared/rungate.ts buildFindings), so "nothing needs
  * you" would speak too soon and the label says only "Reviews". `early`: the reviews or the fix rounds still run
  * (shared/rungate.ts buildFindings), so what shows needs nobody yet and nothing is counted.
  */
-export function reviewsLabel(open: Pick<Finding, 'key' | 'pending_fix' | 'queued'>[], blocking: ReadonlySet<string>, checking: boolean, early = false): string {
-  const undecided = open.filter((f) => !f.pending_fix && !f.queued)
+export function reviewsLabel(open: Pick<Finding, 'key' | 'pending_fix'>[], blocking: ReadonlySet<string>, checking: boolean, early = false): string {
+  const undecided = open.filter((f) => !f.pending_fix)
   const need = undecided.filter((f) => blocking.has(f.key)).length
   return reviewsLabelOf({ need, more: undecided.length - need }, checking, early)
 }
@@ -69,7 +69,7 @@ export function reviewsLabelOf({ need, more }: { need: number; more: number }, c
 
 /** The section's label on a card: from the card's open list when the engine sends one (bin/flow open_items), else
  * from the rows as an older engine's status has them. */
-export function reviewsLabelFor(s: Pick<TaskStatus, 'open'>, open: Pick<Finding, 'key' | 'pending_fix' | 'queued'>[], blocking: ReadonlySet<string>, checking: boolean, early = false): string {
+export function reviewsLabelFor(s: Pick<TaskStatus, 'open'>, open: Pick<Finding, 'key' | 'pending_fix'>[], blocking: ReadonlySet<string>, checking: boolean, early = false): string {
   const o = openOf(s)
   return o ? reviewsLabelOf(findingSplit(o), checking, early) : reviewsLabel(open, blocking, checking, early)
 }

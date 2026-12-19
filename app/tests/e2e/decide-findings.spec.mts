@@ -75,7 +75,7 @@ async function open(title: string) {
   return r
 }
 
-test('Fix it records the choice, the rest are decided without waiting, and the fixes start once all are decided', async () => {
+test('Fix it records the choice, the rest are decided at once even while Flow is busy, and the fixes start once all are decided', async () => {
   await decisions()
   // Fix it on the first: recorded, nothing started, the row says so and the others can be decided straight away.
   const first = await open('Off by one in average()')
@@ -95,26 +95,18 @@ test('Fix it records the choice, the rest are decided without waiting, and the f
   await expect(second.getByLabel('How to fix it')).toHaveValue('Keep two decimals and round half up')
   await second.getByLabel('How to fix it').press('Escape')
 
-  // Flow busy on the change: the decision is saved, not refused, and the row shows it made.
+  // Flow busy on the change: the decision is recorded at once all the same (a record waits on nothing), no toast,
+  // nothing said to wait.
   await setFlag('__flowDemoBusy', true)
   await second.getByTestId('decide-drop').click()
   await second.getByLabel('Reason').fill('The report rounds it again anyway')
   await second.getByTestId('decide-save').click()
-  await expect(page.getByTestId('toast')).toContainText('Saved. Flow applies it when its current work ends.')
-  await expect(second.getByTestId('finding-saved')).toHaveText('Saved')
-  await expect(second.getByTestId('finding-saved-line')).toHaveText('Saved: Drop. Flow applies it when its current work ends.')
-  expect(await fixNow().count()).toBeLessThanOrEqual(1)
-  await expect(page.getByTestId('fix-now')).toHaveCount(0)
-  await second.scrollIntoViewIfNeeded()
-  await shot('decide-saved')
-  await page.setViewportSize({ width: 720, height: 860 })
-  await second.scrollIntoViewIfNeeded()
-  await shot('decide-saved-narrow')
-  await page.setViewportSize({ width: 1240, height: 860 })
-  await setFlag('__flowDemoBusy', false)
-  // Applied once Flow is free: the finding is decided, and nothing starts while the third waits.
-  await expect(row('Rounding drops the last digit')).toHaveCount(0, { timeout: 10_000 })
+  await expect(row('Rounding drops the last digit')).toHaveCount(0)
+  await expect(page.getByTestId('toast')).toHaveCount(0)
+  await expect(page.getByText(/current work ends|already running|once it (ends|finishes)/i)).toHaveCount(0)
   await expect(page.getByTestId('next')).toContainText('A serious finding needs your decision.')
+  await setFlag('__flowDemoBusy', false)
+  // Nothing starts while the third waits.
   await oneFixNow('notice')
 
   // The last one decided: the fixes start by themselves, one pass, and the run goes on.
@@ -133,7 +125,9 @@ test('a save that fails keeps the field open with what was typed', async () => {
   await r.getByTestId('decide-drop').click()
   await r.getByLabel('Reason').fill('Covered by the gateway')
   await r.getByTestId('decide-save').click()
-  await expect(page.getByTestId('toast')).toContainText("Couldn't save the decision")
+  // Shown decided at once; not saved, it comes back with the field open on what was typed, and why with Try again.
+  await expect(page.getByTestId('toast')).toContainText('Flow could not reach the change to save it.')
+  await expect(page.getByTestId('toast')).toContainText('Try again')
   await expect(r.getByLabel('Reason')).toHaveValue('Covered by the gateway')
   await setFlag('__flowDemoDecideFails', false)
   await r.getByTestId('decide-save').click()

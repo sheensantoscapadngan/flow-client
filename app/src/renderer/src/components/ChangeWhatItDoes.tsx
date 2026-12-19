@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import { CHANGE_HELP, CHANGE_LABEL, CHANGE_PLACEHOLDER, changeFixOf, changeRequest, changesAfterBuild, recordedLine, type ChangeFix } from '../../../shared/change'
 import { couldnt } from '../../../shared/errors'
 import type { TaskStatus } from '../../../shared/types'
-import { flow } from '../api'
+import { ask } from '../ask'
 import { Button } from '../ui/button'
 
 /** What Change what it does recorded: the decision, its words, and how the engine took it. */
@@ -22,7 +22,7 @@ export interface ChangeRecorded {
 export async function recordChange(task: string, text: string, from?: { conversation?: string; quote?: string | null; turn?: number | null }): Promise<ChangeRecorded | { error: string }> {
   const req = changeRequest(task, text, from)
   if (!req) return { error: 'Say what it should do differently.' }
-  const r = await flow().recordDecision(req)
+  const r = await ask<{ recorded?: boolean; decision?: unknown }>(task, 'record.decision', { ...req })
   if (!r.ok) return { error: couldnt('record the change', r.error) }
   if (!r.value?.recorded) return { error: "This Flow can't record a change yet. Update Flow, then try again." }
   const d = r.value.decision as { id?: string } | undefined
@@ -67,7 +67,7 @@ export function ChangeWhatItDoes({ task, s, onClose, onRecorded, onNewCard, onHe
   }
   const made = done ? changesAfterBuild(s).find((c) => c.decision === done.id)?.made ?? false : false
   return (
-    <div className="mb-2 rounded-[10px] border border-border bg-surface px-3 py-2.5" data-testid="change-what" data-state={done ? (done.fix === 'held' ? 'held' : made ? 'made' : 'recorded') : 'asking'}>
+    <div className="mb-2 rounded-[10px] border border-border bg-surface px-3 py-2.5" data-intent-region="" data-testid="change-what" data-state={done ? (done.fix === 'held' ? 'held' : made ? 'made' : 'recorded') : 'asking'}>
       <div className="flex min-w-0 items-start gap-2.5">
         <PencilLine className="mt-[3px] size-3.5 flex-none text-muted" aria-hidden />
         <div className="min-w-0 flex-1 text-[13px] leading-5">
@@ -101,8 +101,9 @@ export function ChangeWhatItDoes({ task, s, onClose, onRecorded, onNewCard, onHe
                 data-testid="change-what-box" />
               <p className="m-0 mt-1 text-[12px] text-muted">{CHANGE_HELP}</p>
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                <Button variant="default" size="sm" loading={busy} disabled={!text.trim()} onClick={() => void record()} data-testid="change-what-record">Record and make it</Button>
-                <Button variant="ghost" size="sm" disabled={busy} onClick={onClose} data-testid="change-what-cancel">Cancel</Button>
+                <Button variant="default" size="sm" loading={busy} disabled={!text.trim()} title={text.trim() ? undefined : 'Say what it should do differently first'}
+                  onClick={() => void record()} data-testid="change-what-record" data-intent="record.decision">Record and make it</Button>
+                <Button variant="ghost" size="sm" onClick={onClose} data-testid="change-what-cancel">Cancel</Button>
               </div>
             </>
           )}

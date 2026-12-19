@@ -44,7 +44,7 @@ const OPEN: OpenView = { items: ITEMS, counts: counts(ITEMS), early: [], choices
 const ROWS = [
   { key: 'BUG-1@a1a1a1', pending_fix: false }, { key: 'IMP-2@b2b2b2', pending_fix: false },
   { key: 'merge:MRG@c3c3c3', pending_fix: false }, { key: 'SEC-1@d4d4d4', pending_fix: false }, { key: 'OLD-9@e5e5e5', pending_fix: false }
-] as Pick<Finding, 'key' | 'pending_fix' | 'queued'>[]
+] as Pick<Finding, 'key' | 'pending_fix'>[]
 const BLOCKING = new Set(['BUG-1@a1a1a1', 'SEC-1@d4d4d4', 'OLD-9@e5e5e5'])
 
 /** The stops the engine lists from the same items (bin/flow needs_you_view). */

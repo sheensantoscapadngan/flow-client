@@ -79,6 +79,8 @@ test.beforeAll(async () => {
     if (!rest) return json(CARDS[name])
     if (rest === '/app') return json(SLOTS[name])
     if (rest === '/app/mocks') return json({ errors: [], mocks: [] })
+    // A Flow from before the card's requests (POST .../intents): the app sends each by its own call.
+    if (rest === '/intents') return json({ error: 'no such endpoint' }, 404)
     if (rest === '/try/stop') {
       if (hold) {
         line(hold, { event: 'output', text: '^C' })

@@ -429,7 +429,8 @@ test('comments: edit a draft, then post each one by itself, at once', async () =
   await expect(drafts.nth(2)).toHaveAttribute('data-stale', 'false')
   expect(await drafts.first().textContent()).toContain('Could it return 0 when')
 
-  // Post sends that one comment at once: a spinner on it while it goes up, the others wait for it.
+  // Post sends that one comment at once: a spinner on it while it goes up; the others stay ready to post by themselves
+  // (a click never waits on another, design.md "Clicks answer at once").
   type G = { __flowPostGate?: Promise<void>; __flowPostOpen?: () => void; __flowPostFail?: string; __flowCommentPosts?: string[][][] }
   await app.evaluate(() => {
     const g = globalThis as unknown as G
@@ -437,7 +438,7 @@ test('comments: edit a draft, then post each one by itself, at once', async () =
   })
   await drafts.first().getByTestId('draft-post').click()
   await expect(drafts.first().getByTestId('draft-post')).toHaveAttribute('aria-busy', 'true')
-  await expect(drafts.nth(1).getByTestId('draft-post')).toBeDisabled()
+  await expect(drafts.nth(1).getByTestId('draft-post')).toBeEnabled()
   await page.screenshot({ path: join(shots, 'r7-comments.png') })
   await app.evaluate(() => {
     const g = globalThis as unknown as G
@@ -458,7 +459,8 @@ test('comments: edit a draft, then post each one by itself, at once', async () =
     ;(globalThis as unknown as G).__flowPostFail = 'GitHub did not accept the review: the pull request is locked.'
   })
   await drafts.nth(1).getByTestId('draft-post').click()
-  await expect(drafts.nth(1).getByTestId('draft-post-error')).toHaveText("Couldn't post it: GitHub did not accept the review: the pull request is locked.")
+  await expect(drafts.nth(1).getByTestId('draft-post-why')).toHaveText("Couldn't post it: GitHub did not accept the review: the pull request is locked.")
+  await expect(drafts.nth(1).getByTestId('draft-post-retry')).toHaveText('Try again')
   await expect(drafts.nth(1)).toHaveAttribute('data-posted', 'false')
   await page.screenshot({ path: join(shots, 'r8-post-failed.png') })
   await drafts.nth(1).getByTestId('draft-post').click()

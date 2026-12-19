@@ -17,8 +17,11 @@ describe('errors as one sentence', () => {
     expect(apiError(400, '{"reason": "no plan yet"}')).toBe('No plan yet.')
   })
   it('never shows a reason code, only the words', () => {
-    expect(apiError(409, '{"error": "this chat is closed; reopen it to carry on", "reason": "failed.closed_chat"}')).toBe('This chat is closed; reopen it to carry on.')
-    expect(apiError(422, '{"reason": "failed.too_many", "fields": {"of": 100}}')).toBe("Flow couldn't do that. Try again.")
+    expect(apiError(409, '{"error": "the change is held for now", "reason": "failed.held_for_now"}')).toBe('The change is held for now.')
+    // A code the app knows is said in its own words; a code-shaped reason it doesn't know is never shown.
+    expect(apiError(422, '{"reason": "failed.too_many", "fields": {"of": 100}}')).toBe('Too many requests are already waiting on this card.')
+    expect(apiError(422, '{"reason": "failed.not_a_code_yet"}')).toBe("Flow couldn't do that. Try again.")
+    expect(apiError(409, '{"error": "the base branch moved", "reason": "failed.not_a_code_yet"}')).toBe('The base branch moved.')
   })
   it('says an old engine is too old, not "no such endpoint"', () => {
     expect(apiError(404, '{"error": "no such endpoint"}')).toBe('This copy of Flow is too old for that. Update Flow, then try again.')

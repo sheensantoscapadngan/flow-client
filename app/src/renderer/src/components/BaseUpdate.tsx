@@ -13,7 +13,7 @@ import { Sheet } from './behaviour/Side'
 const TONE: Record<BaseLine['state'], Tone> = { current: 'ready', behind: 'neutral', conflicts: 'failed', running: 'running', waiting: 'needs' }
 
 /** The line in the card's head row: what it says, then its one action as a quiet link. */
-export function BaseLineView({ line, onAct, busy, disabled }: { line: BaseLine; onAct: () => void; busy?: boolean; disabled?: boolean }) {
+export function BaseLineView({ line, onAct, busy }: { line: BaseLine; onAct: () => void; busy?: boolean }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5 px-1 text-[12px] text-muted" data-testid="base-line" data-state={line.state} title={line.note ?? undefined}>
       <Dot tone={TONE[line.state]} pulse={line.state === 'running'} />
@@ -21,7 +21,7 @@ export function BaseLineView({ line, onAct, busy, disabled }: { line: BaseLine; 
       {line.action && (
         <>
           <span aria-hidden>·</span>
-          <button type="button" onClick={onAct} disabled={disabled || busy} data-testid="base-line-act"
+          <button type="button" onClick={onAct} disabled={busy} data-testid="base-line-act" data-intent={line.action.does === 'update' ? 'start.update-base' : undefined}
             className="cursor-pointer rounded px-0.5 font-medium text-text outline-none underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-default disabled:opacity-50 disabled:no-underline">
             {busy ? 'Starting…' : line.action.label}
           </button>
@@ -42,7 +42,7 @@ export function BaseNote({ line }: { line: BaseLine }) {
  * change did, what the base did, what Flow kept) with the code behind Details, and what the merge check raised. Push
  * sends it to the pull request (Keep it, with none open); Undo puts the branch back where it was.
  */
-export function UpdateSheet({ view, sub, onClose, onPush, onUndo, onFindings, busy }: {
+export function UpdateSheet({ view, sub, onClose, onPush, onUndo, onFindings }: {
   view: BaseView
   sub?: string
   onClose: () => void
@@ -50,7 +50,6 @@ export function UpdateSheet({ view, sub, onClose, onPush, onUndo, onFindings, bu
   onUndo: () => void
   /** Opens Decisions, where the merge check's findings are. */
   onFindings: () => void
-  busy: 'push' | 'undo' | null
 }) {
   const [undoing, setUndoing] = useState(false)
   const u = view.update
@@ -93,15 +92,15 @@ export function UpdateSheet({ view, sub, onClose, onPush, onUndo, onFindings, bu
       </div>
       {waiting && (
         <div className="flex flex-none items-center gap-2 border-t border-border px-4 py-3">
-          <Button variant="default" loading={busy === 'push'} disabled={Boolean(busy)} onClick={onPush} data-testid="base-push">{push}</Button>
-          <Button variant="ghost" disabled={Boolean(busy)} onClick={() => setUndoing(true)} data-testid="base-undo">Undo</Button>
+          <Button variant="default" onClick={onPush} data-testid="base-push" data-intent="start.update-base-push">{push}</Button>
+          <Button variant="ghost" onClick={() => setUndoing(true)} data-testid="base-undo">Undo</Button>
           <span className="min-w-0 flex-1 truncate text-right text-[12px] text-muted">
             {u.hasPr ? `Push sends it to the pull request${multi ? 's' : ''}.` : 'It stays on the branch for when the PR opens.'}
           </span>
         </div>
       )}
       {undoing && (
-        <Confirm title="Undo the update?" action="Undo" testid="confirm-base-undo" busy={busy === 'undo'}
+        <Confirm title="Undo the update?" action="Undo" testid="confirm-base-undo"
           onCancel={() => setUndoing(false)} onConfirm={() => (setUndoing(false), onUndo())}>
           The branch goes back to where it was before Flow brought in {base}. Your own work stays as it is.
         </Confirm>

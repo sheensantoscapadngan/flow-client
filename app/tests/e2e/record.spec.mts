@@ -675,7 +675,9 @@ test('Prove it says plainly when the rerun cannot start', async () => {
   await tab('behaviour').click()
   const row = await openRow('A7')
   await row.getByTestId('prove-it').click()
-  await expect(page.getByTestId('toast')).toHaveText("Couldn't test it again: every app slot is in use. Stop another change's app, then try again.")
+  // Said in plain words, with Try again beside it (a failed click always offers it).
+  await expect(page.getByTestId('toast')).toContainText("Couldn't test it again: every app slot is in use. Stop another change's app, then try again.")
+  await expect(page.getByTestId('toast')).toContainText('Try again')
   await expect(page.getByTestId('proving')).toHaveCount(0)
   await expect(row.getByTestId('prove-it')).toBeEnabled()
 })

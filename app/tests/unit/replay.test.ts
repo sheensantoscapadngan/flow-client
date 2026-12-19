@@ -2,7 +2,7 @@
 // offers, and for the pane's replay tab where the replay is, the toolbar's words, the note and the step list.
 import { describe, expect, it } from 'vitest'
 import {
-  brokeWords, refusalWords, replayControl, replayGoing, replayNote, replayOffer, replayPage, replayPhase, replaySteps, replayWords, toReplayBroke,
+  brokeWords, replayControl, replayGoing, replayNote, replayOffer, replayPage, replayPhase, replaySteps, replayWords, toReplayBroke,
   toReplayView, type ReplayAsk, type ReplayView
 } from '../../src/shared/replay'
 
@@ -51,11 +51,6 @@ describe('replayOffer: what a test shows beside its video', () => {
   it('where this machine’s Flow can’t replay, the line why instead', () => {
     const v = view(null, null, { offered: false, why_not: "Replay needs Flow's own browser, which this machine's Flow doesn't run." })
     expect(replayOffer(v, 'T4')).toEqual({ kind: 'not-offered', why: "Replay needs Flow's own browser, which this machine's Flow doesn't run." })
-  })
-
-  it('a refusal is the engine’s own sentence', () => {
-    expect(refusalWords({ started: false, reason: 'busy', message: "Flow is testing; replay when it's done." })).toBe("Flow is testing; replay when it's done.")
-    expect(refusalWords({ started: true })).toBeNull()
   })
 })
 

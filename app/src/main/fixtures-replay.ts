@@ -7,7 +7,8 @@
 // Time: a phase every FLOW_APP_DEMO_REPLAY_MS (default 1600 ms, divided by the demo's speed), counted from the start.
 // FLOW_APP_DEMO_REPLAY=manual: it moves only when a test says, with globalThis.flowDemoReplay(op) in the main
 // process: 'next' (the next phase), 'break' (the step it is on can't be done), 'fail-setup' (its setup doesn't work),
-// 'busy' / 'free' (a test pass uses Flow's browser, or not), 'not-offered' (this Flow has no browser of its own);
+// 'busy' / 'free' (a test pass uses Flow's browser, or not: a replay asked for meanwhile is saved, and starts once it
+// is free), 'not-offered' (this Flow has no browser of its own);
 // each answers where the replay is ({ playing, ended, yours }), so a test can see what closing its tab did.
 //
 // A replay that broke is called out on the test until the person acts (design.md section 41, "A replay that broke",
@@ -16,6 +17,7 @@
 // since, or a later replay that played every step, clears it. FLOW_APP_DEMO_REPLAY_BROKE=<step>: the card starts with
 // one, as if a replay broke before the app opened.
 
+import type { CardIntent, IntentAnswer, IntentBody, Waits } from '../shared/intent'
 import type { NeedsYou, TaskStatus } from '../shared/types'
 import { demoOpen } from './fixtures-open'
 
@@ -27,7 +29,8 @@ const STEPS = ['Open Members', 'Click Export CSV', 'Confirm the export', 'Wait f
 const MISSING = ['no Members link on the page', 'no Export CSV button on the page', 'no Export button in the dialog',
   'no text “Your export is ready” on the page', 'no email “Your members export” in the inbox']
 const REFUSED = { id: 'T2', name: 'An export that fails says so, and can be tried again', why: 'it answers a dialog the page opened' }
-const BUSY = 'Flow is testing; replay when it\'s done.'
+/** A replay asked for while a test pass uses Flow's browser waits for it (lib/flowintent.py replay.start). */
+const WAITS: Waits = { res: 'browser', what: { code: 'running.test' } }
 const NOT_OFFERED = 'Replay needs Flow\'s own browser, which this machine\'s Flow doesn\'t run.'
 
 type Ending = 'done' | 'taken_over' | 'stopped' | 'broke' | 'setup'
@@ -69,6 +72,8 @@ export class DemoReplay {
   private manual = process.env.FLOW_APP_DEMO_REPLAY === 'manual'
   private stepMs: number
   private callout: Callout | null = null
+  /** The replay asked for while Flow's browser was busy: saved until it is free, then listed as running. */
+  private saved: CardIntent | null = null
 
   constructor(speed = 1) {
     this.stepMs = Number(process.env.FLOW_APP_DEMO_REPLAY_MS || 1600) / Math.max(speed, 0.01)
@@ -79,7 +84,13 @@ export class DemoReplay {
   }
 
   private hook(op: string) {
-    if (op === 'busy' || op === 'free') this.busy = op === 'busy'
+    if (op === 'busy' || op === 'free') {
+      this.busy = op === 'busy'
+      if (!this.busy && this.saved?.state === 'saved') {
+        this.begin()
+        this.saved = { ...this.saved, state: 'running', waits: null }
+      }
+    }
     else if (op === 'not-offered') this.offered = false
     else if (op === 'next' && this.run && !this.run.end) this.run.moved++
     else if (op === 'break') this.breakNext = true
@@ -125,6 +136,7 @@ export class DemoReplay {
    * test since clears it.
    */
   over(name: string, s: TaskStatus): TaskStatus {
+    if (name === CARD && this.saved) s = { ...s, intents: [...(s.intents ?? []).filter((i) => i.id !== this.saved!.id), { ...this.saved }] }
     const c = this.callout
     if (name !== CARD || !c || !s.test) return s
     const ran = s.test.scenarios.find((x) => x.id === TEST)?.ran_at
@@ -180,15 +192,34 @@ export class DemoReplay {
     }
   }
 
+  /** A replay asked for while a test pass uses Flow's browser, as the card's owner answers it: saved until the
+   * browser is free (one saved replay: a later ask replaces it). Null: asked as usual (start). */
+  intent(name: string, body: IntentBody): IntentAnswer | null {
+    if (body.kind !== 'replay.start' || name !== CARD || !this.busy || !this.offered || body.args.scenario !== TEST) return null
+    this.saved = { id: body.id, kind: body.kind, args: body.args, by: 'you', from: 'app', created: local(Date.now()), state: 'saved', waits: WAITS }
+    return { id: body.id, state: 'saved', waits: WAITS }
+  }
+
+  /** Takes back the saved replay; null for any other request. */
+  cancel(name: string, id: string): IntentAnswer | null {
+    if (name !== CARD || this.saved?.id !== id) return null
+    const was = this.saved.state
+    this.saved = was === 'saved' ? null : this.saved
+    return { id, state: was === 'saved' ? 'cancelled' : 'done' }
+  }
+
   /** As POST /api/tasks/<t>/replay: refused in the engine's words, or started (a replay playing is replaced). */
   start(name: string, scenario: string): { started: true } | { started: false; reason: string; message: string } {
     if (name !== CARD || (scenario !== TEST && scenario !== REFUSED.id)) return { started: false, reason: 'no_recording', message: 'This test has no recording to replay.' }
     if (scenario === REFUSED.id) return { started: false, reason: 'not_replayable', message: `Can't replay this test: ${REFUSED.why}.` }
     if (!this.offered) return { started: false, reason: 'no_browser', message: NOT_OFFERED }
-    if (this.busy) return { started: false, reason: 'busy', message: BUSY }
+    this.begin()
+    return { started: true }
+  }
+
+  private begin() {
     const now = Date.now()
     this.run = { started: local(now), at: now, tab: `demo-replay-${++this.n}`, moved: 0, end: null, yours: false }
-    return { started: true }
   }
 
   /** As POST /api/tasks/<t>/replay/stop. */
