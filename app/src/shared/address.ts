@@ -228,15 +228,46 @@ const AUTO_STEP: Partial<Record<AutoRound['status'], string>> = {
 /** The groups Flow decided alone, which you can take back before posting. */
 export const handledByFlow = (v: AddressView) => groupsOf(v).filter((g) => decided(g) && g.lead.decision?.by === 'flow')
 
-/** The section's line once Flow handles the comments: its step while a round runs, then "Handled 3 · 2 need you";
- * null before Flow's first round. */
+/** The section's line while Flow handles the comments alone: its step; null when no round runs. */
 export function autoLine(v: AddressView): string | null {
   const a = v.auto
-  if (!a) return null
-  if (a.running) return AUTO_STEP[a.status] ?? 'Flow is handling the comments'
-  const need = groupsOf(v).filter((g) => !decided(g)).length
-  return `Handled ${handledByFlow(v).length} · ${need} need${need === 1 ? 's' : ''} you`
+  return a?.running ? AUTO_STEP[a.status] ?? 'Flow is handling the comments' : null
 }
+
+/**
+ * What the comments on the person's own PR need of them (design.md section 21): one reading for the Decisions tab's
+ * section and count and the Next panel, so none says a number another does not. A group needs them while it waits on
+ * their decision (while Flow's round runs, only one it already left to them). The section shows only while something
+ * needs them: a comment to decide, or a batch they decided themselves with a fix to make or a reply to post. What Flow
+ * settled alone is a closed line under it, or, when nothing needs them, one quiet line in the Next panel.
+ */
+export interface CommentsNeed {
+  /** The groups waiting on the person's decision, in order. */
+  needs: ThreadGroup[]
+  /** The comments in those groups: what the Next panel and the Decisions tab count. */
+  comments: number
+  /** The groups Flow settled alone, which can be taken back before posting. */
+  handled: ThreadGroup[]
+  /** The comments in those groups: "Flow handled 6 comments on the PR". */
+  handledComments: number
+  /** The section shows on the Decisions tab. */
+  section: boolean
+}
+
+const commentsIn = (gs: ThreadGroup[]) => gs.reduce((n, g) => n + threadsOf(g).length, 0)
+
+export function commentsNeed(v: AddressView | null): CommentsNeed {
+  const groups = v ? groupsOf(v) : []
+  const running = v?.auto?.running ?? false
+  const needs = groups.filter((g) => !decided(g) && (!running || Boolean(g.lead.needsYou)))
+  const handled = v ? handledByFlow(v) : []
+  const yours = (t: ReviewThread) => t.decision?.by !== 'flow'
+  const ownBatch = v ? fixesToMake(v).some(yours) || postList(v).some((p) => yours(p.thread)) : false
+  return { needs, comments: commentsIn(needs), handled, handledComments: commentsIn(handled), section: needs.length > 0 || ownBatch }
+}
+
+/** The quiet line in the Next panel when no comment needs the person and Flow settled some alone. */
+export const handledLine = (n: number) => `Flow handled ${n} comment${n === 1 ? '' : 's'} on the PR`
 
 /** Where a thread is, as a person reads it: `format.ts:42`. */
 export const whereOf = (t: ReviewThread) => `${t.path.split('/').at(-1) ?? t.path}${t.line ? `:${t.line}` : ''}`

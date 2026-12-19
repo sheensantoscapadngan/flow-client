@@ -117,6 +117,10 @@ const names = (xs: string[]) => (xs.length <= 2 ? xs.join(' and ') : `${xs.slice
 /** The resolved conflicts an update waits on, over every repository. */
 export const resolvedCount = (u: BaseUpdate | null) => (u ? u.repos.reduce((n, r) => n + r.conflicts.length, 0) : 0)
 
+/** The last update, while it waits for the person's Push or Undo (bin/flow update_waiting); else null. */
+export const updateWaiting = (v: BaseView | null): BaseUpdate | null =>
+  v?.update && (v.update.state === 'waiting' || v.update.state === 'push_failed') ? v.update : null
+
 /** What the waiting update says: what Flow did, before the person pushes it or undoes it. */
 export function waitingWords(u: BaseUpdate, base: string): string {
   if (u.state === 'push_failed') return `The update from ${base} didn't push`
@@ -135,8 +139,8 @@ export function baseLine(v: BaseView | null, opts: { running?: boolean; multi?: 
   const base = baseName(v)
   const u = v.update
   if (opts.running || u?.state === 'running') return { state: 'running', text: `Bringing in ${base}…`, action: null, note: null }
-  if (u && (u.state === 'waiting' || u.state === 'push_failed'))
-    return { state: 'waiting', text: waitingWords(u, base), action: { label: 'Review', does: 'review' }, note: null }
+  const waiting = updateWaiting(v)
+  if (waiting) return { state: 'waiting', text: waitingWords(waiting, base), action: { label: 'Review', does: 'review' }, note: null }
   const rows = v.repos.filter((r) => !r.error && r.base)
   if (!rows.length) return null
   // The last try ended without bringing it in: said once under the line, until the next try.

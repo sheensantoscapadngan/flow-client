@@ -5,7 +5,8 @@
 // same in a second round (design.md section 29): you answered lead's settings question, lead wrote back, and sam's
 // review was left on an earlier commit, so View changes offers "Since sam's review"; "auto", the same after Flow
 // handled them alone (flow address --auto): it made both fixes and skipped the bot's nit, and lead's settings question
-// waits on you, since no recorded decision says why; "decided", the same with a fifth thread from sam that restates a
+// waits on you, since no recorded decision says why; "handled", the same with lead's question answered by Flow too,
+// so no comment needs you; "decided", the same with a fifth thread from sam that restates a
 // finding you dropped on the card, whose proposal is that decision (design.md "Answered once"). Posting
 // records each call on `globalThis.__flowAddressPosts`, which the e2e spec reads: the stand-in of GitHub.
 import { toAddress, toPosted, type AddressDecision, type AddressView } from '../shared/address'
@@ -96,8 +97,8 @@ export class DemoAddress {
   /** Threads you took back from Flow ("auto"). */
   private undone = new Set<string>()
   constructor(private speed: number) {
-    if (this.mode !== 'auto') return
-    for (const t of this.threads.filter((x) => x.key !== AUTO_NEEDS_YOU)) {
+    if (!this.auto) return
+    for (const t of this.threads.filter((x) => this.mode === 'handled' || x.key !== AUTO_NEEDS_YOU)) {
       this.decisions.set(t.key, { decision: t.proposal.action, note: `Flow decided alone: ${t.proposal.change || t.proposal.about}`,
         reply: t.proposal.reply, by: 'flow', ...(t.proposal.action === 'fix' ? { status: 'applied' as const } : {}) })
     }
@@ -105,6 +106,11 @@ export class DemoAddress {
 
   private get rounds() {
     return this.mode === 'rounds'
+  }
+
+  /** Flow handled the comments alone ("auto", "handled"). */
+  private get auto() {
+    return this.mode === 'auto' || this.mode === 'handled'
   }
 
   /** The card whose PR has the comments. */
@@ -136,7 +142,7 @@ export class DemoAddress {
           outdated: false, diff_hunk: t.hunk, comments: [{ author: t.who, body: t.said, url: `${PR}#discussion_r${t.key.slice(-4)}`, created: '2026-12-12T09:00:00Z' },
             ...(this.rounds && t.key === 'PRRT_kwDOa9103-59103' ? ROUND_TWO.map((c, i) => ({ ...c, url: `${PR}#discussion_r${t.key.slice(-4)}${i + 1}`, created: `2026-12-13T0${i + 9}:00:00Z` })) : [])],
           proposal: this.proposals.get(t.key), decision: d ? { decision: d.decision, note: d.note, status: d.status ?? null, by: d.by ?? null } : null,
-          needs_you: d || this.mode !== 'auto' ? null : this.undone.has(t.key) ? 'You took back what Flow decided' : t.key === AUTO_NEEDS_YOU ? AUTO_WHY : null,
+          needs_you: d || !this.auto ? null : this.undone.has(t.key) ? 'You took back what Flow decided' : t.key === AUTO_NEEDS_YOU ? AUTO_WHY : null,
           reply: d?.reply || null, posted: false, decided: t === DECIDED_THREAD && !d ? DECIDED : null }
       }),
       answered: this.threads.filter((t) => this.posted.has(t.key)).map((t) => ({ key: t.key, url: `${PR}#discussion_r${t.key.slice(-4)}`, text: this.decisions.get(t.key)?.reply ?? '' })),
@@ -146,7 +152,7 @@ export class DemoAddress {
         needs: this.mode === 'signed-out' ? [{ problem: 'gh is not signed in to GitHub.', fix: 'gh auth login' }] : []
       } : null,
       preparing: false,
-      auto: this.mode === 'auto' ? { status: 'done', running: false, reason: null } : null
+      auto: this.auto ? { status: 'done', running: false, reason: null } : null
     })
   }
 

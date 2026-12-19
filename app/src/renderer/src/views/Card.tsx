@@ -3,7 +3,7 @@
 // that have something in them, for the detail.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { chatSession, DECISION_STOPS, primaryAction, repoName, runs, secondaryAction, summarize, type Primary, type TabId, untestedNoStack } from '../../../shared/logic'
-import type { DecisionChoice, TaskStatus } from '../../../shared/types'
+import type { ActionOptions, DecisionChoice, TaskStatus } from '../../../shared/types'
 import { couldnt, offlineLine } from '../../../shared/errors'
 import { displayText } from '../../../shared/display'
 import { chatRefs } from '../../../shared/chatrefs'
@@ -40,15 +40,15 @@ import { useCardFind } from '../components/FindBar'
 import { buildBegun } from '../../../shared/built'
 import { Sheet } from '../components/behaviour/Side'
 import '../components/record/Slots'
-import '../components/address/ReviewersSaid'
+import { FlowHandledSheet, useCommentsNeed } from '../components/address/ReviewersSaid'
 import { Decisions } from '../components/record/Decisions'
 import { RecordDecision } from '../components/record/RecordDecision'
 import { canChangePlan, ChatProposalCard, ChatTools, reopenPlan } from '../components/ChatPlan'
-import { ReplanBanner, ReplanStarts } from '../components/Replan'
+import { PlanUnapprovedAsk, ReplanBanner, ReplanStarts } from '../components/Replan'
 import { ChangeWhatItDoes, type ChangeRecorded } from '../components/ChangeWhatItDoes'
 import { CHANGE_LABEL, canChangeWhatItDoes, isBuilt, onlyChangesPending, REPLAN_LABEL } from '../../../shared/change'
 import { openNewCard } from './newcard-open'
-import { REPLAN_PLACEHOLDER } from '../../../shared/replan'
+import { asksFirst, REPLAN_PLACEHOLDER, type PlanAsk } from '../../../shared/replan'
 import { TryItButton } from '../components/TryIt'
 import { TerminalButton } from '../components/Terminal'
 import { offersTry } from '../../../shared/tryit'
@@ -90,7 +90,7 @@ import { goToNextUnread } from '../components/record/ReadMark'
 import { RunGate } from '../components/RunGate'
 import { runGate } from '../../../shared/rungate'
 import { reviewerSince } from '../../../shared/rounds'
-import { baseLine, baseName, toBase } from '../../../shared/base'
+import { baseLine, baseName, toBase, updateWaiting } from '../../../shared/base'
 import { BaseLineView, BaseNote, UpdateSheet } from '../components/BaseUpdate'
 import { mod } from '../os'
 import { FailedReviews } from '../components/FailedReviews'
@@ -250,8 +250,14 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const summary = useMemo(() => (s ? summarize(s) : null), [s])
   const offer = summary ? endOffer(summary) : ({ kind: 'none' } as const)
   const readiness = useReadiness(name, offer.kind === 'open')
-  // Comments on the person's own PR waiting on them (Reviewers said, design.md section 21).
+  // Comments on the person's own PR waiting on them (Reviewers said, design.md section 21): what needs them, as the
+  // Decisions tab's section reads it once the comments were read; the inbox's count until then.
   const mine = useMinePr(s?.pr?.url)
+  const commentsNeed = useCommentsNeed(name, s)
+  const commentsLeft = commentsNeed ? commentsNeed.comments : mine?.waiting ?? 0
+  const [handledOpen, setHandledOpen] = useState(false)
+  // Finish or Open the PR asked while the plan has changes not approved: which one waits on the person's answer.
+  const [planAsk, setPlanAsk] = useState<PlanAsk | null>(null)
   // The risks and points worth raising that need the person: counted with the open decisions, as Decisions lists them.
   const choices = useOpenChoices(name, 'build', s, record)
   const choicesLeft = choices.filter((x) => x.c.stake && x.open).length
@@ -370,7 +376,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       </Page>
     )
 
-  const act = (action: (Primary & { kind: 'action' })['action']) => run(action, () => flow().action(name, action))
+  // Finish and Open the PR ask once while the plan has changes not approved (design.md section 25), never refuse.
+  const act = (action: (Primary & { kind: 'action' })['action'], opts?: ActionOptions) =>
+    !opts?.anyway && asksFirst(s, action) ? (setPlanAsk(action), Promise.resolve(false)) : run(action, () => flow().action(name, action, opts))
   const pr = toPrDetails(s.pr)
   // A card across repositories (design.md section 20): a chip per repository, and a row each in its PR details.
   const repos = toCardRepos(s.repos)
@@ -531,7 +539,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     notFollowed: notFollowed.map(({ d, f }) => ({ id: d.id, title: displayText(d.chosen ?? d.title), instead: f.instead ? displayText(f.instead) : null })),
     open: opened ? decisionsOpen(opened, choicesLeft) : (record?.summary.open ?? 0) + choicesLeft,
     conflicts: opened ? conflictsOpen(opened) : record?.summary.conflicts ?? 0,
-    comments: mine?.waiting ?? 0,
+    comments: commentsLeft,
+    handled: commentsNeed && !commentsNeed.section ? commentsNeed.handledComments : 0,
     merge: offer.kind === 'open' && readiness.ready ? { ready: readiness.ready.ready, why: readiness.ready.why } : null,
     closed: offer.kind === 'closed' ? offer.state : null,
     settingUp,
@@ -586,6 +595,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     if (a.kind === 'plan') return setReadPlan(true)
     if (a.kind === 'signin') return setSigningIn(a.tool)
     if (a.kind === 'base') return setBaseOpen(true)
+    if (a.kind === 'comments') return setHandledOpen(true)
     if (a.kind === 'keep') return void run('keep-plan', () => flow().action(name, 'keep-plan'))
     if (a.kind === 'newcard') return newCard(a.text, a.decision)
     if (a.kind === 'step') return (pick('behaviour'), step.show())
@@ -631,7 +641,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     <>
       {session !== DRAFT_SESSION && (
         <RecordDecision task={name} session={session} onRecorded={refresh} className="mb-2"
-          chatProposal={(p, done) => <ChatProposalCard task={name} session={session} p={p} done={done} onChanged={refresh} base={baseName(base)}
+          chatProposal={(p, done) => <ChatProposalCard task={name} session={session} p={p} done={done} onChanged={refresh} base={baseName(base)} waiting={updateWaiting(base)}
             built={isBuilt(s) && engine.has('changeWhatItDoes')} onChangeRecorded={(c) => void afterChange(c)} />} />
       )}
       {changeBox}
@@ -773,9 +783,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       )}
 
       <TabRow
-        // The comments waiting on the PR are the Next panel's count alone: the tab does not repeat it (QA fresh P6).
-        tabs={TABS.filter((t) => visible.has(t.id)).map((t) => ({ ...t, testid: `tab-${t.id}`, count: ended ? 0 : opened ? tabCount(opened, t.id, choicesLeft)
-          : t.id === 'decisions' ? blocking + (record?.summary.open ?? 0) + choicesLeft + planReviewLeft : 0,
+        // The comments on the PR that need the person are answered on Decisions: counted there, as the Next panel says.
+        tabs={TABS.filter((t) => visible.has(t.id)).map((t) => ({ ...t, testid: `tab-${t.id}`, count: ended ? 0 : (t.id === 'decisions' ? commentsLeft : 0)
+          + (opened ? tabCount(opened, t.id, choicesLeft) : t.id === 'decisions' ? blocking + (record?.summary.open ?? 0) + choicesLeft + planReviewLeft : 0),
           // What is not read yet, quietly (design.md section 28).
           unread: t.id === 'behaviour' ? reading?.behaviours.unread.length : t.id === 'decisions' ? reading?.decisions.unread.length
             : t.id === 'built' ? reading?.built.unread.length : 0 }))}
@@ -881,6 +891,12 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         onPush={() => void baseAct('push')} onUndo={() => void baseAct('undo')}
         onFindings={() => (setBaseOpen(false), pick('decisions'))} />
     )}
+    {planAsk && (
+      <PlanUnapprovedAsk onCancel={() => setPlanAsk(null)}
+        onAnyway={() => (setPlanAsk(null), void act(planAsk, { anyway: true }))}
+        onApprove={() => (setPlanAsk(null), void act('approve'))} />
+    )}
+    {handledOpen && <FlowHandledSheet task={name} onClose={() => setHandledOpen(false)} />}
     {readPr && <PrSheet d={pr} repos={repos} multi={multi} sub={title} onClose={() => setReadPr(false)} />}
     {changes && <Changes task={name} own={repos.find((r) => r.primary)?.name} onClose={() => setChanges(false)} round={reviewerSince(pr?.reviews ?? [], s.pr?.head_sha)} />}
     {flowLog && (

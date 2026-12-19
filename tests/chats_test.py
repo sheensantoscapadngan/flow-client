@@ -237,16 +237,21 @@ def card_test():
           "flow home serves a chat's file from its own folder only: no climbing out, no link out, no other chat's")
 
     closed = e.json("chat", "c1", "--close", "--json")
-    r = e.run("chat", "c1", "--turn", "--message", "more", expect=1)
-    check(closed.get("closed") is True and "closed" in r.stderr, "a closed chat takes no turn until it is reopened")
-    check(e.json("chat", "--list", "--json")["chats"][0]["closed"], "a closed chat stays listed")
-    check(e.json("chat", "c1", "--reopen", "--json").get("closed") is False, "and it can be reopened")
+    check(closed.get("closed") is True and e.json("chat", "--list", "--json")["chats"][0]["closed"],
+          "a closed chat stays listed")
+    turns = e.json("chat", "c1", "--json")["turns"]
+    e.run("chat", "c1", "--turn", "--message", "more")
+    after = e.json("chat", "c1", "--json")
+    check(after["closed"] is False and after["turns"] == turns + 1 and prompts(e, "chat")[-1]["prompt"] == "more",
+          "sending to a closed chat reopens it and sends the message, never refused (0.4.3)")
+    e.json("chat", "c1", "--close", "--json")
+    check(e.json("chat", "c1", "--reopen", "--json").get("closed") is False, "and it can be reopened by itself")
     renamed = e.json("chat", "c1", "--rename", "Negatives", "--json")
     check(renamed.get("title") == "Negatives", "a chat can be renamed")
 
     draft = e.json("record", "--draft", "TEST-80", "--session", "chat:c1", "--json", env={"FAKE_DRAFT": "decision"})
     check(draft.get("conversation") == "chat-%s" % sid and draft.get("proposals")
-          and draft["proposals"][0]["quote"] == "thanks",
+          and draft["proposals"][0]["quote"] == "more",
           "the record is drafted from a chat as from the main chat (chat:<id>)")
     check(e.run("record", "--draft", "TEST-80", "--session", "chat:c9", "--json", expect=1).returncode == 1,
           "an unknown chat has nothing to draft from")
@@ -274,6 +279,11 @@ def card_test():
     for path, want in (("/api/tasks/TEST-80/chats/c2/close", True), ("/api/tasks/TEST-80/chats/c2/reopen", False)):
         code, got = api.route("POST", path, {}, {})
         check(code == 200 and got["closed"] is want, "POST %s" % path.rsplit("/", 1)[1])
+    api.route("POST", "/api/tasks/TEST-80/chats/c2/close", {}, {})
+    code, lines = stream(api, "/api/tasks/TEST-80/chats/c2/turn", {"message": "and a list of one?"})
+    _, got = api.route("GET", "/api/tasks/TEST-80/chats/c2", {}, None)
+    check(code == 200 and events(lines, "exit")[-1]["code"] == 0 and not got["chat"]["closed"]
+          and got["chat"]["turns"] == 2, "POST /chats/<id>/turn on a closed chat reopens it and sends, no 409")
     code, got = api.route("POST", "/api/tasks/TEST-80/chats/c2/rename", {}, {"title": "Empty lists"})
     check(code == 200 and got["title"] == "Empty lists", "POST /chats/<id>/rename")
     check(refused(api, "POST", "/api/tasks/TEST-80/chats/c9/turn", {"message": "x"})[0] == 404
@@ -681,7 +691,10 @@ def repo_test():
     check(code == 200 and got["title"] == "Averages", "POST /api/chats/<id>/rename")
     code, got = api.route("POST", "/api/chats/%s/close" % cid, {}, {})
     check(code == 200 and got["closed"], "POST /api/chats/<id>/close")
-    check(refused(api, "POST", "/api/chats/%s/turn" % cid, {"message": "x"})[0] == 409, "a closed chat takes no turn")
+    code, lines = stream(api, "/api/chats/%s/turn" % cid, {"message": "one more thing"})
+    check(code == 200 and events(lines, "exit")[-1]["code"] == 0 and not e.json("repo-chat", cid, "--json")["closed"],
+          "a message to a closed chat reopens it and is sent, no 409 (0.4.3)")
+    api.route("POST", "/api/chats/%s/close" % cid, {}, {})
     code, got = api.route("POST", "/api/chats/%s/reopen" % cid, {}, {})
     check(code == 200 and not got["closed"], "POST /api/chats/<id>/reopen")
 

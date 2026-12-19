@@ -233,10 +233,12 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
       <div className="flex min-h-0 flex-1 flex-col">
       <BrowserSplit layout={opened ? pane.layout : 'closed'} ratio={pane.ratio} onLayout={pane.set} pane={<ChatPane chat={key} />}>
       <div className="flex h-full min-h-0 flex-col">
+      {/* A closed chat is put away, never locked: sending a message reopens it (bin/flow repo_chat_turn). */}
       <Chat task={chat.id} session="repo" bare autoFocus={!chat.turns && !chat.closed}
-        closed={chat.closed ? 'This chat is closed. Reopen it to keep talking.' : undefined}
         empty={REPO_CHAT_EMPTY}
-        aboveComposer={proposal && !snap.running ? (
+        aboveComposer={chat.closed ? (
+          <p className="m-0 mb-2 text-[12px] text-muted" data-testid="chat-closed">This chat is closed. Sending a message reopens it.</p>
+        ) : proposal && !snap.running ? (
           <div className="mb-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border border-border bg-surface px-3 py-2.5" data-testid="chat-ready">
             <ProposalIcon className="size-3.5 flex-none text-muted" aria-hidden />
             <div className="min-w-0 flex-1 text-[13px] leading-5">

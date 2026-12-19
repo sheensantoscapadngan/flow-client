@@ -151,6 +151,10 @@ describe('the Next panel', () => {
     expect(comments.state).toBe('needs_you')
     expect(comments.says).toBe('3 new comments on your pull request.')
     expect(comments.primary).toMatchObject({ label: 'Address them', tab: 'decisions' })
+    // None needs you and Flow handled some alone: one quiet line that shows them, and the panel goes on as before.
+    const handled = nextView(s, { handled: 6, merge: { ready: true, why: null } })
+    expect(handled.primary).toEqual({ kind: 'merge', label: 'Merge' })
+    expect(handled.notes).toContainEqual({ text: 'Flow handled 6 comments on the PR', act: { kind: 'comments', label: 'Show' } })
     expect(nextView(s, { closed: 'merged' }).primary).toEqual({ kind: 'clean', label: 'Clean up' })
   })
 

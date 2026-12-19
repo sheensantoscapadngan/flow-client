@@ -26,7 +26,7 @@ export class ChatDemo {
   constructor(private speed = 1) {}
 
   /** reopen-plan and keep-plan, and approve while the plan is open; true when it was one of these. */
-  action(name: string, action: ActionName, s: TaskStatus): boolean {
+  action(name: string, action: ActionName, s: TaskStatus, anyway = false): boolean {
     const open = this.replans.get(name)
     if (action === 'reopen-plan') {
       if (open) throw new Error('the plan is already open to change; approve the new plan, or keep the old one')
@@ -45,8 +45,11 @@ export class ChatDemo {
       this.replans.delete(name)
       return true
     }
-    if (open && ['run', 'test', 'finish'].includes(action))
+    if (open && action === 'run')
       throw new Error('the plan is open to change, so this waits: approve the new plan, or keep the old one')
+    // Finishing and opening the PR ask once while the plan has changes not approved (bin/flow ask_while_replanning).
+    if (open?.changed && ['finish', 'pr', 'pr-now'].includes(action) && !anyway)
+      throw new Error("The plan has changes you haven't approved. To go on with what's built, run `flow pr --anyway`; to approve the plan first, run `flow approve`.")
     return false
   }
 

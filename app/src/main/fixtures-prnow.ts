@@ -1,12 +1,14 @@
 // Open the PR now on the demo data (design.md section 24): FLOW_APP_DEMO_PR_NOW=1 adds the built card "Export orders as
 // CSV", for the shop acme, its reviews still running and a checked finding undecided. Open the PR now opens a normal
 // PR in a moment; the reviews carry on beside it with one quiet line, then their findings arrive on the card, to decide,
-// with nothing stopped or counted. As bin/flow cmd_pr_now and `pr_now` in the status say it. All of it invented.
+// with nothing stopped or counted. As bin/flow cmd_pr_now and `pr_now` in the status say it. FLOW_APP_DEMO_PR_NOW=replan:
+// the same card with its plan open to change and changed since it was approved, so Open the PR now asks first (Open it
+// anyway, or Approve the plan first, as bin/flow ask_while_replanning). All of it invented.
 import type { ActionName, Finding, TaskStatus } from '../shared/types'
 
 /** The demo card FLOW_APP_DEMO_PR_NOW=1 adds. */
 export const PR_NOW_CARD = { name: 'orders-csv-early', title: 'Export orders as CSV' }
-export const prNowCardOn = (): boolean => process.env.FLOW_APP_DEMO_PR_NOW === '1'
+export const prNowCardOn = (): boolean => ['1', 'replan'].includes(process.env.FLOW_APP_DEMO_PR_NOW ?? '')
 
 const URL = 'https://github.com/acme/shop/pull/42'
 const RUNNING = ['review-impact', 'review-robustness']
@@ -39,6 +41,8 @@ type Step = 'running' | 'opening' | 'opened' | 'settled'
 export class DemoPrNow {
   private step: Step = 'running'
   private opened: string | null = null
+  /** The plan open to change, with changes not approved ("replan"); approving it closes it. */
+  private replan = process.env.FLOW_APP_DEMO_PR_NOW === 'replan'
 
   constructor(private speed = 1) {}
 
@@ -72,15 +76,23 @@ export class DemoPrNow {
         : { action: 'run', why: 'reviews to run: review-impact, review-robustness', state: 'running' },
       reached: { stage: open ? 'in_review' : 'discussion' },
       pr: open ? { ...(s.pr ?? {}), url: URL, number: 42, title: 'feat(orders): export orders as CSV', state: 'OPEN' } : s.pr,
+      replan: this.replan ? { open: true, at: '2026-12-18T09:00:00', why: null, changed: true } : s.replan,
       pr_now: open
         ? { left: [], running: settled ? [] : ['reviews'], waiting: null, opened: this.opened, url: URL, from: 'discussion' }
         : { left: this.step === 'opening' ? [] : left, running: ['reviews'], waiting: null, opened: null, url: null, from: null }
     } as TaskStatus
   }
 
-  /** Open the PR now: true when it was this card's. */
-  action(name: string, action: ActionName): boolean {
+  /** Open the PR now: true when it was this card's. With the plan changed and not approved, it asks first unless
+   * `anyway`; Approve closes the plan. */
+  action(name: string, action: ActionName, anyway = false): boolean {
+    if (this.has(name) && action === 'approve' && this.replan) {
+      this.replan = false
+      return true
+    }
     if (!this.has(name) || action !== 'pr-now') return false
+    if (this.replan && !anyway)
+      throw new Error("The plan has changes you haven't approved. To go on with what's built, run `flow pr --now --anyway`; to approve the plan first, run `flow approve`.")
     if (this.step !== 'running') throw new Error('the pull request is already open')
     this.step = 'opening'
     // Not scaled below a moment: the card's poll has to see it opening. The reviews then run on for a while.

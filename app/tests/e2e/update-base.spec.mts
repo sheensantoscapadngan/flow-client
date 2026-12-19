@@ -1,8 +1,8 @@
 // Up to date with main (design.md section 36), on the demo data's stand-in engine (src/main/fixtures-base.ts): the
 // quiet line by the PR says how the branch stands against main; Update brings a clean merge in by itself; Resolve
 // has Flow resolve the conflicts and wait, with each file it resolved in plain words, its code behind Details, and
-// Push or Undo; and asking in the chat offers the update in one click. Views go to docs/ux/update-base-*.png in light
-// and dark.
+// Push or Undo; and asking in the chat offers the update in one click, or, while the last update waits for the person,
+// Push it and Undo it in its place (never a refusal). Views go to docs/ux/update-base-*.png in light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -135,4 +135,24 @@ test('asked in the chat: Flow offers the update in one click', async () => {
   await card.getByTestId('update-base').click()
   await expect(card).toHaveCount(0)
   await expect(line()).toHaveAttribute('data-state', /running|waiting/, { timeout: 5_000 })
+})
+
+test('asked again while that update waits: Push it and Undo it in its place, never a refusal', async () => {
+  await expect(line()).toHaveAttribute('data-state', 'waiting', { timeout: 10_000 })
+  await page.getByTestId('composer-input').fill('Can you update this against main again?')
+  await page.getByTestId('composer-input').press('Enter')
+  const card = page.getByTestId('chat-proposal').filter({ has: page.getByTestId('update-base-waiting') })
+  await expect(card).toBeVisible({ timeout: 15_000 })
+  await expect(card.getByTestId('chat-proposal-main')).toHaveText('The last update from main is waiting for you')
+  await expect(card.getByTestId('update-base-waiting')).toHaveText('Flow resolved 2 conflicts with main. Push it or undo it, then bring in main again if you need to.')
+  await expect(card.getByTestId('update-base-push')).toHaveText(/^(Push|Keep) it$/)
+  await expect(card.getByTestId('update-base')).toHaveCount(0)
+  await shot('chat-waiting')
+  // Undo it asks once, then the branch is back and Update is offered again, in the same place.
+  await card.getByTestId('update-base-undo').click()
+  await page.getByTestId('confirm-base-undo').getByRole('button', { name: 'Undo' }).click()
+  await expect(line()).toHaveAttribute('data-state', 'conflicts', { timeout: 5_000 })
+  const again = page.getByTestId('chat-proposal').filter({ has: page.getByTestId('update-base') })
+  await expect(again).toContainText('Bring this change up to date with main?')
+  await expect(page.getByTestId('toast')).toHaveCount(0)
 })
