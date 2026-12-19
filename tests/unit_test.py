@@ -1035,6 +1035,7 @@ def doc_part_failure_test():
         b = flow.DocBuilder.__new__(flow.DocBuilder)
         b.t, b.verbose, b.error, b.warning, b.stopped, b.failed, b.edit_dir = None, False, None, None, None, {}, None
         b.check_scope, b.outline, b.dir, b.sessions, b.started, b.steps = {}, outline, folder, {}, {}, []
+        b.began = {}
         # The person's own run on code with no version before it: nothing to give way to, nothing carried.
         b.force, b.auto, b.yielded, b.code, b.carried = False, False, None, None, False
         b.prompt = lambda body: body
@@ -1502,6 +1503,28 @@ def attach_scenarios_test():
     shown, _ = flow.attach_scenarios([other, twin, t10], [t10])
     check(sorted(f["id"] for f in shown) == ["BUG-4", "BUG-5", "TEST-10"],
           "a scenario at a line two findings share, named by neither, stays a finding of its own")
+
+    print("== a confirmation never takes the test a later pass numbered the same")
+    # The confirmation of SEC-1 named T4 at 09:30, when T4 was the escaping test; a pass at 10:00 numbered every test
+    # anew, and T4 is now an unrelated failing test elsewhere.
+    registry = {"items": {"T4": {"id": "T4", "name": "Paging past the end", "since": "2026-12-19T10:00:00",
+                                 "epoch": 2},
+                          "T1": {"id": "T1", "name": "search", "since": "2026-12-19T09:00:00", "epoch": 1},
+                          "T2": {"id": "T2", "name": "paging", "since": "2026-12-19T09:00:00", "epoch": 1}}}
+    t4_now = test(4, "T4", "src/pager.js", 12, "Paging past the end")
+    old_sec = dict(sec, confirmed_at="2026-12-19T09:30:00")
+    shown, _ = flow.attach_scenarios([old_sec, t4_now], [t4_now], registry)
+    check(sorted(f["id"] for f in shown) == ["SEC-1", "TEST-4"] and not shown[0].get("scenarios"),
+          "a test whose id took another meaning after the confirmation named it stays a finding of its own")
+    later = dict(sec, file="src/elsewhere.js", confirmed_at="2026-12-19T10:30:00",
+                 confirmation_evidence="valid. Test T9 saw it too.", confirmation_scenarios=["T4"])
+    shown, _ = flow.attach_scenarios([later, t4_now], [t4_now], registry)
+    check([f["id"] for f in shown] == ["SEC-1"] and shown[0]["scenarios"][0]["id"] == "T4",
+          "a confirmation's structured link, made after the id's meaning began, takes the test wherever it is")
+    worded = dict(bug, confirmed_at="2026-12-19T10:30:00", confirmation_scenarios=[])
+    shown, _ = flow.attach_scenarios([worded, t1, t2], [t1, t2], registry)
+    check(sorted(f["id"] for f in shown) == ["BUG-2", "TEST-2"] and [x["id"] for x in shown[0]["scenarios"]] == ["T1"],
+          "with a structured link, the words of its evidence name no test (T2 stays apart); the same place still does")
 
 
 def fold_repeats_test():

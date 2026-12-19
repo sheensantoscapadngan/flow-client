@@ -58,6 +58,12 @@ the failure you traced differs from the one it described (who hits it, when, and
 user reads the failure scenario first, before any code, so it states what you confirmed, not what the
 review guessed.
 
+When your prompt names the end-to-end test report, give each `valid` or `unsure` candidate its
+`scenarios` too: the ids of the report's failing scenarios that show this very problem, the ones one
+fix would make pass (`["T5"]`), or `[]` when none does. Flow shows such a test under the finding
+instead of as a second finding about the same problem, from this list alone, so name the tests here
+rather than only in the evidence.
+
 Give each of them a `title` too: the short form of its failure scenario, at most about 80 characters,
 making the same point about the same people and the same action, so the title a person scans and the
 line they read when they open it never differ. Both are statements; neither is a question. For a

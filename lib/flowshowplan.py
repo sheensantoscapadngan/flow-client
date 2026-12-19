@@ -205,27 +205,34 @@ def keep_answer(task_dir, question, answer, rows, at):
 
 
 def link(task_dir, rows, entries):
-    """Links each row of a `use` or `check` entry to its test, under the row's words (`linked` counts them)."""
+    """Links each row of a `use` or `check` entry to its test, under the row's words (`linked` counts them), with when
+    the link was made: it names the test its id meant then."""
     data = load(task_dir)
     for e in entries:
         for r in e["rows"]:
             if r in rows:
-                data["links"][r] = {"key": row_key(rows[r]), "scenario": e["scenario"], "check": e.get("what")}
+                data["links"][r] = {"key": row_key(rows[r]), "scenario": e["scenario"], "check": e.get("what"),
+                                    "at": flowscenarios.now()}
     save(task_dir, data)
 
 
 def linked(task_dir, behaviours, report):
-    """{scenario id: [row ids]}: the tests a show run found already show a row, while the row's words are the same and
-    the test is in the report; one linked by a check counts once a run of it reported that check. Reads a file only."""
+    """{scenario id: [row ids]}: the tests a show run found already show a row, while the row's words are the same,
+    the test is in the report and its id still means the test it meant when the link was made (lib/flowscenarios.py
+    link_holds; a link from before links kept their time holds only when the row's words are about that test); one
+    linked by a check counts once a run of it reported that check. Reads files only."""
     links = load(task_dir)["links"]
     if not links:
         return {}
+    reg = flowscenarios.registry(task_dir)
     by_id = {str(b.get("id")): b for b in behaviours if isinstance(b, dict)}
     ran = {str(s.get("id")): s for s in report if isinstance(s, dict)}
     out = {}
     for bid, ln in links.items():
         b, sc = by_id.get(bid), ran.get(str((ln or {}).get("scenario")))
         if not b or not sc or ln.get("key") != row_key(b):
+            continue
+        if not flowscenarios.holding(reg, [sc["id"]], ln.get("at"), b.get("statement"), report, unknown=True):
             continue
         if ln.get("check") and not any(_norm(c.get("what") if isinstance(c, dict) else c) == _norm(ln["check"])
                                        for c in sc.get("checks") or []):

@@ -435,8 +435,6 @@ short and concrete:
   A PR under review has no criteria, so `proves` stays empty there, except on a scenario the person
   added, which copies its own; the walkthrough then links each scenario to what it showed, from its
   name, `did`, `actual`, checks and screenshots, so write those to say what the scenario showed.
-  Flow links each criterion to the scenarios that prove it, so keep a scenario's ID for the same
-  scenario on every rerun.
 - `decisions` (only when your prompt lists decisions' expectations): the ids of the expectations the
   scenario shows (`["plan:Q1/E1"]`). A failing scenario fails each expectation it lists.
 - `apps` (a change that spans repositories only; your prompt names them): the repositories whose apps the
@@ -494,6 +492,12 @@ Every scenario ID from the plan must appear. `result` is `pass`, `fail`, `needs-
 said to skip) `untestable`. Scenarios
 you added yourself use IDs X1, X2, ...; scenarios the person added keep their own (H1, H2, ...).
 
+**An id names one scenario for good.** Everything Flow shows links to a scenario by its id: the walkthrough's rows,
+the findings it explains, the pictures. So an id is the scenario's name, not its place in this pass's list. When
+your prompt lists the scenarios the card already has, a scenario that tests the same thing keeps its id, on every
+pass and however you word it now; a new one takes the next free id of its letter; and an id is never given to
+another scenario, not even one the card dropped. Never number the list afresh.
+
 In a pass with no stack, also give `has_app` beside `scenarios`: `false` when the repository has no app a person
 could start and try (a library, an SDK, a collection of tools), so flow stops offering to set one up for it, and
 `true` otherwise.
@@ -516,7 +520,8 @@ The code has settled: this is the one end-to-end pass, at the end of `flow run` 
 when the user runs `flow test`. Do not edit the change's code. Your prompt names either the approved
 plan (the user's own build) or `pr-context.md` (a PR or branch under review).
 
-1. **Build the scenarios,** with IDs T1, T2, ...:
+1. **Build the scenarios,** with IDs T1, T2, ... (one the card already has keeps its id: "An id names one scenario
+   for good" above):
    - **What the change is for.** With a plan, every scenario in its test scenarios, under the plan's
      IDs; the ones you add use X1, X2, ... as below. Without one, the verification steps in `pr-context.md`. When the description has none,
      or they are thin, work the scenarios out yourself from the diff, the stated intent, and the code:

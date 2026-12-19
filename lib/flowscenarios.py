@@ -928,16 +928,6 @@ REPORT_BLOCK = re.compile(r"^```json[^\n]*\n(.*?)\n```", re.S | re.M)
 SCENARIO_KINDS = ("change", "existing")
 
 
-def _carry():
-    import flowcarry
-    if "scenario" not in flowcarry.KINDS:
-        # Two scenarios are the same one when their names, with what they did, are alike enough for a match at the
-        # same spot (tier b): the id is the spot.
-        flowcarry.register("scenario", lambda x: [" ".join(str(x.get(k) or "") for k in ("name", "did")).strip()],
-                           key=lambda x: None, anchor=lambda e, x, ctx: ("near", 0), weak=False)
-    return flowcarry
-
-
 def report_scenarios(path):
     """The scenarios of a test report (its last JSON block), or [] when there is none."""
     try:
@@ -1027,24 +1017,27 @@ def registry(task_dir):
 
 
 def same_scenario(entry, sc):
-    """Whether a reported scenario is the one a registry entry is: the same name, or its name and what it did alike
-    enough (lib/flowcarry.py tier b)."""
-    fc = _carry()
-    if fc.same_words(entry.get("name")) and fc.same_words(entry.get("name")) == fc.same_words(sc.get("name")):
+    """Whether a reported scenario is the one a registry entry is: the same name, or, reworded, names alike enough for
+    a match further along (lib/flowcarry.py tier b's far bar) and alike with what each did (its near bar). Strict on
+    purpose: scenarios of one change share its words ("order", "search"), and calling two of them the same would
+    show one's picture under the other's rows, where calling them different only drops a link."""
+    import flowcarry as fc
+    name, was = _text(sc.get("name"), REGISTRY_TEXT), entry.get("name") or ""
+    if fc.same_words(was) and fc.same_words(was) == fc.same_words(name):
         return True
-    earlier = {"name": entry.get("name"), "did": entry.get("did")}
-    now = {"name": _text(sc.get("name"), REGISTRY_TEXT), "did": _text(sc.get("did"), REGISTRY_TEXT)}
-    found = fc.pair("scenario", earlier, now)
-    return bool(found) and found["tier"] == fc.CARRIED
+    whole = lambda x, did: "%s. %s" % (x, did or "")  # noqa: E731
+    return fc.similarity(was, name) >= fc.SIMILAR_FAR and fc.similarity(
+        whole(was, entry.get("did")), whole(name, _text(sc.get("did"), REGISTRY_TEXT))) >= fc.SIMILAR_NEAR
 
 
-def record(task_dir, scenarios, at=None, fixed=(), full=False, before=None):
+def record(task_dir, scenarios, at=None, fixed=(), full=False, before=None, began=None):
     """Keeps what each id of an accepted test report means (`scenarios`, its list) in scenarios.json, and returns the
     ids whose meaning changed: [{"id", "was", "now", "epoch"}]. `at` is when the report was accepted (now); `fixed`,
     the ids the card owns outright (the plan's scenarios; the person's H ids always are). `full`: the pass ran every
     scenario, so an id it no longer reports is retired (never given to another scenario). `before` is the registry
     as it was before this report replaced the last one (registry(), read then, seeded from the last report on a card
-    from before the registry); else it is read now."""
+    from before the registry); else it is read now. `began`: when the pass that wrote it started, kept on an id that
+    takes another meaning, since a recording named after it is of that meaning from then (media_holds)."""
     reg = before if isinstance(before, dict) else registry(task_dir)
     items = {k: {f: v for f, v in e.items() if f != "id"} for k, e in (reg.get("items") or {}).items()}
     at = at or now()
@@ -1067,7 +1060,7 @@ def record(task_dir, scenarios, at=None, fixed=(), full=False, before=None):
             kept["kind"] = kept["kind"] or was.get("kind")
             items[sid] = kept
             continue
-        items[sid] = _entry(sc, at, epoch=int(was.get("epoch") or 1) + 1)
+        items[sid] = dict(_entry(sc, at, epoch=int(was.get("epoch") or 1) + 1), **({"began": began} if began else {}))
         changed.append({"id": sid, "was": was.get("name") or "", "now": items[sid]["name"],
                         "epoch": items[sid]["epoch"]})
     if full:
@@ -1118,22 +1111,73 @@ def link_holds(scenario, made_at, text=None, about=None):
     return bool(scenario.get("seeded")) and trusted_link(text, scenario.get("id"), about)
 
 
-def holding(reg, ids, made_at, text=None, report=()):
+def media_holds(scenario, made_at):
+    """Whether a recording or picture named after a scenario's id (test-videos/T3.mp4), made at `made_at`, is of the
+    scenario the id means now: made once the pass that gave the id its meaning had started (`began`), or the id has
+    had one meaning all along."""
+    if not isinstance(scenario, dict) or scenario.get("fixed") or int(scenario.get("epoch") or 1) <= 1:
+        return True
+    began, made = when(scenario.get("began") or scenario.get("since")), when(made_at)
+    return began is None or (made is not None and made >= began)
+
+
+def holding(reg, ids, made_at, text=None, report=(), unknown=False):
     """The ids among `ids` whose link, made at `made_at` by an item saying `text`, still holds (link_holds), in order,
-    each once. Ids not in the registry are dropped too: no test pass reported them."""
+    each once. Ids not in the registry are dropped too (no test pass reported them), unless `unknown` keeps them."""
     items = (reg or {}).get("items") or {}
     about = None
     out = []
     for sid in ids or ():
         sid = str(sid)
         entry = items.get(sid)
-        if sid in out or entry is None:
+        if sid in out or (entry is None and not unknown):
+            continue
+        if entry is None:
+            out.append(sid)
             continue
         if entry.get("seeded") and not entry.get("fixed") and about is None:
             about = corpus(reg, report)
         if link_holds(entry, made_at, text, about):
             out.append(sid)
     return out
+
+
+# The words of a walkthrough item that say what it is about, for the word check of a link from before the registry.
+ITEM_WORDS = ("title", "statement", "situation", "after", "what", "step", "state", "where", "shows", "text", "name",
+              "screen", "journey", "surface")
+
+
+def item_text(item):
+    """What a walkthrough item says, in one line (ITEM_WORDS), for trusted_link."""
+    return ". ".join(str(item[k]) for k in ITEM_WORDS if isinstance(item.get(k), str) and item[k].strip())
+
+
+def checked_block(block, reg, made_at, report=()):
+    """A walkthrough part's JSON block (or any of its items) with every link to a test scenario that no longer holds
+    taken out (holding: made at `made_at`, the part's `written`): an item's `scenarios`, a rule's
+    `evidence.scenarios`, and a wait's or state's `scenario` (then null). Ids the registry does not know stay: no
+    pass has given them a meaning to lose. Changes the block in place and returns it."""
+    def walk(x):
+        if isinstance(x, list):
+            for v in x:
+                walk(v)
+            return
+        if not isinstance(x, dict):
+            return
+        text = item_text(x)
+        if isinstance(x.get("scenarios"), list):
+            x["scenarios"] = holding(reg, x["scenarios"], made_at, text, report, unknown=True)
+        ev = x.get("evidence")
+        if isinstance(ev, dict) and isinstance(ev.get("scenarios"), list):
+            ev["scenarios"] = holding(reg, ev["scenarios"], made_at, text, report, unknown=True)
+        if isinstance(x.get("scenario"), (str, int)) and str(x["scenario"]).strip() \
+                and not holding(reg, [x["scenario"]], made_at, text, report, unknown=True):
+            x["scenario"] = None
+        for k, v in x.items():
+            if k != "evidence" and isinstance(v, (list, dict)):
+                walk(v)
+    walk(block)
+    return block
 
 
 def registry_lines(task_dir):

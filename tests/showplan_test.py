@@ -136,6 +136,17 @@ def links_unit_test():
     check(fp.linked(d, reworded, REPORT) == {} and fp.linked(d, behaviours, REPORT[1:]) == {},
           "a link holds while the row's words and the test are the same")
     check(fp.linked(TMP / "none", behaviours, REPORT) == {}, "no file, no links")
+    # A later pass numbered every test anew: T1 now names another test, so the link made against the old T1 is dropped.
+    check(all(isinstance(ln.get("at"), str) for ln in fp.load(d)["links"].values()), "each link keeps when it was made")
+    fs = fp.flowscenarios
+    fs.record(d, [dict(REPORT[0], name="Refund an order twice", did="opened an order, refunded it twice")],
+              at="2000-01-01T00:00:00")
+    check(fp.linked(d, behaviours, REPORT) == {"T1": ["FC1"]}, "a link made after the test's id took its meaning holds")
+    fs.record(d, [dict(REPORT[0], name="Refund an order twice", did="opened an order, refunded it twice")],
+              at="2999-01-01T00:00:00", before={"items": {"T1": dict(REPORT[0], since="2000-01-01T00:00:00",
+                                                                     epoch=1)}})
+    check(fs.registry(d)["items"]["T1"]["epoch"] == 2 and fp.linked(d, behaviours, REPORT) == {},
+          "a link made before the test's id took another meaning no longer counts")
 
 
 def found_unit_test():

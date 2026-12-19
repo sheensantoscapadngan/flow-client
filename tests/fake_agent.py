@@ -39,7 +39,7 @@ the browser always does; FAKE_TURN_SAYS adds its words to a turn's reply (not to
 FAKE_TURN_SAYS_AGAIN), and each turn notes how many findings checks had started by then (turn-confirms). FAKE_CONFIRM_UNTIL=<file>
 holds the findings check until that file exists.
 FAKE_TEST_SAYS=1 makes the test pass say each result in its own output ("T1 passed."), as a tester that skips the
-progress file does.
+progress file does. FAKE_TEST_NAMES gives the test pass's scenarios other names, as JSON ({"T1": "empty"}).
 FAKE_DOC_ITEMS=1 makes the walkthrough's Worth raising list points and its revised chapter carry Disputed notes.
 FAKE_RISKS names a JSON file {md, block}: the walkthrough's Risks part is that table and JSON block, and its prompt is
 kept in the counter dir (doc-risk-prompt).
@@ -1504,6 +1504,9 @@ def fake_claude():
             {"id": "T2", "name": "empty", "result": os.environ.get("FAKE_T2", "pass"), "note": os.environ.get("FAKE_T2_NOTE", "returned NaN"),
              "file": "calc.js", "line": 2, "steps": [{"name": "open it with no numbers", "ms": None}],
              "states_seen": ["empty"]}])
+        # FAKE_TEST_NAMES: other names for the scenarios, as JSON (`{"T1": "empty"}`): a pass that numbered them anew.
+        for sc in scenarios:
+            sc["name"] = json.loads(os.environ.get("FAKE_TEST_NAMES") or "{}").get(sc["id"], sc["name"])
         # FAKE_T2_FIELDS: more fields for T2, as JSON (`{"proves": ["A1"], "by": "you"}`).
         for sc in scenarios:
             if sc["id"] == "T2":

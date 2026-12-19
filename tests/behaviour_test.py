@@ -722,6 +722,20 @@ def feel_outcomes_test():
     check(flow.section_data("feel", {"part": "feel", "waits": [dict(passing)]}, []) == {"part": "feel", "waits": [passing]}
           and flow.section_data("feel", {"part": "feel", "waits": "junk"}, [], tests) == {"part": "feel", "waits": "junk"},
           "without a test pass, or with a malformed block, Feel is left as written")
+    # Feel was written at 09:30 against a pass that numbered the re-check T2; a full pass at 10:00 gave T2 to another
+    # test. The row loses its test rather than showing that one's result.
+    registry = {"items": {"T1": {"id": "T1", "name": "refund a paid order", "since": "2026-12-19T09:00:00", "epoch": 1},
+                          "T2": {"id": "T2", "name": "re-check an old order", "since": "2026-12-19T10:00:00",
+                                 "epoch": 2}}}
+    renumbered = {"part": "feel", "waits": [dict(passing), {"id": "FW2", "step": "Re-check the order", "ms": 40,
+                                                            "shows": "A plain API answer", "scenario": "T2"}],
+                  "states": [{"id": "FS1", "state": "error", "where": "Order page", "shows": "Refund already issued",
+                              "scenario": "T2"}]}
+    out = flow.section_data("feel", renumbered, [], tests, links=(registry, "2026-12-19T09:30:00", tests))
+    check(out["waits"][0] == passing and out["waits"][1]["scenario"] is None and "result" not in out["waits"][1]
+          and out["states"][0]["scenario"] is None and "result" not in out["states"][0],
+          "a row linked to a test whose id took another meaning since Feel was written loses the link, and that "
+          "test's result")
     check(flow.stands_in_for("Set by hand to stand in for an expired card (a fake). Then refunded.") == "an expired card"
           and flow.stands_in_for("Flow used a stand-in for the bank.") is None and flow.stands_in_for(None) is None,
           "the condition is read from the note's own words")

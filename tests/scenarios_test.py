@@ -816,6 +816,10 @@ def registry_test():
     check(fs.record(d, again, at="2026-12-19T11:00:00") == []
           and fs.registry(d)["items"]["T1"]["since"] == "2026-12-19T10:00:00",
           "the same scenario reworded keeps its id's identity (alike words, flowcarry tier b)")
+    check(not fs.same_scenario({"name": "Orders list", "did": "opened Orders"},
+                               {"name": "Refund an order twice", "did": "opened an order, refunded it twice"})
+          and not fs.same_scenario({"name": pass1[0]["name"], "did": pass1[0]["did"]}, pass2[0]),
+          "two scenarios of one change that share its words are not the same scenario")
     fs.record(d, [sc for sc in pass2 if sc["id"] != "X1"], at="2026-12-19T12:00:00", full=True)
     lines = fs.registry_lines(d)
     check(fs.registry(d)["items"]["X1"]["retired"] and "X1: Searching with a percent sign" in "\n".join(lines)

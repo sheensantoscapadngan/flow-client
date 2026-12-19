@@ -9479,6 +9479,43 @@ def test_again_test():
           "after it, every scenario and the full pass are current")
 
 
+def renumber_test():
+    print("== scenario ids: a pass is told the ids the card has, and one that numbers anew starts a new meaning")
+    e = Env("renumber")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("a\nb\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("a\nB\n")
+    e.commit("change")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.flow("test")
+    task = glob.glob(e.work + "/*/state.json")[0].rsplit("/", 1)[0]
+    reg = json.load(open(task + "/scenarios.json"))["items"]
+    check(reg["T1"]["name"] == "average" and reg["T2"]["name"] == "empty" and reg["T1"]["epoch"] == 1,
+          "the accepted report names each scenario in the card's registry")
+    e.flow("test", "--again", env={"FAKE_TEST_NAMES": json.dumps({"T1": "empty", "T2": "average"})})
+    prompt = open(e.count + "/test-last-prompt").read()
+    check("These scenarios exist on this card" in prompt and "  - T1: average\n" in prompt
+          and "  - T2: empty\n" in prompt and "(T3, then on)" in prompt,
+          "the next pass is given every scenario under its id, and the next free id")
+    reg = json.load(open(task + "/scenarios.json"))["items"]
+    events = [json.loads(l) for l in open(task + "/events.jsonl")]
+    check(reg["T1"]["name"] == "empty" and reg["T1"]["epoch"] == 2 and reg["T2"]["epoch"] == 2
+          and any(ev["type"] == "scenarios" and ev.get("code") == "renumbered" and ev.get("ids") == ["T1", "T2"]
+                  for ev in events),
+          "a pass that gave the ids to other scenarios starts a new meaning for each, and the event log says so")
+    s = json.loads(e.flow("status", "--json"))
+    t1 = next(sc for sc in s["test"]["scenarios"] if sc["id"] == "T1")
+    check(t1["video"] == "test-videos/T1.webm", "the recording this pass made under the id is its new scenario's")
+    os.utime(task + "/test-videos/T1.webm", (time.time() - 86400, time.time() - 86400))
+    s = json.loads(e.flow("status", "--json"))
+    t1 = next(sc for sc in s["test"]["scenarios"] if sc["id"] == "T1")
+    check(t1.get("video") is None, "a recording from before the id took its meaning is another test's: not shown")
+
+
 def lanes_run_test():
     print("== review lanes: a review runs the lanes chosen for it and one of the person's own; a build skips the gate")
     e = Env("lanes")
@@ -14657,7 +14694,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, address_auto_test, address_progress_test, fix_check_owed_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])

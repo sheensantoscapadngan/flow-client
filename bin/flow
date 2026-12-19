@@ -1255,13 +1255,41 @@ def validate_test_report(path, plan_ids):
 
 
 def accept_pending(t, names):
+    # What each scenario id meant before this report replaces the last one (seeded from that one on a card from before
+    # the registry), so the new report is compared with it (register_scenarios).
+    before = scenarios_lib().registry(t.dir) if "test-report.md" in names and (t.pending / "test-report.md").exists() \
+        else None
     for name in names:
         src = t.pending / name
         if src.exists():
             os.replace(str(src), str(t.p(name)))
     if "test-report.md" in names:
+        if before is not None:
+            register_scenarios(t, before)
         keep_marks(t)
         render_test_page(t)
+
+
+def register_scenarios(t, before):
+    """Keeps what each scenario id of the report just accepted means (lib/flowscenarios.py record): an id the report
+    gives to another scenario starts a new epoch, and every link made to it before then stops counting. The plan's own
+    scenarios and the person's keep their ids' meaning. Says so in the event log; never fails the pass."""
+    fs = scenarios_lib()
+    try:
+        try:
+            fixed = test_expected(t, None)
+        except Exception:  # noqa: BLE001 - a group card has no plan of its own
+            fixed = []
+        reported = fs.report_scenarios(t.p("test-report.md"))
+        # The pass that wrote it: a finish's verify pass, else the test pass (a recording it made is of what it ran).
+        began = max([str((t.state["stages"].get(s) or {}).get("started") or "") for s in ("test", "finish")]) or None
+        changed = fs.record(t.dir, reported, at=now(), fixed=fixed, full=any(fs.ran(sc) for sc in reported),
+                            before=before, began=began)
+    except Exception as e:  # noqa: BLE001 - the registry is worth keeping, never worth a failed pass
+        print("note: the scenarios' ids were not recorded (%s)." % e, file=sys.stderr)
+        return
+    if changed:
+        emit(t, "scenarios", code="renumbered", ids=[c["id"] for c in changed])
 
 
 # ----------------------------------------------------------------------------------------- agents
@@ -8256,7 +8284,7 @@ class DocBuilder:
             self.sessions = json.loads(sessions_file.read_text()) if sessions_file.exists() else {}
         except ValueError:
             self.sessions = {}
-        self.started = {}
+        self.started, self.began = {}, {}
         self.thread = threading.Thread(target=self.build, daemon=True)
 
     def say(self, text):
@@ -8269,6 +8297,8 @@ class DocBuilder:
 
     def spawn(self, label, prompt, out, resume=None):
         sid = None if resume else str(uuid.uuid4())
+        # A part's writer reads the test report as it starts: its links are as old as that.
+        self.began[out] = now()
         proc, log = claude_exec(self.t, label, prompt, part_tmp(out), session_id=sid, resume=resume)
         if sid:
             self.started[out] = (sid, label)
@@ -8309,6 +8339,10 @@ class DocBuilder:
                 sigs = self.skill_sigs()
                 sigs[out.stem] = doc_skill_sig(out.stem)
                 (self.dir / DOC_SKILL_SIGS).write_text(json.dumps(sigs, indent=1))
+                # When its links to tests were made: a trim or a revision keeps them as written (doc_written).
+                stamps = doc_written(self.dir)
+                stamps[out.stem] = self.began.pop(out, None) or now()
+                (self.dir / DOC_WRITTEN).write_text(json.dumps(stamps, indent=1))
             return None
         except Exception as e:  # one part's trouble (unreadable output, a full disk, a bug) is that part's alone
             return "%s (flow could not save it: %s)" % (out.stem, doc_failure_words(e))
@@ -8453,8 +8487,10 @@ class DocBuilder:
             elif not isinstance(rests.get(key), list) or (set(rests[key]) | now.get(key, set())) & changed:
                 again.append(key)
                 continue
-            shutil.copy(str(part), str(self.dir / part.name))
-        for extra in (DOC_SKILL_SIGS, "sessions.json", ILLUSTRATIONS, ILLUSTRATIONS.replace(".md", ".sig"), "feel.sig"):
+            # With its time: a part carried word for word links to tests as it did when it was written (doc_written).
+            shutil.copy2(str(part), str(self.dir / part.name))
+        for extra in (DOC_SKILL_SIGS, DOC_WRITTEN, "sessions.json", ILLUSTRATIONS, ILLUSTRATIONS.replace(".md", ".sig"),
+                      "feel.sig"):
             if (old_dir / extra).exists():
                 shutil.copy(str(old_dir / extra), str(self.dir / extra))
         if (old_dir / "check").exists() and not (self.dir / "check").exists():
@@ -8931,6 +8967,30 @@ DOC_PART_SKILL = dict(DOC_SECTION_SKILL, overview="Overview", testing="Manual te
 DOC_SKILL_SIGS = "skill.json"
 # What the last build left unwritten, in the parts' folder: {stopped, parts} (DocBuilder.record_outcome).
 DOC_OUTCOME = "build.json"
+# When each part was last written whole, in its folder: {part: time its writer started}. Its links to test scenarios
+# are as old as that (a trim, a revision or a carry to the next version keeps them as written), so a link to a
+# scenario whose id took another meaning since is dropped (lib/flowscenarios.py link_holds).
+DOC_WRITTEN = "written.json"
+
+
+def doc_written(folder):
+    try:
+        data = json.loads((Path(folder) / DOC_WRITTEN).read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def part_written(folder, key):
+    """When a part's links were made: when its writer started (doc_written), else when its file was last written."""
+    stem = Path(brief_name(key)).stem
+    given = doc_written(folder).get(stem)
+    if isinstance(given, str) and given:
+        return given
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime((Path(folder) / brief_name(key)).stat().st_mtime))
+    except OSError:
+        return None
 
 
 def doc_failure_words(e):
@@ -9102,11 +9162,15 @@ def part_data(key, text):
     return text[:i].rstrip() + "\n", data
 
 
-def section_data(key, data, shots, tests=()):
+def section_data(key, data, shots, tests=(), links=None):
     """The part's JSON block for the app, with the screenshots placed on each screen of the Contract part, and Feel's
-    rows marked with how their scenario went (`feel_outcomes`)."""
+    rows marked with how their scenario went (`feel_outcomes`). `links` is (the scenario registry, when the part was
+    written, the report's scenarios): a link to a scenario whose id took another meaning since is taken out first
+    (lib/flowscenarios.py checked_block), so no row is marked with another test's result."""
     if data is None:
         return None
+    if links is not None:
+        scenarios_lib().checked_block(data, *links)
     if key == "surface" and isinstance(data.get("screens"), list):
         for screen in data["screens"]:
             if isinstance(screen, dict):
@@ -9355,6 +9419,8 @@ def assemble_doc(t):
                  "md": part(g["id"]) or missing(g["id"]), "missing": not (folder / brief_name(g["id"])).exists(),
                  "check": doc_check_status(folder, g["id"])} for g in groups]
     tests = []
+    registry = scenarios_lib().registry(t.dir)
+    reported = scenarios_lib().report_scenarios(t.p("test-report.md"))
     if t.p("test-report.md").exists() and fresh(t, "test"):
         tests = last_json(t.p("test-report.md")).get("scenarios", [])
         links = plan_scenario_links(t)
@@ -9370,7 +9436,7 @@ def assemble_doc(t):
             sc.pop("exchanges", None)
             if shown:
                 sc["exchanges"] = shown
-            sc["video"] = scenario_video(t, sc.get("id"))
+            sc["video"] = scenario_video(t, sc.get("id"), registry)
             sc.update(scenario_links(sc, links))
     review = t.kind == "review"
     pr = t.state.get("review", {}).get("pr") if review else None
@@ -9388,9 +9454,12 @@ def assemble_doc(t):
         "overviewRaw": raw("overview"),
         "overviewCheck": doc_check_status(folder, "overview"),
         "testing": part("testing") or "",
+        # Each part says when its writer made its links to tests (`written`), and keeps only the links that still name
+        # the scenario they were made against (lib/flowscenarios.py link_holds).
         "sections": [{"id": key, "title": title, "md": part(key) or "", "raw": raw(key),
-                      "check": doc_check_status(folder, key),
-                      "data": section_data(key, part_data(key, raw(key))[1], shots.get(key, []), tests)}
+                      "check": doc_check_status(folder, key), "written": part_written(folder, key),
+                      "data": section_data(key, part_data(key, raw(key))[1], shots.get(key, []), tests,
+                                           links=(registry, part_written(folder, key), reported))}
                      for key, title in DOC_SECTIONS],
         "reviews": doc_reviews_line(t),
         "versions": doc_versions(t, folder) if t.kind == "review" else None,
@@ -17157,6 +17226,7 @@ def cmd_finish(t, args):
              "- Write the updated test-report.md to: %s" % (t.pending / "test-report.md"),
              "- Write the PR draft to: %s" % (t.pending / "pr.md"),
              "- Write finish-report.md to: %s" % (t.pending / "finish-report.md")]
+    extra += scenarios_lib().registry_lines(t.dir)
     kept = kept_failures(t)
     if kept:
         extra.append("- Failing scenarios the user decided in `flow discuss` to leave as they are: %s. Each is a known, "
@@ -18687,6 +18757,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
                 "of": len(scope["of"]), "rerun": len(scope["of"]), "because": scope["because"]})
                 if step == "test" else None)
     extra = ["- Mode: test", intent, regression, resume, "- Write test-report.md to: %s" % out]
+    extra += scenarios_lib().registry_lines(t.dir)
     if scope:
         extra += retest_lines(t, scope, progress)
     if suites:
@@ -19650,12 +19721,18 @@ def video_poster(video):
         pass
 
 
-def scenario_video(t, scenario_id):
-    """The scenario's test video relative to the task folder, cut or as recorded, or None."""
+def scenario_video(t, scenario_id, registry=None):
+    """The scenario's test video relative to the task folder, cut or as recorded, or None. With the card's scenario
+    `registry` (lib/flowscenarios.py), a video recorded before the id took its current meaning is another test's,
+    and is not this one's."""
     if not isinstance(scenario_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", scenario_id):
         return None
     for ext in (".mp4", ".webm"):
-        if (t.p("test-videos") / (scenario_id + ext)).is_file():
+        path = t.p("test-videos") / (scenario_id + ext)
+        if path.is_file():
+            entry = (registry or {}).get("items", {}).get(scenario_id)
+            if entry is not None and not scenarios_lib().media_holds(entry, path.stat().st_mtime):
+                return None
             return "test-videos/%s%s" % (scenario_id, ext)
     return None
 
@@ -19739,17 +19816,32 @@ def scenario_findings(t):
     return findings
 
 
-def attach_scenarios(findings, tests):
+def attach_scenarios(findings, tests, registry=None):
     """On a review, a failing end-to-end scenario that shows the problem a confirmed finding states is that finding's
     evidence, not a finding of its own: the person would otherwise decide the same problem twice and post it twice. A
-    scenario goes under the finding whose confirmation names it ("Test T5: ..."), the one at the same file and line
-    when several do, or else the only finding at its file and line; one that matches none stays a finding. The
-    finding takes the worse severity and lists its scenarios in `scenarios`. Returns (shown, folded), each folded
-    scenario saying which finding it went under in `folded`."""
+    scenario goes under the finding whose confirmation names it, the one at the same file and line when several do,
+    or else the only finding at its file and line; one that matches none stays a finding. A confirmation names a
+    scenario by its structured link (`confirmation_scenarios`, the ids it gave), else, for one made before those, in
+    its words ("Test T5: ..."). Either way only while the id still means what it meant when the confirmation was
+    made (`confirmed_at`, checked against the card's scenario `registry`, lib/flowscenarios.py link_holds): a
+    confirmation never takes the test that a later pass numbered the same. The finding takes the worse severity and
+    lists its scenarios in `scenarios`. Returns (shown, folded), each folded scenario saying which finding it went
+    under in `folded`."""
     roots = [f for f in findings if not f.get("scenario")]
     at = lambda f, x: bool(f.get("file")) and f.get("file") == x.get("file") and f.get("line") == x.get("line")
-    named = lambda f, sid: bool(sid) and re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(str(sid)),
-                                                    f.get("confirmation_evidence") or "") is not None
+    items = (registry or {}).get("items") or {}
+
+    def named(f, sid):
+        if not sid:
+            return False
+        given = f.get("confirmation_scenarios")
+        said = [str(i) for i in given] if isinstance(given, list) else re.findall(
+            r"(?<![\w-])([A-Z]{1,3}\d{1,4})(?![\w-])", f.get("confirmation_evidence") or "")
+        if str(sid) not in said:
+            return False
+        return registry is None or scenarios_lib().link_holds(
+            items.get(str(sid)), f.get("confirmed_at"), f.get("confirmation_evidence") or f.get("title"),
+            scenarios_lib().corpus(registry))
     under, folded = {}, []
     for x in tests:
         sid = x.get("scenario")
@@ -19780,7 +19872,8 @@ def review_findings(t, confirmed):
     goes under it (attach_scenarios); on the user's own change, every failing scenario stays a finding of its own, as
     finishing and accepting known failures decide them one by one."""
     tests = test_findings(t)
-    return attach_scenarios(confirmed + tests, tests)[0] if t.kind == "review" and tests else confirmed + tests
+    return attach_scenarios(confirmed + tests, tests, scenarios_lib().registry(t.dir))[0] \
+        if t.kind == "review" and tests else confirmed + tests
 
 
 def explain_lib():
@@ -20550,6 +20643,21 @@ def reader_fields(f, check):
     return out
 
 
+def confirmation_links(check, cache):
+    """What joins a failing test to the finding whose problem it shows (attach_scenarios): the tests the confirmation
+    said show it (its `scenarios`, when it gave them) and when it was made (`confirmed_at`), since an id it named
+    counts only while it still means the test it meant then."""
+    out = {}
+    try:
+        out["confirmed_at"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(cache.stat().st_mtime))
+    except (OSError, AttributeError):
+        pass
+    if isinstance(check.get("scenarios"), list):
+        out["confirmation_scenarios"] = [str(i).strip() for i in check["scenarios"]
+                                         if isinstance(i, (str, int)) and str(i).strip()]
+    return out
+
+
 def confirmation_checks(path, candidates):
     checks = last_json(path).get("checks")
     if not isinstance(checks, list):
@@ -20671,6 +20779,9 @@ def confirmed_findings(t):
                    "plan: %s states the intent, in place of pr-context.md, and the \"Found, not fixed\" section "
                    "of %s lists problems the implementer saw and left out of scope. Give each candidate an origin, "
                    "as the skill says." % (t.p("plan.md"), t.p("deviations.md"))))
+        if t.p("test-report.md").exists():
+            # Which failing tests show each problem, by id (attach_scenarios reads the ids, as of this check).
+            body += "\n\nThe end-to-end test report: %s." % t.p("test-report.md")
         # Written here, by the run that reads it, never by a status read (confirmation_inputs).
         earlier = earlier_decisions(t, candidates)
         if earlier:
@@ -20738,7 +20849,8 @@ def confirmed_findings(t):
     shown = [dict(f, confirmation_verdict=checks[f["id"]]["verdict"], confirmation_evidence=checks[f["id"]]["evidence"],
                   confirmation_kind=checks[f["id"]].get("kind"), confirmation_origin=checks[f["id"]].get("origin"),
                   **likelihood_fields(checks[f["id"]]), **behaviour_fields(f, checks[f["id"]]),
-                  **headline_fields(f, checks[f["id"]]), **reader_fields(f, checks[f["id"]]))
+                  **headline_fields(f, checks[f["id"]]), **reader_fields(f, checks[f["id"]]),
+                  **confirmation_links(checks[f["id"]], cache))
              for f in candidates if checks[f["id"]]["verdict"] != "not valid"]
     if checked_now:
         findings_writing_pass(t, cache, shown)
@@ -21173,7 +21285,8 @@ def cached_findings(t):
                         confirmation_kind=check.get("kind") if check else None,
                         confirmation_origin=check.get("origin") if check else None,
                         **(likelihood_fields(check) if check else {}), **behaviour_fields(f, check or {}),
-                        **headline_fields(f, check or {}), **reader_fields(f, check or {})))
+                        **headline_fields(f, check or {}), **reader_fields(f, check or {}),
+                        **(confirmation_links(check, cache) if check else {})))
     if checks:
         out = with_wording(out, cache)
     # The person's drops after the confirmation is found (collect_candidates), so a drop never changes its key.
@@ -21276,7 +21389,8 @@ def fold_sources(t, found, repeats):
         under = {}
         if tests and own:
             # Matched by key: a current finding and a deferred one of an earlier round may share a review's ID.
-            shown, folded = attach_scenarios([dict(f, id=f["key"]) for f in own] + tests, tests)
+            shown, folded = attach_scenarios([dict(f, id=f["key"]) for f in own] + tests, tests,
+                                             scenarios_lib().registry(t.dir))
             by_scenario = {str(x.get("scenario")): x for x in tests}
             for f in shown:
                 if f.get("scenarios") and not f.get("scenario"):
@@ -23216,6 +23330,7 @@ def test_view(t):
     # Who added each case: the person, or Flow writing a test itself to show a behaviour working.
     added = {s["id"]: s.get("added_by") or "you" for s in cases["scenarios"]}
     ctx = rests_ctx(t)
+    registry = fs.registry(t.dir) if scenarios else {"items": {}}
     accepted = accepted_failures(t) if any(isinstance(sc, dict) and sc.get("result") == "fail"
                                            for sc in scenarios) else {}
     # A replay of the test that couldn't do a step, until the person acts (design.md section 41): its proof counts as
@@ -23234,7 +23349,7 @@ def test_view(t):
         before = [p for p in sc.get("before_screenshots") or [] if isinstance(p, str) and (t.dir / p).is_file()]
         if before:
             item["before_screenshots"] = before
-        item["video"] = scenario_video(t, sc.get("id"))
+        item["video"] = scenario_video(t, sc.get("id"), registry)
         item.update({k: v for k, v in scenario_links(sc, links).items() if v is not None})
         item.update({k: sc[k] for k in ("steps", "states_seen", "apps", "checks", "mocks", "decisions")
                      if isinstance(sc.get(k), list)})
@@ -23256,7 +23371,9 @@ def test_view(t):
         if older:
             item["older"] = True
         kept = (st.get("kept") or {})
-        if str(sc.get("id")) in kept and (older or not item["fresh"]):
+        # A result kept from an earlier pass is this scenario's only while its id still means what it meant when it ran.
+        if str(sc.get("id")) in kept and (older or not item["fresh"]) and fs.link_holds(
+                registry["items"].get(str(sc.get("id"))), item["ran_at"]):
             # A pass that reran only what the changes could affect kept this result: why, and the commit it ran on.
             ran_on = ((st.get("scenario_code") or {}).get(str(sc.get("id"))) or {}).get("head")
             item["kept"] = {"why": kept[str(sc.get("id"))], "commit": ran_on[:12] if ran_on else None}
