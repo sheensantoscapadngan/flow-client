@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""The evidence page's guards (lib/flowpage.py, app/docs/shapes-page.md), on the invented shop-orders review
+(tests/fixtures/page/shop-orders): each a check on what the page shows, never on a model.
+
+    python3 tests/page_test.py                       the checks
+    python3 tests/page_test.py --write-app-fixture   writes app/fixtures/record/shop-orders-page.json too
+"""
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
+import flowpage  # noqa: E402
+import flowplain  # noqa: E402
+import flowrecord as fr  # noqa: E402
+
+FIXTURE = ROOT / "tests" / "fixtures" / "page" / "shop-orders"
+APP_FIXTURE = ROOT / "app" / "fixtures" / "record" / "shop-orders-page.json"
+TMP = tempfile.mkdtemp(prefix="flow-page-tests-")
+PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+       b"\x00\x00\x00\rIDATx\x9cc\xf8\xff\xff?\x00\x05\xfe\x02\xfe\xa7V\xbd\xfa\x00\x00\x00\x00IEND\xaeB`\x82")
+failures = []
+
+
+def check(cond, msg):
+    print(("PASS " if cond else "FAIL ") + msg)
+    if not cond:
+        failures.append(msg)
+
+
+def task(name):
+    """A copy of the fixture as a task folder, with a placeholder for every picture it names."""
+    d = Path(TMP) / name
+    shutil.copytree(str(FIXTURE), str(d))
+    media = json.loads((d / "media.json").read_text())
+    for p in media["images"] + media["posters"]:
+        (d / p).parent.mkdir(parents=True, exist_ok=True)
+        (d / p).write_bytes(PNG)
+    for p in media["videos"]:
+        (d / p).parent.mkdir(parents=True, exist_ok=True)
+        (d / p).write_bytes(b"mp4")
+    return d, json.loads((d / "status.json").read_text())
+
+
+def build(d, status, asks=None):
+    rec = fr.build(d, status, diff_hash="abc", head="h1", asks=asks)
+    return rec, rec["page"]
+
+
+def rows(page):
+    return page["working"] + page["broken"]
+
+
+def words(page):
+    """Every word the fully opened page shows (every group open, no pane): the headline, the strip, the frames'
+    captions in the change in action, each cell's title, each broken row's title, what was seen and what was expected,
+    each never-seen line, and the unchanged line."""
+    out = [(page.get("headline") or {}).get("text") or "", "seen working don't work never seen running checks"]
+    out += [f.get("caption") or "" for f in (page.get("action") or {}).get("frames") or []]
+    out += [r["title"] for r in page["working"]]
+    out += ["%s Saw: %s Expected: %s" % (r["title"], r["seen"], r["expected"] or "") for r in page["broken"]]
+    out += [u["title"] for u in page["unseen"]["items"]]
+    out += ["Nothing else changed: %d checks on existing behaviour" % page["unchanged"]["count"]]
+    return len(re.findall(r"\S+", " ".join(out)))
+
+
+def frames_shown(page):
+    """The pictures the fully opened page draws: the change in action's, one per cell, one per broken row."""
+    return len((page.get("action") or {}).get("frames") or []) + len(page["working"]) + len(page["broken"])
+
+
+def guards_test():
+    print("== the page: rows only for what was seen running, each fact once")
+    d, status = task("guards")
+    rec, page = build(d, status)
+    obs = page["observations"]
+    by_key = {r["key"]: r for r in rows(page)}
+    # 1. Rows come from observations, never from the model or the walkthrough.
+    check(len(page["working"]) + len(page["broken"]) <= len(obs)
+          and all(r["obs"] and all(o in obs for o in r["obs"]) for r in rows(page)),
+          "every row is made of observations, and there are no more rows than observations (%d rows, %d observations)"
+          % (len(rows(page)), len(obs)))
+    check(all(r["frames"] for r in rows(page)), "every row has a picture or an exchange to look at (%r)"
+          % [r["key"] for r in rows(page) if not r["frames"]])
+    # 2. Nothing broken, no finding and no fault on Seen working.
+    faults = {b["id"] for b in rec["behaviours"] if b.get("fault")}
+    check(all(obs[o]["result"] == "works" for r in page["working"] for o in r["obs"])
+          and not any(r["findings"] for r in page["working"])
+          and not any(set(r["items"]) & faults for r in page["working"]),
+          "no working row holds a failure, a finding or a walkthrough item that states a fault")
+    # 3. One problem, one row: two failing cases with one cause and the review finding at that place.
+    problem = by_key.get("problem:BUG-1@a1b2c3")
+    check(problem is not None and sorted(problem["obs"]) == ["T4/c2", "T6/c2"]
+          and "BUG-1@a1b2c3" in problem["findings"] and len(page["broken"]) == 1,
+          "the two failures with one cause and the finding at that place are one row (%r)"
+          % [(r["key"], r["obs"], r["findings"]) for r in page["broken"]])
+    check(problem is not None and {f["obs"] for f in problem["frames"]} == {"T4/c2", "T6/c2"}
+          and problem["title"] == "The last full page of results offers Older, which opens an empty page"
+          and problem["seen"] and problem["expected"] == "Older is hidden on the last full page",
+          "it keeps every member's picture, takes the finding's title, and says what was seen and expected")
+    check(not ({i for r in page["working"] for i in r["items"]} & {i for r in page["broken"] for i in r["items"]}),
+          "what a failure is about is in its broken row only, not also in a passing case's cell")
+    check(page["headline"] == {"text": "Search your orders, ten at a time", "from": "pr"},
+          "until the caption pass answers, the headline is the card's title (%r)" % page["headline"])
+    check(problem is not None and "R1" in problem["items"],
+          "the rule the walkthrough says is a fault, at the same place, is in that row (%r)"
+          % (problem or {}).get("items"))
+    # The amendment: a failure on code the change did not touch is not a row, and its finding stays where it is.
+    check(obs["X1/c3"]["result"] == "broken" and not obs["X1/c3"]["related"]
+          and not any("X1/c3" in r["obs"] for r in rows(page))
+          and not any(k.startswith("TEST-3@") for k in page["claimed_findings"])
+          and "X1/c3" not in page["unchanged"]["items"],
+          "a failure on untouched existing behaviour is no row, and its finding is not claimed")
+    # One place per finding: the claimed ones are exactly those in rows; the code-only one is nowhere on the page.
+    in_rows = {k for r in rows(page) for k in r["findings"]}
+    open_keys = {f["key"] for f in status["findings"]["open"]}
+    tabs = open_keys - set(page["claimed_findings"])
+    check(set(page["claimed_findings"]) == in_rows and not (in_rows & tabs)
+          and set(page["claimed_findings"]) == {"BUG-1@a1b2c3", "TEST-1@0d1e2f", "TEST-2@3a4b5c"},
+          "the findings folded into rows are claimed, and no key is both on the page and on Findings (%r)"
+          % page["claimed_findings"])
+    check("SEC-1@9f8e7d" in tabs and not any(u.get("finding") for u in page["unseen"]["items"])
+          and "SEC-1@9f8e7d" not in json.dumps(page),
+          "a finding only read in the code stays on Findings and is nowhere on the page")
+    # 4. Waits under three seconds, wording and states make no row; the slow step and the changed words do.
+    slow = [o for o in obs.values() if o.get("slow")]
+    check(len(slow) == 1 and slow[0]["caption"] == "Run the search took 3.4 s"
+          and any(slow[0]["id"] in r["obs"] for r in page["working"]),
+          "a step of 3 s or more is seen working in its scenario's cell (%r)" % [o["caption"] for o in slow])
+    words_row = by_key.get("copy:FC6")
+    check(words_row is not None and words_row["title"] == 'Orders page title now reads "Your orders" (was '
+                                                          '"Order history")' and words_row["frames"],
+          "words people already knew, rewritten, are a cell with the screen they are on")
+    feel = {b["id"] for b in rec["behaviours"] if b.get("section") == "feel"}
+    check(not any(k.split(":", 1)[1] in feel for k in by_key if k.startswith("item:"))
+          and not any(u["items"] and set(u["items"]) <= feel for u in page["unseen"]["items"])
+          and not any(o["id"].startswith("copy:FC") and o["id"] != "copy:FC6" for o in obs.values()),
+          "quick waits, new words and screen states are neither rows nor never-seen lines")
+    # 5. The renumbered pass: no frame under an item linked to the scenario's earlier meaning.
+    t3 = [o for o in obs.values() if o["scenario"] == "T3"]
+    t4 = [o for o in obs.values() if o["scenario"] == "T4"]
+    check(all("R1" not in o["items"] for o in t3) and all("R2" not in o["items"] for o in t4),
+          "the paging rule never carries the markup test's picture, nor the markup rule the paging test's")
+    unseen = {u["key"]: u for u in page["unseen"]["items"]}
+    check("item:R2" in unseen and unseen["item:R2"]["why"] == "read_in_code",
+          "a rule whose only link was to the earlier test is never seen running, read in the code, until relinked")
+    # 6. Code-only evidence never makes working, nor proven in the record.
+    b = {x["id"]: x for x in rec["behaviours"]}
+    ev = {e["id"]: e for e in rec["evidence"]}
+    code_only = [x for x in rec["behaviours"] if x["evidence"] and all(
+        ev[e]["kind"] in ("codex", "contract", "read") for e in x["evidence"])]
+    check(code_only and all(x["status"] != "proven" for x in code_only)
+          and not any(set(r["items"]) & {x["id"] for x in code_only} and all(
+              set(obs[o]["items"]) & {x["id"] for x in code_only} == set() for o in r["obs"]) for r in rows(page)),
+          "a row only read in the code is never proven in the record and never seen working on the page (%r)"
+          % [x["id"] for x in code_only])
+    check(b["R1"]["status"] != "proven" and "fault" in (b["R1"]["why_not"] or ""),
+          "the fault rule is never proven in the record either (%r)" % b["R1"]["why_not"])
+    # 8. Counts are the groups' lengths; what is never seen running.
+    c = page["counts"]
+    check(c == {"working": len(page["working"]), "broken": len(page["broken"]), "unseen": page["unseen"]["count"],
+                "unchanged": page["unchanged"]["count"]} and page["unseen"]["count"] == len(page["unseen"]["items"]),
+          "the strip's counts are the groups' lengths (%r)" % c)
+    check(unseen.get("scenario:H1", {}).get("why") == "waits_on_you" and unseen["scenario:H1"]["action"] == "step"
+          and "item:R7" in unseen and "item:R8" in unseen
+          and {k for k in unseen if k.startswith("part:")} == {"part:src/orders/OrdersPage.jsx::EmptyResults"},
+          "never seen running: the person's step, the untested rules, and the changed part no test aimed at (%r)"
+          % sorted(unseen))
+    check(page["parts"]["total"] == 7 and page["parts"]["seen"] == 6 and page["parts"]["how"] == "aimed",
+          "the tests went through 6 of 7 changed parts, as they aimed them (%r)" % {
+              k: page["parts"][k] for k in ("total", "seen", "how")})
+    check(page["unchanged"] == {"count": 5, "works": 5, "broken": 0,
+                                "items": ["X1/c1", "X1/c2", "X2/c1", "X2/c2", "X2/c3"]},
+          "nothing else changed: five checks on existing behaviour, all working (%r)" % page["unchanged"])
+    # The change in action, the person's own observation, the headline.
+    check(page["action"] and page["action"]["from"] == "main" and page["action"]["row"] == "scenario:T1"
+          and [f["obs"] for f in page["action"]["frames"]] == ["T1/c1", "T1/c2"]
+          and page["action"]["video"] == "test-videos/T1.mp4",
+          "the change in action is the main scenario's key frames in step order, with its recording (%r)"
+          % page["action"])
+    check(by_key.get("you:obs:1") and by_key["you:obs:1"]["frames"][0]["src"] == "attachments/phone-search.png",
+          "what the person saw is a cell with their screenshot")
+    check(all(i in page["detail"] for r in rows(page) for i in r["items"]),
+          "every item a row names has its detail for the pane, so a click needs no fetch")
+    # 9. Reading cost (D12 proxy): the opened page costs at most half of reading the diff.
+    diff_s = json.loads((d / "changed-parts.json").read_text())["changed_lines"] * 1.5
+    page_s = words(page) / 200.0 * 60 + 3 * frames_shown(page)
+    check(page_s <= diff_s / 2, "the page reads in %.0f s, at most half the diff's %.0f s (%d words, %d pictures)"
+          % (page_s, diff_s, words(page), frames_shown(page)))
+    no_ids = re.compile(r"\b(?:[TXH]\d+|[A-Z]{2,5}-\d+@\w+|test:|codex:|obs:)")
+    shown = [r["title"] for r in rows(page)] + [u["title"] for u in page["unseen"]["items"]] + [
+        r["seen"] for r in rows(page)]
+    check(not any(no_ids.search(t or "") for t in shown), "no ids in what the page says (%r)"
+          % [t for t in shown if no_ids.search(t or "")])
+    return page
+
+
+def captions_test():
+    print("== captions: only the slots asked, by id; the rest of an answer changes nothing")
+    d, status = task("captions")
+    report = fr.last_block(d / "test-report.md")
+    t4 = next(s for s in report["scenarios"] if s["id"] == "T4")
+    del t4["checks"][1]["seen"]
+    (d / "test-report.md").write_text("# Test report\n\n```json\n%s\n```\n" % json.dumps(report))
+    asks = {}
+    _, page = build(d, status, asks)
+    asked = {a["given"]["id"] for a in asks.get("captions") or []}
+    check(asked == {"T4/c2"} and page["observations"]["T4/c2"]["caption"] == "Older visible; page 3 empty",
+          "a failing case with no words of its own is asked about, and meanwhile reads as the test noted it (%r)"
+          % sorted(asked))
+    check({a["given"]["key"] for a in asks.get("parts") or []} == {p["key"] for p in page["parts"]["items"]}
+          and asks.get("headline"), "the parts' names and the headline are asked too")
+    answer = {"captions": [{"id": "T4/c2", "caption": "Older stayed on page 2 and opened an empty page 3",
+                            "before": "x", "row": "a new row"},
+                           {"id": "T9/c1", "caption": "A case nobody asked about"}],
+              "rows": [{"title": "A row the model made up"}], "headline": "Shoppers can search their orders",
+              "parts": [{"key": "src/orders/Heading.jsx::ResultsHeading", "name": "The results heading"},
+                        {"key": "src/nowhere.js::x", "name": "Not asked"}]}
+    found = flowplain.parse_captions(answer, asks)
+    flowplain.keep_captions(d, found, {s: [flowplain.slot_key(s, a["given"]) for a in v] for s, v in asks.items()})
+    asks2 = {}
+    rec, page2 = build(d, status, asks2)
+    check(page2["observations"]["T4/c2"]["caption"] == "Older stayed on page 2 and opened an empty page 3"
+          and page2["headline"] == {"text": "Shoppers can search their orders", "from": "caption"},
+          "the answers asked for fill their slots")
+    check(len(rows(page2)) == len(rows(page)) and "A row the model made up" not in json.dumps(page2)
+          and "A case nobody asked about" not in json.dumps(page2) and "Not asked" not in json.dumps(page2)
+          and "before" not in page2["observations"]["T4/c2"],
+          "an unknown id, an extra field or a row in the answer changes nothing")
+    named = {p["key"]: p["name"] for p in page2["parts"]["items"]}
+    check(named["src/orders/Heading.jsx::ResultsHeading"] == "The results heading"
+          and named["src/orders/search.js::escapeLike"] == "escapeLike in src/orders/search.js",
+          "a part is named by the pass when it answered, else by where it is")
+    check(not asks2, "nothing is asked twice for the same input, answered or not (%r)" % sorted(asks2))
+
+
+def fold_pass_test():
+    print("== the fold pass: only failures the links leave apart, and only groups of keys it was given")
+    d, status = task("fold")
+    status["findings"]["open"] = [f for f in status["findings"]["open"] if not f["id"].startswith("BUG")]
+    report = fr.last_block(d / "test-report.md")
+    for sc in report["scenarios"]:
+        for c in sc.get("checks") or []:
+            if c.get("result") == "fail" and c.get("file") == "src/orders/search.js":
+                c["line"] = 30 if sc["id"] == "T4" else 140
+    (d / "test-report.md").write_text("# Test report\n\n```json\n%s\n```\n" % json.dumps(report))
+    for f in status["findings"]["open"]:
+        if f["id"] in ("TEST-1", "TEST-2"):
+            f["line"] = 30 if f["id"] == "TEST-1" else 140
+    asks = {}
+    _, page = build(d, status, asks)
+    check(len(page["broken"]) == 2 and len(asks.get("groups") or []) == 1
+          and {m["key"] for m in asks["groups"][0]["given"]["members"]} == {"o:T4/c2", "o:T6/c2"},
+          "two failures in one file, far apart, are two rows until the fold pass says (%r)"
+          % [r["key"] for r in page["broken"]])
+    ask = asks["groups"][0]
+    groups = flowplain.parse_groups({"groups": [["o:T4/c2", "o:T6/c2", "o:T9/c9"], ["o:T4/c2", "o:T6/c2"]]}, ask)
+    check(groups == [["o:T4/c2", "o:T6/c2"]], "a group with a key it was not given is dropped (%r)" % groups)
+    flowplain.keep_captions(d, {"groups": {flowplain.slot_key("groups", ask["given"]): groups}})
+    _, page = build(d, status)
+    check(len(page["broken"]) == 1 and sorted(page["broken"][0]["obs"]) == ["T4/c2", "T6/c2"]
+          and len(page["broken"][0]["frames"]) == 2,
+          "one fix makes both go away: one row, with both pictures (%r)" % [r["key"] for r in page["broken"]])
+
+
+def older_report_test():
+    print("== an older report: one case a scenario, every scenario about the change")
+    d, status = task("older")
+    report = fr.last_block(d / "test-report.md")
+    for sc in report["scenarios"]:
+        for k in ("checks", "kind", "main", "parts"):
+            sc.pop(k, None)
+    (d / "test-report.md").write_text("# Test report\n\n```json\n%s\n```\n" % json.dumps(report))
+    (d / "changed-parts.json").unlink()
+    _, page = build(d, status)
+    obs = page["observations"]
+    check(all(o["case"] in ("c0", None) for o in obs.values()) and page["parts"] is None
+          and obs["X1/c0"]["result"] == "broken" and obs["X1/c0"]["related"],
+          "each scenario is one case, there are no parts, and with no parts named every failure counts")
+    check(obs["T1/c0"]["frames"] and obs["T1/c0"]["frames"][0]["src"] == "test-shots/T1-1-orders.png"
+          and obs["T5/c0"]["frames"][0]["kind"] == "exchange",
+          "a case with no picture of its own takes its scenario's first screenshot, else its first exchange")
+    check(page["counts"]["broken"] >= 2 and page["counts"]["working"] >= 4, "and the page still stands (%r)"
+          % page["counts"])
+
+
+def no_report_test():
+    print("== before any test: nothing seen, everything never seen running")
+    d, status = task("none")
+    (d / "test-report.md").unlink()
+    (d / "record.json").unlink()
+    status["test"] = {"status": "pending", "scenarios": []}
+    _, page = build(d, status)
+    check(page["counts"]["working"] == 0 and page["counts"]["broken"] == 0 and page["action"] is None
+          and page["counts"]["unseen"] >= 8 and page["claimed_findings"] == [],
+          "no rows, no change in action, and the items and parts are never seen running (%r)" % page["counts"])
+
+
+def main():
+    try:
+        page = guards_test()
+        captions_test()
+        fold_pass_test()
+        older_report_test()
+        no_report_test()
+        if "--write-app-fixture" in sys.argv[1:]:
+            page = dict(page, **{"from": dict(page["from"], built="2026-12-10T12:00:00")})
+            APP_FIXTURE.write_text(json.dumps(page, indent=1, ensure_ascii=False) + "\n")
+            print("wrote %s" % APP_FIXTURE.relative_to(ROOT))
+    finally:
+        shutil.rmtree(TMP, ignore_errors=True)
+    print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED" % len(failures)))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,5 +1,11 @@
 {
  "kind": "review",
+ "task": {
+  "name": "review-order-search",
+  "kind": "review",
+  "title": "Search your orders, ten at a time",
+  "branch": "acme/order-search"
+ },
  "stages": [
   {
    "name": "test",

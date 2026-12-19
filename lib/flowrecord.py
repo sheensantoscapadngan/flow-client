@@ -992,6 +992,8 @@ def build_behaviours(task_dir, status, walk):
                       "kind": field, "criteria": ids(item.get("criteria")), "_scenarios": linked, "_section": key,
                       "_criteria_given": isinstance(item.get("criteria"), list)},
                      **({"code": code} if code else {}), **({"screen": screen} if screen else {}),
+                     # Its words state a defect (skills/walkthrough-doc): nothing that passes can show it working.
+                     **({"fault": True} if item.get("fault") is True else {}),
                      **({"where": where} if where else {}),
                      **({"situation": who} if field == "existing_users" else {})))
     attach_facets(out, proven_by)
@@ -1566,7 +1568,7 @@ def behaviour_status(b, evidence, dropped, built):
     state = evidence_state(evidence)
     if b["origin"] == "threatened" or state == "fails":
         return "threatened"
-    if state == "proven":
+    if state == "proven" and not b.get("fault"):
         return "proven"
     return "built" if b["origin"] == "built" or built else "intended"
 
@@ -1655,6 +1657,8 @@ def why_not(b, status, evidence):
         refs += [e["id"] for e in stale]
     if b.get("origin") == "threatened":
         parts.insert(0, "a review finding says this can break")
+    elif b.get("fault"):
+        parts.insert(0, "the walkthrough says this is a fault in the change")
     if not evidence and not broke and b.get("origin") != "threatened":
         parts.append("no test or check shows it yet")
     # Two runs of one test that fail the same way say it once.
@@ -1899,11 +1903,12 @@ def choice_standing(walk, decisions, meaning=None):
     return carry().choice_standing(cards, decisions, meaning) if cards is not None else None
 
 
-def build(task_dir, status, diff_hash=None, head=None, rests=None):
+def build(task_dir, status, diff_hash=None, head=None, rests=None, asks=None):
     """The card's record:{behaviours, decisions, evidence, summary: {decisions, open, behaviours, proven, stale,
-    threatened, conflicts}}. `status` is what `flow status --json` computes for the task; `diff_hash` and `head` are
-    the code's fingerprint and HEAD commit now, for freshness; `rests` what lib/flowcarry.py `holds` reads to say
-    whether what a piece of evidence rests on changed (bin/flow rests_ctx), for a person's own observation."""
+    threatened, conflicts}, page}. `status` is what `flow status --json` computes for the task; `diff_hash` and `head`
+    are the code's fingerprint and HEAD commit now, for freshness; `rests` what lib/flowcarry.py `holds` reads to say
+    whether what a piece of evidence rests on changed (bin/flow rests_ctx), for a person's own observation. `page` is
+    the evidence page (lib/flowpage.py); `asks`, when a dict, gathers the words it still lacks for the caption pass."""
     task_dir = Path(task_dir)
     status = status or {}
     walk = walkthrough_data(task_dir)
@@ -1964,6 +1969,15 @@ def build(task_dir, status, diff_hash=None, head=None, rests=None):
     choices = choice_standing(walk, decisions, flowmeaning.cache(task_dir / "marks"))
     if choices is not None:
         record["choices"] = choices
+    # The evidence page, from what was seen running (app/docs/shapes-page.md). A page that cannot be built leaves the
+    # rest of the record standing: the app shows the old view without it.
+    import flowpage
+    try:
+        record["page"] = flowpage.build(task_dir, status, walk, behaviours, evidence, decisions, asks)
+    except Exception as e:  # noqa: BLE001 - the page is a view over the record, never a reason to lose it
+        import sys
+        print("note: the evidence page was not built: %r" % e, file=sys.stderr)
+        record["page"] = None
     return record
 
 
@@ -2334,6 +2348,15 @@ def card_media(task_dir, record):
         poster = [str(Path(video).with_suffix(".jpg"))] if video else []
         for p in (media.get("screenshots") or []) + ([video] if video else []) + poster:
             if isinstance(p, str) and p not in found and (Path(task_dir) / p).is_file():
+                found.append(p)
+    # The evidence page's pictures and recordings, so a finished card's page keeps them.
+    page = record.get("page") if isinstance(record.get("page"), dict) else {}
+    for o in (page.get("observations") or {}).values():
+        video = o.get("video") if isinstance(o.get("video"), str) else None
+        for p in [f.get("src") for f in o.get("frames") or []] + ([video, str(Path(video).with_suffix(".jpg"))]
+                                                                   if video else []):
+            if isinstance(p, str) and p not in found and not Path(p).is_absolute() and ".." not in Path(p).parts \
+                    and (Path(task_dir) / p).is_file():
                 found.append(p)
     return found
 

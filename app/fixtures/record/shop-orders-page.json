@@ -1,0 +1,1607 @@
+{
+ "v": 1,
+ "headline": {
+  "text": "Search your orders, ten at a time",
+  "from": "pr"
+ },
+ "counts": {
+  "working": 8,
+  "broken": 1,
+  "unseen": 5,
+  "unchanged": 5
+ },
+ "action": {
+  "row": "scenario:T1",
+  "frames": [
+   {
+    "kind": "shot",
+    "src": "test-shots/T1-1-orders.png",
+    "caption": "The orders page opened with a search box above the list",
+    "obs": "T1/c1"
+   },
+   {
+    "kind": "shot",
+    "src": "test-shots/T1-2-results.png",
+    "caption": "Searching for lamp listed orders 42, 38 and 31, each with lamp in its note",
+    "obs": "T1/c2"
+   }
+  ],
+  "video": "test-videos/T1.mp4",
+  "from": "main"
+ },
+ "working": [
+  {
+   "key": "scenario:T1",
+   "group": "working",
+   "title": "Search finds orders by a word in their note",
+   "seen": "The orders page opened with a search box above the list",
+   "expected": null,
+   "obs": [
+    "T1/c1",
+    "T1/c2",
+    "T1/slow1"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-orders.png",
+     "caption": "The orders page opened with a search box above the list",
+     "obs": "T1/c1"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-results.png",
+     "caption": "Searching for lamp listed orders 42, 38 and 31, each with lamp in its note",
+     "obs": "T1/c2"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-results.png",
+     "caption": "Run the search took 3.4 s",
+     "obs": "T1/slow1"
+    }
+   ],
+   "items": [
+    "J1",
+    "S1",
+    "FW1",
+    "FW2",
+    "FW4",
+    "FS1",
+    "FS2",
+    "FS3",
+    "FC1",
+    "FC6"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": [
+    "src/orders/search.js::searchOrders",
+    "src/orders/OrdersPage.jsx::OrdersPage"
+   ]
+  },
+  {
+   "key": "scenario:T2",
+   "group": "working",
+   "title": "Results come ten at a time, newest first",
+   "seen": "Page 1 showed orders 24 to 15, newest first",
+   "expected": null,
+   "obs": [
+    "T2/c1",
+    "T2/c2"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-1-page1.png",
+     "caption": "Page 1 showed orders 24 to 15, newest first",
+     "obs": "T2/c1"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-2-page2.png",
+     "caption": "Older opened page 2 with orders 14 to 5",
+     "obs": "T2/c2"
+    }
+   ],
+   "items": [
+    "J1",
+    "R5",
+    "R6",
+    "FW3",
+    "FS7",
+    "FC4",
+    "FC5"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": [
+    "src/orders/search.js::searchOrders",
+    "src/orders/OrdersPage.jsx::Pager"
+   ]
+  },
+  {
+   "key": "scenario:T3",
+   "group": "working",
+   "title": "Typed markup shows as text in the results heading",
+   "seen": "The heading read Results for <b>lamp</b>, tags and all",
+   "expected": null,
+   "obs": [
+    "T3/c1",
+    "T3/c2"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T3-1-heading.png",
+     "caption": "The heading read Results for <b>lamp</b>, tags and all",
+     "obs": "T3/c1"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T3-1-heading.png",
+     "caption": "nothing in the heading is bold",
+     "obs": "T3/c2"
+    }
+   ],
+   "items": [
+    "FS6",
+    "FC2"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": [
+    "src/orders/Heading.jsx::ResultsHeading"
+   ]
+  },
+  {
+   "key": "scenario:T4",
+   "group": "working",
+   "title": "Page 2 showed the last ten of the twenty lamp orders",
+   "seen": "Page 2 showed the last ten of the twenty lamp orders",
+   "expected": null,
+   "obs": [
+    "T4/c1"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T4-1-page2.png",
+     "caption": "Page 2 showed the last ten of the twenty lamp orders",
+     "obs": "T4/c1"
+    }
+   ],
+   "items": [],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": [
+    "src/orders/search.js::searchOrders",
+    "src/orders/OrdersPage.jsx::Pager"
+   ]
+  },
+  {
+   "key": "scenario:T5",
+   "group": "working",
+   "title": "A search for a percent sign matches only orders with one",
+   "seen": "Searching for % returned only orders 42 and 7",
+   "expected": null,
+   "obs": [
+    "T5/c1",
+    "T5/c2"
+   ],
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /orders/search?q=%25",
+      "response": "{\"orders\": [{\"id\": 42, \"note\": \"50% off\"}, {\"id\": 7, \"note\": \"100% wool\"}]}",
+      "status": 200
+     },
+     "caption": "Searching for % returned only orders 42 and 7",
+     "obs": "T5/c1"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /orders/search?q=_",
+      "response": "{\"orders\": [{\"id\": 9, \"note\": \"gift_wrap\"}]}",
+      "status": 200
+     },
+     "caption": "Searching for _ returned only order 9",
+     "obs": "T5/c2"
+    }
+   ],
+   "items": [
+    "R3",
+    "R4"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": [
+    "src/orders/search.js::escapeLike",
+    "src/api/orders.js::searchRoute"
+   ]
+  },
+  {
+   "key": "scenario:T6",
+   "group": "working",
+   "title": "The first page came back with a cursor to page 2",
+   "seen": "The first page came back with a cursor to page 2",
+   "expected": null,
+   "obs": [
+    "T6/c1"
+   ],
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /orders/search?q=lamp",
+      "response": "{\"orders\": [\"...ten orders...\"], \"next\": \"c2\"}",
+      "status": 200
+     },
+     "caption": "The first page came back with a cursor to page 2",
+     "obs": "T6/c1"
+    }
+   ],
+   "items": [],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": [
+    "src/api/orders.js::searchRoute",
+    "src/orders/search.js::searchOrders"
+   ]
+  },
+  {
+   "key": "copy:FC6",
+   "group": "working",
+   "title": "Orders page title now reads \"Your orders\" (was \"Order history\")",
+   "seen": "Orders page title now reads \"Your orders\" (was \"Order history\")",
+   "expected": null,
+   "obs": [
+    "copy:FC6"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-orders.png",
+     "caption": "Orders page title now reads \"Your orders\" (was \"Order history\")",
+     "obs": "copy:FC6"
+    }
+   ],
+   "items": [
+    "FC6"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "you:obs:1",
+   "group": "working",
+   "title": "Searching for lamp on a phone showed the same ten orders, newest first",
+   "seen": "Searching for lamp on a phone showed the same ten orders, newest first",
+   "expected": null,
+   "obs": [
+    "obs:1"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "attachments/phone-search.png",
+     "caption": "Searching for lamp on a phone showed the same ten orders, newest first",
+     "obs": "obs:1"
+    }
+   ],
+   "items": [
+    "J1"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  }
+ ],
+ "broken": [
+  {
+   "key": "problem:BUG-1@a1b2c3",
+   "group": "broken",
+   "title": "The last full page of results offers Older, which opens an empty page",
+   "seen": "Older was still there on page 2 and opened an empty page 3",
+   "expected": "Older is hidden on the last full page",
+   "obs": [
+    "T4/c2",
+    "T6/c2"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T4-2-empty.png",
+     "caption": "Older was still there on page 2 and opened an empty page 3",
+     "obs": "T4/c2"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /orders/search?q=lamp&cursor=c2",
+      "response": "{\"orders\": [\"...ten orders...\"], \"next\": \"c3\"}",
+      "status": 200
+     },
+     "caption": "The last full page still gave a cursor, which led to an empty page",
+     "obs": "T6/c2"
+    }
+   ],
+   "items": [
+    "FS8",
+    "C1",
+    "R1"
+   ],
+   "findings": [
+    "BUG-1@a1b2c3",
+    "TEST-1@0d1e2f",
+    "TEST-2@3a4b5c"
+   ],
+   "decisions": [],
+   "fresh": true,
+   "parts": [
+    "src/orders/search.js::searchOrders",
+    "src/orders/OrdersPage.jsx::Pager",
+    "src/api/orders.js::searchRoute"
+   ]
+  }
+ ],
+ "unseen": {
+  "count": 5,
+  "items": [
+   {
+    "key": "scenario:H1",
+    "title": "Search works signed in with a real shopper's account",
+    "why": "waits_on_you",
+    "fault": false,
+    "finding": null,
+    "items": [],
+    "refs": [],
+    "action": "step"
+   },
+   {
+    "key": "item:R2",
+    "title": "The results heading shows typed markup as text",
+    "why": "read_in_code",
+    "fault": false,
+    "finding": null,
+    "items": [
+     "R2"
+    ],
+    "refs": [
+     "src/orders/Heading.jsx:12"
+    ],
+    "action": "show"
+   },
+   {
+    "key": "item:R7",
+    "title": "Only a signed-in shopper can search, and only their own orders",
+    "why": "read_in_code",
+    "fault": false,
+    "finding": null,
+    "items": [
+     "R7"
+    ],
+    "refs": [
+     "src/api/orders.js:28"
+    ],
+    "action": "show"
+   },
+   {
+    "key": "item:R8",
+    "title": "A search of only spaces lists every order",
+    "why": "read_in_code",
+    "fault": false,
+    "finding": null,
+    "items": [
+     "R8"
+    ],
+    "refs": [
+     "src/orders/search.js:81"
+    ],
+    "action": "show"
+   },
+   {
+    "key": "part:src/orders/OrdersPage.jsx::EmptyResults",
+    "title": "EmptyResults in src/orders/OrdersPage.jsx",
+    "why": "code_not_run",
+    "fault": false,
+    "finding": null,
+    "items": [],
+    "refs": [
+     "src/orders/OrdersPage.jsx:91"
+    ],
+    "action": null
+   }
+  ]
+ },
+ "unchanged": {
+  "count": 5,
+  "works": 5,
+  "broken": 0,
+  "items": [
+   "X1/c1",
+   "X1/c2",
+   "X2/c1",
+   "X2/c2",
+   "X2/c3"
+  ]
+ },
+ "parts": {
+  "how": "aimed",
+  "total": 7,
+  "seen": 6,
+  "items": [
+   {
+    "key": "src/orders/search.js::searchOrders",
+    "file": "src/orders/search.js",
+    "function": "searchOrders",
+    "lines": "80-110",
+    "name": "searchOrders in src/orders/search.js",
+    "by": [
+     "T1/c1",
+     "T1/c2",
+     "T1/slow1",
+     "T2/c1",
+     "T2/c2",
+     "T4/c1",
+     "T4/c2",
+     "T6/c1",
+     "T6/c2",
+     "X2/c1",
+     "X2/c2",
+     "X2/c3"
+    ]
+   },
+   {
+    "key": "src/orders/search.js::escapeLike",
+    "file": "src/orders/search.js",
+    "function": "escapeLike",
+    "lines": "40-52",
+    "name": "escapeLike in src/orders/search.js",
+    "by": [
+     "T5/c1",
+     "T5/c2"
+    ]
+   },
+   {
+    "key": "src/orders/OrdersPage.jsx::OrdersPage",
+    "file": "src/orders/OrdersPage.jsx",
+    "function": "OrdersPage",
+    "lines": "20-60",
+    "name": "OrdersPage in src/orders/OrdersPage.jsx",
+    "by": [
+     "T1/c1",
+     "T1/c2",
+     "T1/slow1"
+    ]
+   },
+   {
+    "key": "src/orders/OrdersPage.jsx::Pager",
+    "file": "src/orders/OrdersPage.jsx",
+    "function": "Pager",
+    "lines": "61-90",
+    "name": "Pager in src/orders/OrdersPage.jsx",
+    "by": [
+     "T2/c1",
+     "T2/c2",
+     "T4/c1",
+     "T4/c2"
+    ]
+   },
+   {
+    "key": "src/orders/OrdersPage.jsx::EmptyResults",
+    "file": "src/orders/OrdersPage.jsx",
+    "function": "EmptyResults",
+    "lines": "91-99",
+    "name": "EmptyResults in src/orders/OrdersPage.jsx",
+    "by": []
+   },
+   {
+    "key": "src/orders/Heading.jsx::ResultsHeading",
+    "file": "src/orders/Heading.jsx",
+    "function": "ResultsHeading",
+    "lines": "8-20",
+    "name": "ResultsHeading in src/orders/Heading.jsx",
+    "by": [
+     "T3/c1",
+     "T3/c2"
+    ]
+   },
+   {
+    "key": "src/api/orders.js::searchRoute",
+    "file": "src/api/orders.js",
+    "function": "searchRoute",
+    "lines": "25-45",
+    "name": "searchRoute in src/api/orders.js",
+    "by": [
+     "T5/c1",
+     "T5/c2",
+     "T6/c1",
+     "T6/c2"
+    ]
+   }
+  ]
+ },
+ "observations": {
+  "T1/c1": {
+   "id": "T1/c1",
+   "scenario": "T1",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "the search box is on the orders page",
+   "caption": "The orders page opened with a search box above the list",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-orders.png",
+     "caption": "The orders page opened with a search box above the list",
+     "obs": "T1/c1"
+    }
+   ],
+   "video": "test-videos/T1.mp4",
+   "step": {
+    "name": "Open the orders page",
+    "ms": 640
+   },
+   "input": null,
+   "items": [
+    "J1",
+    "S1",
+    "FW1",
+    "FW2",
+    "FW4",
+    "FS1",
+    "FS2",
+    "FS3",
+    "FC1",
+    "FC6"
+   ],
+   "parts": [
+    "src/orders/search.js::searchOrders",
+    "src/orders/OrdersPage.jsx::OrdersPage"
+   ],
+   "parts_how": "aimed",
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "T1/c2": {
+   "id": "T1/c2",
+   "scenario": "T1",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "only orders whose note says lamp are listed",
+   "caption": "Searching for lamp listed orders 42, 38 and 31, each with lamp in its note",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-results.png",
+     "caption": "Searching for lamp listed orders 42, 38 and 31, each with lamp in its note",
+     "obs": "T1/c2"
+    }
+   ],
+   "video": "test-videos/T1.mp4",
+   "step": {
+    "name": "Run the search",
+    "ms": 3400
+   },
+   "input": "lamp",
+   "items": [
+    "J1",
+    "S1",
+    "FW1",
+    "FW2",
+    "FW4",
+    "FS1",
+    "FS2",
+    "FS3",
+    "FC1",
+    "FC6"
+   ],
+   "parts": [
+    "src/orders/search.js::searchOrders",
+    "src/orders/OrdersPage.jsx::OrdersPage"
+   ],
+   "parts_how": "aimed",
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "T1/slow1": {
+   "id": "T1/slow1",
+   "scenario": "T1",
+   "case": null,
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "Run the search took 3.4 s",
+   "caption": "Run the search took 3.4 s",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-results.png",
+     "caption": "Run the search took 3.4 s",
+     "obs": "T1/slow1"
+    }
+   ],
+   "video": null,
+   "step": {
+    "name": "Run the search",
+    "ms": 3400
+   },
+   "input": null,
+   "items": [
+    "J1",
+    "S1",
+    "FW1",
+    "FW2",
+    "FW4",
+    "FS1",
+    "FS2",
+    "FS3",
+    "FC1",
+    "FC6"
+   ],
+   "parts": [
+    "src/orders/search.js::searchOrders",
+    "src/orders/OrdersPage.jsx::OrdersPage"
+   ],
+   "parts_how": "aimed",
+   "finding": null,
+   "related": true,
+   "slow": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "T2/c1": {
+   "id": "T2/c1",
+   "scenario": "T2",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "page 1 shows the ten newest matches",
+   "caption": "Page 1 showed orders 24 to 15, newest first",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-1-page1.png",
+     "caption": "Page 1 showed orders 24 to 15, newest first",
+     "obs": "T2/c1"
+    }
+   ],
+   "video": null,
+   "step": {
+    "name": "Search for mug",
+    "ms": 820
+   },
+   "input": "mug",
+   "items": [
+    "J1",
+    "R5",
+    "R6",
+    "FW3",
+    "FS7",
+    "FC4",
+    "FC5"
+   ],
+   "parts": [
+    "src/orders/search.js::searchOrders",
+    "src/orders/OrdersPage.jsx::Pager"
+   ],
+   "parts_how": "aimed",
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "T2/c2": {
+   "id": "T2/c2",
+   "scenario": "T2",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "Older opens the next ten",
+   "caption": "Older opened page 2 with orders 14 to 5",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-2-page2.png",
+     "caption": "Older opened page 2 with orders 14 to 5",
+     "obs": "T2/c2"
+    }
+   ],
+   "video": null,
+   "step": {
+    "name": "Open page 2",
+    "ms": 410
+   },
+   "input": null,
+   "items": [
+    "J1",
+    "R5",
+    "R6",
+    "FW3",
+    "FS7",
+    "FC4",
+    "FC5"
+   ],
+   "parts": [
+    "src/orders/search.js::searchOrders",
+    "src/orders/OrdersPage.jsx::Pager"
+   ],
+   "parts_how": "aimed",
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "T3/c1": {
+   "id": "T3/c1",
+   "scenario": "T3",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "the heading shows typed tags as text",
+   "caption": "The heading read Results for <b>lamp</b>, tags and all",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T3-1-heading.png",
+     "caption": "The heading read Results for <b>lamp</b>, tags and all",
+     "obs": "T3/c1"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": "<b>lamp</b>",
+   "items": [
+    "FS6",
+    "FC2"
+   ],
+   "parts": [
+    "src/orders/Heading.jsx::ResultsHeading"
+   ],
+   "parts_how": "aimed",
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "T3/c2": {
+   "id": "T3/c2",
+   "scenario": "T3",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "nothing in the heading is bold",
+   "caption": "nothing in the heading is bold",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T3-1-heading.png",
+     "caption": "nothing in the heading is bold",
+     "obs": "T3/c2"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "FS6",
+    "FC2"
+   ],
+   "parts": [
+    "src/orders/Heading.jsx::ResultsHeading"
+   ],
+   "parts_how": "aimed",
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "T4/c1": {
+   "id": "T4/c1",
+   "scenario": "T4",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "page 2 shows matches 11 to 20",
+   "caption": "Page 2 showed the last ten of the twenty lamp orders",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T4-1-page2.png",
+     "caption": "Page 2 showed the last ten of the twenty lamp orders",
+     "obs": "T4/c1"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "FS8"
+   ],
+   "parts": [
+    "src/orders/search.js::searchOrders",
+    "src/orders/OrdersPage.jsx::Pager"
+   ],
+   "parts_how": "aimed",
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "T4/c2": {
+   "id": "T4/c2",
+   "scenario": "T4",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "broken",
+   "what": "Older is hidden on the last full page",
+   "caption": "Older was still there on page 2 and opened an empty page 3",
+   "expected": "Older is hidden on the last full page",
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T4-2-empty.png",
+     "caption": "Older was still there on page 2 and opened an empty page 3",
+     "obs": "T4/c2"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "FS8"
+   ],
+   "parts": [
+    "src/orders/search.js::searchOrders",
+    "src/orders/OrdersPage.jsx::Pager"
+   ],
+   "parts_how": "aimed",
+   "finding": "TEST-1@0d1e2f",
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "T5/c1": {
+   "id": "T5/c1",
+   "scenario": "T5",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "a percent sign matches only orders with one",
+   "caption": "Searching for % returned only orders 42 and 7",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /orders/search?q=%25",
+      "response": "{\"orders\": [{\"id\": 42, \"note\": \"50% off\"}, {\"id\": 7, \"note\": \"100% wool\"}]}",
+      "status": 200
+     },
+     "caption": "Searching for % returned only orders 42 and 7",
+     "obs": "T5/c1"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": "%",
+   "items": [
+    "R3",
+    "R4"
+   ],
+   "parts": [
+    "src/orders/search.js::escapeLike",
+    "src/api/orders.js::searchRoute"
+   ],
+   "parts_how": "aimed",
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "T5/c2": {
+   "id": "T5/c2",
+   "scenario": "T5",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "an underscore matches only orders with one",
+   "caption": "Searching for _ returned only order 9",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /orders/search?q=_",
+      "response": "{\"orders\": [{\"id\": 9, \"note\": \"gift_wrap\"}]}",
+      "status": 200
+     },
+     "caption": "Searching for _ returned only order 9",
+     "obs": "T5/c2"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": "_",
+   "items": [
+    "R3",
+    "R4"
+   ],
+   "parts": [
+    "src/orders/search.js::escapeLike",
+    "src/api/orders.js::searchRoute"
+   ],
+   "parts_how": "aimed",
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "T6/c1": {
+   "id": "T6/c1",
+   "scenario": "T6",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "the first page gives a cursor to the next",
+   "caption": "The first page came back with a cursor to page 2",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /orders/search?q=lamp",
+      "response": "{\"orders\": [\"...ten orders...\"], \"next\": \"c2\"}",
+      "status": 200
+     },
+     "caption": "The first page came back with a cursor to page 2",
+     "obs": "T6/c1"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "C1"
+   ],
+   "parts": [
+    "src/api/orders.js::searchRoute",
+    "src/orders/search.js::searchOrders"
+   ],
+   "parts_how": "aimed",
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "T6/c2": {
+   "id": "T6/c2",
+   "scenario": "T6",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "broken",
+   "what": "the last full page gives no cursor",
+   "caption": "The last full page still gave a cursor, which led to an empty page",
+   "expected": "the last full page gives no cursor",
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /orders/search?q=lamp&cursor=c2",
+      "response": "{\"orders\": [\"...ten orders...\"], \"next\": \"c3\"}",
+      "status": 200
+     },
+     "caption": "The last full page still gave a cursor, which led to an empty page",
+     "obs": "T6/c2"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "C1"
+   ],
+   "parts": [
+    "src/api/orders.js::searchRoute",
+    "src/orders/search.js::searchOrders"
+   ],
+   "parts_how": "aimed",
+   "finding": "TEST-2@3a4b5c",
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "X1/c1": {
+   "id": "X1/c1",
+   "scenario": "X1",
+   "case": "c1",
+   "source": "test",
+   "kind": "existing",
+   "result": "works",
+   "what": "an order opens from the list with its details",
+   "caption": "Order 42 opened with its items and total",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/X1-1-details.png",
+     "caption": "Order 42 opened with its items and total",
+     "obs": "X1/c1"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "FS9",
+    "FS10"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "X1/c2": {
+   "id": "X1/c2",
+   "scenario": "X1",
+   "case": "c2",
+   "source": "test",
+   "kind": "existing",
+   "result": "works",
+   "what": "the order's address is shown",
+   "caption": "the order's address is shown",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/X1-1-details.png",
+     "caption": "the order's address is shown",
+     "obs": "X1/c2"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "FS9",
+    "FS10"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "X1/c3": {
+   "id": "X1/c3",
+   "scenario": "X1",
+   "case": "c3",
+   "source": "test",
+   "kind": "existing",
+   "result": "broken",
+   "what": "Print opens the print dialog",
+   "caption": "Pressing Print did nothing",
+   "expected": "Print opens the print dialog",
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/X1-2-print.png",
+     "caption": "Pressing Print did nothing",
+     "obs": "X1/c3"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "FS9",
+    "FS10"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": false,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "X2/c1": {
+   "id": "X2/c1",
+   "scenario": "X2",
+   "case": "c1",
+   "source": "test",
+   "kind": "existing",
+   "result": "works",
+   "what": "the list shows the ten latest orders",
+   "caption": "the list shows the ten latest orders",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/X2-1-list.png",
+     "caption": "the list shows the ten latest orders",
+     "obs": "X2/c1"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "U1",
+    "FS12"
+   ],
+   "parts": [
+    "src/orders/search.js::searchOrders"
+   ],
+   "parts_how": "aimed",
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "X2/c2": {
+   "id": "X2/c2",
+   "scenario": "X2",
+   "case": "c2",
+   "source": "test",
+   "kind": "existing",
+   "result": "works",
+   "what": "Older opens the ten before them",
+   "caption": "Older opens the ten before them",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/X2-1-list.png",
+     "caption": "Older opens the ten before them",
+     "obs": "X2/c2"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "U1",
+    "FS12"
+   ],
+   "parts": [
+    "src/orders/search.js::searchOrders"
+   ],
+   "parts_how": "aimed",
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "X2/c3": {
+   "id": "X2/c3",
+   "scenario": "X2",
+   "case": "c3",
+   "source": "test",
+   "kind": "existing",
+   "result": "works",
+   "what": "Newer comes back to the first ten",
+   "caption": "Newer comes back to the first ten",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/X2-1-list.png",
+     "caption": "Newer comes back to the first ten",
+     "obs": "X2/c3"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "U1",
+    "FS12"
+   ],
+   "parts": [
+    "src/orders/search.js::searchOrders"
+   ],
+   "parts_how": "aimed",
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "H1/c1": {
+   "id": "H1/c1",
+   "scenario": "H1",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "waits",
+   "what": "a real shopper sees only their own orders",
+   "caption": "Needs a shopper's own login, which Flow does not have",
+   "expected": null,
+   "frames": [],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:00:00",
+   "fresh": true
+  },
+  "obs:1": {
+   "id": "obs:1",
+   "scenario": null,
+   "case": null,
+   "source": "you",
+   "kind": "change",
+   "result": "works",
+   "what": "Searching for lamp on a phone showed the same ten orders, newest first",
+   "caption": "Searching for lamp on a phone showed the same ten orders, newest first",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "attachments/phone-search.png",
+     "caption": "Searching for lamp on a phone showed the same ten orders, newest first",
+     "obs": "obs:1"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "J1"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-10T11:30:00",
+   "fresh": true
+  },
+  "copy:FC6": {
+   "id": "copy:FC6",
+   "scenario": "T1",
+   "case": null,
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "Orders page title now reads \"Your orders\" (was \"Order history\")",
+   "caption": "Orders page title now reads \"Your orders\" (was \"Order history\")",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-orders.png",
+     "caption": "Orders page title now reads \"Your orders\" (was \"Order history\")",
+     "obs": "copy:FC6"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "FC6"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "words": true,
+   "at": null,
+   "fresh": true
+  }
+ },
+ "detail": {
+  "J1": {
+   "kind": "journeys",
+   "title": "A shopper searches their orders and pages through the results",
+   "before": null,
+   "after": "ten matches a page, newest first",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "S1": {
+   "kind": "screens",
+   "title": "The orders page has a search box over the list",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FW1": {
+   "kind": "waits",
+   "title": "Open the orders page: 0.0 s",
+   "before": null,
+   "after": "the list",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FW2": {
+   "kind": "waits",
+   "title": "Type a search: 0.0 s",
+   "before": null,
+   "after": "the typed word",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FW4": {
+   "kind": "waits",
+   "title": "Run the search: 3.4 s",
+   "before": null,
+   "after": "a spinner, then the results",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FS1": {
+   "kind": "states",
+   "title": "default on Orders page",
+   "before": null,
+   "after": "the latest orders",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FS2": {
+   "kind": "states",
+   "title": "loading on Orders page",
+   "before": null,
+   "after": "a spinner over the list",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FS3": {
+   "kind": "states",
+   "title": "after on Orders page",
+   "before": null,
+   "after": "the matching orders",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FC1": {
+   "kind": "copy",
+   "title": "Shows \"Search your orders\"",
+   "before": null,
+   "after": "Search your orders",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FC6": {
+   "kind": "copy",
+   "title": "Shows \"Your orders\"",
+   "before": null,
+   "after": "Your orders",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "R5": {
+   "kind": "rules",
+   "title": "Results come newest first",
+   "before": null,
+   "after": "newest first",
+   "why": null,
+   "refs": [
+    "src/orders/search.js:96"
+   ],
+   "decisions": []
+  },
+  "R6": {
+   "kind": "rules",
+   "title": "A page of results holds at most ten orders",
+   "before": null,
+   "after": "ten a page",
+   "why": null,
+   "refs": [
+    "src/orders/search.js:84"
+   ],
+   "decisions": []
+  },
+  "FW3": {
+   "kind": "waits",
+   "title": "Open page 2: 0.0 s",
+   "before": null,
+   "after": "the next ten",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FS7": {
+   "kind": "states",
+   "title": "after on Page 2",
+   "before": null,
+   "after": "the next ten",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FC4": {
+   "kind": "copy",
+   "title": "Shows \"Older\"",
+   "before": null,
+   "after": "Older",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FC5": {
+   "kind": "copy",
+   "title": "Shows \"Newer\"",
+   "before": null,
+   "after": "Newer",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FS6": {
+   "kind": "states",
+   "title": "default on Results heading",
+   "before": null,
+   "after": "Results for lamp",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FC2": {
+   "kind": "copy",
+   "title": "Shows \"Results for lamp\"",
+   "before": null,
+   "after": "Results for lamp",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "R3": {
+   "kind": "rules",
+   "title": "A search for a percent sign matches only orders with one",
+   "before": null,
+   "after": "only those orders",
+   "why": null,
+   "refs": [
+    "src/orders/search.js:44"
+   ],
+   "decisions": []
+  },
+  "R4": {
+   "kind": "rules",
+   "title": "A search for an underscore matches only orders with one",
+   "before": null,
+   "after": "only those orders",
+   "why": null,
+   "refs": [
+    "src/orders/search.js:45"
+   ],
+   "decisions": []
+  },
+  "FS8": {
+   "kind": "states",
+   "title": "empty on Page 3",
+   "before": null,
+   "after": "No orders",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "C1": {
+   "kind": "contracts",
+   "title": "GET /orders/search",
+   "before": null,
+   "after": "{orders, next}",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "R1": {
+   "kind": "rules",
+   "title": "Someone on the last full page of results still sees Older",
+   "before": null,
+   "after": "Older shows on the last full page",
+   "why": null,
+   "refs": [
+    "src/orders/search.js:90"
+   ],
+   "decisions": []
+  },
+  "R2": {
+   "kind": "rules",
+   "title": "The results heading shows typed markup as text",
+   "before": "markup ran",
+   "after": "shown as typed",
+   "why": null,
+   "refs": [
+    "src/orders/Heading.jsx:12"
+   ],
+   "decisions": []
+  },
+  "R7": {
+   "kind": "rules",
+   "title": "Only a signed-in shopper can search, and only their own orders",
+   "before": null,
+   "after": "their own orders",
+   "why": null,
+   "refs": [
+    "src/api/orders.js:28"
+   ],
+   "decisions": []
+  },
+  "R8": {
+   "kind": "rules",
+   "title": "A search of only spaces lists every order",
+   "before": null,
+   "after": "every order",
+   "why": null,
+   "refs": [
+    "src/orders/search.js:81"
+   ],
+   "decisions": []
+  }
+ },
+ "claimed_findings": [
+  "BUG-1@a1b2c3",
+  "TEST-1@0d1e2f",
+  "TEST-2@3a4b5c"
+ ],
+ "sections": [],
+ "from": {
+  "report": "16ff99a84fe8e4a2",
+  "walkthrough": "2026-12-10T11:10:00",
+  "built": "2026-12-10T12:00:00"
+ }
+}

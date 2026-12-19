@@ -172,7 +172,7 @@ One cheap pass (skills/plain-words) fills only the slots the page left empty, ea
 
 | Slot | Input | Answer |
 |---|---|---|
-| a case's caption (a failure, or a case whose words are shorthand) | `{id, scenario, what, actual, result, note}` | `{captions: [{id, caption, expected?}]}` |
+| a case's caption (a failing check with no `seen`, or one whose `what` is shorthand; a scenario with no checks is said by its plain words, `seen`) | `{id, scenario, what, actual, result, note}` | `{captions: [{id, caption}]}` |
 | the headline | the change's title and the main scenario's captions | `{headline}` |
 | a broken row's title, with no finding | the folded cases' captions | `{problems: [{key, title}]}` |
 | a changed part's name | `{key, file, function}` | `{parts: [{key, name}]}` |
