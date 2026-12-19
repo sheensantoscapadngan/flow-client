@@ -316,7 +316,8 @@ def status_test():
               "status says Flow waits for the push to settle, then reviews (followup.auto)")
         check((s["walkthrough"].get("auto") or {}).get("state") == "held" and not ran(d.name),
               "the stale walkthrough, quiet long enough, waits for the review that will rewrite it")
-        cache = json.loads((d / ".pr.json").read_text())
+        # The read started the PR's lookup in the background (lookups_later): this one joins it, or reads what it wrote.
+        cache = API.pr_lookup(d.name)
         dates = [c.get("date") for c in (cache.get("rounds") or {}).get("commits") or []]
         check(dates[-1:] == [json.loads(GH_DATA.read_text())["date"]],
               "the PR moved past what was reviewed, so its commits are looked up, with when each was made")

@@ -74,7 +74,7 @@ LEGACY = {"run": {"code": "write", "app": "drive"},
           "unblock": {"app": "restart"},
           "merge-check": {"merge-check": "x"},
           "pr": {"conversation:pr": "turn", "code": "read", "post": "x"},
-          "stack-init": {"conversation:stack-init": "turn"},
+          "stack-init": {"conversation:stack-init": "turn", "profile": "write"},
           "repair": {"conversation:repair": "turn"},
           "chat": {"conversation:chat": "turn"}}
 # Named locks whose name carries an id: thread-<key>, chat-<id>.

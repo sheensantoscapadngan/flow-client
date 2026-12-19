@@ -6319,10 +6319,10 @@ def cmd_run(t, args):
         print("The code changed since the last test pass, so its tests are out of date. Test again reruns them, and "
               "`flow finish` reruns them before the pull request.")
     # Built and tested: the card has reached Discussion now, before the walkthrough ends the command. What is left is
-    # the write-up, which holds the walkthrough alone, so Retry (`flow test`) or a chat runs beside it; older readers
-    # see it as the walkthrough being written, not the build.
+    # the write-up, which holds the walkthrough alone, so Retry (`flow test`) or a chat runs beside it; every reader
+    # (the card's column, the old lock names) sees it as the walkthrough being written, as by `flow doc`, not the build.
     if doc:
-        entry.update(what={"code": "running.run.writeup"}, label="doc")
+        entry.update(what={"code": "running.run.writeup"}, label="doc", command="doc")
     note_reached(t)
     # The review-fix loop has spent its rounds, so whatever the last review raised reaches the user only from here.
     summary = show_findings(t)
@@ -8815,14 +8815,14 @@ class DocAfterOther:
     replaced, and the change must never end without its page."""
 
     def __init__(self, t, force=False, verbose=False):
-        self.t, self.force, self.verbose, self.error = t, force, verbose, None
+        self.t, self.force, self.verbose, self.error, self.yielded = t, force, verbose, None, None
         print("The walkthrough is already being written; this builds the page once that ends.")
 
     def finish(self):
         try:
             builder = DocBuilder(self.t, force=self.force, verbose=self.verbose).start()
             path = builder.finish()
-            self.error = builder.error
+            self.error, self.yielded = builder.error, builder.yielded
             return path
         except FlowError as e:
             print("note: the walkthrough page was not built: %s" % e)
@@ -9385,7 +9385,7 @@ def cmd_followup(t, args):
 
     by_id = {p["id"]: p for p in ledger["points"]}
     round_commits = followup_commits(t, own) if head != checkpoint else []
-    conversation = followup_conversation(ledger, threads, pr["author"]["login"])
+    by_thread = followup_conversation(ledger, threads, pr["author"]["login"])
     for v in points.get("points", []):
         p = by_id.get(v.get("id"))
         if not p or v.get("status") not in ("addressed", "partly", "open", "pushed-back", "reopened"):
@@ -9394,14 +9394,14 @@ def cmd_followup(t, args):
         entry["round"] = n
         # The thread as one conversation across rounds: what the author said this round, the round's commits that
         # touched the point's file, and the reply Claude drafts for you to confirm (`flow followup --post-replies`).
-        entry["replies"] = conversation.get(p["id"], {}).get("new", [])
+        entry["replies"] = by_thread.get(p["id"], {}).get("new", [])
         entry["commits"] = [{"sha": c["sha"], "subject": c["subject"]} for c in round_commits
                             if p.get("file") and p["file"] in c["files"]]
         entry["reply"] = followup_reply_draft(v)
         p["history"].append(entry)
         p["status"] = v["status"]
     for p in ledger["points"]:
-        seen = conversation.get(p["id"])
+        seen = by_thread.get(p["id"])
         if seen:
             p["seen_comments"] = seen["count"]
             if seen.get("id"):
@@ -17206,9 +17206,12 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
                 len(scope["changed"]), "" if len(scope["changed"]) == 1 else "s")))
     # What this pass runs on, for the next one to diff against.
     code_now = test_code(t)
+    # What it reruns is saved with its running state, never after: a Test again saved meanwhile is read against it
+    # (lib/flowapi.py test_covers), and the last pass's `only` would say this one reruns what it does not.
     st.update({"status": "running", "started": now(), "session_id": str(uuid.uuid4()), "skipped": None,
                "skipped_code": None, "skipped_cause": None, "suite_only": bool(suites), "has_app": None,
-               "scope": {k: scope[k] for k in ("of", "must", "since", "because")} if scope else None})
+               "scope": {k: scope[k] for k in ("of", "must", "since", "because")} if scope else None,
+               "only": list(only) if only else None})
     t.save()
     if suites and t.kind == "review":
         intent = ("- PR context (the author's intent, and any verification steps): %s\n- A PR under review with no app "
@@ -17258,7 +17261,6 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     if same_code:
         resume += stopped_said_line(t, progress, only)
     st["progress_inputs"] = current_inputs(t, "test")
-    st["only"] = list(only) if only else None
     # The scenarios this pass has to report, each with its plain name (the plan's, the person's, the last report's).
     try:
         expected = [i for i in test_expected(t, only) if str(i) not in leave]

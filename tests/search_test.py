@@ -238,5 +238,5 @@ if __name__ == "__main__":
         scale_test()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
-    print("\n%d failure(s)" % len(failures) if failures else "\nall passed")
+    print("\n%d FAILED" % len(failures) if failures else "\nALL PASSED")
     sys.exit(1 if failures else 0)

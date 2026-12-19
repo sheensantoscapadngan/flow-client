@@ -20,6 +20,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FLOW = os.path.join(os.path.dirname(HERE), "bin", "flow")
+# The longest one flow command may take in a test, under a full parallel run's load, before it counts as hung.
+FLOW_TIMEOUT_S = 600
 # The tests run against the real config.json, so expectations about the loop follow its round cap.
 ROUNDS = json.load(open(os.path.join(HERE, "fixtures", "config.json")))["review_fix_rounds"]
 TMP = tempfile.mkdtemp(prefix="flow-tests-")
@@ -130,8 +132,14 @@ class Env:
         self.git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", msg)
 
     def flow(self, *a, env=None, expect=0, stdin=""):
-        r = subprocess.run([FLOW] + list(a), cwd=self.repo, env=dict(self.env, **(env or {})), capture_output=True,
-                           text=True, input=stdin)
+        try:
+            r = subprocess.run([FLOW] + list(a), cwd=self.repo, env=dict(self.env, **(env or {})), capture_output=True,
+                               text=True, input=stdin, timeout=FLOW_TIMEOUT_S)
+        except subprocess.TimeoutExpired as x:
+            # A command that never ends is a hang the person would meet too: a failure that names it, never a suite
+            # that runs until the whole run is stopped.
+            check(False, "flow %s did not end within %d s" % (" ".join(a), FLOW_TIMEOUT_S))
+            return "".join(s.decode(errors="replace") if isinstance(s, bytes) else s or "" for s in (x.stdout, x.stderr))
         if expect is not None and r.returncode != expect:
             print("  unexpected exit %d from flow %s:\n%s" % (r.returncode, " ".join(a), r.stdout + r.stderr))
         return r.stdout + r.stderr
@@ -2966,33 +2974,26 @@ def e2e_test():
           "waiting on the person meanwhile (%s)" % (seen if seen else out[-2000:],))
     b.flow("test")
 
-    # A test pass that starts while the card's stack setup is still running waits for it, within a bound.
+    # A test pass that starts while the card's stack setup is still running (it writes the repository's stack
+    # profile, which the pass reads) waits for it, says so once, and then runs. No wait has a time limit (design.md
+    # section 43): Ctrl+C or Stop cancels it.
     lock = os.path.join(b.work, "TEST-1", ".lock-stack-init")
     # The stand-in setup ends a second after the pass says it is waiting, however long a loaded Mac takes to get there.
-    setup = subprocess.Popen([sys.executable, "-c", "import sys, time\nend = time.time() + 120\nwhile time.time() < end "
-                              "and sys.argv[2] not in open(sys.argv[1]).read():\n    time.sleep(0.2)\ntime.sleep(1)",
-                              os.path.join(b.work, "TEST-1", "events.jsonl"), '"what": "stack_setup"'])
+    setup = subprocess.Popen([sys.executable, "-c", "import os, sys, time\nend = time.time() + 120\nwhile time.time() < end "
+                              "and not (os.path.exists(sys.argv[1]) and sys.argv[2] in open(sys.argv[1]).read()):\n"
+                              "    time.sleep(0.2)\ntime.sleep(1)",
+                              os.path.join(b.work, "TEST-1", "events.jsonl"), '"what": "running.stack_init"'])
     threading.Thread(target=setup.wait, daemon=True).start()  # reaped on exit, as a real flow stack-init is
     open(lock, "w").write("%d stack-init" % setup.pid)
-    tests = b.n("test")
-    out = b.flow("test")
-    waits = [x for x in events(b, "TEST-1") if x["type"] == "waiting"]
-    check(b.n("test") == tests + 1 and "still going; waiting" in out and waits[-1]["waited"] >= 1
-          and [x["state"] for x in waits] == ["started", "done"] and waits[0]["what"] == "stack_setup",
-          "a test pass waits for a running stack setup, with waiting events, and then runs")
-    setup = subprocess.Popen(["sleep", "60"])
-    open(lock, "w").write("%d stack-init" % setup.pid)
+    tests, seen = b.n("test"), len(events(b, "TEST-1"))
     try:
-        with machine_settings({"stack_setup_wait": 1}):
-            started = time.time()
-            b.flow("test")
-        waits = [x for x in events(b, "TEST-1") if x["type"] == "waiting"]
-        check(time.time() - started < 30 and waits[-1]["state"] == "gave_up" and b.n("test") == tests + 2,
-              "the wait is bounded: past stack_setup_wait the pass goes ahead and says it gave up waiting")
+        out = b.flow("test")
     finally:
-        setup.kill()
-        setup.wait()
         os.remove(lock)
+    waits = [x for x in events(b, "TEST-1")[seen:] if x["type"] == "waiting"]
+    check(b.n("test") == tests + 1 and "Press Ctrl+C to cancel." in out and waits and waits[-1].get("waited", 0) >= 1
+          and [x["state"] for x in waits] == ["started", "done"] and waits[0]["what"] == "running.stack_init",
+          "a test pass waits for a running stack setup, with waiting events, and then runs (%r)" % waits)
 
 
 def screen_comment_test():
@@ -3636,10 +3637,23 @@ def comments_one_test():
     check(code == 200 and len(reviews()) == 2 and st["comments"]["drafts"][0]["posted"]
           and len(e.state("review-feature")["review"]["posted"]) == 2,
           "then Post again posts it, as a review of its own")
-    open(task + "/.lock-post", "w").write("%d comments" % os.getpid())
-    code, out = post([drafts[2]["ids"]])
+    # Two posts never go up at once (design.md section 43): one that starts while another goes up waits for it, says
+    # so once, and then goes up. The stand-in post ends once the wait has been said.
+    e.flow("comments", "--draft-only")
+    until, seen, answer = os.path.join(e.count, "post-runs"), len(events(e, "review-feature")), []
+    open(task + "/.lock-post", "w").write("%d comments" % outside_holder(until))
+    poster = threading.Thread(target=lambda: answer.append(post([drafts[2]["ids"]])))
+    poster.start()
+    waited = said_waiting(e, "review-feature", seen, alive=poster.is_alive)
+    meanwhile = len(reviews())
+    os.remove(until)
+    poster.join(FLOW_TIMEOUT_S)
     os.unlink(task + "/.lock-post")
-    check(code == 409 and "going up now" in out["error"] and len(reviews()) == 2, "two posts never go up at once, said in words")
+    waits = [x for x in events(e, "review-feature")[seen:] if x["type"] == "waiting"]
+    code, out = answer[0] if answer else (None, {})
+    check([x["state"] for x in waited] == ["started"] and meanwhile == 2 and [x["state"] for x in waits] == ["started", "done"]
+          and code == 200 and len(reviews()) == 3,
+          "a post while another goes up waits for it, says so once, then goes up (%r, %r)" % (waits, out))
     try:
         api.route("POST", "/api/tasks/review-feature/comments/post", {}, {"drafts": [["--yes"]]})
         check(False, "a draft named by anything but decision IDs is refused")
@@ -3726,17 +3740,23 @@ def rounds_checks(e, task):
     replies = e.count + "/replies.json"
     json.dump([{"id": d1["id"], "text": "Thanks, this looks good now.", "resolve": True}], open(replies, "w"))
     before = open(e.count + "/posted-replies").read().count("\n") if os.path.exists(e.count + "/posted-replies") else 0
-    # Another post going up: this reply waits, said in plain words, and nothing goes up.
-    open(task + "/.lock-post", "w").write("%d comments" % os.getpid())
-    out = e.flow("followup", "--post-replies", replies, "--json", expect=1)
-    os.unlink(task + "/.lock-post")
-    went = open(e.count + "/posted-replies").read().count("\n") if os.path.exists(e.count + "/posted-replies") else 0
-    check("another comment or reply is going up now" in out and went == before,
-          "a reply while another post goes up waits for it, in plain words, and posts nothing")
-    # One reply goes up at once, also while Flow drafts the round's new comments (their lock is not a post's).
+    # Another post going up (design.md section 43): this reply waits for it, says so once, and nothing goes up
+    # meanwhile; then it goes up, also while Flow drafts the round's new comments (their conversation is not a post).
+    gone_up = lambda: open(e.count + "/posted-replies").read().count("\n") \
+        if os.path.exists(e.count + "/posted-replies") else 0  # noqa: E731
+    until, seen = os.path.join(e.count, "post-runs"), len(events(e, "review-feature"))
+    open(task + "/.lock-post", "w").write("%d comments" % outside_holder(until))
     open(task + "/.lock-comments", "w").write("%d comments" % os.getpid())
-    out = e.flow("followup", "--post-replies", replies, "--json")
+    p = subprocess.Popen([FLOW, "followup", "--post-replies", replies, "--json"], cwd=e.repo, env=e.env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    waited = said_waiting(e, "review-feature", seen, alive=lambda: p.poll() is None)
+    went = gone_up()
+    os.remove(until)
+    out, err = p.communicate(timeout=FLOW_TIMEOUT_S)
+    os.unlink(task + "/.lock-post")
     os.unlink(task + "/.lock-comments")
+    check([x["state"] for x in waited] == ["started"] and went == before and "Press Ctrl+C to cancel." in err,
+          "a reply while another post goes up waits for it, says so once, and posts nothing meanwhile (%r)" % err[-300:])
     res = json.loads(out.strip().splitlines()[-1])
     posted = open(e.count + "/posted-replies").read().splitlines()[before:]
     d1 = json.load(open(task + "/followup/ledger.json"))["points"][0]
@@ -3876,21 +3896,38 @@ def doc_test():
           and data["overviewCheck"] == {"claims": 3, "flagged": 0, "unconfirmed": 0, "disputed": 0}
           and data["testing"] == "1. Open the average page and check the number.\n" and "Codex" not in data["chapters"][0]["md"],
           "Codex checks every part against the code with web search, Claude revises only the part it flags, and only the part between the markers reaches the page")
-    other = subprocess.Popen(["sleep", "30"])
-    open(task + "/.lock-doc", "w").write("%d review" % other.pid)
-    out = e.flow("doc", expect=1)
-    other.kill(); other.wait(); os.remove(task + "/.lock-doc")
-    check("`flow review` (pid %d) is already writing this walkthrough" % other.pid in out and e.n("doc-outline") == 1,
-          "flow doc refuses while another flow is writing the same walkthrough, instead of racing it")
-    # A holder no test process waits on, so it is gone (not a zombie) once it ends. It lasts long enough that the review
-    # still finds it at its walkthrough under a full parallel run's load (3 s was not, now and then).
-    holder = int(subprocess.run(["sh", "-c", "sleep 12 >/dev/null 2>&1 & echo $!"], capture_output=True, text=True).stdout)
-    open(task + "/.lock-doc", "w").write("%d doc" % holder)
+    # Another flow writing the same walkthrough (design.md section 43): a second one waits for it, saying so once, and
+    # then builds the page, never refusing and never racing it. The stand-in writer ends once the wait has been said.
+    def writer_meanwhile(command, *a):
+        seen = len(events(e, "review-feature"))
+        until = os.path.join(e.count, "holder-runs")
+        open(task + "/.lock-doc", "w").write("%d %s" % (outside_holder(until), command))
+        p = subprocess.Popen([FLOW] + list(a), cwd=e.repo, env=e.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True)
+        said = any(x.get("state") == "started" for x in said_waiting(e, "review-feature", seen,
+                                                                     alive=lambda: p.poll() is None))
+        os.remove(until)
+        try:
+            out = p.communicate(timeout=FLOW_TIMEOUT_S)[0]
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out = p.communicate()[0] + "\n(still running after %d s)" % FLOW_TIMEOUT_S
+        done = [x for x in events(e, "review-feature")[seen:] if x["type"] == "waiting" and x.get("state") == "done"]
+        if os.path.exists(task + "/.lock-doc"):
+            os.remove(task + "/.lock-doc")
+        return p.returncode, out, bool(said and done)
+
+    code, out, waited = writer_meanwhile("review", "doc")
+    check(code == 0 and waited and "The walkthrough is already being written; this builds the page once that ends." in out
+          and "Press Ctrl+C to cancel." in out and e.n("doc-outline") == 1 and os.path.exists(page),
+          "flow doc while another flow writes the same walkthrough waits for it, saying so once, then builds the page "
+          "(%d, %r)" % (code, out[-400:]))
     os.remove(task + "/walkthrough.html")
-    out = e.flow("review", "--no-triage", "--no-test")
-    check("`flow doc` (pid %d) is writing the walkthrough; this finishes it once that one ends" % holder in out
+    code, out, waited = writer_meanwhile("doc", "review", "--no-triage", "--no-test")
+    check(code == 0 and waited and "The walkthrough is already being written; this builds the page once that ends." in out
           and os.path.exists(task + "/walkthrough.html"),
-          "a review that finds another flow writing its walkthrough waits for it, then builds the page itself")
+          "a review that finds another flow writing its walkthrough waits for it, then builds the page itself "
+          "(%d, %r)" % (code, out[-400:]))
     check((e.n("doc-outline"), e.n("doc-overview"), e.n("doc-chapter")) == (1, 1, 1) and e.n("doc-check") == 9,
           "a rerun on the same code reuses every part and its check, and only rebuilds the page")
     seen = len(events(e, "review-feature"))
@@ -5323,6 +5360,26 @@ def plan_confirm_test():
 def events(e, task):
     path = os.path.join(e.work, task, "events.jsonl")
     return [json.loads(line) for line in open(path)] if os.path.exists(path) else []
+
+
+def outside_holder(until):
+    """A stand-in for another flow holding something: a process no test process waits on, so it is gone (not a
+    zombie) once it ends, and it ends when the test removes the file `until`. Returns its pid."""
+    open(until, "w").close()
+    return int(subprocess.run(["sh", "-c", 'while [ -e "$0" ]; do sleep 0.1; done >/dev/null 2>&1 & echo $!', until],
+                              capture_output=True, text=True).stdout)
+
+
+def said_waiting(e, task, seen, alive=lambda: True, limit=120):
+    """Waits until the card's events after the first `seen` say a wait started (or `alive()` turns false); the
+    waiting events since then."""
+    deadline = time.time() + limit
+    while time.time() < deadline and alive():
+        new = [x for x in events(e, task)[seen:] if x["type"] == "waiting"]
+        if any(x.get("state") == "started" for x in new):
+            return new
+        time.sleep(0.1)
+    return [x for x in events(e, task)[seen:] if x["type"] == "waiting"]
 
 
 def events_test():
@@ -9066,14 +9123,15 @@ def retest_test():
     json.dump({"worktree": wt, "stages": {}}, open(os.path.join(task, "state.json"), "w"))
     runs, release = os.path.join(root, "runs"), os.path.join(root, "release")
     # A stand-in flow: holds the card's lock (a moment after it starts, as flow does) until `release` exists, and says
-    # what it reruns as flow test does (the test stage running, with `only`).
+    # what it reruns as flow test does (the test stage running, with `only`: a Show it working run reruns only the
+    # tests that show its behaviours, here one per behaviour, never every test).
     stand_in = os.path.join(root, "stand-in-flow")
     open(stand_in, "w").write(
         "import json, os, sys, time\n"
         "runs, task, release = sys.argv[1:4]\n"
         "args = sys.argv[4:]\n"
         "time.sleep(0.3)\n"
-        "only = args[args.index('--only') + 1].split(',') if '--only' in args else None\n"
+        "only = [x for f in ('--only', '--show') if f in args for x in args[args.index(f) + 1].split(',')] or None\n"
         "state = os.path.join(task, 'state.json')\n"
         "s = json.load(open(state))\n"
         "s['stages'] = {'test': {'status': 'running', 'only': only}}\n"
@@ -11654,7 +11712,7 @@ def chat_speed_test():
     check(len(timing) == 1 and {"steps", "meanwhile", "before_spawn", "first_event", "first_text", "total", "runner",
                                 "browser"} <= set(fields)
           and all(isinstance(fields[k], int) for k in ("before_spawn", "first_event", "first_text", "total"))
-          and {"queued_decisions", "findings", "browser"} <= set(fields["steps"])
+          and {"findings", "browser"} <= set(fields["steps"])
           and {"manifest", "findings"} <= set(fields["meanwhile"]) and fields["runner"] == "claude",
           "the turn's phases come out as one timing event, in milliseconds (%s)" % fields)
     order = [x.get("event") for x in flow_events(lines)]
@@ -12981,20 +13039,6 @@ def replay_play_test():
                                            "since": time.time() - flowplay.HOLD_MAX_S - 1})
         check(flowplay.held(browser_dir) is None and not flowplay.current(browser_dir),
               "a turn never closed ends by itself after an hour")
-        # One user of the browser at a time: no replay while a test pass or a chat turn uses it.
-        sleeper = subprocess.Popen(["sleep", "60"])
-        try:
-            for kind, words in (("test", "Flow is testing; replay when it's done."),
-                                ("chat", "A chat is using Flow's browser; replay when its reply is done.")):
-                path = flowplay.claim(browser_dir, kind, task=task, pid=sleeper.pid)
-                at = mark()
-                out = e.flow("replay", task, "T1", expect=1)
-                check(words in out and not replays(at), "a %s using the browser: no replay, and why (%s)"
-                      % (kind, out.strip()[-120:]))
-                flowplay.release(path)
-        finally:
-            sleeper.kill()
-            sleeper.wait()
         out = e.flow("replay", task, "X1", expect=1)
         check("Can't replay this test: it does something in the browser Flow can't repeat step by step." in out,
               "a test whose recording was refused says why it can't be replayed (%s)" % out.strip()[-160:])
@@ -13013,6 +13057,22 @@ def replay_play_test():
               and view["tests"]["T1"]["steps"] == ["fill in the team", "create the team"]
               and view["tests"]["T1"]["last"]["state"] == "taken_over" and view["tests"]["T1"]["last"]["current"],
               "its status lists each recorded test, why one can't be replayed, and each one's last replay")
+        # One user of the whole browser at a time (design.md section 43): a replay asked for while a test pass or a
+        # chat turn uses a tab of Flow's browser waits for it, says so once, and plays once it ends. Never refused.
+        import flowres
+        for kind in ("test", "chat"):
+            at = mark()
+            with flowres.phase(folder, {"browser": "tab"}, "running." + kind, command=kind,
+                               scopes={"browser": browser_dir}):
+                p = subprocess.Popen([FLOW, "replay", task, "T1"], cwd=e.repo, env=e.env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True)
+                waited = said_waiting(e, task, at, alive=lambda: p.poll() is None)
+                meanwhile = replays(at)
+            out = p.communicate(timeout=FLOW_TIMEOUT_S)[0]
+            check([x["state"] for x in waited] == ["started"] and not meanwhile and p.returncode == 0
+                  and "Press Ctrl+C to cancel." in out and "The replay played every step." in out,
+                  "a %s using the browser: the replay waits for it, says so once, then plays (%r)"
+                  % (kind, out.strip()[-200:]))
         # The service: the routes the app calls.
         import flowapi
         api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=e.env, browser_dir=browser_dir)
