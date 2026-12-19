@@ -72,7 +72,9 @@ describe('Reviewers said', () => {
   it('tells the discussion each reviewer\'s words and the agreed change, and not to push or post', () => {
     const v = toAddress(raw([thread(1)]))
     const m = fixMessage(v.threads)
-    expect(m).toContain('1. src/f1.ts:10 (https://github.com/a/b/pull/7#discussion_r1). The reviewer said: "comment 1". The change: change 1')
+    expect(m).toContain('1. src/f1.ts:10, lead’s comment. The reviewer said: "comment 1". The change: change 1')
+    // Named by who and where, never by its link or GitHub id: the discussion may write what it is told on the record.
+    expect(m).not.toMatch(/discussion_r|https:/)
     expect(m).toContain('do not commit, push or post anything')
   })
 

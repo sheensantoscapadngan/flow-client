@@ -7,14 +7,16 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  attentionContext, attentionOf, byAuthor, codeChoices, isAccepted, reasonLabel, recordEntries, recordLine, roleOf, rowChoices, shownIds, toAttention, withKept,
-  type AttentionContext
+  attentionContext, attentionOf, byAuthor, codeChoices, FAULT_ANSWERS, faultRequest, faultsOf, isAccepted, reasonLabel, recordEntries, recordLine, roleOf, rowChoices, shownIds,
+  toAttention, withFaultAnswered, withKept, type AttentionContext
 } from '../../src/shared/attention'
+import { displayText, engineWords } from '../../src/shared/display'
+import { tabCount, type OpenView } from '../../src/shared/open'
 import { toRecord, type CardRecord, type RecDecision } from '../../src/shared/record'
 import type { TaskStatus } from '../../src/shared/types'
 
 const raw = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'record', 'members-csv.json'), 'utf8')) as Record<string, unknown>
-const NONE: AttentionContext = { findings: new Set(), severity: new Map(), against: new Set(), open: new Set() }
+const NONE: AttentionContext = { findings: new Set(), severity: new Map(), against: new Set(), open: new Set(), conflicts: new Set() }
 const ids = (xs: { d: RecDecision }[] | { e: { d: RecDecision } }[]) => xs.map((x) => ('e' in x ? x.e.d.id : x.d.id))
 
 /** The record as an engine before 0.5.1 wrote it: no attention, no roles, no basis, nothing kept or judged. */
@@ -47,12 +49,14 @@ describe('the engine’s attention', () => {
     expect(toAttention(null)).toBeNull()
   })
 
-  it('shows what needs the person on the demo card: the open question, two to look at again, and the rest on one line', () => {
+  it('shows what needs the person on the demo card: the open question and the conflict, one to look at again, and the rest on one line', () => {
     const v = attentionOf(r, NONE, 'build')
     expect(v.derived).toBe(false)
     expect(ids(v.open)).toEqual(['plan:Q5'])
-    expect(ids(v.look)).toEqual(['plan:Q2#2', 'walkthrough:DC1'])
-    expect(v.look[1].effect).toMatch(/keep the page waiting/)
+    // A conflict waits on the person's answer: under Needs your answer, never also worth a second look.
+    expect(ids(v.conflicts)).toEqual(['plan:Q2#2'])
+    expect(ids(v.look)).toEqual(['walkthrough:DC1'])
+    expect(v.look[0].effect).toMatch(/keep the page waiting/)
     // Newest first, and the one the code outran is counted as not seen.
     expect(ids(v.rest)).toEqual(['discuss:D1', 'plan:Q4', 'plan:Q1'])
     expect(v.unseen).toBe(1)
@@ -74,24 +78,24 @@ describe('the engine’s attention', () => {
     expect(withKept(kept, 'walkthrough:DC1', 'walkthrough:DC1@a1f3c9')).toBe(kept)
     expect(withKept(s, 'nothing:here', null)).toBe(s)
     const v = attentionOf(toRecord((kept as unknown as { record: unknown }).record)!, NONE, 'build')
-    expect(ids(v.look)).toEqual(['plan:Q2#2'])
+    expect(ids(v.look)).toEqual([])
     expect(ids(v.rest)).toContain('walkthrough:DC1')
     // A conflict is never kept away by Keep: it is settled.
     const conflict = withKept(s, 'plan:Q2#2', null)
-    expect(ids(attentionOf(toRecord((conflict as unknown as { record: unknown }).record)!, NONE, 'build').look)).toContain('plan:Q2#2')
+    expect(ids(attentionOf(toRecord((conflict as unknown as { record: unknown }).record)!, NONE, 'build').conflicts)).toContain('plan:Q2#2')
     // Rewritten since it was kept (its key moved on): a second look again.
     expect(isAccepted({ accepted: { at: null, key: 'walkthrough:DC1@a1f3c9' }, key: 'walkthrough:DC1@ffff00' })).toBe(false)
     expect(isAccepted({ accepted: { at: null, key: 'walkthrough:DC1@a1f3c9' }, key: 'walkthrough:DC1@a1f3c9' })).toBe(true)
   })
 
-  it('keeps a fault and a decision a broken row shows out of the view', () => {
+  it('keeps a fault out of the view, and a decision a broken row shows on that row alone', () => {
     const rec = record([decision({ id: 'walkthrough:DC4', who: 'claude', source: 'walkthrough' } as never), decision({ id: 'plan:Q1', source: 'plan' } as never)],
       { attention: { v: 1, look: [{ id: 'walkthrough:DC4', why: 'unasked', judged: true }, { id: 'plan:Q1', why: 'not_followed' }], rest: { ids: [] }, notes: [], faults: [{ id: 'walkthrough:DC4', fault_of: 'BUG-1' }] } })
     const v = attentionOf(rec, { ...NONE, against: new Set(['plan:Q1']) }, 'build')
     expect(v.look).toEqual([])
-    // The fault is nowhere; the broken row's decision stays findable on the record, never in the second look.
-    expect(shownIds(v)).toEqual(['plan:Q1'])
-    expect(ids(v.rest)).toEqual(['plan:Q1'])
+    // The fault is nowhere; the broken row's decision is on that row ("Goes against"), in one place.
+    expect(shownIds(v)).toEqual([])
+    expect(ids(v.rest)).toEqual([])
   })
 
   it('places a decision recorded since the engine sorted them by the rules', () => {
@@ -109,7 +113,8 @@ describe('a record with no attention (an older engine, a stored card)', () => {
     expect(v.derived).toBe(true)
     expect(ids(v.open)).toEqual(['plan:Q5'])
     // The documented difference: no verdicts, so a walkthrough choice waits in the record.
-    expect(ids(v.look)).toEqual(['plan:Q2#2'])
+    expect(ids(v.conflicts)).toEqual(['plan:Q2#2'])
+    expect(ids(v.look)).toEqual([])
     expect(ids(v.rest)).toEqual(['walkthrough:DC1', 'discuss:D1', 'plan:Q4', 'plan:Q1'])
     expect(v.unseen).toBe(1)
   })
@@ -139,9 +144,8 @@ describe('a record with no attention (an older engine, a stored card)', () => {
     const v = attentionOf(rec, { ...NONE, against: new Set(['plan:Q3']) }, 'build')
     expect(v.look.map((l) => [l.e.d.id, l.why])).toEqual([['plan:Q1', 'not_followed']])
     expect(reasonLabel(v.look[0], 'build')).toBe('Not followed')
-    // The one a broken row shows is said there ("Goes against"), not in the second look; the record still finds it.
-    expect(ids(v.look)).not.toContain('plan:Q3')
-    expect(ids(v.rest)).toContain('plan:Q3')
+    // The one a broken row shows is said there ("Goes against"), and only there.
+    expect(shownIds(v)).not.toContain('plan:Q3')
   })
 
   it('lists a serious finding Flow set aside in its fix rounds, and a deviation, not judged; never the person’s own answer', () => {
@@ -203,16 +207,20 @@ describe('the engine’s records (docs/shapes-decisions.md)', () => {
 
   it('shows a build’s groups as the engine placed them, each decision once, a finding still listed only on Findings', () => {
     const v = view('build')
-    expect(v.look.map((l) => [l.e.d.id, l.why])).toEqual([['deviation:1', 'unasked']])
-    // The fix rounds set SEC-1 aside, and it is listed to decide again: its Findings row says it, not a second look.
-    expect(engine('build').look.map((l) => l.id)).toContain('SEC-1@9f8e7d')
+    // The fix rounds set the serious SEC-1 aside, and no Findings row lists it: worth a second look, for that reason.
+    expect(v.look.map((l) => [l.e.d.id, l.why])).toEqual([['deviation:1', 'unasked'], ['SEC-1@9f8e7d', 'set_aside']])
+    // Listed to decide again, its Findings row says it, not a second look.
+    const listed = { kind: 'finding', key: 'SEC-1@9f8e7d', title: 'x', tab: 'decisions', source: 'deferred', needs: true, blocks: [] }
+    const again = attentionOf(toRecord(shop.build.record)!, attentionContext({ open: { items: [...shop.build.open.items, listed], counts }, record: shop.build.record } as unknown as TaskStatus), 'build')
+    expect(again.look.map((l) => l.e.d.id)).toEqual(['deviation:1'])
     expect(ids(v.rest).sort()).toEqual([...engine('build').rest].sort())
     expect(ids(v.notes)).toEqual(['rec:2'])
     expect(v.unseen).toBe((shop.build.record.attention as { rest: { unseen: number } }).rest.unseen)
     once(shownIds(v))
     // The decision a Doesn't work row goes against is said on that row, never as a second look.
     expect(ids(v.look)).not.toContain('plan:Q2')
-    expect(shownIds(v).filter((id) => id.includes('@'))).toEqual([])
+    // No finding's call but the set-aside one: the others are with their findings.
+    expect(shownIds(v).filter((id) => id.includes('@'))).toEqual(['SEC-1@9f8e7d'])
   })
 
   it('shows a review’s: the author’s choices with where they apply, never a fault or a finding’s triage', () => {
@@ -287,3 +295,78 @@ describe('where a choice applies', () => {
     expect(codeChoices(rec.decisions, 'src/orders/list.js', null, null).map((d) => d.id)).toEqual(['b'])
   })
 })
+
+describe('what needs the person’s answer, in one place', () => {
+  const shop = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'record', 'shop-orders-decisions.json'), 'utf8')) as
+    Record<'build' | 'review', { record: Record<string, unknown>; open: { items: OpenView['items'] } }>
+  /** The open list with the engine's counts (bin/flow open_counts): what needs the person, per tab and kind. */
+  const opened = (items: OpenView['items']): OpenView => {
+    const kinds: OpenView['counts']['kinds'] = {}
+    for (const i of items) {
+      const k = (kinds[i.kind] ??= { needs: 0, look: 0 })
+      if (i.needs) k.needs++
+      else k.look++
+    }
+    return { items, counts: { tabs: { decisions: items.filter((i) => i.needs && i.tab === 'decisions').length }, needs: items.filter((i) => i.needs).length, look: 0, kinds, blocks: {} }, choices_listed: true }
+  }
+  const status = (kind: 'build' | 'review', items = shop[kind].open.items) => ({ open: opened(items), record: shop[kind].record }) as unknown as TaskStatus
+
+  it('lists a fault no failure showed and no point is at, with what goes wrong and where, answered as the card’s kind asks', () => {
+    const [f] = faultsOf(status('review'), 'review')
+    expect(f).toEqual({ key: 'fault:DC2', title: 'Clear the search when Older is pressed', detail: 'The code does this instead of keeping the search across pages.',
+      refs: ['src/orders/OrdersPage.jsx:70'], ask: 'finding' })
+    expect(FAULT_ANSWERS[f.ask]).toEqual(['Comment on it', 'Drop it'])
+    expect(FAULT_ANSWERS.decision).toEqual(['Raise it', 'Drop it'])
+    // Recorded as the engine reads a fault's answer (lib/flowrecord.py CHANGE_CHOICES "Fault"), under its key.
+    expect(faultRequest('review-order-search', f, 'Drop it')).toEqual({ task: 'review-order-search', question: 'Fault: Clear the search when Older is pressed',
+      options: ['Comment on it', 'Drop it'], chosen: 'Drop it', subject: 'fault:DC2' })
+    // A fault at a point worth raising is that point's, never a row of its own.
+    expect(faultsOf(status('build'), 'build')).toEqual([])
+  })
+
+  it('finds the faults in the engine’s record when the status has no open list', () => {
+    const rec = shop.review.record
+    expect(faultsOf({ record: rec } as unknown as TaskStatus, 'review').map((f) => f.key)).toEqual(['fault:DC2'])
+    const answered = { ...rec, decisions: [...(rec.decisions as unknown[]), { id: 'rec:9', subject: 'fault:DC2', chosen: 'Drop it', question: 'Fault: x' }] }
+    expect(faultsOf({ record: answered } as unknown as TaskStatus, 'review')).toEqual([])
+  })
+
+  it('takes an answered fault off the list at the click, its count with it, and converges once the engine shows it', () => {
+    const s = status('review')
+    const before = tabCount(s.open!, 'decisions')
+    const after = withFaultAnswered(s, 'fault:DC2', 'Comment on it', 'Clear the search when Older is pressed', '2026-12-19T10:00:00Z')
+    expect(faultsOf(after, 'review')).toEqual([])
+    expect(tabCount(after.open!, 'decisions')).toBe(before - 1)
+    expect(withFaultAnswered(after, 'fault:DC2', 'Comment on it', 'x')).toBe(after)
+    // The answer is on the record at once, as an answer, never a choice to look at again.
+    const v = attentionOf(toRecord((after as unknown as { record: unknown }).record)!, attentionContext(after), 'review')
+    expect(v.rest.map((e) => e.d.subject)).toContain('fault:DC2')
+    expect(v.look.map((l) => l.e.d.subject)).not.toContain('fault:DC2')
+  })
+
+  it('counts on the tab exactly the rows it shows: findings, faults, points and conflicts, one row per decision', () => {
+    const items: OpenView['items'] = [...shop.review.open.items,
+      { kind: 'conflict', key: 'walkthrough:DC4|walkthrough:DC5', decision: 'walkthrough:DC4', title: 'x', tab: 'decisions', source: 'record', needs: true, blocks: [] },
+      { kind: 'conflict', key: 'walkthrough:DC4|walkthrough:DC6', decision: 'walkthrough:DC4', title: 'y', tab: 'decisions', source: 'record', needs: true, blocks: [] }]
+    const s = status('review', items)
+    const v = attentionOf(toRecord(shop.review.record)!, attentionContext(s), 'review')
+    // The conflict the open list says waits on the person is under Needs your answer, never also a second look.
+    expect(ids(v.conflicts)).toEqual(['walkthrough:DC4'])
+    expect(ids(v.look)).not.toContain('walkthrough:DC4')
+    const findings = s.open!.items.filter((i) => i.kind === 'finding' && i.needs).length
+    const points = s.open!.items.filter((i) => i.kind === 'choice' && i.needs).length
+    expect(tabCount(s.open!, 'decisions')).toBe(findings + points + faultsOf(s, 'review').length + v.conflicts.length + v.open.length)
+    once(shownIds(v))
+  })
+
+  it('never shows a review comment’s GitHub id in a decision’s words', () => {
+    const rec = record([decision({ id: 'discuss:D2', source: 'discuss', title: 'Name the export button Download', chosen: 'change',
+      why: 'The button says Download. Answers review comment r1234567890.' } as never)])
+    const v = attentionOf(rec, NONE, 'build')
+    const said = [...v.open, ...v.conflicts.map((l) => l.e), ...v.look.map((l) => l.e), ...v.rest].flatMap((e) => [e.d.title, e.d.chosen ?? '', e.d.why].map(displayText))
+    expect(said.join(' ')).not.toMatch(/\br\d{6,}\b/)
+    expect(said.flatMap(engineWords)).toEqual([])
+  })
+})
+
+const once = (xs: string[]) => expect(new Set(xs).size).toBe(xs.length)

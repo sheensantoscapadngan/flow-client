@@ -304,7 +304,10 @@ export function fixCount(threads: ReviewThread[]): number {
 export function fixMessage(threads: ReviewThread[]): string {
   const lines = threads.map((t, i) => {
     const said = (t.comments.at(-1)?.body ?? '').replace(/\s+/g, ' ').trim()
-    return `${i + 1}. ${t.path}${t.line ? `:${t.line}` : ''} (${t.url}). The reviewer said: "${said.slice(0, 600)}". The change: ${t.proposal?.change || t.reply || 'as the reviewer asks'}`
+    // The comment by who left it and where, never its GitHub link or id: the discussion may write what it is told on
+    // the record, which people read (bin/flow address_who).
+    const who = t.comments.find((c) => c.author && c.author !== 'someone')?.author
+    return `${i + 1}. ${t.path}${t.line ? `:${t.line}` : ''}, ${who ? `${who}’s comment` : 'a reviewer’s comment'}. The reviewer said: "${said.slice(0, 600)}". The change: ${t.proposal?.change || t.reply || 'as the reviewer asks'}`
   })
   return `Make these fixes for the review comments on my PR, together, then tell me in a few lines what you changed:\n\n${lines.join('\n')}\n\nChange only what these need; do not commit, push or post anything.`
 }

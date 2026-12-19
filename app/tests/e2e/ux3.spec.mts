@@ -137,9 +137,14 @@ test('a built change counts the risks and points to raise that need you, the sam
   await expect(open.getByTestId('decision-open')).toHaveCount(1)
   const needing = open.getByTestId('change-choice').filter({ has: page.locator('.bg-needs') })
   await expect.poll(() => needing.count()).toBeGreaterThan(0)
-  const n = 1 + (await needing.count())
-  await expect(page.getByTestId('tab-decisions').locator('.badge')).toHaveText(String(n))
+  // And a fault no test showed, to raise or drop: a decision too.
+  const n = 1 + (await needing.count()) + (await open.getByTestId('fault-row').count())
+  // A conflict is a row of its own, which the Next panel says on its own line.
+  const conflicts = await open.getByTestId('decisions-conflicts').getByTestId('decision').count()
+  await expect(page.getByTestId('tab-decisions').locator('.badge')).toHaveText(String(n + conflicts))
   await expect(page.getByTestId('next').getByTestId('next-note').filter({ hasText: /decisions? (is|are) open/ })).toHaveText(`${n} decisions are open`)
+  await expect(page.getByTestId('next').getByTestId('next-note').filter({ hasText: /conflicts? with earlier ones/ }))
+    .toHaveText(`${conflicts} decision${conflicts === 1 ? '' : 's'} conflict${conflicts === 1 ? 's' : ''} with earlier ones`)
 })
 
 // Findings (design.md section 32) replace the judgment, its note and Apply: each row is Comment on it or Drop it, at once.

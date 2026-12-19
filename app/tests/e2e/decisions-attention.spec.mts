@@ -1,12 +1,15 @@
-// A build card's Decisions tab shows only what needs the person (0.5.1, shared/attention.ts): Needs your answer, Worth
-// a second look (each choice there for one reason, said on its chip, with the way to answer it), and one line for the
-// rest, "3 choices on record", which opens in place with search and filters. Keep it moves a choice into the record
-// at the click, before Flow has answered; Applies to opens the Behaviour row it is about, whose pane says who chose it
-// and why. A decision the running app breaks says so on its Doesn't work row ("Goes against: …") and nowhere on
-// Decisions. The demo card's record is fixtures/record/members-csv.json, all invented. Saved in light and dark to
-// docs/ux/decisions-attention-*.png.
+// A build card's Decisions tab shows only what needs the person (0.5.1, shared/attention.ts): Needs your answer (the
+// open question, the conflict to settle, a fault no test showed), Worth a second look (each choice there for one
+// reason, said on its chip, with the way to answer it), and one line for the rest, "2 choices on record", which opens
+// in place with search and filters. The tab counts exactly the rows that need an answer. Keep it moves a choice into
+// the record at the click, before Flow has answered, and so does a fault's answer; Applies to opens the Behaviour row it
+// is about, whose pane says who chose it and why. A decision the running app breaks says so on its Doesn't work row
+// ("Goes against: …") and nowhere on Decisions. On a review, a fault is answered Comment on it or Drop it, and drafting
+// a comment on the author's choice takes it off Worth a second look. The demo cards' records are
+// fixtures/record/members-csv.json and the engine's shop-orders-decisions.json, all invented. Saved in light and dark
+// to docs/ux/decisions-attention-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
@@ -24,8 +27,8 @@ test.beforeAll(async () => {
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
     env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
-      // This Mac's Flow keeps choices (API level 25).
-      FLOW_APP_DEMO_API: '25' } as Record<string, string>
+      // And the review the engine's decisions fixture is about: "Search your orders".
+      FLOW_APP_DEMO_SHOP: '1' } as Record<string, string>
   })
   await app.evaluate(({ shell }) => {
     shell.openExternal = async () => {}
@@ -35,23 +38,49 @@ test.beforeAll(async () => {
   await size(1100, 900)
   await expect(page.getByTestId('nav-build')).toBeVisible()
   // The demo card as the running app left it: its answer on deactivated members not followed, which the export test's
-  // row goes against (lib/flowpage.py `row.against`). And Keep it held until the test lets Flow answer, so what shows
-  // before that is the click's own result.
-  await app.evaluate(() => {
-    type F = { task: (n: string) => Promise<Record<string, unknown>>; keepChoice: (n: string, id: string, key: string | null) => Promise<void> }
-    const g = globalThis as unknown as { __flowFixtures: F; __keepGate: Promise<void>; __keepRelease: () => void; __kept: string[] }
+  // row goes against (lib/flowpage.py `row.against`). Keep it and a fault's answer held until the test lets Flow answer,
+  // so what shows before that is the click's own result. The review is the engine's own shop-orders review record
+  // (tests/attention_test.py --write-app-fixture), with its open list.
+  const shop = JSON.parse(readFileSync(join(root, 'fixtures', 'record', 'shop-orders-decisions.json'), 'utf8')).review
+  await app.evaluate((_e, shop) => {
+    type F = { task: (n: string) => Promise<Record<string, unknown>>; keepChoice: (n: string, id: string, key: string | null) => Promise<void>
+      recordDecision: (d: Record<string, unknown>) => Promise<unknown> }
+    const g = globalThis as unknown as { __flowFixtures: F; __keepGate: Promise<void>; __keepRelease: () => void; __kept: string[]
+      __recordGate: Promise<void>; __recordRelease: () => void; __recorded: Record<string, unknown>[] }
     const f = g.__flowFixtures
     g.__kept = []
+    g.__recorded = []
     g.__keepGate = new Promise((r) => (g.__keepRelease = r))
+    g.__recordGate = new Promise((r) => (g.__recordRelease = r))
     const keep = f.keepChoice.bind(f)
     f.keepChoice = async (n, id, key) => {
       await g.__keepGate
       g.__kept.push(id)
       return keep(n, id, key)
     }
+    const record = f.recordDecision.bind(f)
+    f.recordDecision = async (d) => {
+      if (String(d.question).startsWith('Fault: ')) await g.__recordGate
+      g.__recorded.push(d)
+      return record(d)
+    }
     const task = f.task.bind(f)
     f.task = async (n: string) => {
       const s = await task(n)
+      if (n === 'review-shop-orders') {
+        // What the fixture's Flow recorded is on the record, as the engine would keep it; its open list drops a fault
+        // answered under its key (bin/flow open_from_record).
+        const mine = ((s.record as { decisions?: Record<string, unknown>[] } | undefined)?.decisions ?? []).filter((d) => d.source === 'recorded')
+        const answered = new Set(mine.map((d) => d.subject))
+        const kept = new Set(g.__kept)
+        const items = (shop.open.items as { key: string; needs: boolean; tab: string; kind: string }[]).filter((i) => !answered.has(i.key))
+        const kinds: Record<string, { needs: number; look: number }> = {}
+        for (const i of items) (kinds[i.kind] ??= { needs: 0, look: 0 }).needs++
+        const att = shop.record.attention as { look: { id: string }[]; rest: { ids: string[] } }
+        return { ...s, open: { items, counts: { tabs: { decisions: items.length }, needs: items.length, look: 0, kinds, blocks: {} }, choices_listed: true },
+          record: { ...shop.record, decisions: [...(shop.record.decisions as { id: string }[]).map((d) => (kept.has(d.id) ? { ...d, accepted: { at: null, key: null } } : d)), ...mine],
+            attention: { ...att, look: att.look.filter((x) => !kept.has(x.id)), rest: { ...att.rest, ids: [...att.rest.ids, ...[...kept]] } } } }
+      }
       if (n !== 'members-csv') return s
       const rec = s.record as { decisions: Record<string, unknown>[]; page: { working: Record<string, unknown>[]; broken: Record<string, unknown>[] } }
       const t1 = rec.page.working.find((r) => r.key === 'scenario:T5')!
@@ -72,7 +101,7 @@ test.beforeAll(async () => {
         }
       }
     }
-  })
+  }, shop)
 })
 
 test.afterAll(async () => {
@@ -104,13 +133,19 @@ async function shoot(name: string) {
 }
 
 const view = () => page.getByTestId('decisions-view')
+const needs = () => view().getByTestId('decisions-open')
 const look = () => view().getByTestId('decisions-look')
 const lookRow = (id: string) => look().locator(`[data-testid=decision][data-entity="${id}"]`)
 const record = () => view().getByTestId('decisions-record')
+const fault = (key: string) => needs().locator(`[data-testid=fault-row][data-entity="${key}"]`)
+const tabCount = (tab: string) => page.getByTestId(`tab-${tab}`).locator('.badge')
+/** The rows under Needs your answer that wait on the person: open questions, conflicts, faults and the walkthrough's
+ * choices with a stake (the demo card has no finding to decide). */
+const needRows = () => needs().locator('[data-testid=decision-open], [data-testid=decisions-conflicts] [data-testid=decision], [data-testid=fault-row], [data-testid=change-choice][data-needs]')
 
-async function openCard() {
-  await page.getByTestId('nav-build').click()
-  await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
+async function openCard(board: 'build' | 'review' = 'build', title = 'Export members as CSV') {
+  await page.getByTestId(`nav-${board}`).click()
+  await page.getByTestId('tile').filter({ hasText: title }).locator('.tile-title').click()
   await expect(page.getByTestId('head-row')).toBeVisible()
 }
 
@@ -125,19 +160,33 @@ test('the default view shows only what needs attention, each choice in one place
   await expect(view().getByText('Flow decided')).toHaveCount(0)
   await expect(view().getByText('You decided')).toHaveCount(0)
   await expect(view().getByTestId('read-mark')).toHaveCount(0)
+  await expect(needs().getByRole('heading').first()).toHaveText('Needs your answer')
   await expect(view().getByTestId('decision-open')).toHaveCount(1)
+  // The conflict with an earlier card waits on the person's answer: under Needs your answer, and only there.
+  const conflict = needs().getByTestId('decisions-conflicts').locator('[data-testid=decision][data-entity="plan:Q2#2"]')
+  await expect(conflict.getByTestId('decision-reason')).toHaveText('Conflicts with another decision')
+  await expect(conflict.getByTestId('conflict-settle')).toBeVisible()
+  await expect(look().locator('[data-entity="plan:Q2#2"]')).toHaveCount(0)
+  // A fault no test showed, said plainly with where it is, to raise or drop.
+  await expect(fault('fault:R6').getByTestId('fault-title')).toHaveText('A team with no members gets a file with no header row')
+  await expect(fault('fault:R6').getByTestId('fault-detail')).toHaveText('Read in the code; no test has shown it yet.')
+  await expect(fault('fault:R6').getByTestId('fault-code')).toHaveText('export.js:41')
+  await expect(fault('fault:R6').getByTestId('fault-act')).toHaveText('Raise it')
+  await expect(fault('fault:R6').getByTestId('fault-drop')).toHaveText('Drop it')
+  // The tab counts exactly the rows that wait on an answer.
+  await expect(tabCount('decisions')).toHaveText(String(await needRows().count()))
+  await expect(tabCount('decisions')).toHaveText('6')
 
-  // Two to look at again, each for its one reason: a conflict with an earlier card, and a choice Flow made alone that
-  // changes what people see, with what a different answer would change.
-  await expect(look().getByRole('heading')).toHaveText('Worth a second look · 2')
-  await expect(look().getByTestId('decision')).toHaveCount(2)
-  await expect(lookRow('plan:Q2#2').getByTestId('decision-reason')).toHaveText('Conflicts with another decision')
+  // One to look at again, for its one reason: a choice Flow made alone that changes what people see, with what a
+  // different answer would change.
+  await expect(look().getByRole('heading')).toHaveText('Worth a second look · 1')
+  await expect(look().getByTestId('decision')).toHaveCount(1)
   await expect(lookRow('walkthrough:DC1').getByTestId('decision-reason')).toHaveText('Flow chose this')
   await expect(lookRow('walkthrough:DC1').getByTestId('decision-effect')).toContainText('keep the page waiting')
   await expect(lookRow('walkthrough:DC1').getByTestId('decision-keep')).toHaveText('Keep it')
   await expect(lookRow('walkthrough:DC1').getByTestId('decision-change')).toHaveText('Change it')
-  // The person's own answers are on the line, closed: the one the running app breaks among them, said on its row.
-  await expect(record().getByTestId('decisions-record-line')).toHaveText('3 choices on record · 1 not seen running yet')
+  // The person's own answers are on the line, closed; the one the running app breaks is said on its row, not here.
+  await expect(record().getByTestId('decisions-record-line')).toHaveText('2 choices on record · 1 not seen running yet')
   await expect(record().getByTestId('decisions-record-line')).toHaveAttribute('aria-expanded', 'false')
   await expect(record().getByTestId('decision')).toHaveCount(0)
 
@@ -148,7 +197,9 @@ test('the default view shows only what needs attention, each choice in one place
   await setTheme('light')
 
   // The answer the running app breaks is said on its Doesn't work row, and nowhere on Decisions.
+  await record().getByTestId('decisions-record-line').click()
   await expect(view().locator('[data-entity="plan:Q1"]')).toHaveCount(0)
+  await record().getByTestId('decisions-record-line').click()
   const shown = await view().locator('[data-testid=decisions-open] [data-entity], [data-testid=decisions-look] [data-entity]')
     .evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.entity))
   await page.getByTestId('tab-behaviour').click()
@@ -186,15 +237,39 @@ test('Keep it moves the choice into the record at the click, before Flow answers
   }))
   expect(gone).toBe(true)
   expect(await app.evaluate(() => (globalThis as unknown as { __kept: string[] }).__kept)).toEqual([])
-  await expect(look().getByRole('heading')).toHaveText('Worth a second look · 1')
-  await expect(record().getByTestId('decisions-record-line')).toHaveText('4 choices on record · 1 not seen running yet')
+  await expect(look()).toHaveCount(0)
+  await expect(record().getByTestId('decisions-record-line')).toHaveText('3 choices on record · 1 not seen running yet')
   // Flow keeps it, and it stays kept.
   await app.evaluate(() => (globalThis as unknown as { __keepRelease: () => void }).__keepRelease())
   await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __kept: string[] }).__kept)).toEqual(['walkthrough:DC1'])
   await page.getByTestId('tab-behaviour').click()
   await page.getByTestId('tab-decisions').click()
   await expect(lookRow('walkthrough:DC1')).toHaveCount(0)
-  await expect(record().getByTestId('decisions-record-line')).toHaveText('4 choices on record · 1 not seen running yet')
+  await expect(record().getByTestId('decisions-record-line')).toHaveText('3 choices on record · 1 not seen running yet')
+})
+
+test('a fault’s answer clears it at the click, with its count, and Raise it makes it a fix to make', async () => {
+  await page.getByTestId('tab-decisions').click()
+  await expect(fault('fault:R6')).toHaveCount(1)
+  await expect(tabCount('decisions')).toHaveText('6')
+  // Clicked and looked at in the frame after, while Flow has not recorded it yet (its answer is held).
+  const gone = await page.evaluate(() => new Promise<{ row: boolean; count: string | null }>((done) => {
+    ;(document.querySelector('[data-testid=fault-row][data-entity="fault:R6"] [data-testid=fault-act]') as HTMLElement).click()
+    requestAnimationFrame(() => done({ row: !document.querySelector('[data-testid=fault-row][data-entity="fault:R6"]'),
+      count: document.querySelector('[data-testid=tab-decisions] .badge')?.textContent ?? null }))
+  }))
+  expect(gone).toEqual({ row: true, count: '5' })
+  expect(await app.evaluate(() => (globalThis as unknown as { __recorded: unknown[] }).__recorded)).toEqual([])
+  await expect(tabCount('decisions')).toHaveText(String(await needRows().count()))
+  // Flow records it as the engine reads a fault's answer, under its key, and it stays answered.
+  await app.evaluate(() => (globalThis as unknown as { __recordRelease: () => void }).__recordRelease())
+  await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __recorded: Record<string, unknown>[] }).__recorded.map((d) =>
+    [d.question, d.options, d.chosen, d.subject]))).toEqual([['Fault: A team with no members gets a file with no header row', ['Raise it', 'Drop it'], 'Raise it', 'fault:R6']])
+  await page.getByTestId('tab-behaviour').click()
+  await page.getByTestId('tab-decisions').click()
+  await expect(fault('fault:R6')).toHaveCount(0)
+  await expect(tabCount('decisions')).toHaveText('5')
+  await expect(tabCount('decisions')).toHaveText(String(await needRows().count()))
 })
 
 test('the record line opens in place, with search and filters', async () => {
@@ -202,10 +277,10 @@ test('the record line opens in place, with search and filters', async () => {
   await record().getByTestId('decisions-record-line').click()
   await expect(record().getByTestId('decisions-record-line')).toHaveAttribute('aria-expanded', 'true')
   const rows = record().getByTestId('decisions-record-rows').getByTestId('decision')
-  // Newest first: the kept choice is there, Flow's, with its status.
+  // Newest first: the fault's answer, then the kept choice, Flow's, with its status.
   await expect(rows).toHaveCount(4)
-  await expect(rows.first()).toHaveAttribute('data-entity', 'walkthrough:DC1')
-  await expect(rows.first()).toContainText('Flow')
+  await expect(rows.nth(1)).toHaveAttribute('data-entity', 'walkthrough:DC1')
+  await expect(rows.nth(1)).toContainText('Flow')
   const search = record().getByTestId('decisions-record-search')
   await expect(search).toBeFocused()
   await search.fill('button')
@@ -224,4 +299,36 @@ test('the record line opens in place, with search and filters', async () => {
   await expect(record().getByTestId('decisions-record-none')).toHaveText('No notes.')
   await record().getByTestId('decisions-record-line').click()
   await expect(record().getByTestId('decisions-record-open')).toHaveCount(0)
+})
+
+test('on a review, a fault is commented on or dropped, and a comment drafted on the author’s choice is its answer', async () => {
+  await openCard('review', 'Search your orders')
+  await page.getByTestId('tab-decisions').click()
+  const f = fault('fault:DC2')
+  await expect(f.getByTestId('fault-title')).toHaveText('Clear the search when Older is pressed')
+  await expect(f.getByTestId('fault-detail')).toHaveText('The code does this instead of keeping the search across pages. Read in the code; no test has shown it yet.')
+  await expect(f.getByTestId('fault-act')).toHaveText('Comment on it')
+  await expect(f.getByTestId('fault-drop')).toHaveText('Drop it')
+  await f.getByTestId('fault-drop').click()
+  await expect(f).toHaveCount(0)
+  await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __recorded: Record<string, unknown>[] }).__recorded.map((d) => d.subject)))
+    .toContain('fault:DC2')
+  await page.getByTestId('tab-read').click()
+  await page.getByTestId('tab-decisions').click()
+  await expect(fault('fault:DC2')).toHaveCount(0)
+
+  // The author's choice worth a second look: Comment on it drafts the comment, and that is the person's answer.
+  const row = lookRow('walkthrough:DC4')
+  await expect(row.getByTestId('decision-reason')).toHaveText('The author chose this')
+  await expect(row.getByTestId('decision-keep')).toHaveText('Fine as is')
+  await row.getByTestId('decision-comment').click()
+  const sheet = page.getByTestId('comment-sheet')
+  await sheet.getByTestId('comment-text').fill('Keep the search in memory too, so a reload does not lose it')
+  await sheet.getByTestId('comment-send').click()
+  await expect(sheet.getByTestId('comment-done')).toBeVisible({ timeout: 10_000 })
+  await expect(lookRow('walkthrough:DC4')).toHaveCount(0)
+  await sheet.getByRole('button', { name: 'Done' }).click()
+  await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __kept: string[] }).__kept)).toContain('walkthrough:DC4')
+  await expect(lookRow('walkthrough:DC4')).toHaveCount(0)
+  await expect(lookRow('walkthrough:DC5')).toHaveCount(1)
 })

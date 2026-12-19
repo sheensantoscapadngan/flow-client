@@ -76,6 +76,9 @@ export async function legacyIntent(ds: DataSource, card: string, body: IntentBod
       return done(id, await need('recordDecision')(a as never))
     case 'record.evidence':
       return done(id, await need('addEvidence')(a as never))
+    case 'decision.keep':
+      await need('keepChoice')(card, str(a.id), a.key ? str(a.key) : null)
+      return done(id)
     case 'address.decide': {
       const { key, ...rest } = a
       return done(id, await need('addressDecide')(card, str(key), rest as never))

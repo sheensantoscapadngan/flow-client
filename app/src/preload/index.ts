@@ -169,8 +169,6 @@ const api = {
   /** Marks one item read as it is now, with what it says (`seen`), or unmarks it (`hash` null); `value` is every mark. */
   markRead: (name: string, key: string, hash: string | null, seen?: ReadSeen | null): Promise<Result & { value?: MarkSet }> =>
     ipcRenderer.invoke('mark-read', name, key, hash, seen ?? null),
-  /** Keeps a choice worth a second look as it is (Keep it, Fine as is), while it says what it says now (`key`). */
-  keepChoice: (name: string, id: string, key: string | null): Promise<Result> => ipcRenderer.invoke('keep-choice', name, id, key),
   /** Asks whether rows whose words changed since they were read still mean the same: the verdicts kept, and the keys a
    * check started in the background is still on (they come with the marks, readMarks, once it is done). */
   readMeaning: (name: string, pairs: MeaningAsk[]): Promise<Result & { value?: MeaningAnswer }> => ipcRenderer.invoke('read-meaning', name, pairs),

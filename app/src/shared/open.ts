@@ -7,12 +7,13 @@
 // item, in which order) but counts nothing itself; an older engine without `open` keeps the app's own counts.
 import type { TaskStatus } from './types'
 
-/** `revise`: every plan review finding answered and the plan not revised with the answers yet: Flow's to do (needs
+/** `fault`: a fault the walkthrough marked that no failure showed and no point worth raising is at (0.5.1), on
+ * Decisions until it is answered. `revise`: every plan review finding answered and the plan not revised with the answers yet: Flow's to do (needs
  * nothing of the person), holding approving, which starts it. `replay`: a test whose replay couldn't do a step, called
  * out until the person acts (design.md section 41): it needs them on Behaviour and holds nothing. `comment`: a
  * reviewer's comment on the person's own pull request still to decide, or decided with no reply to post (Reviewers
  * said). */
-export type OpenKind = 'finding' | 'fix' | 'question' | 'plan_finding' | 'revise' | 'step' | 'choice' | 'conflict' | 'replay' | 'comment'
+export type OpenKind = 'finding' | 'fix' | 'question' | 'plan_finding' | 'revise' | 'step' | 'choice' | 'conflict' | 'replay' | 'comment' | 'fault'
 export type OpenGate = 'approve' | 'finish' | 'pr'
 
 export interface OpenItem {
@@ -41,6 +42,14 @@ export interface OpenItem {
   scenarios?: string[] | null
   /** A `comment` item: every thread of the group asking the same thing, when more than one (keyed by the first). */
   threads?: string[] | null
+  /** A `conflict` item: the decision it is on (its key is the pair, `decision|with`). */
+  decision?: string
+  /** A `fault` item (0.5.1): a fault the walkthrough marked that the Behaviour page does not show, answered as a
+   * decision on a build (Raise it or Drop it) or a finding on a review (Comment on it or Drop it); `detail` says what
+   * goes wrong when the title alone does not, `refs` where it is in the code. */
+  ask?: 'decision' | 'finding'
+  detail?: string | null
+  refs?: string[]
   /** A `replay` item: the step it broke at, of how many, and why. */
   step?: number
   of?: number
@@ -89,7 +98,8 @@ export function tabCount(o: OpenView, tab: string, choicesLeft = 0): number {
   const own = (TAB_HOLDS[tab] ?? [tab]).reduce((n, t) => n + (o.counts.tabs?.[t] ?? 0), 0)
   if (tab !== 'decisions') return own
   // The engine counts a group of comments asking the same thing once; the tab counts its comments, as the Next panel.
-  return own - needsOf(o, 'comment') + (commentsOpen(o) ?? 0) + (o.choices_listed ? 0 : choicesLeft)
+  // A decision in conflict with two others is two items (one per pair) and one row, which settles both: counted once.
+  return own - needsOf(o, 'comment') + (commentsOpen(o) ?? 0) - needsOf(o, 'conflict') + conflictRows(o) + (o.choices_listed ? 0 : choicesLeft)
 }
 
 /**
@@ -108,14 +118,19 @@ export function findingSplit(o: OpenView): { need: number; more: number } {
   return { need: k?.needs ?? 0, more: k?.look ?? 0 }
 }
 
-/** The Next panel's "N decisions are open": the plan's questions and the walkthrough's choices still to answer (the
- * stops say the findings, the plan review's and the steps). */
+/** The Next panel's "N decisions are open": the plan's questions, the walkthrough's choices and the faults no test
+ * showed, still to answer (the stops say the findings, the plan review's and the steps; conflicts have their own line).
+ * With them, the Decisions tab's count (tabCount). */
 export const decisionsOpen = (o: OpenView, choicesLeft = 0): number =>
-  needsOf(o, 'question') + needsOf(o, 'choice') + (o.choices_listed ? 0 : choicesLeft)
+  needsOf(o, 'question') + needsOf(o, 'choice') + needsOf(o, 'fault') + (o.choices_listed ? 0 : choicesLeft)
 
 /** The open decisions by what they are: the plan's questions and the walkthrough's choices. */
 export const openParts = (o: OpenView, choicesLeft = 0): { questions: number; choices: number } =>
   ({ questions: needsOf(o, 'question'), choices: needsOf(o, 'choice') + (o.choices_listed ? 0 : choicesLeft) })
+
+/** The decisions with a conflict that needs the person on Decisions: each one row, however many it conflicts with. */
+const conflictRows = (o: OpenView): number =>
+  new Set(o.items.filter((i) => i.kind === 'conflict' && i.needs && i.tab === 'decisions').map((i) => i.decision ?? i.key.split('|')[0])).size
 
 /** Decision conflicts still standing, each once. */
 export const conflictsOpen = (o: OpenView): number => needsOf(o, 'conflict')

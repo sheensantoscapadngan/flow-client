@@ -65,6 +65,8 @@ export interface LookEntry extends Omit<LookItem, 'id'> {
 export interface AttentionView {
   /** Needs your answer, of the record's own: open decisions, without a finding's (it is a Findings row). */
   open: DecisionEntry[]
+  /** Needs your answer too: each decision in a live conflict, settled there (never also worth a second look). */
+  conflicts: LookEntry[]
   /** Worth a second look. */
   look: LookEntry[]
   /** The rest of the made choices, newest first: the one line's record. */
@@ -87,6 +89,8 @@ export interface AttentionContext {
   against: ReadonlySet<string>
   /** The findings still listed to decide (the Findings rows, the open list's): a call on one is shown with it. */
   open: ReadonlySet<string>
+  /** The decisions the open list says are in a conflict that waits on the person: under Needs your answer. */
+  conflicts: ReadonlySet<string>
 }
 
 /** The context from a card's status: its findings, its fix rounds' ledger, its review's triage, and the Behaviour
@@ -109,7 +113,8 @@ export function attentionContext(s: Partial<Pick<TaskStatus, 'findings' | 'run' 
   const against = new Set(arr(page.broken).flatMap((r) => strs(obj(r).against)))
   const listed = (openOf(s)?.items ?? []).filter((i) => i.kind === 'finding').map((i) => i.key)
   const open = new Set([...(s?.findings?.open ?? []).map((f) => f.key), ...(s?.triage?.undecided ?? []), ...listed])
-  return { findings, severity, against, open }
+  const conflicts = new Set((openOf(s)?.items ?? []).filter((i) => i.kind === 'conflict' && i.needs).map((i) => i.decision ?? i.key.split('|')[0]))
+  return { findings, severity, against, open, conflicts }
 }
 
 const REVIEW_CALLS = new Set(['triage', 'review_fix_loop', 'followup'])
@@ -125,7 +130,7 @@ export function roleOf(d: RecDecision, findings: ReadonlySet<string>): Role {
   if (d.role) return d.role
   if (REVIEW_CALLS.has(d.source ?? '') || d.source === 'plan_review') return 'finding'
   if (d.subject && findings.has(d.subject)) return 'finding'
-  if (/^(risk|raise):/.test(d.subject ?? '') || /^(Risk|Raise): /.test(d.title)) return 'answer'
+  if (/^(risk|raise|fault):/.test(d.subject ?? '') || /^(Risk|Raise|Fault): /.test(d.title)) return 'answer'
   if (isProcess(d) || (d.source === 'discuss' && /^note$/i.test(d.chosen ?? ''))) return 'note'
   // A remark about Flow itself, kept before notes were: nothing it is about, nothing it expects, and Flow named.
   if (d.source === 'recorded' && !d.about.length && !d.expect?.length && /\bFlow\b/.test(d.title)) return 'note'
@@ -153,15 +158,26 @@ export function attentionOf(record: CardRecord, ctx: AttentionContext, kind: 'bu
   const role = (d: RecDecision) => roleOf(d, ctx.findings)
   const open = m.open.filter((e) => role(e.d) !== 'finding' && role(e.d) !== 'fault')
   const look: LookEntry[] = []
+  const conflicts: LookEntry[] = []
   const rest: DecisionEntry[] = []
   const notes: DecisionEntry[] = []
   const placed = new Set<string>()
   const toLook = (e: DecisionEntry, item: Omit<LookItem, 'id'>) => {
     placed.add(e.d.id)
+    // A conflict waits on the person's answer: only under Needs your answer, never also worth a second look.
+    if (item.why === 'conflict') conflicts.push({ ...item, e })
     // Kept as it is: an answer, so it leaves the second look for the record.
-    if (answerable(item.why) && isAccepted(e.d)) rest.push(e)
+    else if (answerable(item.why) && isAccepted(e.d)) rest.push(e)
     else look.push({ ...item, e })
   }
+  // A decision on a Doesn't work row (`row.against`) is said there, once: never in the record's line as well.
+  const toRest = (e: DecisionEntry) => {
+    placed.add(e.d.id)
+    if (!ctx.against.has(e.d.id)) rest.push(e)
+  }
+  // What the open list says is a conflict waiting on the person is one, whatever the record placed it as.
+  for (const e of m.current) if (ctx.conflicts.has(e.d.id) && !placed.has(e.d.id))
+    toLook(e, { why: 'conflict', with: e.conflicts.map((c) => (typeof c === 'string' ? c : c.id)), effect: null, judged: true, rows: [], code: e.d.code ?? [] })
   if (given) {
     const faults = new Set(given.faults)
     for (const x of given.look) {
@@ -174,7 +190,7 @@ export function attentionOf(record: CardRecord, ctx: AttentionContext, kind: 'bu
     }
     for (const id of given.rest) {
       const e = byId.get(id)
-      if (e && !placed.has(id)) (placed.add(id), rest.push(e))
+      if (e && !placed.has(id)) toRest(e)
     }
     for (const id of given.notes) {
       const e = byId.get(id)
@@ -191,11 +207,11 @@ export function attentionOf(record: CardRecord, ctx: AttentionContext, kind: 'bu
     if (why) toLook(e, { why, with: why === 'conflict' ? e.conflicts.map((c) => (typeof c === 'string' ? c : c.id)) : [], effect: e.d.judged?.effect ?? null,
       judged: why !== 'unasked' || Boolean(e.d.judged), rows: [], code: e.d.code ?? [] })
     else if (r === 'note') notes.push(e)
-    else if (r === 'choice' || r === 'answer' || (kind === 'build' && settledCall(e.d, ctx))) rest.push(e)
+    else if (r === 'choice' || r === 'answer' || (kind === 'build' && settledCall(e.d, ctx))) toRest(e)
   }
   rest.sort(newest)
   notes.sort(newest)
-  return { open, look, rest, notes, unseen: rest.filter((e) => notSeen(record, e.d)).length, derived: !given }
+  return { open, conflicts, look, rest, notes, unseen: rest.filter((e) => notSeen(record, e.d)).length, derived: !given }
 }
 
 /** A finding the person settled on their own change (Fix it, Won’t fix, a note): no Findings row lists it any more,
@@ -270,7 +286,7 @@ export function recordEntries(record: Pick<CardRecord, 'evidence'>, v: Pick<Atte
 /** Every decision id the view shows, with the decisions folded into each: the guard that none is in two places. */
 export function shownIds(v: AttentionView): string[] {
   const ids = (e: DecisionEntry) => [e.d.id, ...(e.d.also ?? []).map((a) => a.id)]
-  return [...v.open, ...v.look.map((l) => l.e), ...v.rest].flatMap(ids)
+  return [...v.open, ...v.conflicts.map((l) => l.e), ...v.look.map((l) => l.e), ...v.rest].flatMap(ids)
 }
 
 /** The card's status with a choice kept as it is (Keep it, Fine as is), as the engine will show it: laid over at the
@@ -282,6 +298,86 @@ export function withKept(s: TaskStatus, id: string, key: string | null, at = new
   if (i < 0 || obj(ds[i]).accepted) return s
   const decisions = ds.map((d, j) => (j === i ? { ...obj(d), accepted: { at, key } } : d))
   return { ...s, record: { ...rec, decisions } } as TaskStatus
+}
+
+// ------------------------------------------------------------------------------------------------ faults to answer
+
+/** A fault the walkthrough marked that no failure showed and no point worth raising is at (the open list's `fault`
+ * items, 0.5.1): under Needs your answer, answered as a decision on a build or a finding on a review. */
+export interface FaultItem {
+  key: string
+  /** What goes wrong, in a user's words. */
+  title: string
+  /** More of what goes wrong, when the title alone does not say it; null when it does. */
+  detail: string | null
+  /** Where it is in the code (`path:line`). */
+  refs: string[]
+  ask: 'decision' | 'finding'
+}
+
+/** The answers a fault takes: on a build, a fix Flow makes, or nothing; on a review, a comment for the author, or
+ * nothing (lib/flowrecord.py CHANGE_CHOICES "Fault"). The first acts. */
+export const FAULT_ANSWERS: Record<FaultItem['ask'], [string, string]> = { decision: ['Raise it', 'Drop it'], finding: ['Comment on it', 'Drop it'] }
+
+/** The off-page faults the engine placed (`record.attention.off_page`), by key. */
+function offPage(record: unknown): Map<string, { title: string; detail: string | null; refs: string[]; of: string | null }> {
+  const att = obj(obj(record).attention)
+  return new Map(arr(att.off_page).map(obj).filter((o) => str(o.key)).map((o) => [str(o.key), { title: str(o.title), detail: str(o.detail) || null, refs: strs(o.refs), of: str(o.fault_of) || null }]))
+}
+
+/** The faults that need the person's answer now: the open list's `fault` items; without an open list (an older
+ * engine's status, the demo data), the engine's own `record.attention` (an off-page fault with nothing at its place,
+ * that `needs` lists and no current decision answers). */
+export function faultsOf(s: Partial<Pick<TaskStatus, 'open'>> & { record?: unknown } | null | undefined, kind: 'build' | 'review'): FaultItem[] {
+  const off = offPage(s?.record)
+  const o = openOf(s)
+  if (o) return o.items.filter((i) => i.kind === 'fault' && i.needs && i.tab === 'decisions').map((i) => {
+    const p = off.get(i.key)
+    return { key: i.key, title: i.title, detail: i.detail ?? p?.detail ?? null, refs: i.refs ?? p?.refs ?? [], ask: i.ask ?? (kind === 'review' ? 'finding' : 'decision') }
+  })
+  const needs = new Set(strs(obj(obj(s?.record).attention).needs))
+  const answered = new Set(arr(obj(s?.record).decisions).map(obj).filter((d) => d.chosen != null && !d.superseded_by).map((d) => str(d.subject)))
+  return [...off].filter(([k, p]) => p.of === null && needs.has(k) && !answered.has(k))
+    .map(([key, p]) => ({ key, title: p.title, detail: p.detail, refs: p.refs, ask: kind === 'review' ? 'finding' : 'decision' }))
+}
+
+/** What needs the person on Decisions that only the record says, for a status with no open list (the open list counts
+ * them itself): the faults to answer and the decisions in a conflict, each one row. */
+export function recordOnlyNeeds(record: CardRecord | null | undefined, s: Partial<Pick<TaskStatus, 'findings' | 'run' | 'triage' | 'open'>> & { record?: unknown } | null | undefined,
+  kind: 'build' | 'review'): { faults: number; conflicts: number } {
+  if (!record || openOf(s)) return { faults: 0, conflicts: 0 }
+  return { faults: faultsOf(s, kind).length, conflicts: attentionOf(record, attentionContext(s), kind).conflicts.length }
+}
+
+/** What answering a fault records (POST /api/decisions, intent `record.decision`): "Fault: <title>" under its key. */
+export function faultRequest(task: string, f: FaultItem, chosen: string): { task: string; question: string; options: string[]; chosen: string; subject: string } {
+  return { task, question: `Fault: ${f.title}`, options: [...FAULT_ANSWERS[f.ask]], chosen, subject: f.key }
+}
+
+/** The card's status with a fault answered, as the engine will show it: laid over at the click, so the row leaves
+ * Needs your answer in the same frame and the tab's count drops with it. Unchanged once the engine shows it. */
+export function withFaultAnswered(s: TaskStatus, key: string, chosen: string, title: string, at = new Date().toISOString()): TaskStatus {
+  let out = s
+  const o = openOf(s)
+  const item = o?.items.find((i) => i.kind === 'fault' && i.key === key)
+  if (o && item) {
+    const items = o.items.filter((i) => i !== item)
+    const kinds = { ...o.counts.kinds }
+    const k = kinds.fault
+    if (k && item.needs) kinds.fault = { ...k, needs: Math.max(0, k.needs - 1) }
+    const tabs = { ...o.counts.tabs }
+    if (item.needs) tabs[item.tab] = Math.max(0, (tabs[item.tab] ?? 0) - 1)
+    out = { ...out, open: { ...o, items, counts: { ...o.counts, kinds, tabs, needs: Math.max(0, o.counts.needs - (item.needs ? 1 : 0)) } } }
+  }
+  const rec = obj((out as { record?: unknown }).record)
+  const ds = arr(rec.decisions)
+  if (Object.keys(rec).length && !ds.some((d) => obj(d).subject === key && obj(d).chosen != null && !obj(d).superseded_by)) {
+    // On the record at once: the answer the engine is recording, so the view that derives its faults drops it too.
+    const d = { id: `fault-answer:${key}`, subject: key, question: `Fault: ${title}`, chosen, options: [], who: 'user', at, source: 'recorded', role: 'answer', kind: 'process',
+      about: [], conflicts: [], status: 'current' }
+    out = { ...out, record: { ...rec, decisions: [...ds, d] } } as TaskStatus
+  }
+  return out
 }
 
 // ------------------------------------------------------------------------------------------------ where a choice applies

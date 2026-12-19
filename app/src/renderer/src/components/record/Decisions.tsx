@@ -35,7 +35,7 @@ import {
   type RecBehaviour,
   type RecDecision
 } from '../../../../shared/record'
-import { answerable, attentionContext, attentionOf, reasonLabel, RECORD_FILTERS, recordEntries, recordLine, withKept, type LookEntry, type RecordFilter } from '../../../../shared/attention'
+import { answerable, attentionContext, attentionOf, faultsOf, reasonLabel, RECORD_FILTERS, recordEntries, recordLine, withKept, type LookEntry, type RecordFilter } from '../../../../shared/attention'
 import { parseRef } from '../../../../shared/codeproof'
 import type { CodeRef } from '../../../../shared/behaviour'
 import { outcomeOf, outcomeTitle, rowReason } from '../../../../shared/decided'
@@ -43,7 +43,7 @@ import { displayText } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
 import { itemTitle, pageEntity, pageItems, pageOf } from '../../../../shared/page'
 import { decisionReadItem, type ReadItem } from '../../../../shared/readmarks'
-import { flow, timeAgo } from '../../api'
+import { timeAgo } from '../../api'
 import { ask as askFlow } from '../../ask'
 import { useIntent } from '../../intent'
 import { Badge } from '../../ui/badge'
@@ -51,6 +51,7 @@ import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { EmptyState } from '../../ui/feedback'
 import { DecisionContext } from './DecisionContext'
+import { FaultRow } from './FaultRow'
 import { RecordDecision } from './RecordDecision'
 import { AskButton, Replies, useAskThread, useRowKeys } from './Ask'
 import { FollowedChip, FollowedDetail, ShowIt, followedSays } from './Followed'
@@ -153,6 +154,8 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   const kind = change?.kind ?? 'build'
   const s = change?.s
   const v = useMemo(() => attentionOf(record, attentionContext(s), kind), [record, s, kind])
+  // The faults no failure showed and no point is at: answered here, as the tab counts them (the open list's `fault`).
+  const faults = useMemo(() => faultsOf(s, kind), [s, kind])
   const root = useFocus(task)
   // Ask about this on any decision: its own thread, from a click or `a` on the row in focus.
   const asking = useAskThread(task, session === 'plan' ? 'plan' : 'discuss', record)
@@ -209,10 +212,14 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
     <>
       {asking.sheet}
       {code && <CodeSheet key={code.repo + ':' + code.path} task={task} at={code} decisions={record.decisions} record={record} onClose={() => setCode(null)} />}
-      {commenting && <CommentSheet task={task} quote={commentQuote(commenting)} onClose={() => setCommenting(null)} />}
+      {/* Commenting is the person's answer: once the comment is drafted, the choice leaves Worth a second look, kept as
+          Fine as is keeps it (decision.keep), at once. */}
+      {commenting && <CommentSheet task={task} quote={commentQuote(commenting)} onClose={() => setCommenting(null)}
+        onDrafted={engine.has('keepChoice') ? () => keeping.keep(commenting) : undefined} />}
     </>
   )
-  if (!open.length && !v.look.length && !line && !deciding && !choosing)
+  const needs = open.length + choices + v.conflicts.length + faults.length
+  if (!needs && !v.look.length && !line && !deciding && !choosing)
     return (
       // The comments on the pull request are something to decide: with them, "No decisions yet" would be wrong.
       <div ref={root} className="flex flex-col gap-6 [&:has([data-testid=reviewers-section])_[data-testid=decisions-empty]]:hidden" data-testid="decisions-view">
@@ -226,11 +233,14 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   return (
     <div ref={root} className="flex flex-col gap-6" data-testid="decisions-view">
       {extra?.top}
-      {(open.length > 0 || deciding || choosing) && (
+      {(needs > 0 || deciding || choosing) && (
         <section className="flex flex-col gap-2" data-testid="decisions-open">
           {/* On a review the findings list (deciding) needs no label. The tab counts what needs the person. */}
-          {open.length + choices > 0 && <Label>Needs your answer</Label>}
+          {needs > 0 && <Label>Needs your answer</Label>}
           {open.map((e) => <OpenDecision key={e.d.id} e={e} about={aboutOf(e.d)} onChoose={onChoose} onBehaviour={onBehaviour} answerOpen={answerOpen} ask={askOf(e.d)} />)}
+          {/* A conflict waits on the person's answer (settle it, or a newer decision): here, and only here. */}
+          {v.conflicts.length > 0 && <div className={cn(panel, 'divide-y divide-border')} data-testid="decisions-conflicts">{v.conflicts.map((l) => row(l.e, l))}</div>}
+          {faults.map((f) => <FaultRow key={f.key} task={task} f={f} onCode={setCode} />)}
           {extra?.choices}
           {deciding}
         </section>
@@ -279,19 +289,16 @@ function useApplies(task: string, s: TaskStatus | undefined, record: CardRecord)
 }
 
 /**
- * Keep it and Fine as is: the choice stays as it is. The row moves out of Worth a second look at the click (the shared
- * click mechanism lays it over the card's record, renderer/src/intent.ts) and the engine keeps it in the background
- * (POST /api/decisions/keep); a failure puts it back, saying why, with Try again.
+ * Keep it and Fine as is (and a comment drafted on it): the choice stays as it is. The row moves out of Worth a second
+ * look at the click (the shared click mechanism lays it over the card's record, renderer/src/intent.ts) and the card's
+ * owner keeps it in the background (intent decision.keep, POST /api/decisions/keep); a failure puts it back, saying
+ * why, with Try again.
  */
 function useKeep(task: string) {
   const intents = useIntent(task)
   return {
-    keep: (d: RecDecision) => intents.run('record.decision', { id: d.id, key: d.key ?? null }, {
-      target: `keep:${d.id}`, line: true, status: (st) => withKept(st, d.id, d.key ?? null),
-      via: async () => {
-        const r = await flow().keepChoice(task, d.id, d.key ?? null)
-        return { ok: r.ok, error: r.error }
-      }
+    keep: (d: RecDecision) => intents.run('decision.keep', { task, id: d.id, ...(d.key ? { key: d.key } : {}) }, {
+      target: `keep:${d.id}`, line: true, status: (st) => withKept(st, d.id, d.key ?? null)
     }),
     failed: (id: string) => {
       const x = intents.forTarget(`keep:${id}`).find((i) => i.phase === 'failed')
@@ -756,7 +763,7 @@ function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecor
       {look && (look.keep || look.comment || (settle && look.why !== 'conflict') || look.applies) && !settling && (
         <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="decision-look-actions">
           {look.comment && <Button size="sm" onClick={() => (seen.look(), look.comment!())} data-testid="decision-comment">Comment on it</Button>}
-          {look.keep && <Button size="sm" onClick={look.keep} data-testid="decision-keep">{kind === 'review' ? 'Fine as is' : 'Keep it'}</Button>}
+          {look.keep && <Button size="sm" onClick={look.keep} data-testid="decision-keep" data-intent="decision.keep">{kind === 'review' ? 'Fine as is' : 'Keep it'}</Button>}
           {kind !== 'review' && settle && look.why !== 'conflict' && <Button variant="ghost" size="sm" onClick={() => setSettling('record')} data-testid="decision-change">Change it</Button>}
           {look.applies && (
             <button type="button" onClick={() => (seen.look(), look.applies!.go())} data-testid="decision-applies"

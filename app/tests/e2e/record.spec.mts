@@ -203,8 +203,10 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(open).toContainText('Flow recommends Only a link')
     await expect(open.getByTestId('decision-options').getByRole('button')).toHaveText([/Only a link\s*Flow recommends/, 'Attach the file under 5 MB', /^Attach the file when it is under 5 MB, and for anything larger/])
     await expect(open.getByTestId('decision-own')).toHaveText('Your own answer')
-    // Then what is worth a second look (0.5.1): the person's newest choice, in conflict with another card's.
-    const first = view.getByTestId('decisions-look').locator('[data-testid=decision][data-entity="plan:Q2#2"]')
+    // Then, still under Needs your answer and only there (0.5.1): the person's newest choice, in conflict with another
+    // card's.
+    const first = view.getByTestId('decisions-open').getByTestId('decisions-conflicts').locator('[data-testid=decision][data-entity="plan:Q2#2"]')
+    await expect(view.getByTestId('decisions-look').locator('[data-testid=decision][data-entity="plan:Q2#2"]')).toHaveCount(0)
     await expect(first.getByTestId('decision-reason')).toHaveText('Conflicts with another decision')
     await expect(first.getByTestId('decision-chosen')).toHaveText('24 hours')
     await expect(first.getByTestId('decision-quote')).toContainText('Member lists are personal data')

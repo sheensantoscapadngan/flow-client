@@ -199,12 +199,15 @@ export function AskSheet({ task, session, quote, kind, onClose, thread: own, sug
  * diff it is about (POST …/comment-drafts). With words of your own the draft lands in the Comments tab; without,
  * the point is noted and Claude writes it with the other comments.
  */
-export function CommentSheet({ task, quote, onClose }: { task: string; quote: Quote; onClose: () => void }) {
+/** `onDrafted`: told once the comment (or the finding it joins) is kept: commenting is the person's answer to what
+ * it quotes (a choice worth a second look leaves that list, components/record/Decisions.tsx). */
+export function CommentSheet({ task, quote, onClose, onDrafted }: { task: string; quote: Quote; onClose: () => void; onDrafted?: () => void }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState<CommentDraft | null>(null)
   const [error, setError] = useState<string | null>(null)
   const byQuote: CommentAbout = { quote: quote.text }
+  const drafted = (d: CommentDraft) => (setDone(d), onDrafted?.())
   const send = async () => {
     setBusy(true)
     setError(null)
@@ -212,11 +215,11 @@ export function CommentSheet({ task, quote, onClose }: { task: string; quote: Qu
     try {
       try {
         try {
-          setDone(await flow().commentDraft(task, quote.item ?? byQuote, words))
+          drafted(await flow().commentDraft(task, quote.item ?? byQuote, words))
         } catch (e) {
           // flow numbers the items from the page as it wrote it; if this one is not there, the quote still finds it.
           if (!quote.item) throw e
-          setDone(await flow().commentDraft(task, byQuote, words))
+          drafted(await flow().commentDraft(task, byQuote, words))
         }
       } catch (e) {
         // A row the walkthrough page never wrote (the record's own words, a test): a finding of your own about it, with
@@ -225,7 +228,7 @@ export function CommentSheet({ task, quote, onClose }: { task: string; quote: Qu
         const about = plain(quote.text).replace(/\s+/g, ' ').trim()
         const r = await flow().ownFinding(task, { text: words ? `${words}\n\nAbout: “${about}”` : `About: “${about}”` })
         if (!r.ok || !r.value) throw new Error(r.error ?? 'Flow kept no finding')
-        setDone(r.value)
+        drafted(r.value)
       }
     } catch (e) {
       setError(couldnt('add the finding', e))

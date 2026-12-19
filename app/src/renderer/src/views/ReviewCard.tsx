@@ -8,6 +8,7 @@ import { endOffer } from '../../../shared/done'
 import type { ActionName } from '../../../shared/types'
 import { startKind } from '../../../shared/intent'
 import { openOf, tabCount } from '../../../shared/open'
+import { recordOnlyNeeds } from '../../../shared/attention'
 import { flow, usePrRefresh } from '../api'
 import { useResource } from '../resource'
 import { STATUS_MS, taskStatus } from '../resources'
@@ -297,7 +298,11 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   }
   // What needs the person, as the engine lists it once (shared/open.ts), when it does; else the Findings tab's own.
   const opened = openOf(s)
-  const findingsLeft = opened ? tabCount(opened, 'findings') + tabCount(opened, 'decisions') : findings?.tally.left ?? 0
+  // Without an open list, the faults and conflicts the record says to answer are counted with the findings, as the
+  // tab lists them.
+  const recordLeft = recordOnlyNeeds(record, s, 'review')
+  const findingsLeft = opened ? tabCount(opened, 'findings') + tabCount(opened, 'decisions')
+    : (findings?.tally.left ?? 0) + recordLeft.faults + recordLeft.conflicts
   const author = details?.author ?? (v.pr?.author ? { login: v.pr.author, avatar: null, name: null } : null)
 
   // Where the review is (the same steps as its board column), and the one thing to do next (design.md section 24).

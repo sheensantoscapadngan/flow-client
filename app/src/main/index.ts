@@ -673,11 +673,6 @@ app.whenReady().then(() => {
     if (!d.markRead) throw new Error("This Flow can't keep read marks yet. Update Flow.")
     return d.markRead(name, key, hash, seen && typeof seen === 'object' && !Array.isArray(seen) ? seen as ReadSeen : null)
   }))
-  ipcMain.handle('keep-choice', async (_e, name: string, id: string, key: unknown) => result(async () => {
-    const d = await ds()
-    if (!d.keepChoice) throw new Error("This Flow can't keep a choice yet. Update Flow.")
-    await d.keepChoice(name, id, typeof key === 'string' && key ? key : null)
-  }))
   ipcMain.handle('read-meaning', async (_e, name: string, pairs: unknown) => result(async () => {
     const d = await ds()
     if (!d.readMeaning) throw new Error("This Flow can't check what a change means yet. Update Flow.")

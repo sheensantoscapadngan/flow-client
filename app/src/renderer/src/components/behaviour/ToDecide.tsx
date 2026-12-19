@@ -238,7 +238,7 @@ function Choice({ c, standing, also = [], task, session, chosen, onChoosing, onR
   }
   return (
     <div className="flex flex-col gap-1.5 rounded-[10px] border border-border bg-surface p-4 outline-none" data-intent-region="" data-testid="change-choice" data-kind={c.kind} data-entity={c.id}
-      ref={box} tabIndex={-1} data-chosen={chosen ?? undefined}>
+      ref={box} tabIndex={-1} data-chosen={chosen ?? undefined} data-needs={c.stake && !chosen ? '' : undefined}>
       <div className="flex items-start gap-2.5">
         <span className={cn('mt-[7px] size-1.5 flex-none rounded-full', c.stake ? 'bg-needs' : 'bg-faint')} aria-hidden />
         <div className="min-w-0 flex-1 text-[13px]">

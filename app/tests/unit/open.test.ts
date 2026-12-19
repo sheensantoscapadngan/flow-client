@@ -22,6 +22,7 @@ const ITEMS: OpenItem[] = [
   item('question', 'plan:Q2', true, { id: 'Q2', source: 'plan' }),
   item('choice', 'risk:RK2', true, { source: 'walkthrough', choice: 'risk' }),
   item('conflict', 'D3|D5', true, { source: 'record' }),
+  item('fault', 'fault:J2', true, { source: 'walkthrough', ask: 'decision' }),
   item('step', 'T4', true, { tab: 'evidence', id: 'T4', source: 'test' })
 ]
 
@@ -62,13 +63,13 @@ describe('one list of what needs you', () => {
   })
 
   it('counts each tab from it: what needs the person there, never the findings to look at or the fixes Flow makes', () => {
-    expect(tabCount(OPEN, 'decisions')).toBe(4)
+    expect(tabCount(OPEN, 'decisions')).toBe(5)
     // The engine still names the tests' tab Evidence; that tab is now Behaviour, so its count shows there.
     expect(tabCount(OPEN, 'behaviour')).toBe(1)
     expect(tabCount(OPEN, 'evidence')).toBe(0)
     // The walkthrough's choices the app counted itself join only when the engine could not list them.
-    expect(tabCount(OPEN, 'decisions', 3)).toBe(4)
-    expect(tabCount({ ...OPEN, choices_listed: false }, 'decisions', 3)).toBe(7)
+    expect(tabCount(OPEN, 'decisions', 3)).toBe(5)
+    expect(tabCount({ ...OPEN, choices_listed: false }, 'decisions', 3)).toBe(8)
   })
 
   it('says the Reviews label from it, whatever the rows would have counted', () => {
@@ -87,9 +88,9 @@ describe('one list of what needs you', () => {
     const { need, more } = findingSplit(OPEN)
     // The stop says the serious findings the label says need the person.
     expect(v.says).toMatch(new RegExp(`^${need === 1 ? 'A serious finding needs' : `${need} serious findings need`} your decision`))
-    // Its notes say the open questions and choices, and the conflicts, as the tab counts them.
+    // Its notes say the open questions, choices and faults, and the conflicts, as the tab counts them.
     const notes = v.notes.map((n) => n.text)
-    expect(notes).toContain(`${questionsOpen(OPEN) + 1} decisions are open`)
+    expect(notes).toContain(`${questionsOpen(OPEN) + 2} decisions are open`)
     expect(notes).toContain('1 decision conflicts with earlier ones')
     // Everything the panel names, the tab's count holds, and the label's "to look at" is not counted anywhere.
     expect(need + decisionsOpen(OPEN) + conflictsOpen(OPEN) + planFindingsOpen(OPEN)).toBe(tabCount(OPEN, 'decisions'))

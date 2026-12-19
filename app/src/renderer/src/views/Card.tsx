@@ -57,6 +57,7 @@ import { timeOf } from '../../../shared/timeline'
 import { DecidedBeforeHint, FromRecord, recordQuery, recordRepos } from '../components/record/Earlier'
 import { offerShot, setFocus as focusEntity, useCardRecord, type OpenView, type RecordView } from '../components/record/store'
 import { actOnRow, fixMessage } from '../components/record/Followed'
+import { recordOnlyNeeds } from '../../../shared/attention'
 import { behaviourCount, behaviourTitle, countsAsBehaviour, decisionRequest, followedOf, proveError, scenariosFor, type FollowedView, type RecBehaviour, type RecDecision } from '../../../shared/record'
 import type { FixOptions } from '../../../shared/address'
 import { decidedHere, decideOutcome, fixNowOnList, startFixesAfter } from '../../../shared/deciding'
@@ -280,6 +281,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   usePublishChoose(name, chooseHost)
   // The plan review's serious findings still to answer: counted too, as Decisions lists them (PlanReviewRows).
   const planReviewLeft = planReviewSection(s?.plan)?.needed ?? 0
+  // The faults and conflicts Decisions lists under Needs your answer, counted too when the status has no open list.
+  const recordLeft = useMemo(() => recordOnlyNeeds(record, s, 'build'), [record, s])
   // How it's built shows from the start of the build: before Flow writes how it works, it says when it will.
   const builtRead = useHowBuilt(name, 'build', s, record)
   // Until the walkthrough's first read is known, a card opened on How it's built stays there rather than jumping.
@@ -525,7 +528,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const next = nextView(s, {
     unproven,
     notFollowed: notFollowed.map(({ d, f }) => ({ id: d.id, title: displayText(d.chosen ?? d.title), instead: f.instead ? displayText(f.instead) : null })),
-    open: opened ? decisionsOpen(opened, choicesLeft) : (record?.summary.open ?? 0) + choicesLeft,
+    open: opened ? decisionsOpen(opened, choicesLeft) : (record?.summary.open ?? 0) + choicesLeft + recordLeft.faults,
     conflicts: opened ? conflictsOpen(opened) : record?.summary.conflicts ?? 0,
     openParts: opened ? openParts(opened, choicesLeft) : null,
     comments: commentsLeft,
@@ -775,7 +778,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       <TabRow
         // The comments on the PR that need the person are answered on Decisions: counted there, as the Next panel says.
         tabs={TABS.filter((t) => visible.has(t.id)).map((t) => ({ ...t, testid: `tab-${t.id}`, count: ended ? 0 : (t.id === 'decisions' && commentsOpen(opened) == null ? commentsLeft : 0)
-          + (opened ? tabCount(opened, t.id, choicesLeft) : t.id === 'decisions' ? blocking + (record?.summary.open ?? 0) + choicesLeft + planReviewLeft : 0),
+          + (opened ? tabCount(opened, t.id, choicesLeft) : t.id === 'decisions' ? blocking + (record?.summary.open ?? 0) + choicesLeft + planReviewLeft + recordLeft.faults + recordLeft.conflicts : 0),
           // What is not read yet, quietly (design.md section 28).
           unread: t.id === 'behaviour' ? reading?.behaviours.unread.length : t.id === 'built' ? reading?.built.unread.length : 0 }))}
         current={tab}

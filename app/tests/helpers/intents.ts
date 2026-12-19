@@ -24,6 +24,7 @@ export const INTENT_COVERAGE: Record<IntentKind, 'button' | { why: string }> = {
   'chat.stop': 'button',
   'check.edits': 'button',
   decide: 'button',
+  'decision.keep': 'button',
   delete: 'button',
   'done.mark': 'button',
   'done.merge': 'button',

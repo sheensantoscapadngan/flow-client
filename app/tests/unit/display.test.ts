@@ -25,6 +25,15 @@ describe('display text without engine IDs', () => {
     expect(engineWords('Uploads go to S3; the plan holds; Flow reviews it; the data flow is clear; review the findings; a 4K screen')).toEqual([])
   })
 
+  it('takes a review comment\'s GitHub id out of a decision, as a discussion once wrote it', () => {
+    expect(engineWords('Rename Export to Download. Answers review comment r1234567890.').map((w) => w.name)).toEqual(['review comment id'])
+    expect(displayText('Rename Export to Download. Answers review comment r1234567890.')).toBe('Rename Export to Download.')
+    expect(displayText('Keep the old name (comment r2233445566) for now')).toBe('Keep the old name for now')
+    // A short version number is a name, not an id.
+    expect(displayText('Use r2 of the API')).toBe('Use r2 of the API')
+    expect(engineWords('Use r2 of the API')).toEqual([])
+  })
+
   it('names a thing by its name, never its ID', () => {
     expect(nameOf('An admin exports the list', 'A test')).toBe('An admin exports the list')
     for (const id of ['T2', 'F2', 'RP1', 'plan:Q4', 'review_fix_loop:F2', 'rec:1', 'plan_review', 'plan.md', 'BUG-1@8bcf29', '', null, undefined])

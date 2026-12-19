@@ -44,7 +44,9 @@ export const ENGINE_PATTERNS: { name: string; re: RegExp }[] = [
   { name: 'skill name', re: new RegExp(String.raw`\b${SKILL}\b`, 'g') },
   { name: 'model name', re: /\b(?:claude|gpt|codex)-[a-z0-9.-]*\d[a-z0-9.-]*\b/g },
   { name: 'flow command', re: new RegExp(String.raw`\b${COMMAND}\b`, 'g') },
-  { name: 'environment variable', re: /\bFLOW_[A-Z0-9_]+\b/g }
+  { name: 'environment variable', re: /\bFLOW_[A-Z0-9_]+\b/g },
+  // A GitHub review comment's id ("Answers review comment r1234567890."), as a discussion once wrote it from the link.
+  { name: 'review comment id', re: /\br\d{6,}\b/g }
 ]
 
 // What an id a chat reply still names is, in a plain noun, by its kind (nameIds): the first that fits.
@@ -118,6 +120,10 @@ export function displayText(text: string | null | undefined): string {
 
 function clean(s: string): string {
   return s
+    // A review comment's GitHub id: the sentence that only names it ("Answers review comment r1234567890."), else the id
+    // and the word before it ("(comment r1234567890)"). The lib's flowrecord.py without_comment_ids, for older records.
+    .replace(/\s*\b(?:Answers|Addresses|For|Re:?) (?:a |the )?(?:review )?comment r\d{6,}\b\.?/gi, '')
+    .replace(/\s*\(?\b(?:review )?(?:comment )?r\d{6,}\b\)?/g, '')
     // "(BUG-1)", "[BUG-1, CDX-1]", "(T2 to T6)", "(see BUG-2)": the whole bracket, when only IDs and the words that
     // join them are in it, and the space before it
     .replace(new RegExp(String.raw`\s*[([]${LINK}${LABEL_KEY}(?:${LINK}${LABEL_KEY})*${LINK}[)\]]`, 'g'), '')
