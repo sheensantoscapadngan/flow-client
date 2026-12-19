@@ -5,7 +5,8 @@
   list, and every code in the list is used: by name in bin/flow, lib or app/src (not counting the app's table of
   words, app/src/shared/reasons.ts, which has every code), or built where the engine builds codes (step_code: running.<family>.<part>; running_code: running.<command>; wait_code: wait.<resource kind>);
 - what the terminal prints for each code (terminal(), with invented fields) is plain words: each sentence passes
-  flowactivity.is_plain once the wait's time and the CLI's "Press Ctrl+C to cancel." are set aside, and the whole of
+  flowactivity.is_plain once the wait's time, the CLI's "Press Ctrl+C to cancel." and a `flow ...` command to run (the
+  terminal's own way out; the app shows buttons) are set aside, and the whole of
   it holds no pid, path, id, code, number or JSON;
 - no code's fields carry a pid or a path.
 
@@ -35,7 +36,7 @@ def check(cond, msg):
 
 
 CODES = json.load(open(os.path.join(REPO, "lib", "flowreasons.json"), encoding="utf-8"))
-CODE_SHAPE = re.compile(r"^(?:running|wait|not_needed|failed)(?:\.[a-z][a-z_]*)+$")
+CODE_SHAPE = re.compile(r"^(?:running|wait|not_needed|failed|ask)(?:\.[a-z][a-z_]*)+$")
 SOURCES = [os.path.join(REPO, "bin", "flow")] + sorted(glob.glob(os.path.join(REPO, "lib", "*.py")))
 TREES = {path: ast.parse(open(path, encoding="utf-8").read(), path) for path in SOURCES}
 FLOW = TREES[SOURCES[0]]
@@ -174,7 +175,8 @@ SENTENCE = re.compile(r"(?<=[.!?])\s+")
 # What a reason never shows: a number, a path, braces (JSON, a placeholder left unfilled), an underscore or a dotted
 # name (a code, a file), an engine id.
 RAW = re.compile(r"\d|/|[{}\[\]<>]|_|\b[a-z]+\.[a-z]+\b|\bpid\b")
-FIELD_VALUES = {"scenario": "T2", "step": 3, "of": 5}
+FLOW_CMD = re.compile(r"`flow [a-z][a-z-]*(?: --[a-z][a-z-]*)*`")
+FIELD_VALUES = {"scenario": "T2", "step": 3, "of": 5, "command": "pr"}
 
 
 def samples(code):
@@ -198,11 +200,13 @@ def terminal_test():
     for code in sorted(CODES):
         for fields, text in samples(code):
             checked += 1
-            rest = ETA.sub("", text).replace(CLI_HINT, "").strip()
+            # The terminal's own way out is a command to run: a `flow ...` command in backticks is set aside, as the
+            # CLI's Ctrl+C hint is (the app shows buttons for the same choices, from the code).
+            rest = FLOW_CMD.sub("it", ETA.sub("", text).replace(CLI_HINT, "")).strip()
             for sentence in [s for s in SENTENCE.split(rest) if s]:
                 if not flowactivity.is_plain(sentence[:1].upper() + sentence[1:]):
                     bad_plain.append((code, fields, sentence))
-            if RAW.search(ETA.sub("", text)) or code in text or "T2" in text:
+            if RAW.search(FLOW_CMD.sub("it", ETA.sub("", text))) or code in text or "T2" in text:
                 bad_raw.append((code, fields, text))
     check(checked > len(CODES) * 2, "%d texts for %d codes" % (checked, len(CODES)))
     check(not bad_plain, "every sentence passes is_plain: %s" % bad_plain[:5])

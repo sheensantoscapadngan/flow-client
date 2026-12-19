@@ -58,7 +58,7 @@
   "not_needed.running": {"fields": ["what"], "terminal": "Already running: {what}."},
   "not_needed.saved": {"fields": ["what"], "terminal": "Already saved: it starts when {what} finishes."},
 
-  "ask.plan_unapproved": {"fields": ["command"], "terminal": "The plan has changes you haven't approved. To go on with what's built, run `flow {command} --anyway`; to approve the plan first, run `flow approve`."},
+  "ask.plan_unapproved": {"fields": ["command"], "terminal": "The plan has changes you haven't approved. To go on with what's built, run `flow {command} --anyway`. To approve the plan first, run `flow approve`."},
   "ask.update_waiting": {"fields": [], "terminal": "The last update from the base branch is waiting for you. Push it with `flow update-base --push`, or undo it with `flow update-base --undo`."},
 
   "failed.untrusted_code":{"fields": [], "terminal": "Flow runs this pull request's code only once you choose Run their code."},
