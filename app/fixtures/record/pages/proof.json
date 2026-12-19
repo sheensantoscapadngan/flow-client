@@ -1,0 +1,791 @@
+{
+ "v": 1,
+ "headline": {
+  "text": "Say “Organization name is required” at sign-up",
+  "from": "plan"
+ },
+ "counts": {
+  "working": 7,
+  "broken": 0,
+  "unseen": 1,
+  "unchanged": 0
+ },
+ "action": {
+  "row": "scenario:T1",
+  "frames": [
+   {
+    "kind": "shot",
+    "src": "test-shots/T1-1-v1-valid-name.png",
+    "caption": "admin and Acme org created, admin signed in",
+    "obs": "T1/c0"
+   }
+  ],
+  "video": null,
+  "from": "first"
+ },
+ "working": [
+  {
+   "key": "scenario:T1",
+   "group": "working",
+   "title": "admin and Acme org created, admin signed in",
+   "seen": "admin and Acme org created, admin signed in",
+   "expected": null,
+   "obs": [
+    "T1/c0",
+    "T1/slow1",
+    "T1/wait-FW2"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-v1-valid-name.png",
+     "caption": "admin and Acme org created, admin signed in",
+     "obs": "T1/c0"
+    }
+   ],
+   "items": [
+    "A1",
+    "FW2",
+    "FS5",
+    "FS13"
+   ],
+   "findings": [],
+   "decisions": [
+    "walkthrough:DC5"
+   ],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:T2",
+   "group": "working",
+   "title": "\"Organization name is required\" under the field, no request",
+   "seen": "\"Organization name is required\" under the field, no request",
+   "expected": null,
+   "obs": [
+    "T2/c0"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-1-empty-error.png",
+     "caption": "\"Organization name is required\" under the field, no request",
+     "obs": "T2/c0"
+    }
+   ],
+   "items": [
+    "A2",
+    "S1",
+    "FW1",
+    "FS1",
+    "FS8"
+   ],
+   "findings": [],
+   "decisions": [
+    "plan:Q1",
+    "walkthrough:DC5"
+   ],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:T3",
+   "group": "working",
+   "title": "\"Organization name is required\" under the field, no request",
+   "seen": "\"Organization name is required\" under the field, no request",
+   "expected": null,
+   "obs": [
+    "T3/c0"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T3-1-v2-empty-error.png",
+     "caption": "\"Organization name is required\" under the field, no request",
+     "obs": "T3/c0"
+    }
+   ],
+   "items": [
+    "A2",
+    "S2",
+    "FW3",
+    "FS9"
+   ],
+   "findings": [],
+   "decisions": [
+    "plan:Q1",
+    "walkthrough:DC5"
+   ],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:T4",
+   "group": "working",
+   "title": "\"Organization name is required\"",
+   "seen": "\"Organization name is required\"",
+   "expected": null,
+   "obs": [
+    "T4/c0"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T4-1-v1-blank-error.png",
+     "caption": "\"Organization name is required\"",
+     "obs": "T4/c0"
+    }
+   ],
+   "items": [
+    "A3",
+    "FW4"
+   ],
+   "findings": [],
+   "decisions": [
+    "plan:Q1",
+    "walkthrough:DC3"
+   ],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:T5",
+   "group": "working",
+   "title": "\"Name must be 64 or fewer characters\"",
+   "seen": "\"Name must be 64 or fewer characters\"",
+   "expected": null,
+   "obs": [
+    "T5/c0"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T5-1-v1-too-long.png",
+     "caption": "\"Name must be 64 or fewer characters\"",
+     "obs": "T5/c0"
+    }
+   ],
+   "items": [
+    "A4"
+   ],
+   "findings": [],
+   "decisions": [
+    "walkthrough:DC4"
+   ],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:T6",
+   "group": "working",
+   "title": "allowed-characters message",
+   "seen": "allowed-characters message",
+   "expected": null,
+   "obs": [
+    "T6/c0"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T6-1-v1-bad-char.png",
+     "caption": "allowed-characters message",
+     "obs": "T6/c0"
+    }
+   ],
+   "items": [
+    "A5",
+    "FW6",
+    "FS4"
+   ],
+   "findings": [],
+   "decisions": [
+    "walkthrough:DC4"
+   ],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:T7",
+   "group": "working",
+   "title": "no diff; dialog message unchanged from main",
+   "seen": "no diff; dialog message unchanged from main",
+   "expected": null,
+   "obs": [
+    "T7/c0"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T7-1-add-org-empty.png",
+     "caption": "no diff; dialog message unchanged from main",
+     "obs": "T7/c0"
+    }
+   ],
+   "items": [
+    "A6",
+    "R4",
+    "FS11"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  }
+ ],
+ "broken": [],
+ "unseen": {
+  "count": 1,
+  "items": [
+   {
+    "key": "scenario:X1",
+    "title": "v2 valid submission creates the instance",
+    "why": "couldnt_run",
+    "scenario": "X1",
+    "items": [
+     "A1"
+    ],
+    "refs": [],
+    "action": "retest"
+   }
+  ]
+ },
+ "unchanged": {
+  "count": 0,
+  "works": 0,
+  "broken": 0,
+  "items": []
+ },
+ "parts": null,
+ "observations": {
+  "T1/c0": {
+   "id": "T1/c0",
+   "scenario": "T1",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "admin and Acme org created, admin signed in",
+   "caption": "admin and Acme org created, admin signed in",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-v1-valid-name.png",
+     "caption": "admin and Acme org created, admin signed in",
+     "obs": "T1/c0"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A1",
+    "FW2",
+    "FS5",
+    "FS13"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T1/slow1": {
+   "id": "T1/slow1",
+   "scenario": "T1",
+   "case": null,
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "create the organization and land on setup took 3.6 s",
+   "caption": "create the organization and land on setup took 3.6 s",
+   "expected": null,
+   "frames": [],
+   "video": null,
+   "step": {
+    "name": "create the organization and land on setup",
+    "ms": 3570
+   },
+   "input": null,
+   "items": [
+    "A1",
+    "FW2",
+    "FS5",
+    "FS13"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "slow": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T2/c0": {
+   "id": "T2/c0",
+   "scenario": "T2",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "\"Organization name is required\" under the field, no request",
+   "caption": "\"Organization name is required\" under the field, no request",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-1-empty-error.png",
+     "caption": "\"Organization name is required\" under the field, no request",
+     "obs": "T2/c0"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A2",
+    "S1",
+    "FW1",
+    "FS1",
+    "FS8"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T3/c0": {
+   "id": "T3/c0",
+   "scenario": "T3",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "\"Organization name is required\" under the field, no request",
+   "caption": "\"Organization name is required\" under the field, no request",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T3-1-v2-empty-error.png",
+     "caption": "\"Organization name is required\" under the field, no request",
+     "obs": "T3/c0"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A2",
+    "S2",
+    "FW3",
+    "FS9"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T4/c0": {
+   "id": "T4/c0",
+   "scenario": "T4",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "\"Organization name is required\"",
+   "caption": "\"Organization name is required\"",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T4-1-v1-blank-error.png",
+     "caption": "\"Organization name is required\"",
+     "obs": "T4/c0"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A3",
+    "FW4"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T5/c0": {
+   "id": "T5/c0",
+   "scenario": "T5",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "\"Name must be 64 or fewer characters\"",
+   "caption": "\"Name must be 64 or fewer characters\"",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T5-1-v1-too-long.png",
+     "caption": "\"Name must be 64 or fewer characters\"",
+     "obs": "T5/c0"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A4"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T6/c0": {
+   "id": "T6/c0",
+   "scenario": "T6",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "allowed-characters message",
+   "caption": "allowed-characters message",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T6-1-v1-bad-char.png",
+     "caption": "allowed-characters message",
+     "obs": "T6/c0"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A5",
+    "FW6",
+    "FS4"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T7/c0": {
+   "id": "T7/c0",
+   "scenario": "T7",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "no diff; dialog message unchanged from main",
+   "caption": "no diff; dialog message unchanged from main",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T7-1-add-org-empty.png",
+     "caption": "no diff; dialog message unchanged from main",
+     "obs": "T7/c0"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A6",
+    "R4",
+    "FS11"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "X1/c0": {
+   "id": "X1/c0",
+   "scenario": "X1",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "couldnt",
+   "what": "v2 submit creates the admin and org",
+   "caption": "live route redirects to /admin/signup; preview submit returns before the API call",
+   "expected": null,
+   "frames": [],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A1"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T1/wait-FW2": {
+   "id": "T1/wait-FW2",
+   "scenario": "T1",
+   "case": null,
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "Create the organization (v1) took 3.6 s",
+   "caption": "Create the organization (v1) took 3.6 s",
+   "expected": null,
+   "frames": [],
+   "video": null,
+   "step": {
+    "name": "Create the organization (v1)",
+    "ms": 3570
+   },
+   "input": null,
+   "items": [
+    "A1",
+    "FW2",
+    "FS5",
+    "FS13"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "slow": true,
+   "at": null,
+   "fresh": true
+  }
+ },
+ "detail": {
+  "A1": {
+   "kind": "criterion",
+   "title": "Submitting the organization step with a valid name still creates the admin account and organization and signs the admin in, in v1 and v2.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": [
+    "walkthrough:DC5"
+   ]
+  },
+  "FW2": {
+   "kind": "waits",
+   "title": "Create the organization (v1): 3.6 s",
+   "before": null,
+   "after": "A spinner on Create organization for about the first second, then the plain button until setup loads",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FS5": {
+   "kind": "states",
+   "title": "loading on Create organization, v1",
+   "before": null,
+   "after": "A spinner in place of the label",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FS13": {
+   "kind": "states",
+   "title": "success on After Create organization, v1",
+   "before": null,
+   "after": "Signed in on the setup screen, \"Control who can join\"",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A2": {
+   "kind": "criterion",
+   "title": "Submitting the organization step with the name empty shows \"Organization name is required\" under the field, in v1 (`/admin/signup`) and v2 (`/v2/admin/signup`), and no request is sent.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": [
+    "plan:Q1",
+    "walkthrough:DC5"
+   ]
+  },
+  "S1": {
+   "kind": "screens",
+   "title": "An empty or blank organization name shows \"Organization name is required\" under the field and sends no request; the 64-character and allowed-character messages are unchanged",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FW1": {
+   "kind": "waits",
+   "title": "Submit an empty name (v1): 0.0 s",
+   "before": null,
+   "after": "The error under the field",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FS1": {
+   "kind": "states",
+   "title": "error on Empty name, v1",
+   "before": null,
+   "after": "\"Organization name is required\" under a red-outlined field",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FS8": {
+   "kind": "states",
+   "title": "empty on v1, before submit",
+   "before": null,
+   "after": "Focused empty field, \"Organization name\" as placeholder, no label",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "S2": {
+   "kind": "screens",
+   "title": "Same error states as v1, with the message in the v2 field error slot; seen only through the preview (?preview=organization), which never submits, so the account-created state was not seen and its submit code is unchanged",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FW3": {
+   "kind": "waits",
+   "title": "Submit an empty name (v2): 0.0 s",
+   "before": null,
+   "after": "The error under the field",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FS9": {
+   "kind": "states",
+   "title": "empty on v2, before submit",
+   "before": null,
+   "after": "Focused empty field, \"Organization name\" as a label above",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A3": {
+   "kind": "criterion",
+   "title": "A name of only spaces is treated as empty and shows \"Organization name is required\".",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": [
+    "plan:Q1",
+    "walkthrough:DC3"
+   ]
+  },
+  "FW4": {
+   "kind": "waits",
+   "title": "Submit a spaces-only name (v1 and v2): 0.0 s",
+   "before": null,
+   "after": "The error under the field",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A4": {
+   "kind": "criterion",
+   "title": "A name longer than 64 characters still shows \"Name must be 64 or fewer characters\".",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": [
+    "walkthrough:DC4"
+   ]
+  },
+  "A5": {
+   "kind": "criterion",
+   "title": "A name with a disallowed character still shows \"Name can only contain alphanumeric characters, dashes, underscores, and spaces\".",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": [
+    "walkthrough:DC4"
+   ]
+  },
+  "FW6": {
+   "kind": "waits",
+   "title": "Submit \"Acme!\" (v1 and v2): 0.0 s",
+   "before": null,
+   "after": "The allowed-characters message under the field",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FS4": {
+   "kind": "states",
+   "title": "error on \"Acme!\", v1 and v2",
+   "before": null,
+   "after": "\"Name can only contain alphanumeric characters, dashes, underscores, and spaces\"",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A6": {
+   "kind": "criterion",
+   "title": "`GenericResourceNameSchema` is unchanged, so other forms (for example Create Organization) keep their current messages.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "R4": {
+   "kind": "rules",
+   "title": "The shared name rules are untouched, so every other form that uses them keeps its messages.",
+   "before": "Shared rules used directly by the pages.",
+   "after": "Shared rules used as the second stage of each page's check, unchanged.",
+   "why": null,
+   "refs": [
+    "web/src/lib/schemas/index.ts:5"
+   ],
+   "decisions": []
+  },
+  "FS11": {
+   "kind": "states",
+   "title": "error on Admin console Add Organization dialog, empty name",
+   "before": null,
+   "after": "\"Name must be at least 1 character\"",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  }
+ },
+ "claimed_findings": [],
+ "sections": [],
+ "from": {
+  "report": "1c16e59d354b6fb1",
+  "walkthrough": "2026-12-12 14:15",
+  "built": "2026-12-10T12:00:00"
+ }
+}

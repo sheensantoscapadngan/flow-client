@@ -153,7 +153,8 @@ test('one failed read of the card says nothing; reads that keep failing say so, 
 test('no placeholder on Behaviour when a run moves on while its walkthrough is read again', async () => {
   await openCard(RECORDED)
   await page.getByTestId('tab-behaviour').click()
-  await expect(page.getByTestId('first-screen')).toBeVisible()
+  // Behaviour is the card's evidence page (0.5.0), read from its status.
+  await expect(page.getByTestId('evidence-page')).toBeVisible()
   await net('file', { delay: 3000 })
   // Each status says a stage finished just now: what the walkthrough is read again for.
   await net('task', { change: `(s) => ({ ...s, stages: (s.stages || []).map((x, i) => i === 0 ? { ...x, finished: new Date().toISOString() } : x) })` })
@@ -162,8 +163,8 @@ test('no placeholder on Behaviour when a run moves on while its walkthrough is r
   await watchSteady(page, { never: ['[data-testid="behaviour-loading"]'] })
   await page.getByTestId('tab-decisions').click()
   await expect(page.getByTestId('tab-decisions')).toHaveAttribute('aria-current', 'page')
-  await expect(page.getByTestId('first-screen')).toHaveCount(0)
-  const t = await timeClick(page, () => page.getByTestId('tab-behaviour').click(), '[data-testid="first-screen"]',
+  await expect(page.getByTestId('evidence-page')).toHaveCount(0)
+  const t = await timeClick(page, () => page.getByTestId('tab-behaviour').click(), '[data-testid="evidence-page"]',
     { skeleton: '[data-testid="behaviour-loading"]' })
   expect(t.ms).not.toBeNull()
   expect(t.ms!).toBeLessThan(2500)

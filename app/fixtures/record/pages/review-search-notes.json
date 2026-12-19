@@ -1,0 +1,357 @@
+{
+ "v": 1,
+ "headline": {
+  "text": "Search your notes",
+  "from": "pr"
+ },
+ "counts": {
+  "working": 3,
+  "broken": 2,
+  "unseen": 0,
+  "unchanged": 0
+ },
+ "action": {
+  "row": "problem:BUG-2@5e1a0b",
+  "frames": [
+   {
+    "kind": "shot",
+    "src": "test-shots/T1-2-no-results.png",
+    "caption": "The page showed no results and no Older or Newer links",
+    "obs": "T1/c1"
+   }
+  ],
+  "video": null,
+  "from": "first"
+ },
+ "working": [
+  {
+   "key": "scenario:T4",
+   "group": "working",
+   "title": "The search box showed the term as text",
+   "seen": "The search box showed the term as text",
+   "expected": null,
+   "obs": [
+    "T4/c2"
+   ],
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /notes/search?q=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E",
+      "response": "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<form><input name=\"q\" value=\"&lt;img src=x onerror=alert(1)&gt;\"></form>\n<h1>Results for \"<img src=x onerror=alert(1)>\"</h1>",
+      "status": 200
+     },
+     "caption": "The search box showed the term as text",
+     "obs": "T4/c2"
+    }
+   ],
+   "items": [],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:X6",
+   "group": "working",
+   "title": "each account sees only its own notes, body and case-insensitive matches included",
+   "seen": "each account sees only its own notes, body and case-insensitive matches included",
+   "expected": null,
+   "obs": [
+    "X6/c0"
+   ],
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "cli",
+      "request": "node scripts/search-as.js --account A zebracorn && node scripts/search-as.js --account B list",
+      "response": "A: A06 shared (body match, query ZEBRACORN)\nB: B secret list",
+      "status": 0
+     },
+     "caption": "each account sees only its own notes, body and case-insensitive matches included",
+     "obs": "X6/c0"
+    }
+   ],
+   "items": [],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:X8",
+   "group": "working",
+   "title": "every Newer and Older link carries q=a%2Bb%20%26%20c",
+   "seen": "every Newer and Older link carries q=a%2Bb%20%26%20c",
+   "expected": null,
+   "obs": [
+    "X8/c0"
+   ],
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /notes/search?q=a%2Bb%20%26%20c&page=2",
+      "response": "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<a href=\"/notes/search?q=a%2Bb%20%26%20c&page=1\">Newer</a>",
+      "status": 200
+     },
+     "caption": "every Newer and Older link carries q=a%2Bb%20%26%20c",
+     "obs": "X8/c0"
+    }
+   ],
+   "items": [],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  }
+ ],
+ "broken": [
+  {
+   "key": "problem:BUG-2@5e1a0b",
+   "group": "broken",
+   "title": "Search skips the first ten matches",
+   "seen": "The page showed no results and no Older or Newer links",
+   "expected": "the 3 matching notes show",
+   "obs": [
+    "T1/c1"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-no-results.png",
+     "caption": "The page showed no results and no Older or Newer links",
+     "obs": "T1/c1"
+    }
+   ],
+   "items": [],
+   "findings": [
+    "BUG-2@5e1a0b"
+   ],
+   "decisions": [
+    "BUG-2@5e1a0b"
+   ],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "problem:T4/c1",
+   "group": "broken",
+   "title": "The heading carried the typed <img> tag as markup",
+   "seen": "The heading carried the typed <img> tag as markup",
+   "expected": "the heading escapes the term",
+   "obs": [
+    "T4/c1"
+   ],
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /notes/search?q=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E",
+      "response": "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<form><input name=\"q\" value=\"&lt;img src=x onerror=alert(1)&gt;\"></form>\n<h1>Results for \"<img src=x onerror=alert(1)>\"</h1>",
+      "status": 200
+     },
+     "caption": "The heading carried the typed <img> tag as markup",
+     "obs": "T4/c1"
+    }
+   ],
+   "items": [],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  }
+ ],
+ "unseen": {
+  "count": 0,
+  "items": []
+ },
+ "unchanged": {
+  "count": 0,
+  "works": 0,
+  "broken": 0,
+  "items": []
+ },
+ "parts": null,
+ "observations": {
+  "T1/c1": {
+   "id": "T1/c1",
+   "scenario": "T1",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "broken",
+   "what": "the 3 matching notes show",
+   "caption": "The page showed no results and no Older or Newer links",
+   "expected": "the 3 matching notes show",
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-no-results.png",
+     "caption": "The page showed no results and no Older or Newer links",
+     "obs": "T1/c1"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:27:34",
+   "fresh": true
+  },
+  "T4/c1": {
+   "id": "T4/c1",
+   "scenario": "T4",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "broken",
+   "what": "the heading escapes the term",
+   "caption": "The heading carried the typed <img> tag as markup",
+   "expected": "the heading escapes the term",
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /notes/search?q=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E",
+      "response": "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<form><input name=\"q\" value=\"&lt;img src=x onerror=alert(1)&gt;\"></form>\n<h1>Results for \"<img src=x onerror=alert(1)>\"</h1>",
+      "status": 200
+     },
+     "caption": "The heading carried the typed <img> tag as markup",
+     "obs": "T4/c1"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:27:34",
+   "fresh": true
+  },
+  "T4/c2": {
+   "id": "T4/c2",
+   "scenario": "T4",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "the search box escapes the term",
+   "caption": "The search box showed the term as text",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /notes/search?q=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E",
+      "response": "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<form><input name=\"q\" value=\"&lt;img src=x onerror=alert(1)&gt;\"></form>\n<h1>Results for \"<img src=x onerror=alert(1)>\"</h1>",
+      "status": 200
+     },
+     "caption": "The search box showed the term as text",
+     "obs": "T4/c2"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:27:34",
+   "fresh": true
+  },
+  "X6/c0": {
+   "id": "X6/c0",
+   "scenario": "X6",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "each account sees only its own notes, body and case-insensitive matches included",
+   "caption": "each account sees only its own notes, body and case-insensitive matches included",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "cli",
+      "request": "node scripts/search-as.js --account A zebracorn && node scripts/search-as.js --account B list",
+      "response": "A: A06 shared (body match, query ZEBRACORN)\nB: B secret list",
+      "status": 0
+     },
+     "caption": "each account sees only its own notes, body and case-insensitive matches included",
+     "obs": "X6/c0"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:27:34",
+   "fresh": true
+  },
+  "X8/c0": {
+   "id": "X8/c0",
+   "scenario": "X8",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "every Newer and Older link carries q=a%2Bb%20%26%20c",
+   "caption": "every Newer and Older link carries q=a%2Bb%20%26%20c",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /notes/search?q=a%2Bb%20%26%20c&page=2",
+      "response": "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<a href=\"/notes/search?q=a%2Bb%20%26%20c&page=1\">Newer</a>",
+      "status": 200
+     },
+     "caption": "every Newer and Older link carries q=a%2Bb%20%26%20c",
+     "obs": "X8/c0"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:27:34",
+   "fresh": true
+  }
+ },
+ "detail": {},
+ "claimed_findings": [
+  "BUG-2@5e1a0b"
+ ],
+ "sections": [],
+ "from": {
+  "report": "fb4540b902fd0183",
+  "walkthrough": null,
+  "built": "2026-12-10T12:00:00"
+ }
+}

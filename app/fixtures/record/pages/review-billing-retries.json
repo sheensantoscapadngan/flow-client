@@ -1,0 +1,164 @@
+{
+ "v": 1,
+ "headline": {
+  "text": "Retry failed card payments",
+  "from": "pr"
+ },
+ "counts": {
+  "working": 2,
+  "broken": 0,
+  "unseen": 0,
+  "unchanged": 0
+ },
+ "action": {
+  "row": "scenario:T1",
+  "frames": [
+   {
+    "kind": "shot",
+    "src": "test-shots/T1-1-end.png",
+    "caption": "The average page showed the mean of the numbers entered",
+    "obs": "T1/c1"
+   }
+  ],
+  "video": "test-videos/T1.webm",
+  "from": "main"
+ },
+ "working": [
+  {
+   "key": "scenario:T1",
+   "group": "working",
+   "title": "The average page showed the mean of the numbers entered",
+   "seen": "The average page showed the mean of the numbers entered",
+   "expected": null,
+   "obs": [
+    "T1/c1"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-end.png",
+     "caption": "The average page showed the mean of the numbers entered",
+     "obs": "T1/c1"
+    }
+   ],
+   "items": [],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:T2",
+   "group": "working",
+   "title": "average([]) returned NaN and nothing threw",
+   "seen": "average([]) returned NaN and nothing threw",
+   "expected": null,
+   "obs": [
+    "T2/c1"
+   ],
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "cli",
+      "request": "node -e \"console.log(require('./calc').average([]))\"",
+      "response": "NaN",
+      "status": 0
+     },
+     "caption": "average([]) returned NaN and nothing threw",
+     "obs": "T2/c1"
+    }
+   ],
+   "items": [],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  }
+ ],
+ "broken": [],
+ "unseen": {
+  "count": 0,
+  "items": []
+ },
+ "unchanged": {
+  "count": 0,
+  "works": 0,
+  "broken": 0,
+  "items": []
+ },
+ "parts": null,
+ "observations": {
+  "T1/c1": {
+   "id": "T1/c1",
+   "scenario": "T1",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "The average page shows the mean of the numbers entered",
+   "caption": "The average page showed the mean of the numbers entered",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-end.png",
+     "caption": "The average page showed the mean of the numbers entered",
+     "obs": "T1/c1"
+    }
+   ],
+   "video": "test-videos/T1.webm",
+   "step": null,
+   "input": null,
+   "items": [],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:27:34",
+   "fresh": true
+  },
+  "T2/c1": {
+   "id": "T2/c1",
+   "scenario": "T2",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "average() takes an empty list without throwing",
+   "caption": "average([]) returned NaN and nothing threw",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "cli",
+      "request": "node -e \"console.log(require('./calc').average([]))\"",
+      "response": "NaN",
+      "status": 0
+     },
+     "caption": "average([]) returned NaN and nothing threw",
+     "obs": "T2/c1"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:27:34",
+   "fresh": true
+  }
+ },
+ "detail": {},
+ "claimed_findings": [],
+ "sections": [],
+ "from": {
+  "report": "af05a5f3b98d40f5",
+  "walkthrough": null,
+  "built": "2026-12-10T12:00:00"
+ }
+}

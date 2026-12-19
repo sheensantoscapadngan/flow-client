@@ -6275,8 +6275,8 @@ When the record carries `page` (the engine builds it from the test pass and what
 `docs/shapes-page.md`), Behaviour is the evidence-led page (`components/behaviour/page/EvidencePage.tsx`); without
 it, Behaviour is the view of sections 28 to 32, unchanged. `shared/page.ts` `toPage` reads it tolerantly: an unknown
 `v` is no page, a row without a key or a title, an observation of an unknown result, a frame with nothing to draw or a
-path outside the card, and an unseen item that is a finding are left out (an item whose own description states a
-defect is listed first, "Described as broken"); counts come from what is left, so the strip always equals the groups.
+path outside the card are left out; counts come from what is left, so the strip always equals the groups. A line of
+Never seen running is never a fault or a finding: what was only read in the code is on Findings or Decisions.
 
 - **Only what was seen.** A sentence for what the change does; one strip of counts ("4 seen working · 1 doesn't work ·
   3 never seen running · nothing else changed (2 checks)"), each scrolling to its group; the change in action as its
@@ -6300,8 +6300,12 @@ defect is listed first, "Described as broken"); counts come from what is left, s
   scroll sideways; the words that differ are marked; a condition written as a comment at the end of a line (`# only
   when ...`) is its own line under it. An existing sibling is "Compared with the most similar one that already exists".
 
-Demo: `FLOW_APP_DEMO_PAGE=1` adds the review "Search your orders" (`fixtures/record/review-shop-orders.json`,
-`fixtures/behaviour/review-shop-orders/`). Tests: `tests/unit/page.test.ts`, `tests/unit/worddiff.test.ts`,
-`tests/e2e/evidence-page.spec.mts` (three items in one pane, replaced each time, the page's height unchanged, the pane
-under 100 ms from the click; the finding decided in the pane and absent from Findings; before and after wrapped and
-marked). Screenshots: `docs/ux/evidence-page-{light,dark}.png`, `docs/ux/evidence-page-pane-{light,dark}.png`.
+Demo: every demo card with a test pass shows the page the real engine builds from that card's own fixture data
+(`scripts/make-demo-pages.py`, run on purpose, writes `fixtures/record/pages/<card>.json`); `FLOW_APP_DEMO_OLD_VIEW=1`
+leaves the pages out, as a record from an engine before 0.5.0, for the old view's specs. `FLOW_APP_DEMO_SHOP=1` adds
+the review "Search your orders", the engine's own page fixture (`tests/fixtures/page/shop-orders/`, its page
+`fixtures/record/shop-orders-page.json` from `python3 tests/page_test.py --write-app-fixture`). Tests:
+`tests/unit/page.test.ts`, `tests/unit/worddiff.test.ts`, `tests/e2e/evidence-page.spec.mts` (three items in one pane,
+replaced each time, the page's height unchanged, the pane under 100 ms from the click; the finding decided in the pane
+and absent from Findings; before and after wrapped and marked). Screenshots: `docs/ux/evidence-page-{light,dark}.png`,
+`docs/ux/evidence-page-pane-{light,dark}.png`.

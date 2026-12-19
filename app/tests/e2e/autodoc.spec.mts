@@ -21,7 +21,8 @@ async function launch(settle: number) {
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root], cwd: root,
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData,
+    // The walkthrough's stale mark on the old Behaviour view, which a record from before 0.5.0 still gets.
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData,
       // The stand-in rewrite takes 3 s at speed 1, long enough to see it under way.
       FLOW_APP_SPEED: '1',
       FLOW_APP_DEMO_STALE: 'members-csv', FLOW_DOC_SETTLE_SECONDS: String(settle) } as Record<string, string>

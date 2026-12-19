@@ -1,0 +1,1071 @@
+{
+ "v": 1,
+ "headline": {
+  "text": "Export members as CSV",
+  "from": "plan"
+ },
+ "counts": {
+  "working": 7,
+  "broken": 0,
+  "unseen": 9,
+  "unchanged": 0
+ },
+ "action": {
+  "row": "scenario:T1",
+  "frames": [
+   {
+    "kind": "shot",
+    "src": "test-shots/T1-2-after.png",
+    "caption": "The export is queued at once",
+    "obs": "T1/c1"
+   },
+   {
+    "kind": "shot",
+    "src": "test-shots/T1-3-dialog.png",
+    "caption": "The email arrives with a download link",
+    "obs": "T1/c2"
+   }
+  ],
+  "video": "test-videos/T1.webm",
+  "from": "first"
+ },
+ "working": [
+  {
+   "key": "scenario:T1",
+   "group": "working",
+   "title": "An admin exports 2,400 members and gets the link",
+   "seen": "The export is queued at once",
+   "expected": null,
+   "obs": [
+    "T1/c1",
+    "T1/c2",
+    "T1/c3",
+    "T1/slow1"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-after.png",
+     "caption": "The export is queued at once",
+     "obs": "T1/c1"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-3-dialog.png",
+     "caption": "The email arrives with a download link",
+     "obs": "T1/c2"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-3-dialog.png",
+     "caption": "members.csv has every member, one row each",
+     "obs": "T1/c3"
+    }
+   ],
+   "items": [
+    "A1",
+    "A3",
+    "A4",
+    "S1",
+    "S2",
+    "R5",
+    "FW1"
+   ],
+   "findings": [],
+   "decisions": [
+    "plan:Q2",
+    "walkthrough:DC1",
+    "walkthrough:DC2"
+   ],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:T2",
+   "group": "working",
+   "title": "An export that fails says so, and can be tried again",
+   "seen": "The page says the export failed",
+   "expected": null,
+   "obs": [
+    "T2/c1",
+    "T2/c2",
+    "T2/c3"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-1-loading.png",
+     "caption": "The page says the export failed",
+     "obs": "T2/c1"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-2-error.png",
+     "caption": "No email is sent",
+     "obs": "T2/c2"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-2-error.png",
+     "caption": "Try again starts a new export",
+     "obs": "T2/c3"
+    }
+   ],
+   "items": [
+    "A2",
+    "A5",
+    "FW3",
+    "FS3"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:T3",
+   "group": "working",
+   "title": "The button is disabled and the page says why.",
+   "seen": "The button is disabled and the page says why.",
+   "expected": null,
+   "obs": [
+    "T3/c0"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T3-1-empty.png",
+     "caption": "The button is disabled and the page says why.",
+     "obs": "T3/c0"
+    }
+   ],
+   "items": [
+    "A5",
+    "S3",
+    "FS2"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:T4",
+   "group": "working",
+   "title": "A tooltip names who can export; the API answers 403.",
+   "seen": "A tooltip names who can export; the API answers 403.",
+   "expected": null,
+   "obs": [
+    "T4/c0"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T4-1-forbidden.png",
+     "caption": "A tooltip names who can export; the API answers 403.",
+     "obs": "T4/c0"
+    }
+   ],
+   "items": [
+    "A5",
+    "A6",
+    "S4"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:T5",
+   "group": "working",
+   "title": "The second answers 409 export_running.",
+   "seen": "The second answers 409 export_running.",
+   "expected": null,
+   "obs": [
+    "T5/c0"
+   ],
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "POST /api/members/export\nAuthorization: Bearer <hidden>\nContent-Type: application/json\n\n{ \"include_deactivated\": false }",
+      "response": "HTTP/1.1 202 Accepted\nContent-Type: application/json\n\n{\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"queued\",\n  \"rows\": 2400,\n  \"expires_at\": null\n}",
+      "status": 202
+     },
+     "caption": "The second answers 409 export_running.",
+     "obs": "T5/c0"
+    }
+   ],
+   "items": [
+    "A7",
+    "R3",
+    "R7"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "you:obs:1",
+   "group": "working",
+   "title": "The button sits beside Invite member and the dialog says 2,400 members.",
+   "seen": "The button sits beside Invite member and the dialog says 2,400 members.",
+   "expected": null,
+   "obs": [
+    "obs:1"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-3-dialog.png",
+     "caption": "The button sits beside Invite member and the dialog says 2,400 members.",
+     "obs": "obs:1"
+    }
+   ],
+   "items": [
+    "A3"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "you:obs:2",
+   "group": "working",
+   "title": "POST /api/members/export answered 202 with the export's id, and a second one at once answered 409.",
+   "seen": "POST /api/members/export answered 202 with the export's id, and a second one at once answered 409.",
+   "expected": null,
+   "obs": [
+    "obs:2"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-after.png",
+     "caption": "POST /api/members/export answered 202 with the export's id, and a second one at once answered 409.",
+     "obs": "obs:2"
+    }
+   ],
+   "items": [
+    "P1"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  }
+ ],
+ "broken": [],
+ "unseen": {
+  "count": 9,
+  "items": [
+   {
+    "key": "item:A8",
+    "title": "Download links stop working after 24 hours.",
+    "why": "not_tested",
+    "scenario": null,
+    "items": [
+     "A8"
+    ],
+    "refs": [],
+    "action": "show"
+   },
+   {
+    "key": "item:U1",
+    "title": "Scripts that list exports now get members exports too, and can tell them apart by their kind",
+    "why": "read_in_code",
+    "scenario": null,
+    "items": [
+     "U1"
+    ],
+    "refs": [],
+    "action": "show"
+   },
+   {
+    "key": "item:U3",
+    "title": "A self-hosted upgrade now runs one migration that adds the exports table, with no backfill",
+    "why": "read_in_code",
+    "scenario": null,
+    "items": [
+     "U3"
+    ],
+    "refs": [],
+    "action": "show"
+   },
+   {
+    "key": "item:C1",
+    "title": "POST /api/members/export",
+    "why": "read_in_code",
+    "scenario": null,
+    "items": [
+     "C1"
+    ],
+    "refs": [],
+    "action": "show"
+   },
+   {
+    "key": "item:C2",
+    "title": "GET /api/exports/{id}",
+    "why": "read_in_code",
+    "scenario": null,
+    "items": [
+     "C2"
+    ],
+    "refs": [],
+    "action": "show"
+   },
+   {
+    "key": "item:R1",
+    "title": "Only owners and admins can export members.",
+    "why": "read_in_code",
+    "scenario": null,
+    "items": [
+     "R1"
+    ],
+    "refs": [
+     "api/members/export.ts:18"
+    ],
+    "action": "show"
+   },
+   {
+    "key": "item:R2",
+    "title": "An export holds at most 50,000 members.",
+    "why": "read_in_code",
+    "scenario": null,
+    "items": [
+     "R2"
+    ],
+    "refs": [
+     "api/members/export.ts:31"
+    ],
+    "action": "show"
+   },
+   {
+    "key": "item:R4",
+    "title": "A download link lasts 24 hours.",
+    "why": "read_in_code",
+    "scenario": null,
+    "items": [
+     "R4"
+    ],
+    "refs": [],
+    "action": "show"
+   },
+   {
+    "key": "item:R6",
+    "title": "An export never holds a member from another organisation.",
+    "why": "read_in_code",
+    "scenario": null,
+    "items": [
+     "R6"
+    ],
+    "refs": [
+     "jobs/members-export.ts:22"
+    ],
+    "action": "show"
+   }
+  ]
+ },
+ "unchanged": {
+  "count": 0,
+  "works": 0,
+  "broken": 0,
+  "items": []
+ },
+ "parts": null,
+ "observations": {
+  "T1/c1": {
+   "id": "T1/c1",
+   "scenario": "T1",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "The export is queued at once",
+   "caption": "The export is queued at once",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-after.png",
+     "caption": "The export is queued at once",
+     "obs": "T1/c1"
+    }
+   ],
+   "video": "test-videos/T1.webm",
+   "step": null,
+   "input": null,
+   "items": [
+    "A1",
+    "A3",
+    "A4",
+    "S1",
+    "S2",
+    "R5",
+    "FW1"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T1/c2": {
+   "id": "T1/c2",
+   "scenario": "T1",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "The email arrives with a download link",
+   "caption": "The email arrives with a download link",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-3-dialog.png",
+     "caption": "The email arrives with a download link",
+     "obs": "T1/c2"
+    }
+   ],
+   "video": "test-videos/T1.webm",
+   "step": null,
+   "input": null,
+   "items": [
+    "A1",
+    "A3",
+    "A4",
+    "S1",
+    "S2",
+    "R5",
+    "FW1"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T1/c3": {
+   "id": "T1/c3",
+   "scenario": "T1",
+   "case": "c3",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "members.csv has every member, one row each",
+   "caption": "members.csv has every member, one row each",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-3-dialog.png",
+     "caption": "members.csv has every member, one row each",
+     "obs": "T1/c3"
+    }
+   ],
+   "video": "test-videos/T1.webm",
+   "step": null,
+   "input": null,
+   "items": [
+    "A1",
+    "A3",
+    "A4",
+    "S1",
+    "S2",
+    "R5",
+    "FW1"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T1/slow1": {
+   "id": "T1/slow1",
+   "scenario": "T1",
+   "case": null,
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "Wait for the file took 3.6 s",
+   "caption": "Wait for the file took 3.6 s",
+   "expected": null,
+   "frames": [],
+   "video": null,
+   "step": {
+    "name": "Wait for the file",
+    "ms": 3600
+   },
+   "input": null,
+   "items": [
+    "A1",
+    "A3",
+    "A4",
+    "S1",
+    "S2",
+    "R5",
+    "FW1"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "slow": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T2/c1": {
+   "id": "T2/c1",
+   "scenario": "T2",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "The page says the export failed",
+   "caption": "The page says the export failed",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-1-loading.png",
+     "caption": "The page says the export failed",
+     "obs": "T2/c1"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A2",
+    "A5",
+    "FW3",
+    "FS3"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T2/c2": {
+   "id": "T2/c2",
+   "scenario": "T2",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "No email is sent",
+   "caption": "No email is sent",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-2-error.png",
+     "caption": "No email is sent",
+     "obs": "T2/c2"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A2",
+    "A5",
+    "FW3",
+    "FS3"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T2/c3": {
+   "id": "T2/c3",
+   "scenario": "T2",
+   "case": "c3",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "Try again starts a new export",
+   "caption": "Try again starts a new export",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-2-error.png",
+     "caption": "Try again starts a new export",
+     "obs": "T2/c3"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A2",
+    "A5",
+    "FW3",
+    "FS3"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T3/c0": {
+   "id": "T3/c0",
+   "scenario": "T3",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "The button is disabled and the page says why.",
+   "caption": "The button is disabled and the page says why.",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T3-1-empty.png",
+     "caption": "The button is disabled and the page says why.",
+     "obs": "T3/c0"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A5",
+    "S3",
+    "FS2"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T4/c0": {
+   "id": "T4/c0",
+   "scenario": "T4",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "A tooltip names who can export; the API answers 403.",
+   "caption": "A tooltip names who can export; the API answers 403.",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T4-1-forbidden.png",
+     "caption": "A tooltip names who can export; the API answers 403.",
+     "obs": "T4/c0"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A5",
+    "A6",
+    "S4"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T5/c0": {
+   "id": "T5/c0",
+   "scenario": "T5",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "The second answers 409 export_running.",
+   "caption": "The second answers 409 export_running.",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "POST /api/members/export\nAuthorization: Bearer <hidden>\nContent-Type: application/json\n\n{ \"include_deactivated\": false }",
+      "response": "HTTP/1.1 202 Accepted\nContent-Type: application/json\n\n{\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"queued\",\n  \"rows\": 2400,\n  \"expires_at\": null\n}",
+      "status": 202
+     },
+     "caption": "The second answers 409 export_running.",
+     "obs": "T5/c0"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A7",
+    "R3",
+    "R7"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "obs:1": {
+   "id": "obs:1",
+   "scenario": null,
+   "case": null,
+   "source": "you",
+   "kind": "change",
+   "result": "works",
+   "what": "The button sits beside Invite member and the dialog says 2,400 members.",
+   "caption": "The button sits beside Invite member and the dialog says 2,400 members.",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-3-dialog.png",
+     "caption": "The button sits beside Invite member and the dialog says 2,400 members.",
+     "obs": "obs:1"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A3"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T12:05:00",
+   "fresh": true
+  },
+  "obs:2": {
+   "id": "obs:2",
+   "scenario": null,
+   "case": null,
+   "source": "you",
+   "kind": "change",
+   "result": "works",
+   "what": "POST /api/members/export answered 202 with the export's id, and a second one at once answered 409.",
+   "caption": "POST /api/members/export answered 202 with the export's id, and a second one at once answered 409.",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-after.png",
+     "caption": "POST /api/members/export answered 202 with the export's id, and a second one at once answered 409.",
+     "obs": "obs:2"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "P1"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T12:20:00",
+   "fresh": true
+  }
+ },
+ "detail": {
+  "A1": {
+   "kind": "criterion",
+   "title": "An owner or admin can export every member as a CSV and gets an emailed link (T1).",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": [
+    "plan:Q2",
+    "walkthrough:DC1"
+   ]
+  },
+  "A3": {
+   "kind": "criterion",
+   "title": "Export CSV sits beside Invite member; the dialog states the count (T1).",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A4": {
+   "kind": "criterion",
+   "title": "The page never waits for the file: the export is queued in under a second (T1).",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": [
+    "walkthrough:DC2"
+   ]
+  },
+  "S1": {
+   "kind": "screens",
+   "title": "Export CSV beside Invite member",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "S2": {
+   "kind": "screens",
+   "title": "States the count and asks about deactivated members",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "R5": {
+   "kind": "rules",
+   "title": "Deactivated members are left out by default.",
+   "before": null,
+   "after": "Included only when the admin ticks the box.",
+   "why": null,
+   "refs": [
+    "api/members/export.ts:40"
+   ],
+   "decisions": []
+  },
+  "FW1": {
+   "kind": "waits",
+   "title": "Confirm the export: 0.3 s",
+   "before": null,
+   "after": "the dialog closes and a toast says it is being prepared",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A2": {
+   "kind": "criterion",
+   "title": "A failed export tells the admin and sends nothing (T2).",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A5": {
+   "kind": "criterion",
+   "title": "Empty, failed and not-allowed each say what happened and what to do (T2, T3, T4).",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FW3": {
+   "kind": "waits",
+   "title": "See a failed export: 1.2 s (set up to stand in for the file store being down)",
+   "before": null,
+   "after": "a red banner with Try again",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FS3": {
+   "kind": "states",
+   "title": "error on Members, banner (set up to stand in for the file store being down)",
+   "before": null,
+   "after": "The export failed. Nothing was sent. Try again",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "S3": {
+   "kind": "screens",
+   "title": "Disabled button and why",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "FS2": {
+   "kind": "states",
+   "title": "empty on Members, no members",
+   "before": null,
+   "after": "No members to export. Invite people first; they show up here.",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A6": {
+   "kind": "criterion",
+   "title": "Only owners and admins can export; everyone else sees the button disabled and why (T4).",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "S4": {
+   "kind": "screens",
+   "title": "Disabled button with a tooltip",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A7": {
+   "kind": "criterion",
+   "title": "One export at a time per organisation (T5).",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "R3": {
+   "kind": "rules",
+   "title": "One export runs at a time per organisation.",
+   "before": null,
+   "after": "A second is refused with \"An export is already running\".",
+   "why": null,
+   "refs": [
+    "api/members/export.ts:24"
+   ],
+   "decisions": []
+  },
+  "R7": {
+   "kind": "rules",
+   "title": "POST /api/members/export refuses a second export with 409, where the invoices export queues it.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "P1": {
+   "kind": "routes",
+   "title": "New route POST /api/members/export",
+   "before": null,
+   "after": "starts an export; 202 with the export, 403 for members, 409 while one runs, 422 over 50,000 members",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A8": {
+   "kind": "criterion",
+   "title": "Download links stop working after 24 hours.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "U1": {
+   "kind": "existing_users",
+   "title": "Scripts that list exports now get members exports too, and can tell them apart by their kind",
+   "before": "only invoices exports",
+   "after": "members exports appear too; filter on kind",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "U3": {
+   "kind": "existing_users",
+   "title": "A self-hosted upgrade now runs one migration that adds the exports table, with no backfill",
+   "before": "nothing to do",
+   "after": "one migration adds the exports table; no backfill",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "C1": {
+   "kind": "contracts",
+   "title": "POST /api/members/export",
+   "before": null,
+   "after": "202 {\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"queued\",\n  \"rows\": 2400,\n  \"expires_at\": null\n}",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "C2": {
+   "kind": "contracts",
+   "title": "GET /api/exports/{id}",
+   "before": "200 {\n  \"id\": \"exp_1a2b\",\n  \"kind\": \"invoices\",\n  \"status\": \"ready\",\n  \"url\": \"https://files.acme.dev/exp_1a2b.csv\",\n  \"expires_at\": \"2026-12-19T10:00:00Z\"\n}",
+   "after": "200 {\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"ready\",\n  \"rows\": 2400,\n  \"url\": \"https://files.acme.dev/exp_8f2k.csv\",\n  \"expires_at\": \"2026-12-13T10:00:00Z\"\n}",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "R1": {
+   "kind": "rules",
+   "title": "Only owners and admins can export members.",
+   "before": null,
+   "after": "Members see the button disabled, with a tooltip naming who can export.",
+   "why": null,
+   "refs": [
+    "api/members/export.ts:18"
+   ],
+   "decisions": []
+  },
+  "R2": {
+   "kind": "rules",
+   "title": "An export holds at most 50,000 members.",
+   "before": null,
+   "after": "A larger organisation is told the list is too big to export, and nothing is sent.",
+   "why": null,
+   "refs": [
+    "api/members/export.ts:31"
+   ],
+   "decisions": []
+  },
+  "R4": {
+   "kind": "rules",
+   "title": "A download link lasts 24 hours.",
+   "before": "7 days, as for invoices.",
+   "after": "24 hours, then the file is deleted (not confirmed in the code)",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "R6": {
+   "kind": "rules",
+   "title": "An export never holds a member from another organisation.",
+   "before": null,
+   "after": "Every read is scoped to the organisation that asked.",
+   "why": null,
+   "refs": [
+    "jobs/members-export.ts:22"
+   ],
+   "decisions": []
+  }
+ },
+ "claimed_findings": [],
+ "sections": [],
+ "from": {
+  "report": "7721537ac090507e",
+  "walkthrough": "2026-12-12 10:40",
+  "built": "2026-12-10T12:00:00"
+ }
+}

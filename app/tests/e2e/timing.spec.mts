@@ -13,10 +13,10 @@ import { median, timeClick, type Timing } from '../helpers/timing.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const CARDS = ['Show reports in the viewer’s timezone', 'Export members as CSV', 'Make average handle empty lists']
-// The tabs switched to on a card, and what each shows: the comments on the PR; a walkthrough and a record.
+// The tabs switched to on a card, and what each shows: the comments on the PR; the evidence page and a record.
 const TABS: Record<string, [string, string][]> = {
   [CARDS[0]]: [['decisions', 'reviewers-section']],
-  [CARDS[1]]: [['behaviour', 'first-screen'], ['decisions', 'decision']]
+  [CARDS[1]]: [['behaviour', 'evidence-page'], ['decisions', 'decision']]
 }
 const WARM = 5
 const TARGET = { click: 100, tab: 50, open: 200 }

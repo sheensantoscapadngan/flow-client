@@ -26,7 +26,8 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root], cwd: root,
     // Each demo scenario takes 1.5 s, so a run going on can be seen and pictured.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
+    // Test again on the old Behaviour view's rows, which a record from before 0.5.0 still gets.
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
       FLOW_APP_DEMO_SPEED: '3', FLOW_APP_DEMO_RETEST: 'members-csv', FLOW_APP_DEMO_TEST_MS: '1500' } as Record<string, string>
   })
   page = await app.firstWindow()

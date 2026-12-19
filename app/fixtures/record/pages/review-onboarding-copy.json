@@ -1,0 +1,186 @@
+{
+ "v": 1,
+ "headline": {
+  "text": "Rewrite the onboarding emails",
+  "from": "pr"
+ },
+ "counts": {
+  "working": 2,
+  "broken": 0,
+  "unseen": 1,
+  "unchanged": 0
+ },
+ "action": {
+  "row": "scenario:T1",
+  "frames": [
+   {
+    "kind": "shot",
+    "src": "test-shots/T1-2-after.png",
+    "caption": "Three emails with their days, and the note.",
+    "obs": "T1/c0"
+   }
+  ],
+  "video": "test-videos/T1.webm",
+  "from": "first"
+ },
+ "working": [
+  {
+   "key": "scenario:T1",
+   "group": "working",
+   "title": "Three emails with their days, and the note.",
+   "seen": "Three emails with their days, and the note.",
+   "expected": null,
+   "obs": [
+    "T1/c0"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-after.png",
+     "caption": "Three emails with their days, and the note.",
+     "obs": "T1/c0"
+    }
+   ],
+   "items": [],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:T2",
+   "group": "working",
+   "title": "No \"Invite your team\" email.",
+   "seen": "No \"Invite your team\" email.",
+   "expected": null,
+   "obs": [
+    "T2/c0"
+   ],
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "POST /api/invites\nCookie: <hidden>\nContent-Type: application/json\n\n{ \"email\": \"flow-test-teammate@example.com\" }",
+      "response": "HTTP/1.1 201 Created\nContent-Type: application/json\n\n{\n  \"id\": \"inv_41c\",\n  \"email\": \"flow-test-teammate@example.com\",\n  \"status\": \"pending\"\n}",
+      "status": 201
+     },
+     "caption": "No \"Invite your team\" email.",
+     "obs": "T2/c0"
+    }
+   ],
+   "items": [],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  }
+ ],
+ "broken": [],
+ "unseen": {
+  "count": 1,
+  "items": [
+   {
+    "key": "item:J1",
+    "title": "Which email goes out, and when",
+    "why": "read_in_code",
+    "scenario": null,
+    "items": [
+     "J1"
+    ],
+    "refs": [],
+    "action": "show"
+   }
+  ]
+ },
+ "unchanged": {
+  "count": 0,
+  "works": 0,
+  "broken": 0,
+  "items": []
+ },
+ "parts": null,
+ "observations": {
+  "T1/c0": {
+   "id": "T1/c0",
+   "scenario": "T1",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "Three emails with their days, and the note.",
+   "caption": "Three emails with their days, and the note.",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-after.png",
+     "caption": "Three emails with their days, and the note.",
+     "obs": "T1/c0"
+    }
+   ],
+   "video": "test-videos/T1.webm",
+   "step": null,
+   "input": null,
+   "items": [],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:27:34",
+   "fresh": true
+  },
+  "T2/c0": {
+   "id": "T2/c0",
+   "scenario": "T2",
+   "case": "c0",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "No \"Invite your team\" email.",
+   "caption": "No \"Invite your team\" email.",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "POST /api/invites\nCookie: <hidden>\nContent-Type: application/json\n\n{ \"email\": \"flow-test-teammate@example.com\" }",
+      "response": "HTTP/1.1 201 Created\nContent-Type: application/json\n\n{\n  \"id\": \"inv_41c\",\n  \"email\": \"flow-test-teammate@example.com\",\n  \"status\": \"pending\"\n}",
+      "status": 201
+     },
+     "caption": "No \"Invite your team\" email.",
+     "obs": "T2/c0"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:27:34",
+   "fresh": true
+  }
+ },
+ "detail": {
+  "J1": {
+   "kind": "journeys",
+   "title": "Which email goes out, and when",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  }
+ },
+ "claimed_findings": [],
+ "sections": [],
+ "from": {
+  "report": "3af4613b92bae357",
+  "walkthrough": "2026-12-12 09:30",
+  "built": "2026-12-10T12:00:00"
+ }
+}

@@ -89,7 +89,9 @@ test('a review opens on Behaviour under the author\'s words; the size opens the 
   await expect(says.locator('[data-folded]')).toHaveAttribute('data-folded', 'false')
   await expect(says.getByTestId('author-words')).toContainText('Closes ENG-131.')
   await says.getByTestId('author-words-toggle').click()
-  await expect(page.getByTestId('read').getByTestId('headline')).toBeVisible()
+  // Under them, the evidence page: what the change does in one sentence, then what was seen running.
+  await expect(page.getByTestId('read').getByTestId('page-headline')).toBeVisible()
+  await expect(page.getByTestId('read').getByTestId('count-strip')).toBeVisible()
   await expect(page.getByTestId('head-row').getByTestId('author')).toBeVisible()
   // The head row's size opens the diff, as View changes in ⋯ does.
   await page.getByTestId('head-row').getByTestId('pr-size').click()
@@ -109,10 +111,11 @@ test('a review opens on Behaviour under the author\'s words; the size opens the 
 // what your review holds so far where you look. Nothing is decided by default; there is no Apply.
 test('Findings: Go through findings opens the first one; Comment on it and Drop it take effect at once, with Undo', async () => {
   const says = page.getByTestId('next-says')
-  // One action, one path: the findings, with the reading as a quiet line whose only way is Next unread.
+  // One action, one path: the findings. Behaviour is the evidence page, which has nothing to mark read, so no reading
+  // line counts it (0.5.0).
   await expect(says).toHaveText(/^Your review so far: 1 comment · \d+ to go\.$/)
   await expect(page.getByTestId('primary')).toHaveText('Go through findings')
-  await expect(page.getByTestId('next').getByRole('button', { name: /read/i })).toHaveText([/^\d+ of \d+ read · Next unread$/])
+  await expect(page.getByTestId('next').getByRole('button', { name: /read/i })).toHaveCount(0)
   for (const t of ['light', 'dark'] as const) {
     await theme(t)
     await page.screenshot({ path: join(shots, `r3-findings-before-${t}.png`) })
@@ -240,11 +243,10 @@ test('a finding of your own: from the box on Findings, from ⌘K, from a highlig
 
   // A highlight on Behaviour: Raise as finding, beside Ask.
   await page.getByTestId('tab-read').click()
-  const view = page.getByTestId('read').getByTestId('behaviour')
-  // Its rows, or the fold its proven rows are in (every row proven folds them all away).
-  await view.locator('[data-testid=behaviour-item], [data-testid=proven-fold]').first().waitFor({ timeout: 15_000 })
-  await view.getByTestId('as-written-toggle').click()
-  const story = view.getByTestId('as-written').locator('.bmd p').first()
+  const view = page.getByTestId('read').getByTestId('evidence-page')
+  // What a test was seen doing: the caption of its cell.
+  const story = view.getByTestId('seen-grid').getByTestId('item-title').first()
+  await story.waitFor({ timeout: 15_000 })
   await story.selectText()
   await story.dispatchEvent('mouseup')
   await page.getByTestId('selection-ask').getByTestId('raise-finding').click()
@@ -312,20 +314,20 @@ test('every finding decided: Flow drafts the comments by itself, where they will
   await expect(page.getByTestId('next').getByTestId('progress-line')).toHaveCount(0)
   await page.screenshot({ path: join(shots, 'r4b-drafting.png') })
   await page.getByTestId('tab-read').click()
-  // The Overview is the Behaviour view (design.md section 17): flow's walkthrough in the app's own type. Each
-  // behaviour opens to its own proof, the tests among it (QA 2026-12-13: no proof cluster of its own).
-  const overview = page.getByTestId('read').getByTestId('what-it-does')
-  await expect(overview.locator('[data-testid=behaviour-item], [data-testid=proven-fold]').first()).toBeVisible({ timeout: 15_000 })
-  const closed = overview.locator('[data-testid="behaviour-open"][aria-expanded="false"], [data-testid="show-more"], [data-testid="proven-fold"][aria-expanded="false"]')
-  while (await closed.count()) await closed.first().click()
+  // Behaviour is the evidence page (0.5.0): what the review's tests were seen doing, each test a cell with its picture.
+  const overview = page.getByTestId('read').getByTestId('evidence-page')
+  const cells = overview.getByTestId('seen-grid').getByTestId('page-item')
+  await expect(cells).toHaveCount(2, { timeout: 15_000 })
   await expect(overview).toContainText('average')
   await page.screenshot({ path: join(shots, 'r5-read-walkthrough.png') })
-  // Each test shows in its behaviour's row, with its result and checks (issue 29): the row's proof, where the
-  // Evidence tab's was before it joined Behaviour (2026-12-18).
-  const proof = page.getByTestId('read').getByTestId('row-proof').getByTestId('evidence-item').first()
-  await proof.scrollIntoViewIfNeeded()
-  await expect(proof).toBeVisible()
+  // Each test opens in the pane with what it checked and its result (issue 29).
+  await cells.first().click()
+  const pane = page.getByTestId('item-pane-body')
+  await expect(pane.getByTestId('pane-case').first()).toHaveAttribute('data-result', 'works')
+  await expect(pane.getByTestId('pane-case').first()).toContainText('The average page shows the mean of the numbers entered')
   await page.screenshot({ path: join(shots, 'r6-read-test-report.png') })
+  await page.keyboard.press('Escape')
+  await expect(pane).toHaveCount(0)
 })
 
 test("a review's tabs are named as a change's, and it has the one Chat", async () => {
@@ -548,30 +550,21 @@ test('build cards show their PR too', async () => {
   await page.screenshot({ path: join(shots, 'r11-build-pr-chip.png') })
 })
 
-// A review card splits as a change's does (2026-12-14): Behaviour answers "what does it do for people?", one list
-// and nothing below it, the cases for existing users and the contracts folded into its rows; How it's built answers
-// "how does the code do it, and what does it touch?", starting with What it touches.
-test("a review's Behaviour is one list, and How it's built starts with What it touches", async () => {
+// A review card splits as a change's does (2026-12-14): Behaviour answers "what does it do for people?" with what was
+// seen running (the evidence page, 0.5.0) and nothing of how the code does it; How it's built answers "how does the
+// code do it, and what does it touch?", starting with What it touches.
+test("a review's Behaviour is what was seen running, and How it's built starts with What it touches", async () => {
   await page.getByTestId('nav-review').click()
   await page.getByTestId('tile').filter({ hasText: 'Rewrite the onboarding emails' }).click()
   await page.getByTestId('tab-read').click()
-  const view = page.getByTestId('read').getByTestId('behaviour')
-  const list = view.getByTestId('what-it-does')
-  await expect(list.locator('[data-testid=behaviour-item], [data-testid=proven-fold]').first()).toBeVisible({ timeout: 15_000 })
+  const view = page.getByTestId('read').getByTestId('evidence-page')
+  // Its two tests, each a cell with its picture; what no test went through is one line.
+  await expect(view.getByTestId('seen-grid').getByTestId('page-item')).toHaveCount(2, { timeout: 15_000 })
+  await expect(view.getByTestId('seen-grid')).toContainText('Three emails with their days, and the note.')
+  await expect(view.getByTestId('never-seen')).toContainText('1 never seen running')
   for (const gone of ['reference', 'ref-works', 'rule-folds', 'underneath-fold', 'what-it-touches', 'contracts', 'existing'])
-    await expect(view.getByTestId(gone), gone).toHaveCount(0)
+    await expect(page.getByTestId('read').getByTestId(gone), gone).toHaveCount(0)
   await expect(view.getByText(/^(How it works|The rules|What changes for existing users|What changed underneath)$/)).toHaveCount(0)
-  // Each row opens in place; who the change reaches is in the rows, not a table of its own.
-  const more = list.getByTestId('show-more')
-  if (await more.count()) await more.click()
-  const provenFold = list.locator('[data-testid="proven-fold"][aria-expanded="false"]')
-  if (await provenFold.count()) await provenFold.click()
-  const closed = list.locator('[data-testid="behaviour-open"][aria-expanded="false"]')
-  while (await closed.count()) await closed.first().click()
-  await expect(list.getByTestId('behaviour-detail').first()).toBeVisible()
-  const around = list.getByTestId('around-line')
-  if (await around.count()) await around.click()
-  await expect(list).toContainText('People mid-series when this ships')
   await page.screenshot({ path: join(shots, 'r12-review-behaviour-split.png') })
   // How it's built: what it touches first, the contracts there with their request and response.
   await page.getByTestId('tab-built').click()

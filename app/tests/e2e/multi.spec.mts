@@ -21,8 +21,9 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
+    // Which apps a test exercised, on the old Behaviour view's lines of proof, which a record from before 0.5.0 still gets.
     env: {
-      ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
+      ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
       FLOW_APP_DEMO_SPEED: '3', FLOW_APP_DEMO_MULTI: '1',
       FLOW_APP_DEMO_APP: JSON.stringify({ 'members-csv': 'running', 'invoices-empty-state': 'running' }),
       FLOW_APP_DEMO_WEB_APPS: 'invoices-empty-state'

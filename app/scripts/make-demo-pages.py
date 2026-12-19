@@ -139,6 +139,8 @@ def other_cards():
         missing = [p for p in page_media(page) if not served(card, kind, p)]
         if missing:
             raise SystemExit("%s: the page names files the demo does not serve: %s" % (card, ", ".join(missing)))
+        # When it was built is the clock's, not the data's: pinned, so building again changes a page only when its data did.
+        page["from"]["built"] = "2026-12-10T12:00:00"
         write_json(out / ("%s.json" % card), page)
         c = page["counts"]
         print("%s: %d seen working, %d don't work, %d never seen running, %d unchanged"

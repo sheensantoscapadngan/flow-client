@@ -16,7 +16,7 @@ const CEILING = 150
 const SKELETON = '[data-testid="behaviour-loading"], [data-testid="how-built-loading"]'
 // The cards, and each tab with what it shows.
 const CARDS: [string, [string, string][]][] = [
-  ['Export members as CSV', [['behaviour', 'first-screen'], ['decisions', 'decision'], ['built', 'how-built-lead']]],
+  ['Export members as CSV', [['behaviour', 'evidence-page'], ['decisions', 'decision'], ['built', 'how-built-lead']]],
   ['Make average handle empty lists', [['decisions', 'finding'], ['behaviour', 'behaviour']]]
 ]
 const ROUNDS = 5

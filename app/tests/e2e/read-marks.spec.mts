@@ -24,7 +24,8 @@ async function launch() {
     cwd: root,
     // The Fix average review's test pass also ran its code checks (fixtures-checks.ts): lint passes, the type check
     // fails. Neither shows, nor counts as unread.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
+    // Mark read and the reading counts are the old Behaviour view's, which a record from before 0.5.0 still gets.
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
       FLOW_APP_DEMO_CHECKS: 'review-fix-average' } as Record<string, string>
   })
   await app.evaluate(({ shell }) => {

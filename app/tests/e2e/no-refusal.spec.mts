@@ -76,10 +76,15 @@ test('while two things run, what needs the app is saved with what it waits for a
 
   // Test again needs the app, which the test pass holds: saved, with what it waits for, and Cancel.
   await page.getByTestId('tab-behaviour').click()
-  const again = page.getByTestId('retest-all').or(page.getByTestId('test-again')).first()
+  // On the evidence page (0.5.0), Test again is in a test's pane.
+  await page.getByTestId('evidence-page').getByTestId('seen-grid').getByTestId('page-item').first().click()
+  const again = page.getByTestId('item-pane-body').getByTestId('test-again').first()
   await expect(again).toBeVisible()
   await expect(again).toBeEnabled()
   await again.click()
+  // The pane sits over the Next panel: closed, the saved request and its Cancel show there.
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('item-pane-body')).toHaveCount(0)
   const saved = page.locator('[data-testid="work-saved"][data-kind="test.again"]')
   await expect(saved.first()).toBeVisible()
   await expect(saved.first()).toContainText(/Saved: starts when the test pass finishes/)

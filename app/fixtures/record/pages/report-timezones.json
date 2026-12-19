@@ -1,0 +1,257 @@
+{
+ "v": 1,
+ "headline": {
+  "text": "Show reports in the viewer’s timezone",
+  "from": "plan"
+ },
+ "counts": {
+  "working": 2,
+  "broken": 0,
+  "unseen": 0,
+  "unchanged": 0
+ },
+ "action": {
+  "row": "scenario:T1",
+  "frames": [
+   {
+    "kind": "shot",
+    "src": "test-shots/T1-1-new-york.png",
+    "caption": "The run at 14:00 UTC showed as 9:00 AM for a viewer in New York",
+    "obs": "T1/c1"
+   }
+  ],
+  "video": "test-videos/T1.webm",
+  "from": "main"
+ },
+ "working": [
+  {
+   "key": "scenario:T1",
+   "group": "working",
+   "title": "A report's times show in the viewer's timezone",
+   "seen": "The run at 14:00 UTC showed as 9:00 AM for a viewer in New York",
+   "expected": null,
+   "obs": [
+    "T1/c1",
+    "T1/c2"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-new-york.png",
+     "caption": "The run at 14:00 UTC showed as 9:00 AM for a viewer in New York",
+     "obs": "T1/c1"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-new-york.png",
+     "caption": "The header read Times in New York time",
+     "obs": "T1/c2"
+    }
+   ],
+   "items": [
+    "T1"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:T2",
+   "group": "working",
+   "title": "A viewer with no timezone set sees UTC, and is told so",
+   "seen": "The same run showed as 14:00 with no timezone set",
+   "expected": null,
+   "obs": [
+    "T2/c1",
+    "T2/c2"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-1-utc.png",
+     "caption": "The same run showed as 14:00 with no timezone set",
+     "obs": "T2/c1"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-1-utc.png",
+     "caption": "Set your timezone sat beside Times in UTC",
+     "obs": "T2/c2"
+    }
+   ],
+   "items": [
+    "T2"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  }
+ ],
+ "broken": [],
+ "unseen": {
+  "count": 0,
+  "items": []
+ },
+ "unchanged": {
+  "count": 0,
+  "works": 0,
+  "broken": 0,
+  "items": []
+ },
+ "parts": null,
+ "observations": {
+  "T1/c1": {
+   "id": "T1/c1",
+   "scenario": "T1",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "Each time on the report is in the viewer's timezone",
+   "caption": "The run at 14:00 UTC showed as 9:00 AM for a viewer in New York",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-new-york.png",
+     "caption": "The run at 14:00 UTC showed as 9:00 AM for a viewer in New York",
+     "obs": "T1/c1"
+    }
+   ],
+   "video": "test-videos/T1.webm",
+   "step": null,
+   "input": null,
+   "items": [
+    "T1"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T1/c2": {
+   "id": "T1/c2",
+   "scenario": "T1",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "The report says which timezone its times are in",
+   "caption": "The header read Times in New York time",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-new-york.png",
+     "caption": "The header read Times in New York time",
+     "obs": "T1/c2"
+    }
+   ],
+   "video": "test-videos/T1.webm",
+   "step": null,
+   "input": null,
+   "items": [
+    "T1"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T2/c1": {
+   "id": "T2/c1",
+   "scenario": "T2",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "With no timezone set, times are in UTC",
+   "caption": "The same run showed as 14:00 with no timezone set",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-1-utc.png",
+     "caption": "The same run showed as 14:00 with no timezone set",
+     "obs": "T2/c1"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "T2"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T2/c2": {
+   "id": "T2/c2",
+   "scenario": "T2",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "The report offers to set a timezone",
+   "caption": "Set your timezone sat beside Times in UTC",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-1-utc.png",
+     "caption": "Set your timezone sat beside Times in UTC",
+     "obs": "T2/c2"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "T2"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  }
+ },
+ "detail": {
+  "T1": {
+   "kind": "scenario",
+   "title": "average",
+   "before": null,
+   "after": "The report showed each day's average in the viewer's own timezone",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "T2": {
+   "kind": "scenario",
+   "title": "empty",
+   "before": null,
+   "after": "A report with no data said there was nothing to average yet",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  }
+ },
+ "claimed_findings": [],
+ "sections": [],
+ "from": {
+  "report": "7f5f4e02fe001f01",
+  "walkthrough": null,
+  "built": "2026-12-10T12:00:00"
+ }
+}

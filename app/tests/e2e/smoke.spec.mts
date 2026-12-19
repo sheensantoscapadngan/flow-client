@@ -69,20 +69,13 @@ test('a card that needs you says so in the Next panel, and its one button opens 
   await finding.getByLabel('Reason').fill('callers check for empty lists first')
   await page.getByTestId('decide-save').click()
   await expect(next.getByTestId('primary')).toHaveText('Open the pull request', { timeout: 5000 })
-  // The proof, in its behaviours' rows on Behaviour (the Evidence tab joined it, 2026-12-18): a test, and what it
-  // captured once its line is open.
+  // The proof on Behaviour, the evidence page (0.5.0): each test seen working is a cell with what it captured.
   await page.getByTestId('tab-behaviour').click()
-  const view = page.getByTestId('behaviour')
+  const view = page.getByTestId('behaviour').getByTestId('evidence-page')
   await expect(view).toBeVisible()
-  const scenario = view.locator('[data-testid=row-proof] [data-testid=evidence-item][data-kind=scenario]').first()
-  const media = view.locator('[data-testid=row-proof] :is(img, [data-testid=evidence-video])').first()
-  for (let i = 0; i < 40 && !(await media.isVisible()); i++) {
-    const closed = view.locator('[data-testid="proven-fold"][aria-expanded="false"], [data-testid="show-more"], [data-testid="behaviour-open"][aria-expanded="false"], [data-testid="evidence-item-toggle"][aria-expanded="false"]')
-    if (!(await closed.count())) break
-    await closed.first().click()
-  }
-  await expect(scenario).toBeVisible()
-  await expect(media).toBeVisible()
+  const cells = view.getByTestId('seen-grid').getByTestId('page-item')
+  await expect(cells).toHaveCount(2)
+  await expect(cells.first().locator('img').first()).toBeVisible()
   await page.screenshot({ path: join(shots, '3-behaviour-proof.png') })
   await page.getByTestId('back').click()
 })

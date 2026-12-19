@@ -21,7 +21,8 @@ test.beforeEach(async () => {
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root], cwd: root,
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '1',
+    // Test again on the old Behaviour view's rows, which a record from before 0.5.0 still gets.
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '1',
       FLOW_APP_DEMO_STALE_TESTS: 'members-csv', FLOW_DOC_SETTLE_SECONDS: '0' } as Record<string, string>
   })
   page = await app.firstWindow()
