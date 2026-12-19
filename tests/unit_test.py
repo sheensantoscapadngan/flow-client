@@ -1620,7 +1620,7 @@ def reader_words_test():
     src = (ROOT / "bin" / "flow").read_text()
     plain = flow.PLAIN_BY_DEFAULT
     check("has not read the code" in plain and "first time" in plain and "Keep it short" in plain
-          and 'opening += "\\n\\n" + PLAIN_BY_DEFAULT + "\\n\\n" + NO_IDS + "\\n\\n" + PLAIN_WORDS' in src
+          and 'opening + "\\n\\n" + PLAIN_BY_DEFAULT + "\\n\\n" + NO_IDS + "\\n\\n" + PLAIN_WORDS' in src
           and plain in flow.chat_rules(None, "review"),
           "every thread (a finding, a walkthrough item, a record entry, a passage, a review comment) and a review's "
           "chats answer in plain words by default, without being asked to simplify")
@@ -1659,7 +1659,7 @@ def no_ids_test():
         "plan_first_prompt": "the plan's conversation (the app's and `flow plan`'s)",
         "discuss_lines": "the discussion, and a card's chat that may edit",
         "chat_context": "a card's chat that reads, and a review's chats",
-        "cmd_thread": "every Ask thread (finding, decision, evidence, passage, walkthrough item, review comment)",
+        "thread_opening": "every Ask thread (finding, decision, evidence, passage, walkthrough item, review comment)",
         "step_thread_prompt": "a blocked test's own thread",
         "repo_chat_opening": "a repository chat, with and without a repository",
         "agent_body": "Repair and setting up a stack, in the app and the terminal",
