@@ -1,0 +1,47 @@
+{
+ "parts": [
+  {
+   "key": "src/orders/search.js::searchOrders",
+   "file": "src/orders/search.js",
+   "function": "searchOrders",
+   "lines": "80-110"
+  },
+  {
+   "key": "src/orders/search.js::escapeLike",
+   "file": "src/orders/search.js",
+   "function": "escapeLike",
+   "lines": "40-52"
+  },
+  {
+   "key": "src/orders/OrdersPage.jsx::OrdersPage",
+   "file": "src/orders/OrdersPage.jsx",
+   "function": "OrdersPage",
+   "lines": "20-60"
+  },
+  {
+   "key": "src/orders/OrdersPage.jsx::Pager",
+   "file": "src/orders/OrdersPage.jsx",
+   "function": "Pager",
+   "lines": "61-90"
+  },
+  {
+   "key": "src/orders/OrdersPage.jsx::EmptyResults",
+   "file": "src/orders/OrdersPage.jsx",
+   "function": "EmptyResults",
+   "lines": "91-99"
+  },
+  {
+   "key": "src/orders/Heading.jsx::ResultsHeading",
+   "file": "src/orders/Heading.jsx",
+   "function": "ResultsHeading",
+   "lines": "8-20"
+  },
+  {
+   "key": "src/api/orders.js::searchRoute",
+   "file": "src/api/orders.js",
+   "function": "searchRoute",
+   "lines": "25-45"
+  }
+ ],
+ "changed_lines": 204
+}

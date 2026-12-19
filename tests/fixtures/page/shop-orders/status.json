@@ -1,0 +1,173 @@
+{
+ "kind": "review",
+ "stages": [
+  {
+   "name": "test",
+   "status": "done",
+   "finished": "2026-12-10T11:00:00"
+  },
+  {
+   "name": "walkthrough",
+   "status": "done"
+  }
+ ],
+ "test": {
+  "status": "done",
+  "scenarios": [
+   {
+    "id": "T1",
+    "fresh": true,
+    "ran_at": "2026-12-10T11:00:00",
+    "screenshots": [
+     "test-shots/T1-1-orders.png",
+     "test-shots/T1-2-results.png"
+    ],
+    "video": "test-videos/T1.mp4"
+   },
+   {
+    "id": "T2",
+    "fresh": true,
+    "ran_at": "2026-12-10T11:00:00",
+    "screenshots": [
+     "test-shots/T2-1-page1.png",
+     "test-shots/T2-2-page2.png"
+    ]
+   },
+   {
+    "id": "T3",
+    "fresh": true,
+    "ran_at": "2026-12-10T11:00:00",
+    "screenshots": [
+     "test-shots/T3-1-heading.png"
+    ]
+   },
+   {
+    "id": "T4",
+    "fresh": true,
+    "ran_at": "2026-12-10T11:00:00",
+    "screenshots": [
+     "test-shots/T4-1-page2.png",
+     "test-shots/T4-2-empty.png"
+    ]
+   },
+   {
+    "id": "T5",
+    "fresh": true,
+    "ran_at": "2026-12-10T11:00:00",
+    "screenshots": []
+   },
+   {
+    "id": "T6",
+    "fresh": true,
+    "ran_at": "2026-12-10T11:00:00",
+    "screenshots": []
+   },
+   {
+    "id": "X1",
+    "fresh": true,
+    "ran_at": "2026-12-10T11:00:00",
+    "screenshots": [
+     "test-shots/X1-1-details.png",
+     "test-shots/X1-2-print.png"
+    ]
+   },
+   {
+    "id": "X2",
+    "fresh": true,
+    "ran_at": "2026-12-10T11:00:00",
+    "screenshots": [
+     "test-shots/X2-1-list.png"
+    ]
+   },
+   {
+    "id": "H1",
+    "fresh": true,
+    "ran_at": "2026-12-10T11:00:00",
+    "screenshots": [],
+    "your_step": true
+   }
+  ]
+ },
+ "walkthrough": {
+  "fresh": true,
+  "code_fresh": true,
+  "generated": "2026-12-10T11:10:00"
+ },
+ "plan": {},
+ "findings": {
+  "open": [
+   {
+    "id": "BUG-1",
+    "key": "BUG-1@a1b2c3",
+    "review": "bugs",
+    "title": "The last full page of results offers Older, which opens an empty page",
+    "file": "src/orders/search.js",
+    "line": 90,
+    "severity": "high",
+    "question": "behaves",
+    "verified": "confirmed",
+    "confirmation_verdict": "valid",
+    "failure_scenario": "A shopper on the last full page presses Older and gets an empty page.",
+    "fix": "Stop paging when the page is the last one."
+   },
+   {
+    "id": "TEST-1",
+    "key": "TEST-1@0d1e2f",
+    "review": "test",
+    "title": "Older stays on the last full page",
+    "file": "src/orders/search.js",
+    "line": 92,
+    "severity": "high",
+    "question": "behaves",
+    "scenario": "T4",
+    "verified": "observed",
+    "confirmation_verdict": "observed",
+    "explained": true,
+    "failure_scenario": "Older shows on the last full page and opens an empty page 3."
+   },
+   {
+    "id": "TEST-2",
+    "key": "TEST-2@3a4b5c",
+    "review": "test",
+    "title": "The last page still gives a next cursor",
+    "file": "src/orders/search.js",
+    "line": 88,
+    "severity": "high",
+    "question": "behaves",
+    "scenario": "T6",
+    "verified": "observed",
+    "confirmation_verdict": "observed",
+    "explained": true,
+    "failure_scenario": "The API gives a cursor on the last full page, and it leads to an empty page."
+   },
+   {
+    "id": "TEST-3",
+    "key": "TEST-3@6d7e8f",
+    "review": "test",
+    "title": "Print does nothing on an order's page",
+    "file": "src/orders/print.js",
+    "line": 12,
+    "severity": "medium",
+    "question": "behaves",
+    "scenario": "X1",
+    "verified": "observed",
+    "confirmation_verdict": "observed",
+    "explained": true,
+    "failure_scenario": "Pressing Print on an order's page does nothing."
+   },
+   {
+    "id": "SEC-1",
+    "key": "SEC-1@9f8e7d",
+    "review": "security",
+    "title": "A search without a shop id reads every shop's orders",
+    "file": "src/api/orders.js",
+    "line": 31,
+    "severity": "high",
+    "question": "behaves",
+    "verified": "confirmed",
+    "confirmation_verdict": "valid",
+    "failure_scenario": "A request that leaves out the shop id gets other shops' orders."
+   }
+  ]
+ }
+}
