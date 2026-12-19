@@ -13930,6 +13930,200 @@ def in_process_status_test():
         check(refused == [True, True], "inside a read, saving a card's state or running git outside a card fails")
 
 
+@contextlib.contextmanager
+def started_processes():
+    """The argv of every process this process starts while the block runs (subprocess.run goes through Popen)."""
+    started = []
+    real = subprocess.Popen
+
+    class Counting(real):
+        def __init__(self, args, *a, **kw):
+            started.append([str(x) for x in (args if isinstance(args, (list, tuple)) else [args])])
+            real.__init__(self, args, *a, **kw)
+    subprocess.Popen = Counting
+    try:
+        yield started
+    finally:
+        subprocess.Popen = real
+
+
+def card_with_slot(name):
+    """A built card (ABC-123) whose worktree holds slot 1 of its repository's stack (the fixture profile), with no
+    stand-in `flow stack`: its status reads the slot itself. A stand-in docker says the slot's app runs."""
+    e = built_card(name, "ABC-123")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    state = os.path.join(HOME, ".local", "state", "flow", "stack", "repo")
+    os.makedirs(state, exist_ok=True)
+    open(os.path.join(state, "slots"), "w").write("1\t%s\n" % e.state("ABC-123")["worktree"])
+    docker = os.path.join(TMP, name, "docker-bin")
+    os.makedirs(docker)
+    open(os.path.join(docker, "docker"), "w").write("#!/bin/sh\necho 0123456789ab\n")
+    os.chmod(os.path.join(docker, "docker"), 0o755)
+    e.env.pop("FLOW_STACK_BIN")
+    e.env["PATH"] = docker + ":" + e.env["PATH"]
+    return e
+
+
+def status_build_cost_test():
+    print("== a card's status build in flow home starts no flow of its own, and builds again asking git only what a "
+          "change could move: nothing changed, one git status; what they show is what `flow status --json` prints")
+    e = card_with_slot("build-cost")
+    flowapi = flowapi_mod()
+    folder = os.path.join(e.work, "ABC-123")
+    with flow_in_process(e, "flow_build_cost") as flow:
+        api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", engine=flow.EngineReads())
+        d = flowapi.Path(folder)
+        wt = api.worktree(d)
+
+        def build():
+            with started_processes() as started:
+                s = api.status_now(d, wt, "ABC-123")
+            return s, started
+
+        def own(s):
+            # What the service adds to the command's status (Api._status_now): the card's cleanup, its repositories.
+            return comparable({k: v for k, v in s.items() if k not in ("done", "repos", "seams")})
+
+        def command():
+            return json.loads(subprocess.run([FLOW, "status", "--json"], cwd=e.repo, capture_output=True, text=True,
+                                             env=dict(e.env, FLOW_APP_TASK="ABC-123", FLOW_RUN_DOC="1",
+                                                      FLOW_OWNER_CALL="1")).stdout)
+
+        try:
+            s, started = build()
+            flows = [a for a in started if FLOW in a or any(x.endswith(("bin/flow", "flowboot.py")) for x in a)
+                     or os.path.basename(a[0]).startswith("python")]
+            check(not flows and started, "a status build starts no flow (nor any Python) of its own (%s)" % flows[:3])
+            check((s.get("slot") or {}).get("number") == "1" and s["slot"].get("running") is True
+                  and s["slot"].get("url"), "it still says the card's slot and that its app runs (%r)" % s.get("slot"))
+            again, started = build()
+            gits = [a for a in started if a[0] == "git"]
+            check(len(gits) <= 1, "built again with nothing changed, it asks git one question at most (%s)"
+                  % [" ".join(a[:3]) for a in gits])
+            check(comparable(again) == comparable(s), "and its status is the same")
+            # A file changed: no question about the refs is asked again, and the status is the command's.
+            with open(e.repo + "/orders.js", "a") as f:
+                f.write("export const total = 1;\n")
+            edited, started = build()
+            refs = [a for a in started if a[0] == "git" and a[1] in ("rev-list", "merge-base", "rev-parse", "remote",
+                                                                     "config")]
+            check(not refs, "after a file changed, git is asked nothing about the refs (%s)"
+                  % [" ".join(a[:3]) for a in refs])
+            diff = status_diff(own(edited), comparable(command()))
+            check(not diff, "after a file changed, the status is the command's (%s)" % "; ".join(diff))
+            # A commit, and the base branch moving on: the answers kept for the refs as they were are not used.
+            e.git("add", "orders.js")
+            e.commit("a total")
+            committed, _ = build()
+            diff = status_diff(own(committed), comparable(command()))
+            check(not diff, "after a commit, the status is the command's (%s)" % "; ".join(diff))
+            e.git("checkout", "-q", "main")
+            open(e.repo + "/notes.txt", "w").write("on main\n")
+            e.git("add", "notes.txt")
+            e.commit("main moves on")
+            e.git("checkout", "-q", "ABC-123")
+            moved, _ = build()
+            behind = [r.get("behind") for r in (moved.get("base") or {}).get("repos") or []]
+            diff = status_diff(own(moved), comparable(command()))
+            check(not diff and behind == [1], "after the base moved on, the status is the command's and says the "
+                                              "branch is 1 behind (%r; %s)" % (behind, "; ".join(diff)))
+        finally:
+            api.owner.close()
+
+
+# A command holding the card (as writing the walkthrough does) until its stdin says "done", writing nothing else.
+KEEP_HOLDER = r"""
+import sys
+sys.path.insert(0, %r)
+import flowres
+with flowres.phase(sys.argv[1], {"walkthrough": "x"}, {"code": "running.doc"}, label="doc", command="doc"):
+    print("held", flush=True)
+    sys.stdin.readline()
+"""
+
+
+def kept_status_test():
+    print("== the first read after flow home starts answers at once with the status it saved, marked stale, and the "
+          "fresh build replaces it; a saved status from before a command started or ended is never served")
+    import queue
+    e = built_card("kept-status", "ABC-123")
+    flowapi = flowapi_mod()
+    folder = os.path.join(e.work, "ABC-123")
+    with flow_in_process(e, "flow_kept_status") as flow:
+        reads = flow.EngineReads()
+        first = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", engine=reads)
+        try:
+            first.status("ABC-123")
+            # The card's PR and ticket looked up in the background write their caches: the last status built after
+            # them is the one saved, as the owner builds it again on any change.
+            deadline = time.time() + 60
+            while first._looking and time.time() < deadline:
+                time.sleep(0.05)
+            built = first.status("ABC-123", max_age=0)
+        finally:
+            first.owner.close()
+        check(not built["stale"] and os.path.exists(os.path.join(folder, flowapi.KEPT_STATUS)),
+              "a status built is saved in the card's folder")
+        release = threading.Event()
+
+        class Held:
+            """The engine's reads, with every build held until the test lets it go."""
+            def status(self, f):
+                release.wait(60)
+                return reads.status(f)
+
+            def address(self, f):
+                return reads.address(f)
+        later = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", engine=Held())
+        # Its PR and ticket were just looked up (by the service before): none is looked up again on this first read.
+        later._looked.update({("pr-lookup", "ABC-123"): time.time(), ("ticket-lookup", "ABC-123"): time.time()})
+        try:
+            q = later.owner.subscribe(["ABC-123"])
+            s = later.status("ABC-123")
+            check(s["stale"] is True and comparable(dict(s, stale=None, rev=None)) ==
+                  comparable(dict(built, stale=None, rev=None)),
+                  "after a restart, the first read answers with the saved status, marked stale, before any build")
+            release.set()
+            seen, deadline = [], time.time() + 60
+            while time.time() < deadline and not any(l.get("type") == "stale" and "status" in l.get("what", [])
+                                                      for l in seen):
+                try:
+                    seen.append(q.get(timeout=1))
+                except queue.Empty:
+                    pass
+            check(any(l.get("type") == "stale" and "status" in l["what"] for l in seen),
+                  "the fresh build follows and is pushed")
+            check(settled(later, "ABC-123", 10).get("stale") is False, "the reads after it are the fresh one")
+        finally:
+            later.owner.close()
+        # Saved while a command ran on the card, which has ended since: never shown as running.
+        holder = subprocess.Popen([sys.executable, "-c", KEEP_HOLDER % os.path.join(os.path.dirname(HERE), "lib"),
+                                   folder], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            check(holder.stdout.readline().strip() == "held", "a command holds the card")
+            busy = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", engine=reads)
+            try:
+                running = busy.status("ABC-123", max_age=0)
+            finally:
+                busy.owner.close()
+            check(running.get("running"), "a status built meanwhile says it runs (%r)" % running.get("running"))
+        finally:
+            holder.stdin.write("done\n")
+            holder.stdin.flush()
+            holder.wait(timeout=30)
+        saved = json.load(open(os.path.join(folder, flowapi.KEPT_STATUS)))["status"]
+        check(saved.get("running"), "the status saved last says it runs")
+        after = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", engine=reads)
+        after._looked.update({("pr-lookup", "ABC-123"): time.time(), ("ticket-lookup", "ABC-123"): time.time()})
+        try:
+            s = after.status("ABC-123")
+            check(s["stale"] is False and not s.get("running"),
+                  "once it ended, the first read after a restart builds the status: nothing shows as running (%r)"
+                  % s.get("running"))
+        finally:
+            after.owner.close()
+
+
 def built_card(name, ticket):
     """An Env with a build card planned, approved and built by the stand-in agents."""
     e = Env(name)
@@ -14196,7 +14390,7 @@ PARITY_MASKS = [(re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:
                 (re.compile(r"\b1[6-9]\d{8}(\.\d+)?\b"), "<epoch>"), (re.compile(r'"pid": \d+'), '"pid": <pid>')]
 # What only the service keeps (its queue, its registry, its logs) or rebuilds by itself (status caches).
 PARITY_SKIP = ("intents.json", ".intents.lock", ".res", ".app-logs", ".cache", "progress", ".answers.json",
-               ".base.json", ".rests-on.json", ".pr.json", ".pr-rounds.json")
+               ".base.json", ".rests-on.json", ".status-kept.json", ".pr.json", ".pr-rounds.json")
 
 
 def parity_files(*folders):
@@ -14452,7 +14646,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (in_process_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, address_auto_test, address_progress_test, fix_check_owed_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])

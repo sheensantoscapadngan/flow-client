@@ -112,10 +112,13 @@ READ_OFF_S = 600
 TREE_EVERY = 2
 # GET /api/feed says it is alive this often, with nothing else to say (app/src/shared/feed.ts BEAT_DEAD_MS).
 FEED_BEAT_S = 10
+# The card's last built status, saved by the service with what its card folder was then and the git answers it used
+# (Api.keep_status), so the first read after `flow home` starts answers at once (kept_status).
+KEPT_STATUS = ".status-kept.json"
 # What a status read keeps of its own work in the card's folder, from the card's other files (bin/flow: the answers
-# already given, the base's last comparison, what the walkthrough rests on): never a reason to build it again, and
-# never a change the app is told of.
-STATUS_CACHES = (".answers.json", ".base.json", ".rests-on.json")
+# already given, the base's last comparison, what the walkthrough rests on, the status itself): never a reason to build
+# it again, and never a change the app is told of.
+STATUS_CACHES = (".answers.json", ".base.json", ".rests-on.json", KEPT_STATUS)
 # Why the service last stopped a card's app for the card's sake, and the main checkout of each worktree it saw run.
 APP_DONE = ".app-done.json"
 # The conversations the app holds turn by turn, and the name each one's turns go by on the card's registry (an old
@@ -160,35 +163,11 @@ def install_stamp(home=None):
 
 
 def tree_stamp(worktree):
-    """A worktree as its status sees it, cheaply: HEAD and each changed or untracked file with its mtime and size
-    (`git status --porcelain=v2 --branch -z`), so an edit to an already changed file counts too."""
-    try:
-        r = subprocess.run(["git", "status", "--porcelain=v2", "--branch", "-z"], cwd=str(worktree),
-                           capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return (str(worktree), None)
-    if r.returncode:
-        return (str(worktree), None)
-    out = [str(worktree)]
-    rename = False
-    for entry in r.stdout.split("\0"):
-        if rename:  # the old path of a rename
-            rename = False
-            continue
-        if entry.startswith("# branch.oid"):
-            out.append(entry)
-            continue
-        fields = {"1": 9, "2": 10, "u": 11, "?": 2}.get(entry[:1])
-        if not fields:
-            continue
-        path = entry[2:] if entry[:1] == "?" else entry.split(" ", fields - 1)[-1]
-        rename = entry[:1] == "2"
-        try:
-            st = os.stat(os.path.join(str(worktree), path))
-            out.append((path, st.st_mtime_ns, st.st_size))
-        except OSError:
-            out.append((path, None))
-    return tuple(out)
+    """A worktree as its status sees it, cheaply (lib/flowrepos.py tree_stamp, the same stamp a status build keys its
+    git answers on): HEAD and the repository's refs, and each changed, staged or untracked file stat'ed, so an edit to
+    an already changed file counts too."""
+    import flowrepos
+    return flowrepos.tree_stamp(worktree) or (str(worktree), None)
 
 
 def load_token(path):
@@ -477,6 +456,11 @@ class Api:
         # Each worktree's tree_stamp and when it was taken (tree_stamp_now): a read uses the last one for TREE_EVERY.
         self._trees = {}
         self._trees_reading = set()
+        # Each card's saved status (keep_status): when the last one saved was built, and the cards whose saved git
+        # answers were put back already (restore_facts).
+        self._keep_lock = threading.Lock()
+        self._kept_at = {}
+        self._facts_restored = set()
         # Per card: what Flow decided by itself (review_later, doc_later) from its last current status, shown while a
         # newer one is built (status).
         self._auto_views = {}
@@ -690,9 +674,15 @@ class Api:
         return self.single_flight(("cached", key, repr(stamp)), build)
 
     def stamp(self, d):
-        """What a task's status is built from, as it is now: every file in the task folder (its mtime and size), each
-        lock with whether its holder still runs, and each of the card's worktrees (tree_stamp). Reading it takes
-        milliseconds; `flow status` takes a second or more."""
+        """What a task's status is built from, as it is now: its folder (folder_stamp) and each of the card's worktrees
+        (tree_stamp). Reading it takes milliseconds; `flow status` takes a second or more."""
+        state = self.task_state(d)
+        trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or [] if isinstance(l, dict)]
+        return (self.folder_stamp(d),) + tuple(self.tree_stamp_now(wt) for wt in trees if wt)
+
+    def folder_stamp(self, d):
+        """What a task's status is built from in its folder: every file in it (its mtime and size), and who runs what
+        on the card (its registry: each live entry with what it holds, waits for and does)."""
         parts = []
         try:
             entries = sorted(os.scandir(str(d)), key=lambda e: e.name)
@@ -702,9 +692,11 @@ class Api:
             try:
                 # progress.json changes every few seconds while a command runs; status() reads it fresh instead.
                 # The card's intents are read live from its owner (status), never from a cached build.
-                # What the status keeps of its own work (STATUS_CACHES) and lock files say nothing new either.
+                # What the status keeps of its own work (STATUS_CACHES), lock files and temporary ones (a file being
+                # written into place) say nothing new either.
                 if e.is_file() and e.name not in (flowprogress.FILE, flowprogress.DRAFTING_FILE, flowintent.FILE,
-                                                  flowintent.LOCK) + STATUS_CACHES and not e.name.endswith(".lock"):
+                                                  flowintent.LOCK) + STATUS_CACHES \
+                        and not e.name.endswith((".lock", ".tmp")):
                     st = e.stat()
                     parts.append((e.name, st.st_mtime_ns, st.st_size))
             except OSError:
@@ -722,9 +714,7 @@ class Api:
         for h in flowres.holders(d):
             parts.append((h.get("id"), h.get("legacy"), json.dumps(h.get("holds"), sort_keys=True),
                           json.dumps(h.get("what"), sort_keys=True), json.dumps(h.get("waits"), sort_keys=True)))
-        state = self.task_state(d)
-        trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or [] if isinstance(l, dict)]
-        return tuple(parts) + tuple(self.tree_stamp_now(wt) for wt in trees if wt)
+        return tuple(parts)
 
     def tree_stamp_now(self, wt):
         """tree_stamp(wt) as a read uses it: the last one taken, while it is under TREE_EVERY old; an older one is
@@ -1610,9 +1600,10 @@ class Api:
         # The card's owner keeps the status it last built and answers with it at once (lib/flowowner.py): when what
         # it is built from changed (stamp), or after STATUS_TRUST for what the stamp cannot see, it is built again in
         # the background and pushed to the app (GET /api/feed), and the answer says `stale` meanwhile. Only a card's
-        # first read waits for a build, and max_age=0, which always builds it.
+        # first read waits for a build, and max_age=0, which always builds it; but a card the service has not built yet
+        # since it started answers with the status it saved last time (kept_status), stale, while it is built again.
         s, stale = self.owner.status(name, lambda: self.stamp(d), lambda: self.status_now(d, wt, name),
-                                     force=not max_age, wait=wait)
+                                     force=not max_age, wait=wait, kept=lambda: self.kept_status(d))
         if s is None:
             return None
         if isinstance(s, dict) and "task" in s:
@@ -1786,11 +1777,73 @@ class Api:
         return value
 
     def status_now(self, d, wt, name):
-        # Built from one look at its repositories: each question about where a folder sits is put to git once
-        # (flowrepos.one_look), not once per part of the status that wants it; that halves a build.
+        # Built from one look at its repositories (flowrepos.one_look): each git question is asked once per build, and
+        # answered from an earlier build (or the one saved before a restart) while what it depends on is unchanged.
         import flowrepos
-        with flowrepos.one_look():
-            return self._status_now(d, wt, name)
+        folder = self.folder_stamp(d)
+        with flowrepos.one_look() as look:
+            self.restore_facts(d)
+            s = self._status_now(d, wt, name)
+        self.keep_status(d, folder, s, look)
+        return s
+
+    def keep_status(self, d, folder, s, look):
+        """Saves the status just built in the card's folder (KEPT_STATUS), with what the folder was when it was built
+        (folder_stamp) and the git answers it used (flowrepos.saved_facts), for the next service's first read
+        (kept_status). Never fails a build."""
+        if not (isinstance(s, dict) and isinstance(s.get("task"), dict)):
+            return
+        import flowops
+        import flowrepos
+        built = time.time()
+        try:
+            text = json.dumps({"api": flowops.API_LEVEL, "engine": self.version, "built": built, "folder": folder,
+                               "status": s, "facts": flowrepos.saved_facts(look)})
+            with self._keep_lock:
+                # Builds of a card run one at a time, but a slow write never replaces a newer one.
+                if self._kept_at.get(str(d), 0) > built:
+                    return
+                self._kept_at[str(d)] = built
+                tmp = d / ("%s.%d-%d.tmp" % (KEPT_STATUS, os.getpid(), threading.get_ident()))
+                tmp.write_text(text)
+                os.replace(str(tmp), str(d / KEPT_STATUS))
+        except (OSError, TypeError, ValueError) as e:
+            print("flow home: %s's status was not saved: %s" % (d.name, e), file=sys.stderr, flush=True)
+
+    def kept_status(self, d):
+        """(status, when built) as an earlier service saved it (keep_status), for a card this service has not built
+        yet: only while who runs what on the card and every file in its folder are as they were when it was built
+        (folder_stamp), so it never shows a command running that ended, or a stop or step its files no longer say.
+        What it does not cover (the worktrees' code, the app's slot, time passing) is why it is served stale and built
+        again at once. None otherwise. Its git answers go back in place, so that build asks git only what moved."""
+        import flowops
+        try:
+            data = json.loads((d / KEPT_STATUS).read_text())
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict) or data.get("api") != flowops.API_LEVEL or not isinstance(data.get("status"), dict):
+            return None
+        if data.get("folder") != json.loads(json.dumps(self.folder_stamp(d))):
+            return None
+        self.restore_facts(d, data)
+        return data["status"], data.get("built") or 0
+
+    def restore_facts(self, d, data=None):
+        """Puts the git answers a card's saved status used back in place (flowrepos.restore), once per card per
+        service, when the same engine saved them (some are its own, such as the code's hash): the first build after a
+        restart asks git only what changed meanwhile."""
+        with self._keep_lock:
+            if str(d) in self._facts_restored:
+                return
+            self._facts_restored.add(str(d))
+        if data is None:
+            try:
+                data = json.loads((d / KEPT_STATUS).read_text())
+            except (OSError, ValueError):
+                return
+        if isinstance(data, dict) and data.get("engine") == self.version:
+            import flowrepos
+            flowrepos.restore(data.get("facts"))
 
     def _status_now(self, d, wt, name):
         s = self.engine_read(name, lambda: self.engine.status(d), lambda: self.flow_json(["status", "--json"], wt, name))
@@ -2188,7 +2241,9 @@ class Api:
             for f in dirs:
                 try:
                     if (json.loads(f.read_text()).get("kind") or "build") in ("build", "review"):
-                        self.status(f.parent.name)
+                        # Built now (max_age=0), one card after another: a card the app opens meanwhile answers
+                        # with its saved status (kept_status) and joins this build.
+                        self.status(f.parent.name, max_age=0)
                 except Exception as e:  # noqa: BLE001 - a card that cannot be read now is read when it is asked for
                     print("flow home: %s's status was not built ahead: %s" % (f.parent.name, e), file=sys.stderr,
                           flush=True)

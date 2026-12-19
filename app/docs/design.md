@@ -6072,13 +6072,69 @@ still the answer, marked `stale: true`, while it is built again in the backgroun
 once built. **The same inputs are built once**: a build under way answers for the stamp it started from, or for any
 stamp while it has not read one yet, so the watcher, a command's report and the app's reads noticing the same write
 all join one build (`Owner._current`, `Owner.ensure`). Only a change the stamp cannot see (`forget_status`) counts as
-new by itself (`marks`); a change during a build is built once more after it. Each build asks git each question about
-where a folder sits once (`flowrepos.one_look`: its top, main checkout, origin, HEAD, whether a ref is there), which
-halves it (about 200 to about 100 ms on an invented card). Only a card's first read, or `max_age=0`, waits for a build, and never the board's: a card with no status
-built yet (just made, or the service just started) is listed with `building: true` and what its folder says, and its
-build goes on in the background and is pushed once done (a `board` line); the app keeps the card's last tile meanwhile
-and reads nothing more for it. As the service starts it builds every card's status ahead, newest first
-(`Api.prewarm`). Every status says `stale` and the card's `rev`.
+new by itself (`marks`); a change during a build is built once more after it. A build asks git only what can have
+moved since the last one (below, "Each git fact once"). Only a card never built yet, or `max_age=0`, waits for a build,
+and never the board's: a card with no status yet (just made) is listed with `building: true` and what its folder says,
+and its build goes on in the background and is pushed once done (a `board` line); the app keeps the card's last tile
+meanwhile and reads nothing more for it. A card the service has not built since it started answers with the status it
+saved last time (below, "The first read after a restart"). As the service starts it builds every card's status ahead,
+newest first, one at a time (`Api.prewarm`). Every status says `stale` and the card's `rev`.
+
+### Each git fact once
+
+A status build in the service starts no flow of its own and asks git each fact once per input, not once per build.
+Before, every build started `flow stack ls` (a whole Python start, the costliest step), asked the same `rev-parse`,
+`rev-list` and `merge-base` questions every time, and rebuilt the code's hash through a temporary index whatever
+changed: about as slow after no change as cold, and more so on a busy machine.
+
+- **The slot** is read in the service's own process (`lib/flowstack.py` `held_slot`: the slots file, the URL, one
+  `docker ps` for that slot), as `flow stack ls` lists it, writing nothing. With a stand-in `flow stack`
+  (`FLOW_STACK_BIN`, the tests') the stand-in is asked as before.
+- **Every git question goes through one place** (`lib/flowrepos.py` `looked_up`, inside `one_look` around
+  `Api.status_now`), which knows what each answer depends on and keeps it across builds while that is unchanged. A
+  question about the repository (where a folder sits, HEAD, refs, counts, merge bases, the remote and config) is keyed
+  on `refs_stamp`: the stats of HEAD, every refs folder (a ref moves by renaming a lock file into its folder),
+  packed-refs, FETCH_HEAD, the packs and the config files, read with no git at all. A question about the working tree
+  (untracked files, a diff against it, a file's hash) is keyed on `tree_stamp` too: one `git --no-optional-locks status
+  --porcelain=v2 --untracked-files=all` per worktree and build, each file it lists stat'ed (mtime, ctime, size, inode,
+  mode), with the index's hash of each staged one. A question asked with a temporary index, about ignored files or
+  outside the worktree always runs.
+- **Facts built from a worktree** (`flowrepos.remembered`): the code's hash (`Task._code_hash`) and the worktree's tree
+  for the base comparison (`lib/flowupdate.py` `work_tree`) are kept by the same stamps, so they are built again only
+  when a file, HEAD or the base moved. The hash itself is computed exactly as before (`Task._hash_code`): the same
+  value, so nothing goes stale by the change. A fixes check, which snapshots, is always hashed again.
+- The owner's own look at a worktree (`flowapi.tree_stamp`, every 2 s for an open card) is the same stamp, so a fetch
+  or a commit elsewhere that moves the base is noticed too.
+
+Outside the service (a command, which changes the repository itself) every question runs as before. On an invented
+big card (a repository of 420 commits, a base that moved on and was merged in twice, a PR, a slot, a 51 MB work
+folder), in process: a cold build 280 → 210 ms when nothing is saved (23 → 24 processes, `flow stack ls` replaced by
+one `docker ps` and one `git status`), 57 ms after a restart with the saved answers (2 processes); built again with
+nothing changed 245 → 22 ms (23 → 2 processes: one `git status`, one `docker ps`); after a one-file change 275 → 78 ms
+(27 → 9). On a loaded machine every figure is up to about twice that. Guard tests:
+`tests/run.py status_build_cost_test` (no flow or Python started by a build; nothing changed, at most one git question;
+after a file change no question about the refs; after a file change, a commit and the base moving on, the status is
+the command's).
+
+### The first read after a restart
+
+Every build saves the card's status in its folder (`Api.keep_status`, `.status-kept.json`, one of the status's own
+caches, so writing it is never a change) with what the folder was when it was built (`Api.folder_stamp`: every file
+in it, and who runs what from its registry, each entry live) and the git answers it used. A service that has not
+built the card yet answers its first read with it at once (`Api.kept_status`, `Owner.status(kept=...)`), marked
+`stale`, and builds it again in the background, pushed as any stale status; the git answers go back in place first
+(same engine only, `home_version`), so that build asks git only what changed while the service was down. The app
+shows it as any status it had: a `stale` line then reads the fresh one.
+
+It is served only while the card's folder and who runs on it are exactly as they were when it was built: a command
+that started or ended since, a stop or step its files no longer say, never shows. What it cannot know (the
+worktrees' code, the slot's app running, time passing) is the same as any stale status the owner answers with while
+it builds, and nothing Flow decides by itself is decided from it (a stale status starts nothing). A saved status from
+another API level is not served. Nothing is left out of the saved copy: the gate decides whether it is served whole.
+Over HTTP on the invented big card, the first read after `flow home` starts 310 ms → 2 to 4 ms (250 ms when there is
+no usable saved copy), the fresh status read about 65 ms after it; a file written in the card's folder until its
+rebuilt status is read 360 → 90 ms (on a loaded machine 1 s → 17 ms and 0.9 s → 110 ms). Tests: `tests/run.py kept_status_test` (served at once while the build is held, replaced by the pushed build;
+saved while a command ran that has ended since, the first read builds and nothing shows as running).
 
 ### Whether something still runs
 

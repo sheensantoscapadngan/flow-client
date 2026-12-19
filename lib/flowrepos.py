@@ -15,6 +15,7 @@ owner/name, a repository's branches, and a blobless clone with progress.
 Nothing here writes to a repository flow did not clone, and nothing goes in the engine folder: the GitHub listing is
 cached under the cache folder. Every git and gh call runs without prompts.
 """
+import collections
 import contextlib
 import glob
 import json
@@ -110,40 +111,349 @@ def no_hooks(base):
     return out
 
 
-# What a card's status build asks git about where a folder sits (its top, its main checkout, its origin, HEAD, whether
-# a ref is there), asked once per build (one_look) rather than once per part of the status that wants it. Only these
-# questions: none of them writes.
+# What a card's status build asks git (design.md section 46, "Each git fact once"). Inside one_look (lib/flowapi.py
+# status_now) a question is put to git once per build, and its answer is kept across builds for as long as what it
+# depends on is unchanged:
+# - a question about the repository (REFS: where a folder sits, HEAD and the refs, counts and merge bases, the remote
+#   and the config) depends on the repository's refs, HEAD and config: refs_stamp, read from their files' stats with
+#   no git at all;
+# - a question about the working tree (TREE: untracked files, a diff against the worktree, a file's hash) depends on
+#   that too and on the worktree's files: tree_stamp, one `git status` per worktree and build, with each file it lists
+#   stat'ed (mtime, ctime, size, inode), so an edit to a file already changed counts.
+# A rebuild after a file changed asks git only what a file change can move; one where nothing changed asks `git
+# status` once per worktree. Outside one_look (a command, which changes the repository itself) every question runs.
 _LOOK = threading.local()
+REFS = {"rev-parse", "rev-list", "merge-base", "ls-tree", "cat-file", "log", "show-ref", "for-each-ref", "merge-tree"}
+TREE = {"ls-files", "diff", "hash-object", "status", "diff-files", "diff-index"}
+# git's own variables that point it somewhere a stamp does not look: a question asked with one always runs.
+ELSEWHERE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+             "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES")
+# Answers kept across builds, {key: (answer, its size)}: the least recently used go first past FACTS_MAX of them or
+# FACTS_MAX_BYTES in all, and none larger than FACT_MAX_BYTES is kept. A build's answers (Look.used) are saved with the
+# status it built (lib/flowapi.py keep_status) and put back after a restart (restore), so the first build after `flow
+# home` starts asks git only what changed meanwhile.
+FACTS_MAX = 4000
+FACTS_MAX_BYTES = 32 << 20
+FACT_MAX_BYTES = 1 << 20
+_FACTS = collections.OrderedDict()
+_FACTS_BYTES = 0
+_FACTS_LOCK = threading.Lock()
+
+
+class Look:
+    """One status build's look (one_look): `used` holds each kept answer it read or made, {key: answer}."""
+
+    def __init__(self):
+        self.used = {}
 
 
 @contextlib.contextmanager
 def one_look():
-    """While it holds, on this thread: each question in looked_up's list is put to git once per folder, and asked
-    again it answers the same (a status is built from one moment, lib/flowapi.py status_now). Nests."""
+    """While it holds, on this thread: each git question looked_up knows is answered once per build, and from an
+    earlier build while what it depends on is unchanged (a status is built from one moment, lib/flowapi.py
+    status_now). Yields the Look; nested, the outer one's."""
     if getattr(_LOOK, "memo", None) is not None:
-        yield
+        yield _LOOK.look
         return
     _LOOK.memo = {}
+    _LOOK.stamps = {}
+    _LOOK.look = Look()
     try:
-        yield
+        yield _LOOK.look
     finally:
         _LOOK.memo = None
+        _LOOK.stamps = None
+        _LOOK.look = None
+
+
+def looking():
+    """Whether a one_look holds on this thread (a status build in the service)."""
+    return getattr(_LOOK, "memo", None) is not None
+
+
+def kind_of(args, kw):
+    """"refs" or "tree" for a git question looked_up may keep (by what its answer depends on), else None."""
+    a = list(args)
+    if len(a) < 2 or a[0] != "git" or kw.get("input") is not None or kw.get("stdin") not in (None, subprocess.DEVNULL):
+        return None
+    environ = kw.get("env") or os.environ
+    if any(environ.get(k) for k in ELSEWHERE):
+        return None
+    sub = a[1]
+    if sub == "remote":
+        return "refs" if a[2:3] in ([], ["get-url"], ["-v"]) else None
+    if sub == "config":
+        return "refs" if any(x in a for x in ("--get", "--get-all", "--get-regexp")) else None
+    if sub == "rev-parse" and any(x.startswith(":") for x in a[2:]):
+        return "tree"  # `:path` names what the index holds
+    if sub in REFS:
+        return "refs"
+    if sub == "hash-object" and ("-w" in a or "--stdin" in a or "--stdin-paths" in a):
+        return None
+    # What tree_stamp does not see: files outside the worktree, and ignored ones.
+    if "--no-index" in a or "--ignored" in a or sub == "ls-files" and (
+            "-i" in a or ({"-o", "--others"} & set(a) and "--exclude-standard" not in a)):
+        return None
+    if sub in TREE:
+        return "tree"
+    return None
+
+
+def git_dirs(cwd):
+    """(top, git dir, common dir) of the worktree holding `cwd`, read from its `.git` alone (no git), or None when it
+    is not a plain worktree (a bare repository, a folder inside .git)."""
+    p = os.path.abspath(str(cwd))
+    if not os.path.isdir(p):
+        return None
+    while True:
+        dot = os.path.join(p, ".git")
+        if os.path.isdir(dot):
+            return p, dot, dot
+        if os.path.isfile(dot):
+            try:
+                text = open(dot).read().strip()
+            except OSError:
+                return None
+            if not text.startswith("gitdir:"):
+                return None
+            gd = os.path.normpath(os.path.join(p, text[len("gitdir:"):].strip()))
+            common = gd
+            try:
+                common = os.path.normpath(os.path.join(gd, open(os.path.join(gd, "commondir")).read().strip()))
+            except OSError:
+                pass
+            return p, gd, common
+        if os.path.basename(p) == ".git" or os.path.dirname(p) == p:
+            return None
+        p = os.path.dirname(p)
+
+
+def _stat(path):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, st.st_mode
+
+
+def _ref_dirs(root, out):
+    """Every folder under `root` with its stats: a ref is written by renaming a lock file into its folder, which moves
+    the folder's mtime, so a ref that moved, came or went shows here without reading a ref."""
+    out.append((root, _stat(root)))
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return
+    for e in entries:
+        try:
+            if e.is_dir(follow_symlinks=False):
+                _ref_dirs(e.path, out)
+        except OSError:
+            pass
+
+
+def refs_stamp(cwd):
+    """What a REFS question about `cwd` depends on, read from files alone: where its git folders are, HEAD, the refs
+    (each refs folder, packed-refs, a reftable's list), FETCH_HEAD, the new packs, the repository's, worktree's and
+    person's config. None when its git folders cannot be read from `.git`."""
+    dirs = git_dirs(cwd)
+    if dirs is None:
+        return None
+    top, gd, common = dirs
+    files = [os.path.join(gd, "HEAD"), os.path.join(gd, "FETCH_HEAD"), os.path.join(gd, "config.worktree"),
+             os.path.join(common, "packed-refs"), os.path.join(common, "config"), os.path.join(common, "shallow"),
+             os.path.join(common, "objects", "pack"), os.path.join(common, "objects", "info", "alternates"),
+             os.path.join(common, "reftable", "tables.list")]
+    home = os.path.expanduser("~")
+    xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    files += [os.environ.get("GIT_CONFIG_GLOBAL") or os.path.join(home, ".gitconfig"), os.path.join(xdg, "git", "config")]
+    refs = []
+    _ref_dirs(os.path.join(common, "refs"), refs)
+    if gd != common:
+        _ref_dirs(os.path.join(gd, "refs"), refs)
+    return ("refs", top, _digest((gd, common, [(f, _stat(f)) for f in files], refs)))
+
+
+def _digest(value):
+    """A short fingerprint of a stamp's parts: the stamp goes in every kept answer's key, and in the saved status."""
+    import hashlib
+    return hashlib.sha256(repr(value).encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def tree_stamp(cwd):
+    """What a TREE question about `cwd` depends on: its refs_stamp, and its worktree as `git status` lists it (HEAD,
+    each changed, staged or untracked file with the index's hash of it), each listed file stat'ed. None when git cannot
+    say."""
+    refs = stamp_of(cwd, "refs")
+    if refs is None:
+        return None
+    top = refs[1]
+    try:
+        r = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch",
+                            "--untracked-files=all"], cwd=top, capture_output=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode:
+        return None
+    listed = []
+    rename = False
+    for entry in r.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        if rename:  # the old path of a rename
+            rename = False
+            listed.append((entry,))
+            continue
+        fields = {"1": 9, "2": 10, "u": 11, "?": 2}.get(entry[:1])
+        if not fields:
+            listed.append((entry,))
+            continue
+        path = entry[2:] if entry[:1] == "?" else entry.split(" ", fields - 1)[-1]
+        rename = entry[:1] == "2"
+        # A changed submodule's line stays the same as it moves on: its own HEAD and refs count too.
+        sub = entry.split(" ")[2] if entry[:1] != "?" and entry.count(" ") > 2 else ""
+        listed.append((entry, _stat(os.path.join(top, path)),
+                       refs_stamp(os.path.join(top, path)) if sub.startswith("S") else None))
+    return ("tree", top, _digest((refs, listed)))
+
+
+def stamp_of(cwd, kind):
+    """refs_stamp or tree_stamp of the worktree holding `cwd`, read once per build (one_look)."""
+    stamps = getattr(_LOOK, "stamps", None)
+    dirs = git_dirs(cwd)
+    if dirs is None:
+        return None
+    key = (kind, dirs[0])
+    if stamps is not None and key in stamps:
+        return stamps[key]
+    value = refs_stamp(cwd) if kind == "refs" else tree_stamp(cwd)
+    if stamps is not None:
+        stamps[key] = value
+    return value
+
+
+def _kept(key, compute):
+    """compute(), or the answer kept for `key` from an earlier build; either way noted in the build's Look."""
+    with _FACTS_LOCK:
+        hit = key in _FACTS
+        if hit:
+            _FACTS.move_to_end(key)
+            value = _FACTS[key][0]
+    if not hit:
+        value = compute()
+        if _size(value) > FACT_MAX_BYTES:
+            return value
+        _put(key, value)
+    look = getattr(_LOOK, "look", None)
+    if look is not None:
+        look.used[key] = value
+    return value
+
+
+def _put(key, value):
+    global _FACTS_BYTES
+    size = _size(value)
+    with _FACTS_LOCK:
+        if key in _FACTS:
+            _FACTS_BYTES -= _FACTS.pop(key)[1]
+        _FACTS[key] = (value, size)
+        _FACTS_BYTES += size
+        while len(_FACTS) > FACTS_MAX or _FACTS_BYTES > FACTS_MAX_BYTES:
+            _FACTS_BYTES -= _FACTS.popitem(last=False)[1][1]
+
+
+def _size(value):
+    if isinstance(value, subprocess.CompletedProcess):
+        return len(value.stdout or "") + len(value.stderr or "")
+    return len(value) if isinstance(value, (str, bytes)) else 0
 
 
 def looked_up(args, cwd=None, **kw):
-    """subprocess.run(args, cwd=cwd, **kw) for a git command, answered from one_look when this same question about
-    this same folder was asked in it already: `git rev-parse ...`, `git remote` / `git remote get-url ...`, and
-    `git config --get ...`. Anything else, or outside one_look, runs."""
+    """subprocess.run(args, cwd=cwd, **kw) for a git command. Inside one_look a question kind_of knows is asked once
+    per build, and answered from an earlier build while its stamp (refs_stamp or tree_stamp) is the same; one that
+    failed to run (a timeout) is never kept. Anything else, or outside one_look, runs."""
     memo = getattr(_LOOK, "memo", None)
-    a = list(args)
-    asks = len(a) > 1 and a[0] == "git" and (a[1] == "rev-parse" or a[1:2] == ["remote"] and a[2:3] in ([], ["get-url"])
-                                             or a[1] == "config" and "--get" in a)
-    if memo is None or not asks:
+    kind = kind_of(args, kw) if memo is not None and cwd is not None else None
+    if kind is None:
         return subprocess.run(args, cwd=cwd, **kw)
-    key = (tuple(a), str(cwd), bool(kw.get("text") or kw.get("universal_newlines")))
+    git_env = tuple(sorted((k, v) for k, v in (kw.get("env") or os.environ).items() if k.startswith("GIT_")))
+    key = (tuple(args), str(cwd), bool(kw.get("text") or kw.get("universal_newlines")), git_env)
     if key not in memo:
-        memo[key] = subprocess.run(args, cwd=cwd, **kw)
+        stamp = stamp_of(cwd, kind)
+        run = lambda: subprocess.run(args, cwd=cwd, **kw)  # noqa: E731
+        memo[key] = run() if stamp is None else _kept((stamp, key), run)
     return memo[key]
+
+
+def remembered(places, what, compute):
+    """compute(), for a fact built from the worktrees `places` (a code hash, the tree of the worktree as it is): inside
+    one_look kept across builds while each place's tree_stamp is the same. `what` names the fact and everything else
+    it is built from. Outside one_look, or for a place git cannot stamp, it is computed."""
+    if not looking():
+        return compute()
+    stamps = tuple(stamp_of(p, "tree") for p in places)
+    if any(s is None for s in stamps):
+        return compute()
+    return _kept(("remembered", what, stamps), compute)
+
+
+def saved_facts(look):
+    """The answers a build used (Look.used), as JSON for keep_status to save with its status."""
+    out = []
+    for key, value in look.used.items():
+        try:
+            out.append([_enc(key), _enc(value)])
+        except ValueError:
+            continue
+    return out
+
+
+def restore(saved):
+    """Puts back answers saved_facts saved (after a restart): each counts only while its stamp is still the one now,
+    as any kept answer. Anything unreadable is skipped."""
+    for item in saved if isinstance(saved, list) else []:
+        try:
+            key, value = _dec(item[0]), _dec(item[1])
+            hash(key)
+        except (ValueError, TypeError, KeyError, IndexError):
+            continue
+        with _FACTS_LOCK:
+            known = key in _FACTS
+        if not known:
+            _put(key, value)
+
+
+def _enc(x):
+    if x is None or isinstance(x, (str, bool, int, float)):
+        return x
+    if isinstance(x, tuple):
+        return {"t": [_enc(i) for i in x]}
+    if isinstance(x, list):
+        return {"l": [_enc(i) for i in x]}
+    if isinstance(x, bytes):
+        import base64
+        return {"b": base64.b64encode(x).decode()}
+    if isinstance(x, subprocess.CompletedProcess):
+        return {"p": [_enc(list(x.args) if isinstance(x.args, (list, tuple)) else x.args), x.returncode,
+                      _enc(x.stdout), _enc(x.stderr)]}
+    raise ValueError("not a fact: %r" % type(x))
+
+
+def _dec(x):
+    if not isinstance(x, dict):
+        if isinstance(x, list):
+            raise ValueError("a bare list")
+        return x
+    if "t" in x:
+        return tuple(_dec(i) for i in x["t"])
+    if "l" in x:
+        return [_dec(i) for i in x["l"]]
+    if "b" in x:
+        import base64
+        return base64.b64decode(x["b"])
+    if "p" in x:
+        args, code, out, err = x["p"]
+        return subprocess.CompletedProcess(_dec(args), code, _dec(out), _dec(err))
+    raise ValueError("not a fact")
 
 
 def git(args, cwd=None, timeout=60):
