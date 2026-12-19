@@ -1,14 +1,17 @@
 // Comments on your pull request (design.md section 21): the review comments on the person's own PR, at the top of the
-// card's Decisions tab, since each needs a choice (QA 2026-12-13). It shows itself when the inbox says reviewers left comments (no polling per card), then goes through
-// them one at a time: the reviewer's words, what it is about as a behaviour (the code behind a click), and Claude's
-// proposal ready to accept. Accept (↵), Adjust in a line (e), Skip (s) and Ask (a) each move on. Threads asking the
-// same thing are one. Every fifth, and at the end: make the accepted fixes together, then "Post n replies and push",
-// which shows exactly what goes to GitHub and is the only step that sends anything.
+// card's Decisions tab, only while one needs them (shared/address.ts commentsNeed). It shows itself when the inbox says
+// reviewers left comments (no polling per card), then goes through the ones that need the person one at a time: the
+// reviewer's words, what it is about as a behaviour (the code behind a click), and Claude's proposal ready to accept.
+// Accept (↵), Adjust in a line (e), Skip (s) and Ask (a) each move on. Threads asking the same thing are one. What Flow
+// handled alone folds into one closed line, with Undo inside. Every fifth, and at the end: make the accepted fixes
+// together, then "Post n replies and push", which shows exactly what goes to GitHub and is the only step that sends
+// anything. When nothing needs the person, the section is gone and the Next panel says what Flow handled in a quiet
+// line, which opens them read-only (FlowHandledSheet).
 import { ChevronRight, ExternalLink } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import {
-  autoLine, decided, decidedLine, decisionsFor, fixCount, handledByFlow, fixesToMake, fixMessage, groupsOf, postHeld, postList, reviewersLine, threadsOf, whereOf,
-  type AddressAction, type AddressView, type ReviewThread, type ThreadGroup
+  autoLine, commentsNeed, decided, decidedLine, decisionsFor, fixCount, fixesToMake, fixMessage, groupsOf, handledLine, postHeld, postList, reviewersLine,
+  threadsOf, whereOf, type AddressAction, type AddressView, type CommentsNeed, type ReviewThread, type ThreadGroup
 } from '../../../../shared/address'
 import { couldnt } from '../../../../shared/errors'
 import { toWorking, type Working } from '../../../../shared/progress'
@@ -45,13 +48,14 @@ const MOVING_MS = 4000
 
 /** The card's address view (renderer/src/resources.ts): what was last read shows at once, on every return to the
  * tab; read when the inbox says its PR has threads waiting (and again as that number moves), and every few seconds
- * while Claude is still reading them. A failed read keeps the threads and says so quietly (Freshness). */
-function useAddress(task: string, waiting: number) {
+ * while Claude is still reading them. A failed read keeps the threads and says so quietly (Freshness). `steady`: how
+ * often it is read otherwise (the card's own counts ask for none, so the section's return to the tab reads them). */
+function useAddress(task: string, waiting: number, steady: number | null = ADDRESS_MS) {
   // What shows now (the hook below re-renders when it changes).
   const stored = address.get(task).value
   // While Claude prepares proposals, or Flow handles the comments alone, the view moves on its own.
   const moving = (stored?.preparing ?? false) || (stored?.auto?.running ?? false)
-  const st = useResource(address, task, { every: moving ? MOVING_MS : ADDRESS_MS, arg: undefined, on: waiting > 0 || Boolean(stored?.threads.length) })
+  const st = useResource(address, task, { every: moving ? MOVING_MS : steady, arg: undefined, on: waiting > 0 || Boolean(stored?.threads.length) })
   const { refresh } = st
   // The inbox's count moving while they show: read again now (the first read is the store's, when they start showing).
   const counted = useRef(waiting)
@@ -66,6 +70,32 @@ function useAddress(task: string, waiting: number) {
   return { view, setView, freshness }
 }
 
+/** What the comments on the card's PR need of the person, for the Decisions tab's count and the Next panel: the same
+ * reading the section shows itself by. Null until the comments were read once (the inbox's count stands in). */
+export function useCommentsNeed(task: string, s: TaskStatus | undefined): CommentsNeed | null {
+  const mine = useMinePr(s?.pr?.url)
+  const { view } = useAddress(task, mine?.waiting ?? 0, null)
+  return view ? commentsNeed(view) : null
+}
+
+/** Takes back what Flow decided alone on a group: a fix it made comes back out of the code, and the group waits on you. */
+function useUndo(task: string, setView: (v: AddressView) => void, setError: (e: string | null) => void, after?: () => void) {
+  const [undoing, setUndoing] = useState<string | null>(null)
+  const undo = async (g: ThreadGroup) => {
+    if (undoing) return
+    setUndoing(g.lead.key)
+    for (const t of threadsOf(g).filter((x) => x.decision?.by === 'flow')) {
+      const r = await flow().addressUndo(task, t.key)
+      if (!r.ok) return (setUndoing(null), setError(couldnt('take that back', r.error)))
+      if (r.value) setView(r.value)
+    }
+    setUndoing(null)
+    setError(null)
+    after?.()
+  }
+  return { undoing, undo: (g: ThreadGroup) => void undo(g) }
+}
+
 export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
   const mine = useMinePr(s.pr?.url)
   const { view, setView, freshness } = useAddress(task, mine?.waiting ?? 0)
@@ -74,35 +104,42 @@ export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
   const [streak, setStreak] = useState(0)
   const [fixing, setFixing] = useState<{ n: number; w: Working | null } | null>(null)
   const [answered, setAnswered] = useState<{ key: string; url: string | null; text: string; who: string }[] | null>(null)
-  const [undoing, setUndoing] = useState<string | null>(null)
+  const { undoing, undo } = useUndo(task, setView, setError, () => setStreak(0))
   const inline = useInlineAsk()
 
+  // After posting: one closed line, the replies inside.
   if (answered?.length)
     return (
-      <Section line={`Answered ${answered.length} · Waiting on the reviewer`}>
-        <div className="flex flex-col gap-2" data-testid="reviewers-answered">
-          {answered.map((a) => (
-            <div key={a.key} className="flex items-start gap-2 text-[13px]" data-testid="answered">
-              <span className="mt-0.5 flex-none text-[11px] font-medium text-ready">Answered</span>
-              <span className="min-w-0 flex-1 text-muted">To {a.who}: {a.text}</span>
-              {a.url && <Button size="sm" variant="ghost" onClick={() => openGithub(a.url!)}>On GitHub</Button>}
-            </div>
-          ))}
-        </div>
+      <Section>
+        <Fold line={`Answered ${answered.length} · Waiting on the reviewer`} testid="reviewers-answered">
+          <div className="flex flex-col gap-2">
+            {answered.map((a) => (
+              <div key={a.key} className="flex items-start gap-2 text-[13px]" data-testid="answered">
+                <span className="mt-0.5 flex-none text-[11px] font-medium text-ready">Answered</span>
+                <span className="min-w-0 flex-1 text-muted">To {a.who}: {a.text}</span>
+                {a.url && <Button size="sm" variant="ghost" onClick={() => openGithub(a.url!)}>On GitHub</Button>}
+              </div>
+            ))}
+          </div>
+        </Fold>
       </Section>
     )
-  if (!view?.threads.length) return null
+  const need = commentsNeed(view)
+  // Nothing needs the person: no section (the Next panel says what Flow handled, in a quiet line).
+  if (!view || !need.section) return null
 
   const groups = groupsOf(view)
-  const pending = groups.filter((g) => !decided(g))
+  const pending = need.needs
   const current = streak < BATCH ? pending[0] : undefined
   const working = view.auto?.running ?? false
-  // Once Flow handles the comments, "1 of 2" counts only the ones left to you, not the ones it settled alone.
-  const yours = view.auto ? groups.filter((g) => !(decided(g) && g.lead.decision?.by === 'flow')) : groups
+  // "1 of 2" counts only the ones that are yours, not the ones Flow settled alone.
+  const yours = groups.filter((g) => !(decided(g) && g.lead.decision?.by === 'flow'))
   // Why Flow's last round did not finish its work: it waits for your own edits, failed, or stopped.
   const autoReason = view.auto && !working && view.auto.status !== 'done' ? view.auto.reason : null
   const toMake = fixesToMake(view)
   const posts = postList(view)
+  // The section's line says what is yours: what Flow settled alone is the closed line under it.
+  const own = { ...view, threads: view.threads.filter((t) => t.decision?.by !== 'flow') }
 
   const decide = async (g: ThreadGroup, act: AddressAction, reply?: string) => {
     let last: AddressView | null = null
@@ -116,20 +153,6 @@ export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
     setStreak((n) => n + 1)
     // A skipped thread stops counting on the board's badge (until the reviewer writes again there).
     if (act === 'skip') refreshInbox()
-  }
-
-  // Takes back what Flow decided alone on a group: a fix it made comes back out of the code, and the group waits on you.
-  const undo = async (g: ThreadGroup) => {
-    if (undoing) return
-    setUndoing(g.lead.key)
-    for (const t of threadsOf(g).filter((x) => x.decision?.by === 'flow')) {
-      const r = await flow().addressUndo(task, t.key)
-      if (!r.ok) return (setUndoing(null), setError(couldnt('take that back', r.error)))
-      if (r.value) setView(r.value)
-    }
-    setUndoing(null)
-    setError(null)
-    setStreak(0)
   }
 
   const makeFixes = async () => {
@@ -156,27 +179,22 @@ export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
   }
 
   return (
-    <Section line={autoLine(view) ?? `${reviewersLine(view)}${view.preparing ? ' · Flow is reading them' : ' · Flow has a proposal for each'}`}
+    <Section line={autoLine(view) ?? `${reviewersLine(own)}${view.preparing ? ' · Flow is reading them' : ' · Flow has a proposal for each'}`}
       freshness={<Freshness {...freshness} couldnt="Couldn't check for new comments just now" />}>
       <div className="flex flex-col gap-3" data-testid="reviewers-said">
         {error && <div className="text-[12px] text-failed" data-testid="reviewers-error">{error}</div>}
         {autoReason && <div className="text-[12px] text-muted" data-testid="auto-reason">{autoReason}</div>}
-        {working ? (
-          <div className="flex flex-col gap-1.5" data-testid="auto-working">
-            <div className="text-[12px] text-muted">You can leave this. Flow tells you when it's done, and nothing goes to GitHub until you post.</div>
-            <Skeleton className="h-10" />
-          </div>
-        ) : current ? (<>
-          <Thread key={current.lead.key} g={current} at={yours.indexOf(current) + 1} of={yours.length} task={task} me={toPrDetails(s.pr)?.author?.login ?? null}
+        {current ? (<>
+          <Thread key={current.lead.key} g={current} at={yours.findIndex((g) => g.lead.key === current.lead.key) + 1} of={yours.length} task={task} me={toPrDetails(s.pr)?.author?.login ?? null}
             onDecide={decide} onView={setView} onError={setError}
             onAsk={(el) => inline?.open(el, {
               key: `pr:${current.lead.id}`, task, suggestions: ['Is the reviewer right?', 'What would the fix change?', 'Say the reply differently'],
               quote: { text: `${who(current.lead)} on ${whereOf(current.lead)}: “${said(current.lead)}”`, where: 'Reviewers said', about: null, item: null }
             })} />
-          <FlowHandled groups={handledByFlow(view)} undoing={undoing} onUndo={(g) => void undo(g)} />
+          <FlowHandled groups={need.handled} undoing={undoing} onUndo={undo} fold />
         </>) : (
-          <Summary view={view} groups={groups} more={pending.length} fixing={fixing} toMake={fixCount(toMake)} posts={posts.length}
-            onMore={() => setStreak(0)} onFix={() => void makeFixes()} task={task} undoing={undoing} onUndo={(g) => void undo(g)}
+          <Summary view={view} groups={yours} more={pending.length} fixing={fixing} toMake={fixCount(toMake)} posts={posts.length}
+            onMore={() => setStreak(0)} onFix={() => void makeFixes()} task={task} handled={<FlowHandled groups={need.handled} undoing={undoing} onUndo={undo} fold />}
             onPosted={(done) => {
               const byKey = new Map(view.threads.map((t) => [t.key, t]))
               setAnswered(done.map((p) => ({ ...p, who: who(byKey.get(p.key)!) })))
@@ -190,7 +208,7 @@ export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
 }
 
 /** Where the comments sit on the Decisions tab: a heading, what they are in a line, then the threads. */
-function Section({ line, freshness, children }: { line: string; freshness?: ReactNode; children: ReactNode }) {
+function Section({ line, freshness, children }: { line?: string; freshness?: ReactNode; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-2" data-testid="reviewers-section">
       <div className="flex items-baseline gap-2">
@@ -198,7 +216,7 @@ function Section({ line, freshness, children }: { line: string; freshness?: Reac
         {freshness}
       </div>
       <div className="flex flex-col gap-3 rounded-[10px] border border-border bg-surface p-4" data-testid="needs-item" data-needs="reviewers">
-        <div className="text-[13px] text-muted" data-testid="reviewers-line">{line}</div>
+        {line && <div className="text-[13px] text-muted" data-testid="reviewers-line">{line}</div>}
         {children}
       </div>
     </section>
@@ -361,37 +379,103 @@ function UndoButton({ g, undoing, onUndo }: { g: ThreadGroup; undoing: string | 
   )
 }
 
-/** Under the comments that need you: what Flow settled alone, each with what it changed or its reply, and Undo. */
-function FlowHandled({ groups, undoing, onUndo }: { groups: ThreadGroup[]; undoing: string | null; onUndo: (g: ThreadGroup) => void }) {
-  if (!groups.length) return null
+/** One closed line ("Flow handled 6 · Show") that opens what is under it. */
+function Fold({ line, testid, children }: { line: string; testid: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
   return (
-    <div className="flex flex-col gap-1.5" data-testid="flow-handled">
-      <div className="text-[12px] font-medium text-muted">Flow handled these alone</div>
-      <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-surface">
+    <div className="flex flex-col gap-1.5" data-testid={testid}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} data-testid="fold-toggle"
+        className="inline-flex cursor-pointer items-center gap-1 self-start rounded text-[12px] text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+        <ChevronRight className={cn('size-3 transition-transform duration-150', open && 'rotate-90')} aria-hidden />
+        {line} · {open ? 'Hide' : 'Show'}
+      </button>
+      {open && children}
+    </div>
+  )
+}
+
+/** What Flow settled alone, each with what it changed or its reply, and Undo: folded into one closed line under the
+ * comments that need you (`fold`), or listed open in the sheet the Next panel's quiet line opens. */
+function FlowHandled({ groups, undoing, onUndo, fold }: { groups: ThreadGroup[]; undoing: string | null; onUndo: (g: ThreadGroup) => void; fold?: boolean }) {
+  if (!groups.length) return null
+  const n = groups.reduce((k, g) => k + threadsOf(g).length, 0)
+  const list = (
+    <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-surface" data-testid="flow-handled-list">
         {groups.map((g) => {
           const d = g.lead.decision!
           return (
             <div key={g.lead.key} className="flex items-start gap-2 px-3 py-2 text-[13px]" data-testid="flow-handled-item" data-action={d.decision}>
               <span className="w-10 flex-none text-[12px] font-medium text-muted">{DECISION_WORD[d.decision]}</span>
               <div className="min-w-0 flex-1">
-                <div className="truncate">{g.lead.proposal?.about || said(g.lead)}</div>
+                <div className="flex min-w-0 gap-1">
+                  <span className="truncate">{g.lead.proposal?.about || said(g.lead)}</span>
+                  {g.also.length > 0 && <span className="flex-none text-muted">· {plural(threadsOf(g).length, 'comment')}</span>}
+                </div>
                 <div className="mt-0.5 text-[12px] text-muted">{d.decision === 'fix' && g.lead.proposal?.change ? g.lead.proposal.change : g.lead.reply ? `“${g.lead.reply}”` : g.lead.proposal?.brief || 'Nothing to change or say.'}</div>
               </div>
               <UndoButton g={g} undoing={undoing} onUndo={onUndo} />
             </div>
           )
         })}
+    </div>
+  )
+  return fold ? <Fold line={`Flow handled ${n}`} testid="flow-handled">{list}</Fold> : list
+}
+
+/**
+ * The Next panel's "Flow handled 6 comments on the PR · Show" (no comment needs the person): what Flow settled alone,
+ * read-only, with Undo still there; and Post, since nothing goes to GitHub until the person posts. Closes by itself
+ * once nothing is left that Flow handled.
+ */
+export function FlowHandledSheet({ task, onClose }: { task: string; onClose: () => void }) {
+  const stored = address.get(task).value ?? null
+  const setView = useCallback((v: AddressView) => address.seed(task, v, { own: true }), [task])
+  const [error, setError] = useState<string | null>(null)
+  const [posting, setPosting] = useState(false)
+  const { undoing, undo } = useUndo(task, setView, setError)
+  useEscape(() => !posting && !undoing && onClose())
+  const need = commentsNeed(stored)
+  const posts = stored ? postList(stored) : []
+  useEffect(() => {
+    if (!need.handled.length) onClose()
+  }, [need.handled.length, onClose])
+  if (!stored || !need.handled.length) return null
+  const title = handledLine(need.handledComments)
+  return (
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !undoing && onClose()}>
+      <div role="dialog" aria-modal="true" aria-label={title} className="dialog w-[560px] max-w-[calc(100vw-32px)]" data-testid="flow-handled-sheet">
+        <h2 className="m-0 text-[15px] font-semibold">{title}</h2>
+        <div className="flex max-h-[55vh] flex-col gap-2 overflow-auto">
+          <FlowHandled groups={need.handled} undoing={undoing} onUndo={undo} />
+          {error && <div className="text-[12px] text-failed" data-testid="reviewers-error">{error}</div>}
+        </div>
+        <div className="flex items-center justify-end gap-2">
+          <span className="flex-1 text-[12px] text-muted">{posts.length ? 'Nothing goes to GitHub until you post.' : ''}</span>
+          <Button variant="ghost" onClick={onClose} data-testid="flow-handled-close">Close</Button>
+          {posts.length > 0 && (
+            <Button variant="default" disabled={Boolean(postHeld(stored, 0)) || Boolean(undoing)} onClick={() => setPosting(true)} data-testid="post-replies">
+              Post {plural(posts.length, 'reply', 'replies')} and push
+            </Button>
+          )}
+        </div>
       </div>
+      {posting && <PostSheet view={stored} task={task} onCancel={() => setPosting(false)} onError={setError}
+        onPosted={() => {
+          setPosting(false)
+          refreshInbox()
+          void readAddressFresh(task)
+          onClose()
+        }} />}
     </div>
   )
 }
 
 /** The batch so far: what was decided, the fixes to make (with their progress), then what changed and Post. */
-function Summary({ view, groups, more, fixing, toMake, posts, task, undoing, onUndo, onMore, onFix, onPosted, onError }: {
+function Summary({ view, groups, more, fixing, toMake, posts, task, handled, onMore, onFix, onPosted, onError }: {
   view: AddressView
+  /** The person's own groups (what Flow settled alone is `handled`, folded). */
   groups: ThreadGroup[]
-  undoing: string | null
-  onUndo: (g: ThreadGroup) => void
+  handled: ReactNode
   more: number
   fixing: { n: number; w: Working | null } | null
   toMake: number
@@ -419,11 +503,11 @@ function Summary({ view, groups, more, fixing, toMake, posts, task, undoing, onU
                 {g.lead.reply && <div className="mt-0.5 text-[12px] text-muted">“{g.lead.reply}”</div>}
               </div>
               {d.decision === 'fix' && <span className="flex-none text-[11px] text-muted">{d.status === 'applied' ? 'Made' : 'To make'}</span>}
-              {d.by === 'flow' && <UndoButton g={g} undoing={undoing} onUndo={onUndo} />}
             </div>
           )
         })}
       </div>
+      {handled}
 
       {changed.length > 0 && (
         <div data-testid="what-changed">

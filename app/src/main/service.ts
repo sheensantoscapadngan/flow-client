@@ -436,7 +436,8 @@ export class ServiceSource implements DataSource {
     // Show it working shows these behaviours in the app (`show`), writing a test for each one that has none there.
     // A change of direction left for a new card, or made here: only the one decision named (`decision`).
     const body = action === 'test' && opts.show?.length ? { show: opts.show } : action === 'test' && opts.only?.length ? { only: opts.only }
-      : (action === 'change-new-card' || action === 'change-here') && opts.decision ? { decision: opts.decision } : {}
+      : (action === 'change-new-card' || action === 'change-here') && opts.decision ? { decision: opts.decision }
+      : opts.anyway ? { args: ['--anyway'] } : {}
     await this.json(`${this.t(name)}/actions/${path}`, { method: 'POST', body: JSON.stringify(body) })
   }
 

@@ -827,6 +827,8 @@ export interface ActionOptions {
   show?: string[]
   /** change-new-card, change-here: only this change of direction (a decision's id), never every one held. */
   decision?: string
+  /** finish, pr, pr-now: go on with what is built although the plan has changes not approved (`--anyway`). */
+  anyway?: boolean
 }
 
 /** A new card: a description in the person's words, or a ticket ref (an ID or a link) a connected source reads. */

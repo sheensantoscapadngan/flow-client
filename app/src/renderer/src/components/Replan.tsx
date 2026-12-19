@@ -2,11 +2,12 @@
 // plan is open again, on every tab, with Done changing and Cancel; and the places to start, over the chat's box, until
 // the plan changes. shared/replan.ts decides what they say.
 import { PencilLine } from 'lucide-react'
-import { replanStarts, REPLAN_TITLE } from '../../../shared/replan'
+import { PLAN_ASK_BODY, PLAN_ASK_TITLE, replanStarts, REPLAN_TITLE } from '../../../shared/replan'
 import type { NextAct, NextView } from '../../../shared/stages'
 import type { TaskStatus } from '../../../shared/types'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
+import { useEscape } from '../ui/escape'
 import { actKey } from './Next'
 
 /**
@@ -74,6 +75,27 @@ export function ReplanStarts({ s, onPick }: { s: TaskStatus; onPick: (message: s
           {x.label}
         </button>
       ))}
+    </div>
+  )
+}
+
+/**
+ * Finishing or opening the PR while the plan has changes not approved: asked once, never refused (bin/flow
+ * ask_while_replanning). Open it anyway goes on with what's built; Approve the plan first approves the new plan, as Done
+ * changing does. Escape or a click outside asks nothing.
+ */
+export function PlanUnapprovedAsk({ onAnyway, onApprove, onCancel }: { onAnyway: () => void; onApprove: () => void; onCancel: () => void }) {
+  useEscape(onCancel)
+  return (
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+      <div role="alertdialog" aria-modal="true" aria-label={PLAN_ASK_TITLE} className="dialog w-[440px] max-w-[calc(100vw-32px)]" data-testid="plan-unapproved">
+        <h2 className="m-0 text-[15px] font-semibold">{PLAN_ASK_TITLE}</h2>
+        <div className="text-[13px] text-muted">{PLAN_ASK_BODY}</div>
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={onApprove} data-testid="plan-unapproved-approve">Approve the plan first</Button>
+          <Button variant="default" autoFocus onClick={onAnyway} data-testid="plan-unapproved-anyway">Open it anyway</Button>
+        </div>
+      </div>
     </div>
   )
 }

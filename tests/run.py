@@ -9764,7 +9764,11 @@ def update_base_test():
     merge = e.git("rev-parse", "HEAD")
     check(e.state("TEST-7")["merge_checks"].get(merge, {}).get("status") == "done",
           "the merge check ran on the resolved merge")
-    check("waiting for you" in e.flow("update-base", expect=1), "a second update waits until this one is pushed or undone")
+    out = e.flow("update-base", expect=1)
+    check("is waiting for you" in out and "`flow update-base --push`" in out and "`flow update-base --undo`" in out
+          and 'flow-reason: {"code": "ask.update_waiting"' in out and e.git("rev-parse", "HEAD") == merge,
+          "a second update asks for this one's Push or Undo first, with both commands, its reason the app's Push it "
+          "and Undo it (%s)" % out.strip()[-200:])
     out = e.flow("update-base", "--push")
     pushed = subprocess.run(["git", "rev-parse", "refs/heads/TEST-7"], cwd=remote, capture_output=True, text=True).stdout.strip()
     check(pushed == merge and e.state("TEST-7")["update_base"]["state"] == "done"

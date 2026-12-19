@@ -70,11 +70,11 @@ ACTIONS = {"approve": ["approve"], "run": ["run"], "test": ["test"], "finish": [
 # Drafting and posting a review's comments, which run beside whatever else runs on the card.
 COMMENT_ACTIONS = ("draft-comments", "post-comments")
 ACTION_ARGS = ("--skip-plan-review", "--again", "--accept-findings", "--no-run", "--light", "--no-test", "--force",
-               "--redraft", "--on-triaged-commit")
+               "--redraft", "--on-triaged-commit", "--anyway")
 # The flags an action takes when it takes fewer than ACTION_ARGS: the rest are dropped, as unknown ones are.
 ACTION_ONLY_ARGS = {"merge-check": ("--again",), "reopen-plan": (), "keep-plan": (), "revise-plan": (), "update-base": (),
                     "change-match": (), "change-undo": (), "change-here": (), "change-new-card": (),
-                    "update-base-push": (), "update-base-undo": (), "run-code": (), "pr-now": ()}
+                    "update-base-push": (), "update-base-undo": (), "run-code": (), "pr-now": ("--anyway",)}
 # One merge to check (`merge` in the body of merge-check): a commit by its hash, never a ref or an option.
 MERGE_SHA = re.compile(r"^[0-9a-f]{7,40}$")
 # A test scenario by its id: the plan's T3, a pass's X1, a case the person added H1.
@@ -931,9 +931,8 @@ class Api:
         if what not in ("turn", "done"):
             raise ApiError(404, "no such endpoint")
         wt = self.worktree(d)
-        if what == "turn" and chat.get("closed"):
-            raise ApiError(409, "this chat is closed; reopen it to carry on", "closed")
-        # A message sent while the chat still answers waits for that reply, said once in its stream; Done discussing
+        # A message to a closed chat reopens it and is sent (bin/flow chat_turn). A message sent while the chat still
+        # answers waits for that reply, said once in its stream; Done discussing
         # waits for a check of the edits already running. A turn that finds the code taken answers reading only
         # (bin/flow chat_turn), so the person is never turned away.
         if what == "done":
@@ -1058,9 +1057,8 @@ class Api:
                                       timeout=300)
         if what != "turn":
             raise ApiError(404, "no such endpoint")
-        # A message sent while the chat still answers waits for that reply, said once in its stream.
-        if flowchats.repo_load(self.work, cid).get("closed"):
-            raise ApiError(409, "this chat is closed; reopen it to carry on", "closed")
+        # A message sent while the chat still answers waits for that reply, said once in its stream; one to a closed
+        # chat reopens it and is sent (bin/flow repo_chat_turn).
         attached = self.turn_attachments(d, body)
         msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
         args = ["repo-chat", cid, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) \

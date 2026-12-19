@@ -3234,9 +3234,25 @@ docs/shapes-review-inbox.md). There is no polling per card. When reviewers leave
 includes it. Changes requested with no open thread shows **Changes requested**. A thread you skip stops counting
 there until the reviewer writes in it again.
 
-**One thread at a time.** Each comment needs a choice, so they are first on the card's Decisions tab, as "Comments
-on your pull request" (QA 2026-12-13; the `toDecide` slot, `components/address/ReviewersSaid.tsx`). It appears on a
-card with no walkthrough too. Under it, "Latest comments on your pull request": what others last said on the PR's
+**Only when it needs you (0.4.3).** One reading of what the comments need, shared/address.ts `commentsNeed`, drives
+the section, the Decisions tab's count and the Next panel, so none says a number another does not. A comment needs the
+person while its thread waits on their decision (while Flow's own round runs, only one it already left to them); the
+section also stays while a batch they decided themselves has a fix to make or a reply to post.
+- **Some need you:** only those show, one at a time; the Next panel's "N new comments on your pull request" and the
+  Decisions tab's count are those comments. What Flow handled by itself folds into one closed line under them, "Flow
+  handled 6 · Show", with each one's change or reply and Undo inside.
+- **None needs you** (Flow handled them all, or every one is decided and answered): the section is gone from
+  Decisions, and the Next panel has one quiet line, "Flow handled 6 comments on the PR · Show", which opens them
+  read-only (`FlowHandledSheet`): Undo still there, and Post n replies and push, since nothing goes to GitHub until
+  the person posts. Undo puts that comment back in the section, needing them.
+- **After posting:** one closed line, "Answered 3 · Waiting on the reviewer · Show", the replies inside.
+
+The board's chip still counts what GitHub has waiting on the author (the inbox's `mine`), Flow's unposted replies
+included.
+
+**One thread at a time.** Each comment that needs a choice is first on the card's Decisions tab, as "Comments on your
+pull request" (QA 2026-12-13; the `toDecide` slot, `components/address/ReviewersSaid.tsx`). It appears on a card with
+no walkthrough too. Under it, "Latest comments on your pull request": what others last said on the PR's
 conversation, not on a line of code, each with Open and "All N on GitHub" (the Pull request tab's until 2026-12-18,
 section 15). They ask nothing, so they have no proposal and no count. A line says who commented and that Claude has a proposal for each, or that Claude is
 still reading them, and the threads follow, one at a time, the first taking the keys:
@@ -3262,8 +3278,8 @@ again), **Skip** (s), and **Ask** (a: the card's floating Ask, thread `pr:<threa
   user.name "Your Name"`, `gh auth login`) and can't post. Flow never sets an identity or signs in for you. Cancel
   sends nothing.
 - Replies never @-mention anyone, unless you typed the mention in an adjustment.
-- After posting, the row reads **Answered 3 · Waiting on the reviewer**, and the inbox refreshes, so the tile's chip
-  goes.
+- After posting, the row folds into **Answered 3 · Waiting on the reviewer · Show**, and the inbox refreshes, so the
+  tile's chip goes.
 
 **Engine.** `GET /api/tasks/<id>/address` (`flow address --threads --json`, and `--prepare` in the background for
 proposals not written yet); `POST .../address/threads/<key>` `{action, reply, note, applied}`; `POST
@@ -3290,7 +3306,9 @@ with the code at the thread's line when it was drafted beside it (`<brief>.seen.
   gave (Adjust) is never replaced by the decision's reply.
 
 Demo data: `FLOW_APP_DEMO_REVIEWERS=1` (four threads on "Show reports in the viewer's timezone"), `=signed-out` (the
-same, with gh signed out), `=decided` (a fifth thread restating a finding you dropped; docs/ux/reviewers-decided-*.png).
+same, with gh signed out), `=decided` (a fifth thread restating a finding you dropped; docs/ux/reviewers-decided-*.png),
+`=auto` (Flow handled three alone, one needs you; reviewers-auto-*.png), `=handled` (Flow handled all four: the quiet
+line and its sheet; reviewers-handled-*.png).
 Tests: `tests/run.py` address_app_test, thread_match_test, `tests/inbox_test.py`,
 `app/tests/unit/address.test.ts`, `app/tests/e2e/reviewers.spec.mts`. Shots: `docs/ux/reviewers-*-{light,dark}.png`.
 
@@ -3787,8 +3805,21 @@ by itself: the plan's conversation refuses it (`flow plan` says to reopen first;
   once (QA fresh P9).
 - **Reopening** (`flow plan --reopen`, the API action `reopen-plan`) keeps the approved plan and opens it to change
   (`status.replan.open`, and `changed` once plan.md differs from it). Nothing built is touched: the code, the test
-  report, the evidence and every build stage stay as they were (tests/replan_test.py checks it). Building, testing,
-  discussing and finishing refuse while it is open.
+  report, the evidence and every build stage stay as they were (tests/replan_test.py checks it). While it is open
+  (0.4.3: no block that is not about being busy):
+  - **Discussing and the test pass just work**, on the code already built: the test pass covers the plan the code
+    was built on, the approved one Flow keeps beside the new one (bin/flow `built_plan`). Only building waits for
+    the new plan's approval, since it builds a plan.
+  - **Finishing and opening the PR ask once** when the plan has changes not approved yet (`replan.changed`; bin/flow
+    `ask_while_replanning`): the engine answers with the reason `ask.plan_unapproved` (lib/flowreasons.json, field
+    `command`), and the app shows one prompt before it sends anything, "The plan has changes you haven't approved.
+    Open the PR with what's built?", with **Open it anyway** (`--anyway`: `flow finish`, `flow pr` and `flow pr
+    --now` go on with what's built, and Open the PR now's description is written from the plan the code was built
+    on) and **Approve the plan first** (Done changing's `flow approve`). Escape asks nothing. In the terminal the
+    same command prints the reason with both commands to run. Open the PR now is offered while the plan is open
+    too. With the plan open and nothing changed yet, they just go on. Shown in components/Replan.tsx
+    `PlanUnapprovedAsk`, decided by shared/replan.ts `asksFirst`; tests/replan_test.py, app/tests/e2e/plan-ask.spec
+    (FLOW_APP_DEMO_PR_NOW=replan), docs/ux/plan-ask-prompt-*.png.
 - **It reads as an adjustment, not starting over;** the stepper once went back to its first step. The stepper
   keeps what was done ticked, quieter, with a "Changing" pill on Planning; a tick's tooltip says Flow redoes only the
   parts the change touches (shared/replan.ts `changingSteps`). The board still files the card under Planning.
@@ -4839,6 +4870,12 @@ for Flow's step: the chat offers "Bring this change up to date with main?" with 
 `update_base`, quoting their words), and Update runs the same command. The wording is the intent; Flow still merges
 unless the repository's settings say rebase.
 
+**While the last update waits for the person** (0.4.3), asking for another never shows a refusal: the chat's offer
+reads "The last update from main is waiting for you", what Flow did, and **Push it** (Keep it, with no PR yet) and
+**Undo it** in place of Update (shared/base.ts `updateWaiting`); Undo asks once, then Update is offered again in the
+same place. `flow update-base` in the terminal answers with the reason `ask.update_waiting` and both commands to run
+(`flow update-base --push`, `flow update-base --undo`). Shot: `docs/ux/update-base-chat-waiting-*.png`.
+
 Code: `lib/flowupdate.py` (fetch, compare, merge or rebase, push, undo, the status's `base`), `bin/flow`
 (`cmd_update_base`, `update_one`, `resolve_conflicts`, `base_update_stop`), `lib/flowapi.py` (actions `update-base`,
 `update-base-push`, `update-base-undo`; `base_fetch_later`), `skills/implement-plan` (mode resolve-conflicts),
@@ -5664,9 +5701,18 @@ note saying so.
   queue files and `started_test`; `CHAT_BUSY`, `REPAIR_WAIT_S`, the stack-setup and PR-now bounded waits; `card_busy`,
   `lock_holder`, `acquire_lock`. A run of the person's own terminal (Try) still answers 409 while their previous
   command there runs: that is one terminal, not the card.
+- **Also gone: the last blocks that were not about being busy** (0.4.3, approved by the person). While the plan is
+  open to change, discussing and the test pass just work on the code built, and finishing and opening the PR ask once
+  instead of refusing (`ask.plan_unapproved`, Open it anyway or Approve the plan first; section 25). An update from
+  the base branch waiting for the person shows Push it and Undo it where a second update would have been refused
+  (`ask.update_waiting`; section 36). Sending to a closed chat, on a card or about repositories, reopens it and
+  sends, in the engine (bin/flow `chat_turn`, `repo_chat_turn`); the 409 is gone, and the closed chat's box says
+  "This chat is closed. Sending a message reopens it." Earlier discussion, What Flow did and the approved Plan chat
+  stay read-only: they are records, not closed chats. Reasons whose code starts `ask.` say what to ask the person
+  first; the terminal prints both ways on.
 
 Tests: `tests/norefuse_test.py` (matrix: what runs together and what waits, from the resources; guard: no way left
-to refuse for being busy; proof: the real engine with stand-in agents: a test pass beside a review's write-up, a
+to refuse for being busy, nor the three blocks above; proof: the real engine with stand-in agents: a test pass beside a review's write-up, a
 test pass waiting on a review's test pass and starting when it ends, deciding during a discussion turn, Go ahead
 during a review's write-up), `tests/res_test.py`, `tests/notes_merge_test.py`, `tests/owner_test.py`.
 

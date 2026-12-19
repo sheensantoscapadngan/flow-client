@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  autoLine, decidedLine, decisionsFor, handledByFlow, fixesToMake, fixMessage, groupsOf, postHeld, postList, reviewersChip, reviewersLine, toAddress, toPosted, whereOf
+  autoLine, commentsNeed, decidedLine, decisionsFor, handledByFlow, handledLine, fixesToMake, fixMessage, groupsOf, postHeld, postList, reviewersChip, reviewersLine, toAddress, toPosted, whereOf
 } from '../../src/shared/address'
 import { mineFor, toInbox } from '../../src/shared/inbox'
 
@@ -102,8 +102,34 @@ describe('Reviewers said', () => {
     // Only "flow" counts as Flow's: anything else is the person's own decision.
     expect(v.threads[3].decision?.by).toBeNull()
     expect(handledByFlow(v).map((g) => g.lead.key)).toEqual(['PRRT_1-100'])
-    expect(autoLine(v)).toBe('Handled 1 · 1 needs you')
-    expect(autoLine(toAddress(raw([thread(1, { decision: flowFix })], { auto: { status: 'done', running: false } })))).toBe('Handled 1 · 0 need you')
+    expect(autoLine(v)).toBeNull()
+  })
+
+  it('needs the person only for what waits on their decision, or their own batch still to make or post', () => {
+    const flowFix = { decision: 'fix', status: 'applied', note: 'Flow decided alone', by: 'flow' }
+    const flowReply = { decision: 'reply', note: 'Flow decided alone', by: 'flow' }
+    const same = (lead: number) => ({ proposal: { action: 'fix', about: 'a', change: 'c', reply: 'r', brief: 'b', same_as: `PRRT_${lead}-${lead}00` } })
+    // Two groups need you (one of two comments asking the same thing), one Flow settled alone.
+    const some = commentsNeed(toAddress(raw([thread(1), thread(2, same(1)), thread(3), thread(4, { decision: flowFix, reply: 'r' })],
+      { waiting: ['PRRT_4-400'], auto: { status: 'done', running: false } })))
+    expect(some.needs.map((g) => g.lead.key)).toEqual(['PRRT_1-100', 'PRRT_3-300'])
+    expect([some.comments, some.handledComments, some.section]).toEqual([3, 1, true])
+    // Every comment handled by Flow, its replies waiting to post: nothing needs you, so no section; one quiet line.
+    const all = commentsNeed(toAddress(raw([thread(1, { decision: flowFix, reply: 'r1' }), thread(2, { decision: flowReply, reply: 'r2' })],
+      { waiting: ['PRRT_1-100', 'PRRT_2-200'], auto: { status: 'done', running: false } })))
+    expect([all.comments, all.handledComments, all.section]).toEqual([0, 2, false])
+    expect(handledLine(all.handledComments)).toBe('Flow handled 2 comments on the PR')
+    expect(handledLine(1)).toBe('Flow handled 1 comment on the PR')
+    // Your own decisions with a reply still to post keep the section (the batch's Post); skipped ones do not.
+    const mine = { decision: 'reply', note: 'decided in the app' }
+    expect(commentsNeed(toAddress(raw([thread(1, { decision: mine, reply: 'r' })], { waiting: ['PRRT_1-100'] }))).section).toBe(true)
+    expect(commentsNeed(toAddress(raw([thread(1, { decision: { decision: 'skip', note: 'x' } })]))).section).toBe(false)
+    // A fix you decided and not made yet keeps it too.
+    expect(commentsNeed(toAddress(raw([thread(1, { decision: { decision: 'fix', status: 'decided', note: 'x' }, reply: 'r' })]))).section).toBe(true)
+    // While Flow's round runs, only what it already left to you needs you.
+    const running = commentsNeed(toAddress(raw([thread(1), thread(2, { needs_you: 'Asks why' })], { auto: { status: 'reading', running: true } })))
+    expect(running.needs.map((g) => g.lead.key)).toEqual(['PRRT_2-200'])
+    expect(commentsNeed(null)).toEqual({ needs: [], comments: 0, handled: [], handledComments: 0, section: false })
   })
 
   it('says the round\'s step while it runs, and nothing before the first round', () => {

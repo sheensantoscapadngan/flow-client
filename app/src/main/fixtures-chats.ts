@@ -231,7 +231,8 @@ export class DemoChats {
     const id = session.slice('chat:'.length)
     const c = (this.cards.get(task) ?? []).find((x) => x.id === id)
     if (!c) throw new Error(`no chat ${id} on ${task}`)
-    if (c.closed) throw new Error('this chat is closed; reopen it to keep talking')
+    // Sending to a closed chat reopens it (bin/flow chat_turn).
+    c.closed = false
     const other = this.editing.get(task)
     if (edits && other && other !== session) throw new Error('another chat on this change is working; try again when it finishes')
     if (edits) this.editing.set(task, session)
@@ -335,7 +336,8 @@ export class DemoChats {
   /** The chat's turn, streamed; the stream ends with a proposal when the talk has landed on something to build. */
   async repoTurn(id: string, message: string, push: (l: StreamLine) => void, stopped: () => boolean): Promise<void> {
     const c = this.repo(id)
-    if (c.closed) throw new Error('this chat is closed; reopen it to keep talking')
+    // Sending to a closed chat reopens it (bin/flow repo_chat_turn).
+    c.closed = false
     const keep = (l: StreamLine) => (c.lines.push(l), push(l))
     if (!c.turns && c.title === NEW_CHAT_TITLE) c.title = titleFrom(message)
     c.running = true

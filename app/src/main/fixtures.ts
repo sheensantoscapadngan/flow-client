@@ -1172,10 +1172,10 @@ export class FixtureSource implements DataSource {
       this.retests.clear(c.name)
     }
     if (c.kind === 'review') return this.reviewAction(c, action, opts)
-    if (this.chatDemo.action(name, action, this.status(c))) return
+    if (this.chatDemo.action(name, action, this.status(c), opts?.anyway)) return
     if (this.changeDemo.action(name, action, opts?.decision)) return
     if (this.baseDemo.action(name, action, this.status(c))) return
-    if (this.prNowDemo.action(name, action)) return
+    if (this.prNowDemo.action(name, action, opts?.anyway)) return
     // Revise the plan with the answers to the plan review's findings, then Approve plan (fixtures-planreview.ts).
     if (action === 'revise-plan') {
       if (!this.planReview.revise(name)) throw new Error('there are no answers to the plan review to revise the plan with')

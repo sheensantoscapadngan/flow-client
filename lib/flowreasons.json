@@ -58,9 +58,11 @@
   "not_needed.running": {"fields": ["what"], "terminal": "Already running: {what}."},
   "not_needed.saved": {"fields": ["what"], "terminal": "Already saved: it starts when {what} finishes."},
 
-  "failed.untrusted_code": {"fields": [], "terminal": "Flow runs this pull request's code only once you choose Run their code."},
+  "ask.plan_unapproved": {"fields": ["command"], "terminal": "The plan has changes you haven't approved. To go on with what's built, run `flow {command} --anyway`; to approve the plan first, run `flow approve`."},
+  "ask.update_waiting": {"fields": [], "terminal": "The last update from the base branch is waiting for you. Push it with `flow update-base --push`, or undo it with `flow update-base --undo`."},
+
+  "failed.untrusted_code":{"fields": [], "terminal": "Flow runs this pull request's code only once you choose Run their code."},
   "failed.worktree_gone": {"fields": [], "terminal": "The change's folder is gone; reopen the card first."},
-  "failed.closed_chat": {"fields": [], "terminal": "That chat is closed; reopen it first."},
   "failed.no_browser": {"fields": [], "terminal": "Flow's browser isn't running; start it first."},
   "failed.not_replayable": {"fields": [], "terminal": "That test can't be replayed."},
   "failed.too_many": {"fields": ["of"], "terminal": "Too many are already waiting on this card."},

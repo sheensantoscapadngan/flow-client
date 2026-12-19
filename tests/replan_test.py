@@ -155,10 +155,18 @@ def cli_test():
           and {f: open(os.path.join(worktree, f)).read() for f in code} == code
           and (report is None or open(os.path.join(task, "test-report.md")).read() == report),
           "reopening keeps the built code, the test report and every build stage as they were: only the plan opens")
-    for cmd, what in ((("run",), "the current plan.md is not approved"), (("test",), "the test pass waits"),
-                      (("finish",), "finishing waits"), (("discuss", "--turn", "--message", "hi"), "discussing the change waits")):
-        r = e.run(*cmd, expect=1)
-        check(what in r.stderr, "`flow %s` waits while the plan is open (%s)" % (cmd[0], r.stderr.strip()[-120:]))
+    r = e.run("run", expect=1)
+    check("the current plan.md is not approved" in r.stderr, "`flow run` builds only an approved plan (%s)"
+          % r.stderr.strip()[-120:])
+    # Discussing and the test pass just work while the plan is open, on the code already built (0.4.3).
+    tests = e.n("test")
+    e.run("test")
+    check(e.n("test") == tests + 1 and os.path.join(task, "replan", "plan.md") in open(e.count + "/test-last-prompt").read(),
+          "the test pass runs while the plan is open, on the plan the code was built on")
+    r = e.run("discuss", "--turn", "--message", "hi")
+    check(r.returncode == 0 and "open to change" not in r.stderr, "discussing the change goes on while the plan is open")
+    # What the discussion edited is the code Cancel must leave as it is.
+    code = {f: open(os.path.join(worktree, f)).read() for f in code}
 
     e.run("plan", "--turn", "--message", "make an empty list an error", env={"FAKE_PLAN_CHANGE": "An empty list is an error.", "FAKE_PLAN_ANSWER": "yes"})
     prompts = [json.loads(x) for x in open(e.count + "/plan-turn-prompts")]
@@ -171,6 +179,22 @@ def cli_test():
           and open(os.path.join(task, "replan", "plan.md")).read() == approved_plan
           and e.json("status", "--json")["replan"]["changed"] is True,
           "the plan changed, and the approved one is kept beside it")
+    # Finishing and opening the PR ask once, never refuse: the reason the app shows as its prompt, and in the terminal
+    # both commands to run. --anyway goes past it, on with what is built.
+    for cmd, again in ((("finish",), "flow finish --anyway"), (("pr",), "flow pr --anyway"),
+                       (("pr", "--now"), "flow pr --now --anyway")):
+        r = e.run(*cmd, expect=1)
+        reason = [json.loads(x[len("flow-reason: "):]) for x in r.stderr.splitlines() if x.startswith("flow-reason: ")]
+        check(reason == [{"code": "ask.plan_unapproved", "fields": {"command": " ".join(cmd)}}]
+              and "The plan has changes you haven't approved." in r.stderr and "`%s`" % again in r.stderr
+              and "`flow approve`" in r.stderr,
+              "`flow %s` asks first while the plan has changes not approved, with both commands" % " ".join(cmd))
+    r = e.run("pr", "--anyway", expect=1)
+    check("haven't approved" not in r.stderr and "flow-reason: " not in r.stderr,
+          "with --anyway it goes on to its own checks (%s)" % r.stderr.strip()[-120:])
+    status = e.json("status", "--json")
+    check(status["pr_now"] and status["pr_now"]["left"], "Open the PR now is offered while the plan is open")
+    test_was = {x["name"]: x["status"] for x in status["stages"]}["test"]
 
     e.run("plan", "--keep")
     s = e.json("status", "--json")
@@ -178,7 +202,7 @@ def cli_test():
           and open(os.path.join(task, "plan.md")).read() == approved_plan,
           "Keep the old plan: the approved plan is back, approved as it was, and the card where it was")
     check({f: open(os.path.join(worktree, f)).read() for f in code} == code
-          and {x["name"]: x["status"] for x in s["stages"]}["test"] == "done",
+          and {x["name"]: x["status"] for x in s["stages"]}["test"] == test_was,
           "and the code and its tests are untouched: Cancel changes nothing that was built")
 
     e.run("plan", "--reopen", "--open-only")

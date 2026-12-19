@@ -189,11 +189,24 @@ test('close, reopen and delete a chat', async () => {
   await page.getByTestId('more').click()
   await page.getByTestId('repo-chat-close').click()
   await expect(page.getByTestId('repo-chat-closed')).toHaveText('Closed (2)')
-  // A closed chat reads as it was, its box gone, with Reopen.
-  await expect(page.getByTestId('chat-closed')).toHaveText('This chat is closed. Reopen it to keep talking.')
+  // A closed chat reads as it was, with Reopen; its box stays, and says sending reopens it.
+  await expect(page.getByTestId('chat-closed')).toHaveText('This chat is closed. Sending a message reopens it.')
+  await expect(box()).toBeEnabled()
   await page.getByTestId('repo-chat-reopen').click()
   await expect(page.getByTestId('repo-chat-closed')).toHaveText('Closed (1)')
+  await expect(page.getByTestId('chat-closed')).toHaveCount(0)
   await expect(box()).toBeVisible()
+
+  // Closed again, a message sent there reopens it and is answered: never turned away.
+  await page.getByTestId('more').click()
+  await page.getByTestId('repo-chat-close').click()
+  await expect(page.getByTestId('repo-chat-closed')).toHaveText('Closed (2)')
+  await box().fill('Could the PDF carry the company logo?')
+  await box().press('Enter')
+  await expect(page.getByTestId('user-message').last()).toContainText('Could the PDF carry the company logo?')
+  await expect(page.getByTestId('turn').last()).toHaveAttribute('data-state', 'done', { timeout: 20_000 })
+  await expect(page.getByTestId('repo-chat-closed')).toHaveText('Closed (1)', { timeout: 10_000 })
+  await expect(page.getByTestId('chat-closed')).toHaveCount(0)
 
   // Delete asks first, in the app's own dialog; Cancel keeps it.
   await page.getByTestId('repo-chat-closed').click()

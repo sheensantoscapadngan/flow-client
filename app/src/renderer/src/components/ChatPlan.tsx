@@ -20,6 +20,8 @@ import { cn } from '../ui/cn'
 import { ChatDone, sendTurn } from './Chat'
 import { isChatSession } from '../../../shared/chats'
 import { recordChange, type ChangeRecorded } from './ChangeWhatItDoes'
+import { waitingWords, type BaseUpdate } from '../../../shared/base'
+import { Confirm } from '../ui/confirm'
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms))
 
@@ -154,16 +156,18 @@ function Waiting({ task, items, onChanged }: { task: string; items: PrAddition[]
 }
 
 /** One of the chat's own proposals, drawn above the box by RecordDecision's `chatProposal`. */
-export function ChatProposalCard({ task, session, p, done, onChanged, base, built, onChangeRecorded }: { task: string
+export function ChatProposalCard({ task, session, p, done, onChanged, base, waiting, built, onChangeRecorded }: { task: string
   /** The chat it was proposed in, which a change in what it does is recorded from. */
   session: string
   p: ChatProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void
   /** The change's base branch as people name it (main), for "Bring this change up to date with main?". */
   base?: string
+  /** The last update from the base branch, waiting for the person's Push or Undo: offered in place of Update. */
+  waiting?: BaseUpdate | null
   /** The change is built: a plan change is a change in what it does, recorded as a decision (design.md section 25). */
   built?: boolean
   onChangeRecorded?: (c: ChangeRecorded) => void }) {
-  if (p.kind === 'update_base') return <UpdateBaseCard task={task} p={p} done={done} onChanged={onChanged} base={base ?? 'its base branch'} />
+  if (p.kind === 'update_base') return <UpdateBaseCard task={task} p={p} done={done} onChanged={onChanged} base={base ?? 'its base branch'} waiting={waiting ?? null} />
   if (p.kind === 'plan_change' && built) return <BehaviourChangeCard task={task} session={session} p={p} done={done} onChanged={onChanged} onRecorded={onChangeRecorded} />
   return p.kind === 'plan_change'
     ? <PlanChangeCard task={task} p={p} done={done} onChanged={onChanged} />
@@ -171,26 +175,59 @@ export function ChatProposalCard({ task, session, p, done, onChanged, base, buil
 }
 
 /** "Bring this change up to date with main? · Update / Not now": Flow's own step, from the person's own words
- * (design.md section 36). Update starts it as the card's Update does; the card's line shows it running. */
-function UpdateBaseCard({ task, p, done, onChanged, base }: { task: string; p: UpdateBaseProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void; base: string }) {
-  const [busy, setBusy] = useState(false)
+ * (design.md section 36). Update starts it as the card's Update does; the card's line shows it running. While the last
+ * update waits for the person, its Push it and Undo it stand in place of Update (never a refusal). */
+function UpdateBaseCard({ task, p, done, onChanged, base, waiting }: { task: string; p: UpdateBaseProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void; base: string; waiting: BaseUpdate | null }) {
+  const [busy, setBusy] = useState<'update' | 'push' | 'undo' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [undoing, setUndoing] = useState(false)
   const update = async () => {
-    setBusy(true)
+    setBusy('update')
     setError(null)
     const r = await flow().action(task, 'update-base')
-    setBusy(false)
+    setBusy(null)
     if (!r.ok) return setError(couldnt('bring in the base branch', r.error))
     done('accepted')
     onChanged()
   }
+  const settle = async (does: 'push' | 'undo') => {
+    setBusy(does)
+    setError(null)
+    const r = await flow().action(task, does === 'push' ? 'update-base-push' : 'update-base-undo')
+    setBusy(null)
+    if (!r.ok) return setError(couldnt(does === 'push' ? 'push the update' : 'undo the update', r.error))
+    // Pushed, the branch is up to date: the proposal is done. Undone, Update is offered again.
+    if (does === 'push') done('accepted')
+    onChanged()
+  }
+  if (waiting)
+    return (
+      <Card kind="update_base">
+        <span className="font-medium text-text" data-testid="chat-proposal-main">The last update from {base} is waiting for you</span>
+        <p className="m-0 mt-0.5 text-[12px] text-muted" data-testid="update-base-waiting">{waitingWords(waiting, base)}. Push it or undo it, then bring in {base} again if you need to.</p>
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <Button variant="default" size="sm" loading={busy === 'push'} disabled={Boolean(busy)} onClick={() => void settle('push')} data-testid="update-base-push">
+            {waiting.hasPr ? 'Push it' : 'Keep it'}
+          </Button>
+          <Button variant="outline" size="sm" loading={busy === 'undo'} disabled={Boolean(busy)} onClick={() => setUndoing(true)} data-testid="update-base-undo">Undo it</Button>
+          <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => done('dismissed')} data-testid="update-base-not-now">Not now</Button>
+        </div>
+        {error && <p className="m-0 mt-1 text-[12px] text-failed" role="alert">{error}</p>}
+        {undoing && (
+          <Confirm title="Undo the update?" action="Undo" testid="confirm-base-undo" onCancel={() => setUndoing(false)}
+            onConfirm={() => (setUndoing(false), void settle('undo'))}>
+            The branch goes back to where it was before the update.
+          </Confirm>
+        )}
+      </Card>
+    )
   return (
     <Card kind="update_base">
       <span className="font-medium text-text" data-testid="chat-proposal-main">Bring this change up to date with {base}?</span>
       <p className="m-0 mt-0.5 text-[12px] text-muted">Flow brings in the latest {base} and resolves any conflicts. If it had to resolve any, nothing is pushed until you’ve read what it kept.</p>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <Button variant="default" size="sm" loading={busy} onClick={() => void update()} data-testid="update-base">Update</Button>
-        <Button variant="ghost" size="sm" disabled={busy} onClick={() => done('dismissed')} data-testid="update-base-not-now">Not now</Button>
+        <Button variant="default" size="sm" loading={busy === 'update'} onClick={() => void update()} data-testid="update-base">Update</Button>
+        <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => done('dismissed')} data-testid="update-base-not-now">Not now</Button>
       </div>
       {error && <p className="m-0 mt-1 text-[12px] text-failed" role="alert">{error}</p>}
     </Card>

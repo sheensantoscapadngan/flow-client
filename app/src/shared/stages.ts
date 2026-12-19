@@ -22,6 +22,7 @@ import { onlyChangesPending } from './change'
 import { openOf, planFindingsOpen, questionsOpen } from './open'
 import { afterPrLine, openedEarly, PR_NOW_LABEL, prNowLine, prNowWaiting } from './prnow'
 import { engineLine } from './display'
+import { handledLine } from './address'
 
 // ------------------------------------------------------------------------------------------------ stages
 
@@ -154,6 +155,8 @@ export type NextAct =
   | { kind: 'read'; label: string }
   /** What Flow did bringing in the base branch, with Push and Undo (design.md section 36). */
   | { kind: 'base'; label: string }
+  /** The comments on the PR Flow handled alone, read-only with Undo, when none needs the person (design.md section 21). */
+  | { kind: 'comments'; label: string }
   /** A run was refused because a sign-in ended: sign in again here (the setup checklist's own sign-in), then carry on. */
   | { kind: 'signin'; label: string; tool: 'claude' | 'codex' }
   /** A review that did not finish: its log, under the panel (components/FailedReviews.tsx). */
@@ -198,8 +201,10 @@ export interface NextContext {
   /** Open decisions and conflicts in the record (beyond the stops). */
   open?: number
   conflicts?: number
-  /** Unresolved comments on the person's own pull request (Reviewers said). */
+  /** Comments on the person's own pull request that need them (Reviewers said, shared/address.ts commentsNeed). */
   comments?: number
+  /** None needs them and Flow handled this many alone: one quiet line that shows them. */
+  handled?: number
   /** The PR on GitHub: can it merge now, and if not why (lib/flowmerge.py). */
   merge?: { ready: boolean; why: string | null } | null
   /** The PR merged or closed on GitHub, not cleaned up yet. */
@@ -486,6 +491,8 @@ function notesOf(stage: BuildStage, ctx: NextContext, skip: Set<string>): NextNo
     notes.push({ text: `${plural(ctx.conflicts, 'decision')} conflict${ctx.conflicts === 1 ? 's' : ''} with earlier ones`, tab: 'decisions', needs: true })
   if (ctx.open && !skip.has('open_decisions'))
     notes.push({ text: `${plural(ctx.open, 'decision')} ${ctx.open === 1 ? 'is' : 'are'} open`, tab: 'decisions', needs: true })
+  if (ctx.handled)
+    notes.push({ text: handledLine(ctx.handled), act: { kind: 'comments', label: 'Show' } })
   if (ctx.underneath?.database && (stage === 'discussion' || stage === 'in_review'))
     notes.push({ text: 'It changes the database', tab: 'behaviour' })
   if (ctx.underneath?.api && (stage === 'discussion' || stage === 'in_review'))

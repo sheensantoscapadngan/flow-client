@@ -14,6 +14,15 @@ export const REPLAN_PLACEHOLDER = 'What should change in the plan?'
 export const REPLAN_TITLE = "You're changing the plan"
 export const REPLAN_START = "Say what should be different. Flow keeps what's built and redoes only the parts your change touches."
 
+/** Finishing and opening the PR while the plan has changes not approved ask once (bin/flow ask_while_replanning,
+ * status `replan.changed`): open it with what's built (`--anyway`), or approve the plan first. */
+export const PLAN_ASKS = ['finish', 'pr', 'pr-now'] as const
+export type PlanAsk = (typeof PLAN_ASKS)[number]
+export const asksFirst = (s: Pick<TaskStatus, 'replan'>, action: string): action is PlanAsk =>
+  Boolean(s.replan?.open && s.replan.changed) && (PLAN_ASKS as readonly string[]).includes(action)
+export const PLAN_ASK_TITLE = "The plan has changes you haven't approved"
+export const PLAN_ASK_BODY = "Open the PR with what's built?"
+
 const built = (s: Pick<TaskStatus, 'stages'>, name: string) => ['done', 'stale'].includes(s.stages?.find((x) => x.name === name)?.status ?? '')
 
 /**

@@ -4,7 +4,9 @@
 // reply adjusted in a line, a bot's nit skipped; then the fixes are made together (made and checked, no run after),
 // and "Post 3 replies and push" shows exactly what goes to GitHub and sends it only on confirm. The stand-in of GitHub
 // records each post on the main process's `__flowAddressPosts`; Cancel sends nothing. Signed out of gh, the sheet says
-// what to run and cannot post. Views go to docs/ux/reviewers-*.png in light and dark.
+// what to run and cannot post. Only comments that need the person show: what Flow handled alone folds into one closed
+// line, and when none needs them the section is gone and the Next panel says what Flow handled in a quiet line, which
+// shows them read-only with Undo. Views go to docs/ux/reviewers-*.png in light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -64,15 +66,21 @@ const tile = () => page.getByTestId('tile').filter({ hasText: TITLE })
 const item = () => page.locator('[data-testid="needs-item"][data-needs="reviewers"]')
 const thread = () => page.getByTestId('reviewer-thread')
 
-async function openReviewers() {
+async function openCard() {
   await page.getByTestId('nav-build').click()
   await tile().locator('.tile-title').click()
   await expect(page.getByTestId('head-row')).toBeVisible()
-  // The Next panel counts the new comments; the Decisions tab, where they are answered, does not say it again (QA
-  // fresh P6).
-  const said = page.getByTestId('next').getByTestId('next-says')
-  await expect(said).toHaveText(/^\d+ new comments? on your pull request\.$/)
-  await expect(page.getByTestId('tab-decisions').locator('.badge')).toHaveCount(0)
+}
+
+/** The Next panel counts the comments that need you, and the Decisions tab, where they are answered, says the same. */
+async function needYou(n: number) {
+  await expect(page.getByTestId('next').getByTestId('next-says')).toHaveText(`${n} new comment${n === 1 ? '' : 's'} on your pull request.`)
+  await expect(page.getByTestId('tab-decisions').locator('.badge')).toHaveText(String(n))
+}
+
+async function openReviewers(n = 4) {
+  await openCard()
+  await needYou(n)
   // Each comment needs a choice, so they are on Decisions, first (QA 2026-12-13).
   await page.getByTestId('tab-decisions').click()
   await expect(item()).toBeVisible()
@@ -182,12 +190,15 @@ test.describe('reviewers waiting', () => {
     await summary.getByTestId('post-replies').click()
     const texts = await sheet.getByTestId('post-text').allTextContents()
     await sheet.getByTestId('post-ok').click()
-    await expect(item()).toContainText('Answered 3')
-    await expect(item()).toContainText('Waiting on the reviewer')
+    // Posted: one closed line, the replies inside.
+    const fold = page.getByTestId('reviewers-answered')
+    await expect(fold.getByTestId('fold-toggle')).toHaveText('Answered 3 · Waiting on the reviewer · Show')
+    await expect(page.getByTestId('answered')).toHaveCount(0)
     const p = await posts()
     expect(p).toHaveLength(1)
     expect(p[0].push).toBe(true)
     expect(p[0].replies.map((r) => r.text)).toEqual(texts)
+    await fold.getByTestId('fold-toggle').click()
     await expect(page.getByTestId('answered')).toHaveCount(3)
     await shot('answered')
 
@@ -230,7 +241,7 @@ test.describe('a comment restating a finding you decided', () => {
   test.afterAll(close)
 
   test('says what you decided, and offers that as the reply', async () => {
-    await openReviewers()
+    await openReviewers(5)
     for (const n of [1, 2, 3]) {
       await expect(thread().getByTestId('thread-at')).toHaveText(`${n} of 4`)
       await expect(thread().getByTestId('thread-decided')).toHaveCount(0)
@@ -262,21 +273,82 @@ test.describe('Flow handled them alone', () => {
   test.afterAll(close)
 
   test('the comments that need you come first with why, then what Flow did, each with Undo', async () => {
-    await openReviewers()
-    await expect(page.getByTestId('reviewers-line')).toHaveText('Handled 2 · 1 needs you')
+    // Only lead's question needs you: the Next panel and the Decisions tab count that one, not what Flow handled.
+    await openReviewers(1)
+    await expect(page.getByTestId('reviewers-line')).toHaveText('1 comment from lead · Flow has a proposal for each')
     await expect(thread().getByTestId('thread-at')).toHaveText('1 of 1')
     await expect(thread().getByTestId('thread-needs-you')).toHaveText('Needs you: Asks why there is no timezone setting, and no recorded decision gives the reason')
+    // What Flow handled alone is one closed line under it, with Undo inside.
     const handled = page.getByTestId('flow-handled')
+    await expect(handled.getByTestId('fold-toggle')).toHaveText('Flow handled 3 · Show')
+    await expect(handled.getByTestId('flow-handled-item')).toHaveCount(0)
+    await shot('auto')
+    await handled.getByTestId('fold-toggle').click()
     await expect(handled.getByTestId('flow-handled-item')).toHaveCount(2)
     await expect(handled.getByTestId('flow-handled-item').first()).toContainText('The CSV export writes each date in the viewer\'s timezone')
-    await shot('auto')
+    await expect(handled.getByTestId('flow-handled-item').first()).toContainText('2 comments')
 
     // Taking back the bot's skip: it waits on you too, and nothing was sent.
     await handled.getByTestId('flow-handled-item').filter({ hasText: 'report header' }).getByTestId('flow-undo').click()
-    await expect(page.getByTestId('reviewers-line')).toHaveText('Handled 1 · 2 need you')
+    await expect(page.getByTestId('reviewers-line')).toHaveText('2 comments from lead and lint-bot · Flow has a proposal for each')
+    await needYou(2)
+    await expect(handled.getByTestId('fold-toggle')).toHaveText('Flow handled 2 · Hide')
     await expect(handled.getByTestId('flow-handled-item')).toHaveCount(1)
     await thread().getByTestId('thread-accept').click()
     await expect(thread().getByTestId('thread-needs-you')).toHaveText('Needs you: You took back what Flow decided')
     expect(await posts()).toEqual([])
+  })
+})
+
+// "handled": Flow handled every comment alone, so none needs you. The Decisions tab has no section and counts nothing
+// for them; the Next panel says what Flow handled in one quiet line, which shows them read-only with Undo, and Post.
+test.describe('Flow handled every comment', () => {
+  test.beforeAll(() => launch('handled'))
+  test.afterAll(close)
+
+  const note = () => page.getByTestId('next').getByTestId('next-note').filter({ hasText: 'Flow handled' })
+  const sheet = () => page.getByTestId('flow-handled-sheet')
+
+  test('no section on Decisions, one quiet line in the Next panel, read-only with Undo', async () => {
+    await openCard()
+    await expect(note()).toHaveText('Flow handled 4 comments on the PR · Show')
+    await expect(page.getByTestId('next').getByTestId('next-says')).not.toContainText('on your pull request')
+    await expect(page.getByTestId('tab-decisions').locator('.badge')).toHaveCount(0)
+    await page.getByTestId('tab-decisions').click()
+    await expect(page.getByTestId('reviewers-section')).toHaveCount(0)
+
+    await note().click()
+    await expect(sheet().getByTestId('flow-handled-item')).toHaveCount(3)
+    // Read-only: nothing to accept, adjust or skip; Undo stays, and Post (nothing goes to GitHub until you post).
+    await expect(sheet().getByTestId('thread-accept')).toHaveCount(0)
+    await expect(sheet().getByTestId('flow-undo')).toHaveCount(3)
+    await expect(sheet().getByTestId('post-replies')).toHaveText('Post 3 replies and push')
+    await shot('handled')
+
+    // Undo one: it needs you now, so the section is back on Decisions with it, and the counts say 1.
+    await sheet().getByTestId('flow-handled-item').filter({ hasText: 'report header' }).getByTestId('flow-undo').click()
+    await expect(sheet().getByTestId('flow-handled-item')).toHaveCount(2)
+    await sheet().getByTestId('flow-handled-close').click()
+    await needYou(1)
+    await expect(thread().getByTestId('thread-at')).toHaveText('1 of 1')
+    await expect(thread().getByTestId('thread-said')).toContainText('prefer `const`')
+    // Skipped: nothing needs you again, and the section goes.
+    await thread().getByTestId('thread-accept').click()
+    await expect(page.getByTestId('reviewers-section')).toHaveCount(0)
+    await expect(note()).toHaveText('Flow handled 3 comments on the PR · Show')
+    expect(await posts()).toEqual([])
+  })
+
+  test('Post from the quiet line sends what Flow drafted, and the line goes', async () => {
+    await note().click()
+    await sheet().getByTestId('post-replies').click()
+    const post = page.getByTestId('post-sheet')
+    await expect(post.getByTestId('post-item')).toHaveCount(3)
+    await post.getByTestId('post-ok').click()
+    await expect(sheet()).toHaveCount(0)
+    const p = await posts()
+    expect(p).toHaveLength(1)
+    expect(p[0].replies).toHaveLength(3)
+    await expect(note()).toHaveCount(0)
   })
 })

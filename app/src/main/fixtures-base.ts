@@ -101,7 +101,7 @@ export class DemoBase {
     const waiting = c.update?.state === 'waiting'
     if (action === 'update-base') {
       if (c.busy) throw new Error('Flow is busy with this change (flow update-base). Update it once that is done.')
-      if (waiting) throw new Error('the last update from the base branch is waiting for you: push it or undo it first')
+      if (waiting) throw new Error('The last update from the base branch is waiting for you. Push it with `flow update-base --push`, or undo it with `flow update-base --undo`.')
       c.busy = true
       const hasPr = Boolean(s.pr?.url)
       // Not scaled by the speed: the card's poll has to see the update running.

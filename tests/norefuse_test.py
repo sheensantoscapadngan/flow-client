@@ -82,6 +82,10 @@ FORBIDDEN = [
     (re.compile(r"FlowError\([^)]*(once it ends|once it finishes|is running for this|already running for)"),
      "a refusal for being busy"),
     (re.compile(r"decisions-queue\.json\"\)\s*$"), "decisions held back in a queue"),
+    # The last blocks that were not about being busy (0.4.3): each now just works, or asks once.
+    (re.compile(r"\brefuse_while_replanning\("), "a refusal while the plan is open to change"),
+    (re.compile(r"this chat is closed; reopen it"), "a closed chat refusing a message"),
+    (re.compile(r"FlowError\([^)]*waiting for you: push it or undo it first"), "an update waiting refusing in words"),
 ]
 # Files that may say these words for another reason (none today).
 ALLOWED = {}

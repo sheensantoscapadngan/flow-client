@@ -2452,10 +2452,24 @@ def replanning(t):
     return bool(t.state and (t.state.get("replan") or {}).get("open"))
 
 
-def refuse_while_replanning(t, what):
-    if replanning(t):
-        raise FlowError("the plan is open to change, so %s waits: approve the new plan with `flow approve`, or keep the "
-                        "old one with `flow plan --keep`" % what)
+def plan_unapproved(t):
+    """Whether the plan is open to change and differs from the approved one: changes the person has not approved (the
+    status's `replan.changed`, which the app asks by)."""
+    return bool((replan_lib().view(t.state, t.plan_hash()) or {}).get("changed"))
+
+
+def ask_while_replanning(t, args, command):
+    """Finishing and opening the PR while the plan has changes not approved yet ask once, never refuse (design.md
+    section 25): the app shows the reason as its prompt (Open it anyway, Approve the plan first) and the terminal both
+    commands. --anyway goes on with what is built. Discussing and the test pass just work, on the code built."""
+    if plan_unapproved(t) and not getattr(args, "anyway", False):
+        raise Refusal("ask.plan_unapproved", command=command)
+
+
+def built_plan(t):
+    """The plan the code was built on: the approved one Flow kept while the plan is open to change, else plan.md."""
+    kept = t.p(replan_lib().FOLDER) / "plan.md"
+    return kept if replanning(t) and kept.is_file() else t.p("plan.md")
 
 
 def gate_retries(t):
@@ -9895,8 +9909,6 @@ def cmd_discuss(t, args):
                         "else's PR, run `flow discuss` in a terminal")
     if t.kind == "review" and getattr(args, "turn", False):
         return review_chat_turn(t, args)
-    if not getattr(args, "done", False):
-        refuse_while_replanning(t, "discussing the change")
     turn = getattr(args, "turn", False)
     review = t.kind == "review"
     if getattr(args, "done", False):
@@ -12437,7 +12449,8 @@ def chat_turn(t, cid, args):
         raise FlowError("a chat turn needs a message (--message)")
     chat = fc.card_get(t.dir, cid)
     if chat.get("closed"):
-        raise FlowError("chat %s is closed; reopen it (`flow chat %s --reopen`) to carry on" % (cid, cid))
+        # Sending to a closed chat reopens it and sends (0.4.3): a closed chat is put away, never locked.
+        fc.card_update(t.dir, cid, lambda c: c.update(closed=False, closed_at=None))
     entry = hold(t, conversation("chat-" + cid), "running.chat", label="chat-" + cid)
     powers = chat_powers(t)
     if powers == "edit":
@@ -15547,7 +15560,8 @@ def cmd_update_base(t, args):
     if getattr(args, "undo", False):
         return update_base_undo(t, args)
     if update_waiting(t):
-        raise FlowError("the last update from the base branch is waiting for you: push it or undo it first")
+        # Said with both ways on: the app shows Push it and Undo it in place of this (design.md section 36).
+        raise Refusal("ask.update_waiting")
     repos = update_repos(t)
     method = fu.chosen_method(repo_settings(t.worktree), "rebase" if getattr(args, "rebase", False) else
                               "merge" if getattr(args, "merge", False) else None)
@@ -15746,7 +15760,7 @@ def update_base_check(t, args):
 
 def cmd_finish(t, args):
     t.require()
-    refuse_while_replanning(t, "finishing")
+    ask_while_replanning(t, args, "finish")
     hold(t, conversation("build"), "running.finish", label="run")
     start_progress(t, "finish")
     left = walk_fixes(t)
@@ -15867,7 +15881,8 @@ def ship(t, args):
         return 0
     commit_for_pr(t, then="\nFix it, then `flow finish` again (it does not rerun the verification on unchanged code).")
     return cmd_pr(t, argparse.Namespace(skip_merge_check=False, draft=False, yes=True,
-                                        accept_findings=getattr(args, "accept_findings", False)))
+                                        accept_findings=getattr(args, "accept_findings", False),
+                                        anyway=getattr(args, "anyway", False)))
 
 
 def complete_finish(t, st, report):
@@ -16205,7 +16220,8 @@ def pr_now_view(t, locks, findings, points, stops=()):
     built = imp.get("status") == "done" or bool(imp.get("finished"))
     pr_open = (t.state["stages"].get("pr") or {}).get("status") == "done"
     # Not offered while finishing runs (finishing_now): it opens the PR itself, and Open the PR now leaves it to that.
-    left = pr_now_left(t, locks, findings, points, stops) if built and not pr_open and not mine and not replanning(t) \
+    # While the plan is open to change it is offered too, and asks first when the plan has changes not approved.
+    left = pr_now_left(t, locks, findings, points, stops) if built and not pr_open and not mine \
         and not finishing_now(t) else []
     if not left and not mine:
         return None
@@ -16265,7 +16281,7 @@ def draft_pr_now(t):
     for name in names:
         if (t.pending / name).exists():
             (t.pending / name).unlink()
-    extra = ["- Mode: open the PR now", "- Approved plan: %s" % t.p("plan.md"),
+    extra = ["- Mode: open the PR now", "- Approved plan: %s" % built_plan(t),
              "- The change: `git diff %s` in the worktree, untracked files included" % t.pr_base()]
     for label, name in (("Walk notes", "walkthrough-notes.md"), ("Test report", "test-report.md"),
                         ("Deviations from the plan", "deviations.md")):
@@ -16359,7 +16375,7 @@ def cmd_pr_now(t, args):
         if not pr_now_state(t).get("opened"):
             raise FlowError("the pull request is already open: %s" % t.state["stages"]["pr"].get("url", ""))
         return push_after_early_pr(t)
-    refuse_while_replanning(t, "the pull request")
+    ask_while_replanning(t, args, "pr --now")
     imp = t.state["stages"].get("implement") or {}
     if not (imp.get("status") == "done" or imp.get("finished")):
         raise FlowError("nothing is built yet, so there is no pull request to open")
@@ -16445,7 +16461,7 @@ def push_early_fixes(t):
 def pr_gates(t, args):
     """What `flow pr` waits on before it opens or pushes to the PR: the plan settled, merges checked, every edit reviewed,
     final checks current, and every finding decided (or accepted with --accept-findings)."""
-    refuse_while_replanning(t, "the pull request")
+    ask_while_replanning(t, args, "pr")
     merges = [] if getattr(args, "skip_merge_check", False) else unchecked_merges(t)
     if merges:
         raise FlowError("%d merge%s from the base branch %s not been checked for what %s broke or left stale (%s); "
@@ -17224,7 +17240,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
                   "running app.%s" % (t.p("pr-context.md"), " The user's own edits (see Context) run too: say in each "
                                       "scenario's result whether they could change it." if review_edits(t) else ""))
     else:
-        intent = "- Approved plan, whose test scenarios this pass must cover: %s" % t.p("plan.md")
+        intent = "- Approved plan, whose test scenarios this pass must cover: %s" % built_plan(t)
     impact = t.p(REVIEWS["review-impact"]["file"])
     if not impact.exists():
         regression = "- No impact review: work out what the change can reach yourself."
@@ -21200,7 +21216,7 @@ def test_expected(t, only):
     """The scenarios a test pass has to report: just `only` on a rerun, else the plan's and the cases the person
     added and kept."""
     return list(only) if only else ([] if t.kind == "review" else [
-        s["id"] for s in validate_plan(t.p("plan.md"))["test_scenarios"]]) + [
+        s["id"] for s in validate_plan(built_plan(t))["test_scenarios"]]) + [
         s["id"] for s in scenarios_lib().kept(t.dir)[0]]
 
 
@@ -21216,8 +21232,8 @@ def test_expected_named(t, expected):
         except FlowError:
             pass
     names.update({str(s.get("id")): s.get("name") for s in scenarios_lib().kept(t.dir)[0] if s.get("name")})
-    if t.kind != "review" and t.p("plan.md").exists():
-        names.update({str(s.get("id")): s.get("name") for s in validate_plan(t.p("plan.md"))["test_scenarios"]
+    if t.kind != "review" and built_plan(t).exists():
+        names.update({str(s.get("id")): s.get("name") for s in validate_plan(built_plan(t))["test_scenarios"]
                       if isinstance(s, dict) and s.get("name")})
     return [(i, names.get(str(i))) for i in expected]
 
@@ -21273,7 +21289,6 @@ def cmd_test(t, args):
         t.init_review()
         write_context(t, fetch_pr(t, None))
     t.require()
-    refuse_while_replanning(t, "the test pass")
     # Beside anything that neither writes the code nor drives the app (a review's reviews or write-up, a chat, the
     # walkthrough) it starts at once; else it waits its turn, said once, and starts when that ends.
     hold(t, TEST_WANTS, "running.test", label="run")
@@ -27408,7 +27423,8 @@ def repo_chat_turn(r, args):
     if not words and not attached:
         raise FlowError("a chat turn needs a message (--message)")
     if r.state.get("closed"):
-        raise FlowError("chat %s is closed; reopen it (`flow repo-chat %s --reopen`) to carry on" % (r.id, r.id))
+        # Sending to a closed chat reopens it and sends (0.4.3), as on a card.
+        r.update(lambda c: c.update(closed=False, closed_at=None))
     hold(r, conversation("chat"), "running.chat", label="chat")
     repo_chat_clone(r, lambda line: TurnStream(r, "chat", "clone", real).write(line, keep=False))
     repo_chat_reads(r, lambda line: TurnStream(r, "chat", "read", real).write(line, keep=False))
@@ -28538,6 +28554,8 @@ def main():
     p.add_argument("--again", action="store_true", help="run again even though finish is current")
     p.add_argument("--accept-findings", action="store_true",
                    help="finish although some review findings have no decision yet")
+    p.add_argument("--anyway", action="store_true",
+                   help="finish with what is built although the plan has changes you haven't approved")
     p = sub.add_parser("pr", help="push and open the PR from the draft")
     p.add_argument("--skip-merge-check", action="store_true",
                    help="push even though a merge from the base branch was not checked")
@@ -28548,6 +28566,8 @@ def main():
                         "reports to the card and no longer edits the code (on a PR opened so, push your fixes since)")
     p.add_argument("--accept-findings", action="store_true",
                    help="open the PR although some review findings have no decision yet")
+    p.add_argument("--anyway", action="store_true",
+                   help="open the PR with what is built although the plan has changes you haven't approved")
     p.add_argument("--add", metavar="TEXT", help="keep TEXT to put on the PR the next time this opens it or pushes "
                                                  "to it (a comment, or with --as description a line of its description)")
     p.add_argument("--add-file", metavar="FILE", help=argparse.SUPPRESS)
