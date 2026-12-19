@@ -14,18 +14,46 @@ id>"`, so the reader shows it rather than the call around it. lib/flowprogress.p
 The events are Claude Code's stream-json shape (system, assistant, user, result); another tool's adapter turns its
 own output into that shape first (lib/flowrunners.py Runner.events), and Codex's plain output (a review run without
 --json) goes through `codex_text`. This file is the one place the mapping lives: texts are plain words, never raw (no
-JSON, no full paths: file base names only, no shell commands, no tool names). Stdlib only; never raises on odd input.
+JSON, no paths, no shell commands, no tool names): every text passes is_plain but for a file's base name, which is
+shown only for a file in the card's worktrees. Stdlib only; never raises on odd input.
 """
 import json
 import os
 import re
 import shlex
+import tempfile
 import time
 
 KINDS = ("read", "edit", "run", "search", "web", "browser", "say", "helper", "plan", "done", "error")
 SAY_MAX = 100
 # How much of an agent's own text is looked at for its first sentence.
 SAY_READ = 4000
+
+# ------------------------------------------------------------------------------------------------ the plain-words gate
+
+# An agent's own words (what it says, a command's description, its to-do) are a refinement, never the source: they are
+# shown only when they read as plain words, else the action's structured reading is (the tool, the file as Flow names
+# it). A word is letters, an apostrophe or a hyphen inside, and one stop after it: no underscore, no inner dot or
+# slash, no digits, no capital after the first letter but the few acronyms a person knows.
+PLAIN_TOKEN = re.compile(r"[A-Za-z][a-z’']*(?:-[a-z]+)*[,.;:]?")
+ACRONYMS = {"API", "UI", "PR"}
+# The machinery an agent talks about that a person has no use for.
+MACHINERY = {"json", "yaml", "toml", "temp", "tmp", "stdout", "stderr", "regex", "argv", "env", "payload", "jsonl", "md"}
+PLAIN_WORDS_MAX = 14
+
+
+def is_plain(text):
+    """Whether `text` reads as plain words a person can take in at a glance ("Running the orders tests", "Stopped:
+    the sign-in has ended"): one to PLAIN_WORDS_MAX words, at most SAY_MAX characters, starting with a capital, every
+    word a PLAIN_TOKEN or one of ACRONYMS, none of them MACHINERY, and no camelCase. A file name, a path, an id, a
+    number, JSON or a command never is."""
+    if not isinstance(text, str):
+        return False
+    words = text.split()
+    return (1 <= len(words) <= PLAIN_WORDS_MAX and len(text) <= SAY_MAX and words[0][:1].isupper()
+            and all(PLAIN_TOKEN.fullmatch(w) or w.rstrip(",.;:") in ACRONYMS for w in words)
+            and not any(w.lower().rstrip(",.;:") in MACHINERY for w in words)
+            and not re.search(r"[a-z][A-Z]", text))
 
 # ------------------------------------------------------------------------------------------------ words
 
@@ -156,12 +184,50 @@ def own_file(path, task=None):
     return None
 
 
-def file_words(path, task=None):
-    """A file as an action names it: Flow's own as what it is, any other by its base name, one whose name is an id
-    as "a file"."""
-    own = own_file(path, task)
+# Scratch folders: what an agent puts there is its own notes, never the change's code.
+TEMP = tuple(sorted({os.path.join(p, "") for d in ("/tmp", "/var/tmp", "/var/folders", tempfile.gettempdir())
+                     for p in (d, os.path.realpath(d))}))
+
+
+def _forms(path):
+    """An absolute path as written and with its links resolved (/tmp is /private/tmp on a Mac)."""
+    return {os.path.join(path, ""), os.path.join(os.path.realpath(path), "")}
+
+
+def in_roots(path, roots):
+    """Whether `path` is in one of `roots` (the card's worktrees). A relative path is where the agent runs, its
+    worktree, unless it climbs out of it."""
+    path = str(path or "").strip().strip("'\"`")
+    if not any(roots or ()):
+        return False
+    if not path.startswith(("/", "~")):
+        return not (path == ".." or path.startswith("../") or "/../" in path)
+    full = os.path.abspath(os.path.expanduser(path))
+    mine = _forms(full)
+    return any(m.startswith(r) for r in (f for root in roots if root for f in _forms(os.path.abspath(str(root))))
+               for m in mine)
+
+
+def file_words(path, task=None, roots=None):
+    """(words, own) for a file as an action names it. `own`: the file is not the change's code, so an action on it
+    is Flow's or the agent's own bookkeeping. Flow's own file is what it is ("the plan"), a scratch file "its notes";
+    any other is named by its base name only inside `roots`, the card's worktrees (which win over a scratch folder:
+    a test's card lives in one), and else is "a file". One whose name is an id is "a file" too.
+    With no roots known (a run outside a card), a file is named unless it is in a hidden folder (a tool's settings,
+    ~/.config): a guess, kept only where it is safe."""
+    # A worktree inside the task folder (a chat reading a branch) is the code, not Flow's notes.
+    own = own_file(path, None if roots and in_roots(path, roots) else task)
     if own:
         return own, True
+    path = str(path or "").strip().strip("'\"`")
+    full = os.path.abspath(os.path.expanduser(path)) if path.startswith(("/", "~")) else None
+    if roots is None or not in_roots(path, roots):
+        if full and any(f.startswith(TEMP) for f in _forms(full)):
+            return "its notes", True
+        if roots is not None:
+            return "a file", True
+        if full and any(p.startswith(".") and p not in (".", "..") for p in full.split(os.sep)):
+            return "a file", True
     name = base(path)
     if not name or IDLIKE.search(os.path.splitext(name)[0]):
         return "a file", False
@@ -303,9 +369,9 @@ def _file_arg(words):
     return None
 
 
-def _kind_of(words, task=None):
+def _kind_of(words, task=None, roots=None):
     """(kind, text) for one simple command's words, or None when it says nothing particular. `task`: the task folder,
-    whose files are Flow's own."""
+    whose files are Flow's own; `roots`: the card's worktrees (file_words)."""
     tool = base(words[0])
     rest = words[1:]
     sub = rest[0] if rest else ""
@@ -342,7 +408,7 @@ def _kind_of(words, task=None):
         if sub in ("install", "add", "sync", "require") or (tool == "uv" and rest[:2] == ["pip", "install"]):
             return "run", "Installing packages"
         if tool == "uv" and sub == "run":
-            return _kind_of(rest[1:], task) if len(rest) > 1 else None
+            return _kind_of(rest[1:], task, roots) if len(rest) > 1 else None
         return None
     if tool in ("go", "cargo", "mvn", "gradle", "gradlew", "dotnet", "mix", "swift", "deno", "make", "just"):
         if sub in ("test", "check") and tool in ("make", "just") or sub == "test":
@@ -367,9 +433,9 @@ def _kind_of(words, task=None):
     if tool == "apply_patch":
         return "edit", "Editing the code"
     if tool in ("sed", "perl") and any(re.match(r"^-[a-zA-Z]*i", w) for w in rest) or tool == "tee" and rest:
-        return "edit", editing(_file_arg(words), task)
+        return "edit", editing(_file_arg(words), task, roots)
     if tool in READERS:
-        return "read", reading(_file_arg(words), task)
+        return "read", reading(_file_arg(words), task, roots)
     if tool in SEARCHERS:
         return "search", "Searching the code"
     return None
@@ -382,31 +448,49 @@ RANK = {"Running the tests": 0, "Building the app": 1, "Installing packages": 2,
 REDIRECT = re.compile(r"(?<![<>&\d])\d?>{1,2}\s*(?!&|/dev/)([\w./~@+-]*\w)")
 
 
-def reading(path, task=None):
+def reading(path, task=None, roots=None):
     """"Reading orders.ts", "Reading the plan" (Flow's own file), "Reading a file"."""
-    return "Reading %s" % file_words(path, task)[0] if path else "Reading a file"
+    return "Reading %s" % file_words(path, task, roots)[0] if path else "Reading a file"
 
 
-def editing(path, task=None):
-    """"Editing orders.ts"; Flow's own file is written ("Writing its report"), never edited code."""
+def editing(path, task=None, roots=None):
+    """"Editing orders.ts"; a file that is not the change's code is written ("Writing its report", "Writing its
+    notes" for a scratch file), never edited code."""
     if not path:
         return "Editing a file"
-    words, own = file_words(path, task)
+    words, own = file_words(path, task, roots)
     return ("Writing %s" if own else "Editing %s") % words
 
 
-def command_action(command, task=None):
-    """(kind, text) for a shell command, by what it runs (never the command itself)."""
+def _paths(words):
+    """The paths a simple command names beyond its tool (an argument, a flag's value, where it goes with cd) that
+    could be outside the change's code: absolute, in the home folder, climbing out, or Flow's .pending."""
+    out = []
+    for w in words[1:]:
+        for p in ([w.split("=", 1)[1]] if w.startswith("-") and "=" in w else [] if w.startswith("-") else [w]):
+            if "://" not in p and (p.startswith(("/", "~", "../")) or "/.pending/" in p or p.startswith(".pending/")):
+                out.append(p)
+    return out
+
+
+def command_reading(command, task=None, roots=None):
+    """(kind, text, own) for a shell command, by what it runs (never the command itself). `own`: it names a file
+    or a path that is not the change's code (Flow's own, its task folder, a scratch folder, .pending, anywhere outside
+    `roots`), so what it is doing is said by this reading, never by the agent's description of it."""
     command = unwrap(command)
     patched = re.search(r"\*\*\* (?:Update|Add) File: (\S+)", command)
     if patched:
-        return "edit", editing(patched.group(1), task)
-    found = [k for k in (_kind_of(w, task) for w in segments(command)) if k]
+        return ("edit", editing(patched.group(1), task, roots), file_words(patched.group(1), task, roots)[1])
+    parts = segments(command)
+    found = [k for k in (_kind_of(w, task, roots) for w in parts) if k]
     written = [m.group(1) for m in REDIRECT.finditer(re.sub(r"'[^']*'|\"[^\"]*\"", "''", command))]
-    found += [("edit", editing(w, task)) for w in written[:1] if "." in base(w)]
+    found += [("edit", editing(w, task, roots)) for w in written[:1] if "." in base(w)]
+    named = written + [p for w in parts for p in _paths(w) + ([_file_arg(w)] if _file_arg(w) else [])]
+    own = any(file_words(p, task, roots)[1] for p in named)
     if not found:
-        return "run", "Running a command"
-    return min(found, key=lambda k: (RANK.get(k[1], RANK.get(k[0], 9)), found.index(k)))
+        return "run", "Running a command", own
+    kind, text = min(found, key=lambda k: (RANK.get(k[1], RANK.get(k[0], 9)), found.index(k)))
+    return kind, text, own
 
 
 # ------------------------------------------------------------------------------------------------ tools
@@ -420,7 +504,7 @@ def todo_text(inp):
         return None
     for t in todos:
         if isinstance(t, dict) and t.get("status") == "in_progress":
-            return first_sentence(str(t.get("activeForm") or t.get("content") or ""))
+            return agent_words(first_sentence(str(t.get("activeForm") or t.get("content") or "")))
     return None
 
 
@@ -460,6 +544,14 @@ SKILL_NAMES = re.compile(r"\b(?:walkthrough-doc|raise-pr|triage-findings|draft-[
                          r"discuss-change|ui-review|flow-repair|code-review|review-[a-z-]+)\b")
 
 
+def agent_words(said):
+    """The agent's own words (what it says, a command's description, its to-do) when they may be shown, else None:
+    plain (is_plain), and, the second net, naming nothing internal (a tool, a skill, Flow's machinery)."""
+    if not is_plain(said) or INTERNAL.search(said) or SKILL_NAMES.search(said):
+        return None
+    return said
+
+
 def _ing(word):
     low = word.lower()
     if low in VERB_WORDS:
@@ -477,8 +569,8 @@ def _ing(word):
 
 def described(text):
     """A command's description as an action ("Run the unit tests" reads "Running the unit tests"; "Read the
-    confirm-findings skill body" reads "Reading its review steps"), or None when it says nothing plain: it then
-    goes by the command."""
+    confirm-findings skill body" reads "Reading its review steps"), or None when it says nothing plain (is_plain, and
+    nothing internal besides): it then goes by the command."""
     said = first_sentence(text) if isinstance(text, str) else None
     if not said:
         return None
@@ -492,23 +584,22 @@ def described(text):
                     prev.endswith(",") or prev.lower() in ("and", "then", "or")):
                 words[i] = _ing(words[i])
         said = " ".join(words)
-    if INTERNAL.search(said) or SKILL_NAMES.search(said):
-        return None
-    return said
+    return agent_words(said)
 
 
-def tool_action(name, inp, task=None):
-    """(kind, text) for one tool call. `task`: the task folder, whose files are Flow's own."""
+def tool_action(name, inp, task=None, roots=None):
+    """(kind, text) for one tool call. `task`: the task folder, whose files are Flow's own; `roots`: the card's
+    worktrees, the only folders whose files are named (file_words)."""
     name = str(name or "")
     inp = inp if isinstance(inp, dict) else {}
     path = inp.get("file_path") or inp.get("notebook_path") or inp.get("path")
     if name == "Read":
-        return "read", reading(path, task)
+        return "read", reading(path, task, roots)
     if name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-        return "edit", editing(path, task)
+        return "edit", editing(path, task, roots)
     if name == "Bash":
-        kind, text = command_action(inp.get("command"), task)
-        said = described(inp.get("description"))
+        kind, text, own = command_reading(inp.get("command"), task, roots)
+        said = None if own else described(inp.get("description"))
         if not said:
             return kind, text
         return SAID_KINDS.get(said.split(" ", 1)[0].lower(), kind), said
@@ -567,8 +658,11 @@ TOOL_NAME = re.compile(r"\b(?:codex|claude|gemini)\b", re.I)
 
 def actions(ev, state=None):
     """The activity lines for one Claude-shaped event, without their time: actions ({text, kind, open}) and closes
-    ({close: id}). `state` is a dict kept across one run's events: the tool calls still open (state["open"]), and the
-    task folder (state["task"]), whose files are Flow's own.
+    ({close: id}). `state` is a dict kept across one run's events: the tool calls still open (state["open"]), the
+    task folder (state["task"]), whose files are Flow's own, and the card's worktrees (state["roots"]), the only
+    folders whose files are named; without them, file_words guesses where it is safe.
+    Every text is plain (is_plain), but a file's base name inside the card's worktrees: the agent's own words that
+    are not are left out, for the action's structured reading.
 
     An event from inside a tool call (a helper's, or a skill run as one: its `parent_tool_use_id`) marks its actions
     `in` that call: the reader shows them, not the call around them, as what the agent is doing."""
@@ -592,11 +686,11 @@ def actions(ev, state=None):
             if c.get("type") == "text" and synthetic:
                 continue
             if c.get("type") == "text":
-                said = first_sentence(c.get("text"))
-                if said and not TOOL_NAME.search(said):
+                said = agent_words(first_sentence(c.get("text")))
+                if said:
                     out.append(dict({"text": said, "kind": "say", "open": None}, **inside))
             elif c.get("type") == "tool_use":
-                k, text = tool_action(c.get("name"), c.get("input"), state.get("task"))
+                k, text = tool_action(c.get("name"), c.get("input"), state.get("task"), state.get("roots"))
                 tid = str(c["id"]) if c.get("id") not in (None, "") else None
                 if tid and tid not in opened:
                     opened.append(tid)
@@ -621,15 +715,35 @@ def actions(ev, state=None):
     return out
 
 
+def card_roots(task):
+    """The card's worktrees, from its task folder's state.json (`worktree`, and each linked repository's), or None
+    when the folder has none to read (a run outside a card)."""
+    if not task:
+        return None
+    try:
+        with open(os.path.join(str(task), "state.json"), encoding="utf-8") as fh:
+            state = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(state, dict):
+        return None
+    linked = state.get("linked") if isinstance(state.get("linked"), list) else []
+    roots = [state.get("worktree")] + [l.get("worktree") for l in linked if isinstance(l, dict)]
+    return [r for r in roots if isinstance(r, str) and r]
+
+
 class Writer:
     """The activity file of one run: each event's lines appended and flushed as they come. Never raises."""
 
-    def __init__(self, path, tool=None, clock=time.time):
+    def __init__(self, path, tool=None, clock=time.time, roots=None, append=False):
+        """`roots`: the card's worktrees, whose files alone are named (file_words); by default the ones its task
+        folder's state.json names. `append`: the file is a run's that is already being written (say)."""
         self.path, self.clock = str(path), clock
         # The task folder holds the log folder: its files are Flow's own notes, named as what they are.
         logs = os.path.dirname(os.path.abspath(self.path))
-        self.state = {"tool": tool, "task": os.path.dirname(logs) if os.path.basename(logs) == "logs" else None}
-        self.fh, self.started = None, False
+        task = os.path.dirname(logs) if os.path.basename(logs) == "logs" else None
+        self.state = {"tool": tool, "task": task, "roots": list(roots) if roots is not None else card_roots(task)}
+        self.fh, self.started = None, append
 
     def write(self, rec):
         try:
@@ -640,8 +754,9 @@ class Writer:
                 self.started = True
             self.fh.write(json.dumps(dict({"t": round(self.clock(), 3)}, **rec), ensure_ascii=False) + "\n")
             self.fh.flush()
+            return True
         except (OSError, ValueError, TypeError):
-            pass
+            return False
 
     def event(self, ev):
         try:
@@ -686,6 +801,27 @@ def path_for(log):
     """The activity file of the run whose log is `log`: logs/<label>-<time>.activity.jsonl."""
     root, _ = os.path.splitext(str(log))
     return root + ".activity.jsonl"
+
+
+def say(logs, label, text, kind="error"):
+    """A line Flow itself says on a run under way that it does not drive (lib/flowmcpwatch.py: the test browser
+    restarted during a test pass): appended to the newest activity file of the runs labelled `label` in the folder
+    `logs`, as an action that is not a tool call. Only plain words (is_plain) are written: any other text is left out.
+    Returns whether it was written. Never raises."""
+    if kind not in KINDS or not is_plain(text):
+        return False
+    name = re.compile(r"^%s-\d{8}-\d{6}\.activity\.jsonl$" % re.escape(label))
+    try:
+        runs = [e for e in os.scandir(logs) if name.match(e.name)]
+        newest = max(runs, key=lambda e: e.stat().st_mtime).path if runs else None
+    except OSError:
+        newest = None
+    if not newest:
+        return False
+    writer = Writer(newest, roots=[], append=True)
+    written = writer.write({"text": text, "kind": kind, "open": None})
+    writer.end()
+    return written
 
 
 # ------------------------------------------------------------------------------------------------ Codex, plain

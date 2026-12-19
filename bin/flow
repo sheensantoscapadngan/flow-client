@@ -202,18 +202,32 @@ class FlowError(Exception):
 
 class Refusal(FlowError):
     """A real impossibility, as a reason code of lib/flowreasons.json and its fields: the terminal prints its short
-    English, the app words the code itself (it reads the `flow-reason:` line main prints). Never "busy"."""
+    English, the app words the code itself (it reads the `flow-reason:` line main prints). Never "busy". `message`:
+    the terminal's words when they say more than the code's own (which file, which chat)."""
 
-    def __init__(self, code, **fields):
+    def __init__(self, code, message=None, **fields):
         if str(ROOT / "lib") not in sys.path:
             sys.path.insert(0, str(ROOT / "lib"))
         import flowreasons
         self.code, self.fields = code, fields
-        FlowError.__init__(self, flowreasons.Refusal(code, **fields).args[0])
+        own = flowreasons.Refusal(code, **fields).args[0]  # an unknown code is refused here, words given or not
+        FlowError.__init__(self, message or own)
+
+
+class ReadOutsideCard(RuntimeError):
+    """A read inside the service reached code that depends on the process's working directory (bin/flow EngineReads):
+    never a FlowError, so nothing reads it as a card's own trouble; the service reads that card through the command."""
 
 
 def sh(args, cwd=None, check=True, env=None):
-    r = subprocess.run(args, cwd=cwd, env=env, text=True, capture_output=True)
+    # A read inside the service (EngineReads) never waits on a hung git for good, and never runs one in the service's
+    # own working directory, which is no card's (the read fails, and the service reads through the command instead).
+    limit = None
+    if getattr(READING, "on", False):
+        limit = READ_GIT_TIMEOUT_S
+        if cwd is None:
+            raise ReadOutsideCard("%s without a folder, in a read inside the service" % " ".join(args[:3]))
+    r = subprocess.run(args, cwd=cwd, env=env, text=True, capture_output=True, timeout=limit)
     if check and r.returncode != 0:
         raise FlowError("%s failed:\n%s" % (" ".join(args), (r.stderr or r.stdout).strip()))
     return r.stdout
@@ -400,7 +414,9 @@ def emit(t, kind, **fields):
             with open(str(path), "a") as f:
                 f.write(json.dumps(dict({"seq": seq, "at": now(), "type": kind}, **fields)) + "\n")
     except OSError:
-        pass
+        return
+    # The service hears of it at once (the event stays the durable record, read from events.jsonl).
+    owner_report(t, {"type": "event", "seq": seq, "event": kind, "folder": t.dir.name})
 
 
 def notify(message, t=None, kind="notice", code=None, logged=None, **data):
@@ -611,6 +627,48 @@ class Task:
         self._raw_hash = None
         self.slot = None
 
+    @classmethod
+    def at(cls, folder):
+        """The task in card folder `folder`, for a read inside the long-running service (EngineReads): everything
+        comes from the folder and its state.json, never from the working directory or the environment (both belong to
+        the whole process there), and nothing is written. `Task()` is the commands' own: it finds the task from the
+        worktree it runs in. Who runs on the card is read first (task_locks), before any file."""
+        t = cls.__new__(cls)
+        t.dir = Path(folder)
+        t._locks = task_locks_at(t.dir)
+        t.pending = t.dir / ".pending"
+        t.logs = t.dir / "logs"
+        t.state_path = t.dir / "state.json"
+        try:
+            t.state = json.loads(t.state_path.read_text())
+        except (OSError, ValueError):
+            t.state = None
+        if t.state and t.state.get("pr_now") and pr_now_stale(t, t.state):
+            t.state["pr_now"] = None
+        t._loaded = copy.deepcopy(t.state) or {}
+        state = t.state or {}
+        t.kind = state.get("kind") or ("review" if t.dir.name.startswith("review-") else "build")
+        t.worktree = Path(state.get("worktree") or "")
+        t.branch = state.get("branch") or ""
+        since = re.match(r"^review-.*-since-([0-9a-f]{7,40})$", t.dir.name)
+        t.since = (state.get("review") or {}).get("since") or (since.group(1) if since else None)
+        t.repo = state.get("repo") or repo_of(state.get("worktree"))
+        t.fix_base = (state.get("fixes") or {}).get("base")
+        t._fix_head = None
+        t._base = None
+        t._diff_hash = None
+        t._raw_hash = None
+        t.slot = None
+        return t
+
+    def sibling(self, kind):
+        """The task of `kind` ("build", "review", "address") for this task's branch, as `Task(kind=...)` finds it from
+        the branch's worktree, but found from this task's own folder: the same in a command, and right in the
+        service, whose working directory is no card's."""
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", self.branch)
+        name = {"build": safe, "review": "review-" + safe, "address": "address-" + safe}[kind]
+        return Task.at(self._own(self.dir.parent / name))
+
     def _own(self, d):
         """`d`, or a sibling named after this repo when `d` holds another repo's task: a project and its CLI can use
         the same branch name, and their tasks must not share a folder."""
@@ -659,8 +717,9 @@ class Task:
         for d in (self.dir, self.pending, self.logs):
             d.mkdir(parents=True, exist_ok=True)
         if not self.state:
+            # A new task's fingerprints are the current kind from the start (diff_hash_v: nothing to migrate).
             self.state = {"ticket": ticket or self.branch, "branch": self.branch, "worktree": str(self.worktree), "repo": self.repo,
-                          "created": now(), "stages": {}}
+                          "created": now(), "stages": {}, "diff_hash_v": 2}
             self.save()
 
     def init_review(self):
@@ -668,7 +727,8 @@ class Task:
             d.mkdir(parents=True, exist_ok=True)
         if not self.state:
             self.state = {"kind": "review", "ticket": self.branch, "branch": self.branch,
-                          "worktree": str(self.worktree), "repo": self.repo, "created": now(), "stages": {}, "review": {}}
+                          "worktree": str(self.worktree), "repo": self.repo, "created": now(), "stages": {}, "review": {},
+                          "diff_hash_v": 2}
             if self.since:
                 self.state["review"]["since"] = self.since
             self.kind = "review"
@@ -682,7 +742,7 @@ class Task:
         if not self.state:
             self.state = {"kind": "fixes", "ticket": self.branch, "branch": self.branch,
                           "worktree": str(self.worktree), "repo": self.repo, "created": now(), "stages": {},
-                          "fixes": {"base": self.fix_base, "origin": origin}}
+                          "fixes": {"base": self.fix_base, "origin": origin}, "diff_hash_v": 2}
             self.kind = "fixes"
             self.save()
         lines = ["# What the fixes were for", "",
@@ -710,7 +770,8 @@ class Task:
             d.mkdir(parents=True, exist_ok=True)
         if not self.state:
             self.state = {"kind": "address", "ticket": self.branch, "branch": self.branch,
-                          "worktree": str(self.worktree), "repo": self.repo, "created": now(), "stages": {}, "address": {}}
+                          "worktree": str(self.worktree), "repo": self.repo, "created": now(), "stages": {}, "address": {},
+                          "diff_hash_v": 2}
             self.kind = "address"
             self.save()
 
@@ -718,6 +779,9 @@ class Task:
         # flow walk can run while flow review/run is still saving its stages, and a review's comments are drafted and
         # posted while its test pass or a follow-up round runs, so each save merges: it keeps what this process
         # changed since it last loaded and takes everything else from disk.
+        if getattr(READING, "on", False):
+            # A read never writes the card's state (EngineReads): it fails, and the service reads through the command.
+            raise ReadOutsideCard("a read inside the service tried to save %s's state" % self.dir.name)
         with open(str(self.dir / ".state.lock"), "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             disk = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
@@ -867,6 +931,9 @@ class Task:
                                    linked_untracked(self, link)))
         code = h.hexdigest()[:16]
         if self.state is not None and self.state.get("diff_hash_v") != 2:
+            if getattr(READING, "on", False):
+                # A read never writes (EngineReads): the service reads this card through the command, once.
+                raise ReadOutsideCard("%s's state still has the old fingerprint of its code" % self.dir.name)
             self._migrate_diff_hash(code)
         return code
 
@@ -1389,6 +1456,16 @@ def activity_lib():
     return flowactivity
 
 
+def activity_roots(t):
+    """The folders whose files an agent's actions name by their base name (lib/flowactivity.py file_words): the
+    card's worktrees and a chat's repositories, never Flow's own folders (a task's, the private one)."""
+    roots = [getattr(t, "worktree", None)] + [l.get("worktree") for l in linked(t) if isinstance(l, dict)]
+    if isinstance(t, RepoChat):
+        roots += [r.get("repo") for r in (t.state or {}).get("repos") or [] if isinstance(r, dict)]
+    own = {str(getattr(t, "dir", "")), str(CONFIG_DIR)}
+    return [str(r) for r in roots if r and str(r) not in own]
+
+
 def spawn(t, cmd, label, stdin_prompt=None, out_file=None, live=False, cwd=None, agent=None, env=None, convert=None,
           watch=None, tap=None):
     """With `out_file`, the agent's stdout (a `claude -p` final message) goes there and only stderr to the log.
@@ -1419,7 +1496,8 @@ def spawn(t, cmd, label, stdin_prompt=None, out_file=None, live=False, cwd=None,
         open(str(out_file), "w").close()
     stderr = subprocess.PIPE if watch == "stderr" else fh if out_file or live or watch else subprocess.STDOUT
     agent = agent or ("claude" if cmd[0] == CLAUDE else "codex")
-    activity = activity_lib().Writer(log.with_suffix(".activity.jsonl"), tool=agent) if live or watch else None
+    activity = activity_lib().Writer(log.with_suffix(".activity.jsonl"), tool=agent, roots=activity_roots(t)) \
+        if live or watch else None
     proc = (AgentProc if watch else subprocess.Popen)(
         cmd, cwd=str(cwd or t.worktree), env=dict(t.env(), **(env or {})), stdout=stdout, stderr=stderr, stdin=stdin,
         universal_newlines=live)
@@ -2051,18 +2129,21 @@ def repo_settings(path):
     as "_repo_dir" so the notes beside it can be found."""
     top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(path), capture_output=True,
                          text=True).stdout.strip() or str(path)
-    if top not in _REPO_SETTINGS:
-        slug = github_repo(top) or Path(top).name
-        merged = dict(CONFIG)
-        for f in sorted((CONFIG_DIR / "repos").glob("*/repo.json")):
-            data = read_settings(f)
-            remote = data.get("remote")
-            if (remote.lower() == slug.lower()) if remote else f.parent.name.lower() == slug.split("/")[-1].lower():
-                merged.update({k: v for k, v in data.items() if k != "remote"})
-                merged["_repo_dir"] = f.parent
-                break
-        _REPO_SETTINGS[top] = merged
-    return _REPO_SETTINGS[top]
+    known = _REPO_SETTINGS.get(top)
+    if known is not None:
+        # Kept per process; the service reads them again when a repo.json changes (fresh_settings).
+        return known
+    slug = github_repo(top) or Path(top).name
+    merged = dict(CONFIG)
+    for f in sorted((CONFIG_DIR / "repos").glob("*/repo.json")):
+        data = read_settings(f)
+        remote = data.get("remote")
+        if (remote.lower() == slug.lower()) if remote else f.parent.name.lower() == slug.split("/")[-1].lower():
+            merged.update({k: v for k, v in data.items() if k != "remote"})
+            merged["_repo_dir"] = f.parent
+            break
+    _REPO_SETTINGS[top] = merged
+    return merged
 
 
 def repo_notes(path):
@@ -4311,22 +4392,42 @@ def cmd_plan(t, args):
 # conversations/<kind>-<session>.jsonl, so the app can show the conversation again later.
 
 CONVERSATIONS = "conversations"
-# Where a skill says to tell the user to exit or end the session: the app's own button for it, by conversation, so
-# what Claude names is a button the person can see (a "click Done" with no Done in sight left them stuck).
+# The app's own buttons an agent in it may tell the person to click, in the app's words, by what they do: one flat
+# table, lib/flowbuttons.json, so what Claude names is a button the person can see (a "click Done" with no Done in
+# sight left them stuck). tests/buttons_test.py checks each label against the app's rendered button text
+# (app/src/renderer: Chat.tsx ChatDone, the same Done discussing on every chat that may edit, Main's and the others';
+# Repair.tsx; app/src/shared/stages.ts).
+APP_BUTTONS = json.loads((ROOT / "lib" / "flowbuttons.json").read_text())
+
+
+def app_button(what):
+    """A button's label in the app (APP_BUTTONS)."""
+    return APP_BUTTONS[what]
+
+
+def message_box(where):
+    return "the message box" if where == "main" else "this chat's message box"
+
+
+# Where a skill says to tell the user to exit or end the session: the app's own button for it, by conversation (a
+# discussion's is the check of its edits, app_session_line).
 APP_SESSION_ENDS = {
-    "discuss": "tell them to click Done discussing, just above the message box,",
-    "repair": "tell them to click Done, just above the message box,",
+    "repair": "tell them to click %s, just above the message box," % app_button("repair_done"),
     # A card's Fix it with Flow: Try again reruns the step that stopped once the fix is made (FIXED_FILE).
-    "card-repair": "tell them to click Try again, just above the message box, once it is fixed (Done leaves the card "
-                   "as it is),",
+    "card-repair": "tell them to click %s, just above the message box, once it is fixed (%s leaves the card as it is),"
+                   % (app_button("repair_retry"), app_button("repair_done")),
     "stack-init": "say it is finished: the app ends it by itself,",
 }
 
 
-def app_session_line(kind):
-    """What a conversation's first turn in the app is told about the app, naming the button that ends it."""
-    end = APP_SESSION_ENDS.get(kind) or (
-        "tell them to click %s, at the top of the page," % ("Send plan for review" if PLAN_REVIEW else "Approve plan"))
+def app_session_line(kind, where="main"):
+    """What a conversation's first turn in the app is told about the app, naming the button that ends it (APP_BUTTONS)
+    and where it is in the chat `where` (main or side)."""
+    if kind == "discuss":
+        end = "tell them to click %s, just above %s," % (app_button("check"), message_box(where))
+    else:
+        end = APP_SESSION_ENDS.get(kind) or ("tell them to click %s, at the top of the page," % app_button(
+            "plan_send" if PLAN_REVIEW else "plan_approve"))
     return ("The user is in the Flow desktop app, not a terminal: each of your replies ends the turn and they answer "
             "in the app. Where the skill says to tell them to exit or end the session, %s instead. Bringing the branch "
             "up to date with its base branch (merging or rebasing on it, and resolving its conflicts) is Flow's own "
@@ -4334,10 +4435,21 @@ def app_session_line(kind):
             "rebase or resolve conflicts yourself." % end)
 
 
-def app_discuss_lines(t):
-    """What a discussion's or an editing chat's first turn in the app is told about the app: app_session_line, and the
-    Choose line that becomes a button under the reply (chat_choose_rule), which a terminal has no use for."""
-    return [app_session_line("discuss")] + [x for x in [chat_choose_rule(t)] if x]
+def app_buttons_line(t, where="main"):
+    """The app's buttons beside a chat that may edit, where each is and when it shows (APP_BUTTONS): the one that
+    checks the edits (the same on every chat that may edit), and whether edits wait for it now."""
+    owed = bool(t is not None and t.state and pending_fix_check(t))
+    return ("In the app, the button that checks the edits is %s, just above %s; it checks every edit made since the "
+            "last check, in any chat on the change%s. Name only that button for it." % (
+                app_button("check"), message_box(where), ", and edits made so far wait for it now" if owed
+                else ""))
+
+
+def app_discuss_lines(t, where="main"):
+    """What a discussion's or an editing chat's first turn in the app is told about the app: app_session_line and the
+    buttons beside the chat (app_buttons_line), as the chat `where` (main or side) shows them, and the Choose line
+    that becomes a button under the reply (chat_choose_rule), which a terminal has no use for."""
+    return [app_session_line("discuss", where), app_buttons_line(t, where)] + [x for x in [chat_choose_rule(t)] if x]
 
 
 def main_chat_files(t):
@@ -10497,7 +10609,7 @@ def cmd_discuss(t, args):
                         "Ask the user, in one line, what they want to talk through."]
     st = t.stage("discuss")
     with timed("fix_check"):
-        prepared("fix_check", lambda: begin_fix_check(t))
+        began = prepared("fix_check", lambda: begin_fix_check(t))
     if review:
         earlier = review_edits(t)
         start_hash = t.diff_hash()
@@ -10511,7 +10623,7 @@ def cmd_discuss(t, args):
         try:
             if staged:
                 notes, staged = staged_notes(t, turn=staged)
-            return discuss_app(t, args, st, opening, left, fixes, words, notes, checking, meanwhile, staged)
+            return discuss_app(t, args, st, opening, left, fixes, words, notes, checking, meanwhile, staged, began)
         finally:
             if staged:
                 # Stopped or failed: what the turn wrote is kept all the same (merging twice does nothing).
@@ -10775,7 +10887,7 @@ def card_answers(t):
                         "about": [], "how": "decided", "at": None})
     out += draft_lib().answered_drafts(t.dir)
     try:
-        tmp = t.p(".%s.%d.tmp" % (ANSWERS_CACHE, os.getpid()))
+        tmp = t.p(".%s.%d-%d.tmp" % (ANSWERS_CACHE, os.getpid(), threading.get_ident()))
         tmp.write_text(json.dumps({"key": key, "answers": out}) + "\n")
         tmp.replace(t.p(ANSWERS_CACHE))
     except OSError:
@@ -11081,18 +11193,21 @@ def discuss_resume_message(t, left, fixes, words):
                                    pending_changes_line(t, t.p("discuss-notes.md")), words) if m)
 
 
-def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, meanwhile=(), staged=None):
+def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, meanwhile=(), staged=None,
+                began=False):
     """`flow discuss --turn` (one turn of the discussion) and `flow discuss --done` (what ending the terminal session
     does: the check of the session's edits, which from the app reports what it leaves instead of opening a session).
     `opening()` gives the discussion's opening lines (discuss_lines, then the user's words), built only for a turn
     that sends them; `checking` is the line for findings still being checked (turn_findings), and `meanwhile` the
     bookkeeping run_turn does while the agent starts. `staged`: the turn's own copy of the notes (staged_notes),
-    `notes` its path, merged back when the turn ends."""
+    `notes` its path, merged back when the turn ends. `began`: this command began the check of edits (a turn that
+    changes nothing leaves none owed: settle_fix_check)."""
     global HEADLESS_SESSIONS
     HEADLESS_SESSIONS = True
     real = sys.stdout
     if args.turn:
         attached = turn_attachments(t, args)
+        code_before = t.diff_hash()
         # A fix decided on a finding, or a change decided after the build, may edit the plan (keep_fix_plan_edit); a
         # hand edit of its wording made before is taken in first, so the fix's edit is measured from it.
         accept_wording_edit(t)
@@ -11153,6 +11268,10 @@ def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, 
         # The turn's notes meet the decisions the person made while it ran (merge_notes: theirs win where both wrote).
         notes = merge_notes(t, staged) if staged else notes
         keep_fix_plan_edit(t, plan_before, fixing)
+        if t.diff_hash(fresh=True) == code_before:
+            # A turn that only talked owes no check of edits (settle_fix_check).
+            with timed("fix_check"):
+                settle_fix_check(t, unchanged=began)
         points = notes_json(notes, "points") if notes.exists() else []
         stream.flow("result", points=len(points), open_findings=[f["key"] for f in open_findings(t)])
         # The check of findings the turn went without, now that it has ended (turn_findings).
@@ -11494,7 +11613,7 @@ def record_decision(t, f, key, decision, reason, source):
         earlier = [p for p in points if p.get("finding") == key]
         if earlier and earlier[-1].get("decision") == "change" and earlier[-1].get("status") == "applied" \
                 and decision == "fix":
-            raise FlowError("%s is already fixed (point %s)" % (key, earlier[-1].get("id")))
+            raise Refusal("not_needed.fixed_already")
         # The same finding decided under the key an earlier check gave it (with_earlier): this decision takes that
         # one's place, so the record holds it once. A fix already made there stays on the record beside it.
         before = (f.get("earlier") or {}).get("key")
@@ -11733,9 +11852,15 @@ def cmd_decide(t, args):
         raise FlowError("name a finding key and a decision, or pass --batch")
     if any("said" in i for i in items) and t.kind != "review":
         raise FlowError("a note on the decision is for a review's findings")
+    # With flow home running, the card's owner records them (its route runs this command with --batch).
+    card = owner_card(t) if all(isinstance(i.get("key"), str) and i["key"] for i in items) else None
     if t.kind == "review":
-        recorded, complete = triage_decide(t, items)
-        check_later(t, [d["key"] for d in recorded if d["decision"] != TRIAGE_UNDO])
+        got = owner_write(card, "decide", {"batch": items})
+        if got is not None:
+            recorded, complete = got["decisions"], got["complete"]
+        else:
+            recorded, complete = triage_decide(t, items)
+            check_later(t, [d["key"] for d in recorded if d["decision"] != TRIAGE_UNDO])
         if args.json:
             print(json.dumps({"decisions": recorded, "complete": complete} if args.batch else recorded[0]))
             return 0
@@ -11748,11 +11873,15 @@ def cmd_decide(t, args):
         raise FlowError("flow decide is for your own build task or a review")
     if any(i.get("decision") == TRIAGE_UNDO for i in items):
         raise FlowError("%s takes back a decision on a review's finding" % TRIAGE_UNDO)
-    points = [decide(t, i.get("key"), i.get("decision"), i.get("note") or "") for i in items]
-    check_later(t, [p.get("finding") for p in points])
-    # Whether every finding that needs the person is decided now, with a fix among them: the app then starts the fixes
-    # (one pass for all of them, lib/flowapi.py fix).
-    due = fixes_due(t)
+    got = owner_write(card, "decide", {"batch": items})
+    if got is not None:
+        points, due = got["decisions"], got["fixes_due"]
+    else:
+        points = [decide(t, i.get("key"), i.get("decision"), i.get("note") or "") for i in items]
+        check_later(t, [p.get("finding") for p in points])
+        # Whether every finding that needs the person is decided now, with a fix among them: the app then starts the
+        # fixes (one pass for all of them, lib/flowapi.py fix).
+        due = fixes_due(t)
     if args.json:
         print(json.dumps(dict({"decisions": points}, fixes_due=due) if args.batch else dict(points[0], fixes_due=due)))
         return 0
@@ -12073,6 +12202,11 @@ def unblock_lib():
     return flowunblock
 
 
+# A test asked for by an id the last test pass doesn't have, in words that never name the id (T2: Flow's, not the
+# person's).
+NO_SUCH_TEST = "the last test pass doesn't have this test"
+
+
 def step_scenario(t, sid):
     """Scenario `sid` of the card's last test pass, as test-report.md has it."""
     report = t.p("test-report.md")
@@ -12081,7 +12215,7 @@ def step_scenario(t, sid):
     sc = next((x for x in last_json(report).get("scenarios") or [] if isinstance(x, dict) and str(x.get("id")) == sid),
               None)
     if sc is None:
-        raise FlowError("the last test pass has no scenario %s" % sid)
+        raise FlowError(NO_SUCH_TEST)
     return sc
 
 
@@ -12198,6 +12332,13 @@ SETUP_RESULT = {"pass": "it passed", "fail": "it failed; Evidence has what it sa
                 "needs-you": "it still couldn't finish by itself", "untestable": "it still couldn't run"}
 
 
+def setup_why(said):
+    """The setup agent's own reason it couldn't set a test up, as the person may read it: only when it is plain words
+    naming nothing internal (flowactivity agent_words, read as a sentence), else None (the caller says it plainly)."""
+    said = " ".join(str(said or "").split()).rstrip(".")
+    return said if said and activity_lib().agent_words(said[:1].upper() + said[1:]) else None
+
+
 def step_setup_turn(t, key, sid, sc, info, first, words, attached, stream, folder, auto, keep, mark):
     """What a go ahead runs while it holds the app (step_go): the change's app started, then the setup turn. Returns
     (the turn's exit code, the change's code before it), or (None, None) when the app didn't start."""
@@ -12214,7 +12355,9 @@ def step_setup_turn(t, key, sid, sc, info, first, words, attached, stream, folde
             with contextlib.redirect_stdout(sys.stderr):
                 ensure_slot(t, reset=False, start=True)
     except FlowError as e:
-        why = "this change's app didn't start (%s)" % str(e).strip().splitlines()[0]
+        # The engine's error stays in the log (stderr); the person reads a plain sentence.
+        print("flow: the change's app didn't start for a setup: %s" % e, file=sys.stderr)
+        why = "this change's app didn't start"
         keep(state="failed", why=why)
         step_note(stream, t, key, sid, "failed", "Flow couldn't set it up: %s. You can still give Flow what it asks "
                   "for, or check it yourself." % why, why=why, **mark)
@@ -12230,6 +12373,15 @@ def step_setup_turn(t, key, sid, sc, info, first, words, attached, stream, folde
     return code, before
 
 
+def test_called(sc, start=False):
+    """A test as the person knows it, inside a sentence: 'the test "<its name in the test plan>"', or "this test"
+    when it has none; `start`: at the start of one ("The test ..."). Never its id (T2): that is Flow's, not the
+    person's."""
+    name = " ".join(str((sc or {}).get("name") or "").split())
+    said = 'the test "%s"' % name if name else "this test"
+    return said[:1].upper() + said[1:] if start else said
+
+
 def step_go(t, key, sid, sc, info, first, words, attached, stream, folder, auto=False):
     """The person's go ahead (or, `auto`, Flow going ahead by itself: step_auto): refused plainly when Flow may not run
     the code or the test no longer waits; else the setup turn, beside whatever else runs on the change (it waits, said
@@ -12243,7 +12395,8 @@ def step_go(t, key, sid, sc, info, first, words, attached, stream, folder, auto=
     trust = code_trust(t)
     why = ("%s Run their code on the card to allow it; until then Flow sets nothing up for it." % trust["why"]
            if not trust["allowed"] else
-           "%s isn't waiting on you any more, so there is nothing to set up." % sid if not your_step(sc) else None)
+           "%s isn't waiting on you any more, so there is nothing to set up." % test_called(sc, start=True)
+           if not your_step(sc) else None)
     if why:
         stream.flow("turn_start", first=first, text="" if auto else words)
         stream.flow("turn_end", code=0)
@@ -12259,10 +12412,10 @@ def step_go(t, key, sid, sc, info, first, words, attached, stream, folder, auto=
            "it changed the change's own code, which a setup may not do, so nothing was tested"
            if t.diff_hash(fresh=True) != before else
            "it didn't say what it set up" if not setup else
-           (setup["why"] or "what the test lacked still isn't there") if not setup["ready"] else None)
+           (setup_why(setup.get("why")) or "what the test lacked still isn't there") if not setup["ready"] else None)
     if why:
-        emit(t, "notice", message="Flow couldn't set up what %s (%s) needed%s: %s." % (
-            sid, sc.get("name") or sid, " by itself" if auto else "", why))
+        emit(t, "notice", message="Flow couldn't set up what %s needed%s: %s." % (
+            test_called(sc), " by itself" if auto else "", why))
         keep(state="failed", why=why, summary=(setup or {}).get("summary"))
         step_note(stream, t, key, sid, "failed", "Flow couldn't set it up: %s. You can still give Flow what it asks "
                   "for, or check it yourself." % why.rstrip("."), why=why, summary=(setup or {}).get("summary"), **mark)
@@ -12271,8 +12424,7 @@ def step_go(t, key, sid, sc, info, first, words, attached, stream, folder, auto=
     fs.unblock(t.dir, sid, fs.SETUP, summary=summary)
     if auto:
         # Nobody asked for a test run: it stops here, set up, and the person's Test again checks it.
-        emit(t, "notice", message="Flow set up what %s (%s) needed by itself; Test again checks it." % (
-            sid, sc.get("name") or sid))
+        emit(t, "notice", message="Flow set up what %s needed by itself; Test again checks it." % test_called(sc))
         keep(state="set-up", summary=summary)
         step_note(stream, t, key, sid, "set-up", "Set up: %s. Test again to check it." % summary.rstrip("."),
                   summary=summary, remember=fu.proposal(t.dir, sid), **mark)
@@ -12293,19 +12445,18 @@ def step_go(t, key, sid, sc, info, first, words, attached, stream, folder, auto=
                 CHILDREN.remove(proc)
     remember = fu.proposal(t.dir, sid)
     if proc.returncode != 0:
-        tail = [l for l in log.read_text(errors="replace").splitlines() if l.strip()]
-        why = (tail[-1] if tail else "the test run stopped").replace("flow: ", "", 1)[:300]
-        emit(t, "notice", message="Flow set up what %s needed, but couldn't test it again: %s" % (sid, why))
-        step_note(stream, t, key, sid, "set-up", "Set up, but Flow couldn't test it again: %s Test again runs it."
-                  % why, why=why, summary=summary, remember=remember)
+        # Why it stopped stays in the run's own log; the person reads a plain sentence.
+        why = "the test run stopped before it finished"
+        emit(t, "notice", message="Flow set up what %s needed, but couldn't test it again." % test_called(sc))
+        step_note(stream, t, key, sid, "set-up", "Set up, but Flow couldn't test it again. Test again runs it.",
+                  why=why, summary=summary, remember=remember)
         return 0
     try:
         result = step_scenario(t, sid).get("result")
     except FlowError:
         result = None
     said = SETUP_RESULT.get(result, "see Evidence")
-    emit(t, "notice", message="Flow set up what %s (%s) needed and tested it again: %s." % (
-        sid, sc.get("name") or sid, said))
+    emit(t, "notice", message="Flow set up what %s needed and tested it again: %s." % (test_called(sc), said))
     step_note(stream, t, key, sid, "tested", "Tested it again: %s." % said, result=result, summary=summary,
               remember=remember)
     return 0
@@ -12439,14 +12590,16 @@ def auto_setup_cmd(t):
             return 0
         # A test whose replay broke waits on the person (design.md section 41): never set up by itself.
         broke = set(replay_callouts(t))
-        for sid in fu.candidates(waiting_on_you(t), t.dir, "-", your_step):
+        waiting = waiting_on_you(t)
+        named = {str(sc.get("id")): sc for sc in waiting}
+        for sid in fu.candidates(waiting, t.dir, "-", your_step):
             rec = fu.read_auto(t.dir, sid)
             if not rec or rec.get("pass") != key or rec.get("state") != "queued" or sid in broke:
                 continue
             if not CONFIG.get("auto_setup", True):
                 fu.write_auto(t.dir, sid, state="failed", why="setting tests up by itself was turned off")
                 continue
-            print("Setting up %s by itself" % sid, flush=True)
+            print("Setting up %s by itself" % test_called(named.get(sid)), flush=True)
             proc = subprocess.Popen(FLOW_CMD + ["thread", "step:%s" % sid, "--turn", "--auto"],
                                     cwd=str(t.worktree), stdin=subprocess.DEVNULL,
                                     env=dict(os.environ, FLOW_APP_TASK=t.dir.name, **{AUTO_SETUP_ENV: "1"}))
@@ -12936,8 +13089,9 @@ CHAT_CHANGE_LINE = ("When what the user asks for changes what the change does (d
                     "\"This changes the plan: ...\"): the app offers to record it under your reply.")
 
 
-def chat_rules(t, powers):
-    """What a chat on the card may and may not do, as its opening (and a later turn after the card moved on) says."""
+def chat_rules(t, powers, where="side"):
+    """What a chat on the card may and may not do, as its opening (and a later turn after the card moved on) says.
+    `where`: the chat it is (main or side), for where its message box is."""
     if powers == "review":
         return ("Answer the user's questions about the PR and its code: read the code before you answer, and answer "
                 "plainly. Do not edit any file, and do not record anything yourself (no notes, no decisions, no "
@@ -12958,9 +13112,9 @@ def chat_rules(t, powers):
     return ("This chat may change the code on the change's branch, following the discuss-change skill below. Record "
             "its points in the change's discussion notes file, continuing its numbering (read it first: another chat, "
             "or Flow making fixes, may have added points since). Flow checks every edit made here with the rest when "
-            "the user clicks Done discussing, just above this chat's message box, so nothing edited here escapes "
-            "review. Do not change plan.md: once it is built, a change in what it does is recorded with Change what "
-            "it does, and Flow brings the plan in line.")
+            "the user clicks %s, just above %s, so nothing edited here escapes review. Do not change plan.md: once it "
+            "is built, a change in what it does is recorded with Change what it does, and Flow brings the plan in line."
+            % (app_button("check"), message_box(where)))
 
 
 def chat_context(t, powers, found=None):
@@ -12981,7 +13135,7 @@ def chat_opening(t, powers, found=None, notes=None):
         return "\n\n".join([CHAT_HEAD, chat_rules(t, powers)]
                            + discuss_lines(t, False, decidable_findings(t) if found is None else found, walk_fixes(t),
                                            notes, earlier=t.p("discuss-notes.md").exists())
-                           + [kept_notes_line(notes)] + app_discuss_lines(t))
+                           + [kept_notes_line(notes)] + app_discuss_lines(t, where="side"))
     return "\n\n".join([CHAT_HEAD] + chat_context(t, powers, found) + [chat_rules(t, powers)])
 
 
@@ -13319,9 +13473,10 @@ def chat_turn(t, cid, args):
         # this turn makes of a decided finding or change may edit the plan (keep_fix_plan_edit, after the turn).
         accept_wording_edit(t)
         plan_before, fixing = t.plan_hash(), fixes_to_make(t)
-        # Every edit from here on is checked by Done discussing, with the discussion's.
+        # Every edit from here on is checked by Done discussing, with the discussion's; a turn that changes nothing
+        # leaves none owed (settle_fix_check, when it ends).
         with timed("fix_check"):
-            prepared("fix_check", lambda: begin_fix_check(t))
+            began = prepared("fix_check", lambda: begin_fix_check(t))
         # No confirmation of findings before the turn (turn_findings; confirm_later runs it after), and the manifest
         # and findings.md written while the agent starts.
         with timed("findings"):
@@ -13399,6 +13554,11 @@ def chat_turn(t, cid, args):
     if powers == "edit":
         # A fix it made of a decided finding or change that edited the plan is part of that fix (keep_fix_plan_edit).
         keep_fix_plan_edit(t, plan_before, fixing)
+        if not edited:
+            # A turn that only talked owes no check: the one it began goes, as does an earlier one whose edits are
+            # gone. One it began on code its fingerprint shows unchanged needs no tree compare.
+            with timed("fix_check"):
+                settle_fix_check(t, unchanged=began)
         fields = {"points": len(notes_json(notes, "points")) if notes.exists() else 0,
                   "open_findings": [f["key"] for f in open_findings(t)], "check_due": bool(pending_fix_check(t))}
     # The turn is over as far as the person is concerned: the lock this process holds until it exits is not "running".
@@ -13419,7 +13579,8 @@ def chat_done(t, cid):
     real = sys.stdout
     chat = fc.card_get(t.dir, cid)
     if not chat.get("edits") or not chat.get("session_id"):
-        raise FlowError("chat %s has not been able to edit the code, so there is nothing of it to check" % cid)
+        raise Refusal("failed.nothing_to_check",
+                      "chat %s has not been able to edit the code, so there is nothing of it to check" % cid)
     stream = TurnStream(t, "chat", chat["session_id"], real)
     # The check waits for an edit still running (the main discussion's, another chat's), said once in this chat; it
     # takes the code itself, in its own steps (run_fix_check).
@@ -14267,12 +14428,85 @@ def pending_fix_check(t):
 def begin_fix_check(t):
     """Records the worktree before a command's fixes, unless fixes from an earlier run are still unchecked: then the
     check covers those too. Whether the code was reviewed at that point decides whether a clean check means the whole
-    change is reviewed."""
-    if not pending_fix_check(t):
-        build = own_build_task(t)
-        t.state["fix_check"] = dict(snapshot(t, "before-fixes"), started=now(),
-                                    base_reviewed=bool(build and code_reviewed(build)))
-        t.save()
+    change is reviewed. Returns whether it began one (False: one was already owed)."""
+    if pending_fix_check(t):
+        return False
+    build = own_build_task(t)
+    t.state["fix_check"] = dict(snapshot(t, "before-fixes"), started=now(),
+                                base_reviewed=bool(build and code_reviewed(build)))
+    t.save()
+    return True
+
+
+def settle_fix_check(t, unchanged=False):
+    """A check of edits is owed only when the code changed: once a turn that could edit ends, the check begun for it
+    (begin_fix_check) is dropped when the code, the linked repositories' included, is just as its snapshot holds it.
+    One carried over from a check stopped with findings undecided stays, and so does one while something else may be
+    changing the code now (an editing turn of another chat, the build) or a check runs. Compares the trees
+    (worktree_tree costs a temporary index): only where a turn that could edit ends, never in a status; `unchanged`
+    (the caller began the check itself and the code's fingerprint has not moved since) skips the compare. Returns
+    whether it is still owed."""
+    pending = pending_fix_check(t)
+    if not pending:
+        if t.state.get("fix_check"):
+            t.state["fix_check"] = None
+            t.save()
+        return False
+    if pending.get("carried") or holding_res(t, "code", "write") or holding_res(t, "conversation:fix-check"):
+        return True
+    try:
+        same = unchanged or code_trees(t) == snapshot_trees(t, pending)
+    except (FlowError, subprocess.CalledProcessError):
+        return True
+    if not same:
+        return True
+    t.state["fix_check"] = None
+    t.save()
+    return False
+
+
+def fix_check_view(t):
+    """The check of edits as the status shows it: {owed, since, files, running}. `files` (the files changed since its
+    snapshot, from git's own index: no temporary tree) only while it is owed. Local files only, and the code read no
+    more than the status reads it anyway: a build card's check is owed no more once a review read the code as it is
+    (pending_fix_check's rule, on the status's own fingerprint of the code)."""
+    pending = t.state.get("fix_check")
+    if pending and t.kind == "build" and (t.state.get("reviewed") == t.diff_hash()
+                                          or all(fresh(t, n) for n in report_stages(t))):
+        pending = None
+    running = bool(holding_res(t, "conversation:fix-check"))
+    if not pending:
+        return {"owed": False, "since": None, "files": [], "running": running}
+    files = set()
+    try:
+        files.update(changed_since(t.worktree, pending["commit"]))
+        commits = {n: s["commit"] for n, s in (pending.get("links") or {}).items()}
+        for l in linked(t):
+            if l["name"] in commits:
+                files.update("%s/%s" % (l["name"], f) for f in changed_since(l["worktree"], commits[l["name"]]))
+    except (FlowError, subprocess.CalledProcessError, OSError, KeyError):
+        pass
+    return {"owed": True, "since": pending.get("started"), "files": sorted(files), "running": running}
+
+
+def changed_since(worktree, commit):
+    """The files of a worktree that differ from a snapshot of it (snapshot_tree, untracked files included), read from
+    git's own index and the untracked files' contents: no temporary tree."""
+    wt = str(worktree)
+    split = lambda out: [p for p in out.split("\0") if p]
+    diff = set(split(sh(["git", "diff", "--name-only", "-z", commit], cwd=wt)))
+    untracked = split(sh(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=wt))
+    # An untracked file the snapshot holds is not in the index, so git diff names it as gone: compare its content.
+    was = {}
+    if untracked:
+        for line in split(sh(["git", "ls-tree", "-r", "-z", commit, "--"] + untracked, cwd=wt)):
+            meta, _, path = line.partition("\t")
+            was[path] = meta.split()[2]
+        now_ = sh(["git", "hash-object", "--"] + untracked, cwd=wt).split()
+        untracked_changed = {p for p, h in zip(untracked, now_) if was.get(p) != h}
+    else:
+        untracked_changed = set()
+    return sorted((diff - set(untracked)) | untracked_changed)
 
 
 def fix_check_findings(ft, passes):
@@ -14288,8 +14522,11 @@ def fix_check_findings(ft, passes):
         ft.refresh()
         delta = delta_round(ft)
         if delta:
-            # After a round, only the reviews that look at fixes run, on just that round's edits.
+            # After a round, only the reviews that look at fixes run, on just that round's edits: the rest of that
+            # round in the check's progress ("round 2: re-reviewing 3 fixes").
             carry_reviews(ft, delta)
+            progress_round("fix", delta["round"], "autofix", "reviewing", of=REVIEW_FIX_ROUNDS,
+                           count=(ft.stage("autofix").get("last") or {}).get("applied"))
         stale = [n for n in names if not fresh(ft, n)]
         if stale:
             run_reviews(ft, stale)
@@ -14473,8 +14710,65 @@ def fix_check_base(t, worktree, checkpoint, merged, name=""):
     return commit
 
 
+class FixCheckProgress:
+    """The check of edits' own progress (lib/flowprogress.py STEPS["fix-check"]), kept in its own entry's progress
+    file on the card's registry (fp.entry_file, which lib/flowowner.py with_progress reads), so the card shows how far
+    the check is beside whatever else runs (Flow's round over review comments waiting on it, the chat that asked for
+    it). It starts with the check's first fixes task, and a later session's task takes over (follow). A command that
+    keeps progress of its own already says the check in its own steps. Never fails the check."""
+
+    def __init__(self, t):
+        self.t, self.ft, self.ticker = t, None, None
+
+    def follow(self, ft):
+        global PROGRESS
+        self.ft = ft
+        if self.ticker is not None:
+            self.ticker.logs, self.ticker.pending = ft.logs, ft.pending
+            return
+        if PROGRESS is not None:
+            return
+        try:
+            fp, t = progress_lib(), self.t
+
+            def saved():
+                try:
+                    return json.loads(self.ft.state_path.read_text())
+                except (OSError, ValueError):
+                    return {}
+
+            def procs():
+                return [{"label": i.get("label"), "start": i.get("start"), "end": i.get("end"), "log": i.get("log")}
+                        for i in list(PROC_INFO.values())]
+            (t.dir / fp.ENTRY_DIR).mkdir(exist_ok=True)
+            self.ticker = PROGRESS = fp.Ticker(
+                "fix-check", t.dir, ft.logs, ft.pending, lambda: saved().get("stages") or {}, procs,
+                emit=lambda ev: emit(t, "progress", **ev), repo=(t.state or {}).get("repo"), name=None,
+                also=[t.dir / fp.entry_file()], lanes=lambda: saved().get("selected"),
+                names={stage: spec["lane"]["name"] for stage, spec in CUSTOM_LANES.items()})
+        except Exception:  # noqa: BLE001 - progress never fails the check
+            self.ticker = None
+
+    def end(self, state):
+        if self.ticker is not None and PROGRESS is self.ticker:
+            end_progress(state)
+        self.ticker = None
+
+
 @holds_while(conversation("fix-check"), "running.fixes.check")
 def run_fix_check(t, origin, sources):
+    """check_fixes, with the check's own progress on the card (FixCheckProgress). Returns 0 when it ends."""
+    watch, state = FixCheckProgress(t), "failed"
+    try:
+        code = check_fixes(t, origin, sources, watch)
+        # It ended: clean, with findings for the person, or with a session stopped before deciding them all.
+        state = "done"
+        return code
+    finally:
+        watch.end(state)
+
+
+def check_fixes(t, origin, sources, watch):
     """Checks the code `origin` changed since begin_fix_check, one check of the card at a time (a second waits for
     the first, said once); its reviews read the code and its fixes and sessions write it, each a step of its own.
     Each round reviews the code as it is after the last session, with at most `fix_check_review_passes` passes for the
@@ -14519,6 +14813,7 @@ def run_fix_check(t, origin, sources):
         ft.state["rework"] = chain
         ft.save()
         ft._diff_hash = None
+        watch.follow(ft)
         files = ft.write_manifest()
         print("\nChecking the fixes: reviewing what they changed (%d file%s). Folder: %s"
               % (len(files), "" if len(files) == 1 else "s", ft.dir))
@@ -14680,15 +14975,38 @@ def address_saved(t):
     return data if ok else None
 
 
+def address_answered_elsewhere(t, pr, nodes, threads, decided):
+    """The threads the person decided and then answered on GitHub themselves: a decided thread no longer waiting on
+    them whose last comment is theirs, newer than the one they decided on, and not a reply Flow posted. [{key, url,
+    text, at}], for the view's `answered` (by: github)."""
+    me = pr["author"]["login"]
+    live = {th["key"] for th in threads}
+    posted = set(t.state["address"].get("posted", []))
+    by_id = {n.get("id"): n for n in nodes}
+    out = []
+    for key, d in decided.items():
+        n = by_id.get(d.get("thread"))
+        comments = ((n or {}).get("comments") or {}).get("nodes") or []
+        if key in live or key in posted or not comments:
+            continue
+        last = comments[-1]
+        if ((last.get("author") or {}).get("login") or "ghost") != me or key == "%s-%s" % (n["id"], last.get("databaseId")):
+            continue
+        out.append({"key": key, "url": last.get("url"), "text": last.get("body") or "", "at": last.get("createdAt")})
+    return out
+
+
 def address_fetch(t, pr):
     """The PR's unresolved threads waiting on the user, with their screenshots, written to comments.md and saved for
     the app (threads.json); and the decisions made so far."""
-    threads = pending_threads(t, pr, fetch_threads(t, pr))
+    nodes = fetch_threads(t, pr)
+    threads = pending_threads(t, pr, nodes)
     download_images(t, threads)
     address_save_threads(t, pr, copy.deepcopy(threads))
     decided = address_decisions(t.p("address-notes.md"))
     write_comments(t, pr, threads, decided)
     t.state["address"]["pr"] = {k: pr[k] for k in ("number", "url", "owner", "repo")}
+    t.state["address"]["answered_elsewhere"] = address_answered_elsewhere(t, pr, nodes, threads, decided)
     t.save()
     # Proposals kept while their code stands, and the findings already decided that threads restate.
     address_refresh(t, threads, decided)
@@ -14958,11 +15276,25 @@ def address_proposal(path):
     return out
 
 
+ADDRESS_REPLY_MISSING = "The reply is missing"
+
+
+def address_missing_replies(t, decided=None):
+    """The threads decided to fix or answer whose reply text is not written (no entry in replies.md, or an empty
+    one): each still needs the person, though decided. {key}. Local files only."""
+    decided = address_decisions(t.p("address-notes.md")) if decided is None else decided
+    written = {r["key"] for r in address_replies(t)}
+    return {k for k, d in decided.items() if d.get("decision") in ("fix", "reply") and k not in written}
+
+
 def address_view(t, threads, decided, version):
-    """{pr, threads, answered, waiting, problems, preparing} for the app."""
+    """{pr, threads, answered, waiting, problems, preparing} for the app. Every thread is listed whatever runs: what
+    Flow (or the person) decided, its draft, and why it needs the person (`needs_you`; for one decided with no reply
+    text, `reply_missing`)."""
     folder = t.p("address-briefs") / version
     drafts = {r["key"]: r for r in address_replies(t)}
     posted = set(t.state["address"].get("posted", []))
+    missing = address_missing_replies(t, decided)
     auto = address_auto_view(t)
     out, earlier = [], set()
     for th in threads:
@@ -14972,10 +15304,13 @@ def address_view(t, threads, decided, version):
         if proposal and proposal["same_as"] not in earlier:
             proposal["same_as"] = None
         earlier.add(th["key"])
+        gap = bool(d) and th["key"] in missing and th["key"] not in posted
         out.append(dict({k: th[k] for k in ("key", "id", "url", "path", "line", "outdated", "diff_hunk")},
                         comments=[{k: c.get(k) for k in ("author", "body", "url", "created", "images")}
                                   for c in th["comments"]],
-                        proposal=proposal, needs_you=None if d else address_needs_you(t, th, proposal, decided, posted),
+                        proposal=proposal,
+                        needs_you=ADDRESS_REPLY_MISSING if gap else None if d else address_needs_you(
+                            t, th, proposal, decided, posted), reply_missing=gap,
                         decision={k: d.get(k) for k in ("decision", "note", "status", "by") if d.get(k)} if d else None,
                         reply=(drafts.get(th["key"]) or {}).get("text"), posted=th["key"] in posted,
                         # The finding the person decided on the change that this thread restates (address_refresh):
@@ -14983,12 +15318,18 @@ def address_view(t, threads, decided, version):
                         decided=th.get("restates") if not d else None))
     live = {th["key"] for th in threads}
     # A thread answered from here drops out of the waiting list once the reply is the last word on it.
-    answered = [{"key": r["key"], "url": r.get("url"), "text": r["text"]} for r in address_replies(t)
+    answered = [{"key": r["key"], "url": r.get("url"), "text": r["text"], "by": "flow"} for r in address_replies(t)
                 if r["key"] in posted]
+    # A thread the person answered on GitHub themselves after deciding it (address_answered_elsewhere).
+    answered += [dict(a, by="github") for a in t.state["address"].get("answered_elsewhere") or []
+                 if a.get("key") not in posted and a.get("key") not in live]
     waiting = [r for r in address_replies(t) if r["key"] not in posted and r["key"] in live]
+    held = fixes_unsettled(t, [r["key"] for r in waiting]) if waiting else None
     return {"pr": t.state["address"].get("pr"), "threads": out, "answered": answered,
             "waiting": [r["key"] for r in waiting], "problems": unpublished_fixes(t, waiting) if waiting else [],
-            "held": fixes_unsettled(t, [r["key"] for r in waiting]) if waiting else None,
+            "held": held,
+            # Held only because the edits are owed their check and nothing runs it: the person can start it.
+            "check_offer": held == FIXES_UNCHECKED,
             "push": push_view(t) if waiting else None,
             "preparing": bool(holding_res(t, "conversation:address-prepare")), "auto": auto}
 
@@ -15050,6 +15391,10 @@ def address_prepare(t, threads, decided, version):
         todo = [th for th in threads if th["key"] not in decided]
         briefs = address_prefetch(t, t.p("address-notes.md"), threads, CONFIG.get("address_batch_size", 5), version)
         want = [th["key"] for th in todo if not (briefs.dir / brief_name(th["key"])).exists()]
+        # How many are read and drafted, in Flow's round's progress ("3 of 4 comments").
+        drafted = lambda: progress_count("address-auto", len(todo) - sum(
+            1 for k in want if not (briefs.dir / brief_name(k)).exists()), len(todo), "comments")
+        drafted()
         for i in range(0, len(want), briefs.parallel):
             running = []
             for key in want[i:i + briefs.parallel]:
@@ -15061,6 +15406,7 @@ def address_prepare(t, threads, decided, version):
             for key, proc, _, tmp in running:
                 if proc.returncode == 0 and tmp.exists():
                     os.replace(str(tmp), str(briefs.dir / brief_name(key)))
+            drafted()
 
 
 def address_app(t, args):
@@ -15069,7 +15415,22 @@ def address_app(t, args):
     GitHub, and nothing of that read is written again (comments.md, the task's state), so it never races a round that
     runs and never asks GitHub; with nothing saved yet there are no threads. The view says when the threads were read
     (`fetched_at`, null when never) and the address task's folder (`folder`), for the home service's cache of it."""
+    if args.undo or (args.decide and args.action):
+        # The person's decision on a thread, or taking back Flow's: written by the card's owner when flow home runs,
+        # which decides on the threads as last read (its route's --saved), as the app does.
+        body = {"key": args.undo} if args.undo else dict(
+            {"key": args.decide, "action": args.action,
+             "reply": Path(args.reply_file).read_text() if args.reply_file else ""},
+            **({"note": args.note} if args.note else {}), **({"applied": True} if args.applied else {}))
+        out = owner_write(owner_card(t, of_card=True), "address.undo" if args.undo else "address.decide", body,
+                          timeout=1830 if args.undo else 210)
+        if out is not None:
+            return address_show({k: v for k, v in out.items() if k not in ("refreshing", "refresh_error")}, args)
     t.init_address()
+    if args.saved and not (args.prepare or args.undo or args.decide or args.redraft):
+        with contextlib.redirect_stdout(sys.stderr):
+            out = address_saved_view(t)
+        return address_show(out, args)
     if args.saved:
         saved = address_saved(t) or {"pr": (t.state.get("address") or {}).get("pr") or {}, "threads": [],
                                      "fetched_at": None}
@@ -15131,15 +15492,77 @@ def address_app(t, args):
     out.update(fetched_at=saved.get("fetched_at"), folder=t.dir.name)
     if result is not None:
         out["result"] = result
+    return address_show(out, args)
+
+
+def address_show(out, args):
+    """The threads' view as `flow address` prints it: JSON with --json, a line per thread without."""
     if args.json:
         print(json.dumps(out))
-        return 0
+    else:
+        address_print(out)
+    return 0
+
+
+def address_print(out):
     for th in out["threads"]:
         p = th["proposal"] or {}
         print("%s  %s:%s  %s" % (th["key"], th["path"], th["line"] or "", (th["decision"] or {}).get("decision")
                                  or ("%s: %s" % (p["action"], p.get("change") or p.get("reply")) if p.get("action")
                                      else "not prepared yet")))
-    return 0
+
+
+def address_saved_view(t):
+    """`flow address --threads --saved`: the threads as the last read of GitHub saved them (threads.json), with the
+    decisions and proposals made since, from local files only: never GitHub, and nothing of that read written again.
+    Also read inside the service (EngineReads.address)."""
+    saved = address_saved(t) or {"pr": (t.state.get("address") or {}).get("pr") or {}, "threads": [],
+                                 "fetched_at": None}
+    version = address_version(t)
+    threads, decided = saved["threads"], address_decisions(t.p("address-notes.md"))
+    # Local files only: the proposals kept while their code stands, the findings the threads restate.
+    address_refresh(t, threads, decided)
+    out = address_view(t, threads, decided, version)
+    out.update(fetched_at=saved.get("fetched_at"), folder=t.dir.name)
+    return out
+
+
+def address_open(t):
+    """The review comments on the person's own PR, as the build card's open list has them (open_items `comment`): one
+    item per group of threads asking the same thing (its first thread's key, `threads` listing the rest), from what
+    the last read of GitHub saved (threads.json) and the decisions made since. It needs the person while a thread of
+    it is not decided, or is decided to fix or answer with no reply written (address_missing_replies); decided with
+    its reply written and not posted yet, it is Flow's to post. Posted ones are not on it. Local files only, nothing
+    written: a card with no address task, or none read yet, has none."""
+    try:
+        a = t.sibling("address")
+    except (FlowError, OSError):
+        return []
+    saved = address_saved(a) if a.state else None
+    if not saved:
+        return []
+    decided = address_decisions(a.p("address-notes.md"))
+    posted = set((a.state.get("address") or {}).get("posted") or [])
+    missing = address_missing_replies(a, decided)
+    briefs = a.p("address-briefs") / ADDRESS_BRIEFS
+    items, groups = [], {}
+    for th in saved["threads"]:
+        key = th.get("key") if isinstance(th, dict) else None
+        if not key or key in posted:
+            continue
+        needs = key not in decided or key in missing
+        lead = groups.get(((address_proposal(briefs / brief_name(key)) or {}).get("same_as")))
+        if lead is not None:
+            lead["needs"] = lead["needs"] or needs
+            lead["threads"] = (lead.get("threads") or [lead["key"]]) + [key]
+            continue
+        said = next((c.get("body") for c in th.get("comments") or [] if isinstance(c, dict) and c.get("body")), "")
+        item = open_item("comment", key, said.strip().split("\n")[0][:200] or "A review comment", "decisions", "address",
+                         needs=needs, reply_missing=key in missing or None,
+                         decision=(decided.get(key) or {}).get("decision"))
+        groups[key] = item
+        items.append(item)
+    return items
 
 
 # ------------------------------------------------------------------------- Flow handles the comments alone
@@ -15171,7 +15594,7 @@ def address_auto_save(t, **fields):
 
 
 def address_auto_view(t):
-    """The latest round for the app: {status, running, reason, finished}; None before the first. `status` is one of
+    """The latest round for the app: {status, running, reason, started, finished}; None before the first. `status` is one of
     ADDRESS_AUTO_STEPS while it runs, then done, waiting (for the person's own edits), failed, or stopped."""
     data = address_auto_state(t)
     if not data:
@@ -15180,7 +15603,8 @@ def address_auto_view(t):
     status, reason = data.get("status"), data.get("reason")
     if status in ADDRESS_AUTO_STEPS and not running:
         status, reason = "stopped", "The last round stopped before it ended."
-    return {"status": status, "running": running, "reason": reason, "finished": data.get("finished")}
+    return {"status": status, "running": running, "reason": reason, "started": data.get("started"),
+            "finished": data.get("finished")}
 
 
 def address_needs_you(t, th, proposal, decided, posted):
@@ -15267,7 +15691,8 @@ def address_undo(t, th):
     decisions = [d for d in notes_json(notes, "decisions") if isinstance(d, dict)]
     d = next((x for x in decisions if x.get("key") == th["key"]), None)
     if not d or d.get("by") != "flow":
-        raise FlowError("Flow did not decide %s alone, so there is nothing to take back" % th["key"])
+        raise Refusal("failed.nothing_to_undo", "Flow did not decide %s alone, so there is nothing to take back"
+                      % th["key"])
     if d["decision"] == "fix" and d.get("status") == "applied":
         address_card_fix(t, ('Take back out the fix you made for this review comment on my PR, and leave the other '
                              'fixes as they are: %s (%s). The reviewer said: "%s". %s. Do not commit, push or post '
@@ -15283,10 +15708,34 @@ def address_undo(t, th):
     return d
 
 
-def address_auto_round(t, pr, seen):
+def address_auto_progress(step, n):
+    """Where Flow's round is, in its progress on the build card (STEPS["address-auto"]): a later round, for comments
+    that came in meanwhile, is a `comments` round inside the step it is at, as steps never go back."""
+    progress_to("address-auto", step)
+    if n > 1:
+        progress_round("comments", n, None, step, of=ADDRESS_AUTO_ROUNDS, why="new_comments")
+
+
+def address_decide_flow(t, th, action, reply, note, applied):
+    """Flow's own decision on a thread, unless the person decided it, or took Flow's back, while the round ran: read
+    again under the notes' lock right before writing, so their word always stands. Returns whether it was written."""
+    with notes_locked(t):
+        d = address_decisions(t.p("address-notes.md")).get(th["key"])
+        try:
+            undone = set(((json.loads(t.state_path.read_text()).get("address") or {}).get("undone")) or [])
+        except (OSError, ValueError):
+            undone = set()
+        if d and d.get("by") != "flow" or th["key"] in undone:
+            return False
+        address_decide(t, th, action, reply, note, applied, by="flow")
+        return True
+
+
+def address_auto_round(t, pr, seen, n=1):
     """One round over the threads not decided and not looked at yet: prepare them, decide alone each one that needs
     no judgment, make and check the fixes, draft the replies. Returns ({handled keys}, {key: why it needs you}), or
-    None when the person's own edits hold the round."""
+    None when the person's own edits hold the round. `n`: which round of the command this is (address_auto_progress).
+    The person may decide any thread meanwhile (the app lists them all while it runs): Flow never writes over that."""
     threads, decided = address_fetch(t, pr)
     # A thread an earlier round already left to the person is theirs: it is not looked at, or announced, again.
     looked = set(t.state["address"].get("auto_seen", []))
@@ -15300,6 +15749,7 @@ def address_auto_round(t, pr, seen):
             % (", ".join(edits[:3]), " and %d more" % (len(edits) - 3) if len(edits) > 3 else "")))
         return None
     address_auto_save(t, status="reading")
+    address_auto_progress("drafting", n)
     version = address_version(t)
     address_prepare(t, threads, decided, version)
     folder = t.p("address-briefs") / version
@@ -15331,17 +15781,23 @@ def address_auto_round(t, pr, seen):
     note = lambda p: "Flow decided alone: %s" % (p.get("change") or p.get("about") or p["action"])
     for th in todo:
         p = mine.get(th["key"])
-        if p:
-            address_decide(t, th, p["action"], p["reply"] if p["action"] != "skip" else "", note(p), False, by="flow")
+        if p and not address_decide_flow(t, th, p["action"], p["reply"] if p["action"] != "skip" else "", note(p),
+                                         False):
+            # The person decided it while Flow read it: theirs, and not Flow's to fix or count.
+            del mine[th["key"]]
     fixes = [th for th in todo if (mine.get(th["key"]) or {}).get("action") == "fix"]
     if fixes:
-        files = address_card_fix(t, address_fix_message(fixes, mine), "address-auto",
-                                 on_step=lambda step: address_auto_save(t, status=step))
+
+        def on_step(step):
+            address_auto_save(t, status=step)
+            address_auto_progress(step, n)
+        files = address_card_fix(t, address_fix_message(fixes, mine), "address-auto", on_step=on_step)
         t.state["address"]["auto_files"] = sorted(set(t.state["address"].get("auto_files", [])) | set(files))
         t.save()
         for th in fixes:
             p = mine[th["key"]]
-            address_decide(t, th, "fix", p["reply"], note(p), True, by="flow")
+            if not address_decide_flow(t, th, "fix", p["reply"], note(p), True):
+                del mine[th["key"]]
     return set(mine), need
 
 
@@ -15353,8 +15809,8 @@ def cmd_address_auto(t, args):
     address_auto_save(t, status="reading", reason=None, started=now(), finished=None, failed=[])
     seen, handled, need = set(), set(), {}
     try:
-        for _ in range(ADDRESS_AUTO_ROUNDS):
-            got = address_auto_round(t, pr, seen)
+        for n in range(1, ADDRESS_AUTO_ROUNDS + 1):
+            got = address_auto_round(t, pr, seen, n)
             if got is None:
                 waiting = address_auto_state(t).get("reason")
                 print(json.dumps({"status": "waiting", "reason": waiting}) if args.json else waiting)
@@ -15422,10 +15878,20 @@ def fixes_unsettled(t, keys):
     if waiting:
         return "Waiting for %d fix%s to be made" % (len(waiting), "" if len(waiting) == 1 else "es")
     build = Task(kind="build")
-    if build.state and (holding_res(build, "code", "write") or holding_res(build, "conversation:fix-check")
-                        or pending_fix_check(build)):
+    if not build.state:
+        return None
+    if holding_res(build, "conversation:address-round"):
+        return "Waiting for Flow to finish working through the comments"
+    if holding_res(build, "code", "write") or holding_res(build, "conversation:fix-check"):
         return "Waiting for the fixes to finish their check"
+    # Owed only while the code really changed since the check began (settle_fix_check), and nothing is checking it:
+    # the person starts the check (address_view `check_offer`).
+    if pending_fix_check(build) and settle_fix_check(build):
+        return FIXES_UNCHECKED
     return None
+
+
+FIXES_UNCHECKED = "Your edits haven't been checked yet"
 
 
 def push_fixes(t, pr):
@@ -16415,7 +16881,7 @@ def cmd_update_base(t, args):
     for r in repos:
         wt = r["worktree"]
         if not Path(wt).is_dir():
-            raise FlowError("%s's worktree is gone (%s)" % (r["name"], wt))
+            raise Refusal("failed.worktree_gone", "%s's worktree is gone (%s)" % (r["name"], wt))
         if not r["base_ref"]:
             raise FlowError("Flow can't tell which branch %s is based on. Set base_branches in its repository's "
                             "settings." % r["name"])
@@ -16559,7 +17025,7 @@ def update_base_undo(t, args):
     fu = update_lib()
     rec = t.state.get(fu.STATE_KEY) or {}
     if rec.get("state") not in fu.WAITING:
-        raise FlowError("no update from the base branch is waiting to undo")
+        raise Refusal("failed.nothing_to_undo", "no update from the base branch is waiting to undo")
     if any(item.get("pushed") for item in rec.get("repos") or []):
         raise FlowError("part of the update is pushed already, so Flow can't undo it")
     for item in rec.get("repos") or []:
@@ -16918,12 +17384,18 @@ def cmd_pr_additions(t, args):
     t.require()
     if args.add is not None or args.add_file:
         body = Path(args.add_file).read_text() if args.add_file else args.add
-        item = add_to_pr(t, args.add_as or "comment", body)
+        where = args.add_as or "comment"
+        # One the owner's route takes as it is; anything else is refused here, in this command's words.
+        item = owner_write(owner_card(t), "pr.addition", {"where": where, "body": body}) \
+            if t.kind == "build" and body.strip() else None
+        item = item or add_to_pr(t, where, body)
         print(json.dumps(item) if args.json else "Added %s. It goes on the pull request when `flow pr` opens it or "
               "pushes to it." % ("to the description" if item["where"] == "description" else "as a comment"))
         return 0
     if args.drop:
-        drop_pr_addition(t, args.drop)
+        if not (re.match(r"^N\d{1,6}$", args.drop)
+                and owner_write(owner_card(t), "pr.addition.drop", {"item": args.drop}) is not None):
+            drop_pr_addition(t, args.drop)
         print("Dropped %s." % args.drop)
         return 0
     waiting = pr_additions_view(t)
@@ -17595,8 +18067,8 @@ def refuse_untrusted(t):
     """Stops a command that would run the PR's code on a review card Flow does not trust yet."""
     trust = code_trust(t)
     if not trust["allowed"]:
-        raise FlowError("%s Run their code in the app, or with `flow review --run-code`, to allow it for this PR."
-                        % trust["why"])
+        raise Refusal("failed.untrusted_code", "%s Run their code in the app, or with `flow review --run-code`, to "
+                      "allow it for this PR." % trust["why"])
 
 
 def update_to_pr_head(t, pr):
@@ -18515,7 +18987,7 @@ def replay_task(name):
         except (OSError, ValueError):
             wt = None
         if not wt or not Path(wt).is_dir():
-            raise FlowError("the card's worktree is gone, so there is no app to replay its tests in")
+            raise Refusal("failed.worktree_gone", "the card's worktree is gone, so there is no app to replay its tests in")
         os.chdir(wt)
         os.environ["FLOW_APP_TASK"] = d.name
     t = Task()
@@ -20692,7 +21164,7 @@ def own_review_task(t):
     """This branch's full `flow review`, when the user reviewed their own branch with it."""
     if t.kind == "review":
         return None
-    rt = Task(kind="review")
+    rt = t.sibling("review")
     return rt if rt.state and not (rt.state.get("review") or {}).get("since") else None
 
 
@@ -21196,7 +21668,10 @@ def print_findings(title, found):
 # them: findings are to look at, fixes and steps hold nothing.
 # `replay`: a replay of a test couldn't do a step (design.md section 41, "A replay that broke"): the person looks at
 # where it broke and chooses; nothing retries it by itself. It needs them, on Behaviour, and holds no gate.
-OPEN_KINDS = ("finding", "fix", "question", "plan_finding", "revise", "step", "choice", "conflict", "replay")
+# `comment`: a review comment on the person's own PR (address_open), on Decisions: it needs them while not decided, or
+# decided with no reply written; holds no gate.
+# A review card's list (review_open) has `finding` (to decide: comment, drop or ask), `step`, `replay` and `conflict`.
+OPEN_KINDS = ("finding", "fix", "question", "plan_finding", "revise", "step", "choice", "conflict", "replay", "comment")
 OPEN_TABS = ("decisions", "evidence")
 OPEN_GATES = ("approve", "finish", "pr")
 # What a finding's or a fix's item holds up: finishing (final checks) and opening the PR.
@@ -21283,21 +21758,29 @@ def open_items(t, src=None, kinds=OPEN_KINDS):
                                    "plan-review", needs=False, blocks=() if plan.get("approved") else ("approve",),
                                    status=revise))
     if "step" in want and built and not skip:
-        waiting = src["waiting"] if "waiting" in src else waiting_on_you(t)
-        # One ask per blocker, as Your step asks it (lib/flowcarry.py step_groups: the same login, the same inbox):
-        # an item per group, keyed by its first scenario, its scenarios listed.
-        names = {str(sc.get("id")): sc.get("name") for sc in waiting if isinstance(sc, dict)}
-        for g in carry_lib().step_groups(waiting):
-            first = g["scenarios"][0]
-            items.append(open_item("step", first, names.get(first), "evidence", "test", id=first,
-                                   scenarios=g["scenarios"] if len(g["scenarios"]) > 1 else None))
+        items += open_steps(src["waiting"] if "waiting" in src else waiting_on_you(t))
     if "replay" in want:
-        # A replay that couldn't do a step: called out until the person acts (Test again, a newer recording, a replay
-        # that plays every step). Never a gate: a warning, not a blocker.
-        for sid, c in sorted(replay_callouts(t).items()):
-            items.append(open_item("replay", "replay:%s" % sid, c.get("test"), "evidence", "replay", id=sid,
-                                   step=c["step"], of=c["of"], reason=c["reason"]))
+        items += open_replays(t)
+    if "comment" in want and t.kind == "build" and t.state:
+        items += address_open(t)
     return {"items": items, "counts": open_counts(items), "early": early_keys, "skipped": skip}
+
+
+def open_steps(waiting):
+    """The open list's `step` items for the tests `waiting` on the person's step: one ask per blocker, as Your step
+    asks it (lib/flowcarry.py step_groups: the same login, the same inbox), an item per group, keyed by its first
+    scenario, its scenarios listed."""
+    names = {str(sc.get("id")): sc.get("name") for sc in waiting if isinstance(sc, dict)}
+    return [open_item("step", g["scenarios"][0], names.get(g["scenarios"][0]), "evidence", "test",
+                      id=g["scenarios"][0], scenarios=g["scenarios"] if len(g["scenarios"]) > 1 else None)
+            for g in carry_lib().step_groups(waiting)]
+
+
+def open_replays(t):
+    """The open list's `replay` items: a replay that couldn't do a step, called out until the person acts (Test
+    again, a newer recording, a replay that plays every step). Never a gate: a warning, not a blocker."""
+    return [open_item("replay", "replay:%s" % sid, c.get("test"), "evidence", "replay", id=sid, step=c["step"],
+                      of=c["of"], reason=c["reason"]) for sid, c in sorted(replay_callouts(t).items())]
 
 
 def plan_findings_needed(plan):
@@ -21666,9 +22149,18 @@ def mark_step_cmd(t, args):
     """`flow test --mark ID pass|fail [--saw TEXT]`: the person did the step scenario ID was waiting on."""
     if not (t and t.state):
         raise FlowError("there is no task on this branch with a test pass to mark")
-    sc = mark_step(t, args.mark[0], args.mark[1], args.saw)
-    if sc.get("result") == "fail":
-        explain_later(t)
+    sid, result = args.mark
+    # With flow home running, the card's owner marks it (its route runs this command); one its route would not take
+    # is refused here, in this command's words.
+    got = owner_write(owner_card(t), "step.mark", dict({"case": sid, "result": result},
+                                                       **({"saw": args.saw} if args.saw else {})), timeout=90) \
+        if re.match(r"^[A-Z]+\d+$", sid) and result in ("pass", "fail", "skip") else None
+    if got is not None:
+        sc = got["marked"]
+    else:
+        sc = mark_step(t, sid, result, args.saw)
+        if sc.get("result") == "fail":
+            explain_later(t)
     if args.json:
         print(json.dumps({"marked": sc}))
     else:
@@ -21694,9 +22186,9 @@ def mark_step(t, sid, result, saw=None):
             marks = read_marks(t)
             marks[sid] = {"result": result, "saw": saw, "at": now()}
             notes_lib().write(t.p(TEST_MARKS), json.dumps(marks, indent=1) + "\n")
-    emit(t, "notice", message="You said %s (%s) can't be proven right now." % (sid, sc.get("name") or sid)
-         if result == "skip" else "You did the step %s (%s) was waiting on: it %s." % (
-             sid, sc.get("name") or sid, "worked" if result == "pass" else "didn't work"))
+    emit(t, "notice", message="You said %s can't be proven right now." % test_called(sc)
+         if result == "skip" else "You did the step %s was waiting on: it %s." % (
+             test_called(sc), "worked" if result == "pass" else "didn't work"))
     return sc
 
 
@@ -21752,11 +22244,12 @@ def mark_step_now(t, sid, result, saw):
     data = last_json(report)
     sc = next((x for x in data.get("scenarios") or [] if isinstance(x, dict) and str(x.get("id")) == sid), None)
     if sc is None:
-        raise FlowError("the last test pass has no scenario %s" % sid)
+        raise FlowError(NO_SUCH_TEST)
     if not your_step(sc):
-        raise FlowError("%s is not waiting on a step from you (its result is %s%s)" % (
-            sid, sc.get("result"), ", and you said to skip it" if sc.get("result") == "untestable" and person_skipped(sc)
-            else ""))
+        raise FlowError("%s isn't waiting on a step from you: %s%s" % (
+            test_called(sc, start=True), {"pass": "it passed", "fail": "it failed"}.get(sc.get("result"),
+                                                                                       "it couldn't be tested"),
+            ", and you said to skip it" if sc.get("result") == "untestable" and person_skipped(sc) else ""))
     saw = " ".join(str(saw or "").split())[:500]
     step = sc.get("note") or ""
     if result == "skip":
@@ -22205,9 +22698,17 @@ def shown_status(t, name):
 
 
 def task_locks(t):
-    """The live flow processes holding this task folder: [{"command", "pid"}]."""
+    """The live flow processes holding this task folder: [{"command", "pid"}]. A task read in the service (Task.at)
+    carries the ones read before its files, so its status judges its files by who ran when they were read."""
+    known = getattr(t, "_locks", None)
+    if known is not None:
+        return [dict(h) for h in known]
+    return task_locks_at(t.dir)
+
+
+def task_locks_at(folder):
     fr = res_lib()
-    return [{"lock": fr.lock_name(h["lock"]), "command": h["command"], "pid": h["pid"]} for h in fr.lock_holders(t.dir)]
+    return [{"lock": fr.lock_name(h["lock"]), "command": h["command"], "pid": h["pid"]} for h in fr.lock_holders(folder)]
 
 
 def plan_markdown_sections(text):
@@ -22551,7 +23052,7 @@ def rest_cache(t):
 
 def keep_rest_cache(t, cache):
     try:
-        tmp = t.dir / (".%s.%d" % (REST_CACHE, os.getpid()))
+        tmp = t.dir / (".%s.%d-%d" % (REST_CACHE, os.getpid(), threading.get_ident()))
         tmp.write_text(json.dumps(cache))
         os.replace(str(tmp), str(t.dir / REST_CACHE))
     except OSError:
@@ -23296,12 +23797,90 @@ def status_json(t):
     return with_next(t, status_snapshot(t))
 
 
+# --------------------------------------------------------------------------------- reads inside the service
+
+# A read inside `flow home` (EngineReads) runs its git calls with this time limit (sh), so one hung repository never
+# holds a read for good; the service then reads that card through `flow status --json` for a while.
+READ_GIT_TIMEOUT_S = 20
+READING = threading.local()
+_SETTINGS_SEEN = []
+_SETTINGS_LOCK = threading.Lock()
+
+
+class EngineReads:
+    """The reads the app makes most, done inside `flow home` instead of a `flow` command per read (design.md section
+    45): a card's status (`flow status --json`) and the comments on its PR as last read from GitHub (`flow address
+    --threads --saved`). Each gives what that command prints. A read here leaves the process as it found it: it
+    writes nothing a command would not write for the same read (Task.at: no require, no save), never changes the
+    working directory or sys.stdout (both belong to the whole service), and its git calls time out. The service falls
+    back to the command when a read here fails or keeps running slow (lib/flowapi.py Api.engine_read)."""
+
+    def status(self, folder):
+        with reading():
+            return status_json(Task.at(folder))
+
+    def address(self, folder):
+        with reading():
+            return address_saved_view(Task.at(folder))
+
+
+@contextlib.contextmanager
+def reading():
+    """One read inside the service: the settings as the files hold them now, git calls with a time limit, and the
+    process's working directory and stdout as they were. A read that ended the process (SystemExit) or changed either
+    is an error, which the service answers by reading through the command instead."""
+    fresh_settings()
+    cwd, out = os.getcwd(), sys.stdout
+    READING.on = True
+    try:
+        yield
+    except SystemExit as e:
+        raise RuntimeError("a read inside the service tried to exit (%s)" % e.code)
+    finally:
+        READING.on = False
+        moved = os.getcwd() != cwd or sys.stdout is not out
+        if os.getcwd() != cwd:
+            os.chdir(cwd)
+        if moved:
+            raise RuntimeError("a read inside the service changed the process's working directory or stdout")
+
+
+def fresh_settings():
+    """The settings as the files hold them now, for the long-running service: CONFIG and each repository's settings
+    are read again when one of their files changed since the last read (a command reads them as it starts)."""
+    files = [ROOT / "config.defaults.json", CONFIG_DIR / "config.json", CONFIG_DIR / "machine.json"] + \
+        sorted((CONFIG_DIR / "repos").glob("*/repo.json"))
+    stamp = []
+    for f in files:
+        try:
+            st = os.stat(str(f))
+            stamp.append((str(f), st.st_mtime_ns, st.st_size))
+        except OSError:
+            stamp.append((str(f), None, None))
+    with _SETTINGS_LOCK:
+        if _SETTINGS_SEEN and _SETTINGS_SEEN[0] == stamp:
+            return
+        if _SETTINGS_SEEN:
+            try:
+                now_set = machine_settings()
+            except SystemExit:
+                now_set = None
+            if now_set is not None:
+                CONFIG.update(now_set)
+                for k in [k for k in CONFIG if k not in now_set]:
+                    CONFIG.pop(k, None)
+            _REPO_SETTINGS.clear()
+        _SETTINGS_SEEN[:] = [stamp]
+
+
 def status_snapshot(t):
     """The status without `next`'s state (with_next adds it once the stops are all in)."""
     if not t.state:
         return {"task": None, "branch": t.branch, "worktree": str(t.worktree), "folder": str(t.dir)}
-    action, why = next_action(t)
+    # Who runs is read before any file the status judges by it: a command writes what it made, then lets go, so a
+    # status never shows something as ended (no one running it) while its files still say it is under way.
     locks = task_locks(t)
+    action, why = next_action(t)
     review = t.kind == "review"
     names = (["plan", "plan-review", "approve"] if not review else []) + (
         run_stages(t) + ["discuss", "finish", "pr"] if not review else report_stages(t) + ["test", "triage", "walk"])
@@ -23335,7 +23914,9 @@ def status_snapshot(t):
            "working": progress_lib().current(t.dir),
            "drafting": progress_lib().read(t.dir, name=progress_lib().DRAFTING_FILE)}
     if review:
-        return with_record(t, review_status(t, out, locks))
+        out = with_record(t, review_status(t, out, locks))
+        open_from_record(t, out)
+        return out
     plan = plan_view(t)
     run = run_view(t)
     try:
@@ -23381,6 +23962,8 @@ def status_snapshot(t):
                              "queued": [], "fixes_due": bool(pending) and fixes_due(t, serious, points),
                              "error": findings_error},
                 "test": test_view(t), "discuss": {"points": points},
+                # The check of edits: owed only once the code changed (settle_fix_check), and whether it runs.
+                "fix_check": fix_check_view(t),
                 "decisions": decisions_view(t, plan, run, points),
                 "pr": pr_view(t), "slot": slot_view(t), "stack_setup": stack_setup_view(t),
                 "dismissed_stops": dismissed_stops(t),
@@ -24416,7 +24999,7 @@ def change_undo_plan_edit(t):
     """Undo my edit: plan.md back as the approval holds it."""
     t.require()
     if t.kind != "build" or not plan_amended(t):
-        raise FlowError("plan.md is as it was approved: there is no edit to undo")
+        raise Refusal("failed.nothing_to_undo", "plan.md is as it was approved: there is no edit to undo")
     text = approved_plan_text(t)
     if text is None:
         raise FlowError("Flow kept no copy of the approved plan for this change, so it can't put it back. Edit plan.md "
@@ -24521,6 +25104,15 @@ def record_add(t, args, fr):
             body = json.loads(sys.stdin.read() if path == "-" else Path(path).read_text())
         except (OSError, ValueError) as e:
             raise FlowError("cannot read %s: %s" % (path, e))
+    # With flow home running, the card's owner records it (its route runs this command), when that route takes it as
+    # it is: no flag it doesn't pass, no screenshot from outside the task folder.
+    if isinstance(body, dict) and "task" not in body and not (args.no_check or args.save or args.link or args.again) \
+            and not os.path.isabs(str(body.get("screenshot") or "")):
+        out = owner_write(owner_card(t), "record.decision" if args.add_decision else "record.evidence",
+                          dict(body, task=t.dir.name), timeout=930)
+        if out is not None:
+            print(json.dumps(out) if args.json else "Recorded %s in %s." % (out["id"], t.p(fr.RECORD_FILE)))
+            return 0
     out = None
     try:
         if args.add_decision and isinstance(body, dict) and isinstance(body.get("settle_conflict"), dict):
@@ -25073,6 +25665,7 @@ def review_status(t, out, locks):
     for i, d in enumerate(decisions):
         d["status"] = "current" if last[d["subject"]] == i else "superseded"
     labelled_stops(stops)
+    out["open"] = review_open(t, checked, followup, waiting, locks)
     out.update({"phase": review_phase(t, stops, locks, triage, comments, followup), "needs_you": stops,
                 "pr": pr, "findings": {"open": shown, "folded": [dict(compact_finding(f), key=f.get("key") or finding_key(f),
                                                                               folded=f.get("folded")) for f in folded],
@@ -25087,9 +25680,32 @@ def review_status(t, out, locks):
     return out
 
 
+def review_open(t, checked, followup, waiting, locks):
+    """What needs the person on a review card now, as one list (open_items' shape; design.md "One list of what needs
+    you"): each finding checked against the code and not decided yet (triage's and the latest follow-up round's, never
+    one restating an earlier round's), to decide on Findings (tab `decisions`); the tests waiting on the person's step;
+    the tests whose replay broke. open_from_record adds the walkthrough's choices and the conflicts. While a review or a
+    follow-up round still runs, what it found so far is early: listed in `early`, counted nowhere. Holds no gate."""
+    items, early_keys = [], []
+    early = bool({l.get("command") for l in locks} & {"review", "followup"})
+    titles = {f["key"]: f for f in checked}
+    titles.update({f["key"]: f for f in followup.get("findings") or [] if isinstance(f, dict) and f.get("key")})
+    for key in dict.fromkeys(followup.get("undecided") or []):
+        if early:
+            early_keys.append(key)
+            continue
+        f = titles.get(key) or {}
+        items.append(open_item("finding", key, f.get("title"), "decisions", "review", severity=f.get("severity"),
+                               round=f.get("round")))
+    items += open_steps(waiting) + open_replays(t)
+    return {"items": items, "counts": open_counts(items), "early": early_keys, "skipped": False}
+
+
 def cmd_status(t, args):
     if getattr(args, "json", False):
-        print(json.dumps(status_json(t), indent=1))
+        # Read as the service reads it (Task.at): who runs first, then the files, so the status never judges a
+        # command's files from before it ended by who runs after it did.
+        print(json.dumps(status_json(Task.at(t.dir) if t.state else t), indent=1))
         return 0
     if not t.state:
         start = t.command("review") if t.since else "flow plan [TICKET]"
@@ -26079,6 +26695,14 @@ for t in sorted(os.listdir(work)) if os.path.isdir(work) else []:
             pass
         except Exception:
             continue
+        try:
+            # lib/flowpid.py's rule, written out for any version of flow: a zombie (exited, not reaped) is gone.
+            import subprocess
+            if subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                              text=True).stdout.strip().startswith("Z"):
+                continue
+        except Exception:
+            pass
         if t not in found:
             found.append(t)
 print(json.dumps(found))
@@ -26270,9 +26894,14 @@ def start_progress(t, command):
     """Keeps `t`'s progress.json and its progress events current while `command` runs (when it is a long one)."""
     global PROGRESS
     fp = progress_lib()
-    if command in ("replies", "replies-push") and t is not None:
-        # Posting the replies to reviewers runs in the address task, but the card that shows it is the build card
-        # whose PR they answer.
+    # The command's own entry on the card's registry is in the folder it runs in (lib/flowres.py: an address task's
+    # entry names address-<branch>), and its own progress file beside it, where the entry says (flowowner
+    # with_progress).
+    entry_dir = t.dir if t is not None else None
+    logs, pending = (t.logs, t.pending) if t is not None else (None, None)
+    if command in ("replies", "replies-push", "address-auto") and t is not None:
+        # Posting the replies to reviewers, and Flow working through their comments alone, run in the address task,
+        # but the card that shows them is the build card whose PR they answer.
         try:
             t = Task(kind="build")
         except FlowError:
@@ -26290,10 +26919,18 @@ def start_progress(t, command):
     # (opening the PR now, posting replies, a test beside a review) writes only its own.
     name = fp.DRAFTING_FILE if command in ("draft-comments", "comments") else fp.FILE
     if not fp.free(t.dir, name=name):
-        name = fp.DRAFTING_FILE if command in ("pr-now", "replies", "replies-push") and \
+        name = fp.DRAFTING_FILE if command in ("pr-now", "replies", "replies-push", "address-auto") and \
             fp.free(t.dir, name=fp.DRAFTING_FILE) else None
-    (t.dir / fp.ENTRY_DIR).mkdir(exist_ok=True)
-    fp.prune_entries(t.dir)
+    # Flow's round over the comments reads its own agents' output: the address task's logs, not the build's.
+    if command != "address-auto":
+        logs, pending = t.logs, t.pending
+    elif entry_dir is not None:
+        # A first round makes the address task's folder itself (init_address); its entry is there from the start.
+        entry_dir.mkdir(parents=True, exist_ok=True)
+    entry_dir = entry_dir if entry_dir is not None and entry_dir.is_dir() else t.dir
+    for d in {t.dir, entry_dir}:
+        (d / fp.ENTRY_DIR).mkdir(exist_ok=True)
+        fp.prune_entries(d)
 
     def saved():
         try:
@@ -26315,9 +26952,9 @@ def start_progress(t, command):
         return [{"label": i.get("label"), "start": i.get("start"), "end": i.get("end"), "log": i.get("log")}
                 for i in list(PROC_INFO.values())]
 
-    PROGRESS = fp.Ticker(command, t.dir, t.logs, t.pending, stages, procs,
+    PROGRESS = fp.Ticker(command, t.dir, logs, pending, stages, procs,
                          emit=lambda ev: emit(t, "progress", **ev), repo=(t.state or {}).get("repo"),
-                         name=name, also=[t.dir / fp.entry_file()],
+                         name=name, also=[entry_dir / fp.entry_file()],
                          names={stage: spec["lane"]["name"] for stage, spec in CUSTOM_LANES.items()}, lanes=lanes,
                          # A re-check of a change already in Discussion says so from its first event (rework_of).
                          rework=rework_of(t) if command == "run" else None)
@@ -26359,16 +26996,39 @@ def progress_command(args):
         if getattr(args, "clipboard", False):
             return None
         return "replies-push" if getattr(args, "push", False) else "replies"
+    if command == "address":
+        # Only Flow's own round over the comments keeps progress: the app's reads (--threads, polled), a decision, a
+        # redraft, an Undo and the background --prepare are quick or not the person's to follow.
+        quick = any(getattr(args, k, None) for k in ("findings", "threads", "prepare", "decide", "redraft", "undo",
+                                                      "saved", "cached"))
+        return "address-auto" if getattr(args, "auto", False) and not quick else None
     return command
 
 
+# The commands whose progress has rounds of rework inside a step (progress_round): a build, the check of edits, and
+# Flow's round over review comments.
+ROUND_COMMANDS = ("run", "fix-check", "address-auto")
+
+
 def progress_round(kind, n, phase, doing, **kw):
-    """A round of rework inside the running `flow run`'s current step, for its progress line (lib/flowprogress.py
-    set_round): another build attempt, or a round of the review-fix loop. Never fails the command."""
-    if PROGRESS is None or PROGRESS.progress.command != "run":
+    """A round of rework inside the running command's current step, for its progress line (lib/flowprogress.py
+    set_round): another build attempt, a round of the review-fix loop (in a build or a check of edits), or a later
+    round over review comments that came in meanwhile. Never fails the command."""
+    if PROGRESS is None or PROGRESS.progress.command not in ROUND_COMMANDS:
         return
     try:
         PROGRESS.progress.set_round(kind, n, phase, doing, **kw)
+    except Exception:  # noqa: BLE001 - progress never fails the command
+        pass
+
+
+def progress_count(command, done, of, unit):
+    """How many of the current step's items are done ("3 of 4 comments"), when the running command is `command`.
+    Never fails the command."""
+    if PROGRESS is None or PROGRESS.progress.command != command:
+        return
+    try:
+        PROGRESS.progress.count(done, of, unit)
     except Exception:  # noqa: BLE001 - progress never fails the command
         pass
 
@@ -26825,9 +27485,100 @@ def home_link(port):
 def home_api(port):
     sys.path.insert(0, str(ROOT / "lib"))
     import flowapi
-    return flowapi.Api(FLOW_CMD, WORK, flowapi.load_token(home_token_file()),
-                       home_version(), port, browser_dir=agent_browser_dir(), settings=settings_now,
-                       config_dir=CONFIG_DIR)
+    # The service's reads run here, in its own process (EngineReads), not as a `flow` command per read.
+    api = flowapi.Api(FLOW_CMD, WORK, flowapi.load_token(home_token_file()),
+                      home_version(), port, browser_dir=agent_browser_dir(), settings=settings_now,
+                      config_dir=CONFIG_DIR, engine=EngineReads())
+    # Every card's status is built once as the service starts, so the first look at each answers at once.
+    api.prewarm()
+    return api
+
+
+def home_found():
+    """(port, token) of the flow home running on this machine, for a command's reports to it (lib/flowclient.py), or
+    None when none runs. The lock file says it runs (home_holder) without asking it anything; the token is read, never
+    made here."""
+    holder = home_holder()
+    if not holder or not holder.get("port") or holder.get("pid") == os.getpid():
+        return None
+    try:
+        token = home_token_file().read_text().strip()
+    except OSError:
+        return None
+    return (holder["port"], token) if token else None
+
+
+def owner_report(t, line):
+    """Tells this machine's flow home, if one runs, that the card `t` belongs to changed now (`line`: what), so the
+    app sees it at once (lib/flowclient.py: fire and forget; it never slows or fails the command)."""
+    if t is None:
+        return
+    try:
+        fr = res_lib()
+        sys.path.insert(0, str(ROOT / "lib"))
+        import flowclient
+        c = flowclient.client(home_found)
+        if c is not None:
+            c.report(fr.card_of(t.dir).name, line)
+    except Exception:  # noqa: BLE001 - a report is never worth failing the command
+        pass
+
+
+def owner_client():
+    """This machine's flow home, as lib/flowclient.py's client, when one runs and this command is not one it started
+    itself (FLOW_INTENT, FLOW_OWNER_CALL: that is the owner already); else None."""
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowclient
+    return None if flowclient.inside_owner() else flowclient.client(home_found)
+
+
+def owner_card(t, of_card=False):
+    """The card the owner keeps task `t` under, for owner_write: the task's own folder name when it is a card's; with
+    `of_card`, the card a task of it belongs to (address-<b> is card <b>'s). None when there is no such card: the
+    command then writes itself."""
+    card = res_lib().card_of(t.dir)
+    return card.name if (card != t.dir) == of_card else None
+
+
+# The records-only intent kind (lib/flowintent.py) a command line of main's writes and nothing else: with flow home
+# running, owner_write has the card's owner write it, so main logs no command of its own for it (the owner's does).
+def owner_kind(args):
+    c = args.command
+    if c == "pr" and (getattr(args, "add", None) is not None or getattr(args, "add_file", None)):
+        return "pr.addition"
+    if c == "pr" and getattr(args, "drop", None):
+        return "pr.addition.drop"
+    if c == "address" and not (getattr(args, "findings", False) or getattr(args, "auto", False)):
+        return "address.undo" if getattr(args, "undo", None) else "address.decide" \
+            if getattr(args, "decide", None) and getattr(args, "action", None) else None
+    if c == "test" and getattr(args, "mark", None):
+        return "step.mark"
+    return "decide" if c == "decide" else None
+
+
+def owner_write(card, kind, args, timeout=150):
+    """A record the person makes in a terminal (a records-only intent of lib/flowintent.py: a title, a decision, a
+    mark), written by the card's owner when flow home runs here, so the card has one writer (design.md section 43).
+    The owner runs this same command for it (the kind's route, with FLOW_OWNER_CALL set, so it never asks back), and
+    this returns what that answered (the route's JSON: what the command prints with --json). None when no flow home
+    runs or it can't be reached, or `card` is None: the command then writes itself, the same files either way. A
+    refusal there is this command's, in its words and with its reason code."""
+    c = owner_client() if card else None
+    if c is None:
+        return None
+    import flowclient
+    try:
+        got = c.call(card, kind, args, timeout=timeout)
+    except flowclient.Refused as e:
+        if reasons_lib().is_known(e.reason):
+            raise Refusal(e.reason, str(e), **e.fields)
+        raise FlowError(str(e))
+    if got is None:
+        return None
+    if got.get("state") != "done":
+        raise FlowError("flow home did not write that (%s)" % got.get("state"))
+    return got.get("result")
 
 
 def settings_now():
@@ -27069,13 +27820,10 @@ def connect_dir():
 
 
 def pid_alive(pid):
-    try:
-        os.kill(int(pid), 0)
-    except PermissionError:
-        return True
-    except (TypeError, ValueError, OSError):
-        return False
-    return True
+    """Whether a process runs (a zombie counts as gone): lib/flowpid.py, Flow's one check."""
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowpid
+    return flowpid.alive(pid)
 
 
 def ensure_proxy(host):
@@ -28691,17 +29439,20 @@ def cmd_title(argv):
     d = WORK / args.task
     if not re.match(r"^[A-Za-z0-9._@-]+$", args.task) or args.task.startswith(".") or not (d / "state.json").is_file():
         raise FlowError("there is no task %s in %s" % (args.task, WORK))
-    # Under the state lock, as Task.save takes it: a run saving its stages meanwhile keeps the new title.
-    with open(str(d / ".state.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        state = json.loads((d / "state.json").read_text())
-        was = state.get("title")
-        state["title"] = title
-        tmp = d / "state.tmp"
-        tmp.write_text(json.dumps(state, indent=2) + "\n")
-        os.replace(str(tmp), str(d / "state.json"))
-    emit(argparse.Namespace(dir=d), "renamed", title=title, was=was)
-    print(json.dumps({"task": args.task, "title": title, "was": was}) if args.json else "Renamed: %s" % title)
+    out = owner_write(owner_card(argparse.Namespace(dir=d)), "card.title", {"title": title})
+    if out is None:
+        # Under the state lock, as Task.save takes it: a run saving its stages meanwhile keeps the new title.
+        with open(str(d / ".state.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = json.loads((d / "state.json").read_text())
+            was = state.get("title")
+            state["title"] = title
+            tmp = d / "state.tmp"
+            tmp.write_text(json.dumps(state, indent=2) + "\n")
+            os.replace(str(tmp), str(d / "state.json"))
+        emit(argparse.Namespace(dir=d), "renamed", title=title, was=was)
+        out = {"task": args.task, "title": title, "was": was}
+    print(json.dumps(out) if args.json else "Renamed: %s" % out["title"])
     return 0
 
 
@@ -28719,19 +29470,21 @@ def cmd_dismiss(argv):
     d = WORK / args.task
     if not re.match(r"^[A-Za-z0-9._@-]+$", args.task) or args.task.startswith(".") or not (d / "state.json").is_file():
         raise FlowError("there is no task %s in %s" % (args.task, WORK))
-    # Under the state lock, as Task.save takes it, so a run saving its stages meanwhile keeps the dismissal.
-    with open(str(d / ".state.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        state = json.loads((d / "state.json").read_text())
-        codes = state.get("dismissed_stops") or []
-        if args.code not in codes:
-            state["dismissed_stops"] = codes + [args.code]
-            tmp = d / "state.tmp"
-            tmp.write_text(json.dumps(state, indent=2) + "\n")
-            os.replace(str(tmp), str(d / "state.json"))
-    emit(argparse.Namespace(dir=d), "dismissed", code=args.code)
-    print(json.dumps({"task": args.task, "code": args.code, "dismissed": True}) if args.json
-          else "Set aside: %s" % args.code)
+    out = owner_write(owner_card(argparse.Namespace(dir=d)), "stop.dismiss", {"code": args.code})
+    if out is None:
+        # Under the state lock, as Task.save takes it, so a run saving its stages meanwhile keeps the dismissal.
+        with open(str(d / ".state.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = json.loads((d / "state.json").read_text())
+            codes = state.get("dismissed_stops") or []
+            if args.code not in codes:
+                state["dismissed_stops"] = codes + [args.code]
+                tmp = d / "state.tmp"
+                tmp.write_text(json.dumps(state, indent=2) + "\n")
+                os.replace(str(tmp), str(d / "state.json"))
+        emit(argparse.Namespace(dir=d), "dismissed", code=args.code)
+        out = {"task": args.task, "code": args.code, "dismissed": True}
+    print(json.dumps(out) if args.json else "Set aside: %s" % out["code"])
     return 0
 
 
@@ -29614,6 +30367,9 @@ def main():
         if args is None:
             return 0
     t = None
+    # A record only, which the card's owner in flow home writes by running this command itself (owner_write): that
+    # run is the one that logs and shows progress, as when this one writes alone.
+    owned = bool(owner_kind(args)) and owner_client() is not None
     try:
         here = prepared("toplevel", toplevel)
         parent = parent_task_for(here) if here and args.command not in (None, "plan", "run", "finish", "pr", "merge-check", "address",
@@ -29636,10 +30392,10 @@ def main():
         logged = args.command in EVENT_COMMANDS and not (args.command == "test" and (
             getattr(args, "add", None) or getattr(args, "add_file", None) or getattr(args, "keep", None)
             or getattr(args, "remove", None) or getattr(args, "set_up_blocked", False))) \
-            and not (args.command == "update-base" and getattr(args, "check", False))
+            and not (args.command == "update-base" and getattr(args, "check", False)) and not owned
         # Looking at the base, or the person's Push or Undo, is quick: no steps to show.
         quick = args.command == "update-base" and any(getattr(args, k, False) for k in ("check", "push", "undo")) \
-            or args.command == "test" and getattr(args, "set_up_blocked", False)
+            or args.command == "test" and getattr(args, "set_up_blocked", False) or owned
         if logged:
             emit(t, "command", command=args.command, status="start", pid=os.getpid())
         # A setup's Done only checks for the profile: not long, and not how long setting up takes.
@@ -29652,7 +30408,7 @@ def main():
         end_progress("failed" if code else "done")
         # The furthest stage the card reached, which its stage strip shows: a command that moves the change only ever
         # raises it. A read (status, the app's polls) never writes it.
-        if args.command in EVENT_COMMANDS:
+        if args.command in EVENT_COMMANDS and not owned:
             note_reached(t)
         if logged:
             emit(t, "command", command=args.command, status="exit", code=code or 0,
@@ -29661,7 +30417,7 @@ def main():
     except FlowError as e:
         refused = note_signins(t, args.command, True)
         end_progress("failed")
-        if args.command in EVENT_COMMANDS:
+        if args.command in EVENT_COMMANDS and not owned:
             emit(t, "command", command=args.command, status="exit", code=1, error=str(e)[:2000],
                  **({"signin_expired": refused} if refused else {}))
         print("flow: %s" % e, file=sys.stderr)

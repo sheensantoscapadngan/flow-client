@@ -42,6 +42,7 @@ from datetime import datetime
 from pathlib import Path
 
 import flowlanes
+import flowpid
 
 # The review lanes in plain words, and the order they run and show in (lib/flowlanes.py).
 LANE_NAMES = dict({x["id"]: x["name"] for x in flowlanes.BUILTIN},
@@ -70,7 +71,10 @@ RECENT = 20
 # A round of rework (Progress.set_round) as an event carries it, and how long one usually takes before any has run.
 ROUND_FIELDS = ("kind", "n", "of", "why", "doing", "count", "estimate_s", "estimate_known")
 ROUND_DEFAULTS = {"round-build-building": 600, "round-build-checking": 300, "round-fix-fixing": 600,
-                  "round-fix-reviewing": 600}
+                  "round-fix-reviewing": 600,
+                  # A later round of Flow working through review comments alone (address-auto): new comments came in.
+                  "round-comments-reading": 60, "round-comments-drafting": 300, "round-comments-fixing": 600,
+                  "round-comments-checking": 900}
 
 
 def stamp(t=None):
@@ -600,6 +604,20 @@ STEPS = {
     # Moved by the home server (lib/flowapi.py, lib/flowpreview.py, lib/flowinbox.py) as the work goes.
     "fix": [("discuss", "Make the fixes", 600, None, None),
             ("check", "Check the edits", 300, None, None)],
+    # The check of edits made in a discussion, a chat or Fix it (bin/flow run_fix_check), as its own entry's progress
+    # on the card: its reviews, what they found checked against the code (the findings' wording is part of that), then
+    # the fixes of what holds, each later round reviewing just those fixes (a "fix" round, doing "reviewing").
+    "fix-check": [("reviews", "Review the edits", 600, None, _reviews("review-", "gate"), ("review-", "gate")),
+                  ("confirm", "Check what they found against the code", 180,
+                   lambda s: bool(s.agents("confirm-findings")), None),
+                  ("autofix", "Fix what they found", 600, lambda s: s.reached("autofix"), None)],
+    # Flow working through the review comments on the person's own PR alone (`flow address --auto`), moved by the
+    # command itself; kept on the build card. A later round, for comments that came in meanwhile, is a "comments"
+    # round inside the step it is at (steps never go back).
+    "address-auto": [("reading", "Read the new comments", 60, None, None),
+                     ("drafting", "Decide each one and draft its reply", 300, None, None),
+                     ("fixing", "Make the fixes", 600, None, None),
+                     ("checking", "Check the fixes", 900, None, None)],
     "app": [("building", "Get the app image", 30, None, None),
             ("restoring", "Restore its data", 60, None, None),
             ("starting", "Start it", 60, None, None),
@@ -666,8 +684,13 @@ class Ticker:
             counted = rule[4](snap) if rule[4] else None
             if not counted and self.count_from:
                 counted = self.count_from(rule[0])
+            # A round reviewing the last round's fixes shows its reviews as the reviews step does.
+            reviewing = self.progress.round and self.progress.round.get("doing") == "reviewing"
+            names = next((r[5] for r in self.rules if r[0] == "reviews" and len(r) > 5), None) if reviewing else None
             if rule[0] == "reviews" and len(rule) > 5:
                 inside = review_detail(snap, rule[5])
+            elif names:
+                inside = review_detail(snap, names)
             else:
                 inside = self.detail_from(rule[0]) if self.detail_from else None
             self.progress.detail(inside, counted)
@@ -924,12 +947,8 @@ class Activity:
 
 # ------------------------------------------------------------------------------------------------ reading it
 
-def alive(pid):
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, TypeError, ValueError):
-        return False
+# Whether a process runs (a zombie counts as gone): lib/flowpid.py, Flow's one check.
+alive = flowpid.alive
 
 
 def judge(working, now=None, is_alive=alive):

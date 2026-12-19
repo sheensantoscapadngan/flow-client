@@ -90,6 +90,8 @@ export class Homes {
   private cursors = new Map<string, Map<string, number>>()
   private known = new Map<string, MachineTask>()
   private saveTimer: ReturnType<typeof setTimeout> | null = null
+  /** Who wants to know when the machines change (onMachines). */
+  private changed = new Set<() => void>()
 
   /** `local`: this Mac's home, or how to get it (the app reconnects to it now and then). */
   constructor(private local: DataSource | (() => Promise<DataSource>), private opts: HomesOptions = {}) {
@@ -117,12 +119,25 @@ export class Homes {
   /** Adds (or replaces) a machine's home. */
   set(machine: string, source: DataSource) {
     this.remotes.set(machine, source)
+    for (const cb of this.changed) cb()
   }
 
   remove(machine: string) {
     this.remotes.delete(machine)
     this.cursors.delete(machine)
     for (const k of this.known.keys()) if (parseKey(k).machine === machine) this.known.delete(k)
+    for (const cb of this.changed) cb()
+  }
+
+  /** Calls `cb` after a machine is added, replaced or removed (the push opens and closes its streams by them). */
+  onMachines(cb: () => void): () => void {
+    this.changed.add(cb)
+    return () => this.changed.delete(cb)
+  }
+
+  /** A machine's home, or this Mac's (null); null for a machine that is not one of them (the demo data's). */
+  async sourceOf(machine: string | null): Promise<DataSource | null> {
+    return machine ? (this.remotes.get(machine) ?? null) : this.localSource()
   }
 
   machines(): string[] {

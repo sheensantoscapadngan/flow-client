@@ -31,6 +31,7 @@ import type { DeleteCheck, MergeMethod, MergeReadiness } from '../shared/done'
 import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '../shared/address'
 import type { SavedLogin, SavedLogins } from '../shared/test-logins'
 import type { SupportSaved } from '../shared/support'
+import type { CardPush, FeedState } from '../shared/feed'
 import type { TermInfo, TermWhere } from '../shared/terminal'
 import type { ActionName, ActionOptions, BatchDecision, CardRequest, DecisionChoice, ReviewRequest, WaitingPr, FlowEvent, LiveFrame, LiveInput, LiveStatus, MachineInfo, PrAddition, OwnFinding, StreamLine, TaskStatus, TaskSummary } from '../shared/types'
 
@@ -72,6 +73,13 @@ const api = {
   onCatchingUp: (cb: (on: boolean) => void) => listen('catching-up', cb),
   onCaughtUp: (cb: (c: { cards: { task: string; events: FlowEvent[] }[]; unreachable: { machine: string; error: string }[] }) => void) =>
     listen('caught-up', cb),
+  /** Push (shared/feed.ts): watch a card by its key, or the boards by BOARD_KEY, and hear its lines and whether each
+   * machine's feed delivers. `feedWatch` answers the machine's feed state now; the same key watched twice needs two
+   * `feedUnwatch`. */
+  feedWatch: (key: string): Promise<FeedState> => ipcRenderer.invoke('feed-watch', key),
+  feedUnwatch: (key: string): Promise<void> => ipcRenderer.invoke('feed-unwatch', key),
+  onCardPush: (cb: (p: CardPush) => void): (() => void) => listen('card-push', cb),
+  onFeedState: (cb: (s: FeedState) => void): (() => void) => listen('feed-state', cb),
   transcript: (name: string, session: string): Promise<StreamLine[]> => polled('transcript', name, session),
   /** Sends a message with the attachments uploaded for it; `onLine` receives the turn as it streams. `at`: the page the
    * card's browser pane shows, for a card's chat that drives the browser. */

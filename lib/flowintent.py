@@ -156,11 +156,16 @@ def _merge_show(saved, new):
 def _not_waiting(api, name, args):
     """A step the person was asked for that no longer waits on them (a pass since ran it, or it was marked)."""
     try:
-        if not api.step_waits(name, args.get("case") or args.get("scenario")):
-            return "not_needed.not_waiting", {}
+        return api.step_moot(name, args.get("case") or args.get("scenario"))
     except Exception:  # noqa: BLE001 - a report being written is read as still waiting
         return None
-    return None
+
+
+def _posted_already(api, name, args):
+    try:
+        return api.replies_moot(name, args)
+    except Exception:  # noqa: BLE001 - what was posted not readable now: the post goes ahead and says itself
+        return None
 
 
 def _pr_open(api, name, args):
@@ -244,7 +249,7 @@ kind("fix.make", ("POST", "/api/tasks/{card}/fix"), wants={"code": "write", "con
          list(saved.get("keys") or ([saved["key"]] if saved.get("key") else [])) +
          list(new.get("keys") or ([new["key"]] if new.get("key") else []))))))
 kind("post.replies", ("POST", "/api/tasks/{card}/address/post"), wants={"post": "x"}, target=lambda a: "replies",
-     merge=lambda saved, new: new, slow=True)
+     merge=lambda saved, new: new, slow=True, revalidate=_posted_already)
 kind("post.comments", ("POST", "/api/tasks/{card}/comments/post"), wants={"post": "x"},
      target=lambda a: "comments", merge=lambda saved, new: new, slow=True)
 kind("address.redraft", ("POST", "/api/tasks/{card}/address/threads/{key}/redraft"), path_args=("key",),

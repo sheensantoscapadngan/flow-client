@@ -239,10 +239,12 @@ export class DemoSteps {
 
   private waiting(s: TaskStatus, id: string): Scenario {
     const sc = s.test?.scenarios?.find((x) => x.id === id)
-    if (!sc) throw new Error(`the last test pass has no scenario ${id}`)
+    // As the engine (bin/flow mark_step_now): the test by its name, never its id.
+    if (!sc) throw new Error("the last test pass doesn't have this test")
     // As the engine: a test Flow couldn't run is the person's too, unless they left it untested.
     if (sc.result !== 'needs-you' && !(sc.result === 'untestable' && sc.by !== 'you'))
-      throw new Error(`${id} is not waiting on a step from you (its result is ${sc.result})`)
+      throw new Error(`${sc.name ? `The test "${sc.name}"` : 'This test'} isn't waiting on a step from you: ${
+        sc.result === 'pass' ? 'it passed' : sc.result === 'fail' ? 'it failed' : "it couldn't be tested"}`)
     return sc
   }
 }

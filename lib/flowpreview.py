@@ -34,6 +34,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import flowpid
 import flowprogress
 
 ACTIONS = ("start", "stop", "restart", "run-pr")
@@ -79,14 +80,8 @@ def emit(task_dir, kind, **fields):
         pass
 
 
-def alive(pid):
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except PermissionError:
-        return True
-    except (OSError, ValueError, TypeError):
-        return False
+# Whether a process runs (a zombie counts as gone): lib/flowpid.py, Flow's one check.
+alive = flowpid.alive
 
 
 def step_of(line):
@@ -250,6 +245,19 @@ class Preview:
             return json.loads((Path(task_dir) / "state.json").read_text())
         except (OSError, ValueError):
             raise PreviewError(500, "the task's state.json cannot be read")
+
+    def listed(self, task_dir):
+        """Whether the card's worktrees were listed already, so state() answers without waiting for `flow stack ls`;
+        those not listed yet are listed in the background now. The board asks it first: it never waits on a
+        listing, and shows the card's app once one is there."""
+        state = self.task(task_dir)
+        trees = [w for w in [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or []
+                                                        if isinstance(l, dict)] if w and Path(w).is_dir()]
+        with self._lock:
+            missing = [w for w in trees if str(w) not in self._lists]
+        for w in missing:
+            self.list_later(w)
+        return not missing
 
     def worktree(self, task_dir, state=None):
         """(worktree that runs in the slot, listing): the task's own, or the first linked worktree with a stack (as

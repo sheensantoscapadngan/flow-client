@@ -37,6 +37,7 @@ import sys
 import time
 from pathlib import Path
 
+import flowpid
 import flowres
 
 PROBE_TIMEOUT = 10
@@ -284,14 +285,8 @@ def repos(config_dir, found_profiles, work_dir):
 
 # --------------------------------------------------------------------------------------- work running now
 
-def live(pid):
-    try:
-        os.kill(pid, 0)
-        return True
-    except PermissionError:
-        return True
-    except (OSError, ValueError):
-        return False
+# Whether a process runs (a zombie counts as gone): lib/flowpid.py, Flow's one check.
+live = flowpid.alive
 
 
 def running(work_dir):

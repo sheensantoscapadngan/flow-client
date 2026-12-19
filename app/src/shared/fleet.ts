@@ -31,10 +31,11 @@ export function machineIdOf(t: Card, list: readonly Named[]): string {
  * card runs on. An older Flow takes the request as something else (a plain decision instead of a change Flow makes, a
  * new decision instead of a settled conflict) or has no route for it, so the app offers it only where it is there.
  * `searchCards`: search inside every card (GET /api/search, design.md section 44), ⌘K's "In cards".
+ * `feed`: push from flow home (GET /api/feed, shared/feed.ts): an older Flow's views poll.
  * `liveSessions`: a conversation's agent kept running between messages (design.md section 45): the box taking focus
  * gets it ready (POST .../warm), and a message held behind a terminal session offers to take it over.
  */
-export const NEEDS_API = { changeWhatItDoes: 19, settleConflict: 19, fixWithFlow: 19, searchCards: 21, liveSessions: 23 } as const
+export const NEEDS_API = { changeWhatItDoes: 19, settleConflict: 19, fixWithFlow: 19, searchCards: 21, feed: 22, liveSessions: 23 } as const
 export type ApiFeature = keyof typeof NEEDS_API
 
 /** What the Flow a card runs on can do, and that machine's name, for "Update Flow on <machine> to use this." */

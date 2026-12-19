@@ -106,8 +106,8 @@ class FakeApi:
     def stop(self, name):
         pass
 
-    def step_waits(self, name, case):
-        return True
+    def step_moot(self, name, case):
+        return None
 
     def pr_is_open(self, name):
         return False
@@ -203,6 +203,9 @@ def saved_test():
         item = owner.card("shop-busy").find("c-wait")
         check(two.get("merged") and item["args"]["scenarios"] == ["T2", "T3"],
               "a second Test again merges into the waiting one")
+        check(two.get("reason") == {"code": "not_needed.saved", "fields": {"what": "running.review.test"}}
+              and two["state"] == "saved" and (two.get("waits") or {}).get("res") == "app",
+              "and says it is already saved, starting when the review's test pass ends (%s)" % two.get("reason"))
         doc = owner.intent("shop-busy", {"id": "c-doc", "kind": "start.doc", "args": {}})
         check(doc["state"] == "started", "the walkthrough, which shares nothing with the test pass, starts at once")
         check(not ran("shop-busy"), "nothing tested while the review drives the app")
@@ -288,6 +291,46 @@ def order_test():
     owner.close()
 
 
+def moot_reasons_test():
+    """Why a saved request is no longer needed, read from the card's files by the service's own checks (flowapi)."""
+    import flowapi
+    d, folder = card("shop-moot"), card("address-shop-moot")
+
+    class Files:
+        step_moot, replies_moot = flowapi.Api.step_moot, flowapi.Api.replies_moot
+
+        def task_dir(self, name):
+            return TMP / "work" / name
+
+        def address_folder(self, name, d):
+            return folder
+
+    def report(sc):
+        (d / "test-report.md").write_text("# Test report\n\n```json\n%s\n```\n" % json.dumps({"scenarios": [sc]}))
+    go_ahead = flowintent.KINDS["go_ahead"]
+    report({"id": "T2", "result": "needs-you"})
+    check(go_ahead.revalidate(Files(), "shop-moot", {"thread": "step:T2"}) is None,
+          "a Go ahead on a step that still waits on the person is still needed")
+    report({"id": "T2", "result": "pass"})
+    check(go_ahead.revalidate(Files(), "shop-moot", {"thread": "step:T2"}) == ("not_needed.test_ran", {"scenario": "T2"}),
+          "a test pass since ran it: not needed, the pass ran it")
+    report({"id": "T2", "result": "fail", "by": "you"})
+    check(flowapi.Api.step_moot(Files(), "shop-moot", "T2") == ("not_needed.not_waiting", {}),
+          "the person marked it: it waits on them no more")
+    (folder / "state.json").write_text(json.dumps({"address": {"posted": ["PRRT_1-100"]}}))
+    post = flowintent.KINDS["post.replies"]
+    check(post.revalidate(Files(), "shop-moot", {"replies": [{"key": "PRRT_1-100", "text": "Done."}]})
+          == ("not_needed.posted_already", {}), "a saved Post whose replies are all up already is not needed")
+    check(post.revalidate(Files(), "shop-moot", {"replies": [{"key": "PRRT_1-100", "text": "Done."},
+                                                             {"key": "PRRT_2-200", "text": "Kept."}]}) is None,
+          "one still to post: it goes ahead")
+    browser = flowapi.ApiError(409, "Replay needs Flow's own browser.", "no_browser", refusal="failed.no_browser")
+    gone = flowapi.ApiError(409, "the task's worktree is gone", refusal="failed.worktree_gone")
+    check(browser.reason == "no_browser" and flowowner.reason_of(browser) == {"code": "failed.no_browser", "fields": {}}
+          and gone.reason == "failed.worktree_gone" and flowowner.reason_of(gone)["code"] == "failed.worktree_gone",
+          "a refusal keeps the older word the app reads as its reason, and an intent failing on it records its code")
+
+
 def kinds_test():
     check(set(flowintent.KINDS) >= {"decide", "address.decide", "step.mark", "go_ahead", "test.again", "fix.make",
                                     "post.replies", "chat.send", "replay.start", "start.test", "start.review"},
@@ -301,7 +344,8 @@ def kinds_test():
 
 
 try:
-    for suite in (serial_test, start_test, saved_test, cancel_moot_test, restart_test, order_test, kinds_test):
+    for suite in (serial_test, start_test, saved_test, cancel_moot_test, restart_test, order_test, moot_reasons_test,
+                  kinds_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

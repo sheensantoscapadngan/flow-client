@@ -25,6 +25,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import flowpid
+
 CACHE = "meaning.json"
 TODO = "meaning-todo.json"
 RUNNING = "meaning.run"
@@ -211,11 +213,7 @@ def running(folder, at=None):
     pid = run.get("pid")
     if not isinstance(pid, int) or (at if at is not None else time.time()) - (run.get("at") or 0) > STALE_RUN:
         return False
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
+    return flowpid.alive(pid)
 
 
 def started(folder, pid):

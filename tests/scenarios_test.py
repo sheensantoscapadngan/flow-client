@@ -248,10 +248,13 @@ def mark_test():
     check([x.get("scenarios") for x in s["needs_you"] if x["code"] == "test_needs_you"] == [["T2"]],
           "a scenario waiting on the person is the card's stop")
     r = e.run("test", "--mark", "T1", "pass", expect=1)
-    check("T1 is not waiting on a step from you" in r.stderr, "only a scenario waiting on the person can be marked")
+    check('The test "average" isn\'t waiting on a step from you: it passed' in r.stderr and "T1" not in r.stderr,
+          "only a scenario waiting on the person can be marked, said by the test's name, never its id")
     r = e.run("test", "--mark", "T2", "maybe", expect=1)
     check("--mark takes pass (it worked), fail (it didn't) or skip" in r.stderr, "the result is pass, fail or skip")
-    check("has no scenario T9" in e.run("test", "--mark", "T9", "pass", expect=1).stderr, "an unknown scenario is refused")
+    r = e.run("test", "--mark", "T9", "pass", expect=1)
+    check("the last test pass doesn't have this test" in r.stderr and "T9" not in r.stderr,
+          "an unknown scenario is refused, without its id")
     out = e.json("test", "--mark", "T2", "pass", "--saw", "  the  list showed 0 ", "--json")
     marked = out.get("marked") or {}
     check(marked.get("result") == "pass" and marked.get("by") == "you" and marked.get("actual") == "the list showed 0"
@@ -267,8 +270,8 @@ def mark_test():
           and os.path.exists(os.path.join(task, "test-report.html")),
           "the report keeps the step that was asked and says the person did it; the page is written again")
     notices = [json.loads(l) for l in open(os.path.join(task, "events.jsonl")) if l.strip()]
-    check(any(x.get("type") == "notice" and "You did the step T2 (empty) was waiting on: it worked." in x.get("message", "")
-              for x in notices), "Activity says the person did the step")
+    check(any(x.get("type") == "notice" and x.get("message") == 'You did the step the test "empty" was waiting on: it '
+              "worked." for x in notices), "Activity says the person did the step, by the test's name, never its id")
 
     e.run("test", env={"FAKE_T2": "needs-you"})
     api = flowapi.Api([sys.executable, rt.FLOW], e.work, "t", "test",
@@ -760,8 +763,9 @@ def watchdog_test():
         check(again and not again["result"].get("isError") and "orders/42" in again["result"]["content"][0]["text"],
               "the retry goes to the new server, initialized with the agent's own initialize (%r)" % again)
         said = [json.loads(x) for x in open(activity).read().splitlines()]
-        check(said and said[-1]["text"] == "The test browser didn't answer for 91 s; Flow restarted it"
+        check(said and said[-1]["text"] == "The test browser stopped answering, so Flow restarted it"
               and said[-1]["kind"] == "error" and said[-1]["open"] is None
+              and json.load(open(os.path.join(d, fw.HEALTH)))["restarts"][0]["waited"] == 91
               and json.load(open(os.path.join(d, fw.HEALTH)))["restarts"][0]["tool"] == "browser_navigate",
               "the card says it in plain words, through the pass's activity (%r)" % said)
         check(fw.waited_words(150) == "2 min" and w.limit("browser_wait_for", {"time": 300}) == 360

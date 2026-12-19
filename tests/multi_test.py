@@ -337,8 +337,10 @@ def card_test():
           "its title is the notes' first sentence cut to about 60 characters, on the card and its tile; the notes stay whole")
     if t3:
         Path(s3["task"]["folder"], "plan.md").write_text("# Plan: Sharp sign-in logo\n\nThe plan.\n")
+        # Built now (max_age=0); the board then has it (a read in between answers the last one, marked stale).
+        title = API.status(t3, max_age=0)["task"]["title"]
         tile = next((x for x in API.tasks() if x["name"] == t3), {})
-        check(API.status(t3, max_age=0)["task"]["title"] == "Sharp sign-in logo" == tile.get("title"),
+        check(title == "Sharp sign-in logo" == tile.get("title"),
               "once there is a plan, the card takes the plan's title")
         code, out = API.route("POST", "/api/tasks/%s/title" % t3, {}, {"title": "  -Logo,\n sharper "})
         s3 = API.status(t3, max_age=0)
@@ -643,6 +645,17 @@ def core_test(task):
     calls = []
     real = API.flow_json
     API.flow_json = lambda args, *a, **k: (calls.append(args[0]), real(args, *a, **k))[1]
+
+    def built_again(n, limit=15):
+        """Reads the card until its status was built `n` more times and is current: a read answers the last status at
+        once, marked stale, and builds it again in the background (lib/flowowner.py); a worktree is looked at every
+        couple of seconds (flowapi TREE_EVERY)."""
+        deadline = time.time() + limit
+        while time.time() < deadline:
+            stale = API.status(task).get("stale")
+            if len(calls) >= n and not stale:
+                return
+            time.sleep(0.05)
     try:
         API.status(task, max_age=0)
         built = len(calls)
@@ -654,12 +667,13 @@ def core_test(task):
         with open(str(d / "plan.md"), "a") as f:
             f.write("\n")
         API.status(task)
-        check(len(calls) == built + 1, "a changed file in the task folder is picked up")
+        built_again(built + 1)
+        check(len(calls) == built + 1, "a changed file in the task folder is picked up (%d)" % (len(calls) - built))
         built = len(calls)
         (CLONES / "cli-worktrees" / task / "client.py").write_text("print('changed')\n")
-        API.status(task)
+        built_again(built + 1)
         (CLONES / "cli-worktrees" / task / "client.py").write_text("print('changed again')\n")
-        API.status(task)
+        built_again(built + 2)
         check(len(calls) == built + 2, "so is an edit in a linked worktree, twice over the same changed file (%d)"
               % (len(calls) - built))
         (CLONES / "cli-worktrees" / task / "client.py").unlink()

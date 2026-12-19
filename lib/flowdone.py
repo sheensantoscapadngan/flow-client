@@ -32,6 +32,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import flowpid
 import flowprogress
 
 FILE = "done.json"
@@ -253,14 +254,8 @@ def load(task_dir):
     return read_json(Path(task_dir) / FILE)
 
 
-def alive(pid):
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except PermissionError:
-        return True
-    except (OSError, ValueError, TypeError):
-        return False
+# Whether a process runs (a zombie counts as gone): lib/flowpid.py, Flow's one check.
+alive = flowpid.alive
 
 
 def view(task_dir):

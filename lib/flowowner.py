@@ -13,6 +13,7 @@ first. The service watches what runs every POLL_S and reacts at once to the proc
 
 What it does not own yet: state.json (Task.save's read-merge-write) and the agents' working files."""
 import collections
+import os
 import queue
 import subprocess
 import sys
@@ -24,10 +25,17 @@ import flowintent
 import flowreasons
 import flowres
 
-POLL_S = 0.25
+# How often the watcher looks at what runs on the cards it keeps, and at the folders of the cards the app follows
+# (GET /api/feed): a change no command reported reaches the app within this.
+POLL_S = 0.15
 # A card nothing has happened on for this long is forgotten (its owner is made again when asked).
 IDLE_S = 600
 APPLIED_KEEP = 200
+# A status is built again after this long whatever its stamp says (lib/flowapi.py STATUS_TRUST: what a stamp cannot
+# see, such as time passing).
+STATUS_TRUST = 30
+# While the boards listen, every card's folders are looked at this often.
+BOARD_EVERY = 1.0
 
 
 class CardOwner:
@@ -43,6 +51,18 @@ class CardOwner:
         self.waiting = {}   # intent id -> flowres.Claim of a saved intent (its place in line)
         self.items = []     # the card's intents (intents.json), oldest first
         self.used = time.time()
+        # Its status: (stamp, value, when built) of the last one built, whether it must be built again, how (the
+        # (stamp, build) the last read gave), and a build running in the background (and one more wanted after it).
+        self.status = None
+        self.status_dirty = False
+        self.status_fns = None
+        self.building = False
+        self.again = False
+        # The stamp the build under way started from.
+        self.building_from = None
+        # Its folders as the watcher last saw them (files_sig), and when its worktrees were last looked at.
+        self.files = None
+        self.trees = None
 
     def find(self, intent_id):
         return next((i for i in self.items if i.get("id") == intent_id), None)
@@ -68,6 +88,15 @@ class Owner:
         self._lock = threading.Lock()
         self._watcher = None
         self._stop = threading.Event()
+        # The board's listeners (GET /api/feed?board=1), its rev, and whether a tile may have changed since the last
+        # `board` line; the cards on the board as last listed, and when the worktrees and the board were last looked at.
+        self.board_subs = set()
+        self.board_rev = 0
+        self.board_due = False
+        self._board_seen = None
+        self._board_at = 0
+        self._trees_at = 0
+        self._trees_busy = False
 
     # ------------------------------------------------------------------------------------------- cards
 
@@ -157,7 +186,10 @@ class Owner:
             merged = flowintent.merge_into(c.items, intent)
             if merged is not None:
                 self._save(c)
-                return dict(self.answer(c, merged), merged=True, id=merged["id"], asked=iid)
+                # This request is in the one already saved: said so, with what that one waits for.
+                what = ((merged.get("waits") or {}).get("what") or {}).get("code")
+                return dict(self.answer(c, merged), merged=True, id=merged["id"], asked=iid,
+                            reason=flowreasons.public("not_needed.saved", {"what": what} if what else {}))
             if len([i for i in c.items if i.get("state") == "saved"]) >= flowintent.MAX_SAVED:
                 raise flowreasons.Refusal("failed.too_many", of=flowintent.MAX_SAVED)
             moot = k.revalidate(self.api, name, args)
@@ -411,33 +443,183 @@ class Owner:
                                 or i.get("state") in ("not_needed", "failed")][-50:],
                     "applied": list(c.applied)}
 
+    # ------------------------------------------------------------------------------------------- the status
+
+    def status(self, name, stamp, build, force=False, wait=True):
+        """(the card's status, stale): the one built last, at once, while what it is built from (`stamp()`) is the
+        same, it was not forgotten (forget_status) and it is under STATUS_TRUST old; otherwise that one still, marked
+        stale, while it is built again in the background (once, however many ask), and pushed once built. Only a
+        card with none built yet, or `force`, waits for `build()`; with `wait` False (the board) it does not: (None,
+        True), the build started in the background and pushed once done. Every status a card shows comes from here,
+        built in one piece: what ran and what its files said, read together (bin/flow Task.at), never one laid over
+        the other from another moment."""
+        c = self.card(name)
+        with c.lock:
+            c.status_fns = (stamp, build)
+            have = c.status
+        if have is None and not wait and not force:
+            self.rebuild(c)
+            return None, True
+        if have is None or force:
+            return self.api.single_flight(("owner-status", name), lambda: self._build(c, stamp, build)), False
+        now = stamp()
+        with c.lock:
+            fresh = c.status is not None and c.status[0] == now and not c.status_dirty and \
+                time.time() - c.status[2] < STATUS_TRUST
+            value = c.status[1]
+            # A build already under way from what it is built from now answers this read too: no second one after it.
+            coming = c.building and c.building_from == now and not c.status_dirty
+        if not fresh and not coming:
+            self.rebuild(c)
+        return value, not fresh
+
+    def built(self, name):
+        """(the card's status as last built, when it was built), or (None, None): never builds one (search reads
+        what the boards keep warm)."""
+        c = self.cards.get(name)
+        if c is None:
+            return None, None
+        with c.lock:
+            have = c.status
+        return (have[1], have[2]) if have and isinstance(have[1], dict) else (None, None)
+
+    def _build(self, c, stamp, build):
+        st = stamp()
+        with c.lock:
+            dirty = c.status_dirty
+            c.status_dirty = False
+            c.building_from = st
+        try:
+            value = build()
+        except BaseException:
+            with c.lock:
+                c.status_dirty = c.status_dirty or dirty
+            raise
+        with c.lock:
+            c.status = (st, value, time.time())
+        return value
+
+    def rebuild(self, c):
+        """Builds the card's status again in the background, and pushes it once built (a `stale` line for the status,
+        and its `open`); one build at a time per card, and one more after it when something changed meanwhile."""
+        with c.lock:
+            if c.status_fns is None:
+                c.status_dirty = True
+                return
+            if c.building:
+                c.again = True
+                return
+            c.building = True
+            c.again = False
+
+        def run():
+            while True:
+                stamp, build = c.status_fns
+                try:
+                    value = self.api.single_flight(("owner-status", c.name), lambda: self._build(c, stamp, build))
+                except Exception as e:  # noqa: BLE001 - the last status stays; the next read or change tries again
+                    print("flow home: %s's status was not built again: %s" % (c.name, e), file=sys.stderr,
+                          flush=True)
+                    value = None
+                with c.lock:
+                    if value is not None:
+                        self._publish(c, ["status"], open_=value.get("open") if isinstance(value, dict) else None)
+                    if not c.again:
+                        c.building = False
+                        return
+                    c.again = False
+        threading.Thread(target=run, daemon=True, name="flow-status-" + c.name).start()
+
+    def forget_status(self, name):
+        """Something the status is built from changed in a way its stamp cannot see (the app started, a route wrote a
+        record): it is built again now, and pushed."""
+        c = self.cards.get(name)
+        if c is None:
+            return
+        with c.lock:
+            c.status_dirty = True
+        self.rebuild(c)
+
     # ------------------------------------------------------------------------------------------- push
 
-    def subscribe(self, names):
+    def subscribe(self, names, board=False):
+        """A queue of the lines GET /api/feed sends for these cards (and the board's, with `board`)."""
         q = queue.Queue()
         for n in names:
             c = self.card(n)
             with c.lock:
                 c.subscribers.add(q)
+                if c.files is None:
+                    c.files = files_sig(c)
+        if board:
+            with self._lock:
+                self.board_subs.add(q)
+        self._watch()
         return q
 
-    def unsubscribe(self, names, q):
+    def unsubscribe(self, names, q, board=False):
         for n in names:
             c = self.cards.get(n)
             if c is not None:
                 with c.lock:
                     c.subscribers.discard(q)
+        with self._lock:
+            self.board_subs.discard(q)
 
     def touch(self, c):
         """The card's intents were changed in place (by the caller, under the card's lock): saved and pushed."""
         self._changed(c)
 
     def _changed(self, c):
-        c.rev += 1
+        """The card's intents (or what runs on it) changed: saved, and pushed with the card's live sections."""
         self._save(c)
-        line = {"type": "card", "card": c.name, "rev": c.rev}
+        self._publish(c)
+
+    def _publish(self, c, stale=(), open_=None):
+        """A new rev for the card, pushed to whoever listens: a `card` line with its live sections (what runs, its
+        intents, its progress; `open` when a status was just built), then a `stale` line naming what to read again.
+        The board hears that a tile may have changed."""
+        c.rev += 1
+        with self._lock:
+            self.board_due = True
+        if not c.subscribers:
+            return
+        live = self.sections(c.name)
+        live.pop("rev", None)
+        sections = dict(live, **progress_of(c.dir))
+        if open_ is not None:
+            sections["open"] = open_
+        lines = [{"type": "card", "card": c.name, "rev": c.rev, "sections": sections}]
+        if stale:
+            lines.append({"type": "stale", "card": c.name, "rev": c.rev, "what": list(dict.fromkeys(stale))})
         for q in list(c.subscribers):
-            q.put(line)
+            for line in lines:
+                q.put(line)
+
+    def report(self, name, lines=()):
+        """A command's report (POST /api/report): the card is looked at now rather than at the next watch tick."""
+        c = self.card(name)
+        self.notice(c, force=True)
+
+    def notice(self, c, force=False):
+        """What changed in the card's folders since the last look (files_sig): pushed now with the card's live
+        sections and the `stale` line for what changed (the walkthrough, the comments, the chats, the events), and
+        its status built again when something it is built from changed (pushed once built)."""
+        sig = files_sig(c)
+        with c.lock:
+            before, c.files = c.files, sig
+        if before is None and not force:
+            return
+        changed = {k for k in set(sig) | set(before or {}) if sig.get(k) != (before or {}).get(k)}
+        if not changed and not force:
+            return
+        what = stale_of(changed)
+        with c.lock:
+            self._publish(c, [w for w in what if w != "status"])
+        if "status" in what or force:
+            with c.lock:
+                c.status_dirty = True
+            self.rebuild(c)
 
     # ------------------------------------------------------------------------------------------- watching
 
@@ -464,11 +646,81 @@ class Owner:
                     self.tick(c)
                 except Exception as e:  # noqa: BLE001 - one card's trouble never stops the others
                     print("flow home: watching %s: %s" % (c.name, e), file=sys.stderr, flush=True)
+            try:
+                self._trees_tick()
+                self._board_tick()
+            except Exception as e:  # noqa: BLE001 - the next tick looks again
+                print("flow home: watching the board: %s" % e, file=sys.stderr, flush=True)
             self._forget_idle()
+
+    def _trees_tick(self):
+        """Every TREE_EVERY, the worktrees of the cards the app follows (git status, in the background, one look at
+        a time): a change to the code builds the card's status again and pushes it."""
+        import flowapi
+        followed = [c for c in list(self.cards.values()) if c.subscribers]
+        if not followed or self._trees_busy or time.time() - self._trees_at < flowapi.TREE_EVERY:
+            return
+        self._trees_busy = True
+        self._trees_at = time.time()
+
+        def run():
+            try:
+                for c in followed:
+                    try:
+                        state = self.api.task_state(c.dir)
+                    except Exception:  # noqa: BLE001 - a card being deleted
+                        continue
+                    trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or []
+                                                       if isinstance(l, dict)]
+                    now = tuple(self.api.tree_stamp_fresh(wt) for wt in trees if wt)
+                    with c.lock:
+                        before, c.trees = c.trees, now
+                    if before is not None and before != now:
+                        with c.lock:
+                            c.status_dirty = True
+                            self._publish(c)
+                        self.rebuild(c)
+            finally:
+                self._trees_busy = False
+        threading.Thread(target=run, daemon=True, name="flow-trees").start()
+
+    def _board_tick(self):
+        """While the boards listen: every BOARD_EVERY, every card's folders (a card not open in the app changes its
+        tile too) and the list of cards; a `board` line goes out once per tick when any changed."""
+        with self._lock:
+            listening = bool(self.board_subs)
+        if not listening:
+            self._board_seen = None
+            return
+        if time.time() - self._board_at >= BOARD_EVERY:
+            self._board_at = time.time()
+            work = self.api.work
+            names = sorted(p.parent.name for p in work.glob("*/state.json")) if work.is_dir() else []
+            if self._board_seen is not None and names != self._board_seen:
+                with self._lock:
+                    self.board_due = True
+            self._board_seen = names
+            for n in names:
+                try:
+                    c = self.card(n)
+                except Exception:  # noqa: BLE001 - not a card the service serves (or being deleted)
+                    continue
+                if not c.subscribers:
+                    self.notice(c)
+        with self._lock:
+            due, self.board_due = self.board_due, False
+            if due:
+                self.board_rev += 1
+            line = {"type": "board", "rev": self.board_rev}
+            subs = list(self.board_subs) if due else []
+        for q in subs:
+            q.put(line)
 
     def tick(self, c):
         """One look at a card: a reservation its command took over is let go, and a change in what runs is
-        published and lets saved intents start."""
+        published and lets saved intents start. A card the app follows is looked at whole (notice)."""
+        if c.subscribers:
+            self.notice(c)
         busy = c.waiting or c.work or c.subscribers
         if not busy:
             return
@@ -485,7 +737,9 @@ class Owner:
             c.sig = sig
         if moved:
             with c.lock:
-                self._changed(c)
+                c.status_dirty = True
+                self._publish(c)
+            self.rebuild(c)
             if c.waiting:
                 self.drain(c.name)
 
@@ -520,6 +774,64 @@ def interrupt(entries, wait=5.0):
                            if e.get("pid")], wait)
     except Exception:  # noqa: BLE001 - one that outlives both signals is still on the card, and says so there
         pass
+
+
+def files_sig(c):
+    """{name: (mtime, size)} of what the app reads of a card, cheaply (one scandir each, no file read, no git): the
+    card's own files, its progress files, its registry's claims, and its address task's files (the comments on its
+    PR). Lock and temporary files are left out, and so is intents.json, which the owner itself writes and pushes."""
+    import flowapi
+    out = {}
+    folders = [(c.dir, ""), (c.dir / "progress", "progress/"), (c.dir / ".res" / "holders", "holders/"),
+               (c.dir.parent / ("address-" + c.name), "address/")]
+    for folder, prefix in folders:
+        try:
+            entries = list(os.scandir(str(folder)))
+        except OSError:
+            continue
+        for e in entries:
+            if e.name.endswith((".lock", ".tmp")) or e.name in (flowintent.FILE, flowintent.LOCK) + \
+                    flowapi.STATUS_CACHES:
+                continue
+            try:
+                if e.is_file():
+                    st = e.stat()
+                    out[prefix + e.name] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
+    return out
+
+
+def stale_of(changed):
+    """What the app reads again for these changed names (files_sig's): the status for anything it is built from, and
+    beside it the walkthrough, the comments on the PR, the chats and the events by their own files. Progress and the
+    registry are in the `card` line itself."""
+    import flowprogress
+    what = []
+    live = {flowprogress.FILE, flowprogress.DRAFTING_FILE}
+    for n in sorted(changed):
+        if n.startswith(("progress/", "holders/")) or n in live:
+            if n.startswith("holders/"):
+                what.append("status")
+            continue
+        if n.startswith("address/"):
+            what.append("address")
+            continue
+        if n.startswith("walkthrough"):
+            what.append("walkthrough")
+        elif n == "chats.json":
+            what.append("chats")
+        elif n == "events.jsonl":
+            what.append("events")
+        what.append("status")
+    return list(dict.fromkeys(what))
+
+
+def progress_of(card_dir):
+    """The card's progress as its status carries it: `working` (its lead command) and `drafting`."""
+    import flowprogress
+    return {"working": flowprogress.current(card_dir),
+            "drafting": flowprogress.read(card_dir, name=flowprogress.DRAFTING_FILE)}
 
 
 def what_of(kind_name):
@@ -573,7 +885,8 @@ def drain_stream(lines):
 
 def reason_of(e):
     """{code, fields} for an error: its own reason code when it has one, else the engine's."""
-    code = getattr(e, "code", None) if isinstance(e, flowreasons.Refusal) else getattr(e, "reason", None)
+    code = getattr(e, "code", None) if isinstance(e, flowreasons.Refusal) else (
+        getattr(e, "refusal", None) or getattr(e, "reason", None))
     if isinstance(code, str) and flowreasons.is_known(code):
         return flowreasons.public(code, getattr(e, "fields", None) or {})
     return flowreasons.public("failed.engine")

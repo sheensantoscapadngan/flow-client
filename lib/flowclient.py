@@ -2,26 +2,42 @@
 
 A flow command in a terminal behaves the same with and without the service: the same library functions decide
 (lib/flownotes.py, lib/flowintent.py, lib/flowres.py); only the transport differs. With the service, a command
-  - reports what it does (report): fire and forget, from a sender thread that gathers lines and gives up after
-    REPORT_TIMEOUT_S, so a slow or missing service never slows the command;
-  - asks the owner to write a record the person shares with Flow (call), so the card has one writer;
-Without it (client() is None, or a call fails) the command writes under the files' own short locks.
+  - reports what it does (report: POST /api/report, design.md section 46): fire and forget, from a sender thread that
+    sends each line at once (with any that came meanwhile) and gives up after REPORT_TIMEOUT_S, so a slow or missing
+    service never slows the command; the lines still waiting as it ends get that long to go out (flush);
+  - asks the owner to write a record the person shares with Flow (call), so the card has one writer: the owner runs
+    the same command for it (its route), and this one prints what that answered (bin/flow owner_write);
+Without it (client() is None, or the service can't be reached) the command writes under the files' own short locks.
+A refusal from the owner is the command's own; so is an answer that never came (it may have written).
 
 A command the service itself started for an intent (FLOW_INTENT) or for one of its routes (FLOW_OWNER_CALL) never
 asks it to write: that is the owner already. It still reports. Standard library only."""
+import atexit
 import json
 import os
 import queue
+import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 
 REPORT_TIMEOUT_S = 0.3
 CALL_TIMEOUT_S = 10
-FLUSH_S = 0.1
 _client = None
 _resolved = False
 _lock = threading.Lock()
+
+
+class Refused(Exception):
+    """The owner's answer to a call that it refused ({error, reason?, fields?}, the HTTP status), or no answer in time
+    (status None)."""
+
+    def __init__(self, status, answer):
+        Exception.__init__(self, str(answer.get("error") or "flow home refused that"))
+        self.status = status
+        self.reason = answer.get("reason")
+        self.fields = answer.get("fields") if isinstance(answer.get("fields"), dict) else {}
 
 
 class Client:
@@ -30,6 +46,7 @@ class Client:
         self.token = token
         self.lines = queue.Queue()
         self.sender = None
+        self.flushing = False
 
     def _request(self, method, path, body=None, timeout=CALL_TIMEOUT_S):
         data = json.dumps(body).encode() if body is not None else None
@@ -40,15 +57,26 @@ class Client:
             raw = r.read().decode() or "{}"
         return json.loads(raw)
 
-    def call(self, card, kind, args, intent_id=None):
+    def call(self, card, kind, args, intent_id=None, timeout=CALL_TIMEOUT_S):
         """Asks the card's owner to carry out a records-only intent; its answer, or None when the service could not
-        be reached or this command is the owner's own (the caller then writes itself)."""
+        be reached or this command is the owner's own (the caller then writes itself). Raises Refused when the owner
+        answered with a refusal, or did not answer within `timeout`: it may have written, so the caller never writes
+        a second time."""
         if inside_owner():
             return None
         try:
             return self._request("POST", "/api/tasks/%s/intents" % card,
-                                 {"id": intent_id, "kind": kind, "args": args, "from": "terminal"})
-        except (OSError, ValueError, urllib.error.URLError):
+                                 {"id": intent_id, "kind": kind, "args": args, "from": "terminal"}, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            try:
+                answer = json.loads(e.read().decode() or "{}")
+            except (OSError, ValueError):
+                answer = {}
+            raise Refused(e.code, answer if isinstance(answer, dict) else {})
+        except (OSError, ValueError, urllib.error.URLError) as e:
+            if isinstance(e, socket.timeout) or isinstance(getattr(e, "reason", None), socket.timeout):
+                raise Refused(None, {"error": "flow home took too long to answer; what you asked may still be saved "
+                                              "there, so look before asking again"})
             return None
 
     def report(self, card, line):
@@ -57,6 +85,16 @@ class Client:
         if self.sender is None or not self.sender.is_alive():
             self.sender = threading.Thread(target=self._send, daemon=True, name="flow-report")
             self.sender.start()
+            if not self.flushing:
+                self.flushing = True
+                atexit.register(self.flush)
+
+    def flush(self, timeout=REPORT_TIMEOUT_S * 2):
+        """Lets the reports still waiting go out as the command ends, waiting at most `timeout`: the sender is a
+        daemon, and a command that ends right after its last event must not take that event's report with it."""
+        deadline = time.time() + timeout
+        while (self.lines.unfinished_tasks or 0) > 0 and time.time() < deadline:
+            time.sleep(0.01)
 
     def _send(self):
         while True:
@@ -64,10 +102,11 @@ class Client:
                 first = self.lines.get(timeout=5)
             except queue.Empty:
                 return
+            # Sent at once, with whatever else came meanwhile (never held back to gather more: the app is waiting).
             batch = [first]
             try:
                 while len(batch) < 50:
-                    batch.append(self.lines.get(timeout=FLUSH_S))
+                    batch.append(self.lines.get_nowait())
             except queue.Empty:
                 pass
             by_card = {}
@@ -78,6 +117,8 @@ class Client:
                     self._request("POST", "/api/report", {"card": card, "lines": lines}, timeout=REPORT_TIMEOUT_S)
                 except (OSError, ValueError, urllib.error.URLError):
                     pass
+            for _ in batch:
+                self.lines.task_done()
 
 
 def inside_owner():

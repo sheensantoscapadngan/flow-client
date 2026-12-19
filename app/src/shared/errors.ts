@@ -2,6 +2,8 @@
 import { sshProblem } from './machines'
 import { engineLine } from './display'
 
+const REASON_CODE = /^(?:running|wait|not_needed|failed)(?:\.[a-z][a-z_]*)+$/
+
 /** One sentence from an error answer: the engine's `{error, reason}` (or plain text), or the status when it said nothing. */
 export function apiError(status: number, body: string): string {
   let error = body.trim()
@@ -15,6 +17,8 @@ export function apiError(status: number, body: string): string {
   } catch {
     // plain text
   }
+  // A reason code (lib/flowreasons.json: failed.worktree_gone) is for the app to word, never words to show.
+  if (REASON_CODE.test(reason)) reason = error ? '' : "Flow couldn't do that. Try again"
   // An action an older engine doesn't know (Open the PR now before API level 19) is the same: too old, not a fault.
   if (status === 404 && (!error || /no such endpoint|unknown action/i.test(error)))
     return 'This copy of Flow is too old for that. Update Flow, then try again.'

@@ -797,6 +797,10 @@ class Group:
             return True
         return not any(m["role"] in ("app", "uses") for m in members[1:]) and not members[0]["uses"]
 
+    def listed(self, task_dir):
+        """Whether every repository of the card was listed already (flowpreview listed): state() then never waits."""
+        return self.preview.listed(task_dir)
+
     def state(self, task_dir, emit_changes=True):
         task_dir = Path(task_dir)
         try:

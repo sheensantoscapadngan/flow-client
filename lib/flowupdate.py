@@ -18,6 +18,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -128,7 +129,8 @@ def work_tree(worktree):
     if not index:
         return None
     index = Path(worktree, index)
-    tmp = index.with_name("flow-base-%d.index" % os.getpid())
+    # Per process and thread: the service reads cards that share a worktree side by side (bin/flow EngineReads).
+    tmp = index.with_name("flow-base-%d-%d.index" % (os.getpid(), threading.get_ident()))
     try:
         if index.exists():
             tmp.write_bytes(index.read_bytes())
@@ -289,7 +291,7 @@ def read_json(path, default=None):
 
 def write_json(path, data):
     path = Path(path)
-    tmp = path.with_name("%s.%d.tmp" % (path.name, os.getpid()))
+    tmp = path.with_name("%s.%d-%d.tmp" % (path.name, os.getpid(), threading.get_ident()))
     tmp.write_text(json.dumps(data) + "\n")
     os.replace(str(tmp), str(path))
 

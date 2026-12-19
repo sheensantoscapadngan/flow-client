@@ -48,7 +48,10 @@ import threading
 import time
 from pathlib import Path
 
-RES_ORDER = ("code", "profile", "app", "browser", "conversation", "post", "walkthrough", "merge-check")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flowpid  # noqa: E402
+
+RES_ORDER =("code", "profile", "app", "browser", "conversation", "post", "walkthrough", "merge-check")
 MODES = {"code": ("read", "write"), "profile": ("read", "write"), "app": ("drive", "restart"),
          "browser": ("tab", "whole"), "conversation": ("turn",), "post": ("x",), "walkthrough": ("x",),
          "merge-check": ("x",)}
@@ -289,14 +292,8 @@ def _probe(lock_path):
     return False
 
 
-def _pid_alive(pid):
-    try:
-        os.kill(int(pid), 0)
-    except (ValueError, TypeError, ProcessLookupError):
-        return False
-    except PermissionError:
-        pass
-    return True
+# Whether a process runs (a zombie counts as gone): lib/flowpid.py, Flow's one check.
+_pid_alive = flowpid.alive
 
 
 def _remove(path):
@@ -729,14 +726,7 @@ def phase(folder, wants, what=None, **kw):
 STOP_GRACE = 5.0
 
 
-def _alive(pid):
-    try:
-        os.kill(pid, 0)
-        return True
-    except PermissionError:
-        return True
-    except OSError:
-        return False
+_alive = flowpid.alive
 
 
 def _signal(pid, sig, group):

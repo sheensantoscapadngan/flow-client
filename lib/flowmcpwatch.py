@@ -14,27 +14,30 @@ browser's first page (browserContext.newPage), a snapshot, or the video recorder
 browser that never opens its page leaves browser_navigate waiting forever (seen on a Mac with Chrome 159: the browser
 up and idle, no page process, the call open for minutes).
 
-With --task-dir, each restart is said on the card: a line appended to the newest logs/test-*.activity.jsonl (the
-activity stream lib/flowprogress.py reads: {"t", "text", "kind", "open"}), and kept in <task>/test-browser.json
+With --task-dir, each restart is said on the card in plain words, through lib/flowactivity.py `say` (a line on the
+test pass's activity, which lib/flowprogress.py reads), and kept in <task>/test-browser.json
 ({"restarts": [{"at", "tool", "waited"}]}).
 """
 import json
 import os
 import queue
-import re
 import signal
 import subprocess
 import sys
 import threading
 import time
 
+import flowactivity
+import flowpid
+
 DEFAULT_S = 120
 # How long the restarted server has to answer its `initialize`.
 START_S = 60
 # How long the old server's processes have after SIGTERM before SIGKILL.
 STOP_S = 3
-TEST_ACTIVITY = re.compile(r"^test-\d{8}-\d{6}\.activity\.jsonl$")
 HEALTH = "test-browser.json"
+# The restart, as the card says it (lib/flowactivity.py say: plain words only).
+RESTARTED = "The test browser stopped answering, so Flow restarted it"
 
 
 def waited_words(seconds):
@@ -85,18 +88,8 @@ def stop_tree(proc):
         pass
 
 
-def _alive(pid):
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    try:  # a zombie child of ours counts as gone
-        done, _ = os.waitpid(pid, os.WNOHANG)
-        return done == 0
-    except ChildProcessError:
-        return True
-    except OSError:
-        return False
+# Whether a process runs (a zombie counts as gone): lib/flowpid.py, Flow's one check.
+_alive = flowpid.alive
 
 
 class Watch:
@@ -263,19 +256,7 @@ class Watch:
         if not self.task_dir:
             return
         now = time.time()
-        text = "The test browser didn't answer for %s; Flow restarted it" % waited_words(waited)
-        logs = os.path.join(self.task_dir, "logs")
-        try:
-            names = [e for e in os.scandir(logs) if TEST_ACTIVITY.match(e.name)]
-            newest = max(names, key=lambda e: e.stat().st_mtime).path if names else None
-        except OSError:
-            newest = None
-        if newest:
-            try:
-                with open(newest, "a") as f:
-                    f.write(json.dumps({"t": now, "text": text, "kind": "error", "open": None}) + "\n")
-            except OSError:
-                pass
+        flowactivity.say(os.path.join(self.task_dir, "logs"), "test", RESTARTED)
         path = os.path.join(self.task_dir, HEALTH)
         try:
             with open(path) as f:
