@@ -189,7 +189,8 @@ def answered_again(decisions, by_id):
     words (lib/flowcarry.py's decision kind: tier b on the question, design.md "Answered once"; a risk answered
     again), or one its conflict check found answers that one again (`replaces`, skills/check-decision). Each earlier
     one is superseded by it, so a conflict the earlier one stood in no longer stands (settled_conflicts). Never a
-    later decision, nor one already superseded."""
+    later decision, nor one already superseded, nor, by words alone, a row of Flow's the answer goes against: that row
+    says how the code goes, and the conflict stays until the code follows the answer (fold_same)."""
     asked = {}
     for d in decisions:
         q = flowcarry.same_words(d.get("question"))
@@ -200,7 +201,8 @@ def answered_again(decisions, by_id):
         # `replaces`, or when it says the same (chosen in the same words), never by the shared question alone.
         shared = e is not None and (e.get("after_build") or d.get("after_build")) \
             and flowcarry.same_words(e.get("chosen")) != flowcarry.same_words(d.get("chosen"))
-        if d["source"] == "recorded" and e is not None and not shared \
+        against = e is not None and e.get("source") in FLOWS and e["id"] in (d.get("conflicts") or [])
+        if d["source"] == "recorded" and e is not None and not shared and not against \
                 and (flowcarry.pair("decision", e, d) or {}).get("tier") == flowcarry.CARRIED:
             earlier.append(e)
         for e in earlier:
@@ -262,12 +264,16 @@ def fold_same(decisions, known, verdicts=None, asks=None):
     A pair only the pass can tell apart is added to `asks["same_decisions"]` when it has no answer yet.
 
     Within a group, the lead is the newest of the person's answers, else the earliest of Flow's; Flow's members go to
-    the lead's `also` and leave the list, the person's older answers are superseded by the lead. A pair the pass says
-    disagrees, and a walkthrough row that names a decision it goes against, is a conflict on the newer one. Returns
-    the list without the folded members. Runs on the decisions with their newest-wins links set."""
-    cands =[d for d in decisions if d.get("role") == "choice" and d.get("chosen") and not d.get("superseded_by")
+    the lead's `also` and leave the list, the person's older answers are superseded by the lead. Two that disagree are
+    a conflict on the newer one, and never one decision, whatever else would fold them: a pair the pass says
+    disagrees, a walkthrough row that names a decision it goes against, and a row of Flow's whose question the person
+    answered in the same words the other way (Flow's row says how the code goes, so the change does not follow the
+    person's answer). Returns the list without the folded members. Runs on the decisions with their newest-wins links
+    set."""
+    cands = [d for d in decisions if d.get("role") == "choice" and d.get("chosen") and not d.get("superseded_by")
              and not d.get("_fault")]
     parent = {d["id"]: d["id"] for d in cands}
+    apart = set()
 
     def find(k):
         while parent[k] != k:
@@ -276,9 +282,15 @@ def fold_same(decisions, known, verdicts=None, asks=None):
         return k
 
     def union(a, b):
-        parent[find(a["id"])] = find(b["id"])
+        ra, rb = find(a["id"]), find(b["id"])
+        if ra == rb:
+            return
+        left, right = [d["id"] for d in cands if find(d["id"]) == ra], [d["id"] for d in cands if find(d["id"]) == rb]
+        if not any(frozenset((x, y)) in apart for x in left for y in right):
+            parent[ra] = rb
 
     def disagree(a, b, why):
+        apart.add(frozenset((a["id"], b["id"])))
         newer, older = (a, b) if (str(a.get("at") or ""), decisions.index(a)) >= (str(b.get("at") or ""),
                                                                               decisions.index(b)) else (b, a)
         if older["id"] in newer["conflicts"] or newer["id"] in older["conflicts"]:
@@ -288,15 +300,24 @@ def fold_same(decisions, known, verdicts=None, asks=None):
                                           "question": older.get("question"), "chosen": older.get("chosen"),
                                           "at": older.get("at"), "why": fr.clip(why or "", 400)})
     # 1. Links: a walkthrough row says which of the person's decisions it restates, or goes against.
-    named = {d.get("subject"): d for d in cands}
+    named = {d["subject"]: d for d in cands if d.get("subject")}
     named.update({d["id"]: d for d in cands})
     for d in cands:
-        other = named.get(d.get("_settles"))
+        other = named.get(d["_settles"]) if d.get("_settles") else None
         if other is not None and other is not d:
             union(d, other)
-        other = named.get(d.get("_against"))
+        other = named.get(d["_against"]) if d.get("_against") else None
         if other is not None and other is not d:
             disagree(d, other, "The walkthrough says the code goes the other way.")
+    # The person answered a question of Flow's in its own words, the other way (lib/flowcarry.py build_choice_agrees):
+    # Flow's row says how the code goes, so the two disagree.
+    for a in [d for d in cands if by_person(d)]:
+        q = flowcarry.same_words(a.get("question"))
+        for b in [d for d in cands if d.get("source") in FLOWS]:
+            if len(q) >= 8 and q == flowcarry.same_words(b.get("question")) and find(a["id"]) != find(b["id"]) \
+                    and not flowcarry.build_choice_agrees(b, a, {}):
+                disagree(a, b, "The walkthrough says the code goes the other way." if b["source"] == "walkthrough"
+                         else "The build went the other way.")
     # 2. Words: alike words about the same behaviour that chose the same (lib/flowcarry.py build_choice), and Flow's
     # restatement of the person's answer by rare shared words.
     for i, a in enumerate(cands):
@@ -312,7 +333,8 @@ def fold_same(decisions, known, verdicts=None, asks=None):
     # 3. The pass: pairs from two sources the links and words leave apart, about the same behaviour or code.
     for i, a in enumerate(cands):
         for b in cands[i + 1:]:
-            if find(a["id"]) == find(b["id"]) or a.get("source") == b.get("source") or not (
+            if find(a["id"]) == find(b["id"]) or frozenset((a["id"], b["id"])) in apart \
+                    or a.get("source") == b.get("source") or not (
                     set(a.get("about") or []) & set(b.get("about") or []) or code_files(a) & code_files(b)):
                 continue
             given = pair_input(a, b, known)
@@ -370,10 +392,14 @@ def choice_input(c, f):
 def place_choices(cards, findings=(), verdicts=None, asks=None):
     """Where each walkthrough choice that restates something else goes, by card id, by the same rule as fold_same:
     {"finding": key} for a risk or a point worth raising linked to a finding (it names the finding's key, or code at
-    its place: lib/flowcarry.py choice_finding), or one the same-decisions pass said is that finding; {"choice": id}
-    for a point that restates a risk in alike words (lib/flowcarry.py `choice` kind), the risk leading. Words alone
-    never place a choice under a finding: a finding at the same file, or alike in words, is asked of the pass
-    (`asks["same_decisions"]`), and until it answers the choice stays a card of its own."""
+    its place: lib/flowcarry.py choice_finding), or one that restates a finding; {"choice": id} for a point that
+    restates a risk in alike words (lib/flowcarry.py `choice` kind), the risk leading.
+
+    A choice restates a finding when the same-decisions pass said so, or, until it has answered, when its title is
+    alike in words well past an offer to that finding's title or problem, and to no other as much (CHOICE_SIMILAR, the
+    words tier): the person is never asked the same point twice while the pass runs. Every pair at one file or alike
+    in words is asked of the pass (`asks["same_decisions"]`), and its answer stands over the words: `decision` places
+    the choice, anything else takes it back out from under the finding."""
     findings = [f for f in findings or () if isinstance(f, dict) and f.get("key")]
     out = {}
     for c in cards:
@@ -381,19 +407,27 @@ def place_choices(cards, findings=(), verdicts=None, asks=None):
         if f is not None:
             out[c["id"]] = {"finding": f["key"]}
             continue
-        ref, same = flowcarry.choice_ref(c), []
+        ref, same, unanswered, scored = flowcarry.choice_ref(c), [], [], []
         for f in findings:
             alike = max(flowcarry.similarity(c.get("title"), f.get("title")),
                         flowcarry.similarity(c.get("title"), f.get("problem")))
+            scored.append((alike, f))
             if not ((ref and flowcarry.same_path(ref[0], f.get("file"))) or alike >= flowcarry.OFFER):
                 continue
             given = choice_input(c, f)
             v = (verdicts or {}).get(input_key(given))
             if v is None:
+                unanswered.append(f)
                 if asks is not None and {"given": given} not in asks.setdefault("same_decisions", []):
                     asks["same_decisions"].append({"given": given})
             elif v.get("same") == "decision":
                 same.append(f)
+        # Words, while the pass has not answered for the best match: it alone, and well past an offer.
+        scored.sort(key=lambda x: -x[0])
+        if not same and scored and any(x is scored[0][1] for x in unanswered) \
+                and scored[0][0] >= flowcarry.CHOICE_SIMILAR \
+                and (len(scored) < 2 or scored[1][0] < scored[0][0]):
+            same.append(scored[0][1])
         if len(same) == 1:
             out[c["id"]] = {"finding": same[0]["key"]}
     rest = [c for c in cards if c["id"] not in out]
@@ -637,11 +671,16 @@ def build(task_dir, record, status, walk, behaviours, asks=None):
             add(d, "not_followed")
     # W2: a conflict still standing, once, on its lead decision.
     by_id = {d["id"]: d for d in decisions}
+    sides = set()
     for group in fr.conflict_groups(decisions):
         lead = by_id.get(group[0]["decision"])
         if lead is not None and lead.get("role") not in ("note", "fault"):
             others = [x for x in dict.fromkeys(i for g in group for i in (g["decision"], g["with"])) if x != lead["id"]]
-            add(lead, "conflict", **{"with": others})
+            if lead["id"] not in listed:
+                add(lead, "conflict", **{"with": others})
+                sides.update(others)
+    # The other side of a conflict is shown in it, so nowhere else (a made choice, or the rest).
+    listed |= sides
     # W3: chosen without the person, not kept as it is, and a different answer would matter (the model's one
     # judgement); with no verdict yet, a choice about what people see is shown, marked not judged.
     for d in current:

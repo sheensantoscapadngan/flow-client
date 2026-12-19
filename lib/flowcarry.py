@@ -386,6 +386,11 @@ def match_findings(findings, earlier, read, untouched=None):
 # answers to them ({id, kind, title, chosen, subject, at}).
 
 CHOICE_REF = re.compile(r"^(?:[\w.-]+:)?([^:\s`]+):(\d+)")
+# How alike a choice's title and a finding's title (or its problem) must be for the choice to go under the finding
+# before the same-decisions pass answers, when it names neither the finding's key nor code near it: the loose bar (no
+# anchor in common but the change), for the best finding only, and only one finding scoring that best
+# (lib/flowattention.py place_choices).
+CHOICE_SIMILAR = SIMILAR_LOOSE
 # How far from a finding's line a choice's code reference may point and still be about it.
 CHOICE_LINES = 3
 
@@ -405,8 +410,8 @@ def same_path(a, b):
 def choice_finding(c, findings, **kw):
     """The finding a walkthrough choice (a risk to decide, a point worth raising) is linked to, among `findings` ({key,
     title, problem, file, line}), or None: the finding whose key the choice names, else the one at the code it names
-    (the same line, else the nearest within CHOICE_LINES of the same file). Words alone never place a choice under a
-    finding: two that only read alike are asked of the same-decisions pass (lib/flowattention.py place_choices)."""
+    (the same line, else the nearest within CHOICE_LINES of the same file): the links only. Two that read alike are
+    placed by lib/flowattention.py place_choices, at once by their words and then by the same-decisions pass."""
     said = " ".join(str(c.get(k) or "") for k in ("title", "detail", "body"))
     named = cited(said, [f.get("key") for f in findings])
     if named:

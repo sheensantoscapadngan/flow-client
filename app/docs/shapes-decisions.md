@@ -196,7 +196,9 @@ not judged while it is about what people see.
 
 One decision from several sources is one entry. In order:
 1. **Links.** A walkthrough row's `settles: <decision id>` (or `against: <id>`, which is a conflict), a decision's
-   `supersedes`, the conflict check's `replaces`.
+   `supersedes`, the conflict check's `replaces`. A person's answer to a question of the walkthrough's or a deviation's
+   in the same words, the other way, is a conflict too: Flow's row says how the code goes, so the change does not
+   follow the answer.
 2. **Words.** The same question in the same words (a person's answer given again), or alike words about the same
    behaviour that chose the same (`flowcarry` `build_choice`), or a Flow restatement of a person's answer by rare
    shared words, each the other's clear best match.
@@ -205,10 +207,17 @@ One decision from several sources is one entry. In order:
 
 The lead of a group is the newest of the person's answers, else the earliest of Flow's. Flow's members go to the
 lead's `also`; an older answer of the person's is superseded by the lead. A `disagree` pair is a conflict on the
-newer one, with the pass's `why`.
+newer one, with the pass's `why`. Two that disagree are never one decision (never `same_as`), whatever words or a
+later answer of the pass would fold, and the person's answer never replaces Flow's row by its words alone: the
+conflict stands until the code follows the answer or the person settles it. The other side of a conflict is shown
+only in it (`look[].with`), never as a choice of its own or in the rest.
 
 The walkthrough's risks and points are placed under a finding by the same rule (`fold_choices`): its key named or
-code at its place (links), else only by the pass, asked for a point and a finding at one file or alike in words.
+code at its place (links), else by the pass, asked for a point and a finding at one file or alike in words. Until
+the pass answers, a choice whose title reads well past an offer like one finding's title or problem, and as much like
+no other (`flowcarry.CHOICE_SIMILAR`), goes under it at once, so the person is never asked the same point twice; the
+pass's answer then stands over the words (`decision` keeps it there, anything else brings it back out). The pass is
+started (`flow record --plain`, in the background) whenever the walkthrough is rebuilt, by any command.
 
 Input, `record-checks/same-decisions-ask.json` (40 pairs a run):
 ```

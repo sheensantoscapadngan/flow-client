@@ -214,6 +214,25 @@ def fold_test():
     (d / "walkthrough.json").write_text(json.dumps(walk))
     ds = by_id(build(d, status))
     check("plan:Q3" in ds["walkthrough:DC4"]["conflicts"], "a row that goes against an answer conflicts with it")
+    # The person answers a row's own question the other way, in its words: the row says how the code goes, so the
+    # change does not follow the answer. One conflict, on the person's answer, and the row nowhere else; never folded.
+    d, status = card("build")
+    row = by_id(build(d, status))["walkthrough:DC4"]
+    said = fr.add_decision(d, {"question": row["question"], "chosen": "A new paging helper", "who": "user"})
+    rec = build(d, status)
+    ds = by_id(rec)
+    folded = [x["id"] for x in rec["decisions"] for a in x.get("also") or [] if a["id"] == "walkthrough:DC4"]
+    check(ds[said["id"]]["status"] == "current" and ds.get("walkthrough:DC4", {}).get("status") == "current"
+          and not folded
+          and ds[said["id"]]["conflicts"] == ["walkthrough:DC4"],
+          "the person's answer the other way to a row's question leads, with the row as its conflict, never folded "
+          "into it (%s, folded into %s)" % (ds[said["id"]]["conflicts"], folded))
+    att = rec["attention"]
+    look = {x["id"]: x for x in att["look"]}
+    shown = [x["id"] for x in att["look"]] + att["rest"]["ids"]
+    check(look.get(said["id"], {}).get("why") == "conflict" and look[said["id"]]["with"] == ["walkthrough:DC4"]
+          and "walkthrough:DC4" not in shown,
+          "the conflict is shown once, on the person's answer, and the row only in it (%s)" % shown)
     # The pass's answer counts only for the pairs it was given, each once.
     got = fa.parse_same({"pairs": [{"a": "plan:Q1", "b": "rec:1", "same": "maybe"},
                                    {"a": "plan:Q1", "b": "x", "same": "decision"},

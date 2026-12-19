@@ -11414,7 +11414,8 @@ def engine_review_test():
     check(len(calls) == 1 and not t.p("earlier-decisions.md").exists(),
           "9. elsewhere it is read once for every name tried, and never written (%d reads)" % len(calls))
 
-    # 10. A choice recorded against the walkthrough's (same question, the other answer) stays two decisions.
+    # 10. A choice recorded against the walkthrough's (same question, the other answer) stays two decisions: the
+    # walkthrough says how the code goes, so the person's answer leads and the change not following it is one conflict.
     walk = {"id": "walkthrough:C1", "source": "walkthrough", "question": "Where do exports run?",
             "chosen": "In a background job", "about": []}
     said = {"id": "rec:1", "source": "recorded", "question": "Where do exports run?",
@@ -11423,8 +11424,22 @@ def engine_review_test():
     one = lambda d: dict(d, role="choice", who="claude" if d["source"] == "walkthrough" else "user",  # noqa: E731
                          superseded_by=None, supersedes=None, conflicts=[], conflict_details=[], at=None)
     out = fa.fold_same([one(walk), one(said)], {})
-    check(len(out) == 2 and out[0]["superseded_by"] == "rec:1",
-          "10. the opposite answer to the walkthrough's question is not folded into it: it replaces it (%s)" % out)
+    check(len(out) == 2 and not any(d["superseded_by"] or d.get("also") for d in out)
+          and out[1]["conflicts"] == ["walkthrough:C1"] and not out[0]["conflicts"],
+          "10. the opposite answer to the walkthrough's question is not folded into it: the person's answer leads, "
+          "with the walkthrough's row as its one conflict (%s)" % out)
+    for d in out:
+        d["status"] = "current"
+    groups = fr.conflict_groups(out)
+    check(len(groups) == 1 and groups[0][0]["decision"] == "rec:1" and groups[0][0]["with"] == "walkthrough:C1",
+          "10. the conflict stands, once, on the person's answer (%s)" % groups)
+    # Set apart by its words before any other fold: the pass's own `decision` on the pair never folds it either.
+    given = fa.pair_input(dict(one(walk), about=["A1"]), dict(one(said), about=["A1"]), {})
+    out = fa.fold_same([dict(one(walk), about=["A1"]), dict(one(said), about=["A1"])], {},
+                       {fa.input_key(given): {"same": "decision", "why": ""}})
+    check(len(out) == 2 and not any(d.get("also") for d in out) and out[1]["conflicts"] == ["walkthrough:C1"],
+          "10. a pair that disagrees is never one decision, whatever else would fold it (%s)"
+          % [(d["id"], d.get("also"), d["conflicts"]) for d in out])
     out = fa.fold_same([one(walk), one(dict(said, chosen="In a background job"))], {})
     check(len(out) == 1 and out[0]["id"] == "rec:1" and out[0]["also"][0]["id"] == "walkthrough:C1",
           "10. the same answer is (%s)" % [x["id"] for x in out])
@@ -11537,17 +11552,30 @@ def fold_sources_test():
     import flowattention as fa
     asks = {}
     under = fa.place_choices(cards, [cur, other], {}, asks)
-    check(under == {"raise:RP1": {"finding": "BUG-1@aaaaaa"}, "raise:RP2": {"choice": "risk:RK2"}},
-          "a point at a finding's code goes under it; a point restating a risk goes with the risk; a risk only in a "
-          "finding's words waits for the same-decisions pass (%s)" % under)
+    check(under == {"risk:RK1": {"finding": "BUG-1@aaaaaa"}, "raise:RP1": {"finding": "BUG-1@aaaaaa"},
+                    "raise:RP2": {"choice": "risk:RK2"}},
+          "a point at a finding's code goes under it; a point restating a risk goes with the risk; a risk in a "
+          "finding's words goes under it at once, never asked twice while the same-decisions pass runs (%s)" % under)
     asked = [a["given"]["id"] for a in asks.get("same_decisions") or []]
     check(asked == ["risk:RK1|BUG-1@aaaaaa"], "the pass is asked only about the risk alike in words (%s)" % asked)
     said = {fa.input_key(asks["same_decisions"][0]["given"]): {"same": "decision", "why": ""}}
     check(fa.place_choices(cards, [cur, other], said)["risk:RK1"] == {"finding": "BUG-1@aaaaaa"},
-          "once the pass says it is the finding, it goes under it")
-    said = {fa.input_key(asks["same_decisions"][0]["given"]): {"same": "different", "why": ""}}
-    check("risk:RK1" not in fa.place_choices(cards, [cur, other], said),
-          "a risk the pass says is something else stays its own, however alike its words")
+          "once the pass says it is the finding, it stays under it")
+    for answer in ("different", "disagree"):
+        said = {fa.input_key(asks["same_decisions"][0]["given"]): {"same": answer, "why": ""}}
+        check("risk:RK1" not in fa.place_choices(cards, [cur, other], said),
+              "a risk the pass says is something else (%s) comes back out on its own, however alike its words"
+              % answer)
+    # Words only well past an offer, and to one finding alone: a risk that shares a few words, or reads as much like
+    # two findings, waits for the pass on its own.
+    loose = [{"id": "risk:RK5", "kind": "risk", "title": "Totals for large shops are slow to load"}]
+    asks = {}
+    check(fa.place_choices(loose, [cur, other], {}, asks) == {} and len(asks.get("same_decisions") or []) == 1,
+          "a risk that only shares a few words with a finding stays its own, and is asked of the pass (%s)"
+          % [a["given"]["id"] for a in asks.get("same_decisions") or []])
+    twin = dict(cur, key="BUG-9@999999", file="shop/other.js")
+    check("risk:RK1" not in fa.place_choices(cards, [cur, twin], {}),
+          "a risk that reads as much like two findings goes under neither by its words")
     check(fc.answer_of("risk", {"title": "Archived orders and the total", "ref": None}, [cur, dict(cur, key="X@1")])
           is None, "words alone place it under no finding")
 
@@ -12680,8 +12708,10 @@ def day_journey_test():
                ("RK2", "Large exports may time out for big shops", "A shop with many orders gets no file.")])
     # The review-fix loop leaves the two serious problems to the person; the confirmation folds the second review's
     # repeat under the first (skills/confirm-findings "Folding repeats"); the failing test shows the same problem.
+    # The same-decisions pass, asked once the walkthrough is written, says RK1 is the archived-orders finding.
     build_env = {"FAKE_REVIEW_FINDINGS": json.dumps(reviews), "FAKE_AUTOFIX_DEFER": "BUG-1,CDX-1,SEC-1",
                  "FAKE_CONFIRM_FOLD": json.dumps({"CDX-1": {"same_as": "BUG-1"}}), "FAKE_T2": "fail",
+                 "FAKE_SAME_DECISION": json.dumps({"risk:RK1|BUG-1@*": "decision"}),
                  "FAKE_RISKS": risks, "FAKE_T2_FIELDS": json.dumps({
                      "name": "Export a shop with archived orders",
                      "note": "the archived orders were missing from the file"})}
@@ -12708,6 +12738,24 @@ def day_journey_test():
     check(not cards.get("risk:RK2", {}).get("under") and [i["key"] for i in items(d, "choice", True)] == ["risk:RK2"],
           "built: the risk of its own (large exports) is asked once, on its own, not hidden under a finding it does "
           "not restate (%s)" % cards.get("risk:RK2"))
+    # The words placed RK1 at once; the same-decisions pass, started in the background once the run wrote the
+    # walkthrough, answers for it, and its answer keeps it there.
+    kept_at, deadline = os.path.join(folder, "record-checks", "same-decisions.json"), time.time() + 120
+
+    def pass_said():
+        try:
+            return [v.get("same") for v in json.load(open(kept_at)).values() if v]
+        except (OSError, ValueError):
+            return []
+    while time.time() < deadline and "decision" not in pass_said():
+        time.sleep(0.2)
+    d = status()
+    cards = ((d.get("record") or {}).get("choices") or {}).get("cards") or {}
+    check(e.n("same-decision") and "decision" in pass_said()
+          and (cards.get("risk:RK1", {}).get("under") or {}).get("finding") == lead.get("key")
+          and [i["key"] for i in items(d, "choice", True)] == ["risk:RK2"],
+          "built: the same-decisions pass runs once the run wrote the walkthrough, and its answer keeps the restating "
+          "risk under its finding (%s runs, said %s; %s)" % (e.n("same-decision"), pass_said(), cards.get("risk:RK1")))
     said = ready_count(since)
     check(said == len(items(d, "finding", True)),
           "built: the run's ready message says as many findings need a decision as the open list (%s vs %s)"

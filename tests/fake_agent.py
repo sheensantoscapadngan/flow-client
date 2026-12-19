@@ -1186,15 +1186,19 @@ def fake_claude():
         return
     if "-p" in args and "skills/same-finding/SKILL.md" in prompt and "The decisions: " in prompt:
         # skills/same-finding, decisions mode: one answer per pair given (`The decisions: <file>. `). FAKE_SAME_DECISION
-        # is a JSON map of "a|b" to `decision` or `disagree`; every other pair is `different`.
+        # is a JSON map of "a|b" (a shell pattern, for a finding's key: "risk:RK1|BUG-1@*") to `decision` or
+        # `disagree`; every other pair is `different`.
+        import fnmatch
         bump("same-decision")
         given = json.load(open(re.search(r"The decisions: (\S+?)\. ", prompt).group(1)))
         open(os.path.join(C, "same-decision-given.json"), "w").write(json.dumps(given))
         want = json.loads(os.environ.get("FAKE_SAME_DECISION") or "{}")
+        said = lambda p: next((v for k, v in want.items() if fnmatch.fnmatchcase("%s|%s" % (p["a"], p["b"]), k)),
+                              None)
         print("Compared.\n\n```json\n%s\n```" % json.dumps({"pairs": [
-            dict({"a": p["a"], "b": p["b"], "same": want.get("%s|%s" % (p["a"], p["b"]), "different")},
-                 **({"why": "Both settle where the order search runs."}
-                    if "%s|%s" % (p["a"], p["b"]) in want else {})) for p in given.get("pairs") or []]}))
+            dict({"a": p["a"], "b": p["b"], "same": said(p) or "different"},
+                 **({"why": "Both settle where the order search runs."} if said(p) else {}))
+            for p in given.get("pairs") or []]}))
         return
     if "-p" in args and "skills/same-finding/SKILL.md" in prompt and "The failures: " in prompt:
         # The fold pass's problems mode (flow record --plain): FAKE_SAME_PROBLEM is a JSON list of groups of member

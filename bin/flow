@@ -8944,6 +8944,9 @@ class DocBuilder:
         self.t.state.setdefault("doc", {})["dir"] = str(self.dir)
         self.t.save()
         print("Walkthrough: %s" % path)
+        # A rebuilt walkthrough is when an older card's words are brought up to date, its tests' too, and when its
+        # risks and points are asked whether they restate a finding (record_plain), whichever command built it.
+        plain_later(self.t)
         return path
 
 
@@ -9669,8 +9672,6 @@ def cmd_doc(t, args):
         print("Stopped writing the walkthrough so it doesn't run beside your work (`flow %s`); Flow tries again once "
               "the card is quiet." % builder.yielded["command"])
         return 0
-    # Rebuilding the walkthrough is when an older card's words are brought up to date: its tests' too (record_plain).
-    plain_later(t)
     return 0 if path and not builder.error else 1
 
 
