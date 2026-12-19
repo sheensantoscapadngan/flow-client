@@ -69,8 +69,9 @@ def snippet(text, at, length, radius=RADIUS):
 
 
 def doc(place, label, parts):
-    """One findable piece: its place on the card, a label, and its words on one line; None without words."""
-    text = " · ".join(t for t in (read_text(p) for p in parts) if t)
+    """One findable piece: its place on the card, a label, and its words on one line, each part once; None without
+    words."""
+    text = " · ".join(dict.fromkeys(t for t in (read_text(p) for p in parts) if t))
     if not text:
         return None
     return {"place": place, "label": read_text(label) or text[:60], "text": text, "low": text.lower()}
@@ -90,17 +91,19 @@ def about_code(d):
 
 
 def record_docs(record):
-    """The record's rows: behaviours with their before and now (Behaviour), the proof under them, and the decisions
-    with their answers and why (Decisions, or How it's built for one about the code)."""
-    out = []
-    for b in record.get("behaviours") or []:
+    """The record's rows: the Behaviour page's items when the record has the page, else the behaviours with their
+    before and now and the proof under them (Behaviour); and the decisions with their answers and why (Decisions, or
+    How it's built for one about the code)."""
+    page = record.get("page") if isinstance(record.get("page"), dict) else None
+    out = page_docs(page) if page else []
+    for b in [] if page else record.get("behaviours") or []:
         if not isinstance(b, dict) or b.get("origin") == "threatened" or b.get("status") == "dropped":
             continue
         why = b.get("why_not")
         out.append(doc({"tab": "behaviour", "entity": b.get("id")}, b.get("short") or b.get("statement"),
                        [b.get("where"), b.get("statement"), b.get("situation"), b.get("before"), b.get("after"),
                         why if isinstance(why, str) else (why or {}).get("text") if isinstance(why, dict) else None]))
-    for e in record.get("evidence") or []:
+    for e in [] if page else record.get("evidence") or []:
         if isinstance(e, dict) and e.get("proves"):
             out.append(doc({"tab": "behaviour", "entity": e.get("id")}, e.get("title") or e.get("name"),
                            [e.get("title") or e.get("name"), e.get("seen"), e.get("observed"), e.get("expected"),
@@ -120,8 +123,51 @@ def record_docs(record):
     return out
 
 
-def status_docs(status):
-    """What the status lists besides the record: the findings to decide (Decisions) and the tests (Behaviour)."""
+def page_docs(page):
+    """The Behaviour page's words (`record.page`, 0.5.0; app/src/shared/search.ts pageDocs): its headline, then each item
+    in the page's order with what its pane shows of it (what was seen and expected, each check, and what the change says
+    of its items). Each goes to its item, opened in the pane (`page:<key>`)."""
+    obs = page.get("observations") if isinstance(page.get("observations"), dict) else {}
+    detail = page.get("detail") if isinstance(page.get("detail"), dict) else {}
+
+    def checks(ids):
+        out = []
+        for i in ids:
+            o = obs.get(i) if isinstance(obs.get(i), dict) else {}
+            step = o.get("step") if isinstance(o.get("step"), dict) else {}
+            out += [o.get("caption"), o.get("what") if o.get("what") != o.get("caption") else None, o.get("input"),
+                    step.get("name")]
+        return out
+
+    def said(ids):
+        out = []
+        for i in ids:
+            d = detail.get(i) if isinstance(detail.get(i), dict) else {}
+            out += [d.get("title"), d.get("before"), d.get("after"), d.get("why")]
+        return out
+
+    headline = page.get("headline") if isinstance(page.get("headline"), dict) else {}
+    out = [doc({"tab": "behaviour"}, "What the change does", [headline.get("text")])]
+    for r in (page.get("working") or []) + (page.get("broken") or []):
+        if isinstance(r, dict) and r.get("key"):
+            out.append(doc({"tab": "behaviour", "entity": "page:%s" % r["key"]}, r.get("title"),
+                           [r.get("title"), r.get("seen") if r.get("group") == "broken" else None, r.get("expected")]
+                           + checks(strs(r.get("obs"))) + said(strs(r.get("items")))))
+    unseen = page.get("unseen") if isinstance(page.get("unseen"), dict) else {}
+    for u in unseen.get("items") or []:
+        if isinstance(u, dict) and u.get("key"):
+            out.append(doc({"tab": "behaviour", "entity": "page:%s" % u["key"]}, u.get("title"),
+                           [u.get("title")] + said(strs(u.get("items")))))
+    unchanged = page.get("unchanged") if isinstance(page.get("unchanged"), dict) else {}
+    for i in strs(unchanged.get("items")):
+        o = obs.get(i) if isinstance(obs.get(i), dict) else {}
+        out.append(doc({"tab": "behaviour", "entity": "page:obs:%s" % i}, o.get("caption"), checks([i])))
+    return out
+
+
+def status_docs(status, tests=True):
+    """What the status lists besides the record: the findings to decide (Decisions) and the tests (Behaviour; not when
+    Behaviour is the page, which has no list of tests)."""
     out = []
     findings = status.get("findings") if isinstance(status.get("findings"), dict) else {}
     for f in (findings.get("open") or []) + (findings.get("carried") or []):
@@ -130,7 +176,7 @@ def status_docs(status):
                            [f.get(k) for k in ("title", "context", "failure_scenario", "problem", "consequence", "who",
                                                "trigger", "fix", "deferred_reason")]))
     test = status.get("test") if isinstance(status.get("test"), dict) else {}
-    for t in test.get("scenarios") or []:
+    for t in test.get("scenarios") or [] if tests else []:
         if isinstance(t, dict) and t.get("id"):
             out.append(doc({"tab": "behaviour", "entity": "test:%s" % t["id"]}, t.get("name") or "A test",
                            [t.get(k) for k in ("name", "did", "expected", "seen", "why", "note")]))
@@ -231,7 +277,8 @@ def chats(task_dir, state, kind):
 def card_docs(task_dir, state, status, record, walk):
     """Every findable piece of a card, in its tabs' order, then its chats."""
     kind = state.get("kind") or "build"
-    docs = record_docs(record or {}) + status_docs(status or {}) + chapter_docs(walk or {})
+    docs = record_docs(record or {}) + status_docs(status or {}, tests=not isinstance((record or {}).get("page"), dict)) \
+        + chapter_docs(walk or {})
     order = {"behaviour": 0, "decisions": 1, "built": 2}
     docs = sorted([d for d in docs if d], key=lambda d: order.get(d["place"]["tab"], 3))
     titles = {}

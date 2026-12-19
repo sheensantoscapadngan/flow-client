@@ -162,8 +162,10 @@ def route_test():
           % (cold * 1000, warm * 1000))
     check(len(everything["hits"]) == 3 and everything["more"] is True, "the answer is capped, saying there is more")
     p = next((h for h in plan["hits"] if h["card"] == "shop-export"), None)
-    check(p is not None and p["place"] == {"tab": "behaviour", "entity": "A2"},
-          "a plan's behaviour is found on Behaviour, at its row, from the plan alone: %r" % (p,))
+    check(p is not None and p["place"] == {"tab": "behaviour", "entity": "page:item:A2"}
+          and p["snippet"]["after"] == "",
+          "a plan's behaviour is found on Behaviour from the plan alone, at its line of the page (never seen running), "
+          "its words once: %r" % (p,))
     dd = next((h for h in decided["hits"] if h["card"] == "shop-export"), None)
     # Nothing anyone could see shows it, so the app lists it on How it's built (shared/built.ts aboutCode).
     check(dd is not None and dd["place"] == {"tab": "built", "entity": "rec:1"},

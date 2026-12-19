@@ -52,8 +52,8 @@
   {
    "key": "scenario:T2",
    "group": "working",
-   "title": "average([]) returned NaN and nothing threw",
-   "seen": "average([]) returned NaN and nothing threw",
+   "title": "average([]) returned 0 and nothing threw",
+   "seen": "average([]) returned 0 and nothing threw",
    "expected": null,
    "obs": [
     "T2/c1"
@@ -64,10 +64,10 @@
      "exchange": {
       "kind": "cli",
       "request": "node -e \"console.log(require('./calc').average([]))\"",
-      "response": "NaN",
+      "response": "0",
       "status": 0
      },
-     "caption": "average([]) returned NaN and nothing threw",
+     "caption": "average([]) returned 0 and nothing threw",
      "obs": "T2/c1"
     }
    ],
@@ -131,8 +131,8 @@
    "source": "test",
    "kind": "change",
    "result": "works",
-   "what": "average() takes an empty list without throwing",
-   "caption": "average([]) returned NaN and nothing threw",
+   "what": "average() of an empty list returns 0 without throwing",
+   "caption": "average([]) returned 0 and nothing threw",
    "expected": null,
    "frames": [
     {
@@ -140,10 +140,10 @@
      "exchange": {
       "kind": "cli",
       "request": "node -e \"console.log(require('./calc').average([]))\"",
-      "response": "NaN",
+      "response": "0",
       "status": 0
      },
-     "caption": "average([]) returned NaN and nothing threw",
+     "caption": "average([]) returned 0 and nothing threw",
      "obs": "T2/c1"
     }
    ],
@@ -184,7 +184,7 @@
  "claimed_findings": [],
  "sections": [],
  "from": {
-  "report": "af05a5f3b98d40f5",
+  "report": "a93d764957fe4d01",
   "walkthrough": null,
   "built": "2026-12-10T12:00:00"
  }

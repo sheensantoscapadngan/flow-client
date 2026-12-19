@@ -15,6 +15,15 @@ are captions to the pictures; the model writes captions only, code builds the ro
 - A finding that a test or the person saw failing is folded into that Doesn't work row and decided there. Its key is
   in `claimed_findings`, and the Findings and Decisions tabs leave it out. No key is in both places.
 
+Nothing raw reaches the person: every string the page shows (headline, titles, captions, step names, unseen lines,
+a detail's title and why) is said plainly or not at all. `flowpage.said()` takes the first of a field's sources that
+is plain words, with a bare id in brackets ("(T2)") cut off, and passes over anything that looks like a file path,
+an engine id (T2, BUG-1@…), a page key (`scenario:…`, `file::function`) or a key word; when none is, the field falls
+back to plain words of its own (`SAID_NOTHING` for a case by its result, `KIND_WORDS` for an item by its kind, "A
+step"). Only a changed contract's, route's, output's or schema's before and after are kept as written (they are code).
+Where in the code something is (`refs`, a part's `file`) is detail for the pane's code links, never a name.
+tests/page_test.py `nothing_raw` checks every demo page and the fixture's, before and after the caption pass.
+
 ## Shape
 
 ```
@@ -102,7 +111,8 @@ frame: {kind: "shot" | "exchange" | "poster", src?: task-relative path, exchange
 ```
 unseen: {key, title, why: "read_in_code" | "not_tested" | "waits_on_you" | "couldnt_run" | "skipped" | "code_not_run",
          scenario: "H1" | null,              // the test it is, on a line for a test (its pane's step and Test again)
-         items: [behaviour ids], refs: ["path:line"], action: "show" | "retest" | "step" | null}
+         items: [behaviour ids], refs: ["path:line"], action: "show" | "retest" | "step" | null,
+         parts: [part keys]}                 // the changed parts the line is about (code_not_run)
 ```
 
 - It lists:
@@ -110,7 +120,10 @@ unseen: {key, title, why: "read_in_code" | "not_tested" | "waits_on_you" | "coul
     output that no observation shows (`read_in_code` when a code check read it, else `not_tested`; action `show`);
   - each scenario waiting on the person (`waits_on_you`, action `step`), one Flow couldn't run (`couldnt_run`, action
     `retest`), and one the person skipped (`skipped`);
-  - each changed part no scenario ran or aimed at (`code_not_run`).
+  - each changed part no scenario ran or aimed at (`code_not_run`): a part with a name has its own line
+    (`part:<key>`, titled by its name); the parts not named yet are one line, `parts:unnamed`, said in plain words
+    ("A changed part", "3 changed parts", "Another changed part" beside named ones), with their places in `refs`.
+    A file or function is never a line's title.
 - Feel rows (waits, states, copy) and what changed underneath are never listed: they are detail.
 - A walkthrough item marked `fault: true` (its words state a defect) is never listed here, nor anywhere on the page,
   unless a failure shows it: it joins a broken row when that row's failing scenario shows it or the row's cause is at
@@ -127,7 +140,8 @@ part:   {key: "src/orders/search.js::searchOrders", name, file, function | null,
 detail: {kind, title, before, after, why, refs: ["path:line"], decisions: [decision ids]}
 ```
 
-- `name` is the caption pass's plain name for the part, else "<function> in <file>".
+- `name` is the caption pass's plain name for the part, else `null` (a part not named yet is never called by its file
+  or function; it is on the `parts:unnamed` line).
 - `detail` holds every behaviour a row or an unseen line names, for the pane: its words, before and after, why, where
   in the code, and the decisions about it. A changed contract (`kind: "contracts"` with the walkthrough's `before`)
   has its request and response then as `before` and now as `after`; a new one, only its response as `after`.

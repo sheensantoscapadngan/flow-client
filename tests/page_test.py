@@ -76,6 +76,41 @@ def frames_shown(page):
     return len((page.get("action") or {}).get("frames") or []) + len(page["working"]) + len(page["broken"])
 
 
+# What no word on the page may look like (the person's rule: nothing raw reaches them): a file or a path, a test's or a
+# case's id, a finding's key, the page's own keys, or a changed part's key. Kept apart from lib/flowpage.py `raw`, so
+# the guard does not only repeat what the builder checks.
+LOOKS_RAW = re.compile(r"[\w-]+\.(?:jsx?|tsx?|py|rb|go|java|json|md|png|jpg|webm|mp4)\b"
+                       r"|(?:^|[\s(])(?:\.{0,2}/)?\w[\w.-]*/[\w./-]*\w\.\w+"
+                       r"|\b[TXH]\d+(?:/c\d+)?\b|\b(?:BUG|TEST|SEC|ROB|IMP|UX)-\d+\b|\b[A-Z]{2,6}-\d+@\w+"
+                       r"|\b(?:scenario|problem|item|copy|parts?|you|obs|test|codex):\S|::")
+CODE_KINDS = ("contracts", "routes", "outputs", "schema")
+
+
+def person_texts(page):
+    """Every string of the page a person reads, with where it is: the headline; each row's title, what was seen and
+    what was expected; each frame's caption; each never-seen line; each observation's words, step and input; each part's
+    name; and each item's detail (a contract's before and after are code, shown as code, and are left out)."""
+    out = [("headline", (page.get("headline") or {}).get("text"))]
+    for r in rows(page):
+        out += [(r["key"], r["title"]), (r["key"], r["seen"]), (r["key"], r["expected"])]
+        out += [(r["key"], f.get("caption")) for f in r["frames"]]
+    out += [("action", f.get("caption")) for f in (page.get("action") or {}).get("frames") or []]
+    out += [(u["key"], u["title"]) for u in page["unseen"]["items"]]
+    for k, o in page["observations"].items():
+        out += [(k, o["what"]), (k, o["caption"]), (k, o["expected"]), (k, o["input"]),
+                (k, (o.get("step") or {}).get("name"))] + [(k, f.get("caption")) for f in o["frames"]]
+    out += [("part", p["name"]) for p in (page.get("parts") or {}).get("items") or []]
+    for k, d in page["detail"].items():
+        out += [(k, d["title"]), (k, d["why"])] + ([] if d["kind"] in CODE_KINDS else [(k, d["before"]),
+                                                                                         (k, d["after"])])
+    return [(where, t) for where, t in out if isinstance(t, str) and t]
+
+
+def nothing_raw(page, when):
+    bad = [(where, t) for where, t in person_texts(page) if LOOKS_RAW.search(t)]
+    check(not bad, "%s, no word the page shows is a path, an id or a key (%r)" % (when, bad[:6]))
+
+
 def guards_test():
     print("== the page: rows only for what was seen running, each fact once")
     d, status = task("guards")
@@ -189,9 +224,12 @@ def guards_test():
           "a never-seen line never carries a fault or a finding; a test's line names its scenario, for its pane's step")
     check(unseen.get("scenario:H1", {}).get("why") == "waits_on_you" and unseen["scenario:H1"]["action"] == "step"
           and "item:R7" in unseen and "item:R8" in unseen
-          and {k for k in unseen if k.startswith("part:")} == {"part:src/orders/OrdersPage.jsx::EmptyResults"},
-          "never seen running: the person's step, the untested rules, and the changed part no test aimed at (%r)"
-          % sorted(unseen))
+          and {k for k in unseen if k.startswith("part")} == {"parts:unnamed"}
+          and unseen["parts:unnamed"]["title"] == "A changed part"
+          and unseen["parts:unnamed"]["parts"] == ["src/orders/OrdersPage.jsx::EmptyResults"]
+          and unseen["parts:unnamed"]["refs"] == ["src/orders/OrdersPage.jsx:91"],
+          "never seen running: the person's step, the untested rules, and the changed part no test aimed at, said "
+          "without a name until the caption pass names it, its place in the code for the pane (%r)" % sorted(unseen))
     check(page["parts"]["total"] == 7 and page["parts"]["seen"] == 6 and page["parts"]["how"] == "aimed",
           "the tests went through 6 of 7 changed parts, as they aimed them (%r)" % {
               k: page["parts"][k] for k in ("total", "seen", "how")})
@@ -219,11 +257,7 @@ def guards_test():
     page_s = words(page) / 200.0 * 60 + 3 * frames_shown(page)
     check(page_s <= diff_s / 2, "the page reads in %.0f s, at most half the diff's %.0f s (%d words, %d pictures)"
           % (page_s, diff_s, words(page), frames_shown(page)))
-    no_ids = re.compile(r"\b(?:[TXH]\d+|[A-Z]{2,5}-\d+@\w+|test:|codex:|obs:)")
-    shown = [r["title"] for r in rows(page)] + [u["title"] for u in page["unseen"]["items"]] + [
-        r["seen"] for r in rows(page)]
-    check(not any(no_ids.search(t or "") for t in shown), "no ids in what the page says (%r)"
-          % [t for t in shown if no_ids.search(t or "")])
+    nothing_raw(page, "before the caption pass")
     return page
 
 
@@ -261,8 +295,8 @@ def captions_test():
           "an unknown id, an extra field or a row in the answer changes nothing")
     named = {p["key"]: p["name"] for p in page2["parts"]["items"]}
     check(named["src/orders/Heading.jsx::ResultsHeading"] == "The results heading"
-          and named["src/orders/search.js::escapeLike"] == "escapeLike in src/orders/search.js",
-          "a part is named by the pass when it answered, else by where it is")
+          and named["src/orders/search.js::escapeLike"] is None,
+          "a part is named by the pass when it answered, else it has no name: never its file or function")
     check(not asks2, "nothing is asked twice for the same input, answered or not (%r)" % sorted(asks2))
 
 
@@ -347,6 +381,55 @@ def no_report_test():
           "no rows, no change in action, and the items and parts are never seen running (%r)" % page["counts"])
 
 
+def raw_words_test():
+    print("== nothing raw: a slot whose words are a path, an id or a key falls back to words a person can read")
+    d, status = task("raw")
+    report = fr.last_block(d / "test-report.md")
+    by = {s["id"]: s for s in report["scenarios"]}
+    # A failing case with no caption of its own whose test noted only where it broke, a passing one whose words name
+    # a file, a test named by its ids, and a step named by a file.
+    t4 = by["T4"]
+    t4["checks"][1].pop("seen", None)
+    t4["checks"][1]["actual"] = "src/orders/search.js:88 returned page 3"
+    t4["note"] = "see T4/c2 and BUG-1@a1b2c3"
+    by["T2"]["checks"][0]["seen"] = "src/orders/search.js answered page 2"
+    by["H1"]["name"] = "H1: scenario:H1"
+    by["T1"]["steps"][0]["name"] = "open src/orders/OrdersPage.jsx"
+    (d / "test-report.md").write_text("# Test report\n\n```json\n%s\n```\n" % json.dumps(report))
+    # A rule whose words are a file and a line, and a card whose title is its ticket's key.
+    walk = json.loads((d / "walkthrough.json").read_text())
+    raw_rule = None
+    for sec in walk["sections"]:
+        block = fr.section_block(sec) or {}
+        for r in block.get("rules") or []:
+            if r.get("id") == "R7":
+                r["rule"] = r["statement"] = "src/orders/search.js:120 keeps T7"
+                raw_rule = r
+    (d / "walkthrough.json").write_text(json.dumps(walk))
+    status["task"] = dict(status.get("task") or {}, title="SHOP-42@ab12cd")
+    _, page = build(d, status)
+    nothing_raw(page, "with raw words in every slot")
+    obs = page["observations"]
+    unseen = {u["key"]: u for u in page["unseen"]["items"]}
+    check(obs["T4/c2"]["caption"] and "search.js" not in obs["T4/c2"]["caption"]
+          and obs["T2/c1"]["caption"] != "src/orders/search.js answered page 2",
+          "a case's words that name a file give way to the next words written for a person (%r, %r)"
+          % (obs["T4/c2"]["caption"], obs["T2/c1"]["caption"]))
+    check(unseen["scenario:H1"]["title"] and "H1" not in unseen["scenario:H1"]["title"],
+          "a test named by its ids is said by what it checks (%r)" % unseen["scenario:H1"]["title"])
+    check(raw_rule is None or unseen.get("item:R7", {}).get("title") == "A rule the change keeps",
+          "a rule whose words are a file is said by what it is (%r)" % unseen.get("item:R7"))
+    check(page["headline"] is None or "SHOP-42" not in page["headline"]["text"],
+          "a card titled by a key has no headline until the caption pass writes one (%r)" % page["headline"])
+
+
+def demo_pages_test():
+    print("== nothing raw on any page the app's demo and tests show")
+    pages = sorted((ROOT / "app" / "fixtures" / "record" / "pages").glob("*.json")) + [APP_FIXTURE]
+    for p in pages:
+        nothing_raw(json.loads(p.read_text()), p.name)
+
+
 def app_page_test():
     """The page the app's tests and its demo card read: the fixture once its caption pass ran (captions-answer.json, the
     plain names the pass gave the headline and the changed parts), as a card shows it."""
@@ -358,12 +441,12 @@ def app_page_test():
     found = flowplain.parse_captions(answer, asks)
     flowplain.keep_captions(d, found, {s: [flowplain.slot_key(s, a["given"]) for a in v] for s, v in asks.items()})
     _, page = build(d, status)
-    shown = [page["headline"]["text"]] + [u["title"] for u in page["unseen"]["items"]] + [
-        p["name"] for p in page["parts"]["items"]]
-    path = re.compile(r"\w/\w|\.jsx?\b")
-    check(page["headline"]["from"] == "caption" and not any(path.search(t) for t in shown),
-          "once its caption pass ran, the page names the change and every part in plain words, never by a path (%r)"
-          % [t for t in shown if path.search(t)])
+    check(page["headline"]["from"] == "caption" and all(p["name"] for p in page["parts"]["items"])
+          and "part:src/orders/OrdersPage.jsx::EmptyResults" in {u["key"] for u in page["unseen"]["items"]}
+          and "parts:unnamed" not in {u["key"] for u in page["unseen"]["items"]},
+          "once its caption pass ran, the page names the change and every part, each part no test went through on a "
+          "line of its own")
+    nothing_raw(page, "after the caption pass")
     return page
 
 
@@ -375,7 +458,9 @@ def main():
         on_base_test()
         older_report_test()
         no_report_test()
+        raw_words_test()
         page = app_page_test()
+        demo_pages_test()
         if "--write-app-fixture" in sys.argv[1:]:
             page = dict(page, **{"from": dict(page["from"], built="2026-12-10T12:00:00")})
             APP_FIXTURE.write_text(json.dumps(page, indent=1, ensure_ascii=False) + "\n")

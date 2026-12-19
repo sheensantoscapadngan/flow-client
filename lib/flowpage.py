@@ -7,6 +7,11 @@ parts, and the answers the caption and fold passes kept (lib/flowplain.py). No m
 has no words for falls back to the test's own, and `asks` collects it for the next caption pass (`flow record
 --plain`).
 
+Nothing raw reaches the person: every word the page shows is chosen from words written for a person (the tester's
+captions, the walkthrough's statements, the caption pass's answers), and a candidate that is a path, an id or an
+internal key is passed over for the next (`said`). A changed part has a name only once the caption pass gave it one;
+until then the parts no test went through are one line that counts them, their places in the pane as code references.
+
 What the page holds, and where everything else is:
 - Seen working: a cell per scenario of the change, from its passing cases.
 - Doesn't work: one row per problem a test or the person saw failing, with the findings it folds; those findings are
@@ -26,6 +31,7 @@ from pathlib import Path
 import flowplain
 import flowrecord as fr
 import flowscenarios
+import flowwriting
 
 V = 1
 # A step that takes this long is worth a reviewer's attention (the person's threshold, 2026-12-19).
@@ -33,15 +39,50 @@ SLOW_MS = 3000
 # Two causes this close in one file, outside any changed part's lines, are one place.
 PLACE_LINES = 15
 RESULT = {"pass": "works", "fail": "broken", "needs-you": "waits", "untestable": "couldnt"}
+# A case whose every word is no person's (a path, an id) is said by its result alone.
+SAID_NOTHING = {"works": "It held as the test checked", "broken": "It did not hold as the test checked",
+                "waits": "It waits on your step", "skipped": "You skipped it", "couldnt": "The test couldn't run it"}
 # The walkthrough items that can be never seen running; Feel rows and what changed underneath are detail only.
 UNSEEN_KINDS = ("criterion", "scenario", "journeys", "screens", "rules", "contracts", "existing_users", "outputs")
 UNSEEN_ORDER = ("waits_on_you", "couldnt_run", "skipped", "not_tested", "read_in_code", "code_not_run")
+# Items whose before and after are code, a request or a command (app/.../page/ItemPane.tsx CODE_KINDS).
+CODE_KINDS = ("contracts", "routes", "outputs", "schema")
 CHECKED = ("confirmed", "observed")
 REF = re.compile(r"^(?P<file>[^:]+):(?P<line>\d+)")
+# What is never a person's word, besides the engine's ids and internal names (lib/flowwriting.py says_plainly): a file
+# or a path on a machine, the page's own keys (scenario:T2, part:<file>::<function>), and a part's key.
+PATH = re.compile(r"(?<![\w.@/-])(?:~?/)?(?:[\w.-]+/)*[\w-]+\.(?:jsx?|tsx?|mjs|cjs|py|rb|go|rs|java|kt|swift|php|vue"
+                  r"|svelte|css|scss|html|jsonl?|ya?ml|toml|md|sql|sh|png|jpe?g|gif|webm|mp4)\b"
+                  r"|(?:^|\s)(?:~|/Users|/home|/private|/tmp|/var)/\S")
+PAGE_KEY = re.compile(r"(?<![\w-])(?:scenario|problem|item|copy|parts?|you|obs|test|codex|contract|read|ask):[\w/@.:-]"
+                      r"|\w::\w")
+_ID = r"(?:%s)" % flowwriting.ENGINE_ID.pattern
+ID_BRACKET = re.compile(r"\s*[(\[]\s*(?:see\s+)?%s(?:\s*(?:,|and|to|&|-|–)\s*%s)*\s*[)\]]" % (_ID, _ID))
+# A line of Never seen running whose item's own words are no person's, by what it is.
+KIND_WORDS = {"criterion": "Something the plan says the change does", "scenario": "A test the plan names",
+              "journeys": "A way through the change", "screens": "A screen the change shows",
+              "rules": "A rule the change keeps", "contracts": "A way other code calls the change",
+              "existing_users": "A change for people already using it", "outputs": "Something the change writes out"}
 
 
 def clean(text):
     return " ".join(str(text or "").split())
+
+
+def raw(text):
+    """Whether words are no person's: a path or file, an id, an internal name or a key (the person's rule: nothing raw
+    reaches them)."""
+    return bool(PATH.search(text) or PAGE_KEY.search(text) or not flowwriting.says_plainly(text))
+
+
+def said(*texts):
+    """The first of `texts` a person can read as it is, cleaned; None when none is. A bracket that only points at ids
+    ("(T1)", "(T2, T3)") is a pointer for Flow, not words, and goes first (as the app's displayText drops it)."""
+    for t in texts:
+        t = re.sub(r"\s+([.,;:!?])", r"\1", ID_BRACKET.sub("", clean(t))).strip()
+        if t and not raw(t):
+            return t
+    return None
 
 
 def report_hash(task_dir):
@@ -82,6 +123,11 @@ def same_place(a, b, parts):
         if p.get("file") == a["file"] and any(lo <= la <= hi and lo <= lb <= hi for lo, hi in p["lines"]):
             return True
     return abs(la - lb) <= PLACE_LINES
+
+
+def part_refs(parts):
+    """Where each changed part starts in the code, as references the pane opens ("path:line")."""
+    return ["%s:%d" % (p["file"], p["lines"][0][0]) if p["lines"] else p["file"] for p in parts if p.get("file")]
 
 
 def place_of(refs):
@@ -168,9 +214,11 @@ class Builder:
     # ------------------------------------------------------------------------------------------- slots and links
 
     def ask(self, slot, given):
-        """The kept answer for a slot, else None; a slot never asked is added to `asks` for the next caption pass."""
+        """The kept answer for a slot, else None; a slot never asked is added to `asks` for the next caption pass,
+        once."""
         text = flowplain.answer(self.cache, slot, given)
-        if text is None and self.asks is not None and flowplain.slot_key(slot, given) not in self.cache.get(slot, {}):
+        if text is None and self.asks is not None and flowplain.slot_key(slot, given) not in self.cache.get(slot, {}) \
+                and {"given": given} not in self.asks.get(slot, []):
             self.asks.setdefault(slot, []).append({"given": given})
         return text
 
@@ -216,12 +264,14 @@ class Builder:
                 given = flowplain.case_input(sc, dict(case, result=raw))
                 # A scenario with no checks of its own is one case, said by what it saw, else its plain words
                 # (lib/flowplain.py), before the shorthand it noted.
-                own = clean(sc.get("seen")) or fr.plain_words(ev.get("saw_plain")) if case["id"] == "c0" \
+                own = said(sc.get("seen"), fr.plain_words(ev.get("saw_plain"))) if case["id"] == "c0" \
                     else case["seen"]
-                caption = own or (self.ask("captions", given)
-                                  if flowplain.needs_caption(dict(case, result=raw), sc) else None) \
-                    or (case["what"] if result == "works" else None) or case["actual"] \
-                    or clean(sc.get("note")) or case["what"]
+                caption = said(own, self.ask("captions", given)
+                               if flowplain.needs_caption(dict(case, result=raw), sc) else None,
+                               case["what"] if result == "works" else None, case["actual"], sc.get("note"),
+                               # What should have held is never what a failure was seen doing.
+                               case["what"] if result != "broken" else None) or SAID_NOTHING[result]
+                what = said(case["what"]) or caption
                 if case["shot"]:
                     frame = {"kind": "shot" if case["shot"] != poster else "poster", "src": case["shot"]}
                 elif case["exchange"] is not None:
@@ -232,10 +282,10 @@ class Builder:
                 step = steps[case["step"]] if case["step"] is not None else None
                 self.obs[oid] = {
                     "id": oid, "scenario": sid, "case": case["id"], "source": "test", "kind": kind, "result": result,
-                    "what": case["what"], "caption": caption, "expected": case["what"] if result == "broken" else None,
+                    "what": what, "caption": caption, "expected": said(case["what"]) if result == "broken" else None,
                     "frames": frames, "video": video,
-                    "step": {"name": clean(step.get("name")), "ms": step.get("ms")} if step else None,
-                    "input": case["input"], "items": items_of.get(sid, []), "parts": parts, "parts_how": how,
+                    "step": {"name": said(step.get("name")) or "A step", "ms": step.get("ms")} if step else None,
+                    "input": said(case["input"]), "items": items_of.get(sid, []), "parts": parts, "parts_how": how,
                     "finding": None, "related": True,
                     # Where the test pass suspected the cause, for a failure (explain-failure's reading wins, below).
                     "cause": {"file": sc["file"], "line": sc.get("line") if isinstance(sc.get("line"), int) else None}
@@ -265,13 +315,14 @@ class Builder:
                 continue
             n += 1
             oid = "%s/slow%d" % (sid, n)
-            caption = "%s took %.1f s" % (clean(s.get("name")) or "A step", ms / 1000.0)
+            name = said(s.get("name")) or "A step"
+            caption = "%s took %.1f s" % (name, ms / 1000.0)
             shot = next((c.get("shot") for c in sc.get("checks") or [] if isinstance(c, dict) and c.get("step") == i
                          and c.get("shot") in shots), None)
             self.obs[oid] = {"id": oid, "scenario": sid, "case": None, "source": "test", "kind": kind,
                              "result": "works", "what": caption, "caption": caption, "expected": None,
                              "frames": [{"kind": "shot", "src": shot, "caption": caption, "obs": oid}] if shot else [],
-                             "video": None, "step": {"name": clean(s.get("name")), "ms": ms}, "input": None,
+                             "video": None, "step": {"name": name, "ms": ms}, "input": None,
                              "items": items, "parts": parts, "parts_how": how, "finding": None, "related": True,
                              "slow": True, "at": ev.get("at"), "fresh": bool(ev.get("fresh", True))}
 
@@ -286,7 +337,7 @@ class Builder:
             sid = str(w.get("scenario") or "")
             if sid not in names or w.get("id") not in self.behaviours:
                 continue
-            step = clean(w.get("step"))
+            step = said(w.get("step")) or "A step"
             if any(o.get("slow") and o["scenario"] == sid and o["step"]["name"].lower() == step.lower()
                    for o in self.obs.values()):
                 continue
@@ -307,7 +358,7 @@ class Builder:
         for c in feel.get("copy") or []:
             if not isinstance(c, dict) or not c.get("id") or not clean(c.get("before")) or not clean(c.get("text")):
                 continue
-            if clean(c["before"]) == clean(c["text"]):
+            if clean(c["before"]) == clean(c["text"]) or not said(c["before"]) or not said(c["text"]):
                 continue
             b = self.behaviours.get(str(c["id"])) or {}
             by = [s for s in b.get("_scenarios") or [] if any(o["scenario"] == s and o["result"] == "works"
@@ -316,7 +367,7 @@ class Builder:
                 continue
             sid = by[0]
             oid = "copy:%s" % c["id"]
-            caption = '%s now reads "%s" (was "%s")' % (clean(c.get("where")) or "It", clean(c["text"]),
+            caption = '%s now reads "%s" (was "%s")' % (said(c.get("where")) or "It", clean(c["text"]),
                                                         clean(c["before"]))
             first = next((f for o in self.obs.values() if o["scenario"] == sid for f in o["frames"]
                           if f["kind"] == "shot"), None)
@@ -332,7 +383,7 @@ class Builder:
                 continue
             oid = str(e["id"])
             result = {"holds": "works", "fails": "broken"}.get(e.get("result"), "couldnt")
-            caption = clean(e.get("observed"))
+            caption = said(e.get("observed")) or "What you saw"
             shots = [p for p in (e.get("media") or {}).get("screenshots") or [] if isinstance(p, str)
                      and (self.folder / p).is_file()]
             self.obs[oid] = {"id": oid, "scenario": None, "case": None, "source": "you", "kind": "change",
@@ -449,7 +500,7 @@ class Builder:
         lead_finding = (review or [f for f in tests if f.get("explained")] or [None])[0]
         lead = obs[0]
         key = "problem:%s" % (review[0]["key"] if review else lead["id"])
-        title = clean(lead_finding.get("title")) if lead_finding else None
+        title = said(lead_finding.get("title")) if lead_finding else None
         if not title and len(obs) > 1:
             title = self.ask("problems", flowplain.problem_input(key, obs))
         items = list(dict.fromkeys(i for o in obs for i in o["items"]))
@@ -500,9 +551,9 @@ class Builder:
             # A scenario whose every case failed keeps only its slow step here, as a cell of its own.
             real = [o for o in obs if not o.get("slow")] or obs
             every = all(o["result"] == "works" for o in self.obs.values() if o["scenario"] == sid and o["case"])
-            title = (clean(sc.get("seen")) or fr.plain_words((self.evidence.get("test:%s" % sid) or {})
-                                                             .get("saw_plain")) or clean(sc.get("name"))) \
-                if every and len(real) > 1 else real[0]["caption"]
+            title = said(sc.get("seen"), fr.plain_words((self.evidence.get("test:%s" % sid) or {}).get("saw_plain")),
+                         sc.get("name")) if every and len(real) > 1 else None
+            title = title or real[0]["caption"]
             cells.append(self.cell("scenario:%s" % sid, title, obs, faults))
         # Two scenarios that each show exactly one and the same item are one cell.
         merged, by_item = [], {}
@@ -515,7 +566,7 @@ class Builder:
                 continue
             obs = [self.obs[o] for c in cs for o in c["obs"]]
             b = self.behaviours.get(item) or {}
-            merged.append(self.cell("item:%s" % item, clean(b.get("statement")) or cs[0]["title"], obs, faults))
+            merged.append(self.cell("item:%s" % item, said(b.get("statement")) or cs[0]["title"], obs, faults))
             gone |= {c["key"] for c in cs}
         cells = [c for c in cells if c["key"] not in gone] + merged
         for o in self.obs.values():
@@ -549,9 +600,9 @@ class Builder:
                 continue
             if bid in shown or any(f in shown for f in b.get("facets") or []):
                 continue
-            out.append({"key": "item:%s" % bid, "title": clean(b.get("statement")),
+            out.append({"key": "item:%s" % bid, "title": said(b.get("statement")) or KIND_WORDS[b["kind"]],
                         "why": "read_in_code" if bid in self.read else "not_tested", "scenario": None,
-                        "items": [bid], "refs": list(b.get("code") or []), "action": "show"})
+                        "items": [bid], "refs": list(b.get("code") or []), "parts": [], "action": "show"})
         waits = {}
         for o in self.obs.values():
             if o["source"] == "test" and o["result"] in ("waits", "couldnt", "skipped") and o["scenario"] not in waits:
@@ -559,24 +610,33 @@ class Builder:
         for sid, o in waits.items():
             sc = next((s for s in self.report if str(s["id"]) == sid), {})
             why = {"waits": "waits_on_you", "couldnt": "couldnt_run", "skipped": "skipped"}[o["result"]]
-            out.append({"key": "scenario:%s" % sid, "title": clean(sc.get("name")) or o["what"], "why": why,
-                        "scenario": sid, "items": o["items"], "refs": [],
+            out.append({"key": "scenario:%s" % sid, "title": said(sc.get("name")) or o["what"], "why": why,
+                        "scenario": sid, "items": o["items"], "refs": [], "parts": [],
                         "action": {"waits_on_you": "step", "couldnt_run": "retest"}.get(why)})
         if self.parts is not None:
             reached = {p for o in self.obs.values() for p in o["parts"] if o["result"] in ("works", "broken")}
-            for p in self.parts:
-                if p["key"] not in reached:
-                    out.append({"key": "part:%s" % p["key"], "title": self.part_name(p), "why": "code_not_run",
-                                "scenario": None, "items": [], "refs": [
-                                    "%s:%d" % (p["file"], p["lines"][0][0]) if p["lines"] else p["file"]]
-                                if p.get("file") else [], "action": None})
+            missed = [p for p in self.parts if p["key"] not in reached]
+            named = [p for p in missed if self.part_name(p)]
+            for p in named:
+                out.append({"key": "part:%s" % p["key"], "title": self.part_name(p), "why": "code_not_run",
+                            "scenario": None, "items": [], "refs": part_refs([p]), "parts": [p["key"]],
+                            "action": None})
+            # A part has no name until the caption pass gives it one: its file and function are no person's words. The
+            # ones still unnamed are one line that counts them; the pane has each one's place in the code.
+            unnamed = [p for p in missed if not self.part_name(p)]
+            if unnamed:
+                n = len(unnamed)
+                title = ("Another changed part" if named else "A changed part") if n == 1 else \
+                    "%d %schanged parts" % (n, "other " if named else "")
+                out.append({"key": "parts:unnamed", "title": title, "why": "code_not_run",
+                    "scenario": None, "items": [], "refs": part_refs(unnamed), "parts": [p["key"] for p in unnamed],
+                    "action": None})
         out.sort(key=lambda u: UNSEEN_ORDER.index(u["why"]))
         return out
 
     def part_name(self, p):
-        return self.ask("parts", flowplain.part_input(p)) or (
-            "%s in %s" % (p["function"], p["file"]) if p.get("function") and p.get("file") else p.get("file")
-            or p["key"])
+        """The caption pass's plain name for a changed part, else None: a part is never named by its file."""
+        return said(self.ask("parts", flowplain.part_input(p)))
 
     def action(self, rows):
         """The change in action: the main scenario's row, else the first change scenario with a video, else the
@@ -596,7 +656,7 @@ class Builder:
         own = [o for o in self.obs.values() if o["scenario"] == sid and o["source"] == "test" and o["frames"]]
         steps = [s for s in next((s for s in self.report if str(s["id"]) == sid), {}).get("steps") or []
                  if isinstance(s, dict)]
-        names = [clean(s.get("name")) for s in steps]
+        names = [said(s.get("name")) or "A step" for s in steps]
         own.sort(key=lambda o: names.index(o["step"]["name"]) if o["step"] and o["step"]["name"] in names
                  else len(names))
         frames, seen = [], set()
@@ -613,12 +673,12 @@ class Builder:
         """One sentence on what the change does and for whom: the caption pass's, from the card's title and the main
         scenario's captions; until it answers, the card's title (a PR's, or the plan's ticket), never a branch name."""
         task = self.status.get("task") or {}
-        title = clean(task.get("title"))
+        title = said(task.get("title")) or ""
         if title and title in (clean(task.get("branch")), clean(task.get("name"))):
             title = ""
         main = [self.obs[o]["caption"] for r in action_rows for o in r["obs"]]
         if title or main:
-            text = self.ask("headline", flowplain.headline_input(title, main))
+            text = said(self.ask("headline", flowplain.headline_input(title, main)))
             if text:
                 return {"text": text, "from": "caption"}
         if title:
@@ -637,9 +697,13 @@ class Builder:
             b = self.behaviours.get(bid)
             if not b:
                 continue
-            out[bid] = {"kind": b.get("kind"), "title": clean(b.get("statement")), "before": b.get("before"),
-                        "after": b.get("after"), "why": b.get("why"), "refs": list(b.get("code") or []),
-                        "decisions": about.get(bid, [])}
+            # Before and after of a contract, a route or an output are the request and the command as written: code,
+            # shown as code. Every other word is a person's, or left out.
+            code = b.get("kind") in CODE_KINDS
+            out[bid] = {"kind": b.get("kind"), "title": said(b.get("statement")) or KIND_WORDS.get(b.get("kind"), ""),
+                        "before": b.get("before") if code else said(b.get("before")),
+                        "after": b.get("after") if code else said(b.get("after")), "why": said(b.get("why")),
+                        "refs": list(b.get("code") or []), "decisions": about.get(bid, [])}
         return out
 
     def build(self):

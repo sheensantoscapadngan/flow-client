@@ -272,6 +272,7 @@
      "A8"
     ],
     "refs": [],
+    "parts": [],
     "action": "show"
    },
    {
@@ -283,6 +284,7 @@
      "U1"
     ],
     "refs": [],
+    "parts": [],
     "action": "show"
    },
    {
@@ -294,6 +296,7 @@
      "U3"
     ],
     "refs": [],
+    "parts": [],
     "action": "show"
    },
    {
@@ -305,6 +308,7 @@
      "C1"
     ],
     "refs": [],
+    "parts": [],
     "action": "show"
    },
    {
@@ -316,6 +320,7 @@
      "C2"
     ],
     "refs": [],
+    "parts": [],
     "action": "show"
    },
    {
@@ -329,6 +334,7 @@
     "refs": [
      "api/members/export.ts:18"
     ],
+    "parts": [],
     "action": "show"
    },
    {
@@ -342,6 +348,7 @@
     "refs": [
      "api/members/export.ts:31"
     ],
+    "parts": [],
     "action": "show"
    },
    {
@@ -353,6 +360,7 @@
      "R4"
     ],
     "refs": [],
+    "parts": [],
     "action": "show"
    },
    {
@@ -366,6 +374,7 @@
     "refs": [
      "jobs/members-export.ts:22"
     ],
+    "parts": [],
     "action": "show"
    }
   ]
@@ -795,7 +804,7 @@
  "detail": {
   "A1": {
    "kind": "criterion",
-   "title": "An owner or admin can export every member as a CSV and gets an emailed link (T1).",
+   "title": "An owner or admin can export every member as a CSV and gets an emailed link.",
    "before": null,
    "after": null,
    "why": null,
@@ -807,7 +816,7 @@
   },
   "A3": {
    "kind": "criterion",
-   "title": "Export CSV sits beside Invite member; the dialog states the count (T1).",
+   "title": "Export CSV sits beside Invite member; the dialog states the count.",
    "before": null,
    "after": null,
    "why": null,
@@ -816,7 +825,7 @@
   },
   "A4": {
    "kind": "criterion",
-   "title": "The page never waits for the file: the export is queued in under a second (T1).",
+   "title": "The page never waits for the file: the export is queued in under a second.",
    "before": null,
    "after": null,
    "why": null,
@@ -865,7 +874,7 @@
   },
   "A2": {
    "kind": "criterion",
-   "title": "A failed export tells the admin and sends nothing (T2).",
+   "title": "A failed export tells the admin and sends nothing.",
    "before": null,
    "after": null,
    "why": null,
@@ -874,7 +883,7 @@
   },
   "A5": {
    "kind": "criterion",
-   "title": "Empty, failed and not-allowed each say what happened and what to do (T2, T3, T4).",
+   "title": "Empty, failed and not-allowed each say what happened and what to do.",
    "before": null,
    "after": null,
    "why": null,
@@ -919,7 +928,7 @@
   },
   "A6": {
    "kind": "criterion",
-   "title": "Only owners and admins can export; everyone else sees the button disabled and why (T4).",
+   "title": "Only owners and admins can export; everyone else sees the button disabled and why.",
    "before": null,
    "after": null,
    "why": null,
@@ -937,7 +946,7 @@
   },
   "A7": {
    "kind": "criterion",
-   "title": "One export at a time per organisation (T5).",
+   "title": "One export at a time per organisation.",
    "before": null,
    "after": null,
    "why": null,
