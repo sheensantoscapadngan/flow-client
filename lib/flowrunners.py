@@ -4,6 +4,7 @@ Roles. A person picks a tool (and optionally a model and effort) per role, in ma
 
     "agents": {"default": {"runner": "claude", "model": "claude-opus-5-5", "effort": "high"},
                "build": {"runner": "codex"},
+               "testing": {"runner": "claude", "model": "claude-opus-5-5", "effort": "medium"},
                "plan_review": {"runner": "claude", "model": "claude-fable-5-2"},
                "code_review": {"runner": "codex", "model": "...", "effort": "high"},
                "writeups": {"runner": "claude", "model": "claude-sonnet-5-5"},
@@ -47,16 +48,29 @@ TOOLS = ("claude", "codex", "gemini")
 # The roles, in the order the Models page shows them. `stages`: the label prefixes a role covers (the longest prefix
 # across every role wins, so "plan-review" is Plan review though "plan" is Building). `recommend`: what "Use
 # recommended" picks, per tool: a model id, or None for the tool's own default; "second" picks another tool than the
-# one Building uses. `needs`: capabilities its steps may need.
+# one Building uses. `needs`: capabilities its steps may need. `follows`: for a role split from others, the role
+# each of its stage prefixes runs as while it is unset.
 ROLES = [
     {"id": "default", "label": "Default", "hint": "Chat and anything not listed below.",
      "stages": [], "tip": "Your everyday model.",
      "recommend": {"tool": "primary", "claude": {"model": None}}},
-    {"id": "build", "label": "Building", "hint": "Planning with you, building, the test pass, review fixes, the final check.",
-     "stages": ["plan", "implement", "autofix", "test", "finish"],
+    {"id": "build", "label": "Building", "hint": "Planning with you, building, review fixes, the final check.",
+     "stages": ["plan", "implement", "autofix", "finish"],
      "tip": "The strongest model you have: it writes the code.",
      "recommend": {"tool": "primary", "claude": {"model": "claude-opus-5-5", "effort": "high"}},
      "needs": ["terminal", "browser"]},
+    # Testing was split from Building (the test pass) and Write-ups (setting up a replay) in 0.5.3. `follows`: while
+    # Testing is unset, each of its steps runs on what the role it came from is set to (tool, model and effort), so a
+    # machine where someone chose Building or Write-ups runs exactly what it ran before the split; the medium effort
+    # recommended here applies only once the person presses Use recommended (or sets Testing). The Before pass, new,
+    # runs as the test pass does. It needs what the test pass needs: the browser, and a session in Terminal for the
+    # interactive pass (`test_interactive`); finish's retest stays Building's, which keeps both for it.
+    {"id": "testing", "label": "Testing", "hint": "The test pass, the Before pass on the old app, and setting up replays.",
+     "stages": ["test", "before-", "replay-setup"],
+     "tip": "It mostly drives the browser and records what it sees, so medium effort is enough and costs less; "
+            "put it back to high if its verdicts look wrong.",
+     "recommend": {"tool": "primary", "claude": {"model": "claude-opus-5-5", "effort": "medium"}},
+     "needs": ["terminal", "browser"], "follows": {"test": "build", "before-": "build", "replay-setup": "writeups"}},
     {"id": "plan_review", "label": "Plan review", "hint": "Checks each plan before anything is built.",
      "stages": ["plan-review"],
      "tip": "The strongest model you have: plan review catches design mistakes before anything is built.",
@@ -68,7 +82,7 @@ ROLES = [
      "mix": True},
     {"id": "writeups", "label": "Write-ups", "hint": "The walkthrough, drafted comments and records, wording passes.",
      "stages": ["doc-", "followup-", "writing-", "comment-drafts", "comment-revise", "check-decision-draft",
-                "check-decision-scenario", "replay-setup"],
+                "check-decision-scenario"],
      "tip": "A lighter model is fine here: write-ups run often.",
      "recommend": {"tool": "primary", "claude": {"model": "claude-sonnet-5-5"}}},
 ]
@@ -142,7 +156,8 @@ def longest(mapping, label):
 
 
 class Choice(dict):
-    """Which tool runs a step, with what model and effort, and why (`source`: stage, role, default, mix, flow)."""
+    """Which tool runs a step, with what model and effort, and why (`source`: stage, role, follows, default, mix,
+    flow)."""
 
     @property
     def runner(self):
@@ -159,11 +174,16 @@ def resolve(settings, label, builtin="claude", fix_review=False, legacy_models=T
     natural = primary_tool(tools) if builtin == "claude" else second_tool(tools)
     stage = spec_of(longest(agents.get("stages"), label))
     explicit = spec_of(agents.get(rid)) if rid != "default" else None
+    follows = longest(role(rid).get("follows"), label)
+    followed = spec_of(agents.get(follows)) if follows and not explicit else None
     default = spec_of(agents.get("default"))
     if stage:
         spec, source = stage, "stage"
     elif explicit:
         spec, source = explicit, "role"
+    elif followed:
+        # A role split from another runs as that one did while it is unset (Testing as Building, see ROLES).
+        spec, source = followed, "follows"
     elif builtin != "claude":
         # A second opinion stays on the second tool while its role is unset: that is what makes it a second opinion.
         spec, source = {"runner": natural, "model": None, "effort": None}, "mix"
@@ -739,9 +759,11 @@ def warnings(rid, name):
     return out
 
 
-def view(settings, tools_status):
+def view(settings, tools_status, week=None):
     """The Models page: every role with what it is set to and what it resolves to, the tools on this machine, and
-    the tools the person uses. `tools_status`: {name: {installed, signed_in}}."""
+    the tools the person uses. `tools_status`: {name: {installed, signed_in}}. `week`: what each role used here over
+    the last 7 days ({role: {tokens, cost, unpriced, runs}}, lib/flowusage.py by_role), shown under its row so the
+    effort chosen can be judged; a role with nothing gets None."""
     agents = settings.get("agents") if isinstance(settings.get("agents"), dict) else {}
     usable = [t for t in TOOLS if (tools_status.get(t) or {}).get("installed") and (tools_status.get(t) or {}).get("signed_in")]
     rows = []
@@ -761,6 +783,7 @@ def view(settings, tools_status):
             "mixed": mix,
             "recommended": recommended(r["id"], usable, build.runner),
             "warnings": {t: warnings(r["id"], t) for t in TOOLS},
+            "week": (week or {}).get(r["id"]),
         })
     return {"roles": rows, "tools": [dict(runner(t).describe(), **(tools_status.get(t) or {})) for t in TOOLS],
             "used": used_tools(settings), "used_set": isinstance(settings.get("agent_tools"), list),

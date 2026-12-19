@@ -46,7 +46,7 @@ async function shot(app: ElectronApplication, page: Page, name: string, testid =
   await page.emulateMedia({ colorScheme: 'light' })
 }
 
-test("Settings' Models: five roles as Flow runs them today, a tool per role, Use recommended; every machine gets them, and a machine's page says what isn't set up there", async () => {
+test("Settings' Models: six roles as Flow runs them today, a tool per role, Use recommended; every machine gets them, and a machine's page says what isn't set up there", async () => {
   const { app, page, userData } = await launch()
   try {
     // ⌘, opens Settings, as in any Mac app; it says the setup is every machine's.
@@ -60,7 +60,10 @@ test("Settings' Models: five roles as Flow runs them today, a tool per role, Use
     // The tools here, then the engine's roles in its order, each row's fields showing what runs, chosen or not.
     await expect(models.getByTestId('models-tool')).toHaveText(['Claude Code', 'Codex'])
     const role = (id: string) => models.locator(`[data-testid=models-role][data-role=${id}]`)
-    await expect(models.getByTestId('models-role').locator('span.font-medium')).toHaveText(['Default', 'Building', 'Plan review', 'Code review', 'Write-ups'])
+    await expect(models.getByTestId('models-role').locator('span.font-medium')).toHaveText(['Default', 'Building', 'Testing', 'Plan review', 'Code review', 'Write-ups'])
+    // Under each role, what it used here this week, so the effort chosen can be judged.
+    await expect(role('testing').getByTestId('models-week')).toHaveText('Last 7 days: 4.1M tokens, about $11.20')
+    await expect(role('code_review').getByTestId('models-week')).toHaveText('Last 7 days: 5.9M tokens, at least $7.80')
     await expect(models.getByTestId('models-today')).toHaveCount(0)
     await expect(role('plan_review').getByTestId('models-tool-select')).toHaveValue('claude')
     await expect(role('plan_review').getByTestId('models-model')).toHaveValue('fable')
@@ -73,10 +76,11 @@ test("Settings' Models: five roles as Flow runs them today, a tool per role, Use
     await expect(role('code_review').getByTestId('models-model')).toHaveCount(0)
     // Nobody chose these: nothing to reset.
     await expect(models.getByTestId('models-reset')).toHaveCount(0)
-    // Use recommended is a quiet link by the title, saying what it sets only on hover; none where it already runs so.
+    // Use recommended is a quiet link by the title, saying what it sets and why only on hover; none where it already
+    // runs so.
     await expect(models.getByTestId('models-recommend')).toHaveCount(0)
     await expect(role('default').getByTestId('models-use-recommended')).toHaveCount(0)
-    await expect(role('build').getByTestId('models-use-recommended')).toHaveAttribute('title', 'Sets Claude Code · claude-opus-5-5 · high')
+    await expect(role('build').getByTestId('models-use-recommended')).toHaveAttribute('title', 'Sets Claude Code · claude-opus-5-5 · high. The strongest model you have: it writes the code.')
     await expect(role('build').getByTestId('models-effort').locator('option').first()).toHaveText('Claude Code decides')
     // Only tools set up here can be chosen.
     const options = role('build').getByTestId('models-tool-select').locator('option')
@@ -92,6 +96,16 @@ test("Settings' Models: five roles as Flow runs them today, a tool per role, Use
     await expect(role('build').getByTestId('models-effort')).toHaveValue('high')
     await expect(role('build').getByTestId('models-use-recommended')).toHaveCount(0)
     await expect(role('build').getByTestId('models-reset')).toHaveText('Reset')
+    // Testing, unset, runs as Building now does; its medium effort comes only from its own Use recommended.
+    await expect(role('testing')).not.toHaveAttribute('data-set')
+    await expect(role('testing').getByTestId('models-model')).toHaveValue('claude-opus-5-5')
+    await expect(role('testing').getByTestId('models-effort')).toHaveValue('high')
+    await expect(role('testing').getByTestId('models-use-recommended')).toHaveAttribute('title',
+      /^Sets Claude Code · claude-opus-5-5 · medium\. It mostly drives the browser and records what it sees, so medium effort is enough and costs less; put it back to high if its verdicts look wrong\.$/)
+    await role('testing').getByTestId('models-use-recommended').click()
+    await expect(role('testing')).toHaveAttribute('data-set', 'claude')
+    await expect(role('testing').getByTestId('models-effort')).toHaveValue('medium')
+    await expect(role('build').getByTestId('models-effort')).toHaveValue('high')
     // The model's suggestions are the app's own list, in its normal weight (the browser's datalist drew them bold),
     // and picking one saves it.
     await role('build').getByTestId('models-model').click()

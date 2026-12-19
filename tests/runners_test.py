@@ -34,10 +34,11 @@ def pick(settings, label, builtin="claude", **kw):
 
 def roles_test():
     print("== roles: one table, every label in one role")
-    check([r["id"] for r in fr.ROLES] == ["default", "build", "plan_review", "code_review", "writeups"],
-          "five roles, in the Models page's order")
-    expect = {"plan": "build", "plan-turn": "build", "implement": "build", "autofix": "build", "test": "build",
-              "finish": "build", "plan-review": "plan_review", "gate": "code_review", "review-bugs@sdk": "code_review",
+    check([r["id"] for r in fr.ROLES] == ["default", "build", "testing", "plan_review", "code_review", "writeups"],
+          "six roles, in the Models page's order")
+    expect = {"plan": "build", "plan-turn": "build", "implement": "build", "autofix": "build", "test": "testing",
+              "replay-setup": "testing", "before-pass": "testing", "finish": "build", "plan-review": "plan_review",
+              "gate": "code_review", "review-bugs@sdk": "code_review",
               "review-writing": "code_review", "confirm-findings-retry": "code_review", "merge-check@abc": "code_review",
               "doc-check-raise": "code_review", "triage-brief-3": "code_review", "doc-anchor": "writeups",
               "writing-pr": "writeups", "comment-drafts": "writeups", "check-decision-draft": "writeups",

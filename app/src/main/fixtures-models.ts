@@ -14,6 +14,20 @@ const MACHINE_TOOLS: Record<string, Partial<Record<ToolId, { installed: boolean;
   'inference-2': { codex: { installed: true, signed_in: true } }
 }
 
+/** The engine's `follows` (lib/flowrunners.py ROLES): Testing, while unset, runs as Building is set (its row shows
+ * the test pass). */
+const FOLLOWS: Record<string, string> = { testing: 'build' }
+
+/** An unset role that follows another shows what that one is set to, as the engine resolves it. */
+function follow(view: ModelsView, base: ModelsView) {
+  for (const [id, leader] of Object.entries(FOLLOWS)) {
+    const r = view.roles.find((x) => x.id === id)
+    const l = view.roles.find((x) => x.id === leader)
+    if (!r || !l || r.set) continue
+    r.effective = l.set ? { ...l.set, source: 'follows' } : base.roles.find((x) => x.id === id)!.effective
+  }
+}
+
 export class DemoModels {
   private views = new Map<string, ModelsView>()
 
@@ -45,6 +59,7 @@ export class DemoModels {
       const build = view.roles.find((r) => r.id === 'build')!
       build.set = { runner: 'codex', model: null, effort: 'high' }
       build.effective = { ...build.set, source: 'role' }
+      follow(view, view)
     }
     return view
   }
@@ -66,6 +81,7 @@ export class DemoModels {
       r.effective = spec ? { ...r.set!, source: 'role' } : original.set ? natural : original.effective
       r.mixed = spec ? null : original.mixed
     }
+    follow(view, this.base(machine ?? 'local'))
     if (patch.tools) {
       if (!patch.tools.length) throw new Error('Choose at least one AI tool.')
       view.used = patch.tools

@@ -1434,6 +1434,12 @@ class Api:
             raise ApiError(409, str(e), e.reason)
         return dict(out, running=sorted({h["command"] for h in self.lock_holders(d)}))
 
+    def usage(self, name):
+        """GET /api/tasks/<t>/usage: what the AI tools used for the card, by kind of work (lib/flowusage.py
+        card_view): {roles: [{id, label, tokens, cost, unpriced, runs, seconds}], total}."""
+        import flowusage
+        return flowusage.card_view(self.task_dir(name))
+
     def delete(self, name, body):
         """POST /api/tasks/<t>/delete {force?}: the person confirmed. What works on the card stops first, as Stop does
         (its commands, Try it, its app), then `flow delete --yes` runs as a stream of `progress` lines, `deleted`, and
@@ -5377,6 +5383,8 @@ class Api:
                 return 200, self.reopen(name)
             if rest == ["delete"] and method == "GET":
                 return 200, self.delete_check(name)
+            if rest == ["usage"] and method == "GET":
+                return 200, self.usage(name)
             if rest == ["delete"] and method == "POST":
                 return 200, self.delete(name, body)
             if rest == ["pr-additions"] and method == "POST":

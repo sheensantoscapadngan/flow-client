@@ -1,8 +1,8 @@
 // Models (design.md section 33): which AI runs what. On Settings, the whole choice: the tools, then one row per role
 // from the engine's own table (shared/models.ts): its tool, model and effort, always what runs (Reset hands a chosen
-// row back to Flow), Use recommended (what it sets on hover), and what a tool can't do for those steps. Each change saves at once, on This
-// Mac, and Settings gives every other machine the same. On a machine's page, only what that machine has: its tools,
-// and a step set to one it doesn't have yet, with Set up.
+// row back to Flow), Use recommended (what it sets, and why, on hover), and what a tool can't do for those steps. Each change saves at once, on This
+// Mac, and Settings gives every other machine the same. Under each role, what it used here over the last 7 days. On a
+// machine's page, only what that machine has: its tools, and a step set to one it doesn't have yet, with Set up.
 import { ChevronDown } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { changed, MIX, patchFor, roleRow, toolLine, toolOptions, type ModelSpec, type ModelsPatch, type ModelsView, type RoleRow, type ToolId } from '../../../shared/models'
@@ -154,10 +154,12 @@ function RoleItem({ row, view, where, busy, saving, error, onChange, onSetUp }: 
             )}
             {row.recommend && (
               <Button variant="link" className="h-auto p-0 text-[12px] text-muted" disabled={busy} onClick={() => onChange(row.recommend!.spec)}
-                title={`Sets ${row.recommend.words}`} data-testid="models-use-recommended" data-code>Use recommended</Button>
+                title={`Sets ${row.recommend.words}. ${row.recommend.tip}`} data-testid="models-use-recommended" data-code>Use recommended</Button>
             )}
           </span>
           <span className="text-[12px] text-muted">{row.hint}</span>
+          {/* What it used here this week, so the effort chosen can be judged (shared/usage.ts). */}
+          {row.week && <span className="text-[12px] text-muted" data-testid="models-week">{row.week}</span>}
         </div>
         <div className="flex w-[33rem] max-w-full flex-none flex-wrap items-center gap-2">
           <select className={cn(FIELD, 'w-44')} value={row.tool} disabled={busy} aria-label={`${row.label}: tool`}
