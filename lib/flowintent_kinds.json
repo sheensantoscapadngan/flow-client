@@ -75,6 +75,10 @@
   "records_only": true,
   "card": true
  },
+ "decision.keep": {
+  "records_only": true,
+  "card": true
+ },
  "delete": {
   "records_only": true,
   "card": true

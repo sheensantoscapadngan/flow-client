@@ -23,7 +23,6 @@
      "status": "proven",
      "decisions": [
       "plan:Q1",
-      "walkthrough:DC1",
       "rec:1"
      ],
      "evidence": [
@@ -62,7 +61,7 @@
       "test:H1",
       "codex:flows"
      ],
-     "why_not": "The test “A search for a percent sign matches only orders with one” holds, and 1 more holds. The test “Search works signed in with a real shopper's account” waits on you to try it.",
+     "why_not": "The test \u201cA search for a percent sign matches only orders with one\u201d holds, and 1 more holds. The test \u201cSearch works signed in with a real shopper's account\u201d waits on you to try it.",
      "why_not_refs": [
       "test:T5",
       "codex:flows",
@@ -211,7 +210,7 @@
       "codex:surface",
       "contract:C1"
      ],
-     "why_not": "The code check of “What the user sees” holds, and 1 more holds. The test “The orders API gives the next page's cursor” fails: page 2 of 2 still has a cursor; it returns [].",
+     "why_not": "The code check of \u201cWhat the user sees\u201d holds, and 1 more holds. The test \u201cThe orders API gives the next page's cursor\u201d fails: page 2 of 2 still has a cursor; it returns [].",
      "why_not_refs": [
       "codex:surface",
       "contract:C1",
@@ -846,7 +845,7 @@
       "test:T4",
       "codex:feel"
      ],
-     "why_not": "The code check of “How it feels” holds. The test “Older on the last full page leads nowhere” fails: Older shows and opens an empty page 3.",
+     "why_not": "The code check of \u201cHow it feels\u201d holds. The test \u201cOlder on the last full page leads nowhere\u201d fails: Older shows and opens an empty page 3.",
      "why_not_refs": [
       "codex:feel",
       "test:T4"
@@ -876,7 +875,7 @@
       "test:X1",
       "codex:feel"
      ],
-     "why_not": "The code check of “How it feels” holds. The test “Opening an order from the list still shows its details” fails: details shown; Print did nothing.",
+     "why_not": "The code check of \u201cHow it feels\u201d holds. The test \u201cOpening an order from the list still shows its details\u201d fails: details shown; Print did nothing.",
      "why_not_refs": [
       "codex:feel",
       "test:X1"
@@ -906,7 +905,7 @@
       "test:X1",
       "codex:feel"
      ],
-     "why_not": "The code check of “How it feels” holds. The test “Opening an order from the list still shows its details” fails: details shown; Print did nothing.",
+     "why_not": "The code check of \u201cHow it feels\u201d holds. The test \u201cOpening an order from the list still shows its details\u201d fails: details shown; Print did nothing.",
      "why_not_refs": [
       "codex:feel",
       "test:X1"
@@ -1230,6 +1229,52 @@
    ],
    "decisions": [
     {
+     "id": "plan:Q1",
+     "subject": "plan:Q1",
+     "question": "Should the order search run on the server or in the browser?",
+     "options": [
+      "On the server",
+      "In the browser"
+     ],
+     "chosen": "On the server",
+     "recommended": "On the server",
+     "why": "",
+     "who": "claude-recommended",
+     "at": "2026-12-09T09:00:00",
+     "source": "plan",
+     "ref": {
+      "file": "plan.md",
+      "anchor": "Q1"
+     },
+     "from": null,
+     "about": [
+      "J1"
+     ],
+     "pending": false,
+     "conflicts": [],
+     "conflict_details": [],
+     "sources": [
+      "plan"
+     ],
+     "also": [],
+     "supersedes": null,
+     "superseded_by": "rec:1",
+     "kind": "behaviour",
+     "role": "choice",
+     "status": "superseded",
+     "settles": "behaves",
+     "expect": [
+      {
+       "id": "E1",
+       "what": "A shopper searches their orders and pages through the results",
+       "via": "test",
+       "from": "J1"
+      }
+     ],
+     "followed": null,
+     "uid": "ABC-123/plan:Q1"
+    },
+    {
      "id": "plan:Q2",
      "subject": "plan:Q2",
      "question": "When the results end on a full page, should the list still offer Older?",
@@ -1261,6 +1306,7 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "behaviour",
+     "role": "choice",
      "status": "current",
      "settles": "rules",
      "expect": [
@@ -1276,16 +1322,15 @@
      ],
      "followed": {
       "state": "not_followed",
-      "why": "The test “Older on the last full page leads nowhere” fails: Older shows and opens an empty page 3.",
+      "why": "The test \u201cOlder on the last full page leads nowhere\u201d fails: Older shows and opens an empty page 3.",
       "refs": [
        "test:T4"
       ],
       "checked_at": "2026-12-10T11:00:00",
-      "instead": "Older shows and opens an empty page 3",
-      "basis": "stated"
+      "basis": "stated",
+      "instead": "Older shows and opens an empty page 3"
      },
-     "uid": "ABC-123/plan:Q2",
-     "role": "choice"
+     "uid": "ABC-123/plan:Q2"
     },
     {
      "id": "plan:Q3",
@@ -1317,6 +1362,7 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "behaviour",
+     "role": "choice",
      "status": "current",
      "settles": null,
      "expect": [
@@ -1335,8 +1381,7 @@
       "checked_at": null,
       "basis": "stated"
      },
-     "uid": "ABC-123/plan:Q3",
-     "role": "choice"
+     "uid": "ABC-123/plan:Q3"
     },
     {
      "id": "deviation:1",
@@ -1364,6 +1409,7 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "behaviour",
+     "role": "choice",
      "status": "current",
      "settles": null,
      "expect": [],
@@ -1375,7 +1421,6 @@
       "why": "Nothing says yet what you would see if this is followed."
      },
      "uid": "ABC-123/deviation:1",
-     "role": "choice",
      "judged": {
       "sees": true,
       "costly": false,
@@ -1417,12 +1462,12 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "behaviour",
+     "role": "finding",
      "status": "current",
      "settles": "behaves",
      "expect": [],
      "followed": null,
-     "uid": "ABC-123/SEC-1@9f8e7d",
-     "role": "finding"
+     "uid": "ABC-123/SEC-1@9f8e7d"
     },
     {
      "id": "UX-2@4c5d6e",
@@ -1456,12 +1501,12 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "behaviour",
+     "role": "finding",
      "status": "current",
      "settles": null,
      "expect": [],
      "followed": null,
-     "uid": "ABC-123/UX-2@4c5d6e",
-     "role": "finding"
+     "uid": "ABC-123/UX-2@4c5d6e"
     },
     {
      "id": "walkthrough:DC2",
@@ -1484,6 +1529,9 @@
      "from": null,
      "about": [],
      "precedent": "the order details page",
+     "code": [
+      "src/orders/index.js:3"
+     ],
      "conflicts": [],
      "conflict_details": [],
      "sources": [
@@ -1493,6 +1541,7 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "build",
+     "role": "choice",
      "status": "current",
      "settles": null,
      "expect": [],
@@ -1504,8 +1553,12 @@
       "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
      },
      "uid": "ABC-123/walkthrough:DC2",
-     "role": "choice",
-     "code": []
+     "judged": {
+      "sees": false,
+      "costly": false,
+      "contested": false,
+      "effect": ""
+     }
     },
     {
      "id": "walkthrough:DC3",
@@ -1530,6 +1583,9 @@
       "J2"
      ],
      "precedent": "**new pattern**",
+     "code": [
+      "src/orders/search.js:44"
+     ],
      "conflicts": [],
      "conflict_details": [],
      "sources": [
@@ -1539,6 +1595,7 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "build",
+     "role": "choice",
      "status": "current",
      "settles": null,
      "expect": [],
@@ -1550,8 +1607,12 @@
       "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
      },
      "uid": "ABC-123/walkthrough:DC3",
-     "role": "choice",
-     "code": []
+     "judged": {
+      "sees": false,
+      "costly": false,
+      "contested": true,
+      "effect": "Searches would need a new index."
+     }
     },
     {
      "id": "walkthrough:DC4",
@@ -1574,6 +1635,9 @@
      "from": null,
      "about": [],
      "precedent": "the orders list",
+     "code": [
+      "src/shared/paging.js:9"
+     ],
      "conflicts": [],
      "conflict_details": [],
      "sources": [
@@ -1583,6 +1647,7 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "build",
+     "role": "choice",
      "status": "current",
      "settles": null,
      "expect": [],
@@ -1594,17 +1659,21 @@
       "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
      },
      "uid": "ABC-123/walkthrough:DC4",
-     "role": "choice",
-     "code": []
+     "judged": {
+      "sees": false,
+      "costly": false,
+      "contested": false,
+      "effect": ""
+     }
     },
     {
      "id": "rec:1",
      "subject": "rec:1",
-     "question": "Where the order search runs",
+     "question": "Where the search runs",
      "options": [],
-     "chosen": "Search on the server",
+     "chosen": "Keep it off the shopper's browser",
      "recommended": null,
-     "why": "the browser can't hold a big shop's orders",
+     "why": "the browser is too slow for it",
      "who": "user",
      "at": "2026-12-11T09:00:00",
      "source": "recorded",
@@ -1623,7 +1692,8 @@
      "replaces": [],
      "kind": "behaviour",
      "sources": [
-      "recorded"
+      "recorded",
+      "walkthrough"
      ],
      "also": [
       {
@@ -1647,6 +1717,10 @@
      ],
      "supersedes": "plan:Q1",
      "superseded_by": null,
+     "role": "choice",
+     "code": [
+      "src/orders/query.js:14"
+     ],
      "status": "current",
      "expect": [
       {
@@ -1664,7 +1738,7 @@
      ],
      "followed": {
       "state": "followed",
-      "why": "Seen in the test “Search finds orders by a word in their note” (and 2 more).",
+      "why": "Seen in the test \u201cSearch finds orders by a word in their note\u201d (and 2 more).",
       "refs": [
        "test:T1",
        "test:T2",
@@ -1673,8 +1747,7 @@
       "checked_at": "2026-12-10T11:30:00",
       "basis": "derived"
      },
-     "uid": "ABC-123/rec:1",
-     "role": "choice"
+     "uid": "ABC-123/rec:1"
     },
     {
      "id": "rec:2",
@@ -1705,63 +1778,11 @@
      "also": [],
      "supersedes": null,
      "superseded_by": null,
+     "role": "note",
      "status": "current",
      "expect": [],
      "followed": null,
-     "uid": "ABC-123/rec:2",
-     "role": "note"
-    },
-    {
-     "id": "plan:Q1",
-     "subject": "plan:Q1",
-     "question": "Should the order search run on the server or in the browser?",
-     "options": [
-      "On the server",
-      "In the browser"
-     ],
-     "chosen": "On the server",
-     "recommended": "On the server",
-     "why": "",
-     "who": "claude-recommended",
-     "at": "2026-12-09T09:00:00",
-     "source": "plan",
-     "ref": {
-      "file": "plan.md",
-      "anchor": "Q1"
-     },
-     "from": null,
-     "about": [
-      "J1"
-     ],
-     "pending": false,
-     "conflicts": [],
-     "conflict_details": [],
-     "sources": [
-      "plan"
-     ],
-     "also": [],
-     "supersedes": null,
-     "superseded_by": "rec:1",
-     "kind": "behaviour",
-     "status": "superseded",
-     "settles": "behaves",
-     "expect": [
-      {
-       "id": "E1",
-       "what": "A shopper searches their orders and pages through the results",
-       "via": "test",
-       "from": "J1",
-       "state": "followed",
-       "refs": [
-        "test:T1",
-        "test:T2",
-        "obs:1"
-       ]
-      }
-     ],
-     "followed": null,
-     "uid": "ABC-123/plan:Q1",
-     "role": "same_as"
+     "uid": "ABC-123/rec:2"
     }
    ],
    "evidence": [
@@ -2323,7 +2344,7 @@
     }
    ],
    "summary": {
-    "decisions": 12,
+    "decisions": 10,
     "open": 0,
     "behaviours": 38,
     "proven": 24,
@@ -2332,9 +2353,9 @@
     "conflicts": 0,
     "decisions_followed": {
      "not_followed": 1,
-     "unchecked": 5,
+     "unchecked": 2,
      "stale": 0,
-     "followed": 3
+     "followed": 1
     },
     "attention": {
      "look": 2,
@@ -2430,8 +2451,6 @@
       ],
       "findings": [],
       "decisions": [
-       "plan:Q1",
-       "walkthrough:DC1",
        "rec:1"
       ],
       "fresh": true,
@@ -2477,8 +2496,6 @@
       ],
       "findings": [],
       "decisions": [
-       "plan:Q1",
-       "walkthrough:DC1",
        "rec:1"
       ],
       "fresh": true,
@@ -2675,8 +2692,6 @@
       ],
       "findings": [],
       "decisions": [
-       "plan:Q1",
-       "walkthrough:DC1",
        "rec:1"
       ],
       "fresh": true,
@@ -2734,6 +2749,20 @@
       ],
       "against": [
        "plan:Q2"
+      ],
+      "cause": [
+       {
+        "file": "src/orders/search.js",
+        "line": 92
+       },
+       {
+        "file": "src/orders/search.js",
+        "line": 88
+       },
+       {
+        "file": "src/orders/search.js",
+        "line": 90
+       }
       ]
      }
     ],
@@ -3777,8 +3806,6 @@
       "why": null,
       "refs": [],
       "decisions": [
-       "plan:Q1",
-       "walkthrough:DC1",
        "rec:1"
       ]
      },
@@ -4078,18 +4105,18 @@
    "attention": {
     "v": 1,
     "needs": [
-     "SEC-1@9f8e7d"
+     "raise:RP3"
     ],
     "look": [
      {
       "id": "deviation:1",
       "why": "unasked",
-      "effect": "Someone searching for an order sees the newest match first, not the closest.",
       "judged": true,
       "where": {
        "rows": [],
        "code": []
-      }
+      },
+      "effect": "Someone searching for an order sees the newest match first, not the closest."
      },
      {
       "id": "SEC-1@9f8e7d",
@@ -4103,7 +4130,6 @@
     ],
     "rest": {
      "count": 6,
-     "unseen": 1,
      "ids": [
       "plan:Q2",
       "plan:Q3",
@@ -4111,29 +4137,41 @@
       "walkthrough:DC3",
       "walkthrough:DC4",
       "rec:1"
-     ]
+     ],
+     "unseen": 1
     },
     "notes": [
      "rec:2"
     ],
     "faults": [],
-    "off_page": [],
+    "off_page": [
+     {
+      "key": "fault:R9",
+      "item": "R9",
+      "title": "A search of one letter loads every order before it shows any",
+      "refs": [
+       "src/orders/OrdersPage.jsx:30"
+      ],
+      "fault_of": "raise:RP3"
+     }
+    ],
     "from": {
-     "verdicts": "seed",
-     "pairs": "seed"
+     "verdicts": "1a0c6a3ce2691d87",
+     "pairs": "7481a46b45ff9645"
     }
    }
   },
   "open": {
    "items": [
     {
-     "kind": "finding",
-     "key": "SEC-1@9f8e7d",
-     "title": "A search without a shop id reads every shop's orders",
+     "kind": "choice",
+     "key": "raise:RP3",
+     "title": "A search of one letter loads every order before it shows any",
      "tab": "decisions",
-     "source": "review",
+     "source": "walkthrough",
      "needs": true,
-     "blocks": []
+     "blocks": [],
+     "choice": "raise"
     }
    ]
   }
@@ -4201,7 +4239,7 @@
       "test:H1",
       "codex:flows"
      ],
-     "why_not": "The test “A search for a percent sign matches only orders with one” holds, and 1 more holds. The test “Search works signed in with a real shopper's account” waits on you to try it.",
+     "why_not": "The test \u201cA search for a percent sign matches only orders with one\u201d holds, and 1 more holds. The test \u201cSearch works signed in with a real shopper's account\u201d waits on you to try it.",
      "why_not_refs": [
       "test:T5",
       "codex:flows",
@@ -4348,7 +4386,7 @@
       "codex:surface",
       "contract:C1"
      ],
-     "why_not": "The code check of “What the user sees” holds, and 1 more holds. The test “The orders API gives the next page's cursor” fails: page 2 of 2 still has a cursor; it returns [].",
+     "why_not": "The code check of \u201cWhat the user sees\u201d holds, and 1 more holds. The test \u201cThe orders API gives the next page's cursor\u201d fails: page 2 of 2 still has a cursor; it returns [].",
      "why_not_refs": [
       "codex:surface",
       "contract:C1",
@@ -4985,7 +5023,7 @@
       "test:T4",
       "codex:feel"
      ],
-     "why_not": "The code check of “How it feels” holds. The test “Older on the last full page leads nowhere” fails: Older shows and opens an empty page 3.",
+     "why_not": "The code check of \u201cHow it feels\u201d holds. The test \u201cOlder on the last full page leads nowhere\u201d fails: Older shows and opens an empty page 3.",
      "why_not_refs": [
       "codex:feel",
       "test:T4"
@@ -5015,7 +5053,7 @@
       "test:X1",
       "codex:feel"
      ],
-     "why_not": "The code check of “How it feels” holds. The test “Opening an order from the list still shows its details” fails: details shown; Print did nothing.",
+     "why_not": "The code check of \u201cHow it feels\u201d holds. The test \u201cOpening an order from the list still shows its details\u201d fails: details shown; Print did nothing.",
      "why_not_refs": [
       "codex:feel",
       "test:X1"
@@ -5045,7 +5083,7 @@
       "test:X1",
       "codex:feel"
      ],
-     "why_not": "The code check of “How it feels” holds. The test “Opening an order from the list still shows its details” fails: details shown; Print did nothing.",
+     "why_not": "The code check of \u201cHow it feels\u201d holds. The test \u201cOpening an order from the list still shows its details\u201d fails: details shown; Print did nothing.",
      "why_not_refs": [
       "codex:feel",
       "test:X1"
@@ -5452,10 +5490,10 @@
      "conflict_details": [],
      "status": "open",
      "kind": "behaviour",
+     "role": "finding",
      "expect": [],
      "followed": null,
-     "uid": "review-order-search/BUG-1@a1b2c3",
-     "role": "finding"
+     "uid": "review-order-search/BUG-1@a1b2c3"
     },
     {
      "id": "TEST-1@0d1e2f",
@@ -5487,10 +5525,10 @@
      "conflict_details": [],
      "status": "open",
      "kind": "behaviour",
+     "role": "finding",
      "expect": [],
      "followed": null,
-     "uid": "review-order-search/TEST-1@0d1e2f",
-     "role": "finding"
+     "uid": "review-order-search/TEST-1@0d1e2f"
     },
     {
      "id": "TEST-2@3a4b5c",
@@ -5522,10 +5560,10 @@
      "conflict_details": [],
      "status": "open",
      "kind": "behaviour",
+     "role": "finding",
      "expect": [],
      "followed": null,
-     "uid": "review-order-search/TEST-2@3a4b5c",
-     "role": "finding"
+     "uid": "review-order-search/TEST-2@3a4b5c"
     },
     {
      "id": "TEST-3@6d7e8f",
@@ -5557,10 +5595,10 @@
      "conflict_details": [],
      "status": "open",
      "kind": "behaviour",
+     "role": "finding",
      "expect": [],
      "followed": null,
-     "uid": "review-order-search/TEST-3@6d7e8f",
-     "role": "finding"
+     "uid": "review-order-search/TEST-3@6d7e8f"
     },
     {
      "id": "SEC-1@9f8e7d",
@@ -5592,10 +5630,10 @@
      "conflict_details": [],
      "status": "open",
      "kind": "behaviour",
+     "role": "finding",
      "expect": [],
      "followed": null,
-     "uid": "review-order-search/SEC-1@9f8e7d",
-     "role": "finding"
+     "uid": "review-order-search/SEC-1@9f8e7d"
     },
     {
      "id": "UX-1@5e6f70",
@@ -5627,12 +5665,12 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "behaviour",
+     "role": "finding",
      "status": "current",
      "settles": "looks",
      "expect": [],
      "followed": null,
-     "uid": "review-order-search/UX-1@5e6f70",
-     "role": "finding"
+     "uid": "review-order-search/UX-1@5e6f70"
     },
     {
      "id": "walkthrough:DC1",
@@ -5657,6 +5695,9 @@
       "J1"
      ],
      "precedent": "the orders list without a search",
+     "code": [
+      "src/orders/search.js:88"
+     ],
      "conflicts": [],
      "conflict_details": [],
      "sources": [
@@ -5666,6 +5707,8 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "build",
+     "role": "fault",
+     "chosen_by": "author",
      "status": "current",
      "settles": null,
      "expect": [],
@@ -5676,10 +5719,7 @@
       "basis": null,
       "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
      },
-     "uid": "review-order-search/walkthrough:DC1",
-     "role": "fault",
-     "code": [],
-     "chosen_by": "author"
+     "uid": "review-order-search/walkthrough:DC1"
     },
     {
      "id": "walkthrough:DC2",
@@ -5704,6 +5744,9 @@
       "J1"
      ],
      "precedent": "**new pattern**",
+     "code": [
+      "src/orders/OrdersPage.jsx:70"
+     ],
      "conflicts": [],
      "conflict_details": [],
      "sources": [
@@ -5713,6 +5756,8 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "build",
+     "role": "fault",
+     "chosen_by": "author",
      "status": "current",
      "settles": null,
      "expect": [],
@@ -5723,10 +5768,7 @@
       "basis": null,
       "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
      },
-     "uid": "review-order-search/walkthrough:DC2",
-     "role": "fault",
-     "code": [],
-     "chosen_by": "author"
+     "uid": "review-order-search/walkthrough:DC2"
     },
     {
      "id": "walkthrough:DC3",
@@ -5751,6 +5793,9 @@
       "R9"
      ],
      "precedent": "**new pattern**",
+     "code": [
+      "src/orders/OrdersPage.jsx:30"
+     ],
      "conflicts": [],
      "conflict_details": [],
      "sources": [
@@ -5760,6 +5805,8 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "build",
+     "role": "fault",
+     "chosen_by": "author",
      "status": "current",
      "settles": null,
      "expect": [],
@@ -5770,10 +5817,7 @@
       "basis": null,
       "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
      },
-     "uid": "review-order-search/walkthrough:DC3",
-     "role": "fault",
-     "code": [],
-     "chosen_by": "author"
+     "uid": "review-order-search/walkthrough:DC3"
     },
     {
      "id": "walkthrough:DC4",
@@ -5798,6 +5842,9 @@
       "J1"
      ],
      "precedent": "the orders list's date filter",
+     "code": [
+      "src/orders/address.js:8"
+     ],
      "conflicts": [],
      "conflict_details": [],
      "sources": [
@@ -5807,6 +5854,8 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "build",
+     "role": "choice",
+     "chosen_by": "author",
      "status": "current",
      "settles": null,
      "expect": [],
@@ -5818,9 +5867,6 @@
       "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
      },
      "uid": "review-order-search/walkthrough:DC4",
-     "role": "choice",
-     "code": [],
-     "chosen_by": "author",
      "judged": {
       "sees": true,
       "costly": false,
@@ -5851,6 +5897,9 @@
       "J1"
      ],
      "precedent": "the orders list without a search",
+     "code": [
+      "src/orders/cursor.js:5"
+     ],
      "conflicts": [],
      "conflict_details": [],
      "sources": [
@@ -5860,6 +5909,8 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "build",
+     "role": "choice",
+     "chosen_by": "author",
      "status": "current",
      "settles": null,
      "expect": [],
@@ -5871,9 +5922,6 @@
       "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
      },
      "uid": "review-order-search/walkthrough:DC5",
-     "role": "choice",
-     "code": [],
-     "chosen_by": "author",
      "judged": {
       "sees": false,
       "costly": true,
@@ -5904,6 +5952,9 @@
       "J1"
      ],
      "precedent": "the order details page's note",
+     "code": [
+      "src/orders/Heading.jsx:12"
+     ],
      "conflicts": [],
      "conflict_details": [],
      "sources": [
@@ -5913,6 +5964,8 @@
      "supersedes": null,
      "superseded_by": null,
      "kind": "build",
+     "role": "choice",
+     "chosen_by": "author",
      "status": "current",
      "settles": null,
      "expect": [],
@@ -5924,9 +5977,12 @@
       "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
      },
      "uid": "review-order-search/walkthrough:DC6",
-     "role": "choice",
-     "code": [],
-     "chosen_by": "author"
+     "judged": {
+      "sees": false,
+      "costly": false,
+      "contested": false,
+      "effect": ""
+     }
     },
     {
      "id": "rec:1",
@@ -5960,11 +6016,11 @@
      "also": [],
      "supersedes": null,
      "superseded_by": null,
+     "role": "answer",
      "status": "current",
      "expect": [],
      "followed": null,
-     "uid": "review-order-search/rec:1",
-     "role": "answer"
+     "uid": "review-order-search/rec:1"
     },
     {
      "id": "rec:2",
@@ -5988,24 +6044,18 @@
      "conflict_details": [],
      "check": null,
      "replaces": [],
-     "kind": "behaviour",
+     "kind": "process",
      "sources": [
       "recorded"
      ],
      "also": [],
      "supersedes": null,
      "superseded_by": null,
+     "role": "note",
      "status": "current",
      "expect": [],
-     "followed": {
-      "state": "unchecked",
-      "refs": [],
-      "checked_at": null,
-      "why": "Nothing says yet what you would see if this is followed.",
-      "basis": null
-     },
-     "uid": "review-order-search/rec:2",
-     "role": "note"
+     "followed": null,
+     "uid": "review-order-search/rec:2"
     }
    ],
    "evidence": [
@@ -6574,9 +6624,9 @@
     "conflicts": 0,
     "decisions_followed": {
      "not_followed": 0,
-     "unchecked": 2,
+     "unchecked": 0,
      "stale": 0,
-     "followed": 5
+     "followed": 0
     },
     "attention": {
      "look": 2,
@@ -6991,7 +7041,21 @@
        "src/orders/OrdersPage.jsx::Pager",
        "src/api/orders.js::searchRoute"
       ],
-      "against": []
+      "against": [],
+      "cause": [
+       {
+        "file": "src/orders/search.js",
+        "line": 92
+       },
+       {
+        "file": "src/orders/search.js",
+        "line": 88
+       },
+       {
+        "file": "src/orders/search.js",
+        "line": 90
+       }
+      ]
      }
     ],
     "unseen": {
@@ -8335,15 +8399,13 @@
     "needs": [
      "TEST-3@6d7e8f",
      "SEC-1@9f8e7d",
-     "risk:RK1",
-     "raise:RP3",
-     "fault:DC2"
+     "fault:DC2",
+     "raise:RP3"
     ],
     "look": [
      {
       "id": "walkthrough:DC4",
       "why": "unasked",
-      "effect": "A search can be shared as a link, and it stays after a reload.",
       "judged": true,
       "where": {
        "rows": [
@@ -8354,12 +8416,12 @@
        "code": [
         "src/orders/address.js:8"
        ]
-      }
+      },
+      "effect": "A search can be shared as a link, and it stays after a reload."
      },
      {
       "id": "walkthrough:DC5",
       "why": "unasked",
-      "effect": "Changing it later breaks every client that kept a cursor.",
       "judged": true,
       "where": {
        "rows": [
@@ -8370,16 +8432,17 @@
        "code": [
         "src/orders/cursor.js:5"
        ]
-      }
+      },
+      "effect": "Changing it later breaks every client that kept a cursor."
      }
     ],
     "rest": {
      "count": 2,
-     "unseen": 0,
      "ids": [
       "walkthrough:DC6",
       "rec:1"
-     ]
+     ],
+     "unseen": 0
     },
     "notes": [
      "rec:2"
@@ -8387,7 +8450,7 @@
     "faults": [
      {
       "id": "walkthrough:DC1",
-      "fault_of": "BUG-1@a1b2c3"
+      "fault_of": "TEST-2@3a4b5c"
      },
      {
       "id": "walkthrough:DC2",
@@ -8419,8 +8482,8 @@
      }
     ],
     "from": {
-     "verdicts": "seed",
-     "pairs": "seed"
+     "verdicts": "53e9a3e739340d40",
+     "pairs": null
     }
    }
   },
@@ -8445,14 +8508,14 @@
      "blocks": []
     },
     {
-     "kind": "choice",
-     "key": "risk:RK1",
-     "title": "Search slows down as a shop's order count grows: no index covers the notes",
+     "kind": "fault",
+     "key": "fault:DC2",
+     "title": "Clear the search when Older is pressed",
      "tab": "decisions",
-     "source": "walkthrough",
+     "source": "record",
      "needs": true,
      "blocks": [],
-     "choice": "risk"
+     "ask": "finding"
     },
     {
      "kind": "choice",
@@ -8463,15 +8526,6 @@
      "needs": true,
      "blocks": [],
      "choice": "raise"
-    },
-    {
-     "kind": "fault",
-     "key": "fault:DC2",
-     "title": "Clear the search when Older is pressed",
-     "tab": "decisions",
-     "source": "record",
-     "needs": true,
-     "blocks": []
     }
    ]
   }

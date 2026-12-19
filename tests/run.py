@@ -4041,8 +4041,8 @@ def risk_keys_test():
           % choices)
     out = e.flow("record", "--add-decision", "-", "--json", "--no-check", expect=1,
                  stdin=body("Risk: anything", "Accept it", subject="plan:Q1"))
-    check("subject is a walkthrough risk's or point's key" in out,
-          "a subject that is not a risk's or a point's key is refused")
+    check("subject is a walkthrough risk's, point's or fault's key" in out,
+          "a subject that is not a risk's, a point's or a fault's key is refused")
 
 
 def doc_test():
@@ -11738,7 +11738,7 @@ def open_parity_test():
     asks = {}
     fa.place_choices(fr.walk_choices(walk), found, {}, asks)
     fa.keep(t.dir, fa.SAME_FILE, {fa.input_key(a["given"]): {"same": "decision" if "archived" in (
-        a["given"]["b"]["title"] + a["given"]["b"]["problem"]).lower() else "different", "why": ""}
+        a["given"]["b"]["question"] + a["given"]["b"]["chosen"]).lower() else "different", "why": ""}
         for a in asks.get("same_decisions") or [] if a["given"]["a"]["id"] == "risk:RK1"})
     for cid, where in fa.place_choices(fr.walk_choices(walk), found, fa.kept(t.dir, fa.SAME_FILE)).items():
         choices["cards"][cid] = dict(choices["cards"].get(cid) or {}, under=where)

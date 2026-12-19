@@ -4704,6 +4704,21 @@ class Api:
         finally:
             os.unlink(path)
 
+    def record_keep(self, body):
+        """POST /api/decisions/keep {task, id, key?}: Keep it, or Fine as is, on a choice made without the person
+        (`flow record --keep`, app/docs/shapes-decisions.md): it leaves Worth a second look while it stays as it is.
+        `key` is the decision as the person saw it; a decision that changed since is refused. Gives {id, key, at}."""
+        body = body or {}
+        name, did, key = body.get("task"), body.get("id"), body.get("key")
+        if not isinstance(name, str) or not name:
+            raise ApiError(400, "the body names its task")
+        if not isinstance(did, str) or not did:
+            raise ApiError(400, "the body names the decision to keep")
+        if key is not None and not isinstance(key, str):
+            raise ApiError(400, "key is the decision's key as it was shown")
+        d = self.task_dir(name)
+        return self.flow_record(["--keep", did] + (["--key", key] if key else []), self.worktree(d), name)
+
     def record_link(self, body):
         """POST /api/record/link {task, again?}: keeps the card's record now and links its behaviours to the earlier
         cards' (`flow record --link`): {saved, lineage: {behaviour id: [{uid, relation, why, at}]}}."""
@@ -5217,6 +5232,8 @@ class Api:
             return 200, self.record(query.get("repo", [None])[0], query.get("q", [""])[0])
         if method == "POST" and parts == ["decisions"]:
             return 200, self.record_add(body, "--add-decision")
+        if method == "POST" and parts == ["decisions", "keep"]:
+            return 200, self.record_keep(body)
         if method == "GET" and parts == ["record", "recent"]:
             return 200, self.record_recent(*(query.get(k, [None])[0] for k in ("repo", "since", "limit")))
         if method == "GET" and parts == ["record", "behaviour"]:

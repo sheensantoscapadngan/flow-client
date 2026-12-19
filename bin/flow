@@ -20091,7 +20091,7 @@ def plain_later(t):
     """After a test pass, or a rebuilt walkthrough: `flow record --plain` in the background, only when a test said
     what it saw in shorthand that has no plain words kept yet (a cheap read of the report, no model call)."""
     if not CONFIG.get("plain_words", True) or not (plain_lib().todo(t.dir, report_scenarios(t))
-                                                   or page_lib().pending(t.dir)):
+                                                   or page_lib().pending(t.dir) or attention_lib().pending(t.dir)):
         return
     logs = t.p("logs")
     logs.mkdir(exist_ok=True)
@@ -20108,11 +20108,15 @@ def record_plain(t):
     with the test's own words under Details. The same pass writes the evidence page's captions (lib/flowpage.py,
     app/docs/shapes-page.md): each slot the page has no words for, by the id it was given, kept per input; then, when
     failures the links leave apart may be one problem, the fold pass (skills/same-finding, problems mode) says which
-    are, and the titles of the problems it folded are asked last. A pass that fails leaves the evidence as the test
-    wrote it. Returns how many tests it put into plain words."""
+    are, and the titles of the problems it folded are asked last. Then the decisions' two passes (lib/flowattention.py,
+    app/docs/shapes-decisions.md): which decisions are one said twice (skills/same-finding, decisions mode), and which
+    choices made without the person are worth a second look (skills/second-look). A pass that fails leaves the
+    evidence as the test wrote it, and the decisions as the links and words placed them. Returns how many tests it put
+    into plain words."""
     fp = plain_lib()
     with open(str(t.dir / ".plain.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        started = time.time()
         scenarios = report_scenarios(t)
         todo = fp.todo(t.dir, scenarios)
         try:
@@ -20129,18 +20133,29 @@ def record_plain(t):
             asks = page_asks(t)
             if asks.get("problems"):
                 caption_pass(t, [], {"problems": asks["problems"]}, about)
+        # The decisions: which are one decision said twice, then, of those left, which choice made without the
+        # person is worth a second look (lib/flowattention.py).
+        if asks.get("same_decisions"):
+            same_decisions_pass(t, asks["same_decisions"])
+            asks = page_asks(t)
+        if asks.get("second_look"):
+            second_look_pass(t, asks["second_look"], about)
+        attention_lib().asked(t.dir, started)
     return len(found)
 
 
 def page_asks(t):
-    """The slots the evidence page has no words for yet ({slot: [{given}]}, lib/flowpage.py), from the record built
-    now; {} when it cannot be built."""
+    """The slots the evidence page and the decisions have no answer for yet ({slot: [{given}]}, lib/flowpage.py,
+    lib/flowattention.py), from the record built now, and the walkthrough's choices placed under the findings as the
+    status places them; {} when it cannot be built."""
     asks = {}
     try:
         status = status_json(t)
         head = sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree), check=False).strip() or None
-        record_lib().build(t.dir, status, t.diff_hash(), head, rests=rests_ctx(t) if t.kind == "build" else None,
-                           asks=asks)
+        rec = record_lib().build(t.dir, status, t.diff_hash(), head,
+                                 rests=rests_ctx(t) if t.kind == "build" else None, asks=asks)
+        fold_choices(t, rec, status, choice_targets(t, all_findings(t)[0]) if t.kind == "build" and built_once(t)
+                     else None, asks)
     except Exception as e:  # noqa: BLE001 - the captions only add words; the page stands without them
         print("note: the evidence page's captions were not asked for: %r" % e, file=sys.stderr)
         return {}
@@ -20210,6 +20225,75 @@ def fold_pass(t, asks):
             fp.keep_captions(t.dir, {"groups": {key: fp.parse_groups(agent_json(out), ask)}}, {"groups": [key]})
         except (FlowError, fp.PlainError) as e:
             print("note: the failures stay apart: %s" % e, file=sys.stderr)
+
+
+# The decisions' two cheap passes (app/docs/shapes-decisions.md) take this many inputs a run; the rest wait for the
+# next `flow record --plain`.
+DECISIONS_BATCH = 40
+
+
+def change_summary(t):
+    """What the change is for, in its own words, for a pass that judges its choices: the PR's description on a review,
+    else the plan's Problem; "" when neither is written."""
+    name, heading = ("pr-context.md", "Description") if t.kind == "review" else ("plan.md", "Problem")
+    try:
+        text = t.p(name).read_text() if t.p(name).exists() else ""
+    except OSError:
+        text = ""
+    m = re.search(r"^## +%s\s*\n(.*?)(?=^## |\Z)" % heading, text, re.M | re.S)
+    return " ".join((m.group(1) if m else "").split())[:1500]
+
+
+def same_decisions_pass(t, asks):
+    """The same-decisions pass (skills/same-finding, decisions mode): for pairs of decisions, or of a walkthrough
+    choice and a finding, the links and words leave apart, whether one answer settles both, or they disagree. Keeps
+    each answer per pair's input (lib/flowattention.py), and marks a pair it left out as asked."""
+    fa = attention_lib()
+    asks = asks[:DECISIONS_BATCH]
+    folder = t.p("record-checks")
+    folder.mkdir(exist_ok=True)
+    source, out = folder / "same-decisions-ask.json", folder / "same-decisions.md"
+    source.write_text(json.dumps(fa.same_file(asks), indent=1) + "\n")
+    if out.exists():
+        out.unlink()
+    body = ("Decisions mode: say which pairs are one decision and which disagree, following the skill. The decisions: "
+            "%s. Your final message ends with the pairs' JSON block." % source)
+    proc, log = claude_exec(t, "check-decision-same-as", unattended_prompt(t, "same-finding", body), out,
+                            extra=READ_ONLY_PASS)
+    wait_all([(proc, log)])
+    try:
+        if proc.returncode != 0 or not out.exists():
+            raise FlowError("the same-decisions pass failed; see %s" % log)
+        fa.keep(t.dir, fa.SAME_FILE, fa.parse_same(agent_json(out), asks), [fa.input_key(a["given"]) for a in asks])
+    except (FlowError, ValueError) as e:
+        print("note: the decisions stay apart: %s" % e, file=sys.stderr)
+
+
+def second_look_pass(t, asks, about):
+    """The second-look pass (skills/second-look): for each choice made without the person, whether a different answer
+    would change what someone sees, would be costly to undo, or is one a reviewer could want, and what would differ.
+    Keeps each verdict per choice's input (lib/flowattention.py), and marks a choice it left out as asked; until then
+    a choice about what people see is listed, marked not judged."""
+    fa = attention_lib()
+    asks = asks[:DECISIONS_BATCH]
+    folder = t.p("record-checks")
+    folder.mkdir(exist_ok=True)
+    source, out = folder / "second-look-ask.json", folder / "second-look.md"
+    source.write_text(json.dumps({"change": {"title": about or "", "summary": change_summary(t)},
+                                  "choices": [a["given"] for a in asks]}, indent=1) + "\n")
+    if out.exists():
+        out.unlink()
+    body = ("Say for each choice whether it is worth a second look, following the skill. The choices: %s. Your final "
+            "message ends with the JSON block." % source)
+    proc, log = claude_exec(t, "check-decision-second", unattended_prompt(t, "second-look", body), out,
+                            extra=READ_ONLY_PASS)
+    wait_all([(proc, log)])
+    try:
+        if proc.returncode != 0 or not out.exists():
+            raise FlowError("the second-look pass failed; see %s" % log)
+        fa.keep(t.dir, fa.LOOK_FILE, fa.parse_look(agent_json(out), asks), [fa.input_key(a["given"]) for a in asks])
+    except (FlowError, ValueError) as e:
+        print("note: the choices made without you are listed as they are: %s" % e, file=sys.stderr)
 
 
 def same_as_later(t):
@@ -21992,7 +22076,11 @@ def print_findings(title, found):
 # `comment`: a review comment on the person's own PR (address_open), on Decisions: it needs them while not decided, or
 # decided with no reply written; holds no gate.
 # A review card's list (review_open) has `finding` (to decide: comment, drop or ask), `step`, `replay` and `conflict`.
-OPEN_KINDS = ("finding", "fix", "question", "plan_finding", "revise", "step", "choice", "conflict", "replay", "comment")
+# `fault`: a fault the walkthrough marked that the Behaviour page does not show and no point worth raising is at
+# (lib/flowattention.py, app/docs/shapes-decisions.md), on Decisions: `ask` says how it is answered, as a decision on a
+# build card or a finding to raise on a review; it needs the person until an answer names its key; holds no gate.
+OPEN_KINDS = ("finding", "fix", "question", "plan_finding", "revise", "step", "choice", "conflict", "replay", "comment",
+              "fault")
 OPEN_TABS = ("decisions", "evidence")
 OPEN_GATES = ("approve", "finish", "pr")
 # What a finding's or a fix's item holds up: finishing (final checks) and opening the PR.
@@ -22149,7 +22237,8 @@ def open_from_record(t, out):
     """Adds to the status's `open` what only the record knows (with_record): each walkthrough choice still to answer
     (a risk or a point worth raising with a stake, as the Decisions tab asks it: not answered under its key or in its
     words or by meaning, not placed under a finding or a risk, not waiting on the meaning check; one answered before
-    in other words whose meaning changed stays, with Keep beside it), and
+    in other words whose meaning changed stays, with Keep beside it; a point a fault is at, stake or not), each fault
+    the Behaviour page does not show and no point is at (`fault`, record.attention), and
     each decision conflict the record holds once (conflict_stop's items). `choices_listed`: whether the engine could
     list the walkthrough's choices (a page from before their keys leaves them to the app). Never fails the status."""
     view = out.get("open")
@@ -22161,16 +22250,26 @@ def open_from_record(t, out):
         fr = record_lib()
         choices = rec.get("choices") if isinstance(rec.get("choices"), dict) else None
         listed = fr.walk_choices(fr.walkthrough_data(t.dir)) if choices is not None else None
+        # A point worth raising that a fault is at needs the person, stake or not (lib/flowattention.py faults).
+        att = rec.get("attention") if isinstance(rec.get("attention"), dict) else {}
+        forced = {k for k in att.get("needs") or [] if k.startswith("raise:")}
         if listed is not None:
             view["choices_listed"] = True
             cards = choices.get("cards") or {}
             for c in listed:
                 standing = cards.get(c["id"]) or {}
                 # One being checked against the answer given in other words (`meaning`) waits for that check.
-                if not c.get("stake") or standing.get("carried") or standing.get("under") or standing.get("meaning"):
+                if not (c.get("stake") or c["id"] in forced) or standing.get("carried") or standing.get("under") \
+                        or standing.get("meaning"):
                     continue
                 view["items"].append(open_item("choice", c["id"], c.get("title"), "decisions", "walkthrough",
                                                choice=c.get("kind"), earlier=bool(standing.get("earlier"))))
+        # A fault the Behaviour page does not show and no point worth raising is at: a decision to make on a build,
+        # a finding to raise on a review; it needs the person until they answer it under its key.
+        for o in att.get("off_page") or []:
+            if o.get("fault_of") is None and o["key"] in (att.get("needs") or []):
+                view["items"].append(open_item("fault", o["key"], o.get("title"), "decisions", "record",
+                                               ask="finding" if t.kind == "review" else "decision"))
     except Exception as e:  # noqa: BLE001 - the list is worth having, never worth a broken status
         print("note: the walkthrough's choices were not listed as open: %s" % e, file=sys.stderr)
     for stop in out.get("needs_you") or []:
@@ -22187,6 +22286,11 @@ def open_from_record(t, out):
         if i["kind"] == "finding" and i["key"] in claimed:
             i["tab"] = "evidence"
     view["counts"] = open_counts(view["items"])
+    # What waits on the person's answer is in the record's attention only as that, never also worth a second look.
+    try:
+        attention_lib().one_place(rec, view["items"])
+    except Exception as e:  # noqa: BLE001 - the decisions view is worth having, never worth a broken status
+        print("note: the decisions were not matched to what needs you: %s" % e, file=sys.stderr)
 
 
 def open_line(view, gate):
@@ -23700,9 +23804,9 @@ def decisions_view(t, plan, run, points):
     subject supersedes an earlier one (newest wins), so the app can show current answers with their history."""
     items = []
 
-    def add(subject, source, question, answer, reason="", ref=None, at=None):
-        items.append({"subject": subject, "source": source, "question": question, "answer": answer,
-                      "reason": reason or "", "ref": ref, "at": at})
+    def add(subject, source, question, answer, reason="", ref=None, at=None, **extra):
+        items.append(dict({"subject": subject, "source": source, "question": question, "answer": answer,
+                           "reason": reason or "", "ref": ref, "at": at}, **extra))
 
     plan_at = (t.state["stages"].get("plan") or {}).get("updated")
     for q in (plan or {}).get("open_decisions") or []:
@@ -23716,8 +23820,10 @@ def decisions_view(t, plan, run, points):
             r.get("text"), {"file": "plan.md", "anchor": "Plan review responses"}, review_at)
     impl_at = (t.state["stages"].get("implement") or {}).get("finished")
     for i, d in enumerate(run["deviations"], 1):
+        # What the running app would show differently, when the deviation says (lib/flowrecord.py follow_decisions).
         add("deviation:%d" % i, "deviation", d.get("summary") or "", "deviated", d.get("reason"),
-            {"file": "deviations.md"}, impl_at)
+            {"file": "deviations.md"}, impl_at,
+            **({"expect": d["expect"]} if isinstance(d.get("expect"), list) else {}))
     for e in run["loop"]["ledger"]:
         if e["decision"] in ("deferred", "rejected", "out_of_scope"):
             add(e["key"], "review_fix_loop", e.get("title") or e["key"], e["decision"], e["reason"],
@@ -24378,13 +24484,14 @@ def with_record(t, out, targets=None):
     return out
 
 
-def fold_choices(t, rec, out, targets=None):
+def fold_choices(t, rec, out, targets=None, asks=None):
     """Marks each walkthrough choice that restates something already asked (lib/flowattention.py place_choices,
     design.md "Answered once"): a risk or a point worth raising linked to one of the card's findings, or one the
     same-decisions pass said is that finding, goes under it (`under: {finding: key}`), on both cards, so the person
     decides it once there; a point that restates a risk goes under the risk (`under: {choice: id}`). The findings are
     `targets` (a build card's, decided ones too, and the findings decided under a key no longer listed), else the
-    status's own (a review's, with its rounds'). Local files only; a choice it cannot place stays a card of its own."""
+    status's own (a review's, with its rounds'). Local files only; a choice it cannot place stays a card of its own.
+    `asks`, when a dict, gathers the pairs the same-decisions pass has no answer for yet (`same_decisions`)."""
     cards = ((rec.get("choices") or {}).get("cards")) if isinstance(rec.get("choices"), dict) else None
     if not isinstance(cards, dict) or not cards:
         return
@@ -24396,7 +24503,7 @@ def fold_choices(t, rec, out, targets=None):
         found = [f for f in targets if isinstance(f, dict) and f.get("key")]
         shown = {c["id"]: c for c in listed if c["id"] in cards}
         on = {}
-        for cid, where in fa.place_choices(list(shown.values()), found, fa.kept(t.dir, fa.SAME_FILE)).items():
+        for cid, where in fa.place_choices(list(shown.values()), found, fa.kept(t.dir, fa.SAME_FILE), asks).items():
             cards[cid] = dict(cards.get(cid) or {}, under=where)
             if where.get("finding"):
                 on.setdefault(where["finding"], []).append({"id": cid, "kind": shown[cid]["kind"],
@@ -24724,6 +24831,7 @@ RECORD_USAGE = """Usage: flow record [--repo OWNER/NAME] [--here] [--json] [QUER
        flow record --link [--again] [--json]
        flow record --plain [--json]
        flow record --page [--json]
+       flow record --attention [--json]
        flow record --draft TASK --session SESSION [--hint TEXT] [--json]
        flow record --recent [--since TIME] [--limit N] [--repo OWNER/NAME] [--here] [--json]
 
@@ -24742,6 +24850,9 @@ Each test is asked about once. This also happens in the background after a test 
 
 --page, in a task, shows the evidence page of the Behaviour tab: what was seen working, what doesn't work, what was
 never seen running, and the checks on existing behaviour. --json gives it as the app gets it.
+
+--attention, in a task, shows the card's decisions by what needs you: what needs you, what is worth a second look
+and why, the rest in one line, the notes about the work, and the faults the Behaviour page does not show.
 
 --draft reads one of a card's conversations (plan, discuss, thread:<key> or chat:<id>) and proposes what it settled
 for the record - a decision the person made, a finding they raised on a PR under review, evidence a behaviour holds -
@@ -24783,10 +24894,38 @@ def cmd_record(argv):
     p.add_argument("--meaning", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--plain", action="store_true")
     p.add_argument("--page", action="store_true")
+    p.add_argument("--attention", action="store_true")
+    p.add_argument("--keep", metavar="ID", help=argparse.SUPPRESS)
+    p.add_argument("--key", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
     fr = record_lib()
     if args.draft:
         return record_draft_cmd(args)
+    if args.attention:
+        # The card's decisions by what needs the person (lib/flowattention.py, app/docs/shapes-decisions.md).
+        t = Task()
+        t.require()
+        st = status_json(t)
+        rec = st.get("record") or {}
+        print(json.dumps(rec.get("attention")) if args.json else attention_lib().text(
+            rec, (st.get("open") or {}).get("items") or []))
+        return 0
+    if args.keep:
+        # Keep it / Fine as is: a choice made without the person, kept as it is (POST /api/decisions/keep).
+        t = Task()
+        t.require()
+        # With flow home running, the card's owner keeps it (intent decision.keep), so the card has one writer.
+        out = owner_write(owner_card(t), "decision.keep", dict({"task": t.dir.name, "id": args.keep},
+                                                               **({"key": args.key} if args.key else {})))
+        if out is None:
+            try:
+                out = fr.keep_choice(t.dir, (status_json(t).get("record") or {}).get("decisions") or [], args.keep,
+                                     args.key)
+            except fr.RecordError as e:
+                raise FlowError(str(e))
+            emit(t, "decision_kept", decision=out["id"])
+        print(json.dumps(out) if args.json else "Kept as it is.")
+        return 0
     if args.page:
         # The evidence page as the app gets it (lib/flowpage.py, app/docs/shapes-page.md).
         t = Task()
@@ -25001,19 +25140,32 @@ def record_draft_cmd(args):
 # as "Risk: <risk>" decisions. Fix it first is a fix to make before the change goes on: a pending `change` point in the
 # discussion's notes (`risk` names the risk), which the discussion makes with the findings' fixes (pending_changes_line,
 # the fixes_pending stop and the app's Make the fixes). Accept it leaves the code as it is.
-RISK_FIX = "Fix it first"
+# The answer that makes a fix on a build card: Fix it first on a walkthrough risk ("Risk: ..."), Raise it on a fault the
+# Behaviour page does not show ("Fault: ...", subject fault:<id>; lib/flowattention.py).
+FIX_ANSWERS = {"Risk": "Fix it first", "Fault": "Raise it"}
+RISK_FIX = FIX_ANSWERS["Risk"]
+
+
+def answer_prefix(d):
+    return (d.get("question") or "").split(": ", 1)[0]
 
 
 def is_risk_answer(d):
-    """Whether a recorded decision answers one of the walkthrough's risks."""
-    return (d.get("question") or "").startswith("Risk: ") and record_lib().is_change_choice(d)
+    """Whether a recorded decision answers one of the walkthrough's risks, or a fault the page does not show."""
+    return answer_prefix(d) in FIX_ANSWERS and record_lib().is_change_choice(d)
+
+
+def makes_fix(d):
+    """Whether a risk's or a fault's answer is the one that makes a fix (FIX_ANSWERS)."""
+    return bool(d) and d.get("chosen") == FIX_ANSWERS.get(answer_prefix(d))
 
 
 def sync_risk_fixes(t):
-    """Keeps the discussion's notes in step with the person's newest answer to each risk: Fix it first adds a pending
-    fix (once per risk), and another answer before the fix is made takes it out again. Written at once: a turn that
-    rewrites the notes meanwhile has its own copy (staged_notes). Returns the pending risk fixes, or None when they
-    could not be written. Never fails the command that calls it."""
+    """Keeps the discussion's notes in step with the person's newest answer to each risk and each fault the page does
+    not show: Fix it first (Raise it on a fault) adds a pending fix (once per risk), and another answer before the fix
+    is made takes it out again. Written at once: a turn that rewrites the notes meanwhile has its own copy
+    (staged_notes). Returns the pending risk fixes, or None when they could not be written. Never fails the command
+    that calls it."""
     if not t.state or t.kind != "build":
         return None
     try:
@@ -25053,31 +25205,85 @@ def sync_risk_fixes(t):
                         else:
                             have.add(risk_key(now_d))
                     # Answered otherwise since, before the fix was made, or already a fix for it: none to make.
-                    if pending_change(p) and ((answers.get(p["risk"]) or {}).get("chosen") != RISK_FIX
-                                              or p["risk"] in have):
+                    if pending_change(p) and (not makes_fix(answers.get(p["risk"]) or {}) or p["risk"] in have):
                         continue
                     have.add(p["risk"])
                 kept.append(p)
             numbers = [int(m.group(1)) for m in (re.match(r"D(\d+)$", str(p.get("id") or "")) for p in points) if m]
             sections = []
             for key, d in answers.items():
-                if d["chosen"] != RISK_FIX or key in have:
+                if not makes_fix(d) or key in have:
                     continue
                 pid = "D%d" % (max(numbers or [0]) + 1)
                 numbers.append(int(pid[1:]))
-                title = d["question"][len("Risk: "):]
+                prefix, title = d["question"].split(": ", 1)
                 said = ((d.get("from") or {}).get("quote") or "").strip()
-                note = "fix this risk before the change goes on: %s%s" % (title, " (%s)" % said if said else "")
+                note = "fix this %s before the change goes on: %s%s" % (prefix.lower(), title,
+                                                                         " (%s)" % said if said else "")
                 kept.append({"id": pid, "decision": "change", "status": "pending", "risk": key, "record": d.get("id"),
                              "note": note, "source": "app", "decided": d.get("at") or now()})
-                sections.append("## %s (decided in the app)\n\nRisk: %s\n\nDecision: fix it first. %s"
-                                % (pid, title, note))
+                sections.append("## %s (decided in the app)\n\n%s: %s\n\nDecision: %s. %s"
+                                % (pid, prefix, title, d["chosen"].lower(), note))
             if kept != points:
                 write_notes_points(notes, kept, "\n\n".join(sections) or None)
             return [p for p in kept if p.get("risk") and pending_change(p)]
     except (OSError, FlowError) as e:
         print("note: could not keep your answers to the risks in the discussion's notes (%s); Flow tries again when "
               "its next discussion starts." % e, file=sys.stderr)
+        return None
+
+
+FAULT_COMMENT = "Comment on it"
+
+
+def sync_fault_comments(t):
+    """On a review, keeps the discussion's notes in step with the person's newest answer to each fault the Behaviour
+    page does not show (lib/flowattention.py, subject fault:<id>): Comment on it adds a comment point (`decision:
+    comment`, `fault`: its key, at the fault's place), which `flow comments` drafts and posts with the others
+    (to_post); another answer before it is posted takes it out. Returns the comment points, or None when they could not
+    be written. Never fails the command that calls it."""
+    if not t.state or t.kind != "review":
+        return None
+    try:
+        newest = {}
+        for d in record_lib().own(t.dir)["decisions"]:
+            if is_risk_answer(d) and answer_prefix(d) == "Fault" and d.get("chosen") and d.get("subject"):
+                newest[d["subject"]] = d  # oldest first: the last under a subject is its answer now
+        off = {o["key"]: o for o in ((status_json(t).get("record") or {}).get("attention") or {}).get("off_page")
+               or [] if isinstance(o, dict) and o.get("key")}
+        posted = set(t.state["review"].get("posted_comments", []))
+        notes = t.p("discuss-notes.md")
+        with notes_locked(t):
+            points = [p for p in notes_json(notes, "points") if isinstance(p, dict)] if notes.exists() else []
+            kept, have = [], set()
+            for p in points:
+                f = p.get("fault")
+                if f and comment_key(p) not in posted and (
+                        (newest.get(f) or {}).get("chosen") != FAULT_COMMENT or f in have):
+                    continue
+                if f:
+                    have.add(f)
+                kept.append(p)
+            numbers = [int(m.group(1)) for m in (re.match(r"D(\d+)$", str(p.get("id") or "")) for p in points) if m]
+            sections = []
+            for key, d in newest.items():
+                if d["chosen"] != FAULT_COMMENT or key in have:
+                    continue
+                pid = "D%d" % (max(numbers or [0]) + 1)
+                numbers.append(int(pid[1:]))
+                title = d["question"].split(": ", 1)[1]
+                said = ((d.get("from") or {}).get("quote") or d.get("why") or "").strip()
+                place = page_lib().place_of((off.get(key) or {}).get("refs")) or {}
+                kept.append(dict({"id": pid, "decision": "comment", "fault": key, "record": d.get("id"),
+                                  "note": "%s%s" % (title, " (%s)" % said if said else ""), "source": "app",
+                                  "decided": d.get("at") or now()}, **place))
+                sections.append("## %s (decided in the app)\n\nFault: %s\n\nDecision: comment on it." % (pid, title))
+            if kept != points:
+                write_notes_points(notes, kept, "\n\n".join(sections) or None)
+            return [p for p in kept if p.get("fault")]
+    except (OSError, FlowError) as e:
+        print("note: could not keep your answer to the fault in the discussion's notes (%s); answer it again to draft "
+              "its comment." % e, file=sys.stderr)
         return None
 
 
@@ -25497,18 +25703,23 @@ def record_add(t, args, fr):
             d = fr.add_decision(t.dir, body, t.diff_hash())
             risk = is_risk_answer(d)
             emit(t, "decision", subject=d["id"], decision=d["chosen"], recorded="recorded", reason=d["why"],
-                 pending=(risk and d["chosen"] == RISK_FIX) or bool(d.get("after_build")))
-            # A risk answered Fix it first is a fix to make, with the findings' fixes: written into the discussion's
-            # notes now, or, while Flow works on the change, once that work ends (sync_risk_fixes).
+                 pending=(risk and makes_fix(d)) or bool(d.get("after_build")))
+            # A risk answered Fix it first (a fault, Raise it) is a fix to make, with the findings' fixes: written into
+            # the discussion's notes now, or, while Flow works on the change, once that work ends (sync_risk_fixes).
+            # On a review, a fault answered Comment on it is a comment to draft (sync_fault_comments).
             fix = None
             if risk and t.kind == "build":
                 synced = sync_risk_fixes(t)
-                fix = None if d["chosen"] != RISK_FIX else "waiting" if synced is None else "pending"
+                fix = None if not makes_fix(d) else "waiting" if synced is None else "pending"
+            elif risk and t.kind == "review" and answer_prefix(d) == "Fault":
+                sync_fault_comments(t)
             if not args.no_check:
                 with contextlib.redirect_stdout(sys.stderr):
                     if d["about"]:
                         keep_record(t)  # links the behaviours it is about first, so the check sees their history
                     check_decision(t, d["id"])
+            # Whether it says again one of the card's decisions is the same-decisions pass's (record_plain).
+            plain_later(t)
             out = next(x for x in fr.own(t.dir)["decisions"] if x["id"] == d["id"])
             if fix:
                 out = dict(out, fix=fix)

@@ -381,6 +381,21 @@
     "src/orders/search.js::searchOrders",
     "src/orders/OrdersPage.jsx::Pager",
     "src/api/orders.js::searchRoute"
+   ],
+   "against": [],
+   "cause": [
+    {
+     "file": "src/orders/search.js",
+     "line": 92
+    },
+    {
+     "file": "src/orders/search.js",
+     "line": 88
+    },
+    {
+     "file": "src/orders/search.js",
+     "line": 90
+    }
    ]
   }
  ],

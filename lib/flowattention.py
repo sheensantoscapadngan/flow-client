@@ -12,6 +12,7 @@ answers kept in the task folder.
 import hashlib
 import json
 import math
+import os
 import re
 from pathlib import Path
 
@@ -55,7 +56,7 @@ def role_of(d, keys):
     source, subject = d.get("source"), str(d.get("subject") or "")
     if source in FINDING_SOURCES or is_finding_key(subject, keys):
         return "finding"
-    if source == "recorded" and (fr.RISK_SUBJECT.match(subject) or fr.is_change_choice(d)):
+    if source == "recorded" and (fr.ANSWER_SUBJECT.match(subject) or fr.is_change_choice(d)):
         return "answer"
     if d.get("kind") == "process" or (source == "discuss" and d.get("chosen") == "note"):
         return "note"
@@ -125,6 +126,39 @@ def keep(task_dir, name, found, asked=()):
         fr.write_json(Path(task_dir) / CHECKS / name, data)
 
 
+# Where a card's decisions come from, in its task folder: when one changed since the passes last looked (`asked`),
+# they may have something new to answer (`pending`).
+SOURCES = ("plan.md", "deviations.md", "discuss-notes.md", "triage-notes.md", "walkthrough.json", fr.RECORD_FILE,
+           "test-report.md")
+ASKED_STAMP = "decisions-asked"
+
+
+def pending(task_dir):
+    """Whether the decisions' passes may have something to answer: a source of the card's decisions changed since
+    they last looked. Cheap (file times only), for deciding to start `flow record --plain`."""
+    folder = Path(task_dir)
+    try:
+        since = (folder / CHECKS / ASKED_STAMP).stat().st_mtime
+    except OSError:
+        since = 0
+    for name in SOURCES:
+        try:
+            if (folder / name).stat().st_mtime > since:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def asked(task_dir, at):
+    """Marks the decisions' passes as having looked at the card's decisions as they were at `at` (a time), so a
+    change made while they ran is looked at next time."""
+    stamp = Path(task_dir) / CHECKS / ASKED_STAMP
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    os.utime(stamp, (at, at))
+
+
 def by_person(d):
     return d.get("source") in ANSWERED and d.get("who") in PERSON
 
@@ -133,15 +167,21 @@ def code_files(d):
     return {re.sub(r":\d+(?:-\d+)?$", "", r) for r in d.get("code") or []}
 
 
+def side(id, question, chosen, why="", by="flow", about=(), code=()):
+    """One decision as the same-decisions pass reads it (skills/same-finding, Decisions mode)."""
+    return {"id": id, "question": question or "", "chosen": chosen or "", "why": why or "", "by": by,
+            "about": list(about), "code": list(code)}
+
+
 def pair_input(a, b, known):
-    """What the same-decisions pass reads of a pair: each side's question, answer, why, what it is about and where its
-    code is."""
-    def side(d):
-        return {"id": d["id"], "question": d.get("question") or "", "chosen": d.get("chosen") or "",
-                "why": d.get("why") or "", "about": [known[x]["statement"] for x in d.get("about") or []
-                                                      if x in known and known[x].get("statement")],
-                "code": list(d.get("code") or [])}
-    return {"id": "%s|%s" % (a["id"], b["id"]), "a": side(a), "b": side(b)}
+    """What the same-decisions pass reads of a pair of decisions: each side's question, answer, why, who made it,
+    what it is about and where its code is. `id` names the pair in Flow; the pass gets `a` and `b`."""
+    def of(d):
+        return side(d["id"], d.get("question"), d.get("chosen"), d.get("why"),
+                    "person" if by_person(d) else "author" if d.get("chosen_by") == "author" else "flow",
+                    [known[x]["statement"] for x in d.get("about") or [] if x in known and known[x].get("statement")],
+                    d.get("code") or [])
+    return {"id": "%s|%s" % (a["id"], b["id"]), "a": of(a), "b": of(b)}
 
 
 def answered_again(decisions, by_id):
@@ -317,10 +357,14 @@ def fold_same(decisions, known, verdicts=None, asks=None):
 
 
 def choice_input(c, f):
-    """What the same-decisions pass reads of a walkthrough choice and a finding it may restate."""
-    return {"id": "%s|%s" % (c["id"], f["key"]), "kind": "choice_finding",
-            "a": {"id": c["id"], "title": c.get("title") or "", "detail": c.get("detail") or ""},
-            "b": {"id": f["key"], "title": f.get("title") or "", "problem": f.get("problem") or ""}}
+    """What the same-decisions pass reads of a walkthrough choice and a finding it may restate: both as decisions
+    Flow made, the finding's question its title and its answer its problem, so one question settles both ways."""
+    ref = flowcarry.choice_ref(c)
+    where = ["%s:%s" % ref] if ref else []
+    at = ["%s:%s" % (f["file"], f["line"])] if f.get("file") and f.get("line") else [f["file"]] if f.get("file") else []
+    return {"id": "%s|%s" % (c["id"], f["key"]),
+            "a": side(c["id"], c.get("title"), c.get("detail"), code=where),
+            "b": side(f["key"], f.get("title"), f.get("problem"), code=at)}
 
 
 def place_choices(cards, findings=(), verdicts=None, asks=None):
@@ -362,18 +406,33 @@ def place_choices(cards, findings=(), verdicts=None, asks=None):
     return out
 
 
+def same_file(asks):
+    """The file the same-decisions pass reads (skills/same-finding, Decisions mode), for the pairs asked (`asks`, the
+    `same_decisions` slot's [{given}]): each decision once, and the pairs by their ids."""
+    decisions = {}
+    for a in asks:
+        for s in (a["given"]["a"], a["given"]["b"]):
+            decisions.setdefault(s["id"], s)
+    return {"mode": "decisions", "decisions": list(decisions.values()),
+            "pairs": [{"a": a["given"]["a"]["id"], "b": a["given"]["b"]["id"]} for a in asks]}
+
+
 def parse_same(obj, asks):
     """{input key: {same, why}} from the same-decisions pass's answer, for the pairs it was asked (`asks`, the
-    `same_decisions` slot's [{given}]): only an id it was given counts, once, and only `same` as one of SAME; anything
-    else is no answer, so the pair is asked again."""
+    `same_decisions` slot's [{given}]): only a pair it was given counts (`a` and `b`, either way round), once, and
+    only `same` as one of SAME."""
     if not isinstance(obj, dict):
         raise ValueError("the answer is not a JSON object")
-    given = {a["given"]["id"]: a["given"] for a in asks or [] if isinstance(a, dict) and isinstance(a.get("given"), dict)}
+    given = {}
+    for a in asks or []:
+        g = a.get("given") if isinstance(a, dict) else None
+        if isinstance(g, dict):
+            given[(g["a"]["id"], g["b"]["id"])] = given[(g["b"]["id"], g["a"]["id"])] = g
     out = {}
     for p in obj.get("pairs") if isinstance(obj.get("pairs"), list) else []:
-        if not isinstance(p, dict) or p.get("id") not in given or p.get("same") not in SAME:
+        if not isinstance(p, dict) or (p.get("a"), p.get("b")) not in given or p.get("same") not in SAME:
             continue
-        key = input_key(given[p["id"]])
+        key = input_key(given[(p["a"], p["b"])])
         if key not in out:
             out[key] = {"same": p["same"], "why": fr.clip(p.get("why") or "", 400)}
     return out
@@ -601,9 +660,15 @@ def build(task_dir, record, status, walk, behaviours, asks=None):
                 and severity.get(d.get("subject")) == "high":
             add(d, "set_aside")
     rest = [d for d in current if d.get("role") in ("choice", "answer") and d["id"] not in listed]
-    forced = {o["fault_of"] for o in off_page if str(o.get("fault_of") or "").startswith("raise:")}
+    # A fault the page does not show needs the person until they answer it: the point worth raising it is at, else
+    # the fault itself (its key is the subject of their answer).
+    answered = {d.get("subject") for d in current}
+    forced = {f["fault_of"] for f in fault_list + off_page if str(f.get("fault_of") or "").startswith("raise:")}
     needs = [d["id"] for d in decisions if d.get("status") == "open" and d["id"] not in claimed] + \
-        [o["key"] for o in off_page if o["fault_of"] is None] + sorted(forced)
+        [o["key"] for o in off_page if o["fault_of"] is None and o["key"] not in answered] + \
+        sorted(forced - answered)
+    # One place: what the person must answer is only under what needs them.
+    look = [x for x in look if x["id"] not in needs]
     out = {"v": V, "needs": needs, "look": look,
            "rest": {"count": len(rest), "ids": [d["id"] for d in rest],
                     "unseen": sum(1 for d in rest if (d.get("followed") or {}).get("state") in ("unchecked", "stale"))},
@@ -615,8 +680,70 @@ def build(task_dir, record, status, walk, behaviours, asks=None):
     return out
 
 
+def one_place(record, items):
+    """Puts `record.attention` in step with the card's open list (`items`, bin/flow open_from_record): what waits on
+    the person's answer on Decisions is `needs`, and only there, so `look` drops each of those (a conflict by the
+    decision it is on). The open list knows what the record cannot (a finding the person still has to decide, a
+    conflict's stop), so it has the last word."""
+    att = (record or {}).get("attention")
+    if not isinstance(att, dict):
+        return
+    waiting = [i for i in items if i.get("needs") and i.get("tab") == "decisions"]
+    answer = {i["key"] for i in waiting} | {i.get("decision") for i in waiting if i.get("kind") == "conflict"}
+    att["needs"] = [i["key"] for i in waiting]
+    att["look"] = [x for x in att["look"] if x["id"] not in answer]
+    if isinstance((record.get("summary") or {}).get("attention"), dict):
+        record["summary"]["attention"]["look"] = len(att["look"])
+
+
 def strip(decisions):
     """Drops what the build kept only for itself (`_fault`, `_settles`, `_against`)."""
     for d in decisions:
         for k in [k for k in d if k.startswith("_")]:
             del d[k]
+
+
+# Why a decision is worth a second look, as `flow record --attention` says it.
+WHY = {"not_followed": "the running app does something else", "conflict": "it disagrees with another decision",
+       "unasked": "made without you, and a different answer would matter", "set_aside": "a serious finding set aside"}
+
+
+def text(record, items=()):
+    """The card's decisions by what needs the person, in plain lines, for `flow record --attention`: no ids. `items`:
+    the card's open list, whose titles name what needs the person."""
+    att = (record or {}).get("attention")
+    if not isinstance(att, dict):
+        return "No decisions view yet: the record has none."
+    by_id = {d["id"]: d for d in record.get("decisions") or []}
+    off = {o["key"]: o for o in att.get("off_page") or []}
+    titled = {i["key"]: i["title"] for i in items if isinstance(i, dict) and i.get("key") and i.get("title")}
+
+    def said(i):
+        if i in titled:
+            return titled[i]
+        d = by_id.get(i)
+        if d is not None:
+            return "%s: %s" % (d.get("question") or "", d["chosen"]) if d.get("chosen") else d.get("question") or ""
+        if i in off:
+            return off[i]["title"]
+        return "A point worth raising: %s" % "; ".join(o["title"] for o in off.values() if o.get("fault_of") == i)
+    lines = ["Needs you (%d)" % len(att["needs"])] + ["  - %s" % said(i) for i in att["needs"]]
+    lines += ["", "Worth a second look (%d)" % len(att["look"])]
+    for x in att["look"]:
+        lines.append("  - %s" % said(x["id"]))
+        lines.append("      Why: %s%s" % (WHY.get(x["why"], x["why"]), "" if x.get("judged", True) else
+                                          " (not judged yet: it is about what people see)"))
+        if x.get("effect"):
+            lines.append("      %s" % x["effect"])
+    rest = att["rest"]
+    lines += ["", "Decided, nothing wrong (%d%s)" % (rest["count"], ", %d not seen running yet" % rest["unseen"]
+                                                    if rest["unseen"] else "")]
+    lines += ["  - %s" % said(i) for i in rest["ids"]]
+    if att["notes"]:
+        lines += ["", "Notes about the work (%d)" % len(att["notes"])] + ["  - %s" % said(i) for i in att["notes"]]
+    if att["off_page"]:
+        lines += ["", "Faults the Behaviour page does not show (%d)" % len(att["off_page"])]
+        of = lambda k: "needs you" if k is None or k.startswith("raise:") else \
+            "shown on its Doesn't work row" if k.startswith("problem:") else "shown with its finding"
+        lines += ["  - %s (%s)" % (o["title"], of(o["fault_of"])) for o in att["off_page"]]
+    return "\n".join(lines)

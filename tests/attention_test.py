@@ -5,6 +5,8 @@ person is shown, never on a model.
 
     python3 tests/attention_test.py                       the checks
     python3 tests/attention_test.py --write-app-fixture   writes app/fixtures/record/shop-orders-decisions.json too
+    ATTENTION_LIB=<an older lib folder> python3 tests/attention_test.py --guards
+                                                          the guards alone, against that engine
 """
 import json
 import os
@@ -17,8 +19,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 sys.path.insert(0, str(ROOT / "tests"))
+# ATTENTION_LIB runs the guards against another engine's lib folder (an older release's, to see each guard fail there).
+if os.environ.get("ATTENTION_LIB"):
+    sys.path.insert(0, os.environ["ATTENTION_LIB"])
 import flowrecord as fr  # noqa: E402
+import flowpage  # noqa: E402,F401
+import flowplain  # noqa: E402,F401
 import page_test  # noqa: E402
+try:
+    import flowattention as fa  # noqa: E402
+except ImportError:
+    fa = None
 
 FIXTURE = ROOT / "tests" / "fixtures" / "decisions" / "shop-orders"
 APP_FIXTURE = ROOT / "app" / "fixtures" / "record" / "shop-orders-decisions.json"
@@ -150,7 +161,6 @@ def weightless_test():
 def keep_answers(d, status, variant):
     """Builds the card once to gather what the passes are asked, answers them from the fixture's answer files as the
     passes would, and keeps the answers (lib/flowattention.py keep)."""
-    import flowattention as fa
     asks = {}
     build(d, status, asks)
     path = FIXTURE / variant / "same-decisions-answer.json"
@@ -161,7 +171,6 @@ def keep_answers(d, status, variant):
 
 def fold_test():
     print("== one decision, one entry: links, then words, then the same-decisions pass")
-    import flowattention as fa
     d, status = card("build")
     asks = {}
     ds = by_id(build(d, status, asks))
@@ -190,7 +199,7 @@ def fold_test():
     asks = {}
     build(d, status, asks)
     given = next(a for a in asks["same_decisions"] if a["given"]["id"] == "plan:Q1|rec:1")
-    fa.keep(d, fa.SAME_FILE, fa.parse_same({"pairs": [{"id": "plan:Q1|rec:1", "same": "disagree",
+    fa.keep(d, fa.SAME_FILE, fa.parse_same({"pairs": [{"a": "plan:Q1", "b": "rec:1", "same": "disagree",
                                                        "why": "One runs it on the server, the other avoids it."}]},
                                            [given]))
     rec = build(d, status)
@@ -206,19 +215,265 @@ def fold_test():
     ds = by_id(build(d, status))
     check("plan:Q3" in ds["walkthrough:DC4"]["conflicts"], "a row that goes against an answer conflicts with it")
     # The pass's answer counts only for the pairs it was given, each once.
-    got = fa.parse_same({"pairs": [{"id": "plan:Q1|rec:1", "same": "maybe"}, {"id": "x|y", "same": "decision"},
-                                   {"id": "plan:Q1|rec:1", "same": "different", "extra": 1},
-                                   {"id": "plan:Q1|rec:1", "same": "decision"}], "row": "nope"}, [given])
+    got = fa.parse_same({"pairs": [{"a": "plan:Q1", "b": "rec:1", "same": "maybe"},
+                                   {"a": "plan:Q1", "b": "x", "same": "decision"},
+                                   {"a": "rec:1", "b": "plan:Q1", "same": "different", "extra": 1},
+                                   {"a": "plan:Q1", "b": "rec:1", "same": "decision"}], "row": "nope"}, [given])
     check(list(got.values()) == [{"same": "different", "why": ""}],
-          "an unknown id, a made-up answer, an extra field or a second answer for a pair changes nothing (%s)" % got)
+          "a pair it was not given, a made-up answer, an extra field or a second answer for a pair changes nothing, "
+          "and a pair counts either way round (%s)" % got)
+
+
+def answered(variant, name=None):
+    """The fixture's card with both passes answered from its answer files, as `flow record --plain` leaves it:
+    (task folder, status, record)."""
+    d, status = card(variant, name)
+    if fa is not None:
+        keep_answers(d, status, variant)
+        asks = {}
+        build(d, status, asks)
+        look = json.loads((FIXTURE / variant / "second-look-answer.json").read_text())
+        fa.keep(d, fa.LOOK_FILE, fa.parse_look(look, asks.get("second_look")),
+                [fa.input_key(a["given"]) for a in asks.get("second_look") or []])
+    return d, status, build(d, status)
+
+
+# ---------------------------------------------------------------------------------------------- record.attention
+
+def attention_test():
+    print("== record.attention: what needs the person, what is worth a second look, and the rest")
+    d, status, rec = answered("review")
+    att = rec["attention"]
+    look = {x["id"]: x for x in att["look"]}
+    check(set(look) == {"walkthrough:DC4", "walkthrough:DC5"} and look["walkthrough:DC4"]["effect"]
+          and all(x["why"] == "unasked" and x["judged"] for x in look.values()),
+          "on a review, the author's choices a reviewer would want to look at again are listed with what would "
+          "differ: one people see, one costly and contested (%s)" % sorted(look))
+    check(att["rest"]["ids"] == ["walkthrough:DC6", "rec:1"] and att["notes"] == ["rec:2"],
+          "the choice nothing is wrong with and the person's answer wait under the rest; the note apart (%s)"
+          % att["rest"]["ids"])
+    check(att["needs"] == ["TEST-3@6d7e8f", "SEC-1@9f8e7d", "fault:DC2", "raise:RP3"],
+          "what needs the person: the findings no Doesn't work row decides, the fault no point is at, and the "
+          "point a fault is at (%s)" % att["needs"])
+    check(rec["summary"]["attention"] == {"look": 2, "rest": 2, "unseen": 0}, "the summary counts the groups")
+    d, status, rec = answered("build")
+    att = rec["attention"]
+    look = {x["id"]: x for x in att["look"]}
+    check(set(look) == {"deviation:1", "SEC-1@9f8e7d"} and look["SEC-1@9f8e7d"]["why"] == "set_aside"
+          and look["deviation:1"]["why"] == "unasked",
+          "on a build, the deviation people would notice, and the serious finding the fix loop set aside (%s)"
+          % {k: v["why"] for k, v in look.items()})
+    check(att["rest"]["count"] == 6 and att["rest"]["unseen"] == 1 and "walkthrough:DC3" in att["rest"]["ids"],
+          "a contested choice nobody sees and nothing costly is in the rest; one not seen running yet is counted "
+          "(%s)" % att["rest"])
+    broken = rec["page"]["broken"]
+    check([r["against"] for r in broken] == [["plan:Q2"]] and "plan:Q2" not in look
+          and "plan:Q2" in att["rest"]["ids"],
+          "the person's answer the running app breaks is on its Doesn't work row, and only there (%s)"
+          % [r["against"] for r in broken])
+    check(broken[0]["cause"] and all(set(c) == {"file", "line"} for c in broken[0]["cause"]),
+          "a Doesn't work row says where its cause is (%s)" % broken[0]["cause"])
+
+
+def faults_test():
+    print("== a fault is never a choice: it is on the Behaviour page, or it needs the person")
+    d, status, rec = answered("review")
+    att = rec["attention"]
+    of = {f["id"]: f["fault_of"] for f in att["faults"]}
+    check(of == {"walkthrough:DC1": "TEST-2@3a4b5c", "walkthrough:DC2": "fault:DC2", "walkthrough:DC3": "raise:RP3"},
+          "each choice that is a fault goes to what shows it: a finding at its code, itself, or the point worth "
+          "raising it is about (%s)" % of)
+    check({o["key"]: o["fault_of"] for o in att["off_page"]} == {"fault:R9": "raise:RP3", "fault:DC2": None},
+          "a fault the page does not show is listed with where it is raised (%s)" % att["off_page"])
+    ds = by_id(rec)
+    check(not [i for i in att["look"] + [{"id": i} for i in att["rest"]["ids"]] if ds[i["id"]]["role"] == "fault"],
+          "no fault is listed as a choice")
+    # Answered under its key, it no longer needs the person.
+    fr.add_decision(d, {"subject": "fault:DC2", "question": "Clear the search when Older is pressed",
+                        "chosen": "Comment on it", "who": "user"}, "abc")
+    check("fault:DC2" not in build(d, status)["attention"]["needs"], "a fault answered under its key is answered")
+
+
+def keep_test():
+    print("== Keep it / Fine as is: a choice kept as it is leaves Worth a second look until it changes")
+    d, status, rec = answered("review")
+    dc4 = by_id(rec)["walkthrough:DC4"]
+    stale = fr.decision_key(dict(dc4, chosen="Keep the search in a cookie"))
+    try:
+        fr.keep_choice(d, rec["decisions"], "walkthrough:DC4", stale)
+        refused = False
+    except fr.RecordError:
+        refused = True
+    check(refused, "a choice that changed since the person saw it is refused")
+    for bad in ("rec:2", "TEST-3@6d7e8f", "rec:9"):
+        try:
+            fr.keep_choice(d, rec["decisions"], bad)
+            refused = False
+        except fr.RecordError:
+            refused = True
+        check(refused, "only a current choice is kept as it is (%s refused)" % bad)
+    out = fr.keep_choice(d, rec["decisions"], "walkthrough:DC4", fr.decision_key(dc4))
+    rec = build(d, status)
+    check(out["id"] == "walkthrough:DC4" and by_id(rec)["walkthrough:DC4"]["accepted"]
+          and "walkthrough:DC4" not in [x["id"] for x in rec["attention"]["look"]]
+          and "walkthrough:DC4" in rec["attention"]["rest"]["ids"],
+          "kept, it moves to the rest, marked kept")
+    walk = json.loads((d / "walkthrough.json").read_text())
+    rows = next(s for s in walk["sections"] if s["id"] == "flows")["data"]["decisions"]
+    rows[3]["choice"] = "Keep the search in the page address and in a cookie"
+    (d / "walkthrough.json").write_text(json.dumps(walk))
+    rec = build(d, status)
+    check(not by_id(rec)["walkthrough:DC4"].get("accepted"), "a choice rewritten since is not kept any more")
+
+
+def look_test():
+    print("== the second look: only the choices made without the person, judged once per input, and robust")
+    d, status = card("review")
+    asks = {}
+    rec = build(d, status, asks)
+    given = asks["second_look"]
+    check(sorted(a["given"]["id"] for a in given) == ["walkthrough:DC4", "walkthrough:DC5", "walkthrough:DC6"]
+          and all(a["given"]["by"] == "author" for a in given),
+          "only the author's current choices are asked, never a fault, a finding or the person's answer (%s)"
+          % [a["given"]["id"] for a in given])
+    check([x["id"] for x in rec["attention"]["look"] if not x["judged"]] == [
+        i for i in ("walkthrough:DC4", "walkthrough:DC5", "walkthrough:DC6")
+        if by_id(rec)[i]["kind"] == "behaviour"],
+          "until it answers, a choice about what people see is listed, marked not judged")
+    got = fa.parse_look({"choices": [{"id": "walkthrough:DC4", "sees": "yes", "costly": 1, "effect": 5},
+                                     {"id": "walkthrough:DC4", "sees": True}, {"id": "x", "sees": True},
+                                     {"id": "walkthrough:DC6", "sees": False, "effect": "See `src/a.js` (DC6)"}]},
+                        given)
+    check(list(got.values()) == [{"sees": False, "costly": False, "contested": False, "effect": ""}] * 2,
+          "a flag is yes only when it says true; one answer per choice; an unknown id is dropped; an effect with code "
+          "or ids is left out (%s)" % got)
+    fa.keep(d, fa.LOOK_FILE, {}, [fa.input_key(a["given"]) for a in given])
+    asks = {}
+    rec = build(d, status, asks)
+    check(not asks.get("second_look") and [x["judged"] for x in rec["attention"]["look"]] == [
+        False] * len(rec["attention"]["look"]),
+          "a choice it was asked and left out is not asked again, and stays listed as not judged")
+
+
+def text_test():
+    print("== flow record --attention says it in plain words")
+    _, _, rec = answered("review")
+    words = fa.text(rec)
+    check("Needs you (4)" in words and "Worth a second look (2)" in words and "Decided, nothing wrong (2)" in words,
+          "each group with its count")
+    check(not re.search(r"\b(?:walkthrough|rec|plan|raise|fault|deviation):\w|[A-Z]+-\d+@", words),
+          "no id reaches the person (%s)" % re.findall(r"\b\w+:\w+", words)[:5])
+
+
+def one_place_test():
+    print("== one place: the open list has the last word on what needs the person")
+    _, _, rec = answered("build")
+    check("SEC-1@9f8e7d" in [x["id"] for x in rec["attention"]["look"]],
+          "on its own, the record lists the serious finding the fix loop set aside as worth a second look")
+    items = [{"kind": "finding", "key": "SEC-1@9f8e7d", "title": "A search reads every shop's orders",
+              "tab": "decisions", "needs": True},
+             {"kind": "conflict", "key": "deviation:1|plan:Q3", "decision": "deviation:1", "title": "x",
+              "tab": "decisions", "needs": True},
+             {"kind": "finding", "key": "UX-2@4c5d6e", "title": "y", "tab": "decisions", "needs": False}]
+    fa.one_place(rec, items)
+    att = rec["attention"]
+    check(att["needs"] == ["SEC-1@9f8e7d", "deviation:1|plan:Q3"] and not att["look"]
+          and rec["summary"]["attention"]["look"] == 0,
+          "once the open list says the finding and a conflict wait on the person, they are only under needs (%s)"
+          % {"needs": att["needs"], "look": [x["id"] for x in att["look"]]})
+    words = fa.text(rec, items)
+    check("A search reads every shop's orders" in words and "Worth a second look (0)" in words,
+          "the plain words name them by the open list's titles")
+
+
+# ---------------------------------------------------------------------------------------------- guards
+# The four ways the old Decisions tab failed the person, each checked on the record as the app reads it: what it shows
+# by default is record.attention's needs and look; a record from before it had them shows every current decision.
+
+def default_view(rec):
+    att = rec.get("attention")
+    if isinstance(att, dict):
+        return list(att["needs"]) + [x["id"] for x in att["look"]]
+    return [d["id"] for d in rec["decisions"] if d.get("status") in ("current", "open")]
+
+
+def guards_test():
+    print("== guards: what the Decisions tab shows by default")
+    for variant in ("review", "build"):
+        _, _, rec = answered(variant, "guard-" + variant)
+        ds = by_id(rec)
+        shown = default_view(rec)
+        why = {x["id"]: x["why"] for x in (rec.get("attention") or {}).get("look") or []}
+        made = [i for i in shown if i in ds and ds[i].get("status") == "current" and why.get(i) is None]
+        check(not made, "%s: no made choice with nothing wrong is shown by default (%s)" % (variant, made))
+        if variant == "build":
+            # The plan's answer, the walkthrough's row that restates it, and the chat that says it again in other words.
+            same = [i for i in ("plan:Q1", "walkthrough:DC1", "rec:1") if i in ds and ds[i].get("status") == "current"]
+            check(same == ["rec:1"], "build: one decision said three times is listed once (%s)" % same)
+        page = rec.get("page") or {}
+        on_rows = {i for r in page.get("broken") or [] for i in (r.get("against") or [])} | set(
+            page.get("claimed_findings") or [])
+        both = sorted(on_rows & set(shown))
+        check(not both, "%s: nothing is both on a Doesn't work row and on Decisions (%s)" % (variant, both))
+        # The fixture's build card: the person's answer its failing test names (plan:Q2) is broken by the running
+        # app; it must stand out, in one place: on its Doesn't work row, or listed as not followed.
+        broken = ["plan:Q2"] if variant == "build" else []
+        lost = [i for i in broken if (why.get(i) == "not_followed") + sum(
+            i in (r.get("against") or []) for r in page.get("broken") or []) != 1]
+        check(not lost, "%s: a decision the running app breaks stands out, once (%s)" % (variant, lost))
+        check("rec:2" not in shown, "%s: a note never asks for attention" % variant)
+        att = rec.get("attention") or {}
+        twice = set(att.get("needs") or []) & {x["id"] for x in att.get("look") or []}
+        check(isinstance(rec.get("attention"), dict) and not twice,
+              "%s: what needs the person's answer is never also worth a second look (%s)" % (variant, sorted(twice)))
+
+
+def write_app_fixture():
+    """app/fixtures/record/shop-orders-decisions.json: both cards' records as the engine builds them, with the open
+    list's items that only the record knows (bin/flow open_from_record), for lane DA's tests."""
+    out = {}
+    for variant in ("build", "review"):
+        _, status, rec = answered(variant, NAMES[variant])
+        ds = by_id(rec)
+        att = rec["attention"]
+        off = {o["key"]: o for o in att["off_page"]}
+        items = []
+        for k in att["needs"]:
+            if k in ds:
+                items.append({"kind": "finding", "key": k, "title": ds[k]["question"], "tab": "decisions",
+                              "source": "review", "needs": True, "blocks": []})
+            elif k in off:
+                items.append({"kind": "fault", "key": k, "title": off[k]["title"], "tab": "decisions",
+                              "source": "record", "needs": True, "blocks": [],
+                              "ask": "finding" if variant == "review" else "decision"})
+            else:
+                items.append({"kind": "choice", "key": k, "title": next(
+                    c["title"] for c in fr.walk_choices(json.loads((ROOT / "tests" / "fixtures" / "page" / "shop-orders"
+                                                                    / "walkthrough.json").read_text())) or []
+                    if c["id"] == k), "tab": "decisions", "source": "walkthrough", "needs": True, "blocks": [],
+                    "choice": "raise"})
+        fa.one_place(rec, items)
+        out[variant] = {"kind": variant, "record": rec, "open": {"items": items}}
+    APP_FIXTURE.write_text(json.dumps(out, indent=1) + "\n")
+    print("wrote %s" % APP_FIXTURE.relative_to(ROOT))
 
 
 def main():
     try:
-        roles_test()
-        basis_test()
-        weightless_test()
-        fold_test()
+        if "--guards" not in sys.argv:
+            roles_test()
+            basis_test()
+            weightless_test()
+            fold_test()
+            attention_test()
+            faults_test()
+            keep_test()
+            look_test()
+            text_test()
+            one_place_test()
+        guards_test()
+        if "--write-app-fixture" in sys.argv:
+            write_app_fixture()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
     print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED" % len(failures)))

@@ -208,6 +208,8 @@ kind("decide", ("POST", "/api/tasks/{card}/decisions"))
 kind("plan.answer", ("POST", "/api/tasks/{card}/plan-review/answers"))
 kind("record.decision", ("POST", "/api/decisions"), body=lambda a: a)
 kind("record.evidence", ("POST", "/api/evidence"), body=lambda a: a)
+# Keep it / Fine as is: a choice made without the person, kept as it is (app/docs/shapes-decisions.md).
+kind("decision.keep", ("POST", "/api/decisions/keep"), body=lambda a: a)
 kind("address.decide", ("POST", "/api/tasks/{card}/address/threads/{key}"), path_args=("key",))
 kind("address.undo", ("POST", "/api/tasks/{card}/address/threads/{key}/undo"), path_args=("key",))
 kind("draft.edit", ("PUT", "/api/tasks/{card}/comments/{n}"), path_args=("n",))

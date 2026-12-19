@@ -390,8 +390,9 @@ def add_decision(task_dir, body, diff_hash=None):
     # What it answers, kept however the question's words change: a walkthrough risk's key (`risk:RK2`). A later answer
     # under the same subject supersedes this one (build_decisions).
     subject = body.get("subject")
-    if subject is not None and (not isinstance(subject, str) or not RISK_SUBJECT.match(subject)):
-        raise RecordError("subject is a walkthrough risk's or point's key, such as risk:RK2 or raise:RP1")
+    if subject is not None and (not isinstance(subject, str) or not ANSWER_SUBJECT.match(subject)):
+        raise RecordError("subject is a walkthrough risk's, point's or fault's key, such as risk:RK2, raise:RP1 or "
+                          "fault:DC2")
     # A change in what the change does, made after it was built (design.md section 25): the person asked for it (Change
     # what it does) or edited the plan by hand and chose Make the code match. Flow makes the code follow it as a fix.
     after_build = body.get("after_build")
@@ -826,11 +827,15 @@ SEEN = ("test", "observation")
 # The app's choices on what the walkthrough leaves the person (app/src/shared/behaviour.ts changeChoices): whether to
 # raise a point or accept a risk, recorded as "Raise: <point>" or "Risk: <risk>" with these two answers.
 CHANGE_CHOICES = {"Raise": ({"Raise it", "Drop it"}, {"Comment on it", "Drop it"}),
+                  # A fault the Behaviour page does not show (subject fault:<id>; lib/flowattention.py): on a build
+                  # Raise it makes it a fix, on a review Comment on it drafts a comment.
+                  "Fault": ({"Raise it", "Drop it"}, {"Comment on it", "Drop it"}),
                   "Risk": ({"Fix it first", "Accept it"}, {"Raise it", "Accept it"}, {"Comment on it", "Drop it"})}
 # The subject a risk's answer is recorded under: the risk's key in the walkthrough's Risks part, which a later pass
 # keeps for the same risk however it rewords or moves it (skills/walkthrough-doc, Platform risk), and a point worth
-# raising's key in its block (`raise:RP1`), kept the same way.
-RISK_SUBJECT = re.compile(r"^(?:risk|raise):[A-Z]{1,3}\d{1,4}$")
+# raising's key in its block (`raise:RP1`), kept the same way; and a fault the Behaviour page does not show
+# (`fault:DC2`, the walkthrough row or behaviour that states it; lib/flowattention.py faults).
+ANSWER_SUBJECT = re.compile(r"^(?:(?:risk|raise):[A-Z]{1,3}\d{1,4}|fault:[A-Z]{1,3}\d{1,4})$")
 # How a decision made after the build came (add_decision's `after_build`): the person said what it should do instead
 # (Change what it does), or edited plan.md by hand and chose Make the code match.
 AFTER_BUILD = ("asked", "plan_edit")
@@ -1267,8 +1272,9 @@ def build_decisions(task_dir, status, walk, behaviours, asks=None):
                     "chosen": d.get("answer"), "recommended": recommended, "why": d.get("reason") or "", "who": who,
                     "at": d.get("at"), "source": source, "ref": d.get("ref"), "from": origin,
                     "about": about_of(subject, source), "pending": bool(d.get("pending")),
-                    "expect_given": expect_list((pq.get(subject.split(":", 1)[-1]) or {}).get("expect"))
-                    if source == "plan" else None,
+                    # What the plan's question, or a deviation, says the running app would show.
+                    "expect_given": expect_list((pq.get(subject.split(":", 1)[-1]) or {}).get("expect")
+                                                if source == "plan" else d.get("expect")),
                     "explicit_supersedes": (pq.get(subject.split(":", 1)[-1]) or {}).get("supersedes")
                     if source == "plan" else None})
 

@@ -1809,6 +1809,14 @@ def api_test(e):
         check(code == 200 and feed["items"] == [] and feed["more"] is False, "since leaves out everything older")
         check(call("/api/record/recent?limit=0")[0] == 400 and call("/api/record/recent?since=soon")[0] == 400,
               "a bad limit or since is a 400")
+        code, kept = call("/api/decisions/keep", "POST", {"task": "TEST-31", "id": "rec:2"})
+        check(code == 200 and kept.get("id") == "rec:2" and kept.get("key") and kept.get("at"),
+              "POST /api/decisions/keep keeps a choice as it is, with what it said then (%r)" % (kept,))
+        code, err = call("/api/decisions/keep", "POST", {"task": "TEST-31", "id": "rec:2", "key": "0" * 12})
+        check(code == 400 and "changed" in err.get("error", ""), "a choice that changed since it was shown is a 400")
+        check(call("/api/decisions/keep", "POST", {"task": "TEST-31"})[0] == 400
+              and call("/api/decisions/keep", "POST", {"task": "TEST-31", "id": "rec:99"})[0] == 400,
+              "a keep without a decision, or of one the card does not have, is a 400")
         code, linked = call("/api/record/link", "POST", {"task": "TEST-31"})
         check(code == 200 and linked.get("saved") and isinstance(linked.get("lineage"), dict),
               "POST /api/record/link links a card's behaviours on demand")

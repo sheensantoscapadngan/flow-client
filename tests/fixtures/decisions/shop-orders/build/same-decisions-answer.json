@@ -1,7 +1,8 @@
 {
  "pairs": [
   {
-   "id": "plan:Q1|rec:1",
+   "a": "plan:Q1",
+   "b": "rec:1",
    "same": "decision",
    "why": "Both say the search runs on the server."
   }

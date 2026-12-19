@@ -20,7 +20,7 @@ Each decision has `role`, the first of these that matches:
 | `role` | When | Where it is shown |
 |---|---|---|
 | `finding` | `source` is `triage`, `review_fix_loop`, `followup` or `plan_review`; or its `subject` is a finding's key (the status's findings, their rounds, the fix loop's ledger, or any `BUG-1@a1b2c3`-shaped key), a `discuss` decision on a finding included; every open `triage` decision | With its finding: the Findings rows, the ledger, the plan review rows, or the Doesn't work row that claims it (`page.claimed_findings`). Never as a decision, except a set-aside serious one (W, `set_aside`). |
-| `fault` | A `walkthrough` or `deviation` decision that (a) its walkthrough row marks `fault: true`, (b) names code (`code`) at the place of a confirmed finding or of a Doesn't work row's cause (`flowpage.same_place`), or (c) is only about `fault` items | Nowhere as a decision: in `attention.faults` with what it restates (`fault_of`). |
+| `fault` | A `walkthrough` or `deviation` decision that (a) its walkthrough row marks `fault: true`, (b) names code (`code`) a few lines from a confirmed finding or a Doesn't work row's cause (`flowcarry.CHOICE_LINES`), or (c) is only about `fault` items | Nowhere as a decision: in `attention.faults` with what it restates (`fault_of`). |
 | `answer` | A recorded answer to a walkthrough risk or point worth raising (`subject` `risk:RK1` / `raise:RP1`, or a "Risk: …" / "Raise: …" question with that card's two answers) | Its risk or point, answered in place. Counted in the rest. |
 | `note` | `kind: process`; a `discuss` point decided `note`; for a decision recorded before 0.5.1, one with no `about`, no `expect` and "Flow" named in its question | The full record, under Notes. Never counted, never sent to the conflict check, never in W. |
 | `choice` | Everything else | The three groups below. |
@@ -57,8 +57,9 @@ A `not_followed` is **reliable** (it may lead the view) when its basis is `state
 record.attention = {v: 1,
   needs: [open item keys],            // N: a copy of the open list's Decisions-tab items that need the person
                                       // (bin/flow open_from_record fills it from status.open; the record alone fills
-                                      // it with its open decisions and unclaimed open findings). The app reads
-                                      // status.open; this is for the guards.
+                                      // it with its open decisions, unclaimed open findings, unanswered `fault:` keys
+                                      // and the points a fault is at). The app reads status.open; this is for the
+                                      // guards and `flow record --attention`.
   look: [look],                       // W: worth a second look, each once, for one reason
   rest: {count, unseen, ids: [decision ids]},   // R: one line for every other current choice and answer
   notes: [decision ids],
@@ -80,9 +81,14 @@ Only current `choice` decisions take part in W and R, plus a set-aside serious f
 
 ### N, Needs your answer
 
-The open list's items (`status.open.items`) with `tab: "decisions"` and `needs`, except conflicts, which are W. A
-claimed finding is on its Doesn't work row (`tab: "evidence"`), never here. The tab's count stays
+The open list's items (`status.open.items`) with `tab: "decisions"` and `needs`, conflicts included. A claimed
+finding is on its Doesn't work row (`tab: "evidence"`), never here. The tab's count stays
 `status.open.counts.tabs.decisions`.
+
+**One place.** What waits on the person's answer is only here: `flowattention.one_place` (run by `open_from_record`)
+sets `needs` from the open list and drops from `look` every key in it (a conflict by its `decision`), so a serious
+finding the fix loop set aside that the person must still decide, or a conflict with its stop, is never also W. A
+record read without a status (`flow record --attention` reads the status) keeps W2 and W3' as below.
 
 ### W, Worth a second look, in this order (one reason each)
 
@@ -104,12 +110,30 @@ counts as fine.
 
 ### Faults left off the Behaviour page
 
-A walkthrough item marked `fault` that no failure showed (`flowpage` leaves it off the page) is in `off_page`, with
-the finding or point worth raising at its place (`fault_of`), else `null`. It always reaches the person:
+A walkthrough item marked `fault` that no failure showed (`flowpage` leaves it off the page) is in `off_page`
+(`{key: "fault:<item id>", item, title, refs, fault_of}`), with the finding, Doesn't work row or point worth raising
+at its place (`fault_of`), else `null`. A choice is a fault (`role: fault`, listed in `faults: [{id, fault_of}]`) when
+its row says `fault`, when its code is a few lines (`flowcarry.CHOICE_LINES`) from a confirmed finding or a failure's
+cause, or when it is only about faults; its `fault_of` is the nearest of those places. "At its place" is that near
+rule, never a whole changed function, so a real choice beside a fault stays a choice. It always reaches the person:
 - `fault_of` a finding: decided with that finding;
 - `fault_of` a point worth raising: that point is asked (it needs the person, as one with a stake does);
-- `null`: the open list gets an item of its own, kind `fault`, key `fault:<item id>`, on the Decisions tab (a build: a
-  decision to make, Raise it or Drop it) or as a finding to triage (a review: Comment on it or Drop it).
+- `null`: the open list gets an item of its own, kind `fault`, key `fault:<item id>`, on the Decisions tab, with
+  `ask: "decision"` (a build: Raise it or Drop it) or `ask: "finding"` (a review: Comment on it or Drop it). It needs
+  the person and holds no gate.
+
+The answer is recorded like a walkthrough point's: POST /api/decisions (intent `record.decision`, `flow record
+--add-decision`) with
+`{task, question: "Fault: <title>", options: ["Raise it", "Drop it"] | ["Comment on it", "Drop it"], chosen,
+subject: "fault:<item id>"}`. Then:
+- a build's Raise it is a fix to make: a pending `change` point in the discussion's notes (`risk: "fault:<id>"`,
+  `sync_risk_fixes`, as a risk's Fix it first), made with the other fixes; the answer comes back with `fix: "pending"`;
+- a review's Comment on it is a `comment` point in the discussion's notes (`fault: "fault:<id>"`, at the fault's place,
+  `sync_fault_comments`), drafted and posted with the review's other comments (`flow comments`);
+- Drop it is answered and nothing more; a later answer under the same subject replaces it (and takes back a fix or
+  comment not made or posted yet).
+
+A point a fault is at, and a `fault:` key with no answer under it, are in `needs`.
 
 ## `row.against` (`record.page`)
 
@@ -121,7 +145,8 @@ observation). They are also in the row's `decisions`. ItemPane leads with them (
 
 ## Leaving W: Keep it, Fine as is
 
-POST /api/decisions/keep `{task, id, key?}` (API level 25), `flow record --keep ID [--key KEY]`:
+POST /api/decisions/keep `{task, id, key?}` (API level 25; intent kind `decision.keep`, records only, through the
+card's owner like every other action), `flow record --keep ID [--key KEY]`:
 `flowrecord.keep_choice` stores `{id, key: decision_key(d), at}` in `record.json` `accepted`. The decision then has
 `accepted` and leaves W while what it says is unchanged; a rewritten choice is judged and shown again. `key`, when
 given, must be the decision's current key (a stale click is refused, 400). The answer is `{id, key, at}`.
@@ -132,7 +157,9 @@ walkthrough item's draft comment.
 ## The model's one judgement: the second-look pass
 
 Asked in the background `flow record --plain` (`second_look_pass`, model setting `check-decision-second`,
-skills/second-look), only for W3's candidates with no verdict kept for their current words.
+skills/second-look), only for W3's candidates with no verdict kept for their current words, 40 a run. `flow record
+--plain` starts by itself after a test pass, after the walkthrough is rebuilt and after a decision is recorded, when a
+file the decisions come from changed since the passes last looked (`flowattention.pending`, file times only).
 
 Input, `record-checks/second-look-ask.json`:
 ```
@@ -147,7 +174,8 @@ Answer (the final JSON block):
 ```
 Only ids it was given count, once; the three flags are yes/no (anything else is no); `effect` is plain words or left
 out. Kept in `record-checks/second-look.json` `{<hash of the choice's input>: verdict}`: an unchanged choice is never
-asked again, a reworded one once.
+asked again, a reworded one once. A choice it was asked and left out is kept as `{}`: not asked again, and listed as
+not judged while it is about what people see.
 
 ## The same-decisions pass (`fold_same`)
 
@@ -167,18 +195,20 @@ newer one, with the pass's `why`.
 The walkthrough's risks and points are placed under a finding by the same rule (`fold_choices`): its key named or
 code at its place (links), else only by the pass, asked for a point and a finding at one file or alike in words.
 
-Input, `record-checks/same-decisions-ask.json`:
+Input, `record-checks/same-decisions-ask.json` (40 pairs a run):
 ```
 {mode: "decisions",
- pairs: [{id: "plan:Q1|rec:1", a: {id, question, chosen, why, about: [statements], code}, b: {...}}],
- items: [...]}                       // a risk or point and a finding: {id: "risk:RK1|SEC-1@9f8e7d", a: {id, title,
-                                     //  detail}, b: {id, title, problem}}
+ decisions: [{id, question, chosen, why, by: "person" | "flow" | "author", about: [statements], code: ["path:line"]}],
+ pairs: [{a: "plan:Q1", b: "rec:1"}]}
 ```
+A risk or point and a finding go in as two of Flow's decisions: the choice's title and detail, and the finding's title
+and problem as its question and answer.
 Answer:
 ```
-{"pairs": [{"id": "plan:Q1|rec:1", "same": "decision" | "disagree" | "different", "why": "..."}]}
+{"pairs": [{"a": "plan:Q1", "b": "rec:1", "same": "decision" | "disagree" | "different", "why": "..."}]}
 ```
-Kept in `record-checks/same-decisions.json` `{<hash of the pair's input>: {same, why}}`.
+Only pairs it was given count (either way round), once. Kept in `record-checks/same-decisions.json` `{<hash of the
+pair's input>: {same, why}}`; a pair it left out is kept as `{}` and not asked again.
 
 ## Older records
 
