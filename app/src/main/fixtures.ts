@@ -51,6 +51,7 @@ import type { ModelsPatch } from '../shared/models'
 import { DemoProgress } from './fixtures-progress'
 import { forwardDemo, withReached } from './fixtures-forward'
 import { ChatDemo, DemoPending } from './fixtures-chat'
+import { BOOKKEEPING_MS, liveDemo, liveOpening } from './fixtures-live'
 import { DemoBase } from './fixtures-base'
 import type { TryAsk } from '../shared/tryit'
 import type { Attachment } from '../shared/chat'
@@ -323,6 +324,8 @@ export class FixtureSource implements DataSource {
   private demoUrl = process.env.FLOW_APP_SLOT_URL || ''
   private files = new Map<string, Upload & { kind: Attachment['kind'] }>()
   private stops = new Set<string>()
+  /** Terminal sessions a demo message waits behind (fixtures-live.ts), by card and entry, until Take it over. */
+  private held = new Set<string>()
   /** Set by a test: the next setup's build fails with this output (the stack-setup spec's failure). */
   setupFails: string | null = null
   /** Cards across repositories (FLOW_APP_DEMO_MULTI=1). */
@@ -812,6 +815,11 @@ export class FixtureSource implements DataSource {
     this.stops.add(`${name}\u0000${session}`)
   }
 
+  /** Take it over: the terminal session the demo's message waits behind ends, and the message goes on. */
+  async stopEntry(name: string, entry: string) {
+    if (!this.held.delete(`${name}\u0000${entry}`)) throw new Error('That session has already ended.')
+  }
+
   async turn(name: string, session: SessionKind | `thread:${string}`, message: string, attachments: string[], onLine: (l: StreamLine) => void,
     opts?: TurnOptions) {
     if (session === 'repair') return this.repairDemo.turn(name, message, onLine)
@@ -856,6 +864,25 @@ export class FixtureSource implements DataSource {
       lines.push(l)
       onLine(l)
     }
+    const end = () => push({ type: 'flow', event: 'turn_end', code: 0, at: new Date().toISOString() })
+    const stopped = () => {
+      push({ type: 'flow', event: 'turn_end', code: 143, at: new Date().toISOString() })
+      push({ type: 'flow', event: 'exit', code: 143, stopped: true, at: new Date().toISOString() })
+    }
+    // Live sessions' notes (fixtures-live.ts): the wait behind a terminal (before the turn starts, as the engine's
+    // wait for the conversation is), the summary, the answer whole before the bookkeeping.
+    const live = session === 'discuss' || session.startsWith('chat:') ? liveDemo(message) : null
+    if (live) {
+      const entry = `terminal-${lines.length}`
+      const held = `${name}\u0000${entry}`
+      if (live === 'terminal') this.held.add(held)
+      for (const l of liveOpening(live, entry)) push(l)
+      while (this.held.has(held) && !this.stops.has(stopKey)) await sleep(50)
+      if (this.stops.delete(stopKey)) {
+        this.held.delete(held)
+        return stopped()
+      }
+    }
     const files = attachments.flatMap((id) => (this.files.has(id) ? [{ id, ...this.files.get(id)! }] : []))
     push({ type: 'flow', event: 'turn_start', at: new Date().toISOString(), text: message,
       attachments: files.map((f) => ({ id: f.id, name: f.name, kind: f.kind, size: f.bytes.length })) })
@@ -865,7 +892,17 @@ export class FixtureSource implements DataSource {
         ...files.filter((f) => f.kind === 'image').map((f) => ({ type: 'image', source: { type: 'base64', media_type: f.type, data: Buffer.from(f.bytes).toString('base64') } })),
         { type: 'text', text: [message, ...files.filter((f) => f.kind === 'file').map((f) => `Attached: attachments/${f.id}`)].join('\n') }
       ] } } })
-    const end = () => push({ type: 'flow', event: 'turn_end', code: 0, at: new Date().toISOString() })
+    if (live) {
+      for (const l of this.turnLines) {
+        if (l.type === 'stream_event') await sleep(8 / this.speed)
+        push(l)
+      }
+      if (live === 'answered') {
+        push({ type: 'flow', event: 'answered', at: new Date().toISOString() })
+        await sleep(BOOKKEEPING_MS)
+      }
+      return end()
+    }
     // A long command the person can stop, for "Run the whole suite".
     if (/^run the whole suite/i.test(message)) {
       const id = `msg_long_${lines.length}`
@@ -873,11 +910,7 @@ export class FixtureSource implements DataSource {
       push({ type: 'assistant', message: { id, content: [{ type: 'text', text: 'Running the whole suite now.' }] } })
       push({ type: 'assistant', message: { id, content: [{ type: 'tool_use', id: `toolu_${id}`, name: 'Bash', input: { command: 'npm test', description: 'Run the test suite' } }] } })
       for (let waited = 0; waited < 4000 && !this.stops.has(stopKey); waited += 50) await sleep(50)
-      if (this.stops.delete(stopKey)) {
-        push({ type: 'flow', event: 'turn_end', code: 143, at: new Date().toISOString() })
-        push({ type: 'flow', event: 'exit', code: 143, stopped: true, at: new Date().toISOString() })
-        return
-      }
+      if (this.stops.delete(stopKey)) return stopped()
       push({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${id}`, content: 'Tests: 42 passed' }] } })
       push({ type: 'assistant', message: { id: `${id}_b`, content: [{ type: 'text', text: 'All 42 tests pass.' }] } })
       push({ type: 'result', subtype: 'success', duration_ms: 4100 })
@@ -886,8 +919,7 @@ export class FixtureSource implements DataSource {
     const play = async (turn: StreamLine[], pause: number) => {
       for (const l of turn) {
         if (this.stops.delete(stopKey)) {
-          push({ type: 'flow', event: 'turn_end', code: 143, at: new Date().toISOString() })
-          push({ type: 'flow', event: 'exit', code: 143, stopped: true, at: new Date().toISOString() })
+          stopped()
           return false
         }
         if (l.type === HOLD) {

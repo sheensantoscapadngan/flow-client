@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Tests live sessions (lib/flowsessions.py, lib/flowbriefs.py, app/docs/design.md section 45):
-python3 tests/sessions_test.py [unit|card]
+python3 tests/sessions_test.py [unit|card|passes]
 
 flow home keeps each conversation's agent running between messages, and starts a conversation's next turn command
 before the person sends. The unit part drives the session manager over the stand-in's live mode (tests/fake_agent.py
@@ -8,10 +8,13 @@ fake_live): messages into one process, Stop, the way back when a process fails, 
 and another writer, a copy for a second item asked at once, and starting early. The card part runs flow itself and
 the API's routes on an invented card with five findings: the overhead guard (Send to the agent under 100 ms on a
 thread's prepared path), passes and briefs, the code-changed note, rollover to a summary, the main chat's briefs, and
-a message that waits behind a terminal session with the way to take it over. Never a real agent or the real ~/.claude.
+a message that waits behind a terminal session with the way to take it over. The passes part goes through the reviewers'
+comments on the person's own PR and the findings of a review of someone else's PR the same way. Never a real agent or
+the real ~/.claude.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -235,11 +238,13 @@ def unit_test():
     print("== starting early: no message, no tokens")
     wm = fs.Manager(lambda: {"live_sessions": LIVE}, logs=folder / "logs")
     w = "55555555-5555-4555-8555-555555555555"
+    os.environ.update(ANTHROPIC_API_KEY="made-up", FAKE_COUNTER_DIR=str(count))
+    signed = dict(env, ANTHROPIC_API_KEY="made-up")
     before, heard = counter(count, "live-start"), len(arrivals(count))
-    warmed = wm.warm({"argv": live_argv(w), "env": env, "cwd": str(folder)})
+    warmed = wm.warm({"argv": live_argv(w), "env": signed, "cwd": str(folder)})
     check(warmed and wait_for(lambda: counter(count, "live-start") == before + 1, 10) and len(arrivals(count)) == heard,
           "warm starts the process and sends it nothing")
-    turn(wm, live_argv(w), env, folder, "now", card=str(folder), conversation="conversation:thread-x")
+    turn(wm, live_argv(w), signed, folder, "now", card=str(folder), conversation="conversation:thread-x")
     check(counter(count, "live-start") == before + 1, "the first message goes to the process started early")
     wm.end(w)
     check(wm.warm({"card": str(folder), "conversation": "conversation:thread-x"})
@@ -247,6 +252,28 @@ def unit_test():
               open(count / "live-argv").read().splitlines()[-1]),
           "a closed conversation's process starts again from its last turn's arguments, resuming its session")
     wm.close()
+
+    print("== after flow home restarts, the first warm still knows how to start a closed conversation")
+    saved = folder / fs.LAST_FILE
+    kept = json.loads(saved.read_text()) if saved.exists() else {}
+    check((saved.stat().st_mode & 0o777) == 0o600 and "conversation:thread-x" in kept
+          and kept["conversation:thread-x"]["env"].get("CLAUDE_CONFIG_DIR") == env["CLAUDE_CONFIG_DIR"]
+          and "ANTHROPIC_API_KEY" not in saved.read_text(),
+          "the card keeps how to start it (only its own to read), never a secret-looking value")
+    rm = fs.Manager(lambda: {"live_sessions": LIVE}, logs=folder / "logs")
+    try:
+        before = counter(count, "live-start")
+        check(rm.warm({"card": str(folder), "conversation": "conversation:thread-x"})
+              and wait_for(lambda: counter(count, "live-start") == before + 1, 10),
+              "a new flow home starts it again on the first warm")
+        end, _ = turn(rm, live_argv(w, "resume"), signed, folder, "after the restart", card=str(folder),
+                      conversation="conversation:thread-x")
+        check(end["code"] == 0 and counter(count, "live-start") == before + 1,
+              "and the next message goes to that process (the secret came from flow home's own environment)")
+    finally:
+        rm.close()
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        os.environ.pop("FAKE_COUNTER_DIR", None)
     m.close()
     check(not (sock).exists(), "closing removes the socket")
 
@@ -349,7 +376,7 @@ def sessions_file(task):
 
 
 def thread_sid(task, key):
-    return json.load(open(os.path.join(task, "threads", "%s.json" % key.replace("@", "_"))))["session_id"]
+    return json.load(open(os.path.join(task, "threads", "%s.json" % re.sub(r"[^A-Za-z0-9._-]", "_", key))))["session_id"]
 
 
 def card_test():
@@ -398,6 +425,11 @@ def card_live(e, api, task, keys):
           "the group's next finding goes into the same running session, with its brief and no second opening")
     timing = flow_events(lines, "timing")[-1]
     check(timing.get("live") is True, "the turn went to the live agent (timing says live)")
+    at = {name: next((i for i, x in enumerate(lines) if x.get("event") == name or x.get("type") == name), None)
+          for name in ("result", "answered", "timing", "turn_end", "exit")}
+    check(None not in at.values() and at["result"] < at["answered"] < at["timing"] < at["turn_end"] < at["exit"]
+          and len(flow_events(lines, "answered")) == 1,
+          "the stream says answered right after the agent's result, before Flow's bookkeeping, once (%s)" % at)
 
     print("== Send to the agent: under 100 ms of Flow's own on a thread's prepared path")
     api.warm(name, ["thread", keys["BUG-3"], "--turn"])
@@ -488,16 +520,188 @@ def card_live(e, api, task, keys):
     holder.kill()
 
 
+# ---------------------------------------------------------------------------------------------------- other passes
+
+
+def commit_all(e, words):
+    e.git("add", ".")
+    e.git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", words)
+
+
+def pr_thread(n, line, comments):
+    """A review thread as the stand-in gh gives it (FAKE_THREADS)."""
+    return {"id": "PRRT_%d" % n, "isResolved": False, "isOutdated": False, "path": "shop/cart.py", "line": line,
+            "originalLine": line, "comments": {"nodes": [
+                {"databaseId": n * 100 + i, "author": {"login": who}, "body": body,
+                 "url": "https://github.com/acme/shop/pull/7#discussion_r%d" % (n * 100),
+                 "createdAt": "2026-10-01T00:00:00Z", "diffHunk": "@@ -5,2 +5,2 @@"}
+                for i, (who, body) in enumerate(comments)]}}
+
+
+def pass_env(name):
+    e = rt.Env(name)
+    e.env["CLAUDE_CONFIG_DIR"] = os.path.join(rt.TMP, name, "claude-home")
+    os.makedirs(e.env["CLAUDE_CONFIG_DIR"])
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    os.makedirs(e.repo + "/shop")
+    return e
+
+
+def comments_test():
+    print("== the reviewers' comments on the person's own PR: one pass, each comment's brief, decisions said once")
+    e = pass_env("sessions-comments")
+    e.env.update(FAKE_PR_AUTHOR="me", FAKE_THREADS=os.path.join(rt.TMP, "sessions-comments", "threads.json"))
+    open(e.repo + "/shop/cart.py", "w").write(
+        "def total(items):\n    return sum(items)\n\n\ndef average(items):\n    return total(items) / len(items)\n")
+    commit_all(e, "init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/shop/cart.py", "a").write("\n\ndef discount(items, code):\n    return total(items) * 0.8\n")
+    commit_all(e, "change")
+    e.run("plan", "feature", env={"FAKE_PLAN_ANSWER": "yes"}, expect=None)
+    json.dump([pr_thread(1, 6, [("lead", "an empty list breaks this"), ("sam", "only from the API?")]),
+               pr_thread(2, 10, [("lead", "where does the code come from?")])], open(e.env["FAKE_THREADS"], "w"))
+    e.run("address", "--threads", "--json", expect=None)
+    e.run("address", "--prepare", expect=None)
+    api = card_api(e)
+    try:
+        lines = turn_lines(api, "feature", "pr:PRRT_1", "Is this real?")
+        first = (prompts(e, "thread") or [{"prompt": ""}])[-1]["prompt"]
+        check(flow_events(lines, "exit")[-1]["code"] == 0 and first.startswith("Review comments pass:")
+              and "“lead on shop/cart.py:6: an empty list breaks this”; “lead on shop/cart.py:10: where does the code "
+              "come from?”" in first and "+def discount(items, code):" in first and "Fix it" in first,
+              "a comment's first question opens its pass: the comments, how to answer, and the change's diff once")
+        check("Brief for the review comment “lead on shop/cart.py:6: an empty list breaks this”" in first
+              and "- lead: an empty list breaks this\n- sam: only from the API?" in first
+              and "- Flow proposes: fix it" in first and "The change: The average of an empty list is 0." in first
+              and "   6      return total(items) / len(items)" in first,
+              "its brief has the reviewer's words in order, Flow's proposal, and the code at the line as it is now")
+        check(len(flow_events(lines, "answered")) == 1, "the stream says when the answer is whole")
+        task = os.path.join(e.work, "feature")
+        group = sessions_file(task)[thread_sid(task, "pr:PRRT_1")]["native"]
+        saved = json.load(open(os.path.join(e.work, "address-feature", "threads.json")))["threads"]
+        r = e.run("address", "--decide", next(x["key"] for x in saved if x["id"] == "PRRT_1"), "--action", "skip", "--note", "the next PR covers it",
+                  "--json", expect=None)
+        starts = counter(e.count, "live-start")
+        turn_lines(api, "feature", "pr:PRRT_2", "And this one?")
+        said = prompts(e, "thread")[-1]["prompt"]
+        check(not said.startswith("Review comments pass:") and sessions_file(task)[thread_sid(task, "pr:PRRT_2")][
+            "native"] == group and counter(e.count, "live-start") == starts,
+              "the next comment goes into the same running session, even after one was decided")
+        check("Decided since: “lead on shop/cart.py:6: an empty list breaks this” → skip it: the next PR covers it"
+              in said and "Brief for the review comment “lead on shop/cart.py:10: where does the code come from?”"
+              in said and said.rstrip().endswith("about “lead on shop/cart.py:10: where does the code come from?”: "
+                                                 "And this one?"),
+              "with the decision made since in one line, and its own brief (%s)" % (r.stdout + r.stderr).strip()[-200:])
+    finally:
+        api.live_close()
+    terminal_after_rollover(e, os.path.join(e.work, "feature"))
+
+
+def terminal_after_rollover(e, task):
+    print("== the terminal picks the conversation up after a rollover: the new session, started with its seed")
+    sid = json.load(open(os.path.join(task, "state.json")))["stages"]["plan"]["session_id"]
+    new, seed = "66666666-6666-4666-8666-666666666666", os.path.join(task, "sessions", "plan.seed.md")
+    os.makedirs(os.path.dirname(seed), exist_ok=True)
+    open(seed, "w").write("Flow: this conversation grew long. Summary of what was said: rounding was settled.\n")
+    entries = sessions_file(task)
+    entries[sid] = {"runner": "claude", "native": new, "started": False, "seed": seed, "rolled": sid}
+    json.dump(entries, open(os.path.join(task, "agent-sessions.json"), "w"))
+    e.run("plan", "round the totals too", env={"FAKE_PLAN_ANSWER": "yes"}, expect=None)
+    said = open(os.path.join(e.count, "plan-prompt")).read()
+    check(not said.startswith("RESUME ") and said.startswith("Flow: this conversation grew long")
+          and "round the totals too" in said and sessions_file(task)[sid].get("started") is True,
+          "the first terminal turn starts the new session with the seed and the person's words")
+    e.run("plan", "and the receipts", env={"FAKE_PLAN_ANSWER": "yes"}, expect=None)
+    said = open(os.path.join(e.count, "plan-prompt")).read()
+    check(said.startswith("RESUME ") and "and the receipts" in said and "grew long" not in said,
+          "the next one resumes it, the seed never given twice")
+
+
+def review_findings_test():
+    print("== a review of someone else's PR: its findings go through one pass, with briefs and decisions since")
+    e = pass_env("sessions-review")
+    open(e.repo + "/shop/pricing.py", "w").write("def total(cart):\n    return sum(cart)\n")
+    open(e.repo + "/shop/api.py", "w").write("def quote(cart):\n    return total(cart)\n")
+    commit_all(e, "init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/shop/pricing.py", "a").write("\n\ndef shipping(sub):\n    return 0 if sub >= 50 else 5\n")
+    open(e.repo + "/shop/api.py", "a").write("\n\ndef apply(code):\n    return lookup(code)\n")
+    commit_all(e, "change")
+    e.git("checkout", "-q", "main")
+    e.run("review", "https://github.com/acme/app/pull/7", "--no-triage", "--no-test", "--no-doc",
+          env={"FAKE_REVIEW_FINDINGS": json.dumps({"review-bugs": FINDINGS, "*": []})}, expect=None)
+    task = os.path.join(e.work, "review-feature")
+    where = json.load(open(os.path.join(task, "state.json")))["worktree"]
+    status = e.json("status", "--json", cwd=where)
+    keys = {f["id"]: f["key"] for f in status["findings"]["open"]}
+    check(sorted(keys) == ["BUG-1", "BUG-2", "BUG-3"], "the review has three findings to decide (%s)" % sorted(keys))
+    if sorted(keys) != ["BUG-1", "BUG-2", "BUG-3"]:
+        return
+    api = card_api(e)
+    try:
+        lines = turn_lines(api, "review-feature", keys["BUG-2"], "Is this real?")
+        first = (prompts(e, "thread") or [{"prompt": ""}])[-1]["prompt"]
+        check(flow_events(lines, "exit")[-1]["code"] == 0 and first.startswith("Findings pass:")
+              and "someone else's PR" in first and "Comment on it" in first and "+def shipping(sub):" in first
+              and "Brief for the finding “Free shipping kept after the discount”" in first,
+              "a review finding's first question opens a review's pass, with the finding's brief")
+        group = sessions_file(task)[thread_sid(task, keys["BUG-2"])]["native"]
+        e.run("decide", keys["BUG-2"], "drop", "--reason", "shipping is out of scope", cwd=where, expect=None)
+        turn_lines(api, "review-feature", keys["BUG-3"], "And this one?")
+        said = prompts(e, "thread")[-1]["prompt"]
+        check(sessions_file(task)[thread_sid(task, keys["BUG-3"])]["native"] == group
+              and "Decided since: “Free shipping kept after the discount” → drop it" in said
+              and "Brief for the finding “Tax charged before the discount”" in said,
+              "the next finding shares the session, told the decision since in one line")
+    finally:
+        api.live_close()
+
+
+def repo_chat_test():
+    print("== a repository chat: its next turn prepared ahead too, so Send only hands the words over")
+    e = pass_env("sessions-repochat")
+    open(e.repo + "/shop/cart.py", "w").write("def total(items):\n    return sum(items)\n")
+    commit_all(e, "init")
+    cid = e.json("repo-chat", "--new", "--repo", e.repo, "--json")["id"]
+    api = card_api(e)
+    try:
+        lines = list(api.repo_chats_route("POST", [cid, "turn"], {"message": "What does the cart add up?"})[1])
+        check(flow_events(lines, "exit")[-1]["code"] == 0 and len(flow_events(lines, "answered")) == 1,
+              "a repository chat's turn answers, and says when the answer is whole")
+        code, out = api.repo_chats_route("POST", [cid, "warm"], {})
+        check(code == 200 and out == {"warmed": False}, "a warm while its next turn is already prepared starts nothing")
+        time.sleep(3)
+        heard = len(arrivals(e.count))
+        sent = time.time()
+        lines = list(api.repo_chats_route("POST", [cid, "turn"], {"message": "And with tax?"})[1])
+        got = arrivals(e.count)
+        took = (got[heard] - sent) * 1000 if len(got) > heard else None
+        timing = flow_events(lines, "timing")[-1]
+        check(flow_events(lines, "exit")[-1]["code"] == 0 and timing.get("prepared") is True
+              and timing.get("live") is True and took is not None and timing.get("before_spawn", 1000) < 100,
+              "the next message goes to the turn prepared when the last one ended and the agent kept running: under "
+              "100 ms of Flow's own (%s ms; it reached the agent %s ms after Send)"
+              % (timing.get("before_spawn"), int(took) if took is not None else "never"))
+    finally:
+        api.live_close()
+
+
 def main():
-    which = sys.argv[1:] or ["unit", "card"]
+    which = sys.argv[1:] or ["unit", "card", "passes"]
     try:
         if "unit" in which:
             unit_test()
             briefs_unit_test()
-        if "card" in which:
+        if "card" in which or "passes" in which:
             rt.setup_home()
             os.environ["FLOW_AGENT_CHROME"] = os.path.join(rt.BIN, "chrome")
+        if "card" in which:
             card_test()
+        if "passes" in which:
+            comments_test()
+            review_findings_test()
+            repo_chat_test()
     finally:
         import shutil
         shutil.rmtree(rt.TMP, ignore_errors=True)

@@ -46,6 +46,11 @@ ENV_PREFIXES = ("FLOW_", "ANTHROPIC_", "CLAUDE_", "IS_SANDBOX")
 ENV_SKIP = ("FLOW_INTENT", "FLOW_INTENT_AT", "FLOW_BY", "FLOW_OWNER_CALL", "FLOW_SESSIONS_SOCK", "FLOW_TERMINAL",
             "FLOW_NO_UPDATE_NOTICE", "FLOW_TURN_AWAIT")
 EXIT_STOPPED = 130
+# Where a card keeps how to start each of its conversations' processes again (Manager.remember), so the first warm
+# after flow home restarts still works; never a value whose name looks like a secret (those come from flow home's own
+# environment when it starts one). Flow's own variables name no secret (FLOW_GUARD_SECRETS is a list of paths).
+LAST_FILE = Path("sessions") / "live.json"
+SECRET_NAME = re.compile(r"^(?!FLOW_).*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH)", re.I)
 
 
 def settings(cfg):
@@ -65,6 +70,11 @@ def settings(cfg):
     return out
 
 
+def signed_env(env):
+    """The environment variables that make two processes different, by name."""
+    return {k: v for k, v in (env or {}).items() if k.startswith(ENV_PREFIXES) and k not in ENV_SKIP}
+
+
 def signature(argv, env, cwd):
     """What a process was started with, less its session arguments: a turn that needs anything else gets a new one."""
     args, skip = [], 0
@@ -78,7 +88,7 @@ def signature(argv, env, cwd):
         if a == "--fork-session":
             continue
         args.append(a)
-    keep = sorted((k, v) for k, v in (env or {}).items() if k.startswith(ENV_PREFIXES) and k not in ENV_SKIP)
+    keep = sorted(signed_env(env).items())
     return hashlib.sha256(json.dumps([argv[:1], args, keep, str(cwd)]).encode()).hexdigest()[:16]
 
 
@@ -391,7 +401,8 @@ class Manager:
             return False
         if not req.get("argv"):
             with self.lock:
-                last = self.last.get((req.get("card"), req.get("conversation")))
+                last = self.last.get((req.get("card"), req.get("conversation"))) or self.remembered(
+                    req.get("card"), req.get("conversation"))
             if not last:
                 return False
             req = dict(req, argv=last["argv"], env=last["env"], cwd=last["cwd"])
@@ -429,10 +440,48 @@ class Manager:
         if req.get("card") and req.get("conversation"):
             # How to start this conversation's process again once it is closed (warm without argv).
             ran = state.get("ran") or lp
-            with self.lock:
-                self.last[(req["card"], req["conversation"])] = {
-                    "argv": resume_argv(ran.argv, ran.session), "env": ran.env, "cwd": ran.cwd}
+            self.remember(req["card"], req["conversation"],
+                          {"argv": resume_argv(ran.argv, ran.session), "env": ran.env, "cwd": ran.cwd})
         return end
+
+    def remember(self, card, conversation, last):
+        """Keeps how to start a conversation's process again: here, and in the card's LAST_FILE for after a restart
+        (its argv, folder, and the environment that signs it, less anything that looks like a secret)."""
+        with self.lock:
+            self.last[(card, conversation)] = last
+            path = Path(card) / LAST_FILE
+            try:
+                kept = json.loads(path.read_text()) if path.exists() else {}
+            except (OSError, ValueError):
+                kept = {}
+            env = {k: v for k, v in signed_env(last["env"]).items() if not SECRET_NAME.search(k)}
+            kept[conversation] = {"argv": last["argv"], "cwd": str(last["cwd"]), "env": env}
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_name(path.name + ".tmp")
+                fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    f.write(json.dumps(kept, indent=1) + "\n")
+                os.replace(str(tmp), str(path))
+            except OSError:
+                pass  # a head start only: without it, the first message after a restart starts its process
+
+    def remembered(self, card, conversation):
+        """How a conversation's process ran before flow home restarted (remember), or None: its environment is this
+        flow home's, with the saved values that sign it (a secret's name never saved comes from here, as before)."""
+        if not card or not conversation:
+            return None
+        try:
+            saved = json.loads((Path(card) / LAST_FILE).read_text()).get(conversation)
+        except (OSError, ValueError, AttributeError):
+            return None
+        if not isinstance(saved, dict) or not isinstance(saved.get("argv"), list) or not saved["argv"]:
+            return None
+        env = {k: v for k, v in os.environ.items() if k not in signed_env(os.environ) or SECRET_NAME.search(k)}
+        env.update({k: str(v) for k, v in (saved.get("env") or {}).items() if not SECRET_NAME.search(k)})
+        last = {"argv": [str(a) for a in saved["argv"]], "env": env, "cwd": str(saved.get("cwd") or card)}
+        self.last[(card, conversation)] = last
+        return last
 
     def _run(self, lp, req, message, out, state, retried=False):
         # Anything left over from before (there should be nothing between turns) is not this turn's.

@@ -1043,6 +1043,8 @@ class Api:
             return 200, self.stop_turn(d, flowchats.REPO_TURN_LOCK, "repo-chat")
         if what == "attachments":
             return 201, self.attach_to(d, body)
+        if what == "warm":
+            return 200, self.warm(None, ["repo-chat", cid, "--turn"], cwd, d)
         if what == "brief":
             return 200, self.flow_out(["repo-chat", cid, "--brief", "--json"], cwd, timeout=300, code=409)
         if what in ("proposal/dismiss", "close", "reopen", "rename"):
@@ -1073,9 +1075,9 @@ class Api:
             raise ApiError(409, "this chat is closed; reopen it to carry on", "closed")
         attached = self.turn_attachments(d, body)
         msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
-        args = ["repo-chat", cid, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) \
-            + attached
-        return 200, self.stream(args, cwd, None, self.app_log(d, "chat-turn"), [msg])
+        rest = ["--message-file", msg] + (["--new"] if (body or {}).get("new") else []) + attached
+        return 200, self.turn_stream(None, ["repo-chat", cid, "--turn"], rest, cwd, self.app_log(d, "chat-turn"), [msg],
+                                     d=d)
 
     @staticmethod
     def repo_chat_args(repos, least):
@@ -2298,17 +2300,17 @@ class Api:
         if m is not None:
             m.close()
 
-    def turn_stream(self, name, base, rest, cwd, log, cleanup=()):
-        """One turn of a card's conversation as a stream: `base` names the conversation ([kind, (its key), "--turn"]),
-        `rest` is this message's arguments (--message-file, --new, attachments). With live sessions, the turn command
-        prepared for the conversation takes the message, so Send pays no start and no reads (bin/flow
-        prepared_turn), and the next one is prepared once this turn ends; without one, the command starts as
-        before."""
+    def turn_stream(self, name, base, rest, cwd, log, cleanup=(), d=None):
+        """One turn of a conversation as a stream: a card's (`name`), or a repository chat's (`name` None, `d` its
+        folder). `base` names the conversation ([kind, (its key), "--turn"]), `rest` is this message's arguments
+        (--message-file, --new, attachments). With live sessions, the turn command prepared for the conversation takes
+        the message, so Send pays no start and no reads (bin/flow prepared_turn), and the next one is prepared once
+        this turn ends; without one, the command starts as before."""
         if self.sessions() is None:
             return self.stream(list(base) + list(rest), cwd, name, log, cleanup)
         import flowsessions
         key = (name, tuple(base))
-        again = lambda: self.prepare(name, base, cwd)  # noqa: E731
+        again = lambda: self.prepare(name, base, cwd, d)  # noqa: E731
         got = self._prepared.take(key)
         if got:
             proc, plog, penv = got
@@ -2328,21 +2330,24 @@ class Api:
                                 universal_newlines=True, start_new_session=True)
         return self.stream_of(proc, log, cleanup, err, after=again)
 
-    def prepare(self, name, base, cwd):
-        """Starts the turn command for conversation `base` of card `name` ahead of its next message (turn_stream),
-        unless one waits already. Returns whether it started one."""
+    def prepare(self, name, base, cwd, d=None):
+        """Starts the turn command for conversation `base` of card `name` (or of the repository chat in folder `d`)
+        ahead of its next message (turn_stream), unless one waits already. Returns whether it started one."""
         if self.sessions() is None:
             return False
-        d = self.task_dir(name)
+        d = d or self.task_dir(name)
         env = {k: v for k, v in self.command_env(name).items() if k not in ("FLOW_INTENT", "FLOW_BY", "FLOW_INTENT_AT")}
         return self._prepared.start((name, tuple(base)), self.flow_cmd + list(base), cwd, env,
                                     self.app_log(d, "%s-prepared" % base[0]))
 
-    def warm(self, name, base):
+    def warm(self, name, base, cwd=None, d=None):
         """POST .../warm (the person is about to write: the composer took focus, a thread opened): the conversation's
-        turn command prepared and its agent started, with no message and so no tokens. {warmed: bool}."""
+        turn command prepared and its agent started, with no message and so no tokens. {warmed: bool}. A repository
+        chat's names no card: its folder `d` and the folder its commands run in, `cwd`."""
         if self.sessions() is None or not self.live_settings()["warm_on_focus"]:
             return {"warmed": False}
+        if name is None:
+            return {"warmed": self.prepare(None, base, cwd, d)}
         d = self.task_dir(name)
         return {"warmed": self.prepare(name, base, self.worktree(d))}
 

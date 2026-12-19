@@ -717,7 +717,7 @@ def fake_turn():
         kind = ("chat" if opening.startswith("A chat on this change")
                 else "repochat" if opening.startswith(("Repository chat:", "Chat: the user opened a chat"))
                 else "plan" if "plan-task/SKILL.md" in prompt
-                else "thread" if "Finding thread" in prompt or "Findings pass" in prompt or "Walkthrough thread" in prompt or "Record thread" in prompt or "Passage thread" in prompt or "Review thread" in prompt or "Step thread" in prompt or "Plan review thread" in prompt
+                else "thread" if "Finding thread" in prompt or "Findings pass" in prompt or "Review comments pass" in prompt or "Walkthrough thread" in prompt or "Record thread" in prompt or "Passage thread" in prompt or "Review thread" in prompt or "Step thread" in prompt or "Plan review thread" in prompt
                 else "discuss" if "discuss-change/SKILL.md" in prompt or opening.startswith("The review's main chat")
                 else "stack" if "stack-init/SKILL.md" in prompt
                 else "cardfix" if "Fix it with Flow: the card" in prompt

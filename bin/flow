@@ -2889,6 +2889,10 @@ def res_scopes(t):
     return out
 
 
+# What a message waiting behind the same conversation open in a terminal says in the app, beside Take it over.
+TERMINAL_WAIT = "This conversation is open in the terminal: your message goes on when that session ends."
+
+
 def waiting_line(t, stream=None, also=None):
     """What a step that has to wait says, once: one line in the terminal (the reason's own words, with roughly how
     long and how to cancel), a `waiting` event, and a line in the turn's stream when there is one; `also(line)` too,
@@ -2907,8 +2911,11 @@ def waiting_line(t, stream=None, also=None):
         if stream is not None:
             # Behind a session in a terminal, the app offers to take it over (that entry's stop, confirmed).
             there = blocker.get("where") or {} if isinstance(blocker, dict) else {}
-            stream.flow("waiting", reason=fw.public(code, fields), message=line,
-                        **({"terminal": True, "behind": blocker.get("id")} if there.get("kind") == "terminal" else {}))
+            if there.get("kind") == "terminal":
+                stream.flow("waiting", reason=fw.public(code, fields), message=TERMINAL_WAIT, terminal=True,
+                            behind=blocker.get("id"))
+            else:
+                stream.flow("waiting", reason=fw.public(code, fields), message=line)
         if also:
             also(line)
 
@@ -4815,15 +4822,15 @@ def warm_turn(t, args):
         target = prepared("thread_target", lambda: thread_target(t, args.key))
         prepared("chat_findings", lambda: chat_findings(t))
         prepared("diff_hash", lambda: t.diff_hash(fresh=True))
-        info = thread_file(t, args.key)
-        if not info.exists() or getattr(args, "new", False):
-            parts = prepared("pass_parts", lambda: pass_parts(t, args.key, target[5])) \
-                if target[5] is not None and live_on() else None
-            if parts:
-                # Its group's agent, started now with no message: the first question pays no start.
-                warm_session(t, "thread", parts[0])
-            else:
-                prepared("thread_opening", lambda: thread_opening(t, *target))
+        # A first message's reads, for a thread not started yet and for one started over (--new, which the message
+        # brings): its pass's part, or its opening.
+        parts = prepared("pass_parts", lambda: pass_parts(t, args.key, target)) \
+            if pass_kind(t, target) and live_on() else None
+        if parts and not thread_file(t, args.key).exists():
+            # Its group's agent, started now with no message: the first question pays no start.
+            warm_session(t, "thread", parts[0])
+        elif not parts:
+            prepared("thread_opening", lambda: thread_opening(t, *target))
     elif args.command == "chat" and getattr(args, "id", None):
         if chat_powers(t) == "edit":
             prepared("fix_check", lambda: begin_fix_check(t))
@@ -4856,7 +4863,7 @@ def prepared_turn(parser, args, kind):
     """`--turn` in a prepared turn command (FLOW_TURN_AWAIT): reads ahead (warm_turn), waits for the message, and
     returns the arguments the turn runs with (its own, then the message's: --message-file, attachments...), or None when
     it was ended without a message (the app never sent one, flow home closing)."""
-    global PREPARED, MESSAGE_AT, TURN_CLOCK
+    global PREPARED
     PREPARED = {"phase": "warm", "values": {}, "stamp": None, "valid": False, "task": None}
     try:
         with contextlib.redirect_stdout(sys.stderr):
@@ -4872,18 +4879,9 @@ def prepared_turn(parser, args, kind):
     except Exception as e:  # noqa: BLE001 - reading ahead never fails the turn: it reads again
         print("flow: reading ahead failed (%s); the turn reads when it starts" % e, file=sys.stderr)
         PREPARED.update(values={}, stamp=None)
-    got = sessions_lib().await_message()
+    got = take_message()
     if got is None:
         return None
-    MESSAGE_AT = time.monotonic()
-    TURN_CLOCK = None
-    # The intent the message carries out, and the browser the turn may drive, as they are now.
-    for k, v in (got.get("env") or {}).items():
-        if k in sessions_lib().MESSAGE_ENV:
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = str(v)
     PREPARED["phase"] = "turn"
     if PREPARED["stamp"]:
         with timed("prepared"):
@@ -4894,6 +4892,42 @@ def prepared_turn(parser, args, kind):
     if not PREPARED["valid"]:
         PREPARED.update(values={}, task=None)
     return parser.parse_args(sys.argv[1:] + [str(a) for a in got.get("args") or []])
+
+
+def take_message():
+    """Waits in a prepared turn command for the person's message from flow home: {args, env}, or None when it was
+    ended without one. The turn's clock starts now, and the intent the message carries out and the browser the turn
+    may drive are as they are now."""
+    global MESSAGE_AT, TURN_CLOCK
+    got = sessions_lib().await_message()
+    if got is None:
+        return None
+    MESSAGE_AT = time.monotonic()
+    TURN_CLOCK = None
+    for k, v in (got.get("env") or {}).items():
+        if k in sessions_lib().MESSAGE_ENV:
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = str(v)
+    return got
+
+
+def repo_chat_prepared(parser, argv, args):
+    """`flow repo-chat <id> --turn` started ahead by flow home (Api.prepare), as prepared_turn is for a card: the
+    chat's agent started again if it was closed, and the libraries its turn loads loaded, while the person types; then
+    the arguments the turn runs with, or None when it was ended without a message."""
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            r = RepoChat(args.id)
+            sid = r.state.get("session_id")
+            if sid and live_on():
+                sessions_lib().warm_live(None, None, None, card=r.dir, conversation="conversation:chat-%s" % sid)
+            progress_lib(), attach_lib(), runners_lib()
+    except Exception as e:  # noqa: BLE001 - starting early is only ever a head start
+        print("flow: reading ahead failed (%s); the turn reads when it starts" % e, file=sys.stderr)
+    got = take_message()
+    return parser.parse_args(argv + [str(a) for a in got.get("args") or []]) if got is not None else None
 
 
 def turn_seen(seen, ev):
@@ -4945,7 +4979,7 @@ def turn_timing(t, stream, clock, spawned, first_event, first_text, runner, brow
 
 
 def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None, extra=(), attachments=(), env=None,
-             files=None, browser=(), meanwhile=(), browser_later=None, continued=False):
+             files=None, browser=(), meanwhile=(), browser_later=None, continued=False, answered=False):
     """One turn of a session: Claude's events stream as they arrive. Attached images go to Claude as image blocks in
     a stream-json message on standard input; other attached files are named by path. Ctrl+C (or the app's Stop)
     interrupts Claude, ends the stream with a stopped turn_end, and leaves the session to resume. Returns Claude's
@@ -4975,8 +5009,12 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     starts as before. They go to the conversation's agent session (agent_of): a pass's shared one, or the one a
     rollover started, whose seed then opens the message. A resumed conversation is told when the code changed since
     its last reply (changed_note). A conversation sharing its session (a pass's item) goes to a copy of it when another
-    is answering in it, so the person never waits for that answer."""
-    given = {"extra": extra, "env": env, "files": files, "label": label}
+    is answering in it, so the person never waits for that answer.
+
+    `answered`: for an app turn whose command has only its own bookkeeping left once the reply is whole (a thread's,
+    a chat's, the plan's and the discussion's turns), the stream says `answered` as soon as the agent's turn ended
+    well, before that bookkeeping, and the app frees its box then (design.md section 45)."""
+    given = {"extra": extra, "env": env, "files": files, "label": label, "answered": answered}
     clock = turn_clock()
     fr = runners_lib()
     step = label or ("%s-turn" % kind)
@@ -5055,6 +5093,13 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     state = {"model": choice["model"]}
     said = []  # Claude's own last words on a failed run (its result line): a refused sign-in says so there, not on stderr
     seen = {"first_event": None, "first_text": None, "browser": False, "text": []}
+    told_answered = False
+
+    def goes_on():
+        """Whether this reply ends on the ask for the browser that a continuation answers, so it is not the answer."""
+        return bool(browser_later and not browser and not continued
+                    and chat_browser_lib().ends_with_ask(seen["text"][-1] if seen["text"] else ""))
+
     with open(str(log), "w") as err:
         err.write("$ %s\n\n--- prompt ---\n%s\n%s--- stderr ---\n" % (
             " ".join(cmd[:-1] + ["<prompt>"]) if command.stdin is None else " ".join(cmd), prompt,
@@ -5112,6 +5157,12 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
                             stream.flow("output", text=ev["text"])
                         continue
                     stream.write(ev, keep=not (isinstance(ev, dict) and ev.get("type") == "stream_event"))
+                    if answered and not told_answered and isinstance(ev, dict) and ev.get("type") == "result" \
+                            and not ev.get("is_error") and not goes_on():
+                        # The reply is whole and nothing more comes in it: the app frees the box at this event, while
+                        # the agent's process ends and Flow's bookkeeping runs.
+                        told_answered = True
+                        stream.flow("answered")
                 if not claude and first and state.get("session") and not native:
                     native = state["session"]
                     update_sessions(t, lambda data: data.__setitem__(session_id, {"runner": name, "native": native}))
@@ -5134,6 +5185,10 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
                 CHILDREN.remove(proc)
             if helper:
                 helper.join(timeout=60)
+    going_on = code == 0 and goes_on()
+    if answered and not told_answered and code == 0 and not stopped and not going_on:
+        # A runner whose events carry no result line: said once its process has ended well.
+        stream.flow("answered")
     asked = BROWSER_ASK.lower() in " ".join(seen["text"]).lower()
     if seen["browser"] or asked or session_id in browser_use(t):
         note_browser_use(t, session_id, seen["browser"], asked)
@@ -5145,13 +5200,13 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     if stopped:
         stream.flow("turn_end", code=code, stopped=True)
         raise KeyboardInterrupt
-    if browser_later and not browser and not continued and code == 0 \
-            and chat_browser_lib().ends_with_ask(seen["text"][-1] if seen["text"] else ""):
+    if going_on:
         # Said first, so the app drops the ask line at once; the browser is worked out after.
         stream.flow("browser_continue")
         more, told = browser_later()
         return run_turn(t, kind, session_id, told, False, stream, label=given["label"], extra=given["extra"],
-                        env=given["env"], files=given["files"], browser=more, continued=True)
+                        env=given["env"], files=given["files"], browser=more, continued=True,
+                        answered=given["answered"])
     refused = turn_signin(name, said, log) if code != 0 else None
     if refused:
         # Not signed in, or the sign-in ended: say so plainly, with which tool; the app adds which machine and the way to
@@ -5232,13 +5287,14 @@ def plan_app(t, args):
                 told = replan_told(t, told)
             told = plan_review_told(t, plan_history_told(t, told))
             code = run_turn(t, "plan", st["session_id"], told, False, stream, shown=words,
-                            attachments=attached, files=main_chat_files(t))
+                            attachments=attached, files=main_chat_files(t), answered=True)
         else:
             st["session_id"] = str(uuid.uuid4())
             t.save()
             stream = TurnStream(t, "plan", st["session_id"], real)
             code = run_turn(t, "plan", st["session_id"], plan_first_prompt(t) + "\n\n" + app_session_line("plan"), True,
-                            stream, shown=words or ticket or None, attachments=attached, files=main_chat_files(t))
+                            stream, shown=words or ticket or None, attachments=attached, files=main_chat_files(t),
+                            answered=True)
         if t.plan_hash() != before:
             emit(t, "plan_updated", message="plan.md changed")
             stream.flow("plan_updated", plan=plan_state_line(t))
@@ -10944,7 +11000,7 @@ def review_chat_turn(t, args):
     code = run_turn(t, "discuss", st["session_id"], prompt, first, stream, shown=(words or None) if first else words,
                     extra=EDITS_NOTHING, attachments=attached, files=main_chat_files(t), browser=browser,
                     meanwhile=[("findings", lambda: chat_findings(t))],
-                    browser_later=stage_browser_follow(t, st, args))
+                    browser_later=stage_browser_follow(t, st, args), answered=True)
     stream.flow("result")
     return 0 if code == 0 else 1
 
@@ -10994,7 +11050,7 @@ def discuss_busy_turn(t, args, holder):
     code = run_turn(t, "discuss", st["session_id"], prompt, first, stream, shown=(words or None) if first else words,
                     extra=EDITS_NOTHING, attachments=attached, files=main_chat_files(t), browser=browser,
                     meanwhile=[("findings", lambda: chat_findings(t))],
-                    browser_later=stage_browser_follow(t, st, args))
+                    browser_later=stage_browser_follow(t, st, args), answered=True)
     notes = t.p("discuss-notes.md")
     stream.flow("result", points=len(notes_json(notes, "points")) if notes.exists() else 0,
                 open_findings=[f["key"] for f in open_findings(t)])
@@ -11059,7 +11115,7 @@ def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, 
                 + app_discuss_lines(t)
             code = run_turn(t, "discuss", st["session_id"], "\n\n".join(back), False, stream, shown=words,
                             attachments=attached, files=main_chat_files(t), browser=browser, meanwhile=meanwhile,
-                            browser_later=stage_browser_follow(t, st, args))
+                            browser_later=stage_browser_follow(t, st, args), answered=True)
         elif resumed:
             message = discuss_resume_message(t, left, fixes, words) or (ATTACHED_ONLY if attached else "")
             if not message:
@@ -11072,7 +11128,7 @@ def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, 
                             "\n\n".join(([MAIN_CHAT_BACK] if was_busy else []) + told + ([update] if update else [])
                                         + [message, kept_notes_line(notes)]),
                             False, stream, shown=words, attachments=attached, files=main_chat_files(t), browser=browser,
-                            meanwhile=meanwhile, browser_later=stage_browser_follow(t, st, args))
+                            meanwhile=meanwhile, browser_later=stage_browser_follow(t, st, args), answered=True)
         else:
             lines = opening()
             st["session_id"] = str(uuid.uuid4())
@@ -11081,7 +11137,7 @@ def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, 
             first = lines[:-1] + told + lines[-1:] + [kept_notes_line(notes)] + app_discuss_lines(t)
             code = run_turn(t, "discuss", st["session_id"], "\n\n".join(first), True, stream, shown=words or None,
                             attachments=attached, files=main_chat_files(t), browser=browser, meanwhile=meanwhile,
-                            browser_later=stage_browser_follow(t, st, args))
+                            browser_later=stage_browser_follow(t, st, args), answered=True)
         # The turn's notes meet the decisions the person made while it ran (merge_notes: theirs win where both wrote).
         notes = merge_notes(t, staged) if staged else notes
         keep_fix_plan_edit(t, plan_before, fixing)
@@ -12437,7 +12493,7 @@ def step_thread(t, args):
             words or ATTACHED_ONLY) if first else (words or ATTACHED_ONLY)
         code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown=words,
                         label="thread-step-%s" % sid, extra=CHAT_FILES_ONLY, attachments=attached,
-                        env=dict(t.env(), FLOW_EDIT_ONLY=str(folder)))
+                        env=dict(t.env(), FLOW_EDIT_ONLY=str(folder)), answered=True)
         code = 0 if code == 0 else 1
         stream.flow("result", thread=args.key, step={"phase": "planned", "scenario": sid, "waiting": your_step(sc),
                                                      "plan": fu.read_plan(t.dir, sid),
@@ -12492,13 +12548,17 @@ def thread_opening(t, plan_f, item, entity, passage, review, f):
 # A thread's turns edit nothing.
 THREAD_TOOLS = ["--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit"]
 # ------------------------------------------------------------------------------------ passes
-# With live sessions, the findings open on the person's own change are gone through as a pass (design.md section 45):
-# grouped by file (lib/flowbriefs.py groups, at most `pass_group_items` each), each group one agent session that is
-# given the change once (the pass's opening: the rules of a finding thread and the diff), and each finding's thread a
-# conversation of its own whose turns go to its group's session (agent_of), its first one with the finding's brief.
-# Two findings asked at once never wait for each other: the second goes to a copy of the session (run_turn's fork).
-# passes.json keeps each pass: {pass id: {keys, groups, sessions: {group index: session}, told: {session: [keys]}}}.
+# With live sessions, every list of items a person goes through one at a time is gone through as a pass (design.md
+# section 45): the findings left to decide on their own change or on a review of someone else's PR ("findings"), and
+# the reviewers' threads on their own PR, Comments on your pull request ("comments"). A pass is grouped by file
+# (lib/flowbriefs.py groups, at most `pass_group_items` each), each group one agent session that is given the change
+# once (the pass's opening: how to answer about its items, and the diff), and each item's thread a conversation of its
+# own whose turns go to its group's session (agent_of), its first one with the item's brief. Two items asked at once
+# never wait for each other: the second goes to a copy of the session (run_turn's fork). passes.json keeps each pass:
+# {pass id: {kind, keys, groups, titles, sessions: {group index: session}, told: {session: [keys]}}}.
 PASSES_FILE = "passes.json"
+# How a decision on a reviewer's thread reads in a pass's "Decided since" line.
+ADDRESS_WORDS = {"fix": "fix it", "reply": "reply", "skip": "skip it"}
 
 
 def briefs_lib():
@@ -12508,21 +12568,111 @@ def briefs_lib():
     return flowbriefs
 
 
-def pass_header(t, titles, diff, whole):
-    """A pass group's opening: what the conversation is, its findings, the card's context, how to answer (a finding
-    thread's rules, written once), and the change's diff."""
-    return "\n\n".join([
-        "Findings pass: the user goes through the findings from the reviews of their change, one at a time, in the "
-        "Flow desktop app, in this one conversation. Each of your replies ends the turn; they answer in the app. Each "
-        "message says which finding it is about; the first message about a finding comes with Flow's brief for it "
-        "(the finding, the code around it and what that code calls, and the decisions that touch it), which is "
-        "current. Answer from the brief and the diff below; read more of the code only when they do not settle the "
-        "question.",
-        "The findings in this pass: %s." % "; ".join("“%s”" % x for x in titles),
-        "Context:\n" + context_lines(t, intent_lines(t) + ["- All findings: %s" % t.p("findings.md")]),
-        "For each finding, answer plainly: whether it holds, what a user would see, and what fixing it would take. Do "
-        "not edit any file: this conversation only helps the user decide. " + FINDING_BUTTONS
-        + choose_rule("Fix it, Drop, Note or Later"),
+def pass_kind(t, target):
+    """The pass a thread's item (thread_target) is gone through in, or None: "comments" for a reviewer's thread on the
+    person's own PR, "findings" for a finding on their change or on a review of someone else's PR."""
+    review, f = target[4], target[5]
+    if review is not None and t.kind == "build":
+        return "comments"
+    if f is not None and t.kind in ("build", "review"):
+        return "findings"
+    return None
+
+
+def comment_items(address):
+    """The reviewers' threads on the person's own PR still waiting on them (not decided), as the app lists them under
+    Comments on your pull request, as a pass's items: {key (pr:<thread id>, the app's), thread (the thread's own key),
+    title, file, line, said: [[who, words]], proposal (Flow's, address_proposal, or None), outdated, diff_hunk}."""
+    saved = address_saved(address) or {}
+    decided = address_decisions(address.p("address-notes.md"))
+    folder = address.p("address-briefs") / address_version(address)
+    out = []
+    for th in saved.get("threads") or []:
+        if not isinstance(th, dict) or not th.get("id") or not th.get("key") or th["key"] in decided:
+            continue
+        said = [[c.get("author") or "a reviewer", " ".join(str(c.get("body") or "").split())]
+                for c in th.get("comments") or [] if isinstance(c, dict)]
+        first = said[0] if said else ["a reviewer", ""]
+        where = "%s:%s" % (th.get("path"), th["line"]) if th.get("line") else th.get("path") or "the PR"
+        words = first[1] if len(first[1]) <= 80 else first[1][:79].rsplit(" ", 1)[0] + "…"
+        out.append({"key": "pr:%s" % th["id"], "thread": th["key"], "title": "%s on %s: %s" % (first[0], where, words),
+                    "file": th.get("path"), "line": th.get("line"), "said": said,
+                    "proposal": address_proposal(folder / brief_name(th["key"])), "outdated": th.get("outdated"),
+                    "diff_hunk": th.get("diff_hunk")})
+    return out
+
+
+def pass_decided(t, kind, address=None):
+    """What was decided on the items of a pass of `kind` so far, in words: {item key: answer}. A comments pass reads
+    the address task's notes (`address`, the one its thread's target holds, else found again)."""
+    if kind == "comments":
+        address = address or Task(kind="address")
+        out = {}
+        for d in address_decisions(address.p("address-notes.md")).values() if address.state else []:
+            if d.get("thread"):
+                note = d.get("note") if d.get("note") not in DEFAULT_NOTES else ""
+                out["pr:%s" % d["thread"]] = ADDRESS_WORDS.get(d["decision"], d["decision"]) + (
+                    ": %s" % note if note else "")
+        return out
+    if t.kind == "review":
+        notes = t.p("triage-notes.md")
+        try:
+            data = last_json(notes) if notes.exists() else {}
+        except FlowError:
+            data = {}
+        return {d["key"]: ANSWER_WORDS.get(d.get("decision"), d.get("decision")) for d in data.get("decisions") or []
+                if isinstance(d, dict) and d.get("key") and d.get("decision") and d.get("decision") != TRIAGE_UNDO}
+    return {a["id"]: a["answer"] for a in card_answers(t) if a.get("kind") == "finding" and a.get("id")}
+
+
+def pass_header(t, kind, titles, diff, whole):
+    """A pass group's opening: what the conversation is, its items, the card's context, how to answer about each
+    (a thread's rules, written once), and the change's diff."""
+    if kind == "comments":
+        head = [
+            "Review comments pass: the user goes through the reviewers' comments on their own PR, one at a time, in "
+            "the Flow desktop app, in this one conversation. Each of your replies ends the turn; they answer in the "
+            "app. Each message says which comment it is about; the first message about a comment comes with Flow's "
+            "brief for it (the reviewer's words, the code at its line as it is now and what that code calls, Flow's "
+            "proposal for it, and the decisions that touch it), which is current. Answer from the brief and the diff "
+            "below; read more of the code only when they do not settle the question.",
+            "The comments in this pass: %s." % "; ".join("“%s”" % x for x in titles),
+            "Context:\n" + context_lines(t, intent_lines(t)),
+            "For each comment, answer plainly: whether it holds, what a user would see, and what fixing it would take "
+            "or what to say back. Do not edit any file and do not post anything: this conversation only helps the user "
+            "decide. When they have settled it, say which to click under the thread: Fix it (with the change in one "
+            "line), Reply (with the reply as they would post it), or Skip."]
+    elif t.kind == "review":
+        head = [
+            "Findings pass: the user goes through the findings from the review of someone else's PR, one at a time, "
+            "in the Flow desktop app, in this one conversation, and decides whether to raise each with its author. "
+            "Each of your replies ends the turn; they answer in the app. Each message says which finding it is about; "
+            "the first message about a finding comes with Flow's brief for it (the finding, the code around it and "
+            "what that code calls, and the decisions that touch it), which is current. Answer from the brief and the "
+            "diff below; read more of the code only when they do not settle the question.",
+            "The findings in this pass: %s." % "; ".join("“%s”" % x for x in titles),
+            "Context:\n" + context_lines(t, intent_lines(t) + ["- All findings: %s" % t.p("findings.md")]),
+            "For each finding, follow the triage-findings skill's rules for checking and presenting one finding (%s): "
+            "check it against the code, give your verdict, and say what the author would need to do. Do not edit any "
+            "file. The user decides with the finding's buttons in the app, which are only these: Comment on it (Flow "
+            "drafts a review comment for the author from the finding and this conversation; a question for the author "
+            "is a comment too) and Drop it. Name no other button. %s The reason is the point as one plain sentence, "
+            "kept as their note on it." % (SKILLS / "triage-findings" / "SKILL.md",
+                                            choose_rule("Comment on it or Drop it"))]
+    else:
+        head = [
+            "Findings pass: the user goes through the findings from the reviews of their change, one at a time, in "
+            "the Flow desktop app, in this one conversation. Each of your replies ends the turn; they answer in the "
+            "app. Each message says which finding it is about; the first message about a finding comes with Flow's "
+            "brief for it (the finding, the code around it and what that code calls, and the decisions that touch "
+            "it), which is current. Answer from the brief and the diff below; read more of the code only when they do "
+            "not settle the question.",
+            "The findings in this pass: %s." % "; ".join("“%s”" % x for x in titles),
+            "Context:\n" + context_lines(t, intent_lines(t) + ["- All findings: %s" % t.p("findings.md")]),
+            "For each finding, answer plainly: whether it holds, what a user would see, and what fixing it would take. "
+            "Do not edit any file: this conversation only helps the user decide. " + FINDING_BUTTONS
+            + choose_rule("Fix it, Drop, Note or Later")]
+    return "\n\n".join(head + [
         PLAIN_BY_DEFAULT, NO_IDS, PLAIN_WORDS,
         ("The change's whole diff:" if whole else "The change's diff, this pass's files:")
         + "\n```diff\n%s```" % diff])
@@ -12544,27 +12694,34 @@ def passes_update(t, fn):
         return out
 
 
-def pass_parts(t, key, f):
-    """What a finding's first turn in its pass needs: (its group's session, the group's opening, its brief, its title,
-    the next group's session or None, the pass's keys), or None when it is in no pass (not open to decide now)."""
-    if t.kind != "build" or f is None:
+def pass_parts(t, key, target):
+    """What an item's first turn in its pass needs: (its group's session, the group's opening, its brief, its title,
+    the next group's session or None, the pass's id), or None when it is in no pass (not open to decide now)."""
+    kind = pass_kind(t, target)
+    if kind is None:
         return None
     fb = briefs_lib()
-    found = decidable_findings(t)
+    found = comment_items(target[4][0]) if kind == "comments" else decidable_findings(t)
     keys = [x["key"] for x in found]
     if key not in keys:
         return None
-    pid = fb.pass_id(keys)
-    made = fb.groups(found, live_settings()["pass_group_items"])
-    gi = next(i for i, g in enumerate(made) if key in g)
 
     def keep(data):
-        p = data.setdefault(pid, {"made": now(), "keys": keys, "groups": made, "sessions": {}, "told": {},
-                                  "titles": {x["key"]: x.get("title") or x["key"] for x in found}})
+        # The pass the item is already in, so deciding one item never moves the rest to a new pass; else a new one
+        # of the items open now.
+        pid = next((i for i, p in sorted(data.items(), key=lambda kv: kv[1].get("made") or "", reverse=True)
+                    if p.get("kind", "findings") == kind and key in (p.get("keys") or [])), None)
+        if pid is None:
+            pid = fb.pass_id(keys)
+            data[pid] = {"made": now(), "kind": kind, "keys": keys, "sessions": {}, "told": {},
+                         "groups": fb.groups(found, live_settings()["pass_group_items"]),
+                         "titles": {x["key"]: x.get("title") or x["key"] for x in found}}
+        p = data[pid]
         for i in range(len(p["groups"])):
             p["sessions"].setdefault(str(i), str(uuid.uuid4()))
-        return p
-    p = passes_update(t, keep)
+        return pid, p
+    pid, p = passes_update(t, keep)
+    gi = next(i for i, g in enumerate(p["groups"]) if key in g)
     by_key = {x["key"]: x for x in found}
     group = p["groups"][gi]
     files = [by_key[k].get("file") for k in group if by_key.get(k, {}).get("file")]
@@ -12573,44 +12730,51 @@ def pass_parts(t, key, f):
     raw = worktree_diff(t.worktree, [t.base()], t.pathspec() + [":(exclude)%s" % s for s in skim],
                         t.untracked()).decode("utf-8", "replace")
     diff, whole = fb.diff_lines(raw, files)
-    header = pass_header(t, [by_key[k].get("title") or k for k in group], diff, whole)
+    header = pass_header(t, kind, [p["titles"].get(k) or k for k in group], diff, whole)
     changed = [m["path"] for m in manifest if not m.get("skim")]
-    brief = fb.brief(dict(f, key=key), t.worktree, files=changed, answers=card_answers(t))
+    item = by_key[key] if kind == "comments" else dict(target[5], key=key)
+    brief = fb.brief(item, t.worktree, files=changed, answers=card_answers(t),
+                     what="review comment" if kind == "comments" else "finding")
     nxt = p["sessions"].get(str(gi + 1)) if key == group[-1] else None
-    return p["sessions"][str(gi)], header, brief, f.get("title") or key, nxt, pid
+    return p["sessions"][str(gi)], header, brief, p["titles"].get(key) or key, nxt, pid
 
 
-def decided_since(t, pid, session):
-    """The findings of pass `pid` decided since its session `session` last heard, as one line each (and now heard)."""
-    answers = {a["id"]: a for a in card_answers(t) if a.get("kind") == "finding" and a.get("id")}
+def decided_since(t, pid, session, target):
+    """The items of pass `pid` decided since its session `session` last heard, as one line each (and now heard), and
+    the pass's titles. `target`: the asking thread's (thread_target)."""
+    try:
+        kind = (json.loads(t.p(PASSES_FILE).read_text()).get(pid) or {}).get("kind") or "findings"
+    except (OSError, ValueError, AttributeError):
+        kind = "findings"
+    answers = pass_decided(t, kind, target[4][0] if target[4] else None)
 
     def note(data):
         p = data.get(pid)
         if not p:
-            return []
+            return [], {}
         told = p.setdefault("told", {}).setdefault(session, [])
         new = [k for k in p["keys"] if k in answers and k not in told]
         told += new
-        return [(k, (p.get("titles") or {}).get(k)) for k in new]
-    new = passes_update(t, note)
-    return ["Decided since: “%s” → %s" % (title or answers[k]["question"], answers[k]["answer"]) for k, title in new]
+        return [(k, (p.get("titles") or {}).get(k)) for k in new], p.get("titles") or {}
+    new, titles = passes_update(t, note)
+    return ["Decided since: “%s” → %s" % (title or k, answers[k]) for k, title in new], titles
 
 
-def pass_turn(t, key, sid, f, words, first):
-    """The message of a finding thread's turn as an item of its pass (passes), its conversation moved to its group's
-    session; None when the finding is in no pass (its thread then runs as a thread of its own)."""
+def pass_turn(t, key, sid, target, words, first):
+    """The message of an item thread's turn as an item of its pass (passes), its conversation moved to its group's
+    session; None when the item is in no pass (its thread then runs as a thread of its own)."""
     if first:
         with timed("brief"):
-            parts = prepared("pass_parts", lambda: pass_parts(t, key, f))
+            parts = prepared("pass_parts", lambda: pass_parts(t, key, target))
         if not parts:
             return None
         group, header, brief, title, nxt, pid = parts
         started = sessions_lib().session_file(group) is not None
         move_agent(t, sid, native=group, started=started, seed=None, pass_id=pid)
         if nxt:
-            # The person reached the group's last finding: the next group's agent starts now, while they read.
+            # The person reached the group's last item: the next group's agent starts now, while they read.
             threading.Thread(target=warm_session, args=(t, "thread", nxt), daemon=True).start()
-        told = ([] if started else [header]) + decided_since(t, pid, group) + [brief]
+        told = ([] if started else [header]) + decided_since(t, pid, group, target)[0] + [brief]
     else:
         entry = agent_of(t, sid)
         try:
@@ -12619,8 +12783,8 @@ def pass_turn(t, key, sid, f, words, first):
             pid = None
         if not entry.get("mapped") or not pid:
             return None
-        title = (f or {}).get("title") or key
-        told = decided_since(t, pid, entry["session"])
+        told, titles = decided_since(t, pid, entry["session"], target)
+        title = titles.get(key) or (target[5] or {}).get("title") or key
     return "\n\n".join(told + ["The user, about “%s”: %s" % (title, words or ATTACHED_ONLY)])
 
 
@@ -12676,9 +12840,10 @@ def cmd_thread(t, args):
     with timed("code"):
         before = prepared("diff_hash", lambda: t.diff_hash(fresh=True))
     target = (plan_f, item, entity, passage, review, f)
-    # On the person's own change, with live sessions, a finding's thread is an item of a pass (pass_turn): its
-    # session has the change already, and the item comes with its brief, so the agent need not read it again.
-    passed = pass_turn(t, args.key, info["session_id"], f, words, first) if f is not None and live_on() else None
+    # With live sessions, a finding's or a reviewer's thread is an item of a pass (pass_turn): its session has the
+    # change already, and the item comes with its brief, so the agent need not read it again.
+    passed = pass_turn(t, args.key, info["session_id"], target, words, first) \
+        if pass_kind(t, target) and live_on() else None
     if passed:
         prompt = passed
     elif first:
@@ -12688,7 +12853,7 @@ def cmd_thread(t, args):
     else:
         prompt = words or ATTACHED_ONLY
     code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown=words,
-                    label="thread-%s" % path.stem, extra=THREAD_TOOLS, attachments=attached)
+                    label="thread-%s" % path.stem, extra=THREAD_TOOLS, attachments=attached, answered=True)
     if t.diff_hash(fresh=True) != before:
         stream.flow("warning", message="the code changed during this thread turn; flow reviews such edits only in a "
                                        "discussion")
@@ -13204,7 +13369,8 @@ def chat_turn(t, cid, args):
                         files=fc.card_files(t.dir, cid), browser=browser, meanwhile=meanwhile,
                         browser_later=browser_follow(t, "chat-%s" % cid, getattr(args, "pane_url", None),
                                                      lambda record: fc.card_update(t.dir, cid,
-                                                                                   lambda c: c.update(browser=record))))
+                                                                                   lambda c: c.update(browser=record))),
+                        answered=True)
     finally:
         if staged:
             # The turn's notes meet the decisions the person made while it ran (merge_notes), stopped or not.
@@ -28122,7 +28288,7 @@ def repo_chat_turn(r, args):
             r.update(lambda c: c.update(added=None, switched=None))
     # A repository chat plans with the person: it runs on the model chosen for planning.
     code = run_turn(r, "chat", sid, prompt, first, stream, shown=words, label="plan-chat", extra=EDITS_NOTHING,
-                    attachments=attached, env=r.env(), files=chats_lib().repo_files(WORK, r.id))
+                    attachments=attached, env=r.env(), files=chats_lib().repo_files(WORK, r.id), answered=True)
     r.update(lambda c: c.update(updated=now(), turns=int(c.get("turns") or 0) + 1))
     if code == 0:
         build = repo_chat_draft(r, "propose")
@@ -28171,6 +28337,11 @@ def cmd_repo_chat(argv):
         p.add_argument(flag)
     p.add_argument("--attach", action="append", metavar="FILE")
     args = p.parse_args(argv)
+    if os.environ.get("FLOW_TURN_AWAIT") == "1" and args.turn and args.id:
+        # Started ahead by flow home: the chat's agent ready, then the person's message (repo_chat_prepared).
+        args = repo_chat_prepared(p, argv, args)
+        if args is None:
+            return 0
     if args.help or args.h:
         print(REPO_CHAT_USAGE)
         return 0

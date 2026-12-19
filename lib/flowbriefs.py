@@ -3,15 +3,17 @@ answers from it instead of reading the code again, and how a review's findings a
 that go through them.
 
 A brief is deterministic, made from files on disk in milliseconds, with no model call:
-  - the item's own fields (title, severity, problem, who it hits, the fix, how it was checked, where it is);
+  - the item's own fields (a finding's title, severity, problem, who it hits, the fix, how it was checked, where it
+    is; a reviewer's comment's words, Flow's proposal for it, and the code it was written on when that has changed);
   - the code around it, numbered, as it is now;
   - one hop of surroundings: the definitions of the names that code calls, from the change's files and the files they
     import (what an agent otherwise opens next);
   - the decisions already made that touch it, one line each.
 It stays under BRIEF_CHARS (about 6k tokens): the surroundings are cut first, then the code window.
 
-A pass is the findings open after a review, in the app's order, grouped by file into groups of at most
-`pass_group_items`; each group is one agent session (bin/flow pass_turn).
+A pass is a list of items a person goes through one at a time (the findings open after a review, the reviewers'
+comments on their own PR), in the app's order, grouped by file into groups of at most `pass_group_items`; each group
+is one agent session (bin/flow pass_turn).
 
 earlier() finds the exchange of a long conversation that a message is about, by the words they share, for a session
 that was rolled over to a summary (bin/flow session_rollover).
@@ -171,10 +173,11 @@ def words_of(text):
 
 
 def related(answers, item, limit=6):
-    """The decisions already made that touch `item` (a finding): the card's answers (bin/flow card_answers) whose
-    subject is the item, or that share its file or enough of its words. One line each."""
+    """The decisions already made that touch `item` (a finding, a reviewer's comment): the card's answers (bin/flow
+    card_answers) whose subject is the item, or that share its file or enough of its words. One line each."""
     key = item.get("key") or item.get("id")
-    mine = set(words_of(" ".join(str(item.get(k) or "") for k in ("title", "problem", "fix", "who"))))
+    mine = set(words_of(" ".join([str(item.get(k) or "") for k in ("title", "problem", "fix", "who")]
+                                 + [str(w) for _, w in item.get("said") or []])))
     out = []
     for a in answers or []:
         if not isinstance(a, dict) or not a.get("answer"):
@@ -189,15 +192,34 @@ def related(answers, item, limit=6):
     return out[-limit:]
 
 
-def brief(item, worktree, files=(), answers=(), budget=BRIEF_CHARS):
-    """The brief for a finding: what it says, the code around it now, what that code calls, and the decisions that
-    touch it, at most `budget` characters."""
+def proposal_lines(p):
+    """Flow's proposal for a reviewer's thread (bin/flow address_proposal) as lines of a brief."""
+    if not isinstance(p, dict) or not p.get("action"):
+        return []
+    out = ["- Flow proposes: %s" % {"fix": "fix it", "reply": "reply", "skip": "skip it"}.get(p["action"], p["action"])]
+    for k, label in (("about", "Why"), ("change", "The change"), ("reply", "The reply")):
+        if p.get(k):
+            out.append("- %s: %s" % (label, " ".join(str(p[k]).split())[:1200]))
+    return out
+
+
+def brief(item, worktree, files=(), answers=(), budget=BRIEF_CHARS, what="finding"):
+    """The brief for an item of a pass (`what`: a finding, a review comment): what it says (a comment: the reviewer's
+    words and Flow's proposal), the code around it now, what that code calls, and the decisions that touch it, at
+    most `budget` characters."""
     title = " ".join(str(item.get("title") or item.get("key") or "").split())
     fields = {label: " ".join(str(item[k]).split()) for k, label in FIELDS if item.get(k)}
     rel, line = item.get("file"), item.get("line")
-    head = ["Brief for the finding “%s” (Flow made it from the review and the code as it is now):" % title,
-            "\n".join("- %s: %s" % (k, v) for k, v in fields.items())
-            + ("\n- Where: %s%s" % (rel, ":%s" % line if line else "") if rel else "")]
+    said = ["- %s: %s" % (who, " ".join(str(words).split())[:2000]) for who, words in item.get("said") or []]
+    head = ["Brief for the %s “%s” (Flow made it from the %s and the code as it is now):"
+            % (what, title, "thread" if said else "review"),
+            "What the reviewer said, in order:\n" + "\n".join(said) if said else "",
+            "\n".join(["- %s: %s" % (k, v) for k, v in fields.items()] + proposal_lines(item.get("proposal"))
+                      + (["- Where: %s%s" % (rel, ":%s" % line if line else "")] if rel else []))]
+    head = [h for h in head if h]
+    if item.get("outdated") and item.get("diff_hunk"):
+        head.append("The code the comment was written on (it has changed since):\n```diff\n%s\n```"
+                    % str(item["diff_hunk"])[-3000:])
     code, around = None, []
     lines = read_lines(Path(worktree) / rel) if rel else None
     if lines:

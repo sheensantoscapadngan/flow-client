@@ -52,6 +52,9 @@ interface Session {
   session: string
   lines: StreamLine[]
   running: boolean
+  /** The running turn's answer is whole (flow's `answered`): the box is free while flow finishes its bookkeeping, and
+   * a message sent now waits for that, not for the answer. */
+  answered: boolean
   finishing: boolean
   stopping: boolean
   error: string | null
@@ -70,6 +73,7 @@ interface Session {
 interface Snapshot {
   lines: StreamLine[]
   running: boolean
+  answered: boolean
   finishing: boolean
   stopping: boolean
   error: string | null
@@ -85,8 +89,8 @@ function sessionOf(task: string, session: string): Session {
   const key = `${task}\u0000${session}`
   let s = sessions.get(key)
   if (!s) {
-    const snapshot: Snapshot = { lines: [], running: false, finishing: false, stopping: false, error: null, queue: [], returned: [], loaded: false }
-    s = { task, session, lines: [], running: false, finishing: false, stopping: false, error: null, queue: [], stopped: false, returned: [], loaded: false, listeners: new Set(), snapshot }
+    const snapshot: Snapshot = { lines: [], running: false, answered: false, finishing: false, stopping: false, error: null, queue: [], returned: [], loaded: false }
+    s = { task, session, lines: [], running: false, answered: false, finishing: false, stopping: false, error: null, queue: [], stopped: false, returned: [], loaded: false, listeners: new Set(), snapshot }
     sessions.set(key, s)
     const ss = s
     // The box with no chat yet (shared/chats.ts DRAFT_SESSION) has nothing to read: sending starts a chat.
@@ -109,18 +113,25 @@ function sessionOf(task: string, session: string): Session {
 }
 
 function emit(s: Session) {
-  s.snapshot = { lines: s.lines, running: s.running, finishing: s.finishing, stopping: s.stopping, error: s.error, queue: s.queue, returned: s.returned, loaded: s.loaded }
+  s.snapshot = { lines: s.lines, running: s.running, answered: s.answered, finishing: s.finishing, stopping: s.stopping, error: s.error, queue: s.queue, returned: s.returned, loaded: s.loaded }
   for (const l of s.listeners) l()
 }
 
 /** Runs one streamed call, drawing at most every 30 ms (a timer, so a hidden window still catches up). */
 async function stream(s: Session, call: (onLine: (l: StreamLine) => void) => Promise<{ ok: boolean; error?: string }>) {
   s.running = true
+  s.answered = false
   s.error = null
   emit(s)
   let pending = false
   const onLine = (l: StreamLine) => {
     s.lines = [...s.lines, l]
+    // Drawn at once: the box frees the moment the answer is whole.
+    if (l.type === 'flow' && l.event === 'answered') {
+      s.answered = true
+      emit(s)
+      return
+    }
     if (!pending) {
       pending = true
       setTimeout(() => ((pending = false), emit(s)), 30)
@@ -128,6 +139,7 @@ async function stream(s: Session, call: (onLine: (l: StreamLine) => void) => Pro
   }
   const r = await call(onLine).catch((e) => ({ ok: false, error: String(e?.message ?? e) }))
   s.running = false
+  s.answered = false
   s.stopping = false
   if (!r.ok) s.error = r.error ?? 'The turn did not finish'
   emit(s)
@@ -212,11 +224,11 @@ export function unqueue(task: string, session: string, key: string) {
 }
 
 // The box taking focus gets the conversation's next turn and its agent ready (design.md section 45), so Send pays no
-// start: at most once a minute per conversation, and only the card's own conversations, on a Flow that has it.
+// start: at most once a minute per conversation (a card's, or a repository chat's), on a Flow that has it.
 const WARM_EVERY_MS = 60_000
 const warmedAt = new Map<string, number>()
-const warmable = (session: string) => session === 'plan' || session === 'discuss' || session.startsWith('thread:')
-  || (session.startsWith('chat:') && session !== DRAFT_SESSION)
+const warmable = (session: string) => session === 'plan' || session === 'discuss' || session === 'repo'
+  || session.startsWith('thread:') || (session.startsWith('chat:') && session !== DRAFT_SESSION)
 
 function warmTurn(task: string, session: string) {
   const key = `${task}\u0000${session}`
@@ -475,7 +487,7 @@ export function Chat({
   const thread = threadOf(session)
   const chooseHost = useMemo<ChooseHost | null>(() => choose ?? (cardChoose && thread ? { ...cardChoose, own: thread } : null),
     [choose, cardChoose, thread])
-  const busy = snap.running || chatBusy(turns)
+  const busy = (snap.running && !snap.answered) || chatBusy(turns)
   // A turn's files and logs are read from the card's folder; a repository chat has no card.
   const fileTask = session === 'repo' ? '' : task
   // What is typed (and attached) stays when the person switches tabs and comes back.

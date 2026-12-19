@@ -267,6 +267,18 @@ describe('flow\'s own lines', () => {
     ])
     expect(t.notes).toEqual([{ id: expect.any(String), kind: 'summary', summary: 'The person asked about tax.' }])
   })
+  it('reads a turn as answered at its result, with nothing shown for Flow\'s answered line or the bookkeeping after it', () => {
+    const lines = [
+      { type: 'user_message', text: 'and the empty list?' },
+      { type: 'assistant', message: { id: 'm', content: [{ type: 'text', text: 'A header row only.' }] } },
+      { type: 'result', subtype: 'success', duration_ms: 900 },
+      { type: 'flow', event: 'answered' }
+    ]
+    const [t] = toChat(lines)
+    expect([t.state, answerText(t), t.notes, chatBusy([t])]).toEqual(['done', 'A header row only.', [], false])
+    const [after] = toChat([...lines, { type: 'flow', event: 'timing' }, { type: 'flow', event: 'turn_end', code: 0 }])
+    expect([after.state, after.notes]).toEqual(['done', []])
+  })
 })
 
 describe('IDs as links', () => {
