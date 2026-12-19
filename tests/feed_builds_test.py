@@ -22,6 +22,7 @@ LIB = os.path.join(os.path.dirname(HERE), "lib")
 TMP = Path(tempfile.mkdtemp(prefix="flow-feed-latency-"))
 sys.path.insert(0, LIB)
 import flowintent  # noqa: E402
+import flowapi  # noqa: E402
 import flowowner  # noqa: E402
 
 failures = []
@@ -248,6 +249,58 @@ def title_inline_test():
         owner.close()
 
 
+class SharedFlights(FakeApi):
+    """The stand-in with the service's own single_flight: callers asking at the same time share one build."""
+
+    def __init__(self, work):
+        super().__init__(work)
+        self._lock = threading.Lock()
+
+    single_flight = flowapi.Api.single_flight
+
+
+def forced_after_write_test():
+    print("== a read asked for after a write never takes a build that began before it")
+    name = "shop-forced"
+    d = card(name, "Old title")
+    api = SharedFlights(TMP / "work")
+    owner = flowowner.Owner(api)
+    started, gate = threading.Event(), threading.Event()
+    hold = [False]
+
+    def build():
+        title = json.loads((d / "state.json").read_text())["title"]
+        if hold[0] and not started.is_set():
+            # The background build read its inputs before the write below, and is still running.
+            started.set()
+            gate.wait(5)
+        return {"task": {"name": name, "title": title}}
+
+    def stamp():
+        return api.stamp(name)
+
+    first, _ = owner.status(name, stamp, build)
+    hold[0] = True
+    owner.forget_status(name)
+    started.wait(5)
+    s = json.loads((d / "state.json").read_text())
+    s["title"] = "New title"
+    write(d / "state.json", json.dumps(s))
+    # An engine that joined the older build would wait for it: let it go after a second rather than hang.
+    threading.Timer(1.0, gate.set).start()
+    forced, stale = owner.status(name, stamp, build, force=True)
+    check(first["task"]["title"] == "Old title" and forced["task"]["title"] == "New title" and not stale,
+          "a forced read (a refresh after a write) answers with what was written, not the build already under way")
+    gate.set()
+    c = owner.card(name)
+    deadline = time.time() + 5
+    while time.time() < deadline and c.building:
+        time.sleep(0.01)
+    check(not c.building and owner.built(name)[0]["task"]["title"] == "New title",
+          "the older build, finishing after it, does not replace the newer status")
+    owner.close()
+
+
 def iter_now(q):
     """The lines already on the feed, without waiting."""
     while True:
@@ -270,9 +323,13 @@ def head_test():
 
 
 try:
-    for suite in (one_build_per_change_test, title_inline_test, head_test):
+    for suite in (one_build_per_change_test, title_inline_test, head_test, forced_after_write_test):
         suite()
 finally:
+    # Status builds still running in the background finish before their cards' folders go.
+    for th in threading.enumerate():
+        if th.name.startswith("flow-status-"):
+            th.join(10)
     shutil.rmtree(str(TMP), ignore_errors=True)
 if failures:
     print("\n%d FAILED" % len(failures))

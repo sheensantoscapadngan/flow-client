@@ -8649,8 +8649,7 @@ def tickets_test():
                 LINEAR_ISSUES["ENG-123"]["state"] = {"name": "In Review"}
                 code, out = api_call(base, token, "/api/tasks/%s/ticket/refresh" % task, "POST", {})
                 LINEAR_ISSUES["ENG-123"]["state"] = {"name": "In Progress"}
-                # At least the refresh's own reading: a slow machine can pass the cache's age, and a build then reads it too.
-                check(code == 200 and len(linear.requests) >= asked + 1 and out["ticket"]["state"] == "In Review"
+                check(code == 200 and len(linear.requests) == asked + 1 and out["ticket"]["state"] == "In Review"
                       and out["ticket"]["details"]["state"] == "In Review",
                       "a refresh reads the ticket again, and status shows its state now")
                 code, out = api_call(base, token, "/api/tasks")

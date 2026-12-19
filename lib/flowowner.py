@@ -57,11 +57,14 @@ class CardOwner:
         self.waiting = {}   # intent id -> flowres.Claim of a saved intent (its place in line)
         self.items = []     # the card's intents (intents.json), oldest first
         self.used = time.time()
-        # Its status: (stamp, value, when built, marks) of the last one built; `marks` counts the changes its stamp
-        # cannot see (forget_status), so one built before the latest of them is not current. How it is built (the
-        # (stamp, build) the last read gave), and a build running in the background (and one more wanted after it).
+        # Its status: (stamp, value, when built, marks, seq) of the last one built; `marks` counts the changes its
+        # stamp cannot see (forget_status), so one built before the latest of them is not current; `seq` numbers
+        # builds in the order they started, so one that started earlier never replaces one that started later. How it
+        # is built (the (stamp, build) the last read gave), and a build running in the background (and one more
+        # wanted after it).
         self.status = None
         self.marks = 0
+        self.seq = 0
         self.status_fns = None
         self.building = False
         self.again = False
@@ -479,15 +482,25 @@ class Owner:
                 with c.lock:
                     if c.status is None:
                         # No stamp: never current, so built again; until then this is the answer, marked stale.
-                        c.status = (None, saved[0], saved[1], c.marks)
+                        c.status = (None, saved[0], saved[1], c.marks, 0)
                     value = c.status[1]
                 self.rebuild(c)
                 return value, True
         if have is None and not wait and not force:
             self.rebuild(c)
             return None, True
-        if have is None or force:
-            return self.api.single_flight(("owner-status", name), lambda: self._build(c, stamp, build)), False
+        if force:
+            # Asked for after a write (a refresh, a route that changed a record): only a build that starts after this
+            # request may answer it. One already under way read its inputs before the write and would undo it.
+            with c.lock:
+                asked = c.seq
+            while True:
+                value, seq = self.api.single_flight(("owner-status-forced", name),
+                                                    lambda: self._build(c, stamp, build, forced=True))
+                if seq > asked:
+                    return value, False
+        if have is None:
+            return self.api.single_flight(("owner-status", name), lambda: self._build(c, stamp, build))[0], False
         now = stamp()
         with c.lock:
             fresh, coming = self._current(c, now)
@@ -529,17 +542,23 @@ class Owner:
             have = c.status
         return (have[1], have[2]) if have and isinstance(have[1], dict) else (None, None)
 
-    def _build(self, c, stamp, build):
+    def _build(self, c, stamp, build, forced=False):
+        """(the status built, its seq), kept as the card's status unless a build that started later is kept already.
+        A forced build runs beside the background one and leaves `building_from` to it."""
         # The marks first: one made while the stamp is read is then built again after this one.
         with c.lock:
             marks = c.marks
+            c.seq += 1
+            seq = c.seq
         st = stamp()
-        with c.lock:
-            c.building_from = (st, marks)
+        if not forced:
+            with c.lock:
+                c.building_from = (st, marks)
         value = build()
         with c.lock:
-            c.status = (st, value, time.time(), marks)
-        return value
+            if c.status is None or c.status[4] < seq:
+                c.status = (st, value, time.time(), marks, seq)
+        return value, seq
 
     def rebuild(self, c):
         """Builds the card's status again in the background, and pushes it once built (a `stale` line for the status,
@@ -560,7 +579,10 @@ class Owner:
             while True:
                 stamp, build = c.status_fns
                 try:
-                    value = self.api.single_flight(("owner-status", c.name), lambda: self._build(c, stamp, build))
+                    self.api.single_flight(("owner-status", c.name), lambda: self._build(c, stamp, build))
+                    with c.lock:
+                        # The newest kept, which a forced build that started later may have put there.
+                        value = c.status[1] if c.status else None
                 except Exception as e:  # noqa: BLE001 - the last status stays; the next read or change tries again
                     print("flow home: %s's status was not built again: %s" % (c.name, e), file=sys.stderr,
                           flush=True)
