@@ -1,0 +1,76 @@
+{
+ "rules": {
+  "part": "rules",
+  "rules": [
+   {
+    "id": "R1",
+    "kind": "limit",
+    "change": "new",
+    "statement": "Someone on the last full page of results sees no Older link.",
+    "before": null,
+    "after": "Older is hidden on the last full page",
+    "evidence": {
+     "scenarios": [
+      "T1"
+     ],
+     "refs": [
+      "src/orders/search.js:85"
+     ]
+    }
+   },
+   {
+    "id": "R2",
+    "kind": "validation",
+    "change": "changed",
+    "statement": "The results heading shows typed markup as text.",
+    "before": "markup ran",
+    "after": "shown as typed",
+    "evidence": {
+     "scenarios": [
+      "T2"
+     ],
+     "refs": [
+      "src/orders/Heading.jsx:12"
+     ]
+    }
+   },
+   {
+    "id": "R3",
+    "kind": "validation",
+    "change": "new",
+    "statement": "A search for a percent sign matches only orders with one.",
+    "before": null,
+    "after": "only those orders",
+    "evidence": {
+     "scenarios": [
+      "X1"
+     ],
+     "refs": [
+      "src/orders/search.js:40"
+     ]
+    }
+   }
+  ]
+ },
+ "feel": {
+  "part": "feel",
+  "waits": [
+   {
+    "id": "FW1",
+    "step": "open page 2",
+    "ms": 410,
+    "shows": "the list",
+    "scenario": "T1"
+   }
+  ],
+  "states": [
+   {
+    "id": "FS1",
+    "state": "empty",
+    "where": "Orders page 3",
+    "shows": "No orders",
+    "scenario": "T1"
+   }
+  ]
+ }
+}

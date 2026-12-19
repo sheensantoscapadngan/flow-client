@@ -902,3 +902,253 @@ def progress_of(text):
             into[sid] = _result(found)
             waiting = None
     return dict(checks, **own)
+
+
+# ------------------------------------------------------------------------------------------- scenario identity
+
+# A scenario's id (T3, X2, H1) is a place in one test pass's list, and a pass that runs every scenario again may number
+# them anew. Everything that names a scenario by its id (a walkthrough item's `scenarios`, a Feel row's `scenario`, a
+# finding's confirmation, a show-plan link, a kept result) was made against the scenario that id meant then. The
+# registry (scenarios.json in the task folder) says what each id means now, and since when:
+#   {"v": 1, "next": {"T": 10, "X": 9}, "items": {"T3": {"name", "did", "via", "kind", "since", "epoch", "retired",
+#    "fixed"?, "seeded"?}}}
+# Written after each accepted test report (record()). An id the report gives to another scenario than the registry's
+# (neither the same name nor alike words: lib/flowcarry.py tier b) starts a new epoch: `since` moves to that report's
+# time and `epoch` counts up. A link counts only when it was made after its scenario's current `since` (link_holds),
+# so an item never shows another test's picture; it loses the link instead. Ids the card owns outright never change
+# meaning (`fixed`): the plan's own scenarios and the person's (H1, ...).
+# A card from before the registry gets one seeded from its report, with `since` the report's time and `seeded`: a link
+# made before that is of unknown age, and holds only when its words are about that scenario (trusted_link).
+REGISTRY = "scenarios.json"
+OWN_ID = re.compile(r"^([A-Z]{1,3})(\d{1,4})$")
+PERSON_ID = re.compile(r"^H\d+$")
+REGISTRY_TEXT = 300
+REPORT_BLOCK = re.compile(r"^```json[^\n]*\n(.*?)\n```", re.S | re.M)
+# What a scenario tests: what the change does, or existing behaviour the change must keep.
+SCENARIO_KINDS = ("change", "existing")
+
+
+def _carry():
+    import flowcarry
+    if "scenario" not in flowcarry.KINDS:
+        # Two scenarios are the same one when their names, with what they did, are alike enough for a match at the
+        # same spot (tier b): the id is the spot.
+        flowcarry.register("scenario", lambda x: [" ".join(str(x.get(k) or "") for k in ("name", "did")).strip()],
+                           key=lambda x: None, anchor=lambda e, x, ctx: ("near", 0), weak=False)
+    return flowcarry
+
+
+def report_scenarios(path):
+    """The scenarios of a test report (its last JSON block), or [] when there is none."""
+    try:
+        blocks = REPORT_BLOCK.findall(Path(path).read_text())
+        data = json.loads(blocks[-1]) if blocks else {}
+    except (OSError, ValueError):
+        return []
+    found = data.get("scenarios") if isinstance(data, dict) else None
+    return [s for s in found if isinstance(s, dict) and s.get("id")] if isinstance(found, list) else []
+
+
+def when(value):
+    """A time as seconds since the epoch, from what Flow writes: a number, an ISO time with or without its offset
+    ("2026-12-19T09:30:00", "2026-12-19T09:30:00+08:00", "...Z"), or the walkthrough's "2026-12-19 09:30". None for
+    anything else."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    import datetime
+    text = str(value or "").strip().replace("Z", "+00:00")
+    if not text:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is not None:
+        return dt.timestamp()
+    return time.mktime(dt.timetuple()) + dt.microsecond / 1e6
+
+
+def _entry(sc, at, epoch=1, seeded=False, fixed=False):
+    out = {"name": _text(sc.get("name"), REGISTRY_TEXT), "did": _text(sc.get("did"), REGISTRY_TEXT),
+           "via": sc.get("via") if sc.get("via") in VIA + ("command",) else None,
+           "kind": sc.get("kind") if sc.get("kind") in SCENARIO_KINDS else None,
+           "since": at, "epoch": epoch, "retired": False}
+    if seeded:
+        out["seeded"] = True
+    if fixed:
+        out["fixed"] = True
+    return out
+
+
+def ran(sc):
+    """Whether a reported scenario ran at all: a skipped pass's stand-in ("not run") has no identity to keep."""
+    return not (sc.get("result") == "untestable" and _text(sc.get("did")) in ("", "not run")
+                and _text(sc.get("actual")) in ("", "not run"))
+
+
+def _next(items):
+    out = {}
+    for sid in items:
+        m = OWN_ID.match(sid)
+        if m:
+            out[m.group(1)] = max(out.get(m.group(1), 1), int(m.group(2)) + 1)
+    return out
+
+
+def _stamp_of(path):
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(Path(path).stat().st_mtime))
+    except OSError:
+        return None
+
+
+def registry(task_dir):
+    """What each scenario id of the card means now: {"v", "next", "items": {id: entry}}, each entry with its `id`.
+    Read from scenarios.json; a card from before it gets one seeded in memory from its test report (`seeded` entries,
+    `since` the report's time), written only when the next report is accepted. Never fails: {} items without a
+    report."""
+    try:
+        data = json.loads((Path(task_dir) / REGISTRY).read_text())
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("items"), dict):
+        items = {str(k): dict(v, id=str(k)) for k, v in data["items"].items() if isinstance(v, dict)}
+        return {"v": 1, "next": _next(items), "items": items}
+    report = Path(task_dir) / "test-report.md"
+    at = _stamp_of(report)
+    items = {}
+    for sc in report_scenarios(report):
+        sid = str(sc["id"])
+        if OWN_ID.match(sid) and ran(sc):
+            items[sid] = dict(_entry(sc, at, seeded=True, fixed=bool(PERSON_ID.match(sid))), id=sid)
+    return {"v": 1, "next": _next(items), "items": items}
+
+
+def same_scenario(entry, sc):
+    """Whether a reported scenario is the one a registry entry is: the same name, or its name and what it did alike
+    enough (lib/flowcarry.py tier b)."""
+    fc = _carry()
+    if fc.same_words(entry.get("name")) and fc.same_words(entry.get("name")) == fc.same_words(sc.get("name")):
+        return True
+    earlier = {"name": entry.get("name"), "did": entry.get("did")}
+    now = {"name": _text(sc.get("name"), REGISTRY_TEXT), "did": _text(sc.get("did"), REGISTRY_TEXT)}
+    found = fc.pair("scenario", earlier, now)
+    return bool(found) and found["tier"] == fc.CARRIED
+
+
+def record(task_dir, scenarios, at=None, fixed=(), full=False, before=None):
+    """Keeps what each id of an accepted test report means (`scenarios`, its list) in scenarios.json, and returns the
+    ids whose meaning changed: [{"id", "was", "now", "epoch"}]. `at` is when the report was accepted (now); `fixed`,
+    the ids the card owns outright (the plan's scenarios; the person's H ids always are). `full`: the pass ran every
+    scenario, so an id it no longer reports is retired (never given to another scenario). `before` is the registry
+    as it was before this report replaced the last one (registry(), read then, seeded from the last report on a card
+    from before the registry); else it is read now."""
+    reg = before if isinstance(before, dict) else registry(task_dir)
+    items = {k: {f: v for f, v in e.items() if f != "id"} for k, e in (reg.get("items") or {}).items()}
+    at = at or now()
+    fixed = {str(i) for i in fixed or ()}
+    changed, seen = [], set()
+    for sc in scenarios or []:
+        sid = str(sc.get("id") or "") if isinstance(sc, dict) else ""
+        if not OWN_ID.match(sid) or not ran(sc) or sid in seen:
+            continue
+        seen.add(sid)
+        owned = sid in fixed or bool(PERSON_ID.match(sid))
+        was = items.get(sid)
+        if was is None:
+            items[sid] = _entry(sc, at, fixed=owned)
+            continue
+        if owned or same_scenario(was, sc):
+            # The same scenario, perhaps reworded: its latest words, its identity as it was.
+            kept = _entry(sc, was.get("since"), epoch=was.get("epoch") or 1, seeded=bool(was.get("seeded")),
+                          fixed=owned or bool(was.get("fixed")))
+            kept["kind"] = kept["kind"] or was.get("kind")
+            items[sid] = kept
+            continue
+        items[sid] = _entry(sc, at, epoch=int(was.get("epoch") or 1) + 1)
+        changed.append({"id": sid, "was": was.get("name") or "", "now": items[sid]["name"],
+                        "epoch": items[sid]["epoch"]})
+    if full:
+        for sid, e in items.items():
+            if sid not in seen:
+                e["retired"] = True
+    data = {"v": 1, "next": _next(items), "items": items}
+    path = Path(task_dir) / REGISTRY
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1) + "\n")
+    os.replace(str(tmp), str(path))
+    return changed
+
+
+def corpus(reg, report=()):
+    """{id: what the scenario is about}: its name and what it did from the registry, with its checks' words from the
+    report when given, for the word check (trusted_link)."""
+    checks = {str(sc.get("id")): " ".join(str(c.get("what") or "") for c in sc.get("checks") or []
+                                         if isinstance(c, dict)) for sc in report or () if isinstance(sc, dict)}
+    return {sid: ". ".join(x for x in (e.get("name"), e.get("did"), checks.get(sid)) if x)
+            for sid, e in ((reg or {}).get("items") or {}).items() if not e.get("retired")}
+
+
+def trusted_link(text, sid, about):
+    """Whether an item's words (`text`) are about scenario `sid` more than any other: it is among the scenarios
+    whose name, what it did and its checks (`about`, corpus()) share the item's rarest words (lib/flowrecord.py
+    rare_matches)."""
+    if not text or sid not in (about or {}):
+        return False
+    import flowrecord
+    return sid in flowrecord.rare_matches(str(text), list(about), about)
+
+
+def link_holds(scenario, made_at, text=None, about=None):
+    """Whether a link to `scenario` (its registry entry, registry()["items"][id]) made at `made_at` (a time when()
+    reads; None when not known) still names the scenario it was made against: the card owns the id outright
+    (`fixed`), or the link was made at or after the scenario's current `since`. A link from before a seeded entry's
+    `since` (a card from before the registry) holds only when the item's words (`text`) are about that scenario
+    (trusted_link, over `about`, corpus()). Anything else is a link to an earlier scenario under the same id: drop it,
+    and the item shows no test rather than another test's picture."""
+    if not isinstance(scenario, dict):
+        return False
+    if scenario.get("fixed"):
+        return True
+    since, made = when(scenario.get("since")), when(made_at)
+    if since is None or (made is not None and made >= since):
+        return True
+    return bool(scenario.get("seeded")) and trusted_link(text, scenario.get("id"), about)
+
+
+def holding(reg, ids, made_at, text=None, report=()):
+    """The ids among `ids` whose link, made at `made_at` by an item saying `text`, still holds (link_holds), in order,
+    each once. Ids not in the registry are dropped too: no test pass reported them."""
+    items = (reg or {}).get("items") or {}
+    about = None
+    out = []
+    for sid in ids or ():
+        sid = str(sid)
+        entry = items.get(sid)
+        if sid in out or entry is None:
+            continue
+        if entry.get("seeded") and not entry.get("fixed") and about is None:
+            about = corpus(reg, report)
+        if link_holds(entry, made_at, text, about):
+            out.append(sid)
+    return out
+
+
+def registry_lines(task_dir):
+    """The test pass's lines that keep each scenario's id: the scenarios the card has, each under its id, and the next
+    free ids. Empty before the first pass."""
+    reg = registry(task_dir)
+    items = reg["items"]
+    if not items:
+        return []
+    order = sorted(items, key=lambda i: (OWN_ID.match(i).group(1), int(OWN_ID.match(i).group(2))))
+    free = ", ".join("%s%d" % (p, n) for p, n in sorted(reg["next"].items()) if p != "H")
+    lines = ["- Scenario ids. These scenarios exist on this card, each under its id. A scenario that tests the same "
+             "thing keeps its id on every pass, however you word it now; a new one takes the next free id of its "
+             "letter (%s, then on); an id is never given to another scenario, a retired one included:" % free]
+    for sid in order:
+        e = items[sid]
+        lines.append("  - %s: %s%s" % (sid, e.get("name") or "(no name)", " (retired)" if e.get("retired") else ""))
+    return lines
