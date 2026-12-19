@@ -25,7 +25,6 @@ Stdlib only.
 import hashlib
 import json
 import re
-import time
 from pathlib import Path
 
 import flowplain
@@ -761,8 +760,10 @@ class Builder:
                               "items": [o["id"] for o in existing]},
                 "parts": parts, "observations": observations, "detail": self.detail(ids),
                 "claimed_findings": claimed, "sections": [],
-                "from": {"report": report_hash(self.folder), "walkthrough": self.walk.get("generated"),
-                         "built": time.strftime("%Y-%m-%dT%H:%M:%S")}}
+                # What it was built from, never when: the page is a pure function of its inputs, so the same card
+                # builds the same page (a status read in flow home equals the command's, and nothing is pushed as a
+                # change when nothing changed).
+                "from": {"report": report_hash(self.folder), "walkthrough": self.walk.get("generated")}}
 
 
 def build(task_dir, status, walk, behaviours, evidence, decisions, asks=None):

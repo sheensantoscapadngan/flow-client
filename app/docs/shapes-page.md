@@ -39,7 +39,7 @@ record.page = {v: 1,
   detail: {<behaviour id>: detail},
   claimed_findings: [finding keys],                      // folded into broken rows: Findings and Decisions skip them
   sections: [],                                          // reserved for sections brought up front later
-  from: {report: hash | null, walkthrough: time | null, built: time}}
+  from: {report: hash | null, walkthrough: time | null}}   // what it was built from; no build time, so the same inputs give the same page
 ```
 
 ### row

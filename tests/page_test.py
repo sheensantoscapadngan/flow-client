@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -115,6 +116,9 @@ def guards_test():
     print("== the page: rows only for what was seen running, each fact once")
     d, status = task("guards")
     rec, page = build(d, status)
+    time.sleep(1.1)
+    check(build(d, status)[1] == page,
+          "the same card builds the same page a second later: it says what it was built from, never when")
     obs = page["observations"]
     by_key = {r["key"]: r for r in rows(page)}
     # 1. Rows come from observations, never from the model or the walkthrough.
@@ -462,7 +466,6 @@ def main():
         page = app_page_test()
         demo_pages_test()
         if "--write-app-fixture" in sys.argv[1:]:
-            page = dict(page, **{"from": dict(page["from"], built="2026-12-10T12:00:00")})
             APP_FIXTURE.write_text(json.dumps(page, indent=1, ensure_ascii=False) + "\n")
             print("wrote %s" % APP_FIXTURE.relative_to(ROOT))
     finally:
