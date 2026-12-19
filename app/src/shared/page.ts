@@ -1,4 +1,4 @@
-// The evidence-led Behaviour page (0.5.0, issue #85): the record's `page` (lib/flowpage.py, app/docs/shapes-record.md
+// The evidence-led Behaviour page (0.5.0, issue #85): the record's `page` (lib/flowpage.py, app/docs/shapes-page.md
 // `record.page`), read tolerantly. The engine builds every row from what was seen running (a test's case, or what the
 // person saw); the model only wrote captions. This file reads that shape, never builds a row of its own: the strip's
 // counts are the groups' lengths, so they can never disagree with the page, and the pane reads everything it shows from
@@ -69,12 +69,14 @@ export interface PageRow {
   parts: string[]
 }
 
-export type UnseenWhy = 'read_in_code' | 'not_tested' | 'waits_on_you' | 'couldnt_run' | 'code_not_run'
+export type UnseenWhy = 'read_in_code' | 'not_tested' | 'waits_on_you' | 'couldnt_run' | 'skipped' | 'code_not_run'
 
 export interface PageUnseen {
   key: string
   title: string
   why: UnseenWhy
+  /** What the change's own description says of it is a defect, and no failure shows it: listed first. */
+  fault: boolean
   items: string[]
   refs: string[]
   action: 'show' | 'retest' | 'step' | null
@@ -125,7 +127,7 @@ const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFi
 const oneOf = <T extends string>(v: unknown, all: readonly T[], fallback: T): T => (all.includes(v as T) ? (v as T) : fallback)
 
 const RESULTS = ['works', 'broken', 'waits', 'skipped', 'couldnt'] as const
-const WHYS = ['read_in_code', 'not_tested', 'waits_on_you', 'couldnt_run', 'code_not_run'] as const
+const WHYS = ['read_in_code', 'not_tested', 'waits_on_you', 'couldnt_run', 'skipped', 'code_not_run'] as const
 
 function toExchange(v: unknown): Exchange | null {
   const o = obj(v)
@@ -201,15 +203,17 @@ function toRow(v: unknown, group: 'working' | 'broken'): PageRow | null {
 }
 
 /** A line of "Never seen running". One that is a finding read only in the code is not: it is Findings' (or Decisions'),
- * and the page leaves it out even if an engine sends it (the person's decision, 2026-12-19). */
+ * and the page leaves it out even if an engine sends it (the person's decision, 2026-12-19). A walkthrough item whose
+ * own words state a defect (`fault`) is, listed first. */
 function toUnseen(v: unknown): PageUnseen | null {
   const o = obj(v)
   const key = str(o.key)
   const title = str(o.title)
-  if (!key || !title || o.fault === true || str(o.finding)) return null
+  if (!key || !title || str(o.finding)) return null
   return {
     key, title,
     why: oneOf(o.why, WHYS, 'not_tested'),
+    fault: o.fault === true,
     items: strs(o.items),
     refs: strs(o.refs),
     action: oneOf(o.action, ['show', 'retest', 'step'] as const, null as never) ?? null,
@@ -252,6 +256,7 @@ export function toPage(raw: unknown): Page | null {
   const working = unique(arr(o.working).map((x) => toRow(x, 'working')).filter(seenRow))
   const broken = unique(arr(o.broken).map((x) => toRow(x, 'broken')).filter(seenRow))
   const unseen = unique(arr(obj(o.unseen).items).map(toUnseen).filter((x): x is PageUnseen => x !== null))
+    .sort((a, b) => Number(b.fault) - Number(a.fault))
   const un = obj(o.unchanged)
   const unchangedItems = strs(un.items).filter((id) => observations[id])
   const act = obj(o.action)
@@ -379,8 +384,15 @@ export const UNSEEN_TAG: Record<UnseenWhy, string> = {
   not_tested: 'No test ran it',
   waits_on_you: 'Waits on your step',
   couldnt_run: "Couldn't run",
+  skipped: 'You skipped it',
   code_not_run: 'Changed code no test ran'
 }
+
+/** The tag of a never-seen line whose own description states a defect, in place of why it was not seen. */
+export const FAULT_TAG = 'Described as broken'
+
+/** A never-seen line's tag. */
+export const unseenTag = (u: Pick<PageUnseen, 'why' | 'fault'>): string => (u.fault ? FAULT_TAG : UNSEEN_TAG[u.why])
 
 // ------------------------------------------------------------------------------------------------ changed since you looked
 

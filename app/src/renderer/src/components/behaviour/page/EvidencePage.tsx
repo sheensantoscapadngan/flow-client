@@ -11,7 +11,7 @@
 // no counter.
 import { ChevronRight, Play } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { changedSinceLook, lookHash, lookKey, pageItems, strip, unchangedLine, UNSEEN_TAG, type Page, type PageFrame, type PageGroup, type PageRow } from '../../../../../shared/page'
+import { changedSinceLook, lookHash, lookKey, pageItems, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow } from '../../../../../shared/page'
 import { displayText } from '../../../../../shared/display'
 import type { CardRecord } from '../../../../../shared/record'
 import { cn } from '../../../ui/cn'
@@ -176,7 +176,7 @@ function NeverSeen({ page, open, onOpen }: { page: Page; open: string | null; on
               <button type="button" onClick={() => onOpen(u.key)} data-testid="page-item" data-key={u.key} data-open={open === u.key || undefined}
                 className={cn('flex w-full min-w-0 cursor-pointer items-baseline gap-2 rounded-md px-1.5 py-1 text-left text-[13px] outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60', open === u.key && 'bg-hover')}>
                 <span className="min-w-0 flex-1" data-testid="item-title">{displayText(u.title)}</span>
-                <span className={cn('flex-none rounded-full px-2 text-[11px] leading-5', u.why === 'waits_on_you' ? 'bg-needs-soft text-needs' : 'bg-surface-2 text-muted')} data-testid="unseen-tag">{UNSEEN_TAG[u.why]}</span>
+                <span className={cn('flex-none rounded-full px-2 text-[11px] leading-5', u.fault ? 'bg-failed-soft text-failed' : u.why === 'waits_on_you' ? 'bg-needs-soft text-needs' : 'bg-surface-2 text-muted')} data-testid="unseen-tag" data-fault={u.fault || undefined}>{unseenTag(u)}</span>
               </button>
             </li>
           ))}

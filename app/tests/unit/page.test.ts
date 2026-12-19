@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { changedSinceLook, claimedFindings, lookHash, lookKey, pageItems, pageOf, stepItem, strip, toPage, unchangedLine, type Page } from '../../src/shared/page'
+import { changedSinceLook, claimedFindings, lookHash, lookKey, pageItems, pageOf, stepItem, strip, toPage, unchangedLine, unseenTag, type Page } from '../../src/shared/page'
 import { findingsModel } from '../../src/shared/findings'
 import { buildFindings } from '../../src/shared/rungate'
 import type { TaskStatus } from '../../src/shared/types'
@@ -57,6 +57,17 @@ describe('reading the page', () => {
   it('leaves out a finding only read in the code, even when an engine lists it as never seen', () => {
     const p = toPage({ ...raw, unseen: { count: 2, items: [...raw.unseen.items, { key: 'f', title: 'A search for % matches every order', why: 'read_in_code', fault: true, finding: 'SEC-2@7d41b0' }] } })!
     expect(p.unseen.map((u) => u.key)).not.toContain('f')
+  })
+
+  it('lists first a line whose own description states a defect, and reads a test you skipped', () => {
+    const p = toPage({ ...raw, unseen: { count: 5, items: [...raw.unseen.items,
+      { key: 'item:R4', title: 'Older stays on the last page', why: 'read_in_code', fault: true, finding: null },
+      { key: 'scenario:T6', title: 'Searching by an order number', why: 'skipped', action: null }] } })!
+    expect(p.unseen[0]).toMatchObject({ key: 'item:R4', fault: true })
+    expect(unseenTag(p.unseen[0])).toBe('Described as broken')
+    const skipped = p.unseen.find((u) => u.key === 'scenario:T6')!
+    expect(unseenTag(skipped)).toBe('You skipped it')
+    expect(strip(p).find((x) => x.group === 'unseen')?.count).toBe(p.unseen.length)
   })
 
   it('reads the page from a card status, and none from one without it', () => {

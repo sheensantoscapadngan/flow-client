@@ -8,7 +8,7 @@ import { Play } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
-import { rowObservations, rowVideo, stepItem, UNSEEN_TAG, type Page, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
+import { rowObservations, rowVideo, stepItem, unseenTag, type Page, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
 import type { CardRecord } from '../../../../../shared/record'
 import { fileUrl } from '../../../api'
 import { Badge, type Tone } from '../../../ui/badge'
@@ -231,8 +231,8 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
   const showable = !ended && proof?.setup.built !== false && u.action === 'show' && u.items[0] && proof?.show
   return (
     <div className="flex flex-col gap-2" data-testid="pane-unseen" data-why={u.why}>
-      <div><Badge tone={u.why === 'waits_on_you' ? 'needs' : 'neutral'}>{UNSEEN_TAG[u.why]}</Badge></div>
-      <p className="m-0 text-[13px] text-muted">{UNSEEN_WHY[u.why]}</p>
+      <div><Badge tone={u.fault ? 'failed' : u.why === 'waits_on_you' ? 'needs' : 'neutral'}>{unseenTag(u)}</Badge></div>
+      <p className="m-0 text-[13px] text-muted">{u.fault ? FAULT_WHY : UNSEEN_WHY[u.why]}</p>
       <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions">
         {showable && <ShowItSlot id={u.items[0]} fails={false} show={proof!.show} />}
         {retest && u.scenario && u.why !== 'waits_on_you' && <RetestLink retest={retest} ids={[u.scenario]} />}
@@ -248,10 +248,13 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
 }
 
 /** Why it was never seen running, in a sentence, under its tag. */
+const FAULT_WHY = "The description of the change says this doesn't work as it should, and no test has shown it yet."
+
 const UNSEEN_WHY: Record<PageUnseen['why'], string> = {
   read_in_code: 'The change says it, and the code was read, but no test or person saw it happen.',
   not_tested: 'No test went through it, so nobody has seen it happen.',
   waits_on_you: 'A test needs a step only you can do before it can show this.',
   couldnt_run: "A test tried, but couldn't run it.",
+  skipped: 'You skipped this test, so nobody has seen it happen.',
   code_not_run: 'This part of the code changed, and no test went through it.'
 }

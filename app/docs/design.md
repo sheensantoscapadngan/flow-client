@@ -6244,11 +6244,11 @@ the card in about 10 ms with no read; the board polls only as a safety net and s
 ## 47. Behaviour shows what was seen (0.5.0)
 
 When the record carries `page` (the engine builds it from the test pass and what the person saw; shape in
-`docs/shapes-record.md`), Behaviour is the evidence-led page (`components/behaviour/page/EvidencePage.tsx`); without
+`docs/shapes-page.md`), Behaviour is the evidence-led page (`components/behaviour/page/EvidencePage.tsx`); without
 it, Behaviour is the view of sections 28 to 32, unchanged. `shared/page.ts` `toPage` reads it tolerantly: an unknown
 `v` is no page, a row without a key or a title, an observation of an unknown result, a frame with nothing to draw or a
-path outside the card, and an unseen item that is a fault or a finding are left out; counts come from what is left, so
-the strip always equals the groups.
+path outside the card, and an unseen item that is a finding are left out (an item whose own description states a
+defect is listed first, "Described as broken"); counts come from what is left, so the strip always equals the groups.
 
 - **Only what was seen.** A sentence for what the change does; one strip of counts ("4 seen working · 1 doesn't work ·
   3 never seen running · nothing else changed (2 checks)"), each scrolling to its group; the change in action as its
