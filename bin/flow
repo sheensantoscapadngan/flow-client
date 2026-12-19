@@ -19888,6 +19888,12 @@ def plain_lib():
     return flowplain
 
 
+def page_lib():
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowpage
+    return flowpage
+
+
 def report_scenarios(t):
     """The last test pass's scenarios, as its report gives them; none without one."""
     try:
@@ -19900,7 +19906,8 @@ def report_scenarios(t):
 def plain_later(t):
     """After a test pass, or a rebuilt walkthrough: `flow record --plain` in the background, only when a test said
     what it saw in shorthand that has no plain words kept yet (a cheap read of the report, no model call)."""
-    if not CONFIG.get("plain_words", True) or not plain_lib().todo(t.dir, report_scenarios(t)):
+    if not CONFIG.get("plain_words", True) or not (plain_lib().todo(t.dir, report_scenarios(t))
+                                                   or page_lib().pending(t.dir)):
         return
     logs = t.p("logs")
     logs.mkdir(exist_ok=True)
@@ -19914,41 +19921,111 @@ def record_plain(t):
     """`flow record --plain`: each test of the last pass that said what it saw only in shorthand (lib/flowplain.py) is
     said again in plain words by one cheap Claude pass (skills/plain-words), BATCH at a time, and kept in the task
     folder per scenario as it was reported, so it is never asked again; the record shows them as what the test saw,
-    with the test's own words under Details. A pass that fails leaves the evidence as the test wrote it. Returns how
-    many it put into plain words."""
+    with the test's own words under Details. The same pass writes the evidence page's captions (lib/flowpage.py,
+    app/docs/shapes-page.md): each slot the page has no words for, by the id it was given, kept per input; then, when
+    failures the links leave apart may be one problem, the fold pass (skills/same-finding, problems mode) says which
+    are, and the titles of the problems it folded are asked last. A pass that fails leaves the evidence as the test
+    wrote it. Returns how many tests it put into plain words."""
     fp = plain_lib()
     with open(str(t.dir / ".plain.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         scenarios = report_scenarios(t)
         todo = fp.todo(t.dir, scenarios)
-        found = {}
-        if todo:
-            folder = t.p("record-checks")
-            folder.mkdir(exist_ok=True)
-            try:
-                about = tickets().card_title(t.state, t.dir) if t.state else None
-            except Exception:  # the change's title only helps the words name their subject
-                about = None
-            given = fp.plain_input(todo, about)
-            source, out = folder / "plain.json", folder / "plain.md"
-            source.write_text(json.dumps(given, indent=1) + "\n")
-            if out.exists():
-                out.unlink()
-            body = ("Say what each test saw in plain words, following the skill. The tests: %s. Your final message "
-                    "ends with the JSON block." % source)
-            # Named after the conflict check, so it runs on that cheap model setting unless the settings name its own.
-            proc, log = claude_exec(t, "check-decision-plain", unattended_prompt(t, "plain-words", body), out,
-                                    extra=READ_ONLY_PASS)
-            wait_all([(proc, log)])
-            keys = {str(sc["id"]): fp.key(sc) for sc in todo}
-            try:
-                if proc.returncode != 0 or not out.exists():
-                    raise FlowError("the plain-words pass failed; see %s" % log)
-                found = {keys[i]: words for i, words in fp.parse(agent_json(out), given).items()}
-            except (FlowError, fp.PlainError) as e:
-                print("note: the tests' words stay as the test pass wrote them: %s" % e, file=sys.stderr)
+        try:
+            about = tickets().card_title(t.state, t.dir) if t.state else None
+        except Exception:  # the change's title only helps the words name their subject
+            about = None
+        asks = page_asks(t)
+        found = caption_pass(t, todo, asks, about) if todo or any(asks.get(s) for s in ("captions", "problems",
+                                                                                          "parts")) else {}
         fp.keep(t.dir, found, {fp.key(sc) for sc in scenarios})
+        asks = page_asks(t)
+        if asks.get("groups"):
+            fold_pass(t, asks["groups"])
+            asks = page_asks(t)
+            if asks.get("problems"):
+                caption_pass(t, [], {"problems": asks["problems"]}, about)
     return len(found)
+
+
+def page_asks(t):
+    """The slots the evidence page has no words for yet ({slot: [{given}]}, lib/flowpage.py), from the record built
+    now; {} when it cannot be built."""
+    asks = {}
+    try:
+        status = status_json(t)
+        head = sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree), check=False).strip() or None
+        record_lib().build(t.dir, status, t.diff_hash(), head, rests=rests_ctx(t) if t.kind == "build" else None,
+                           asks=asks)
+    except Exception as e:  # noqa: BLE001 - the captions only add words; the page stands without them
+        print("note: the evidence page's captions were not asked for: %r" % e, file=sys.stderr)
+        return {}
+    return asks
+
+
+def caption_pass(t, todo, asks, about):
+    """One cheap Claude pass (skills/plain-words) for the tests' plain words (`todo`) and the page's empty slots
+    (`asks`, at most CAPTION_BATCH cases). Keeps the captions, and marks each slot asked so it is not asked again for
+    the same input; returns the plain words found, {scenario key: words}."""
+    fp = plain_lib()
+    folder = t.p("record-checks")
+    folder.mkdir(exist_ok=True)
+    asks = {s: list(v)[:fp.CAPTION_BATCH] for s, v in asks.items() if s != "groups" and v}
+    # The skill's lists: `cases` (the captions slot), `problems`, `parts`, and the one `headline`.
+    given = dict(fp.plain_input(todo, about), **{{"captions": "cases"}.get(s, s): [a["given"] for a in v]
+                                                  for s, v in asks.items() if s != "headline"})
+    if asks.get("headline"):
+        given["headline"] = asks["headline"][0]["given"]
+    source, out = folder / "plain.json", folder / "plain.md"
+    source.write_text(json.dumps(given, indent=1) + "\n")
+    if out.exists():
+        out.unlink()
+    body = ("Say what each test saw in plain words, and write the captions asked for, following the skill. The tests: "
+            "%s. Your final message ends with the JSON block." % source)
+    # Named after the conflict check, so it runs on that cheap model setting unless the settings name its own.
+    proc, log = claude_exec(t, "check-decision-plain", unattended_prompt(t, "plain-words", body), out,
+                            extra=READ_ONLY_PASS)
+    wait_all([(proc, log)])
+    keys = {str(sc["id"]): fp.key(sc) for sc in todo}
+    found = {}
+    try:
+        if proc.returncode != 0 or not out.exists():
+            raise FlowError("the plain-words pass failed; see %s" % log)
+        answer = agent_json(out)
+        if asks:
+            fp.keep_captions(t.dir, fp.parse_captions(answer, asks),
+                             {s: [fp.slot_key(s, a["given"]) for a in v] for s, v in asks.items()})
+        if todo:
+            found = {keys[i]: words for i, words in fp.parse(answer, given).items()}
+    except (FlowError, fp.PlainError) as e:
+        print("note: the tests' words stay as the test pass wrote them: %s" % e, file=sys.stderr)
+    return found
+
+
+def fold_pass(t, asks):
+    """The fold pass (skills/same-finding, problems mode): for failures the links and the cause's place leave apart,
+    which one fix would make go away together. Keeps its groups per input, and marks an input asked when it answers
+    none."""
+    fp = plain_lib()
+    folder = t.p("record-checks")
+    folder.mkdir(exist_ok=True)
+    for ask in asks[:1]:
+        source, out = folder / "problems.json", folder / "problems.md"
+        source.write_text(json.dumps(dict(ask["given"], mode="problems"), indent=1) + "\n")
+        if out.exists():
+            out.unlink()
+        body = ("Problems mode: say which failures are one problem, following the skill. The failures: %s. Your final "
+                "message ends with the groups' JSON block." % source)
+        proc, log = claude_exec(t, "check-decision-same-as", unattended_prompt(t, "same-finding", body), out,
+                                extra=READ_ONLY_PASS)
+        wait_all([(proc, log)])
+        try:
+            if proc.returncode != 0 or not out.exists():
+                raise FlowError("the fold pass failed; see %s" % log)
+            key = fp.slot_key("groups", ask["given"])
+            fp.keep_captions(t.dir, {"groups": {key: fp.parse_groups(agent_json(out), ask)}}, {"groups": [key]})
+        except (FlowError, fp.PlainError) as e:
+            print("note: the failures stay apart: %s" % e, file=sys.stderr)
 
 
 def same_as_later(t):

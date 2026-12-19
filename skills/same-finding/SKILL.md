@@ -1,6 +1,6 @@
 ---
 name: same-finding
-description: Say which of a review's later findings (a follow-up round's, or ones that turned up after the review was posted) make the same point as a finding the reviewer already decided or posted, so the earlier decision stands and the person is not asked again. Unattended, cheap, and read-only. Used by flow after a test pass, a review, or a follow-up round on someone else's PR (`flow findings --same-as`).
+description: Say which of a review's later findings (a follow-up round's, or ones that turned up after the review was posted) make the same point as a finding the reviewer already decided or posted, so the earlier decision stands and the person is not asked again. Unattended, cheap, and read-only. Used by flow after a test pass, a review, or a follow-up round on someone else's PR (`flow findings --same-as`). In problems mode, says which failures a test saw are one problem, for the evidence page (`flow record --plain`).
 ---
 
 # Find later findings that restate earlier ones
@@ -45,3 +45,28 @@ End your final message with one JSON block and nothing after it:
 
 One entry per later finding: its `key` exactly as given, and `same_as`, the key of the earlier finding
 it restates (one from its `compare_with`), or null. `why` is one short sentence, for the log only.
+
+## Problems mode
+
+When your prompt says "Problems mode", the file holds failures a test saw, not findings, and you say
+which of them are one problem, so the person sees and decides each problem once. Flow has already put
+together the failures its links and the place of their cause show to be one; these are the ones left
+apart that share a test, a part of the product or a file.
+
+The file holds `members`: each failure with its `key`, its `caption` (what was seen), `what` should
+have held, and, when known, `cause` (the file and line where it likely comes from) and `fix`.
+
+The same idea of "the same" holds, put as one question: **if one fix would make both go away, they are
+one problem.** Two failures of one cause are one problem even when they show on different screens or
+through different tests. Two that only happen in the same place, or that two separate fixes would each
+settle, are not. When in doubt, they are not one problem: a missed fold costs the person one more row
+to read, a wrong one hides a problem under another's title.
+
+End your final message with one JSON block and nothing after it:
+
+```json
+{"groups": [["o:T4/c2", "o:T6/c2"]]}
+```
+
+Each group lists two or more member keys exactly as given, each key in one group at most. A failure
+that is a problem of its own is in no group. Give `{"groups": []}` when none are one.
