@@ -255,10 +255,10 @@ export function CommentSheet({ task, quote, onClose, onDrafted }: { task: string
             {done.draft ? (
               <>
                 <div className="rounded-[10px] border border-border bg-surface px-3 py-2.5 text-[13px] whitespace-pre-wrap" data-testid="comment-body">{done.draft.body}</div>
-                <p className="m-0 text-[12px] text-muted">Added to your findings as {done.point.id}. The comment is in the Comments tab, where you can edit it before anything goes up.</p>
+                <p className="m-0 text-[12px] text-muted">Added to your findings. The comment is in the Comments tab, where you can edit it before anything goes up.</p>
               </>
             ) : (
-              <p className="m-0 text-[13px]">Added to your findings as {done.point.id}. Flow writes the comment with your others, and you edit them before anything goes up.</p>
+              <p className="m-0 text-[13px]">Added to your findings. Flow writes the comment with your others, and you edit them before anything goes up.</p>
             )}
             <div><Button size="sm" variant="outline" onClick={onClose}>Done</Button></div>
           </div>

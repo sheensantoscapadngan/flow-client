@@ -260,7 +260,7 @@ test('on a review, a diagram\'s part offers Ask and Raise as finding, as a highl
   await sheet.getByTestId('comment-text').fill('Welcome should say what the first project is for.')
   await page.screenshot({ path: join(shots, 'diagram-review-raise-light.png') })
   await sheet.getByTestId('comment-send').click()
-  await expect(sheet.getByTestId('comment-done')).toContainText(/Added to your findings as D\d+/)
+  await expect(sheet.getByTestId('comment-done')).toContainText(/Added to your findings\. /)
   await page.keyboard.press('Escape')
   await expect(sheet).toBeHidden()
   await expect(full).toBeVisible()

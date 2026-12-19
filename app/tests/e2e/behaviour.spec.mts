@@ -697,7 +697,7 @@ test('Comment on it, on Findings, keeps a walkthrough point as your comment; a p
   const sheet = page.getByTestId('comment-sheet')
   await sheet.getByTestId('comment-send').click()
   await expect(sheet.getByTestId('comment-pending')).toBeVisible()
-  await expect(sheet.getByTestId('comment-done')).toContainText(/Added to your findings as D\d+/)
+  await expect(sheet.getByTestId('comment-done')).toContainText(/Added to your findings\. /)
   await expect(sheet.getByTestId('comment-anchor')).toHaveText('Comment on the PR as a whole')
   await page.keyboard.press('Escape')
 })
