@@ -10,6 +10,7 @@ import { countText, itemKey, itemLine, itemPage, mockTitle, observedText, type M
 import type { EvidenceProposal } from '../../../shared/draft'
 import { evidenceRequest, type EvidenceResult } from '../../../shared/record'
 import { flow, timeAgo, useRepeat } from '../api'
+import { ask as askFlow } from '../ask'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { usePublished } from './record/store'
@@ -182,7 +183,7 @@ function AddAsEvidence({ task, repo, text, page, line, onClose, onRecorded }: {
       if (!up.ok || !up.value) return fail('keep the screenshot', up.error)
       screenshot = up.value.id
     }
-    const r = await flow().addEvidence({ ...pre, screenshot })
+    const r = await askFlow<{ recorded?: boolean }>(task, 'record.evidence', { ...pre, screenshot })
     setBusy(false)
     if (!r.ok) return setError(couldnt('record it', r.error))
     if (r.value?.recorded === false) return setError("This version of flow can't record evidence yet.")
@@ -190,7 +191,7 @@ function AddAsEvidence({ task, repo, text, page, line, onClose, onRecorded }: {
   }
 
   return (
-    <form ref={form} className="flex flex-col gap-2 border-t border-border bg-surface-2 px-3 py-2.5" data-testid="mock-evidence-form"
+    <form ref={form} className="flex flex-col gap-2 border-t border-border bg-surface-2 px-3 py-2.5" data-testid="mock-evidence-form" data-intent-region=""
       onSubmit={(e) => (e.preventDefault(), void save())}
       // Esc in the form cancels it, and leaves the drawer open.
       onKeyDown={(e) => e.key === 'Escape' && !busy && (e.preventDefault(), onClose())}>
@@ -230,7 +231,7 @@ function AddAsEvidence({ task, repo, text, page, line, onClose, onRecorded }: {
           <button type="button" onClick={() => setEditing(true)} className="cursor-pointer text-[12px] text-faint hover:text-text" data-testid="mock-evidence-edit">Edit fields</button>
         )}
         <Button type="button" variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
-        <Button type="submit" variant="outline" size="sm" loading={busy} disabled={!behaviours.length || drafting} data-testid="mock-evidence-save">Record</Button>
+        <Button type="submit" variant="outline" size="sm" loading={busy} disabled={!behaviours.length || drafting} data-testid="mock-evidence-save" data-intent="record.evidence">Record</Button>
       </div>
     </form>
   )

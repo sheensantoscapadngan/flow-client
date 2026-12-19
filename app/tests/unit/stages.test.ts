@@ -149,7 +149,7 @@ describe('the Next panel', () => {
     expect(waiting.primary).toMatchObject({ kind: 'link', label: 'Open the pull request' })
     const comments = nextView(s, { comments: 3, merge: { ready: true, why: null } })
     expect(comments.state).toBe('needs_you')
-    expect(comments.says).toBe('3 new comments on your pull request.')
+    expect(comments.says).toBe('3 new review comments on your pull request.')
     expect(comments.primary).toMatchObject({ label: 'Address them', tab: 'decisions' })
     expect(nextView(s, { closed: 'merged' }).primary).toEqual({ kind: 'clean', label: 'Clean up' })
   })

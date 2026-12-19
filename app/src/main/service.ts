@@ -6,6 +6,8 @@ import type { TestingSettings } from '../shared/unblock'
 import type { ModelsPatch, ModelsView } from '../shared/models'
 import { runs, settleStops, summarize } from '../shared/logic'
 import { apiError, FLOW_BUSY } from '../shared/errors'
+import { onCard, type IntentAnswer, type IntentBody } from '../shared/intent'
+import { isReason } from '../shared/reasons'
 import { boardMemory, tileRead, tilesListed, tileUnread } from '../shared/steady'
 import { toBranches, toMyTickets, toRepoSearch, type Branches, type MyTickets, type RepoSearch } from '../shared/repos'
 import { toCardRepos } from '../shared/multi'
@@ -438,6 +440,39 @@ export class ServiceSource implements DataSource {
     const body = action === 'test' && opts.show?.length ? { show: opts.show } : action === 'test' && opts.only?.length ? { only: opts.only }
       : (action === 'change-new-card' || action === 'change-here') && opts.decision ? { decision: opts.decision } : {}
     await this.json(`${this.t(name)}/actions/${path}`, { method: 'POST', body: JSON.stringify(body) })
+  }
+
+  /** Whether this Flow has an owner to take intents (API level 21): unknown until the first one is sent. */
+  private intents: boolean | null = null
+
+  async intent(name: string, body: IntentBody): Promise<IntentAnswer | null> {
+    // The machine's own (the inbox, a new card) go by their own calls: nothing on a card waits for them.
+    if (this.intents === false || !onCard(body.kind)) return null
+    const r = await this.request(`${this.t(name)}/intents`, this.post(body))
+    const text = await r.text()
+    if (r.status === 404 && /no such endpoint/.test(text)) {
+      this.intents = false
+      return null
+    }
+    this.intents = true
+    if (r.ok) return JSON.parse(text) as IntentAnswer
+    // A refusal with its reason code ({error, reason, fields}): the app writes the sentence (shared/reasons.ts).
+    let j: { reason?: unknown; fields?: unknown } = {}
+    try {
+      j = JSON.parse(text)
+    } catch {
+      // plain text
+    }
+    if (isReason(j.reason)) return { id: body.id, state: 'failed', reason: { code: j.reason, fields: (j.fields as Record<string, unknown>) ?? {} } }
+    return { id: body.id, state: 'failed', error: apiError(r.status, text) }
+  }
+
+  async cancelIntent(name: string, id: string): Promise<IntentAnswer> {
+    return this.json<IntentAnswer>(`${this.t(name)}/intents/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  }
+
+  async stopEntry(name: string, entry: string, confirm: boolean) {
+    return this.json<unknown>(`${this.t(name)}/work/${encodeURIComponent(entry)}/stop`, this.post(confirm ? { confirm: true } : {}))
   }
 
   // The Behaviour view (design.md section 17): Update, Comment on this, and code the diff leaves out.

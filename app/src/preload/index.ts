@@ -31,6 +31,7 @@ import type { DeleteCheck, MergeMethod, MergeReadiness } from '../shared/done'
 import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '../shared/address'
 import type { SavedLogin, SavedLogins } from '../shared/test-logins'
 import type { SupportSaved } from '../shared/support'
+import type { IntentAnswer, IntentBody } from '../shared/intent'
 import type { TermInfo, TermWhere } from '../shared/terminal'
 import type { ActionName, ActionOptions, BatchDecision, CardRequest, DecisionChoice, ReviewRequest, WaitingPr, FlowEvent, LiveFrame, LiveInput, LiveStatus, MachineInfo, PrAddition, OwnFinding, StreamLine, TaskStatus, TaskSummary } from '../shared/types'
 
@@ -132,6 +133,10 @@ const api = {
   testing: (machine: string | null): Promise<Result & { value?: TestingSettings | null }> => ipcRenderer.invoke('testing', machine),
   setTesting: (machine: string | null, patch: TestingSettings): Promise<Result & { value?: TestingSettings | null }> => ipcRenderer.invoke('set-testing', machine, patch),
   action: (name: string, action: ActionName, opts?: ActionOptions): Promise<Result> => ipcRenderer.invoke('action', name, action, opts),
+  /** One click as an intent (main/intents.ts): answered done, started, saved, not needed or failed; never throws. */
+  intent: (name: string, body: IntentBody): Promise<IntentAnswer> => ipcRenderer.invoke('intent', name, body),
+  cancelIntent: (name: string, id: string): Promise<Result & { value?: IntentAnswer }> => ipcRenderer.invoke('cancel-intent', name, id),
+  stopEntry: (name: string, entry: string, confirm = false): Promise<Result> => ipcRenderer.invoke('stop-entry', name, entry, confirm),
   /** "Fix it": the fix recorded (with a finding's key), made, checked, and the run resumed, as one stream. */
   fix: (name: string, key: string | null, onLine: (l: StreamLine) => void, opts?: FixOptions): Promise<Result> =>
     streamed((id) => ipcRenderer.invoke('fix', id, name, key, opts), onLine),

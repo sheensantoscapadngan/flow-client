@@ -6,11 +6,13 @@ import { canReopen, endOffer, endWords, isDone, METHOD_LABEL, progressOf, stepWo
 import { summarize } from '../../../shared/logic'
 import type { StreamLine, TaskStatus, TaskSummary } from '../../../shared/types'
 import { flow, timeAgo } from '../api'
+import { useIntent } from '../intent'
+import { plainError } from '../../../shared/errors'
 import { Button } from '../ui/button'
 import { Dot } from '../ui/badge'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
-import type { Toast } from '../starting'
+import type { Toast } from '../intent'
 import type { MenuItem } from '../ui/menu'
 import type { RecordSummary } from '../../../shared/record'
 
@@ -42,19 +44,18 @@ export function EndStrip({ t, stale, onChanged, toast }: { t: Ending; stale?: bo
   const offer = endOffer(t)
   const { ready } = useReadiness(t.name, offer.kind === 'open')
   const [dialog, setDialog] = useState<'merge' | 'done' | 'force' | null>(null)
-  const [reopening, setReopening] = useState(false)
+  const { run, all } = useIntent(t.name, toast)
+  const reopening = all.some((v) => v.kind === 'done.reopen' && v.phase === 'pending')
   const review = t.kind === 'review'
   const mergeable = Boolean(ready?.ready && (!review || ready.canMerge))
   if (offer.kind === 'none' || (offer.kind === 'open' && !mergeable)) return null
   const done = t.done
-  const reopen = async () => {
-    setReopening(true)
-    const r = await flow().reopen(t.name)
-    setReopening(false)
-    if (!r.ok) return toast(r.error ?? 'Flow did not reopen it.', 'error')
+  // Says Reopening at once; a failure says why with Try again (the toast).
+  const reopen = () => run('done.reopen', {}, { onAnswer: (a) => {
+    if (a.state === 'failed') return
     toast('Reopened. Its worktree comes back when you start work.', 'info')
     onChanged()
-  }
+  } })
   let words: React.ReactNode = null
   let actions: React.ReactNode = null
   if (offer.kind === 'done' && done) {
@@ -68,7 +69,7 @@ export function EndStrip({ t, stale, onChanged, toast }: { t: Ending; stale?: bo
       <>
         {done.state === 'failed' && <Button size="sm" onClick={() => setDialog('done')} data-testid="done-retry">Try again</Button>}
         {done.kept && done.canForce && <Button size="sm" onClick={() => setDialog('force')} data-testid="done-force">Delete anyway</Button>}
-        {canReopen(t) && <Button variant="ghost" size="sm" loading={reopening} onClick={() => void reopen()} data-testid="done-reopen">Reopen</Button>}
+        {canReopen(t) && <Button variant="ghost" size="sm" loading={reopening} onClick={() => !reopening && void reopen()} data-testid="done-reopen" data-intent="done.reopen">Reopen</Button>}
       </>
     )
   } else if (offer.kind === 'closed') {
@@ -178,7 +179,7 @@ export function FinishDialog({ t, mode, onClose, onFinished, toast }: {
     onFinished()
     if (!r.ok || failure) {
       setRun(null)
-      setError(r.error ?? failure)
+      setError(plainError(r.error ?? failure))
       return
     }
     const d = finished as DoneView | null
@@ -192,7 +193,7 @@ export function FinishDialog({ t, mode, onClose, onFinished, toast }: {
   const what = 'Flow then removes its worktree, its branch, its stack and data, and test files. The record stays: behaviours, decisions, findings, the walkthrough, the chat and the evidence.'
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !run && onClose()}>
-      <div role="alertdialog" aria-label={title} className="dialog w-[460px] max-w-[calc(100vw-32px)]" data-testid="finish-dialog" data-mode={merging ? 'merge' : mode}>
+      <div role="alertdialog" aria-label={title} className="dialog w-[460px] max-w-[calc(100vw-32px)]" data-testid="finish-dialog" data-mode={merging ? 'merge' : mode} data-intent-region="">
         <h2 className="m-0 text-[15px] font-semibold">{title}</h2>
         <div className="flex flex-col gap-2 text-[13px] text-muted">
           {mode === 'force' ? (
@@ -241,7 +242,8 @@ export function FinishDialog({ t, mode, onClose, onFinished, toast }: {
         </div>
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose} disabled={Boolean(run)}>{error ? 'Close' : 'Cancel'}</Button>
-          <Button variant="default" autoFocus loading={Boolean(run)} disabled={checking} onClick={() => void go()} data-testid="finish-ok">
+          <Button variant="default" autoFocus loading={Boolean(run)} disabled={checking} title={checking ? 'Checking whether it can merge first' : undefined}
+            onClick={() => !run && void go()} data-testid="finish-ok" data-intent={merging ? 'done.merge' : 'done.mark'}>
             {mode === 'force' ? 'Delete anyway' : merging ? 'Merge' : 'Mark done'}
           </Button>
         </div>

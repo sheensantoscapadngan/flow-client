@@ -94,8 +94,8 @@ describe('Reviewers said', () => {
 
   it('reads what Flow handled alone, why the rest need you, and its round', () => {
     const flowFix = { decision: 'fix', status: 'applied', note: 'Flow decided alone: change 1', by: 'flow' }
-    const v = toAddress(raw([thread(1, { decision: flowFix }), thread(2, { needs_you: 'Goes against your decision to keep the old name' }),
-      thread(3, { decision: { decision: 'reply', note: 'decided in the app' } }), thread(4, { decision: { decision: 'skip', by: 'someone' } })],
+    const v = toAddress(raw([thread(1, { decision: flowFix, reply: 'Done.' }), thread(2, { needs_you: 'Goes against your decision to keep the old name' }),
+      thread(3, { decision: { decision: 'reply', note: 'decided in the app' }, reply: 'It stays.' }), thread(4, { decision: { decision: 'skip', by: 'someone' } })],
     { auto: { status: 'done', running: false, reason: null, finished: '2026-12-15T10:00:00Z' } }))
     expect(v.threads[0].decision).toMatchObject({ by: 'flow' })
     expect(v.threads[1].needsYou).toBe('Goes against your decision to keep the old name')
@@ -103,7 +103,9 @@ describe('Reviewers said', () => {
     expect(v.threads[3].decision?.by).toBeNull()
     expect(handledByFlow(v).map((g) => g.lead.key)).toEqual(['PRRT_1-100'])
     expect(autoLine(v)).toBe('Handled 1 · 1 needs you')
-    expect(autoLine(toAddress(raw([thread(1, { decision: flowFix })], { auto: { status: 'done', running: false } })))).toBe('Handled 1 · 0 need you')
+    expect(autoLine(toAddress(raw([thread(1, { decision: flowFix, reply: 'Done.' })], { auto: { status: 'done', running: false } })))).toBe('Handled 1 · 0 need you')
+    // Decided with no words to post: nothing would go up for it, so it needs the person.
+    expect(autoLine(toAddress(raw([thread(1, { decision: flowFix })], { auto: { status: 'done', running: false } })))).toBe('Handled 1 · 1 needs you')
   })
 
   it('says the round\'s step while it runs, and nothing before the first round', () => {

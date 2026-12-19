@@ -224,17 +224,16 @@ export class DemoChats {
   }
 
   /**
-   * Starts a turn on one of a card's chats: refused while another turn that can edit runs on the card (after
-   * approval on a build card); otherwise the chat is titled by its first message and marked running.
+   * Starts a turn on one of a card's chats: the chat is titled by its first message and marked running. Another chat
+   * working on the card never refuses it.
    */
   begin(task: string, session: string, message: string, edits: boolean): () => void {
     const id = session.slice('chat:'.length)
     const c = (this.cards.get(task) ?? []).find((x) => x.id === id)
     if (!c) throw new Error(`no chat ${id} on ${task}`)
     if (c.closed) throw new Error('this chat is closed; reopen it to keep talking')
-    const other = this.editing.get(task)
-    if (edits && other && other !== session) throw new Error('another chat on this change is working; try again when it finishes')
-    if (edits) this.editing.set(task, session)
+    // Never refused while another chat works: each takes its turn on the code (the engine saves it until it is free).
+    if (edits && !this.editing.get(task)) this.editing.set(task, session)
     if (!c.turns && c.title === NEW_CHAT_TITLE) c.title = titleFrom(message)
     c.running = true
     // A turn that may edit gives the chat Done discussing (bin/flow chat_turn `edits`).
@@ -296,7 +295,7 @@ export class DemoChats {
   repoSet(id: string, op: 'rename' | 'close' | 'reopen' | 'delete', title?: string): RepoChat | null {
     const c = this.repo(id)
     if (op === 'delete') {
-      if (c.running) throw new Error('a turn is running in this chat; stop it first')
+      // Deleting a chat ends its turn, if one runs.
       this.repos.delete(id)
       return null
     }

@@ -18,6 +18,7 @@ import {
 import type { LiveFrame, LiveStatus, TaskStatus } from '../../../shared/types'
 import { startsByItself, TRY_TITLE } from '../../../shared/tryit'
 import { flow } from '../api'
+import { ask as askFlow } from '../ask'
 import { useResource } from '../resource'
 import { appState, appStreaming } from '../resources'
 import { startPoll, windowShown } from '../../../shared/poll'
@@ -635,7 +636,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
    * is done with, so Flow's own test runs can use the browser again (design.md section 41). */
   const closeTab = (id: number) => {
     const t = tabs.find((x) => x.id === id)
-    if (t?.kind === 'replay') void flow().replay.stop(task, false).then(() => loadReplays(task)).catch(() => {})
+    if (t?.kind === 'replay') void askFlow(task, 'replay.stop', { take_over: false }).then(() => loadReplays(task)).catch(() => {})
     close(id)
   }
 

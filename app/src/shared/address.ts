@@ -208,6 +208,11 @@ export function groupsOf(v: AddressView): ThreadGroup[] {
 export const threadsOf = (g: ThreadGroup) => [g.lead, ...g.also]
 export const decided = (g: ThreadGroup) => threadsOf(g).every((t) => t.decision)
 
+/** A thread decided as a fix or a reply whose reply has no words: nothing would go up for it, so it needs the person
+ * (group 2 item 5). */
+export const replyMissing = (t: ReviewThread): boolean =>
+  Boolean(t.decision && t.decision.decision !== 'skip' && !t.reply?.trim() && !t.posted)
+
 /**
  * "3 comments from lead and sam", or "4 comments in 3 threads from lead, sam and lint-bot" once Claude finds comments
  * asking the same thing. Comments are what the board's tile counts (GitHub's, before anything is grouped); threads are
@@ -234,7 +239,7 @@ export function autoLine(v: AddressView): string | null {
   const a = v.auto
   if (!a) return null
   if (a.running) return AUTO_STEP[a.status] ?? 'Flow is handling the comments'
-  const need = groupsOf(v).filter((g) => !decided(g)).length
+  const need = groupsOf(v).filter((g) => !decided(g) || threadsOf(g).some(replyMissing)).length
   return `Handled ${handledByFlow(v).length} · ${need} need${need === 1 ? 's' : ''} you`
 }
 

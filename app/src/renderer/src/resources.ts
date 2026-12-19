@@ -13,8 +13,10 @@ import { flow } from './api'
 export const STATUS_MS = 1500
 
 /** A card's status, as shown: a part the engine could not build this time is carried over (shared/steady.ts). Up to
- * twenty cards kept (a status can be 300 KB). */
-export const taskStatus = createResource<TaskStatus>({ load: (name) => flow().task(name), settle: steadyStatus, max: 20 })
+ * twenty cards kept (a status can be 300 KB). A click's overlay (renderer/src/intent.ts) goes once the owner lists its
+ * id as applied, and a status older than the one shown (its owner's `rev`) is ignored. */
+export const taskStatus = createResource<TaskStatus>({ load: (name) => flow().task(name), settle: steadyStatus, max: 20,
+  confirmed: (s) => (Array.isArray(s.applied) ? s.applied : []), revOf: (s) => (typeof s.rev === 'number' ? s.rev : undefined) })
 
 /** A card's walkthrough and plan files, read again when what makes them worth reading moves (the `version`). */
 export const walkthrough = createResource<BehaviourRead, { walkthrough: boolean; plan: boolean }>({

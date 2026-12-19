@@ -13,7 +13,9 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { claudeDriving, SOFTWARE_KINDS, toggleDot, type AppState, type PaneLayout, type SoftwareKind } from '../../../shared/browser'
 import { paneControl, startsOnTry, toTryLine, TRY_TITLE, tryButton, trySuggestions, type TryAsk } from '../../../shared/tryit'
 import type { TaskStatus } from '../../../shared/types'
+import { plainError } from '../../../shared/errors'
 import { flow } from '../api'
+import { ask as askFlow } from '../ask'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { MocksDrawer, useMocks } from './Mocks'
@@ -178,7 +180,7 @@ async function run(task: string, ask: TryAsk) {
   flush()
   if (log) s.logRunning = false
   else s.running = false
-  if (!res.ok) update({ error: res.error ?? 'Flow did not answer.' })
+  if (!res.ok) update({ error: res.error ? plainError(res.error) : 'Flow did not answer.' })
   else emit(s)
 }
 
@@ -268,6 +270,15 @@ function Terminal({ task, suggestions, hint, placeholder = 'Type a command', sen
   const snap = useStore(task)
   const [input, setInput] = useState('')
   const [back, setBack] = useState<number | null>(null)
+  // Stop shows at once; the command's last line says how it ended.
+  const [stopping, setStopping] = useState(false)
+  useEffect(() => {
+    if (!snap.running) setStopping(false)
+  }, [snap.running])
+  const stop = () => {
+    setStopping(true)
+    void askFlow(task, 'try.stop', {}).then((r) => !r.ok && setStopping(false))
+  }
   const box = useRef<HTMLInputElement>(null)
   const follow = useFollow(snap.runs)
   const history = snap.runs.map((r) => r.command)
@@ -280,7 +291,7 @@ function Terminal({ task, suggestions, hint, placeholder = 'Type a command', sen
     box.current?.focus()
   }
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-testid="try-terminal">
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="try-terminal" data-intent-region="">
       <div ref={follow.ref} onScroll={follow.onScroll} className="min-h-0 flex-1 overflow-y-auto bg-bg px-3 py-2 font-mono text-[12px] leading-[18px]">
         {!snap.runs.length && <p className="m-0 font-sans text-[12px] text-muted">{hint}</p>}
         <div className="flex flex-col gap-2">{snap.runs.map((r) => <RunBlock key={r.id} r={r} />)}</div>
@@ -309,7 +320,7 @@ function Terminal({ task, suggestions, hint, placeholder = 'Type a command', sen
           className="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-text outline-none placeholder:text-faint disabled:opacity-60"
           data-testid="try-input" />
         {snap.running ? (
-          <Button variant="outline" size="sm" onClick={() => void flow().tryStop(task)} data-testid="try-stop"><Square />Stop</Button>
+          <Button variant="outline" size="sm" loading={stopping} onClick={() => !stopping && stop()} data-testid="try-stop" data-intent="try.stop"><Square />{stopping ? 'Stopping…' : 'Stop'}</Button>
         ) : (
           <Button variant="ghost" size="sm" type="submit" disabled={!input.trim()} aria-label="Run" data-testid="try-run-button"><CornerDownLeft />Run</Button>
         )}

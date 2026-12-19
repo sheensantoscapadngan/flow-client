@@ -12,9 +12,10 @@ import {
   draftWork,
   fillBlobLinks,
   redraftWhy,
+  toCommentsPosted,
   type ReviewView
 } from '../../../shared/review'
-import { replyToPost, reviewConversations, reviewSince, roundLine, type Conversation } from '../../../shared/rounds'
+import { replyToPost, reviewConversations, reviewSince, roundLine, type Conversation, type RoundReply } from '../../../shared/rounds'
 import { ThreadStateBadge, Turns } from './Conversation'
 import type { Draft, TaskStatus } from '../../../shared/types'
 import { fileUrl, flow } from '../api'
@@ -26,13 +27,13 @@ import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { Banner, EmptyState } from '../ui/feedback'
-import { couldnt } from '../../../shared/errors'
 import { displayTitle } from '../../../shared/display'
 import { openGithub } from './PrChip'
 import { LiveLine, ProgressBar, useNow } from './Progress'
 import { active, latestAction, whenWords } from '../../../shared/progress'
 
-import type { Toast } from '../starting'
+import type { Toast } from '../intent'
+import { useIntent } from '../intent'
 
 
 // ------------------------------------------------------------------------------------------------ read
@@ -55,62 +56,67 @@ export function OverviewPanel({ s, proof = null }: { s: TaskStatus; v?: ReviewVi
 /** A draft by the decision ids it covers, as a post names it. */
 export const draftKey = (d: Pick<Draft, 'ids'>) => [...d.ids].sort().join(',')
 
-/** One Post on a comment or a reply: its spinner the moment it is pressed, then why it did not go up, said on it. */
-type PostState = { busy: true } | { busy: false; error: string }
+/** One Post on a comment or a reply: going up from the moment it is pressed (its request, intent.ts), then why it did
+ * not go up, said on it, with Try again. */
+type PostState = { busy: true } | { busy: false; error: string; retry: () => void }
 
 export interface Posting {
   /** By draft (draftKey) or thread (`reply:<id>`). */
   state: Record<string, PostState>
-  /** One post at a time: the others wait while one goes up. */
+  /** A post is going up (Comment on all clear defects waits for it before posting its own together). */
   busy: boolean
   /** The drafted comments posted from here, each with the review it went up in, before the status says so. */
   posted: Record<string, string | null>
-  /** Posts these drafted comments at once, as one review on the PR; answers why not, or null. */
-  postDrafts: (drafts: Draft[], key?: string) => Promise<string | null>
-  /** Runs one reply's post under `key`; `go` answers why not, or null. */
-  run: (key: string, go: () => Promise<string | null>) => Promise<string | null>
+  /** Posts these drafted comments at once, as one review on the PR, under `key` (a failure is said there). */
+  postDrafts: (drafts: Draft[], key?: string) => void
+  /** Posts one reply on a thread after a round (or none: Don't reply), under `reply:<id>`. */
+  postReply: (key: string, reply: RoundReply) => void
   /** A Flow too old to post one comment by itself (on another machine) posts every draft together: the drafts it
    * would post, while the person is asked. */
   all: Draft[] | null
   setAll: (d: Draft[] | null) => void
 }
 
+/** Comment on all clear defects' own post: no row shows it, so a failure is a toast with Try again. */
+export const TOGETHER = 'together'
+
 /**
- * Posting a review's comments and replies one at a time (design.md section 31): each Post sends its own at once. A
- * Flow too old to post one comment by itself posts every draft together, as before: then `all` asks first.
+ * Posting a review's comments and replies one at a time (design.md section 31): each Post sends its own at once, and
+ * none waits for another. A Flow too old to post one comment by itself posts every draft together, as before: then
+ * `all` asks first.
  */
-export function usePosting(task: string, onChanged: () => void): Posting {
-  const [state, setState] = useState<Record<string, PostState>>({})
+export function usePosting(task: string, toast: Toast): Posting {
+  const { run, all: requests } = useIntent(task, toast)
   const [posted, setPosted] = useState<Record<string, string | null>>({})
   const [all, setAll] = useState<Draft[] | null>(null)
-  const run = async (key: string, go: () => Promise<string | null>) => {
-    setState((m) => ({ ...m, [key]: { busy: true } }))
-    let error: string | null
-    try {
-      error = await go()
-    } catch (e) {
-      error = couldnt('post it', e)
+  const state = useMemo(() => {
+    const m: Record<string, PostState> = {}
+    for (const r of requests) {
+      if (!r.target || (r.kind !== 'post.comments' && r.kind !== 'post.replies')) continue
+      if (r.phase === 'failed') m[r.target] = { busy: false, error: r.line ?? '', retry: r.retry }
+      else if (r.phase !== 'done' && r.phase !== 'not_needed' && r.phase !== 'late') m[r.target] = { busy: true }
     }
-    setState((m) => {
-      const next = { ...m }
-      if (error) next[key] = { busy: false, error }
-      else delete next[key]
-      return next
+    return m
+  }, [requests])
+  const postDrafts = (drafts: Draft[], key = drafts.map(draftKey).join(' ')) =>
+    void run('post.comments', { drafts: drafts.map((d) => d.ids) }, {
+      target: key, line: key !== TOGETHER,
+      onAnswer: (a) => {
+        if (a.state !== 'done') return
+        if (a.result === null) return setAll(drafts)
+        const up = toCommentsPosted(a.result).posted
+        setPosted((m) => ({ ...m, ...Object.fromEntries(up.map((p) => [draftKey(p), p.url])) }))
+      }
     })
-    return error
-  }
-  const postDrafts = (drafts: Draft[], key = drafts.map(draftKey).join(' ')) => run(key, async () => {
-    const r = await flow().postComments(task, drafts.map((d) => d.ids))
-    if (!r.ok) return couldnt('post it', r.error)
-    if (r.value === null) {
-      setAll(drafts)
-      return null
-    }
-    setPosted((m) => ({ ...m, ...Object.fromEntries((r.value?.posted ?? []).map((p) => [draftKey(p), p.url])) }))
-    onChanged()
-    return null
-  })
-  return { state, busy: Object.values(state).some((x) => x.busy), posted, postDrafts, run, all, setAll }
+  const postReply = (key: string, reply: RoundReply) =>
+    void run('post.replies', {}, {
+      target: key, line: true,
+      via: async () => {
+        const r = await flow().postReplies(task, [reply])
+        return !r.ok ? r : r.value?.failed ? { ok: false, error: r.value.failed.error } : { ok: true }
+      }
+    })
+  return { state, busy: Object.values(state).some((x) => x.busy), posted, postDrafts, postReply, all, setAll }
 }
 
 /** Comment on all clear defects: the decisions whose comments go up together once Flow has drafted them all
@@ -136,11 +142,10 @@ export function useTogether(task: string): [string[] | null, (ids: string[] | nu
  * each comment you posted is one conversation with its state (Fixed, Answered, Still open, New since your last round).
  * After a round, each thread's drafted reply has its own Post this reply, Edit and Don't reply, which act at once.
  */
-export function CommentsPanel({ s, v, toast, onChanged, onDraft, acting, posting, onViewChanges, newFindings = 0, onFindings }: {
+export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewChanges, newFindings = 0, onFindings }: {
   s: TaskStatus
   v: ReviewView
   toast: Toast
-  onChanged: () => void
   /** Draft again. */
   onDraft?: () => void
   acting: boolean
@@ -153,11 +158,10 @@ export function CommentsPanel({ s, v, toast, onChanged, onDraft, acting, posting
   onFindings?: () => void
 }) {
   const task = s.task!.name
-  // What Save sent, shown until flow's status has caught up: `base` is the body flow had before, so once flow says
-  // anything else the saved text gives way to it.
-  const [saved, setSaved] = useState<Record<number, { body: string; base: string }>>({})
-  const withSaved = (list: Draft[]) => list.map((d) => (saved[d.n] && saved[d.n].base === d.body ? { ...d, body: saved[d.n].body } : d))
-  const drafts = withSaved(v.drafts)
+  // Save shows the new words at once, laid over the card's status until Flow has them (intent.ts); a failure puts the
+  // old words back, with why and Try again.
+  const { run } = useIntent(task, toast)
+  const drafts = v.drafts
   const author = v.pr?.author ?? 'the author'
 
   // Claude drafts by itself once triage is applied, and again for the drafts a change to triage, or a new turn in their
@@ -225,18 +229,12 @@ export function CommentsPanel({ s, v, toast, onChanged, onDraft, acting, posting
             return (
               <DraftCard key={d.n} task={task} d={d} v={v} editable={open && !d.stale && !d.posted} redrafting={writing}
                 postedUrl={key in posting.posted ? posting.posted[key] : undefined}
-                // Posting waits while Flow is still drafting this comment, and for another post going up.
-                canPost={open && !d.stale && !d.posted && !(st?.busy) && !posting.busy} posting={Boolean(st?.busy)}
-                error={st && !st.busy ? st.error : null}
-                onPost={() => void posting.postDrafts([d], key)}
-                onSave={async (body) => {
-                  const base = v.drafts.find((x) => x.n === d.n)?.body ?? d.body
-                  const r = await flow().editDraft(task, d.n, body)
-                  if (!r.ok) toast(couldnt('save the draft', r.error))
-                  else setSaved((m) => ({ ...m, [d.n]: { body, base } }))
-                  onChanged()
-                  return r.ok
-                }} />
+                // Posting waits only while Flow is still drafting this comment (its words would change).
+                canPost={open && !d.stale && !d.posted && !(st?.busy)} posting={Boolean(st?.busy)}
+                why={!open ? 'Your review has moved on: nothing more goes up from here' : d.stale ? 'It goes up once Flow has drafted it again' : undefined}
+                error={st && !st.busy ? st : null}
+                onPost={() => posting.postDrafts([d], key)}
+                onSave={(body) => void run('draft.edit', { n: d.n, body }, { target: `draft:${d.n}`, status: (x) => withDraft(x, d.n, body) })} />
             )
           })}
         </div>
@@ -260,7 +258,7 @@ export function CommentsPanel({ s, v, toast, onChanged, onDraft, acting, posting
           {list.length > 0 && (
             <div className="flex flex-col gap-3" data-testid="threads">
               {list.map((c) => (
-                <ConversationCard key={c.id} c={c} v={v} task={task} posting={posting} open={open} onChanged={onChanged} />
+                <ConversationCard key={c.id} c={c} v={v} posting={posting} open={open} />
               ))}
             </div>
           )}
@@ -324,23 +322,26 @@ function DraftFailed({ s, onDraft, always = false }: { s: TaskStatus; onDraft?: 
 
 /** A drafted comment: what it is about and where it goes, its words, and Post (it goes up at once), Edit. Once posted
  * from here: Posted, with its link on GitHub. */
-function DraftCard({ task, d, v, editable, canPost, posting, error, postedUrl, onPost, onSave, redrafting }: {
+function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedUrl, onPost, onSave, redrafting }: {
   task: string
   d: Draft
   v: ReviewView
   editable: boolean
   canPost: boolean
   posting: boolean
-  error: string | null
+  /** Why Post waits, when it does. */
+  why?: string
+  /** Why it did not go up, with Try again. */
+  error: { error: string; retry: () => void } | null
   /** Posted from here: the review it went up in (undefined: not posted from here). */
   postedUrl?: string | null
   onPost: () => void
-  onSave: (body: string) => Promise<boolean>
+  /** Saves new words: shown at once. */
+  onSave: (body: string) => void
   redrafting: boolean
 }) {
   const [editing, setEditing] = useState(false)
   const [body, setBody] = useState(d.body)
-  const [saving, setSaving] = useState(false)
   useEffect(() => {
     if (!editing) setBody(d.body)
   }, [d.body, editing])
@@ -349,7 +350,7 @@ function DraftCard({ task, d, v, editable, canPost, posting, error, postedUrl, o
   const posted = Boolean(d.posted) || postedUrl !== undefined
   const link = posted ? (postedUrl ?? d.url ?? d.link ?? v.pr?.url ?? null) : (d.link ?? codeLink(v.pr, d.file, d.line))
   return (
-    <div className="group/draft min-w-0 rounded-lg border border-border bg-surface px-4 py-3" data-testid="draft" data-posted={posted} data-stale={Boolean(d.stale)}>
+    <div className="group/draft min-w-0 rounded-lg border border-border bg-surface px-4 py-3" data-testid="draft" data-posted={posted} data-stale={Boolean(d.stale)} data-intent-region="">
       <div className="mb-1.5 flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         <span className="min-w-0 flex-1 basis-40 truncate text-[12px] text-muted" title={about}>{about || (d.page ? `A comment on ${d.page}` : d.file ? 'A comment on the code' : 'A general comment')}</span>
         {d.stale && !posted && <span className="text-[12px] text-muted" data-testid="draft-stale">{redrafting ? 'Drafting it again…' : d.stale_reason === 'conversation' ? 'You said more about it since' : 'Its decision changed'}</span>}
@@ -365,9 +366,9 @@ function DraftCard({ task, d, v, editable, canPost, posting, error, postedUrl, o
           </span>
         ) : !editing && (
           <span className="flex flex-none items-center gap-1">
-            {editable && <Button variant="ghost" size="sm" disabled={posting} onClick={() => setEditing(true)} data-testid="draft-edit">Edit</Button>}
-            <Button size="sm" loading={posting} disabled={!canPost} onClick={onPost} data-testid="draft-post"
-              title={d.stale ? 'It goes up once Flow has drafted it again' : undefined}>Post</Button>
+            {editable && !posting && <Button variant="ghost" size="sm" onClick={() => setEditing(true)} data-testid="draft-edit">Edit</Button>}
+            <Button size="sm" loading={posting} disabled={!canPost} onClick={onPost} data-testid="draft-post" data-intent="post.comments"
+              title={why}>{posting ? 'Posting…' : 'Post'}</Button>
           </span>
         )}
       </div>
@@ -376,18 +377,19 @@ function DraftCard({ task, d, v, editable, canPost, posting, error, postedUrl, o
           <textarea className="min-h-24 w-full text-[13px]" value={body} onChange={(e) => setBody(e.target.value)} rows={4} autoFocus data-testid="draft-body" />
           <div className="flex justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={() => (setEditing(false), setBody(d.body))}>Cancel</Button>
-            <Button variant="default" size="sm" loading={saving} disabled={!body.trim()}
-              onClick={async () => {
-                setSaving(true)
-                if (await onSave(body.trim())) setEditing(false)
-                setSaving(false)
-              }} data-testid="draft-save">Save</Button>
+            <Button variant="default" size="sm" disabled={!body.trim()} title={body.trim() ? undefined : 'Write the comment first'}
+              onClick={() => (onSave(body.trim()), setEditing(false))} data-testid="draft-save" data-intent="draft.edit">Save</Button>
           </div>
         </div>
       ) : (
         <div className="min-w-0 text-[13px] [&_p:last-child]:mb-0" onDoubleClick={() => editable && setEditing(true)}><Markdown text={fillBlobLinks(d.body, v.pr)} /></div>
       )}
-      {error && <p role="alert" className="m-0 mt-1.5 text-[12px] text-failed" data-testid="draft-post-error">{error}</p>}
+      {error && (
+        <p role="alert" className="m-0 mt-1.5 flex flex-wrap items-center gap-x-2 text-[12px] text-failed" data-testid="draft-post-error">
+          <span data-testid="draft-post-why">Couldn't post it: {error.error}</span>
+          <Button variant="link" size="sm" className="text-[12px]" onClick={error.retry} data-testid="draft-post-retry">Try again</Button>
+        </p>
+      )}
       {d.screenshot && <DraftShot task={task} shot={d.screenshot} page={d.page ?? null} posted={posted} link={link} />}
     </div>
   )
@@ -437,13 +439,11 @@ function DraftShot({ task, shot, page, posted, link }: { task: string; shot: { i
 // ------------------------------------------------------------------------------------------------ threads
 
 /** One thread: its state, where it is, the turns, and after a round Flow's drafted reply with its own Post. */
-function ConversationCard({ c, v, task, posting, open, onChanged }: {
+function ConversationCard({ c, v, posting, open }: {
   c: Conversation
   v: ReviewView
-  task: string
   posting: Posting
   open: boolean
-  onChanged: () => void
 }) {
   const link = c.url ?? codeLink(v.pr, c.file, c.line)
   return (
@@ -459,15 +459,16 @@ function ConversationCard({ c, v, task, posting, open, onChanged }: {
         {c.round > 1 && <span className="text-[12px] text-muted">from round {c.round}</span>}
       </div>
       <Turns c={c} />
-      {c.draft && open && <ReplyDraft c={c} task={task} posting={posting} onChanged={onChanged} />}
+      {c.draft && open && <ReplyDraft c={c} posting={posting} />}
       {!c.draft && c.answered && <ReplyDone answered={c.answered} />}
     </div>
   )
 }
 
 /** Flow's draft reply on a thread after a round, each choice acting at once: Post this reply sends it to GitHub (as
- * drafted, or as edited with Edit); Don't reply posts nothing, and the thread counts as handled for this round. */
-function ReplyDraft({ c, task, posting, onChanged }: { c: Conversation; task: string; posting: Posting; onChanged: () => void }) {
+ * drafted, or as edited with Edit); Don't reply posts nothing, and the thread counts as handled for this round. Either
+ * shows going up from the press, and a failure says why on the reply, with Try again. */
+function ReplyDraft({ c, posting }: { c: Conversation; posting: Posting }) {
   const [editing, setEditing] = useState(false)
   const [body, setBody] = useState(c.draft!.text)
   const key = `reply:${c.id}`
@@ -477,42 +478,41 @@ function ReplyDraft({ c, task, posting, onChanged }: { c: Conversation; task: st
     const reply = replyToPost(c, text)
     if (!reply) return
     setWhich(text === null ? 'skip' : 'post')
-    void posting.run(key, async () => {
-      const r = await flow().postReplies(task, [reply])
-      if (!r.ok) return couldnt(text === null ? 'save that' : 'post it', r.error)
-      if (r.value?.failed) return couldnt('post it', r.value.failed.error)
-      setEditing(false)
-      onChanged()
-      return null
-    })
+    setEditing(false)
+    posting.postReply(key, reply)
   }
   const busy = Boolean(st?.busy)
-  const off = busy || posting.busy
   return (
-    <div className="flex min-w-0 flex-col gap-1.5 rounded-md bg-surface-2 px-3 py-2" data-testid="reply-draft">
+    <div className="flex min-w-0 flex-col gap-1.5 rounded-md bg-surface-2 px-3 py-2" data-testid="reply-draft" data-intent-region="">
       <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted">
         <span className="font-medium text-text" data-testid="reply-label">Draft reply</span>
         {c.draft!.resolve && <span>· resolves the thread</span>}
-        {!editing && (
+        {busy && <span data-testid="reply-going">{which === 'skip' ? '· No reply this round' : '· Posting…'}</span>}
+        {!editing && !busy && (
           <span className="ml-auto flex flex-none items-center gap-1">
-            <Button size="sm" loading={busy && which === 'post'} disabled={off} onClick={() => send(c.draft!.text)} data-testid="reply-post">Post this reply</Button>
-            <Button variant="ghost" size="sm" disabled={off} onClick={() => (setBody(c.draft!.text), setEditing(true))} data-testid="reply-edit">Edit</Button>
-            <Button variant="ghost" size="sm" loading={busy && which === 'skip'} disabled={off} onClick={() => send(null)} data-testid="reply-skip">Don't reply</Button>
+            <Button size="sm" onClick={() => send(c.draft!.text)} data-testid="reply-post" data-intent="post.replies">Post this reply</Button>
+            <Button variant="ghost" size="sm" onClick={() => (setBody(c.draft!.text), setEditing(true))} data-testid="reply-edit">Edit</Button>
+            <Button variant="ghost" size="sm" onClick={() => send(null)} data-testid="reply-skip" data-intent="post.replies">Don't reply</Button>
           </span>
         )}
       </div>
       {editing ? (
         <div className="flex flex-col gap-2">
-          <textarea className="min-h-16 w-full text-[13px]" value={body} onChange={(e) => setBody(e.target.value)} rows={3} autoFocus disabled={busy} data-testid="reply-body" />
+          <textarea className="min-h-16 w-full text-[13px]" value={body} onChange={(e) => setBody(e.target.value)} rows={3} autoFocus data-testid="reply-body" />
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => setEditing(false)}>Cancel</Button>
-            <Button size="sm" loading={busy} disabled={!body.trim() || off} onClick={() => send(body)} data-testid="reply-save">Post this reply</Button>
+            <Button variant="ghost" size="sm" onClick={() => setEditing(false)}>Cancel</Button>
+            <Button size="sm" disabled={!body.trim()} title={body.trim() ? undefined : 'Write the reply first'} onClick={() => send(body)} data-testid="reply-save" data-intent="post.replies">Post this reply</Button>
           </div>
         </div>
       ) : (
-        <div className="min-w-0 text-[13px] [&_p]:my-0.5" onDoubleClick={() => !off && (setBody(c.draft!.text), setEditing(true))}><Markdown text={c.draft!.text} /></div>
+        <div className="min-w-0 text-[13px] [&_p]:my-0.5" onDoubleClick={() => !busy && (setBody(c.draft!.text), setEditing(true))}><Markdown text={c.draft!.text} /></div>
       )}
-      {st && !st.busy && <p role="alert" className="m-0 text-[12px] text-failed" data-testid="reply-error">{st.error}</p>}
+      {st && !st.busy && (
+        <p role="alert" className="m-0 flex flex-wrap items-center gap-x-2 text-[12px] text-failed" data-testid="reply-error">
+          {st.error}
+          <Button variant="link" size="sm" className="text-[12px]" onClick={st.retry} data-testid="reply-retry">Try again</Button>
+        </p>
+      )}
     </div>
   )
 }
@@ -528,4 +528,10 @@ function ReplyDone({ answered }: { answered: NonNullable<Conversation['answered'
       {answered.url && <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => openGithub(answered.url!)} data-testid="reply-done-link">Open on GitHub</Button>}
     </p>
   )
+}
+
+/** A drafted comment's new words, as the card shows them the moment Save is pressed. */
+function withDraft(s: TaskStatus, n: number, body: string): TaskStatus {
+  const c = s.comments
+  return c ? { ...s, comments: { ...c, drafts: (c.drafts ?? []).map((d) => (d.n === n ? { ...d, body } : d)) } } : s
 }

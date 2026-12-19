@@ -123,11 +123,6 @@ function sentence(s: string): string {
  * no_browser, no_recording, old: a Flow without the route, other). */
 export type ReplayStart = { started: true } | { started: false; reason: string; message: string }
 
-/** The refusal's words, as the engine gives them, made one plain sentence. */
-export function refusalWords(start: ReplayStart): string | null {
-  return start.started ? null : sentence(start.message || 'Flow couldn’t start the replay.')
-}
-
 // ------------------------------------------------------------------------------------------------ the replay tab
 
 /** The replay a pane's tab follows: which test, its name, and how to tell its replay from an earlier one. */

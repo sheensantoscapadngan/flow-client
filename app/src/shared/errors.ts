@@ -1,14 +1,18 @@
 // What flow's app API says when it refuses, as one sentence a person can read: never its JSON, a pid or a stack.
 import { sshProblem } from './machines'
 import { engineLine } from './display'
+import { isReason, reasonLine } from './reasons'
 
-/** One sentence from an error answer: the engine's `{error, reason}` (or plain text), or the status when it said nothing. */
+/** One sentence from an error answer: the app's words for its reason code (shared/reasons.ts) when it has one, never
+ * the engine's free text then; else the engine's `{error, reason}` (or plain text), or the status when it said
+ * nothing. */
 export function apiError(status: number, body: string): string {
   let error = body.trim()
   let reason = ''
   try {
-    const j = JSON.parse(error) as { error?: unknown; reason?: unknown; message?: unknown }
+    const j = JSON.parse(error) as { error?: unknown; reason?: unknown; message?: unknown; fields?: unknown }
     if (j && typeof j === 'object') {
+      if (isReason(j.reason)) return reasonLine({ code: j.reason, fields: j.fields && typeof j.fields === 'object' ? j.fields as Record<string, unknown> : {} })
       error = typeof j.error === 'string' ? j.error : typeof j.message === 'string' ? j.message : ''
       reason = typeof j.reason === 'string' ? j.reason : ''
     }

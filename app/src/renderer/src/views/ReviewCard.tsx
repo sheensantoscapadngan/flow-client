@@ -5,7 +5,9 @@ import { codeNotRun, runs, summarize, untestedNoStack } from '../../../shared/lo
 import { commentsFree, defaultReviewTab, drafting, draftsDueKey, prRef, reviewSecondary, reviewTabNow, reviewView, togetherReady, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
 import { REVIEW_STAGES, reviewNextView, reviewStage, steps, type NextNote, type ReviewAct } from '../../../shared/stages'
 import { endOffer } from '../../../shared/done'
-import type { ActionName, ActionOptions } from '../../../shared/types'
+import type { ActionName } from '../../../shared/types'
+import { startKind } from '../../../shared/intent'
+import { openOf, tabCount } from '../../../shared/open'
 import { flow, usePrRefresh } from '../api'
 import { useResource } from '../resource'
 import { STATUS_MS, taskStatus } from '../resources'
@@ -26,7 +28,9 @@ import { CardEnd, cardEnded, cardEndLine, FinishDialog, useMarkDone, useReadines
 import { useDeleteCard } from '../components/DeleteCard'
 import { NextPanel, Stepper } from '../components/Next'
 import { FixHost, FixWithFlowButton } from '../components/Repair'
-import { useAction, type Toast } from '../starting'
+import type { Toast } from '../intent'
+import { startsOf, stopWork, useIntent } from '../intent'
+import { useCardPush } from '../push'
 import { useLiveProgress } from '../live'
 import { besideWork } from '../../../shared/review'
 import { BrowserPane, BrowserSplit, ScreenNote, useAppState, usePaneLayout } from '../components/BrowserPane'
@@ -127,6 +131,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   // The card's status, shared and kept (renderer/src/resources.ts): opened again, it shows what it last was at once;
   // a part the engine could not build this time stays as it was (shared/steady.ts).
   const status = useResource(taskStatus, name, { every: STATUS_MS, arg: undefined })
+  // Pushed by Flow while the review is open (push.ts); polled as before where there is no feed.
+  useCardPush(name)
   const { refresh, error } = status
   // While a run goes, its progress every second over the status (live.ts).
   const s = useLiveProgress(name, status.value, refresh)
@@ -152,18 +158,25 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const summary = useMemo(() => (s ? summarize(s) : null), [s])
   const offer = summary ? endOffer(summary) : ({ kind: 'none' } as const)
   const readiness = useReadiness(name, offer.kind === 'open')
-  const { act: run, busy: acting, starting, start, retry: retryStart, dismiss: dismissStart } = useAction(name, s, v ? [v.stage, v.drafts.length, v.drafts.filter((d) => d.posted).length, v.posted.length].join('|') : '', refresh, toast)
+  // Every click is a request that shows its result at once (intent.ts): the panel's starts show starting from the
+  // press, and nothing on the review waits for other work to finish first (design.md section 43).
+  const intents = useIntent(name, toast)
+  const starts = startsOf(intents.all)
+  const { busy: starting, start, retry: retryStart, dismiss: dismissStart } = starts
+  const { run } = intents
+  const act = useCallback((action: ActionName) => (action === 'stop' ? void stopWork(name, null, toast)
+    : void run(startKind(action), {}, { line: true })), [name, run, toast])
 
   // Each comment's and reply's own Post (design.md section 31), and Comment on all clear defects, which posts them
   // together once Flow has drafted them all.
-  const posting = usePosting(name, refresh)
+  const posting = usePosting(name, toast)
   const [together, setTogether] = useTogether(name)
   useEffect(() => {
     if (!together || !s || !v || drafting(s, v) || posting.busy) return
     const ready = togetherReady(v, together)
     if (!ready) return
     setTogether(null)
-    if (ready.length) void posting.postDrafts(ready, 'together').then((why) => why && toast(why))
+    if (ready.length) posting.postDrafts(ready, 'together')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [together, s, v, posting.busy])
   usePrRefresh(name, true, v?.stage)
@@ -179,15 +192,15 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   useEffect(() => {
     if (!due || drafted.current.has(due)) return
     drafted.current.add(due)
-    void run('draft', () => flow().action(name, 'draft'))
-  }, [due, name, run])
+    act('draft')
+  }, [due, act])
   // The browser pane (Try it, ⌘T): this PR's app, beside the review.
   const pane = usePaneLayout(name)
   const app = useAppState(name)
   // Do the step: the tests waiting on the person, each in its behaviour's row, as on a change (components/YourStep.tsx).
   const step = useYourStep(name, s, pane)
   // Test again (shared/retest.ts) in the PR's slot, as on a change: asked while the card is busy, it waits its turn.
-  const retest = useRetest(name, s, { enabled: Boolean(s && !cardEnded(s)), onError: (why) => toast(proveError(why)), onChange: refresh })
+  const retest = useRetest(name, s, { enabled: Boolean(s && !cardEnded(s)), onError: (why) => toast(proveError(why)), toast })
   const [pending, setPending] = useState<Pending | null>(null)
   // The chats (design.md section 37): the review's own (its discussion) first, titled by its first message, then the
   // others; no Main chat. Something sent to the chat from elsewhere (a step's walk) goes to the review's own.
@@ -247,13 +260,12 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       </Page>
     )
 
-  const act = (action: ActionName, opts?: ActionOptions) => run(action, () => flow().action(name, action, opts))
-
   const go = (p: ReviewPrimary) => {
     if (p.kind === 'tab') setTab(p.tab)
     else if (p.kind === 'action') {
-      const action = p.action
-      void act(action).then(() => action === 'draft' && v.stage === 'comments' && setTab('comments'))
+      act(p.action)
+      // Drafting shows where the drafts appear.
+      if (p.action === 'draft' && v.stage === 'comments') setTab('comments')
     } else if (p.kind === 'link') void flow().openGithub(p.url)
   }
 
@@ -277,14 +289,15 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const inTab = (t: ReviewTab, label: string) => (visible.has(t) ? { label, open: () => setTab(t) } : undefined)
   // The chat takes the window below the tabs, its box pinned to the bottom, as a change's does.
   const chat = current === 'conversation'
-  // An open decision answered on the Findings tab that is not a finding's: recorded as chosen.
+  // An open decision answered on the Findings tab that is not a finding's: recorded as chosen, at once.
   const choose = async (d: RecDecision, option: string) => {
     const req = decisionRequest({ task: name, question: d.title, chosen: option, why: '', options: d.options, settles: d.question, about: d.about, conversation: d.from?.conversation ?? 'discuss', quote: d.from?.quote })
     if ('error' in req) return
-    const r = await flow().recordDecision(req)
-    if (!r.ok) toast(couldnt('record the decision', r.error))
-    refresh()
+    run('record.decision', { ...req }, { target: `${name}/${d.id}` })
   }
+  // What needs the person, as the engine lists it once (shared/open.ts), when it does; else the Findings tab's own.
+  const opened = openOf(s)
+  const findingsLeft = opened ? tabCount(opened, 'findings') + tabCount(opened, 'decisions') : findings?.tally.left ?? 0
   const author = details?.author ?? (v.pr?.author ? { login: v.pr.author, avatar: null, name: null } : null)
 
   // Where the review is (the same steps as its board column), and the one thing to do next (design.md section 24).
@@ -294,7 +307,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
     merge: offer.kind === 'open' && readiness.ready ? { ready: readiness.ready.ready, canMerge: readiness.ready.canMerge } : null,
     closed: offer.kind === 'closed' ? offer.state : null,
     read: reading ? { read: reading.behaviours.read + reading.decisions.read, total: reading.behaviours.total + reading.decisions.total } : null,
-    findings: findings?.tally ?? null
+    findings: findings ? { ...findings.tally, left: findingsLeft } : null
   }, cardEndLine(s))
   // Drafting shows where the drafts will appear, on the Comments tab: the panel says it, without a second bar.
   const viewed = next.working?.command === 'draft-comments' && current === 'comments' ? { ...next, working: null } : next
@@ -312,7 +325,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
     if (a.kind === 'stop') return setConfirmStop(true)
     if (a.kind === 'merge') return setEnding('merge')
     if (a.kind === 'clean') return setEnding('done')
-    if (a.kind === 'action' && a.action === 'test') return void act('test')
+    if (a.kind === 'action' && a.action === 'test') return act('test')
     if (a.kind === 'step') return (setTab('read'), step.show())
     if (a.kind === 'read') return nextUnread()
     go(a)
@@ -413,20 +426,20 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       {ended ? <CardEnd s={s} stale={stale} onChanged={refresh} toast={toast} /> : (
         // Fix it with Flow beside a stop of Flow's own running (design.md section 13), as on a change.
         <FixHost kind="review">
-        <NextPanel view={shown} onAct={onAct} onNote={onNote} disabled={stale || acting} compact={chat}
+        <NextPanel view={shown} onAct={onAct} onNote={onNote} compact={chat} card={name} s={s} toast={toast}
           busy={starting} start={start} onRetryStart={retryStart} onDismissStart={dismissStart}
-          fix={next.fix ? <FixWithFlowButton task={name} fix={next.fix} says={next.says} onTryAgain={onAct} disabled={stale || acting} /> : null}
-          onRetry={shown.working?.command === 'review' ? () => void act('review') : undefined}
+          fix={next.fix ? <FixWithFlowButton task={name} fix={next.fix} says={next.says} onTryAgain={onAct} disabled={stale} /> : null}
+          onRetry={shown.working?.command === 'review' ? () => act('review') : undefined}
           extra={failed && failLog ? <FailedReviews task={name} reviews={failed} /> : noStack ? (
             <NoStackReview name={name} title={noStack.title}
               onSetUp={() => {
                 openStackSetup(name)
                 if (pane.layout === 'closed') pane.cycle()
               }}
-              onNotNeeded={() => void flow().dismissStop(name, 'no_stack').then((r) => {
-                if (!r.ok) toast(couldnt('set it aside', r.error))
-                else if (r.value === false) setNotNeeded(true)
-                else refresh()
+              // Gone at once; an engine older than setting it aside answers false, and this app keeps it instead.
+              onNotNeeded={() => void run('stop.dismiss', { code: 'no_stack' }, {
+                status: (x) => ({ ...x, needs_you: (x.needs_you ?? []).filter((n) => n.code !== 'no_stack') }),
+                onAnswer: (a) => a.state === 'done' && a.result === false && setNotNeeded(true)
               })} />
           // Before posting the review: a last Test everything again (shared/retest.ts).
           ) : retest && lastStep(next.primary) && s.test?.scenarios.length ? <FullRetest retest={retest} place="next" /> : null} />
@@ -447,7 +460,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           ...t,
           testid: `tab-${t.id}`,
           // Distinct problems still to decide, in any round (what came after your review is up counts too).
-          count: t.id === 'decisions' && !ended && v.stage !== 'reviewing' ? findings?.tally.left ?? 0 : 0,
+          count: t.id === 'decisions' && !ended && v.stage !== 'reviewing' ? findingsLeft : 0,
           // What is not read yet, quietly (design.md section 28).
           unread: t.id === 'read' ? reading?.behaviours.unread.length : t.id === 'decisions' ? reading?.decisions.unread.length
             : t.id === 'built' ? reading?.built.unread.length : 0
@@ -482,7 +495,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           chat stay outside. */}
       {/* Flow has not run their code: why, and Run their code, at the top of Behaviour. */}
       {current === 'read' && notRun && (
-        <RunTheirCode why={notRun} busy={starting === 'run-code'} disabled={stale || acting || running} onRun={() => void act('run-code')} />
+        <RunTheirCode why={notRun} busy={starting === 'run-code'} onRun={() => act('run-code')} />
       )}
       {/* A step only the person can do never waits for the run: while the run still holds Behaviour, its steps show above
           the wait; once Behaviour shows, each is in the row it proves. */}
@@ -500,7 +513,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
             record, change: { s, kind: 'review' }, session: 'discuss', threads: s.threads, onRecorded: refresh, untested: untestedNoStack(s),
             onProve: null, retest,
             // The PR's slot runs its tests the same way; nothing goes to GitHub.
-            tests: { test: s.test, working: s.working, kind: 'review', onRun: retest && !notRun ? runTests : null, onRefresh: refresh },
+            tests: { test: s.test, working: s.working, kind: 'review', onRun: retest && !notRun ? runTests : null },
             onPane: () => pane.layout === 'closed' && pane.cycle(),
             steps: ended ? null : { steps: step.steps, groups: step.groups, at: step.at, onMarked: refresh,
               onWalk: (st) => (setTab('conversation'), setPending({ message: stepMessage(st), nonce: Date.now(), send: false })),
@@ -522,8 +535,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       )}
       {current === 'built' && <RunGate s={s} kind="review" tab="built"><HowBuilt task={name} kind="review" s={s} session="discuss" record={record} /></RunGate>}
       {current === 'comments' && (
-        <CommentsPanel s={s} v={v} toast={toast} onChanged={refresh} acting={acting} posting={posting} onDraft={() => void act('draft')}
-          onViewChanges={() => setChanges('since')} newFindings={findings?.tally.left ?? 0} onFindings={goFindings} />
+        <CommentsPanel s={s} v={v} toast={toast} acting={start?.action === 'draft'} posting={posting} onDraft={() => act('draft')}
+          onViewChanges={() => setChanges('since')} newFindings={findingsLeft} onFindings={goFindings} />
       )}
       {/* What others said on the PR's conversation, under your threads with the author. */}
       {current === 'comments' && <PrComments d={details} className="mt-6" />}
@@ -536,13 +549,13 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
     {posting.all && (
       <Confirm title={`Post all ${v.drafts.filter((d) => !d.posted).length} drafted comments?`} action="Post them all" testid="post-all-confirm"
         onCancel={() => posting.setAll(null)}
-        onConfirm={() => (posting.setAll(null), void act('post'))}>
+        onConfirm={() => (posting.setAll(null), act('post'))}>
         The Flow this review runs on posts every drafted comment together, as one review. Update Flow there to post them one at a time.
       </Confirm>
     )}
     {confirmStop && secondary && (
       <Confirm title="Stop the review?" action="Stop" testid="confirm-stop" onCancel={() => setConfirmStop(false)}
-        onConfirm={() => (setConfirmStop(false), void act('stop'))}>
+        onConfirm={() => (setConfirmStop(false), act('stop'))}>
         What it found so far is kept.
       </Confirm>
     )}
@@ -555,6 +568,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
     </BrowserSplit>
   )
 }
+
+/** The Next panel's actions that start under another kind's name (shared/intent.ts kinds), and back. */
 
 /** Whether Not needed was chosen for this review's no-stack stop, kept in this app per card: only for an engine older
  * than POST .../stops/no_stack/dismiss, which keeps it in the card's state.json instead. */
@@ -580,14 +595,14 @@ function useNotNeeded(name: string): [boolean, (v: boolean) => void] {
 
 /** Flow has not run someone else's PR (lib/flowtrust.py): why, in one line, and the one button that allows it for
  * this PR. After it, Flow tests the PR now, and again whenever the person asks (Test again). */
-function RunTheirCode({ why, busy, disabled, onRun }: { why: string; busy: boolean; disabled: boolean; onRun: () => void }) {
+function RunTheirCode({ why, busy, onRun }: { why: string; busy: boolean; onRun: () => void }) {
   return (
-    <div className="mb-4 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border border-border bg-surface-2 px-4 py-3" data-testid="run-code">
+    <div className="mb-4 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border border-border bg-surface-2 px-4 py-3" data-testid="run-code" data-intent-region="">
       <span className="min-w-0 flex-1 basis-[260px] text-[13px]">
         <span data-testid="run-code-why">{why}</span>{' '}
         <span className="text-muted">Flow reviewed it from the code alone. Running their code starts their app and tests it, now and after each of their pushes.</span>
       </span>
-      <Button variant="outline" size="sm" className="flex-none" loading={busy} disabled={disabled} onClick={onRun} data-testid="run-code-button">Run their code</Button>
+      <Button variant="outline" size="sm" className="flex-none" loading={busy} onClick={onRun} data-testid="run-code-button" data-intent="start.run-code">Run their code</Button>
     </div>
   )
 }
@@ -606,7 +621,7 @@ function NoStackReview({ name, title, onSetUp, onNotNeeded }: { name: string; ti
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-border pt-2.5" data-testid="stop" data-code="no_stack">
       <span className="min-w-0 flex-1 basis-[240px] text-[12px] text-muted">{displayTitle(title).replace(/\.?$/, '.')} A review of the code alone does without.</span>
       <div className="flex flex-none items-center gap-2">
-        <Button variant="ghost" size="sm" onClick={onNotNeeded} data-testid="stop-not-needed">Not needed for this review</Button>
+        <Button variant="ghost" size="sm" onClick={onNotNeeded} data-testid="stop-not-needed" data-intent="stop.dismiss">Not needed for this review</Button>
         <Button variant="outline" size="sm" onClick={onSetUp} data-testid="stop-action">Set up how to run it</Button>
       </div>
     </div>

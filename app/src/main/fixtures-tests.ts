@@ -111,7 +111,8 @@ export class DemoTests {
    * takes, in ms. */
   run(name: string, only: string[] | null, all: string[]): number {
     const c = this.of(name)
-    if (c.run) throw new Error('flow test is already running for this card.')
+    // Already running: it is, and that is what was asked (the engine answers it not needed); how long it has left.
+    if (c.run) return Math.max(0, c.run.started + c.run.step * (c.run.ids.length + 1) - Date.now())
     const ids = only ?? [...new Set([...all, ...this.ids(name)])]
     // Not scaled by the speed: the card's poll has to see each scenario run.
     // FLOW_APP_DEMO_TEST_MS: how long each scenario takes (a spec that looks at a run going on wants it longer).

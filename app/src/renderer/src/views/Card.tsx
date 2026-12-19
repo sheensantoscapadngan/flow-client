@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { chatSession, DECISION_STOPS, primaryAction, repoName, runs, secondaryAction, summarize, type Primary, type TabId, untestedNoStack } from '../../../shared/logic'
 import type { DecisionChoice, TaskStatus } from '../../../shared/types'
 import { couldnt, offlineLine } from '../../../shared/errors'
+import { reasonLine } from '../../../shared/reasons'
 import { displayText } from '../../../shared/display'
 import { chatRefs } from '../../../shared/chatrefs'
 import { BUILD_STAGES, nextView, shownStage, steps, type NextAct, type NextNote } from '../../../shared/stages'
@@ -21,7 +22,7 @@ import { toChat } from '../../../shared/chat'
 import { Changes, Findings, hasTests, PlanPanel } from '../components/panels'
 import { PlanReviewRows } from '../components/PlanReviewRows'
 import { planReviewSection } from '../../../shared/planreview'
-import { conflictsOpen, decisionsOpen, openOf, tabCount } from '../../../shared/open'
+import { cardNeeds, conflictsOpen, decisionsOpen, openOf, openParts, tabCount } from '../../../shared/open'
 import { openStackSetup, SetupLeft, useStackSetupUnderway } from '../components/StackSetup'
 import { BrowserPane, BrowserSplit, useAppState, usePaneLayout } from '../components/BrowserPane'
 import { offerToComposer } from '../composer'
@@ -58,7 +59,8 @@ import { offerShot, setFocus as focusEntity, useCardRecord, type OpenView, type 
 import { actOnRow, fixMessage } from '../components/record/Followed'
 import { behaviourCount, behaviourTitle, countsAsBehaviour, decisionRequest, followedOf, proveError, scenariosFor, type FollowedView, type RecBehaviour, type RecDecision } from '../../../shared/record'
 import type { FixOptions } from '../../../shared/address'
-import { decideOutcome, fixNowOnList, QUEUED_LINE, startFixesAfter, waitOver } from '../../../shared/deciding'
+import { decidedHere, decideOutcome, fixNowOnList, startFixesAfter } from '../../../shared/deciding'
+import { startKind } from '../../../shared/intent'
 import { ledgerSummary } from '../../../shared/ledger'
 import { hasDetails, toPrDetails } from '../../../shared/github'
 import { ticketRef, toTicket } from '../../../shared/tickets'
@@ -71,7 +73,9 @@ import { Page, PageHeader } from '../ui/page'
 import { CardEnd, cardEnded, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
 import { useDeleteCard } from '../components/DeleteCard'
 import { EditableHeading } from '../ui/editable-title'
-import { useAction, type Toast } from '../starting'
+import type { Toast } from '../intent'
+import { startsOf, stopWork, useIntent } from '../intent'
+import { useCardPush } from '../push'
 import { useLiveProgress } from '../live'
 import { besideWork } from '../../../shared/review'
 import { MachineLabel, runsOn, useCardEngine } from '../components/Machines'
@@ -200,6 +204,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // The card's status, shared and kept (renderer/src/resources.ts): opened again, it shows what it last was at once;
   // a part the engine could not build this time stays as it was (shared/steady.ts).
   const status = useResource(taskStatus, name, { every: STATUS_MS, arg: undefined })
+  // Pushed by Flow while the card is open (push.ts); polled as before where there is no feed.
+  useCardPush(name)
   const { refresh, error } = status
   // While a run goes, its progress every second over the status (live.ts).
   const s = useLiveProgress(name, status.value, refresh)
@@ -217,7 +223,10 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const app = useAppState(name)
   // Do the step: the tests waiting on the person, each in its behaviour's row, with the pane beside when it is in the app.
   const step = useYourStep(name, s, pane)
-  const { act: run, busy: acting, starting, start, retry: retryStart, dismiss: dismissStart } = useAction(name, s, s ? [s.phase, ...(s.needs_you ?? []).map((n) => n.code)].join('|') : '', refresh, toast)
+  // Every click is a request that shows its result at once (intent.ts): the panel's starts show starting from the
+  // press, and nothing on the card waits for another to finish (design.md section 43).
+  const intents = useIntent(name, toast)
+  const { busy: starting, start, retry: retryStart, dismiss: dismissStart } = startsOf(intents.all)
   usePrRefresh(name, Boolean(s?.pr?.url), s?.phase)
   const markDone = useMarkDone(s, refresh, toast)
   // Delete card… at any stage until it has ended (design.md section 23).
@@ -241,7 +250,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // once the change is built. Never refused while the card is busy: it waits its turn and starts by itself once free.
   const retest = useRetest(name, s, {
     enabled: Boolean(s?.stages?.some((st) => st.name === 'implement' && st.status === 'done')) && !(s && cardEnded(s)),
-    onError: (why) => toast(proveError(why)), onChange: refresh })
+    onError: (why) => toast(proveError(why)), toast })
   const [renaming, setRenaming] = useState(false)
   // Merge, or clean up a PR merged on GitHub: the confirm the Next panel's button opens.
   const [ending, setEnding] = useState<'merge' | 'done' | null>(null)
@@ -274,7 +283,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const reading = useCardReading(name, 'build', s, record, Boolean(s && !cardEnded(s) && (readStage === 'discussion' || readStage === 'in_review')))
   // What Flow did bringing in the base branch (design.md section 36), and its Push or Undo under way.
   const [baseOpen, setBaseOpen] = useState(false)
-  const [baseBusy, setBaseBusy] = useState<'push' | 'undo' | null>(null)
   // The discussion (design.md section 37): Flow's own turns (the fixes it makes, their check) are What Flow did; on a
   // card from before 0.4.3, the turns the person typed there, when it was the Main chat, are its Earlier discussion.
   const discussLines = useChatSession(name, 'discuss').lines
@@ -323,39 +331,28 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     return () => window.removeEventListener('keydown', key)
   }, [primary?.kind, primary?.kind === 'action' ? primary.action : null])
 
-  // Fix it in one step. The button is free once flow has started; the stream goes on and the card shows the run.
+  // Fix it in one step: shown fixing at once (intent.ts), its stream the request. Flow starts it when the code is free
+  // (design.md section 43): nothing here waits for other work to end.
+  const run = intents.run
   const fix = useCallback(
     (key: string | null, opts?: FixOptions) =>
-      new Promise<void>((started) => {
-        const t = setTimeout(started, 1500)
-        void flow()
-          .fix(name, key, () => (clearTimeout(t), started()), opts)
-          .then((r) => {
-            started()
-            // Flow is busy on the card: the fixes start once it is free, if they are still due (below).
-            if (!r.ok && /already running/i.test(r.error ?? '')) waitingToFix.current = true
-            else if (!r.ok) toast(couldnt('make the fixes', r.error))
-            refresh()
-          })
+      void run('fix.make', key ? { key } : {}, {
+        target: key ?? 'fixes',
+        via: () => new Promise((started) => {
+          const t = setTimeout(() => started({ ok: true }), 1500)
+          void flow().fix(name, key, () => (clearTimeout(t), started({ ok: true })), opts).then((r) => (clearTimeout(t), started(r)))
+        })
       }),
-    [name, toast, refresh]
+    [name, run]
   )
-  // Fixes that became due while Flow was busy (a decision saved meanwhile, or the card held when they were due) start
-  // once its work has ended and what was saved is applied, if they are still due. Once, then the wait is over.
-  const waitingToFix = useRef(false)
-  useEffect(() => {
-    if (!s || !waitingToFix.current || !waitOver(s)) return
-    waitingToFix.current = false
-    if (s.findings?.fixes_due) void fix(null)
-  }, [s, fix])
 
   // A change in what it does, recorded (design.md section 25): the decision is the approval, so its fix starts as a
   // finding's does, once every serious finding is decided (fixes_due); while Flow is busy, once its work ends. A change
   // of direction makes no fix until the person says where it goes.
   const afterChange = useCallback(async (c: ChangeRecorded) => {
     setChangeWhat((w) => (w ? { ...w, done: c } : w))
-    if (c.fix === 'waiting') waitingToFix.current = true
-    else if (c.fix === 'pending') {
+    // Due now (an older Flow said `waiting` while it was busy: the fix is still due, and starts when the code is free).
+    if (c.fix === 'pending' || c.fix === 'waiting') {
       const now = await flow().task(name).catch(() => null)
       if (now?.findings?.fixes_due) void fix(null)
     }
@@ -370,7 +367,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       </Page>
     )
 
-  const act = (action: (Primary & { kind: 'action' })['action']) => run(action, () => flow().action(name, action))
+  const act = (action: (Primary & { kind: 'action' })['action']) =>
+    action === 'stop' ? stopWork(name, null, toast) : run(startKind(action), {}, { line: true })
   const pr = toPrDetails(s.pr)
   // A card across repositories (design.md section 20): a chip per repository, and a row each in its PR details.
   const repos = toCardRepos(s.repos)
@@ -460,29 +458,19 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // Not followed: a Needs-you item each, from the record (the engine's decision_not_followed names the same ones).
   const notFollowed = record ? record.decisions.map((d) => ({ d, f: followedOf(record, d) })).filter((x): x is { d: RecDecision; f: FollowedView } => x.f?.state === 'not_followed') : []
 
-  // A finding's decision records the choice only (design.md section 19, "Deciding never blocks"). The fixes start once
-  // every serious finding is decided and one is a fix: one pass for all of them. Saved while Flow is busy, it is
-  // applied when that work ends, and the fixes start then if they are due. False when it was not saved: the row keeps
-  // what was typed.
+  // A finding's decision records the choice only (design.md section 19, "Deciding never blocks"), at once, whatever
+  // runs: the row shows it decided in the same frame (intent.ts), and a failure puts it back with why and Try again.
+  // The fixes start once every serious finding is decided and one is a fix: one pass for all of them.
   const decide = async (k: string, choice: DecisionChoice, reason: string): Promise<boolean> => {
-    const r = await flow().decide(name, k, choice, reason)
-    if (!r.ok) {
-      toast(couldnt('save the decision', r.error))
-      refresh()
-      return false
-    }
-    const o = decideOutcome(r.value)
-    if (o.queued) {
-      toast(QUEUED_LINE, 'info')
-      waitingToFix.current = true
-    } else if (startFixesAfter(o, choice)) void fix(null)
-    refresh()
+    run('decide', { key: k, decision: choice, note: reason }, {
+      target: k,
+      status: (v) => decidedHere(v, k, choice, reason),
+      onAnswer: (a) => a.state === 'done' && startFixesAfter(decideOutcome(a.result), choice) && fix(null)
+    })
     return true
   }
   answers.current = { decide, answerOpen }
 
-  // A chat turn holds the task's lock; flow would refuse to start a run until it ends.
-  const chatting = (s.running?.length ?? 0) > runs(s).length
   const secondary = secondaryAction(s)
   // A done change (design.md section 23) offers no more stage work: no primary, no stops, nothing in ⌘K or ⋯ that
   // needs its worktree. It is the kept record, opened from the board's Done list.
@@ -503,13 +491,10 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const base = toBase(s.base)
   const line = ended || s.phase === 'planning' || s.replan?.open ? null
     : baseLine(base, { running: runs(s).some((r) => r.command === 'update-base'), multi })
-  const baseAct = async (does: 'push' | 'undo') => {
-    setBaseBusy(does)
-    const r = await flow().action(name, does === 'push' ? 'update-base-push' : 'update-base-undo')
-    setBaseBusy(null)
-    if (!r.ok) toast(couldnt(does === 'push' ? 'push the update' : 'undo the update', r.error))
-    else setBaseOpen(false)
-    refresh()
+  // Push or Undo of what Flow resolved: the sheet closes at once and the base line says it is under way.
+  const baseAct = (does: 'push' | 'undo') => {
+    setBaseOpen(false)
+    run(does === 'push' ? 'start.update-base-push' : 'start.update-base-undo')
   }
   const stopCodes = new Set(stops.map((n) => n.code))
   // The chat takes the window below the tabs, its box pinned to the bottom; the rest of the card stays above it.
@@ -531,7 +516,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     notFollowed: notFollowed.map(({ d, f }) => ({ id: d.id, title: displayText(d.chosen ?? d.title), instead: f.instead ? displayText(f.instead) : null })),
     open: opened ? decisionsOpen(opened, choicesLeft) : (record?.summary.open ?? 0) + choicesLeft,
     conflicts: opened ? conflictsOpen(opened) : record?.summary.conflicts ?? 0,
-    comments: mine?.waiting ?? 0,
+    openParts: opened ? openParts(opened, choicesLeft) : null,
+    comments: cardNeeds(s, mine?.waiting ?? 0).comments,
     merge: offer.kind === 'open' && readiness.ready ? { ready: readiness.ready.ready, why: readiness.ready.why } : null,
     closed: offer.kind === 'closed' ? offer.state : null,
     settingUp,
@@ -586,7 +572,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     if (a.kind === 'plan') return setReadPlan(true)
     if (a.kind === 'signin') return setSigningIn(a.tool)
     if (a.kind === 'base') return setBaseOpen(true)
-    if (a.kind === 'keep') return void run('keep-plan', () => flow().action(name, 'keep-plan'))
+    if (a.kind === 'keep') return void run('start.keep-plan', {}, { line: true })
     if (a.kind === 'newcard') return newCard(a.text, a.decision)
     if (a.kind === 'step') return (pick('behaviour'), step.show())
     if (a.kind === 'tab' && 'focus' in a) return (openView(viewOf(a.tab), a.focus), cursorTo(a.focus))
@@ -622,7 +608,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       done={changeWhat.done ?? null} onRecorded={(c) => void afterChange(c)} onNewCard={newCard}
       onHere={() => {
         setChangeWhat((w) => (w?.done ? { ...w, done: { ...w.done, fix: 'pending' } } : w))
-        void run('change-here', () => flow().action(name, 'change-here'))
+        void run('start.change-here', {}, { line: true })
       }} />
   ) : null
   // Over every chat's box (design.md section 37): what the chat proposed (a decision, a note for the pull request, a
@@ -712,16 +698,17 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       <div className={chat ? 'mx-auto w-full max-w-[880px] shrink-0 px-6' : undefined}>
       <header className="card-head mb-3 flex min-w-0 flex-col gap-2 pt-1">
         {ended ? <h1 className="m-0 text-[20px] leading-[1.3] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]" data-testid="change-title">{title}</h1> : (
-          // Renames the change in place (POST /api/tasks/<id>/title); the branch and folder keep their names.
-          <EditableHeading value={title} label="Rename the change" error={renameError} editing={renaming} onEditing={setRenaming}
-            onSave={async (t) => {
-              setRenameError(null)
-              const r = await flow().rename(name, t)
-              if (!r.ok) {
-                setRenameError(couldnt('rename the change', r.error))
-                throw new Error(r.error ?? 'rename failed')
-              }
-              refresh()
+          // Renames the change in place (the `card.title` request), shown at once; the branch and folder keep their
+          // names. A failure puts the old title back and says why under it.
+          <EditableHeading value={title} label="Rename the change" error={renameError} editing={renaming}
+            onEditing={(on) => (setRenaming(on), on || setRenameError(null))}
+            onSave={(t) => {
+              run('card.title', { title: t }, { line: true, status: (x) => (x.task ? { ...x, task: { ...x.task, title: t } } : x),
+                onAnswer: (a) => {
+                  if (a.state !== 'failed') return
+                  setRenameError(a.reason ? reasonLine(a.reason) : couldnt('rename the change', a.error))
+                  setRenaming(true)
+                } })
             }} />
         )}
         <div className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 gap-y-1" data-testid="head-row">
@@ -742,7 +729,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
             </>
           )}
           {line && (
-            <BaseLineView line={line} busy={starting === 'update-base'} disabled={stale || acting || chatting}
+            <BaseLineView line={line} busy={starting === 'update-base'}
               onAct={() => (line.action?.does === 'review' ? setBaseOpen(true) : void act('update-base'))} />
           )}
           <TicketChip ticket={ticketRef(s.ticket)} />
@@ -754,15 +741,15 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       </header>
 
       {ended ? <CardEnd s={s} stale={stale} onChanged={refresh} toast={toast} /> : replanning && next.state !== 'running' ? (
-        <ReplanBanner view={next} onAct={onAct} onReadPlan={() => setReadPlan(true)} disabled={stale || acting || chatting} compact={chat}
+        <ReplanBanner view={next} onAct={onAct} onReadPlan={() => setReadPlan(true)} compact={chat}
           busy={starting && [next.primary, next.secondary].some((a) => a && actKey(a) === starting) ? starting : null} />
       ) : (
         // Fix it with Flow beside a stop of Flow's own running (design.md section 13): its panel opens over the card.
         <FixHost kind="build">
-        <NextPanel view={shown} onAct={onAct} onNote={onNote} disabled={stale || acting || chatting} compact={chat}
+        <NextPanel view={shown} onAct={onAct} onNote={onNote} compact={chat} card={name} s={s} toast={toast}
           busy={starting} start={start} onRetryStart={retryStart} onDismissStart={dismissStart}
           flowLine={roundLine ? { text: roundLine, onOpen: () => setFlowLog(true) } : null}
-          fix={next.fix ? <FixWithFlowButton task={name} fix={next.fix} says={next.says} onTryAgain={onAct} disabled={stale || acting} /> : null}
+          fix={next.fix ? <FixWithFlowButton task={name} fix={next.fix} says={next.says} onTryAgain={onAct} disabled={stale} /> : null}
           extra={failed && details ? <FailedReviews task={name} reviews={failed} /> : signingIn && next.state === 'stopped' ? (
             // Signed in: the step that was refused runs again by itself.
             <SignInAgain tool={signingIn} onDone={() => (setSigningIn(null), next.secondary?.kind === 'action' && go(next.secondary))} />
@@ -804,7 +791,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         <Behaviour task={name} kind="build" s={s} session={sess} proof={record ? {
           record, change: { s, kind: 'build' }, session: sess, threads: s.threads, onRecorded: refresh, untested: untestedNoStack(s),
           onProve: retest && record.behaviours.length ? prove : null, proving: proving.local, retest,
-          tests: { test: s.test, working: s.working, kind: 'build', onRun: retest ? (ids) => runTests(ids) : null, blocked: testsBlocked, onRefresh: refresh,
+          tests: { test: s.test, working: s.working, kind: 'build', onRun: retest ? (ids) => runTests(ids) : null, blocked: testsBlocked,
             onSetup: () => go({ kind: 'setup', label: 'Set up how it runs' }) },
           onPane: () => pane.layout === 'closed' && pane.cycle(), built: canTest || built,
           // Check again on an out-of-date code check: the walkthrough written for this code, which Codex checks.
@@ -867,7 +854,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     {confirmStop && secondary && (
       <Confirm title={secondary.title} action="Stop" testid="confirm-stop"
         onCancel={() => setConfirmStop(false)}
-        onConfirm={() => (setConfirmStop(false), void act('stop'))}>
+        onConfirm={() => (setConfirmStop(false), void stopWork(name, null, toast))}>
         {secondary.body}
       </Confirm>
     )}
@@ -877,8 +864,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         toast={(text, tone) => (tone === 'info' && ending === 'merge' && onMerged ? onMerged(s.pr?.url ?? null) : toast(text, tone))} />
     )}
     {baseOpen && base?.update && (
-      <UpdateSheet view={base} sub={title} busy={baseBusy} onClose={() => setBaseOpen(false)}
-        onPush={() => void baseAct('push')} onUndo={() => void baseAct('undo')}
+      <UpdateSheet view={base} sub={title} onClose={() => setBaseOpen(false)}
+        onPush={() => baseAct('push')} onUndo={() => baseAct('undo')}
         onFindings={() => (setBaseOpen(false), pick('decisions'))} />
     )}
     {readPr && <PrSheet d={pr} repos={repos} multi={multi} sub={title} onClose={() => setReadPr(false)} />}

@@ -85,7 +85,7 @@ describe('Try it', () => {
 })
 
 describe("the demo's stand-ins", () => {
-  it('answers the demo CLI, and stops a long command', async () => {
+  it('answers the demo CLI, stops a long command, and never refuses a new one while one runs', async () => {
     const demo = new ChatDemo(100)
     const lines: StreamLine[] = []
     await demo.tryRun('c1', { command: './bin/acme --help' }, (l) => lines.push(l))
@@ -93,12 +93,19 @@ describe("the demo's stand-ins", () => {
     expect(lines.some((l) => String(l.text).startsWith('Usage: acme'))).toBe(true)
     expect(lines.at(-1)).toMatchObject({ event: 'exit', code: 0 })
     const long: StreamLine[] = []
-    const run = demo.tryRun('c1', { command: 'acme serve' }, (l) => long.push(l))
-    await expect(demo.tryRun('c1', { command: 'ls' }, () => {})).rejects.toThrow(/still running/)
+    let run = demo.tryRun('c1', { command: 'acme serve' }, (l) => long.push(l))
     expect(demo.tryStop('c1')).toEqual({ result: 'stopped' })
     await run
     expect(long.at(-1)).toMatchObject({ event: 'exit', stopped: true })
     expect(demo.tryStop('c1')).toEqual({ result: 'not running' })
+    // A new command while one runs ends that one, as Ctrl+C would, and runs: never "stop it first".
+    const again: StreamLine[] = []
+    run = demo.tryRun('c1', { command: 'acme serve' }, (l) => again.push(l))
+    const next: StreamLine[] = []
+    await demo.tryRun('c1', { command: './bin/acme --help' }, (l) => next.push(l))
+    await run
+    expect(again.at(-1)).toMatchObject({ event: 'exit', stopped: true })
+    expect(next.at(-1)).toMatchObject({ event: 'exit', code: 0 })
   })
 
   it('reopens an approved plan, keeps it, or approves the new one', () => {

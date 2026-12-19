@@ -11,7 +11,7 @@ import { CANT_RECORD, choiceDoneLine, choiceHint, opensConversation, riskFixOf, 
 import { ASKED_AGAIN } from '../../../../shared/earlier'
 import { decisionRequest, type CardRecord } from '../../../../shared/record'
 import type { TaskStatus } from '../../../../shared/types'
-import { flow } from '../../api'
+import { ask } from '../../ask'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
@@ -94,7 +94,7 @@ export async function recordChoice(c: ChangeChoice, option: string, why: string,
   const req = decisionRequest({ task: ctx.task, question: c.question, chosen: option, why, options: c.options, conversation: ctx.session, kind: 'process',
     subject: c.subject, supersedes: ctx.earlier?.id, quote: c.kind === 'risk' ? c.detail : null })
   if ('error' in req) return { error: req.error }
-  const r = await flow().recordDecision(req)
+  const r = await ask<{ recorded?: boolean }>(ctx.task, 'record.decision', { ...req })
   if (!r.ok) return { error: couldnt('record that', r.error) }
   // Flow without the record's route (an older engine, or one on another machine): nothing was recorded.
   if (r.value?.recorded === false) return { error: CANT_RECORD }
@@ -237,7 +237,7 @@ function Choice({ c, standing, also = [], task, session, chosen, onChoosing, onR
     onRecorded(option)
   }
   return (
-    <div className="flex flex-col gap-1.5 rounded-[10px] border border-border bg-surface p-4 outline-none" data-testid="change-choice" data-kind={c.kind} data-entity={c.id}
+    <div className="flex flex-col gap-1.5 rounded-[10px] border border-border bg-surface p-4 outline-none" data-intent-region="" data-testid="change-choice" data-kind={c.kind} data-entity={c.id}
       ref={box} tabIndex={-1} data-chosen={chosen ?? undefined}>
       <div className="flex items-start gap-2.5">
         <span className={cn('mt-[7px] size-1.5 flex-none rounded-full', c.stake ? 'bg-needs' : 'bg-faint')} aria-hidden />
@@ -285,11 +285,11 @@ function Choice({ c, standing, also = [], task, session, chosen, onChoosing, onR
           {/* While the meaning check runs, both answers are there as for any choice. */}
           {offer && (
             <Button size="sm" variant="outline" disabled={busy !== null} loading={busy === offer.chosen}
-              title="Records the same answer for the risk as it reads now." onClick={() => void choose(offer.chosen, false)} data-testid="choice-keep">Keep “{offer.chosen}”</Button>
+              title="Records the same answer for the risk as it reads now." onClick={() => void choose(offer.chosen, false)} data-testid="choice-keep" data-intent="record.decision">Keep “{offer.chosen}”</Button>
           )}
           {c.options.map((o, i) => (offer?.chosen === o ? null : (
             <Button key={o} size="sm" variant={i === 0 && !offer ? 'outline' : 'ghost'} disabled={busy !== null} loading={busy === o}
-              title={choiceHint(b.kind, o)} onClick={() => void choose(o, i === 0)} data-testid={i === 0 ? 'choice-act' : 'choice-drop'}>{o}</Button>
+              title={choiceHint(b.kind, o)} onClick={() => void choose(o, i === 0)} data-testid={i === 0 ? 'choice-act' : 'choice-drop'} data-intent="record.decision">{o}</Button>
           )))}
           {busy && <span className="text-[12px] text-muted" role="status">Checking it against earlier decisions…</span>}
           {error && <span className="text-[12px] text-failed" role="alert">{error}</span>}

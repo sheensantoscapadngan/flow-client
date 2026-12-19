@@ -1,0 +1,147 @@
+// Words are the app's (design.md "Words are the app's"): the engine says why something waits, what runs, why a
+// request is not needed any more or why it failed as a reason code and its fields ({code, fields}, the codes listed in
+// lib/flowreasons.json), and the app writes the sentence. The engine's own free text is never shown when a code is
+// there (errors.ts apiError prefers reasonLine). A code the app does not know says "Flow couldn't do that. Try again."
+import REASON_FILE from '../../../lib/flowreasons.json'
+
+export type ReasonCode = keyof typeof REASON_FILE
+
+/** A reason as the API sends it. */
+export interface Reason {
+  code: string
+  fields?: Record<string, unknown>
+}
+
+/** The fields a waiting reason carries: what it waits behind (a running code, or {code}), and roughly how long. */
+type Fields = Record<string, unknown>
+
+export const UNKNOWN_REASON = 'Flow couldn’t do that. Try again.'
+
+/** What runs, as the noun a sentence names it by ("the review's test pass"), and as its own line on the card
+ * ("Testing the review's code"). Every `running.*` code in lib/flowreasons.json has both (reasons.test.ts). */
+const RUNNING: Record<string, [what: string, line: string]> = {
+  'running.review.context': ['getting the review ready', 'Getting the review ready'],
+  'running.review.reviews': ['the review', 'Reviewing the pull request'],
+  'running.review.test': ['the review’s test pass', 'Testing the pull request'],
+  'running.review.writeup': ['writing up the review', 'Writing up the review'],
+  'running.review': ['the review', 'Reviewing the pull request'],
+  'running.followup': ['the review of the new commits', 'Checking the new commits'],
+  'running.run.implement': ['the build', 'Writing the code'],
+  'running.run.reviews': ['the reviews of the change', 'Reviewing the change'],
+  'running.run.fixes': ['fixing what the reviews found', 'Fixing what the reviews found'],
+  'running.run.test': ['the build’s test pass', 'Testing the change'],
+  'running.run.writeup': ['writing up the change', 'Writing up the change'],
+  'running.run': ['the build', 'Building the change'],
+  'running.approve': ['the build', 'Starting the build'],
+  'running.plan': ['Flow’s reply on the plan', 'Answering on the plan'],
+  'running.revise_plan': ['revising the plan', 'Revising the plan'],
+  'running.test': ['the test pass', 'Testing it'],
+  'running.setup': ['setting up the test Flow couldn’t finish', 'Setting up the test Flow couldn’t finish'],
+  'running.thread': ['Flow’s reply in the thread', 'Answering in the thread'],
+  'running.address.round': ['Flow handling the review comments', 'Handling the review comments'],
+  'running.address.session': ['a session on the review comments', 'A session on the review comments'],
+  'running.address': ['a session on the review comments', 'A session on the review comments'],
+  'running.address_prepare': ['drafting the replies', 'Drafting the replies'],
+  'running.fixes.check': ['the check of the fixes', 'Checking the fixes'],
+  'running.chat': ['Flow’s reply', 'Answering in the chat'],
+  'running.discuss': ['Flow’s reply', 'Answering in the chat'],
+  'running.doc': ['writing the walkthrough', 'Writing the walkthrough'],
+  'running.walk': ['the walk through the change', 'Walking through the change'],
+  'running.triage': ['going through the findings', 'Going through the findings'],
+  'running.comments': ['drafting the review comments', 'Drafting your comments'],
+  'running.ui': ['the look at the screens', 'Looking at the screens'],
+  'running.update_base': ['bringing in the base branch', 'Bringing in the base branch'],
+  'running.finish': ['finishing the change', 'Running the final checks'],
+  'running.pr': ['opening the pull request', 'Opening the pull request'],
+  'running.replay': ['the replay', 'Replaying a test'],
+  'running.repair': ['Fix it with Flow', 'Fixing it with Flow'],
+  'running.stack_init': ['setting up how the app runs', 'Setting up how the app runs'],
+  'running.merge_check': ['the check of the merge', 'Checking the merge'],
+  'running.post': ['posting to the pull request', 'Posting to the pull request'],
+  'running.change': ['recording the change', 'Recording the change'],
+  'running.other': ['Flow’s work on this card', 'Working on this card']
+}
+
+const capital = (s: string) => s.replace(/^./, (c) => c.toUpperCase())
+
+/** A running code from a field: the code itself, or {code}. */
+const codeOf = (v: unknown): string | null =>
+  typeof v === 'string' ? v : v && typeof v === 'object' && typeof (v as { code?: unknown }).code === 'string' ? (v as { code: string }).code : null
+
+/** What runs, as a noun ("the review's test pass"); Flow's work on the card for a code the app does not know. */
+export const runningWhat = (code: unknown): string => RUNNING[codeOf(code) ?? '']?.[0] ?? RUNNING['running.other'][0]
+
+/** " (about 6 min)", " (under a minute)", or nothing without a time. */
+export function etaWords(eta: unknown): string {
+  if (typeof eta !== 'number' || !Number.isFinite(eta) || eta <= 0) return ''
+  const m = Math.round(eta / 60)
+  return m < 1 ? ' (under a minute)' : ` (about ${m} min)`
+}
+
+/** A saved request's line: what it waits for, how long, in the resource's own words. */
+const waits = (verb: string) => (f: Fields) => `Saved: ${verb} when ${runningWhat(f.what)} ${f.res === 'conversation' || verb === 'sends' ? 'ends' : 'finishes'}${etaWords(f.eta_s)}.`
+
+/** The sentence for each code. Running codes read as the card's line for that work. */
+const WORDS: Record<string, (f: Fields) => string> = {
+  ...Object.fromEntries(Object.entries(RUNNING).map(([code, [, line]]) => [code, () => line])),
+  'wait.code': waits('starts'),
+  'wait.app': waits('starts'),
+  'wait.browser': waits('starts'),
+  'wait.profile': waits('starts'),
+  'wait.conversation': waits('sends'),
+  'wait.post': waits('posts'),
+  'wait.walkthrough': waits('starts'),
+  'wait.merge_check': waits('starts'),
+  'wait.entry': waits('starts'),
+  'not_needed.test_ran': () => 'Not needed any more: the test pass already ran it.',
+  'not_needed.not_waiting': () => 'Not needed any more: the test no longer waits on you.',
+  'not_needed.fixed_already': () => 'Not needed any more: it was already fixed.',
+  'not_needed.posted_already': () => 'Not needed any more: it was already posted.',
+  'not_needed.pr_open': () => 'Not needed any more: the pull request is already open.',
+  'not_needed.running': (f) => `Already running: ${runningWhat(f.what)}.`,
+  'not_needed.saved': (f) => `Already saved: it starts when ${runningWhat(f.what)} finishes.`,
+  'failed.untrusted_code': () => 'Flow runs this pull request’s code only once you choose Run their code.',
+  'failed.worktree_gone': () => 'The change’s folder is gone. Reopen the card first.',
+  'failed.closed_chat': () => 'That chat is closed. Reopen it first.',
+  'failed.no_browser': () => 'Flow’s browser isn’t running. Start it first.',
+  'failed.not_replayable': () => 'That test can’t be replayed.',
+  'failed.too_many': () => 'Too many requests are already waiting on this card.',
+  'failed.nothing_to_undo': () => 'There is nothing to undo.',
+  'failed.nothing_to_check': () => 'No code changed, so there is nothing to check.',
+  'failed.unknown_kind': () => 'This copy of Flow doesn’t know that action. Update Flow, then try again.',
+  'failed.bad_request': () => UNKNOWN_REASON,
+  'failed.cancelled': () => 'Cancelled.',
+  'failed.stopped': () => 'Stopped.',
+  'failed.engine': () => UNKNOWN_REASON,
+  // The app's own, for a request the main process could not get to Flow (the outbox gave up).
+  'failed.offline': () => 'Couldn’t reach Flow. Try again.'
+}
+
+/** Every code the app has words for (reasons.test.ts checks them against lib/flowreasons.json). */
+export const KNOWN_REASONS: readonly string[] = Object.keys(WORDS)
+
+/** The app's sentence for a reason; an unknown code says Flow couldn't do it. */
+export function reasonLine(r: Reason | string | null | undefined): string {
+  const code = typeof r === 'string' ? r : r?.code
+  const say = code ? WORDS[code] : undefined
+  if (!say) {
+    if (code) console.warn(`flow: no words for reason ${code}`)
+    return UNKNOWN_REASON
+  }
+  return say(typeof r === 'object' && r?.fields ? r.fields : {})
+}
+
+/** A saved request's line from its `waits` ({res, what, eta_s}): "Saved: starts when the review's test pass finishes
+ * (about 6 min)." */
+export function waitLine(w: { res?: string; what?: unknown; eta_s?: unknown } | null | undefined): string {
+  const res = String(w?.res ?? '').split(':')[0]
+  const code = `wait.${res.replace(/-/g, '_')}`
+  return (WORDS[code] ?? WORDS['wait.entry'])({ what: w?.what, eta_s: w?.eta_s, res })
+}
+
+/** A running entry's line ("Writing up the review"), from its `what`. */
+export const entryLine = (e: { what?: unknown } | null | undefined): string =>
+  capital(RUNNING[codeOf(e?.what) ?? '']?.[1] ?? RUNNING['running.other'][1])
+
+/** Whether a reason is one the engine sends (in lib/flowreasons.json). */
+export const isReason = (code: unknown): code is ReasonCode => typeof code === 'string' && code in REASON_FILE

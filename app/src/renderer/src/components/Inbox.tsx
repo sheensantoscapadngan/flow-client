@@ -2,7 +2,7 @@
 // you", the board's first column, with nothing cloned or checked out. A tile opens a light preview read from GitHub;
 // Start review makes the card (cloning the repository first when it is not here) and the card takes the tile's place.
 import { Check, ChevronRight, CircleCheck, Copy, FolderTree } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { checksSummary, checkWord, newCommitsLabel, reviewerRows, sizeLabel, ssoBannerWords, ssoOrgs, UNDERNEATH, UNDERNEATH_CHIP, UNDERNEATH_LABEL, type Glance, type Inbox, type InboxPr, type InboxPreview } from '../../../shared/inbox'
 import { flow, timeAgo, useRepeat } from '../api'
 import { Markdown } from './Markdown'
@@ -15,12 +15,56 @@ import { Banner, Skeleton } from '../ui/feedback'
 import { Page, PageHeader } from '../ui/page'
 import { cn } from '../ui/cn'
 import { plainError } from '../../../shared/errors'
+import type { IntentAnswer, IntentKind } from '../../../shared/intent'
+import { reasonLine } from '../../../shared/reasons'
 import { active, progressLine } from '../../../shared/progress'
 import { GLANCE_ASIDE } from '../../../shared/verified'
 import { ButtonProgress, LiveLine, ProgressBar, TileProgress, useNow } from './Progress'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 type Answer = { ok: boolean; error?: string; value?: Inbox }
+
+/**
+ * One of the inbox's requests (Not for me, Start review): the machine's own, not a card's, so it is sent to Flow as an
+ * intent on the PR's key (main/intents.ts carries it out, kept while Flow can't be reached). Resolves with its result,
+ * or why it failed in words.
+ */
+async function inboxIntent<T>(key: string, kind: IntentKind, args: Record<string, unknown> = {}): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+  const a: IntentAnswer = await flow().intent(key, { id: `c-${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`, kind, args })
+    .catch((e: unknown) => ({ id: '', state: 'failed' as const, error: String((e as Error)?.message ?? e) }))
+  if (a.state !== 'failed') return { ok: true, value: a.result as T }
+  return { ok: false, error: a.reason ? reasonLine(a.reason) : a.error ? plainError(a.error) : reasonLine('failed.engine') }
+}
+
+// Not for me: the PR leaves the inbox at once, before Flow's answer. A failure brings it back and the board says why.
+const hiding = new Set<string>()
+let hideFailed: string | null = null
+const hidingWatchers = new Set<() => void>()
+const hidingChanged = () => hidingWatchers.forEach((w) => w())
+let hidingSnap = { keys: new Set<string>(), failed: null as string | null }
+function useHiding() {
+  return useSyncExternalStore((cb) => (hidingWatchers.add(cb), () => void hidingWatchers.delete(cb)), () => hidingSnap)
+}
+function setHiding(change: () => void) {
+  change()
+  hidingSnap = { keys: new Set(hiding), failed: hideFailed }
+  hidingChanged()
+}
+
+/** Hides a PR from the inbox now and tells Flow. */
+function hidePr(pr: Pick<InboxPr, 'key' | 'title'>) {
+  setHiding(() => {
+    hiding.add(pr.key)
+    hideFailed = null
+  })
+  void inboxIntent(pr.key, 'inbox.hide').then((r) => {
+    if (r.ok) return
+    setHiding(() => {
+      hiding.delete(pr.key)
+      hideFailed = `Couldn’t hide “${pr.title}”: ${r.error}`
+    })
+  })
+}
 
 export interface InboxState {
   inbox: Inbox | null
@@ -72,7 +116,16 @@ export function useInbox(on: boolean): InboxState {
   const recheck = useCallback(() => void flow().inbox({ fresh: true }).then(show, () => {}), [show])
   // A reconnect (Flow started again) starts the waiting request over.
   useEffect(() => flow().onCaughtUp(() => setTick((t) => t + 1)), [])
-  return { inbox, error, refresh, recheck }
+  // A PR the person hid shows gone at once; Flow's next answer leaves it out by itself.
+  const hid = useHiding()
+  // Once Flow's inbox leaves a hidden PR out, it is Flow's to keep out.
+  useEffect(() => {
+    if (!inbox || !hiding.size) return
+    const listed = new Set(inbox.prs.map((p) => p.key))
+    if ([...hiding].some((k) => !listed.has(k))) setHiding(() => [...hiding].forEach((k) => !listed.has(k) && hiding.delete(k)))
+  }, [inbox])
+  const shown = inbox && hid.keys.size ? { ...inbox, prs: inbox.prs.filter((p) => !hid.keys.has(p.key)) } : inbox
+  return { inbox: shown, error: error ?? hid.failed, refresh, recheck }
 }
 
 const CHECKS: Record<string, { tone: Tone; label: string } | null> = {
@@ -252,7 +305,7 @@ export function InboxPreviewPage({ pr, onBack, onStarted, onOpenCard, onHidden }
 }) {
   const [preview, setPreview] = useState<InboxPreview | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState<'start' | 'hide' | null>(null)
+  const [busy, setBusy] = useState<'start' | null>(null)
   const [machine, setMachine] = useState('auto')
   const [allFiles, setAllFiles] = useState(false)
   const [showFiles, setShowFiles] = useState(false)
@@ -275,17 +328,15 @@ export function InboxPreviewPage({ pr, onBack, onStarted, onOpenCard, onHidden }
     if (busy || pr.sso) return
     if (card) return onOpenCard(card)
     setBusy('start')
-    const r = await flow().inboxStart(pr.key, others ? machine : undefined)
+    const r = await inboxIntent<{ card?: string } | null>(pr.key, 'inbox.start', others ? { machine } : {})
     setBusy(null)
-    if (!r.ok) return setError(r.error ?? 'Flow did not start it.')
+    if (!r.ok) return setError(r.error)
     if (r.value?.card) onOpenCard(r.value.card)
     else onStarted()
   }, [busy, card, pr.key, pr.sso, others, machine, onOpenCard, onStarted])
-  const hide = async () => {
-    setBusy('hide')
-    const r = await flow().inboxHide(pr.key)
-    setBusy(null)
-    if (!r.ok) return setError(r.error ?? 'Flow did not hide it.')
+  // Gone from the inbox at once, and back to the board.
+  const hide = () => {
+    hidePr(pr)
     onHidden()
   }
   // Enter starts the review, unless a field, a button or a link has the key.
@@ -311,9 +362,9 @@ export function InboxPreviewPage({ pr, onBack, onStarted, onOpenCard, onHidden }
   return (
     <Page narrow className="inbox-preview">
       <PageHeader title={pr.title} back={{ label: 'Review', onClick: onBack }}>
-        <Button variant="ghost" size="sm" loading={busy === 'hide'} disabled={busy === 'start' || Boolean(card)} onClick={() => void hide()} data-testid="not-for-me">Not for me</Button>
+        {!card && <Button variant="ghost" size="sm" onClick={hide} data-testid="not-for-me" data-intent="inbox.hide">Not for me</Button>}
         {!pr.sso && (
-          <Button variant="default" size="sm" loading={(busy === 'start' || pr.starting) && !startWorking} disabled={busy === 'hide'} onClick={() => void start()} kbd="↵"
+          <Button variant="default" size="sm" loading={(busy === 'start' || pr.starting) && !startWorking} onClick={() => void start()} kbd="↵" data-intent={card ? undefined : 'inbox.start'}
             className={startWorking ? 'relative overflow-hidden' : undefined} data-testid="start-review">
             {card ? 'Open review' : 'Start review'}
             {startWorking && <ButtonProgress w={startWorking} />}

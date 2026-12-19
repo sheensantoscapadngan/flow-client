@@ -5,12 +5,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { deleteWords, progressOf, type DeleteCheck } from '../../../shared/done'
 import type { StreamLine } from '../../../shared/types'
+import { plainError } from '../../../shared/errors'
 import { flow } from '../api'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
 import type { MenuItem } from '../ui/menu'
-import type { Toast } from '../starting'
+import type { Toast } from '../intent'
 
 /** Delete card… for the card's ⋯ (`item`, none on a card that has ended), with the confirm it opens (`dialog`).
  * `onDeleted` runs once it is gone: the page leaves the card. */
@@ -69,7 +70,7 @@ export function DeleteDialog({ name, kind, onClose, onDeleted, toast }: {
     if (!live.current) return
     if (!r.ok || failure) {
       setRun(null)
-      setError(r.error ?? failure)
+      setError(plainError(r.error ?? failure))
       return
     }
     // The browser pane's sign-ins for the slot it gave back go with the slot's data, as on Done.
@@ -82,7 +83,7 @@ export function DeleteDialog({ name, kind, onClose, onDeleted, toast }: {
   const title = losing ? 'Delete work not pushed?' : `Delete this ${what}?`
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !run && onClose()}>
-      <div role="alertdialog" aria-label={title} className="dialog w-[460px] max-w-[calc(100vw-32px)]" data-testid="delete-dialog" data-step={losing ? 'lost' : 'confirm'}>
+      <div role="alertdialog" data-intent-region="" aria-label={title} className="dialog w-[460px] max-w-[calc(100vw-32px)]" data-testid="delete-dialog" data-step={losing ? 'lost' : 'confirm'}>
         <h2 className="m-0 text-[15px] font-semibold">{title}</h2>
         <div className="flex flex-col gap-2 text-[13px] text-muted">
           {askError ? (
@@ -120,8 +121,8 @@ export function DeleteDialog({ name, kind, onClose, onDeleted, toast }: {
           {/* It can't be undone: Cancel has the focus, so Enter never deletes by accident. */}
           <Button variant="ghost" autoFocus onClick={onClose} disabled={Boolean(run)} data-testid="delete-cancel">{error ? 'Close' : 'Cancel'}</Button>
           {/* With work not pushed, the first button only leads to the second confirm; Delete anyway then deletes it. */}
-          <Button variant="default" loading={Boolean(run)} disabled={!check} data-testid="delete-ok"
-            onClick={() => (check?.pending && !losing ? setLosing(true) : void go(losing))}>
+          <Button variant="default" loading={Boolean(run)} disabled={!check} title={check ? undefined : 'Flow is checking what deleting it would lose first'} data-testid="delete-ok" data-intent="delete"
+            onClick={() => (run ? undefined : check?.pending && !losing ? setLosing(true) : void go(losing))}>
             {losing ? 'Delete anyway' : check?.pending ? 'Delete…' : `Delete ${what}`}
           </Button>
         </div>

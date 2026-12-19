@@ -71,7 +71,7 @@ async function openReviewers() {
   // The Next panel counts the new comments; the Decisions tab, where they are answered, does not say it again (QA
   // fresh P6).
   const said = page.getByTestId('next').getByTestId('next-says')
-  await expect(said).toHaveText(/^\d+ new comments? on your pull request\.$/)
+  await expect(said).toHaveText(/^\d+ new review comments? on your pull request\.$/)
   await expect(page.getByTestId('tab-decisions').locator('.badge')).toHaveCount(0)
   // Each comment needs a choice, so they are on Decisions, first (QA 2026-12-13).
   await page.getByTestId('tab-decisions').click()

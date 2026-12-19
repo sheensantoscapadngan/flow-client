@@ -26,6 +26,8 @@ import { CatchUp } from './catchup'
 import { IMAGE_TYPES, MAX_IMAGE, offlineSource, type ChatOp, type DataSource, type SessionKind, type Upload } from './datasource'
 import { FixtureSource } from './fixtures'
 import { withNet } from './fixtures-net'
+import { sendIntent } from './intents'
+import type { IntentBody } from '../shared/intent'
 import { flowRun, loginEnv, type RunResult } from './flow'
 import { cachedFlight, checkEnv, DOCTOR_MAX_AGE, forgetDoctor, localDoctor } from './doctor'
 import { resolveEngine, shouldLink, terminalCheckout, type Engine } from './engine'
@@ -96,6 +98,11 @@ let sourceNote = ''
 
 // Demo data is for development and the e2e tests only (FLOW_APP_DEMO=1, or FLOW_APP_DATA=fixtures).
 const demo = () => process.env.FLOW_APP_DEMO === '1' || process.env.FLOW_APP_DATA === 'fixtures'
+/** How long a click is kept and sent again while Flow can't be reached: the e2e tests shorten it on the demo data. */
+const outboxWindow = () => {
+  const ms = (globalThis as { __flowOutboxMs?: number }).__flowOutboxMs
+  return process.env.FLOW_APP_DATA === 'fixtures' && typeof ms === 'number' ? { windowMs: ms, retryMs: Math.min(ms, 200) } : {}
+}
 
 // The engine: the copy of Flow the app came with (copied to Application Support on first launch of each build), or
 // a checkout named by FLOW_APP_ENGINE in development. Resolved once.
@@ -624,6 +631,21 @@ app.whenReady().then(() => {
       return { ok: false, error: String((err as Error).message ?? err) }
     }
   }
+  // Every click as an intent (main/intents.ts): sent to the card's owner, or by its older call; kept and sent again
+  // while Flow can't be reached. Never throws: a failure is an answer, with its reason.
+  ipcMain.handle('intent', async (_e, name: string, body: IntentBody) =>
+    sendIntent(await ds(), name, body, outboxWindow()))
+  ipcMain.handle('cancel-intent', async (_e, name: string, id: string) => result(async () => {
+    const d = await ds()
+    if (!d.cancelIntent) throw new Error('This copy of Flow is too old for that. Update Flow, then try again.')
+    return d.cancelIntent(name, id)
+  }))
+  ipcMain.handle('stop-entry', async (_e, name: string, entry: string, confirm: boolean) => result(async () => {
+    const d = await ds()
+    // A Flow without an owner stops everything on the card, as its Stop always did.
+    if (!d.stopEntry) return d.action(name, 'stop')
+    return d.stopEntry(name, entry, Boolean(confirm))
+  }))
   ipcMain.handle('action', async (_e, name: string, action: ActionName, opts?: ActionOptions) =>
     result(async () => (await ds()).action(name, action, opts)))
   ipcMain.handle('decide', async (_e, name: string, subject: string, choice: DecisionChoice, reason: string) =>

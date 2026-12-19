@@ -1,0 +1,215 @@
+// Every click on a card is an intent (design.md "Clicks answer at once", section 43): {id, kind, args}, sent to the
+// card's owner (POST /api/tasks/<card>/intents, lib/flowintent.py), which does it at once, starts it, or saves it until
+// what it needs is free. The app shows the click's result in the same frame, before any answer: a pending entry on the
+// card for work it starts, the row's own result for a record (renderer/src/intent.ts lays it over the card's status in
+// the shared store, shared/resource.ts `overlay`). This file is the pure part: the kinds (the engine's own list,
+// lib/flowintent_kinds.json), their words, the overlay each lays on the card's status, the answer's shape, and when
+// the engine's status has caught up with a click (`caughtUp`), so the overlay goes and nothing flashes back.
+import KIND_FILE from '../../../lib/flowintent_kinds.json'
+import { waitLine, type Reason } from './reasons'
+import type { TaskStatus } from './types'
+
+/** Every kind of request, as the engine knows them. */
+export type IntentKind = keyof typeof KIND_FILE
+export const INTENT_KINDS = Object.keys(KIND_FILE) as IntentKind[]
+
+/** Whether a kind is a card's (sent to that card's owner), or the machine's own (the inbox, a new card). */
+export const onCard = (kind: IntentKind): boolean => Boolean((KIND_FILE as Record<string, { card: boolean }>)[kind]?.card)
+
+/** Where a click is: shown and not answered yet, then as the engine answered. `late`: a start that has not shown on
+ * the card within GAVE_UP_MS (shared/starting.ts), said with Try again. */
+export type IntentPhase = 'pending' | 'saved' | 'started' | 'done' | 'failed' | 'not_needed' | 'late'
+
+/** What a saved request waits for: the resource, the entry it waits behind, what that is, and roughly how long. */
+export interface Waits {
+  res?: string
+  behind?: string | null
+  what?: { code?: string } | string | null
+  eta_s?: number | null
+}
+
+/** One thing running on the card, from its owner's registry (lib/flowres.py claims, lib/flowowner.py public_entry). */
+export interface RegistryEntry {
+  id: string
+  /** What it is, as a running reason code (`running.review.writeup`). */
+  what?: { code?: string } | null
+  holds?: Record<string, string>
+  wants?: Record<string, string>
+  waits?: Waits | null
+  /** Who started it: `you`, or `flow` for Flow's own work. */
+  by?: string
+  flow_why?: string | null
+  started?: string
+  /** Where it runs: the service, or a terminal (its name and app when it says). */
+  where?: { kind?: 'service' | 'terminal' | 'unknown'; name?: string | null; app?: string | null } | null
+  /** How Stop stops it, and whether it confirms first (an interactive session in a terminal). */
+  stop?: { how?: string; confirm?: boolean } | null
+  yields?: boolean
+  /** The request it carries out, when it came from one. */
+  intent?: string | null
+  label?: string | null
+  command?: string | null
+  /** A place the owner keeps for a request that is starting: no process of its own yet. */
+  reserve?: boolean
+  /** How far along it is (its own progress file, shared/progress.ts). */
+  working?: unknown
+  /** The app's own: a click that starts this, shown before the engine lists it. */
+  pending?: boolean
+  /** The app's own: Stop was clicked on it. */
+  stopping?: boolean
+}
+
+/** One of the person's requests as the card's owner keeps it (lib/flowintent.py public). */
+export interface CardIntent {
+  id: string
+  kind: string
+  args?: Record<string, unknown>
+  by?: string
+  from?: string
+  created?: string
+  state: 'saved' | 'starting' | 'running' | 'done' | 'failed' | 'cancelled' | 'not_needed'
+  waits?: Waits | null
+  reason?: Reason | null
+  entry?: string | null
+  result?: unknown
+  merged?: boolean
+  /** The app's own: a click shown before the owner lists it. */
+  pending?: boolean
+}
+
+/** What the app sends. */
+export interface IntentBody {
+  id: string
+  kind: IntentKind
+  args: Record<string, unknown>
+}
+
+/** What the owner answers (and what the main process makes of an older engine's or the demo data's answer). */
+export interface IntentAnswer {
+  id: string
+  state: 'done' | 'started' | 'saved' | 'not_needed' | 'failed' | 'cancelled'
+  rev?: number
+  waits?: Waits | null
+  reason?: Reason | null
+  /** The route's own answer, for a records-only kind (an address view, a decision's outcome). */
+  result?: unknown
+  entry?: string | null
+  /** A request of the same kind and target was already saved: this one merged into it (its id here). */
+  merged?: boolean
+  /** The engine's own words when it sent no reason code (an older engine), made plain by the main process. */
+  error?: string
+}
+
+/** The running code each kind starts, for its pending entry; null for a record (written at once, nothing runs). */
+const START: Record<string, string> = {
+  approve: 'running.approve', run: 'running.run', test: 'running.test', finish: 'running.finish', pr: 'running.pr',
+  'pr-now': 'running.pr', review: 'running.review', 'run-code': 'running.review', followup: 'running.followup',
+  doc: 'running.doc', 'merge-check': 'running.merge_check', 'update-base': 'running.update_base',
+  'update-base-push': 'running.update_base', 'update-base-undo': 'running.update_base', 'revise-plan': 'running.revise_plan',
+  'reopen-plan': 'running.plan', 'keep-plan': 'running.plan', 'draft-comments': 'running.comments',
+  'post-comments': 'running.post'
+}
+const WORK: Partial<Record<IntentKind, string>> = {
+  'test.again': 'running.test', 'test.show': 'running.test', 'step.unblock': 'running.test', go_ahead: 'running.setup',
+  'fix.make': 'running.chat', 'post.replies': 'running.post', 'post.comments': 'running.post',
+  'address.redraft': 'running.address_prepare', 'check.edits': 'running.fixes.check', 'chat.card_done': 'running.fixes.check',
+  'replay.start': 'running.replay', 'repair.send': 'running.repair', 'done.mark': 'running.other', 'done.merge': 'running.other'
+}
+
+/** The running code a kind starts, or null for one that starts nothing on the card. */
+/** The kind a Next panel action starts under: the review's Draft and Post are named for what they make. */
+const START_KIND: Record<string, string> = { draft: 'draft-comments', post: 'post-comments' }
+export const startKind = (action: string): IntentKind => `start.${START_KIND[action] ?? action}` as IntentKind
+/** The Next panel action a `start.*` kind (or Stop) is. */
+export const actionOfKind = (kind: string): string => {
+  if (kind === 'stop') return 'stop'
+  const k = kind.startsWith('start.') ? kind.slice('start.'.length) : kind
+  return Object.entries(START_KIND).find(([, v]) => v === k)?.[0] ?? k
+}
+
+export function startsWork(kind: IntentKind): string | null {
+  if (kind.startsWith('start.')) return START[kind.slice('start.'.length)] ?? 'running.other'
+  return WORK[kind] ?? null
+}
+
+/** What a click says while it is on its way, on its button or its line. */
+const DOING: Partial<Record<IntentKind, string>> = {
+  'start.approve': 'Starting the build', 'start.run': 'Starting the build', 'start.test': 'Starting the test pass',
+  'start.finish': 'Starting the final checks', 'start.pr': 'Opening the pull request', 'start.pr-now': 'Opening the pull request',
+  'start.review': 'Starting the review', 'start.run-code': 'Starting their code', 'start.followup': 'Checking the new commits',
+  'start.doc': 'Writing the walkthrough', 'start.merge-check': 'Checking the merge', 'start.update-base': 'Bringing in the base branch',
+  'start.update-base-push': 'Pushing the update', 'start.update-base-undo': 'Undoing the update', 'start.revise-plan': 'Revising the plan',
+  'start.reopen-plan': 'Opening the plan', 'start.keep-plan': 'Keeping the plan', 'start.change-match': 'Starting the fix',
+  'start.change-here': 'Starting the change', 'start.change-undo': 'Undoing your edit', 'start.change-new-card': 'Setting it aside',
+  'start.draft-comments': 'Drafting your comments', 'start.post-comments': 'Posting your review', 'start.next': 'Starting',
+  stop: 'Stopping', decide: 'Saving', 'test.again': 'Testing it again', 'test.show': 'Starting the test pass',
+  'step.mark': 'Saving', 'step.unblock': 'Testing it again', 'step.remember': 'Saving', go_ahead: 'Setting it up',
+  'fix.make': 'Fixing', 'post.replies': 'Posting', 'post.comments': 'Posting', 'address.decide': 'Saving',
+  'address.undo': 'Undoing', 'address.redraft': 'Writing it again', 'check.edits': 'Checking the edits',
+  'chat.card_done': 'Checking the edits', 'replay.start': 'Starting the replay', 'replay.stop': 'Stopping the replay',
+  'done.mark': 'Marking it done', 'done.merge': 'Merging', 'done.reopen': 'Reopening', 'intent.cancel': 'Cancelling',
+  'card.title': 'Renaming', 'stop.dismiss': 'Setting it aside', 'inbox.hide': 'Hiding it', 'inbox.start': 'Starting the review'
+}
+
+/** "Starting the build…": what a click says until the engine answers. */
+export const doingWords = (kind: IntentKind | string): string => `${DOING[kind as IntentKind] ?? 'Working'}…`
+
+/** A saved request's line on the card: what it is, and what it waits for ("Testing it again · Saved: starts when the
+ * review's test pass finishes (about 6 min).") */
+export const savedLine = (kind: IntentKind | string, waits: Waits | null | undefined): string =>
+  `${DOING[kind as IntentKind] ?? 'Your request'} · ${waitLine(waits)}`
+
+/** The card's status with a click's pending entry: the work it starts shows as running on the card at once. */
+export function withPending(s: TaskStatus, kind: IntentKind, id: string): TaskStatus {
+  const code = startsWork(kind)
+  if (!code) return s
+  if ((s.entries ?? []).some((e) => e.intent === id)) return s
+  const entry: RegistryEntry = { id: `pending-${id}`, what: { code }, by: 'you', intent: id, pending: true, where: { kind: 'service' } }
+  return { ...s, entries: [...(s.entries ?? []), entry] }
+}
+
+/** The card's status with a saved request shown waiting, as the owner will list it. */
+export function withSaved(s: TaskStatus, kind: IntentKind, id: string, waits: Waits | null | undefined, args: Record<string, unknown>): TaskStatus {
+  const others = (s.intents ?? []).filter((i) => i.id !== id)
+  return { ...s, entries: (s.entries ?? []).filter((e) => e.intent !== id),
+    intents: [...others, { id, kind, args, by: 'you', state: 'saved', waits: waits ?? null, pending: true }] }
+}
+
+/** The card's status with Stop clicked: everything the person may stop reads Stopping (one entry: `entry`). */
+export function withStopping(s: TaskStatus, entry?: string | null): TaskStatus {
+  const entries = (s.entries ?? []).map((e) => (!entry || e.id === entry ? { ...e, stopping: true } : e))
+  return { ...s, entries }
+}
+
+/** The card's status with a saved request taken back. */
+export const withoutIntent = (s: TaskStatus, id: string): TaskStatus =>
+  ({ ...s, intents: (s.intents ?? []).filter((i) => i.id !== id) })
+
+/**
+ * Whether the engine's status already shows a click (its overlay can go without anything flashing back): the owner
+ * applied it (`applied`), lists it (a saved request, or the entry carrying it out), or, for an engine without an owner,
+ * the status that came back after the answer (`after`: it was read after the engine answered).
+ */
+export function caughtUp(s: TaskStatus | undefined, id: string, phase: IntentPhase, o: { rev?: number; after?: boolean } = {}): boolean {
+  if (!s) return false
+  if ((s.applied ?? []).includes(id)) return true
+  if (o.rev !== undefined && typeof s.rev === 'number' && s.rev >= o.rev) {
+    if (phase === 'done') return true
+  }
+  if (phase === 'saved') return (s.intents ?? []).some((i) => i.id === id && !i.pending)
+  if (phase === 'started') return (s.entries ?? []).some((e) => e.intent === id && !e.pending)
+  return phase === 'done' && Boolean(o.after)
+}
+
+/** The engine's saved requests, as the card lists them (Next panel): oldest first, the app's pending ones included. */
+export const savedIntents = (s: Pick<TaskStatus, 'intents'> | undefined): CardIntent[] =>
+  (s?.intents ?? []).filter((i) => i.state === 'saved')
+
+/** What runs on the card now (the registry), the person's work before Flow's own. A reservation the owner keeps while
+ * a request starts is its pending entry, not a second one. */
+export function runningEntries(s: Pick<TaskStatus, 'entries'> | undefined): RegistryEntry[] {
+  const all = s?.entries ?? []
+  const real = new Set(all.filter((e) => !e.pending && !e.reserve).map((e) => e.intent).filter(Boolean))
+  return all.filter((e) => !(e.pending && real.has(e.intent)) && !(e.reserve && all.some((x) => x !== e && x.intent && x.intent === e.intent && !x.reserve)))
+    .sort((a, b) => (a.by === 'flow' ? 1 : 0) - (b.by === 'flow' ? 1 : 0))
+}

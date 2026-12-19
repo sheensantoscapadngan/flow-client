@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { decideOutcome, findingsStopSays, fixesWaiting, fixNowOnList, fixHow, QUEUED_LINE, queuedRowLine, rowDraft, startFixesAfter, waitOver } from '@shared/deciding'
+import { decidedHere, decideOutcome, findingsStopSays, fixesWaiting, fixNowOnList, fixHow, planAnswered, rowDraft, startFixesAfter, triageDecided } from '@shared/deciding'
 import { nextView } from '@shared/stages'
 import { settleStops } from '@shared/logic'
 import type { Finding, TaskStatus } from '@shared/types'
@@ -20,31 +20,68 @@ function stopped(): TaskStatus {
 }
 
 describe('what a decision answered', () => {
-  it('reads saved for later and fixes due, and tells an older engine apart', () => {
-    expect(decideOutcome({ id: 'D1', fixes_due: true })).toEqual({ queued: false, fixesDue: true, older: false })
-    expect(decideOutcome({ finding: 'A', queued: true, fixes_due: false })).toEqual({ queued: true, fixesDue: false, older: false })
-    expect(decideOutcome({ id: 'D1', status: 'pending' })).toEqual({ queued: false, fixesDue: false, older: true })
+  it('reads fixes due, and tells an older engine apart', () => {
+    expect(decideOutcome({ id: 'D1', fixes_due: true })).toEqual({ fixesDue: true, older: false })
+    expect(decideOutcome({ finding: 'A', fixes_due: false })).toEqual({ fixesDue: false, older: false })
+    expect(decideOutcome({ id: 'D1', status: 'pending' })).toEqual({ fixesDue: false, older: true })
     expect(decideOutcome(undefined).older).toBe(true)
   })
   it('starts the fixes only when they are due, or at once on an engine whose Fix it decides nothing more', () => {
-    expect(startFixesAfter({ queued: false, fixesDue: true, older: false }, 'drop')).toBe(true)
-    expect(startFixesAfter({ queued: false, fixesDue: false, older: false }, 'fix')).toBe(false)
-    expect(startFixesAfter({ queued: false, fixesDue: false, older: true }, 'fix')).toBe(true)
-    expect(startFixesAfter({ queued: false, fixesDue: false, older: true }, 'drop')).toBe(false)
-    expect(startFixesAfter({ queued: true, fixesDue: false, older: false }, 'fix')).toBe(false)
-  })
-  it('says a saved decision plainly, on the toast and on its row', () => {
-    expect(QUEUED_LINE).toBe('Saved. Flow applies it when its current work ends.')
-    expect(queuedRowLine('defer')).toBe('Saved: Later. Flow applies it when its current work ends.')
-    expect(queuedRowLine('fix')).toBe('Saved: Fix it. Flow applies it when its current work ends.')
+    expect(startFixesAfter({ fixesDue: true, older: false }, 'drop')).toBe(true)
+    expect(startFixesAfter({ fixesDue: false, older: false }, 'fix')).toBe(false)
+    expect(startFixesAfter({ fixesDue: false, older: true }, 'fix')).toBe(true)
+    expect(startFixesAfter({ fixesDue: false, older: true }, 'drop')).toBe(false)
   })
 })
 
-describe('the wait for Flow to be free', () => {
-  it('is over once nothing runs and nothing saved waits', () => {
-    expect(waitOver({ running: [], findings: { open: [], queued: [] } })).toBe(true)
-    expect(waitOver({ running: [{ lock: 'discuss', command: 'discuss', pid: 1 }], findings: { open: [] } })).toBe(false)
-    expect(waitOver({ running: [], findings: { open: [], queued: ['A'] } })).toBe(false)
+describe('a decision shown at the click', () => {
+  it('on a build card: a fix waits with its line, anything else leaves the open list, and the stop counts it', () => {
+    const s = stopped()
+    const [a, b] = s.findings!.open.map((f) => f.key)
+    const fixed = decidedHere(s, a, 'fix', 'round half up')
+    expect(fixed.findings!.open.find((f) => f.key === a)).toMatchObject({ pending_fix: true, fix_note: 'round half up' })
+    expect(fixed.findings!.blocking).not.toContain(a)
+    const dropped = decidedHere(s, b, 'drop', 'not this change')
+    expect(dropped.findings!.open.map((f) => f.key)).not.toContain(b)
+    // The card as it was is left alone: the overlay is a new value.
+    expect(s.findings!.open.find((f) => f.key === a)!.pending_fix).toBeFalsy()
+  })
+  it('on a review card: decided, its note kept, and undecided again puts it back', () => {
+    const s = { triage: { groups: [], decisions: [{ id: 'D1', key: 'BUG-1@a', decision: 'drop' }], started: true, complete: false, undecided: ['BUG-2@b'] },
+      followup: { rounds: [], points: [], findings: [{ key: 'BUG-9@z', round: 2, decision: null }] } } as unknown as TaskStatus
+    const v = triageDecided(s, [{ key: 'BUG-2@b', decision: 'comment', said: 'say it plainly' }, { key: 'BUG-9@z', decision: 'drop' }])
+    expect(v.triage!.decisions).toContainEqual(expect.objectContaining({ key: 'BUG-2@b', decision: 'comment', said: 'say it plainly' }))
+    expect(v.triage!.undecided).toEqual([])
+    expect(v.followup!.findings![0].decision).toBe('drop')
+    const back = triageDecided(v, [{ key: 'BUG-1@a', decision: 'undecided' }])
+    expect(back.triage!.decisions.map((d) => d.key)).not.toContain('BUG-1@a')
+    expect(back.triage!.undecided).toContain('BUG-1@a')
+  })
+  it('on a review card: a status that already shows the decisions comes back as it is, so the click lets go of it', () => {
+    // As Flow keeps them: its own fields on each decision, and its own order of what is left to decide.
+    const s = { triage: { groups: [], decisions: [{ id: 'BUG-1', key: 'BUG-1@a', decision: 'drop', note: 'n', reason: 'n', said: 'not ours' }],
+      started: true, complete: false, undecided: ['BUG-3@c', 'BUG-2@b'] },
+      followup: { rounds: [], points: [], findings: [{ key: 'BUG-9@z', round: 2, decision: 'comment' }] } } as unknown as TaskStatus
+    const same = (items: Parameters<typeof triageDecided>[1]) => expect(triageDecided(s, items)).toBe(s)
+    same([{ key: 'BUG-1@a', decision: 'drop' }])
+    same([{ key: 'BUG-1@a', decision: 'drop', said: 'not ours' }])
+    same([{ key: 'BUG-2@b', decision: 'undecided' }, { key: 'BUG-9@z', decision: 'comment' }])
+    // What it does not show yet is laid.
+    expect(triageDecided(s, [{ key: 'BUG-1@a', decision: 'drop', said: 'later' }]).triage!.decisions[0].said).toBe('later')
+    expect(triageDecided(s, [{ key: 'BUG-1@a', decision: 'undecided' }]).triage!.undecided).toContain('BUG-1@a')
+  })
+})
+
+describe('a plan review answer, shown at once', () => {
+  const s = { plan: { review: { answers: { F1: { answer: 'keep', text: 'it is fine', at: '2026-12-01' } } } } } as unknown as TaskStatus
+  it('lays the answer, or takes it back', () => {
+    expect(planAnswered(s, 'F2', 'change', 'use a set').plan!.review!.answers!.F2).toEqual({ answer: 'change', text: 'use a set' })
+    expect(planAnswered(s, 'F1', 'undo', '').plan!.review!.answers!.F1).toBeUndefined()
+  })
+  it('a status that already shows it comes back as it is, so the click lets go of it', () => {
+    expect(planAnswered(s, 'F1', 'keep', 'it is fine')).toBe(s)
+    expect(planAnswered(s, 'F2', 'undo', '')).toBe(s)
+    expect(planAnswered(s, 'F1', 'keep', 'other words')).not.toBe(s)
   })
 })
 
@@ -93,15 +130,10 @@ describe('the serious findings stop', () => {
     // No notice at all (an ended card): the list.
     expect(fixNowOnList(null)).toBe(true)
   })
-  it('counts a decision saved while Flow is busy as made', () => {
-    const s = stopped()
-    s.findings!.queued = [s.findings!.open[1].key]
-    expect(settleStops(s).needs_you![0].keys).toEqual([s.findings!.open[0].key, s.findings!.open[2].key])
-  })
 })
 
 describe('the demo decides as the engine does', () => {
-  it('records Fix it only, makes the fixes due once all three are decided, and saves what is decided while busy', () => {
+  it('records Fix it only, makes the fixes due once all three are decided, and records at once while busy', () => {
     const raw = status('5-needs-you')
     const c = { decided: [] as { subject: string; choice: 'fix' | 'drop' | 'note' | 'defer'; reason: string }[] }
     const [a, b, d] = [raw.findings!.open[0].key, MORE_FINDINGS[0].key, MORE_FINDINGS[1].key]
@@ -113,9 +145,10 @@ describe('the demo decides as the engine does', () => {
     const g = globalThis as { __flowDemoBusy?: boolean }
     g.__flowDemoBusy = true
     try {
-      expect(demoDecide(c, raw, d, 'defer', 'next sprint', true)).toMatchObject({ queued: true, fixes_due: false })
+      // Busy: recorded all the same, never saved for later.
+      expect(demoDecide(c, raw, d, 'defer', 'next sprint', true)).not.toHaveProperty('queued')
       s = decideStatus(c, structuredClone(raw), true)
-      expect(s.findings!.open.find((f) => f.key === d)!.queued).toBe('defer')
+      expect(s.findings!.open.map((f) => f.key)).not.toContain(d)
       expect(s.running?.some((r) => r.lock === 'discuss')).toBe(true)
     } finally {
       g.__flowDemoBusy = false

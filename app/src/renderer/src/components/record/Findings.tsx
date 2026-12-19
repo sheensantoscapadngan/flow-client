@@ -24,7 +24,9 @@ import { codeLink, type ReviewView } from '../../../../shared/review'
 import type { FindingScenario, TaskStatus } from '../../../../shared/types'
 import { checkMark, EXPLAINED_LINE, NOT_CONFIRMED } from '../../../../shared/verified'
 import { fileUrl, flow } from '../../api'
-import type { Toast } from '../../starting'
+import { useIntent } from '../../intent'
+import { triageDecided } from '../../../../shared/deciding'
+import type { Toast } from '../../intent'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
@@ -105,44 +107,50 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
   const root = useFocus(task)
   useRowKeys(root, (id) => setAsking((a) => (a === id ? a : id)))
 
+  // Every decision shows on its row the moment it is clicked (intent.ts): a finding of Flow's is laid over the card's
+  // status decided (shared/deciding.ts triageDecided), so it moves to its part and the counts drop in the same frame;
+  // a failure puts it back, with why and Try again.
+  const { run } = useIntent(task, toast)
   // `said`: the person's own note, given in the row as they decide (how the comment should read, why it is dropped).
-  const decide = useCallback(async (r: FindingRow, choice: 'comment' | 'drop' | 'undecided', note = '', said = '') => {
+  const decide = useCallback((r: FindingRow, choice: 'comment' | 'drop' | 'undecided', note = '', said = '') => {
     if (r.source === 'found') {
       // With a note, the decision and the note go together (`flow decide --said`), never one without the other.
-      const res = said && notes && choice !== 'undecided'
-        ? await flow().decideBatch(task, [{ key: r.key, decision: choice, note, said }])
-        : await flow().decide(task, r.key, choice, note)
-      if (!res.ok) return toast(couldnt(choice === 'undecided' ? 'undo it' : 'save the decision', res.error))
-    } else if (r.source === 'point' && r.choice) {
+      const withSaid = Boolean(said && notes && choice !== 'undecided')
+      run('decide', withSaid ? { batch: [{ key: r.key, decision: choice, note, said }] } : { key: r.key, decision: choice, note }, {
+        target: r.key, status: (x) => triageDecided(x, [{ key: r.key, decision: choice, ...(withSaid ? { said } : {}) }])
+      })
+    } else if (r.source === 'point' && r.choice && choice !== 'undecided') {
       const c = r.choice
-      if (choice === 'comment') {
-        // A comment on the walkthrough's point: noted at the line it is about, with what the person said it should say;
-        // Flow drafts it with the others.
-        try {
-          await flow().commentDraft(task, c.kind === 'raise' ? c.id : { quote: c.title, part: 'risk' }, said || null)
-        } catch (e) {
-          return toast(couldnt('add the comment', e))
-        }
-      }
-      if (choice !== 'undecided') {
-        const req = decisionRequest({ task, question: c.question, chosen: choice === 'comment' ? 'Comment on it' : 'Drop it', why: said, options: c.options, conversation: 'discuss', kind: 'process', subject: c.subject })
-        if (!('error' in req)) {
+      const chosen = choice === 'comment' ? 'Comment on it' : 'Drop it'
+      const req = decisionRequest({ task, question: c.question, chosen, why: said, options: c.options, conversation: 'discuss', kind: 'process', subject: c.subject })
+      // A comment on the walkthrough's point: noted at the line it is about, with what the person said it should say
+      // (Flow drafts it with the others), and the answer recorded. The row shows it answered from the click (its
+      // request's `decision`, rowState).
+      run('record.decision', { decision: choice }, {
+        target: r.key,
+        via: async () => {
+          if (choice === 'comment') {
+            try {
+              await flow().commentDraft(task, c.kind === 'raise' ? c.id : { quote: c.title, part: 'risk' }, said || null)
+            } catch (e) {
+              return { ok: false, error: String((e as Error)?.message ?? e) }
+            }
+          }
+          if ('error' in req) return { ok: true }
           const res = await flow().recordDecision(req)
-          if (!res.ok) toast(couldnt('record that', res.error))
+          onChanged()
+          return res
         }
-      }
+      })
     }
-    onChanged()
-  }, [task, toast, onChanged, notes])
+  }, [task, run, onChanged, notes])
 
   // The person's own note on a decision (Add a note): kept with it, only the note changes (`flow decide --said`).
-  const saveNote = useCallback(async (r: Pick<FindingRow, 'key' | 'state'>, said: string) => {
+  const saveNote = useCallback((r: Pick<FindingRow, 'key' | 'state'>, said: string) => {
     const decision = v.decisions.get(r.key)?.decision ?? v.followup.findings?.find((f) => f.key === r.key)?.decision ?? (r.state === 'drop' ? 'drop' : 'comment')
-    const res = await flow().decideBatch(task, [{ key: r.key, decision, said }])
-    if (!res.ok) return (toast(couldnt('save the note', res.error)), false)
-    onChanged()
+    run('decide', { batch: [{ key: r.key, decision, said }] }, { target: r.key, status: (x) => triageDecided(x, [{ key: r.key, decision, said }]) })
     return true
-  }, [task, v, toast, onChanged])
+  }, [run, v])
 
   // Where to land once a decision shows: a row decided leaves Needs you, and the next one not decided opens in its
   // place and takes the keyboard (going through the list is one click per row, the page left where it is); a row
@@ -162,28 +170,28 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
   }, [model, task, root])
 
   const clear = clearDefects(model)
-  const [bulk, setBulk] = useState<{ keys: string[]; ids: string[]; busy: boolean } | null>(null)
-  // One deliberate "send these": each is decided at once, and their comments go up together, as one review, once Flow
-  // has drafted them all (the card posts them). Undo takes it back until then.
-  const commentAll = async () => {
+  const [bulk, setBulk] = useState<{ keys: string[]; ids: string[] } | null>(null)
+  // One deliberate "send these": each is decided at once (shown so in the same frame), and their comments go up
+  // together, as one review, once Flow has drafted them all (the card posts them). Undo takes it back until then. Not
+  // saved: the rows are as they were, and the toast says why, with Try again.
+  const commentAll = () => {
     const items = clear.map((r) => ({ key: r.key, decision: 'comment' as const, note: r.suggested }))
     const ids = clear.map((r) => r.draftId).filter((x): x is string => Boolean(x))
-    setBulk({ keys: items.map((i) => i.key), ids, busy: true })
-    const res = await flow().decideBatch(task, items)
-    if (!res.ok) (toast(couldnt('comment on them', res.error)), setBulk(null))
-    else (setBulk({ keys: items.map((i) => i.key), ids, busy: false }), onTogether?.(ids))
-    onChanged()
+    setBulk({ keys: items.map((i) => i.key), ids })
+    onTogether?.(ids)
+    run('decide', { batch: items }, {
+      target: 'comment-all', status: (x) => triageDecided(x, items),
+      onAnswer: (a) => a.state === 'failed' && (setBulk(null), onTogether?.(null))
+    })
   }
   const bulkRows = bulk ? [...model.rows, ...model.tidy].filter((r) => bulk.keys.includes(r.key)) : []
   const bulkUp = bulkRows.length > 0 && bulkRows.every((r) => r.comment?.posted)
-  const undoAll = async () => {
+  const undoAll = () => {
     if (!bulk) return
     onTogether?.(null)
-    setBulk({ ...bulk, busy: true })
-    const res = await flow().decideBatch(task, bulk.keys.map((key) => ({ key, decision: 'undecided' as const })))
-    if (!res.ok) toast(couldnt('undo it', res.error))
     setBulk(null)
-    onChanged()
+    const items = bulk.keys.map((key) => ({ key, decision: 'undecided' as const }))
+    run('decide', { batch: items }, { target: 'comment-all', status: (x) => triageDecided(x, items) })
   }
 
   const tally = tallyLine(model.tally)
@@ -199,10 +207,10 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
       asksNote={(notes && r.source === 'found' && !r.carried) || (editable && r.source === 'point')}
       together={Boolean(together && r.draftId && together.includes(r.draftId))} onComments={onComments}
       onToggle={() => setOpen((o) => (o === r.key ? null : r.key))} onAsk={() => setAsking((a) => (a === r.key ? null : r.key))}
-      onDecide={async (c, note, said) => {
+      onDecide={(c, note, said) => {
         landing.current = c === 'undecided' ? { key: r.key, until: 'open', go: null } : r.state === 'open' ? { key: r.key, until: 'decided', go: nextOpen(model, r.key)?.key ?? null } : null
-        await decide(r, c, note, said)
-      }} toast={toast} onChanged={onChanged} />
+        decide(r, c, note, said)
+      }} />
   )
   const box = 'divide-y divide-border rounded-[10px] border border-border bg-surface'
   // A part's rows, in rounds once there are any past the first, each round under its own small heading.
@@ -213,21 +221,21 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
     </div>
   ))
   return (
-    <div ref={root} className="flex flex-col gap-4" data-testid="findings">
+    <div ref={root} className="flex flex-col gap-4" data-testid="findings" data-intent-region="">
       {/* A finding of your own is your comment already: Your comments opens, so it is seen landing. */}
       {editable && <AddFinding task={task} toast={toast} onAdded={() => (unfold('comments'), onChanged())} />}
       {(tally || (editable && clear.length > 1) || bulk) && (
         <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-2">
           {tally && <span className="min-w-0 flex-1 text-[13px] text-muted" data-testid="findings-tally">{tally}</span>}
           {!tally && <span className="flex-1" />}
-          {bulk && !bulk.busy ? (
+          {bulk ? (
             <span className="inline-flex items-center gap-2 text-[12px] text-muted" data-testid="comment-all-done" data-up={bulkUp}>
               {bulkUp ? `Posted ${bulk.keys.length} comments together`
                 : together ? `Commented on ${bulk.keys.length}. They go up together once Flow has drafted them.` : `Commented on ${bulk.keys.length}`}
-              {!bulkUp && together && <Button variant="ghost" size="sm" onClick={() => void undoAll()} data-testid="comment-all-undo">Undo</Button>}
+              {!bulkUp && together && <Button variant="ghost" size="sm" onClick={undoAll} data-testid="comment-all-undo" data-intent="decide">Undo</Button>}
             </span>
           ) : editable && clear.length > 1 && (
-            <Button variant="outline" size="sm" loading={bulk?.busy} onClick={() => void commentAll()} data-testid="comment-all"
+            <Button variant="outline" size="sm" onClick={commentAll} data-testid="comment-all" data-intent="decide"
               title="Each gets Flow's suggested comment, and they go up together, as one review, once drafted">
               <MessageSquarePlus />Comment on all {clear.length} clear defects
             </Button>
@@ -309,7 +317,7 @@ const STATE_LABEL: Record<FindingRow['state'], string> = { open: '', comment: 'Y
 /** A row: open, what goes wrong and Comment on it or Drop it, each asking in the row for an optional note first;
  * decided, one line with Undo, and opened, the comment's words and where it is posted (Comments), or Posted with its
  * link. `mixed`: decided and undecided rows share its list (the tidy-ups), so a decided one says how. */
-function Row({ task, r, v, editable, mixed, open, asking, replies, canNote, onNote, asksNote, together, onComments, onToggle, onAsk, onDecide, toast, onChanged }: {
+function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote, onNote, asksNote, together, onComments, onToggle, onAsk, onDecide }: {
   task: string
   r: FindingRow
   v: ReviewView
@@ -320,7 +328,7 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, canNote, onNo
   replies?: number
   /** Its decision takes a note of the person's own (the engine keeps them, and the row is Flow's, not posted). */
   canNote: boolean
-  onNote: (said: string) => Promise<boolean>
+  onNote: (said: string) => boolean
   /** Comment on it and Drop it ask for an optional note in the row before deciding. */
   asksNote: boolean
   /** Commented on with all the clear defects: it goes up with them once drafted. */
@@ -329,22 +337,20 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, canNote, onNo
   onComments?: () => void
   onToggle: () => void
   onAsk: () => void
-  onDecide: (c: 'comment' | 'drop' | 'undecided', note?: string, said?: string) => Promise<void>
-  toast: Toast
-  onChanged: () => void
+  onDecide: (c: 'comment' | 'drop' | 'undecided', note?: string, said?: string) => void
 }) {
-  const [busy, setBusy] = useState<string | null>(null)
+  // A walkthrough point's answer shows from the click (its request), before the record has it.
+  const { run, forTarget } = useIntent(task)
+  const mine = forTarget(row.key).at(-1)
+  const r = row.source === 'point' && mine?.kind === 'record.decision' && mine.phase !== 'failed' && row.state === 'open'
+    ? { ...row, state: mine.args.decision as FindingRow['state'] } : row
   const [editing, setEditing] = useState(false)
   const [noting, setNoting] = useState(false)
   // Comment on it or Drop it pressed: the row's line for a note, before anything is decided.
   const [choosing, setChoosing] = useState<'comment' | 'drop' | null>(null)
   const noted = r.state !== 'open' && canNote
-  const go = async (c: 'comment' | 'drop' | 'undecided', note?: string, said?: string) => {
-    setBusy(c)
-    await onDecide(c, note, said)
-    setBusy(null)
-  }
-  const choose = (c: 'comment' | 'drop') => (asksNote ? setChoosing(c) : void go(c, c === 'comment' ? r.suggested : DROPPED))
+  const go = (c: 'comment' | 'drop' | 'undecided', note?: string, said?: string) => onDecide(c, note, said)
+  const choose = (c: 'comment' | 'drop') => (asksNote ? setChoosing(c) : go(c, c === 'comment' ? r.suggested : DROPPED))
   // Its thread's suggested answer, as a button under the reply (components/SuggestedChoice.tsx): the reason is the
   // person's note on it, as the row's own Comment on it and Drop it take one.
   const decideRef = useRef(onDecide)
@@ -352,12 +358,12 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, canNote, onNo
   const suggested = useMemo<ChooseHost | null>(() => (!editable ? null : {
     own: threadKey(r),
     targets: [{ key: threadKey(r), title: r.title, options: ['Comment on it', 'Drop it'], decided: r.state === 'comment' ? 'Comment on it' : r.state === 'drop' ? 'Drop it' : null }],
-    record: async (_t, option, reason) => {
+    task,
+    record: (_t, option, reason) => {
       const c = option === 'Comment on it' ? 'comment' : 'drop'
-      await decideRef.current(c, c === 'comment' ? r.suggested : DROPPED, reason)
-      return null
+      decideRef.current(c, c === 'comment' ? r.suggested : DROPPED, reason)
     }
-  }), [editable, r])
+  }), [editable, r, task])
   const likely = likelihoodWord(r.likelihood)
   // Flow's findings take Undo; yours and the walkthrough's points are kept as decided (the Comments tab holds one back).
   const undoable = r.source === 'found'
@@ -366,7 +372,7 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, canNote, onNo
   const canEdit = editable && !r.comment?.posted && !r.comment?.drafted && r.source === 'found'
   return (
     <div className="group/row flex min-w-0 flex-col outline-none focus-visible:bg-hover data-[focused=true]:bg-hover data-[focused=true]:shadow-[inset_2px_0_0_var(--accent)]" data-testid="finding-row" data-entity={r.key}
-      data-ask-row={r.key} data-state={r.state} data-source={r.source} data-round={r.round} tabIndex={0}>
+      data-ask-row={r.key} data-state={r.state} data-source={r.source} data-round={r.round} tabIndex={0} data-intent-region="">
       {/* In a narrow window the buttons go under the title rather than squeezing it to a letter a line. */}
       <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2 text-[13px]">
         <button type="button" onClick={onToggle} aria-expanded={open} data-testid="finding-open"
@@ -384,16 +390,18 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, canNote, onNo
               <Badge tone={r.state === 'comment' ? 'running' : 'neutral'} className="flex-none" data-testid="finding-state">{r.comment?.posted ? 'Posted' : STATE_LABEL[r.state]}</Badge>
             )}
             {editable && undoable && !r.comment?.posted && !r.carried && (
-              <Button variant="ghost" size="sm" className="flex-none text-muted" disabled={busy !== null} loading={busy === 'undecided'} onClick={() => void go('undecided')}
-                title="Back to Needs you" data-testid="finding-undo">Undo</Button>
+              <Button variant="ghost" size="sm" className="flex-none text-muted" onClick={() => go('undecided')}
+                title="Back to Needs you" data-testid="finding-undo" data-intent="decide">Undo</Button>
             )}
           </>
         ) : editable && (
           <div className="flex flex-none items-center gap-1" data-testid="finding-act">
-            <Button variant={choosing === 'comment' ? 'default' : 'outline'} size="sm" loading={busy === 'comment' && !choosing} disabled={busy !== null}
-              aria-expanded={asksNote ? choosing === 'comment' : undefined} onClick={() => (choosing === 'comment' ? setChoosing(null) : choose('comment'))} data-testid="finding-comment">Comment on it</Button>
-            <Button variant={choosing === 'drop' ? 'outline' : 'ghost'} size="sm" loading={busy === 'drop' && !choosing} disabled={busy !== null}
-              aria-expanded={asksNote ? choosing === 'drop' : undefined} onClick={() => (choosing === 'drop' ? setChoosing(null) : choose('drop'))} data-testid="finding-drop">Drop it</Button>
+            <Button variant={choosing === 'comment' ? 'default' : 'outline'} size="sm"
+              aria-expanded={asksNote ? choosing === 'comment' : undefined} onClick={() => (choosing === 'comment' ? setChoosing(null) : choose('comment'))} data-testid="finding-comment"
+              data-intent={asksNote ? undefined : r.source === 'point' ? 'record.decision' : 'decide'}>Comment on it</Button>
+            <Button variant={choosing === 'drop' ? 'outline' : 'ghost'} size="sm"
+              aria-expanded={asksNote ? choosing === 'drop' : undefined} onClick={() => (choosing === 'drop' ? setChoosing(null) : choose('drop'))} data-testid="finding-drop"
+              data-intent={asksNote ? undefined : r.source === 'point' ? 'record.decision' : 'decide'}>Drop it</Button>
           </div>
         )}
         <Button variant="ghost" size="sm" onClick={onAsk} title="Ask about this (a)" data-testid="finding-ask"
@@ -402,9 +410,9 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, canNote, onNo
       {/* Comment on it or Drop it, before it is decided: anything the comment should say, or why it is dropped. */}
       {choosing && r.state === 'open' && (
         <div className="-mt-1 flex px-4 pb-2.5 pl-10">
-          <ChooseNote key={choosing} choice={choosing} busy={busy === choosing} onCancel={() => setChoosing(null)}
-            onDecide={async (said) => {
-              await go(choosing, choosing === 'comment' ? r.suggested : DROPPED, said)
+          <ChooseNote key={choosing} choice={choosing} intent={r.source === 'point' ? 'record.decision' : 'decide'} onCancel={() => setChoosing(null)}
+            onDecide={(said) => {
+              go(choosing, choosing === 'comment' ? r.suggested : DROPPED, said)
               setChoosing(null)
             }} />
         </div>
@@ -417,7 +425,7 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, canNote, onNo
       {r.state !== 'open' && (noting ? (
         <div className="-mt-1 flex px-4 pb-2 pl-10">
           <NoteInput value={r.said ?? ''} placeholder={notePlaceholder(r.state)} autoFocus onCancel={() => setNoting(false)}
-            onSave={async (said) => void ((await onNote(said)) && setNoting(false))} />
+            onSave={(said) => void (onNote(said) && setNoting(false))} />
         </div>
       ) : r.said && (
         <div className="-mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 px-4 pb-2 pl-10 text-[12px] text-muted" data-testid="finding-note">
@@ -425,7 +433,7 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, canNote, onNo
           {noted && (
             <span className="inline-flex flex-none items-center gap-1">
               <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => setNoting(true)} data-testid="finding-note-edit">Edit</Button>
-              <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => void onNote('')} data-testid="finding-note-clear">Clear</Button>
+              <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => void onNote('')} data-testid="finding-note-clear" data-intent="decide">Clear</Button>
             </span>
           )}
         </div>
@@ -444,12 +452,10 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, canNote, onNo
             </blockquote>
           )}
           {editing && r.comment && (
-            <EditComment text={r.comment.text} onCancel={() => setEditing(false)} onKeep={async (text) => {
-              if (draftN != null) {
-                const res = await flow().editDraft(task, draftN, text)
-                if (!res.ok) return void toast(couldnt('save the comment', res.error))
-                onChanged()
-              } else await onDecide('comment', text)
+            <EditComment text={r.comment.text} onCancel={() => setEditing(false)} onKeep={(text) => {
+              // The new words show at once: the drafted comment's, or the decision's own words before Flow drafts it.
+              if (draftN != null) run('draft.edit', { n: draftN, body: text }, { target: `draft:${draftN}`, status: (x) => withDraftBody(x, draftN, text) })
+              else onDecide('comment', text)
               setEditing(false)
             }} />
           )}
@@ -625,25 +631,20 @@ function NoteInput({ value, placeholder, autoFocus, onSave, onCancel }: {
   value: string
   placeholder: string
   autoFocus?: boolean
-  onSave: (said: string) => Promise<void>
+  /** Shown at once. */
+  onSave: (said: string) => void
   onCancel: () => void
 }) {
   const [text, setText] = useState(value)
-  const [busy, setBusy] = useState(false)
   const changed = text.trim() !== value.trim()
-  const save = async () => {
-    if (busy || !changed) return
-    setBusy(true)
-    await onSave(text.trim())
-    setBusy(false)
-  }
+  const save = () => changed && onSave(text.trim())
   return (
-    <form className="flex min-w-0 flex-1 basis-56 items-center gap-1.5" data-testid="finding-note-form" onSubmit={(e) => (e.preventDefault(), void save())}>
-      <input value={text} onChange={(e) => setText(e.target.value)} disabled={busy} autoFocus={autoFocus} maxLength={500}
+    <form className="flex min-w-0 flex-1 basis-56 items-center gap-1.5" data-testid="finding-note-form" onSubmit={(e) => (e.preventDefault(), save())}>
+      <input value={text} onChange={(e) => setText(e.target.value)} autoFocus={autoFocus} maxLength={500}
         aria-label="Your note on the decision" placeholder={placeholder} data-testid="finding-note-input"
         onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), onCancel())}
         className="h-7 w-full min-w-0 flex-1 rounded-md border border-border bg-bg px-2.5 text-[12px] text-text outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60" />
-      {changed && <Button type="submit" variant="outline" size="sm" loading={busy} kbd="↵" data-testid="finding-note-save">{text.trim() ? 'Keep' : 'Clear'}</Button>}
+      {changed && <Button type="submit" variant="outline" size="sm" kbd="↵" data-testid="finding-note-save" data-intent="decide">{text.trim() ? 'Keep' : 'Clear'}</Button>}
     </form>
   )
 }
@@ -653,52 +654,53 @@ const DROPPED = 'dropped in the app'
 
 /** Comment on it or Drop it, pressed: a line in the row for an optional note, then Comment (or Drop). Enter decides,
  * with or without a note; Escape, or Cancel, leaves the row as it was, nothing decided. */
-function ChooseNote({ choice, busy, onDecide, onCancel }: {
+function ChooseNote({ choice, intent, onDecide, onCancel }: {
   choice: 'comment' | 'drop'
-  busy: boolean
-  onDecide: (said: string) => Promise<void>
+  /** The request it sends (data-intent). */
+  intent: string
+  onDecide: (said: string) => void
   onCancel: () => void
 }) {
   const [text, setText] = useState('')
   return (
     <form className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5" data-testid="finding-choose" data-choice={choice}
-      onSubmit={(e) => (e.preventDefault(), !busy && void onDecide(text.trim()))}>
-      <input value={text} onChange={(e) => setText(e.target.value)} disabled={busy} autoFocus maxLength={500}
+      onSubmit={(e) => (e.preventDefault(), onDecide(text.trim()))}>
+      <input value={text} onChange={(e) => setText(e.target.value)} autoFocus maxLength={500}
         aria-label={choice === 'comment' ? 'Anything the comment should say' : 'Why drop it'}
         placeholder={choice === 'comment' ? 'Anything the comment should say? (optional)' : 'Why drop it? (optional)'} data-testid="finding-choose-note"
         onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), onCancel())}
         className="h-7 min-w-0 flex-1 basis-56 rounded-md border border-border bg-bg px-2.5 text-[12px] text-text outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60" />
-      <Button type="submit" variant={choice === 'comment' ? 'default' : 'outline'} size="sm" loading={busy} kbd="↵" data-testid="finding-choose-go">
+      <Button type="submit" variant={choice === 'comment' ? 'default' : 'outline'} size="sm" kbd="↵" data-testid="finding-choose-go" data-intent={intent}>
         {choice === 'comment' ? 'Comment' : 'Drop'}
       </Button>
-      <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onCancel} data-testid="finding-choose-cancel">Cancel</Button>
+      <Button type="button" variant="ghost" size="sm" onClick={onCancel} data-testid="finding-choose-cancel">Cancel</Button>
     </form>
   )
 }
 
-function EditComment({ text, onKeep, onCancel }: { text: string; onKeep: (text: string) => Promise<void>; onCancel: () => void }) {
+function EditComment({ text, onKeep, onCancel }: { text: string; onKeep: (text: string) => void; onCancel: () => void }) {
   const [value, setValue] = useState(text)
-  const [busy, setBusy] = useState(false)
-  const keep = async () => {
-    if (!value.trim()) return
-    setBusy(true)
-    await onKeep(value.trim())
-    setBusy(false)
-  }
+  const keep = () => value.trim() && onKeep(value.trim())
   return (
     <div className="flex flex-col gap-2" data-testid="finding-editing">
       <textarea value={value} onChange={(e) => setValue(e.target.value)} rows={4} autoFocus aria-label="Your comment" data-testid="finding-edit-text"
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) (e.preventDefault(), void keep())
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) (e.preventDefault(), keep())
           if (e.key === 'Escape') (e.preventDefault(), onCancel())
         }}
         className="resize-y rounded-md border border-border bg-bg px-2.5 py-1.5 text-[13px] text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60" />
       <div className="flex items-center gap-2">
-        <Button variant="default" size="sm" loading={busy} disabled={!value.trim()} onClick={() => void keep()} kbd="⌘↵" data-testid="finding-keep">Keep</Button>
+        <Button variant="default" size="sm" disabled={!value.trim()} title={value.trim() ? undefined : 'Write the comment first'} onClick={keep} kbd="⌘↵" data-testid="finding-keep">Keep</Button>
         <Button variant="ghost" size="sm" onClick={onCancel}>Cancel</Button>
       </div>
     </div>
   )
+}
+
+/** A drafted comment's new words, as the row shows them the moment Keep is pressed. */
+function withDraftBody(s: TaskStatus, n: number, body: string): TaskStatus {
+  const c = s.comments
+  return c ? { ...s, comments: { ...c, drafts: (c.drafts ?? []).map((d) => (d.n === n ? { ...d, body } : d)) } } : s
 }
 
 /** Something you noticed, in a line: it joins the list as Yours, and Flow drafts the comment with the others. */

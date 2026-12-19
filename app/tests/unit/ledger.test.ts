@@ -7,7 +7,7 @@ import type { LedgerEntry } from '../../src/shared/types'
 
 const entry = (key: string, round: number, decision: string, title = key): LedgerEntry =>
   ({ key, round, decision, reason: '', id: key.split('@')[0], title, severity: 'medium', review: 'security' })
-const row = (key: string, more: { pending_fix?: boolean; queued?: 'fix' | 'drop' | 'note' | 'defer' } = {}) => ({ key, ...more })
+const row = (key: string, more: { pending_fix?: boolean } = {}) => ({ key, ...more })
 
 describe('a finding reworded in a later round under a new key (the engine fold, `same`)', () => {
   it('is one row, with what happened to it last, at the first one’s place, and counts once', () => {
@@ -85,8 +85,8 @@ describe('the section label leads with what needs the person', () => {
     expect(reviewsLabel(open, serious, false)).not.toMatch(/found|fixed/)
   })
 
-  it('counts nothing decided: a fix waiting to be made or a decision saved needs nothing more', () => {
-    const open = [row('SEC-1@a', { pending_fix: true }), row('SEC-2@b', { queued: 'drop' }), row('BUG-3@c'), row('IMP-5@e', { queued: 'fix' })]
+  it('counts nothing decided: a fix waiting to be made needs nothing more', () => {
+    const open = [row('SEC-1@a', { pending_fix: true }), row('BUG-3@c'), row('IMP-5@e', { pending_fix: true })]
     expect(reviewsLabel(open, serious, false)).toBe('Reviews · 1 needs you')
     expect(reviewsLabel([row('SEC-1@a', { pending_fix: true })], serious, false)).toBe('Reviews · nothing needs you')
   })

@@ -113,7 +113,7 @@ test('planning: answer the open decision, the turn streams, the plan panel shows
   await expect(page.getByTestId('plan-panel')).not.toContainText('Fable')
   await page.screenshot({ path: join(shots, '6-plan-panel.png') })
   await page.keyboard.press('Escape')
-  // A refusal reads as one sentence on a readable toast, never the engine's JSON.
+  // A refusal reads as one sentence where the click was (the Next panel's line), never the engine's JSON.
   await app.evaluate(() => {
     const f = (globalThis as unknown as { __flowFixtures: { action: (...a: unknown[]) => Promise<unknown> } }).__flowFixtures
     const action = f.action
@@ -123,27 +123,28 @@ test('planning: answer the open decision, the turn streams, the plan panel shows
     }
   })
   await page.getByTestId('primary').click()
-  const toast = page.getByTestId('toast')
-  await expect(toast).toHaveText("Couldn't approve the plan: the worktree has uncommitted changes.")
+  const line = page.getByTestId('next').getByTestId('starting-line')
+  await expect(line.getByTestId('starting-words')).toHaveText("Couldn't approve the plan: the worktree has uncommitted changes.")
   for (const theme of ['dark', 'light'] as const) {
     await page.emulateMedia({ colorScheme: theme })
     await app.evaluate(({ nativeTheme }, t) => { nativeTheme.themeSource = t }, theme)
     await page.waitForTimeout(100)
-    // Text and box differ enough to read (WCAG's 4.5:1).
-    expect(await toast.evaluate((el) => {
-      const rgb = (c: string) => (c.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number)
+    // Text and what is behind it differ enough to read (WCAG's 4.5:1).
+    expect(await line.getByTestId('starting-words').evaluate((el) => {
+      const rgb = (c: string) => (c.match(/[\d.]+/g) ?? []).slice(0, 4).map(Number)
       const lum = (c: string) => {
-        const [r, g, b] = rgb(c).map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+        const [r, g, b] = rgb(c).slice(0, 3).map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
       }
-      const s = getComputedStyle(el)
-      const [a, b] = [lum(s.color), lum(s.backgroundColor)].sort((x, y) => y - x)
+      let box: Element | null = el
+      while (box && /rgba\(.*,\s*0\)|transparent/.test(getComputedStyle(box).backgroundColor)) box = box.parentElement
+      const [a, b] = [lum(getComputedStyle(el).color), lum(getComputedStyle(box ?? document.body).backgroundColor)].sort((x, y) => y - x)
       return (a + 0.05) / (b + 0.05)
     })).toBeGreaterThan(4.5)
-    await page.screenshot({ path: join(shots, `toast-${theme}.png`) })
+    await page.screenshot({ path: join(shots, `refused-${theme}.png`) })
   }
-  await toast.getByRole('button', { name: 'Dismiss' }).click()
-  await expect(toast).toHaveCount(0)
+  await line.getByTestId('starting-dismiss').click()
+  await expect(line).toHaveCount(0)
   // Approving starts the run; the Next panel follows it until the run stops for the deferred finding.
   await page.getByTestId('primary').click()
   await expect(page.getByTestId('next').getByTestId('next-says')).toHaveText('A serious finding needs your decision.', { timeout: 5000 })

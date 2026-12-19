@@ -1,6 +1,6 @@
 // What a click says between the press and the work showing up (design.md section 30, "Clicks answer at once"): the
 // action's own words at once ("Starting the build…"), that it is still starting past a while, and that it didn't start
-// past a longer one, with Try again. The renderer's useAction (renderer/src/starting.ts) keeps the clock.
+// past a longer one, with Try again. The renderer's intents (renderer/src/intent.ts) keep the clock.
 
 /** Past this, still nothing from the engine: the line says it is still starting (never a quiet reset). */
 export const STILL_MS = 15_000

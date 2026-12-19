@@ -9,8 +9,10 @@ import type { TaskStatus } from './types'
 
 /** `revise`: every plan review finding answered and the plan not revised with the answers yet: Flow's to do (needs
  * nothing of the person), holding approving, which starts it. `replay`: a test whose replay couldn't do a step, called
- * out until the person acts (design.md section 41): it needs them on Behaviour and holds nothing. */
-export type OpenKind = 'finding' | 'fix' | 'question' | 'plan_finding' | 'revise' | 'step' | 'choice' | 'conflict' | 'replay'
+ * out until the person acts (design.md section 41): it needs them on Behaviour and holds nothing. `comment`: a
+ * reviewer's comment on the person's own pull request still to decide, or decided with no reply to post (Reviewers
+ * said). */
+export type OpenKind = 'finding' | 'fix' | 'question' | 'plan_finding' | 'revise' | 'step' | 'choice' | 'conflict' | 'replay' | 'comment'
 export type OpenGate = 'approve' | 'finish' | 'pr'
 
 export interface OpenItem {
@@ -35,6 +37,8 @@ export interface OpenItem {
   point?: string
   /** A `revise` item's pass: due (or failed or stopped: Try again) or running. */
   status?: 'due' | 'running'
+  /** A `step` item: every test the same blocker holds up, when more than one (keyed by the first). */
+  scenarios?: string[] | null
   /** A `replay` item: the step it broke at, of how many, and why. */
   step?: number
   of?: number
@@ -95,6 +99,10 @@ export function findingSplit(o: OpenView): { need: number; more: number } {
 export const decisionsOpen = (o: OpenView, choicesLeft = 0): number =>
   needsOf(o, 'question') + needsOf(o, 'choice') + (o.choices_listed ? 0 : choicesLeft)
 
+/** The open decisions by what they are: the plan's questions and the walkthrough's choices. */
+export const openParts = (o: OpenView, choicesLeft = 0): { questions: number; choices: number } =>
+  ({ questions: needsOf(o, 'question'), choices: needsOf(o, 'choice') + (o.choices_listed ? 0 : choicesLeft) })
+
 /** Decision conflicts still standing, each once. */
 export const conflictsOpen = (o: OpenView): number => needsOf(o, 'conflict')
 
@@ -106,3 +114,49 @@ export const questionsOpen = (o: OpenView): number => needsOf(o, 'question')
 
 /** The items holding a step (approve, finish, pr). */
 export const blocking = (o: OpenView, gate: OpenGate): OpenItem[] => o.items.filter((i) => i.blocks.includes(gate))
+
+/** What needs the person on a card, as every view counts it (design.md section 43, "One list of what needs you"). */
+export interface CardNeeds {
+  /** Everything waiting on the person: the open list's, the comments on their pull request, and the stops that hold
+   * the card (an engine without the open list). */
+  total: number
+  /** Per app tab (tabCount), what needs the person there. */
+  byTab: Partial<Record<string, number>>
+  /** Comments on the person's own pull request still to address. */
+  comments: number
+  /** The tests waiting on the person's step (Your step), by scenario id. */
+  steps: string[]
+  /** Nothing needs the person: the only time a sentence may say "Nothing needed from you". */
+  nothingNeeded: boolean
+}
+
+const TABS = ['decisions', 'behaviour', 'findings', 'comments', 'read', 'plan']
+
+/**
+ * The one count of what needs the person, read by the Next panel's sentence (stages.ts), the tab counts, the banner and
+ * Your step, so none says what another does not (#84: the summary said nothing was needed while Your step had one).
+ * `inboxComments`: the comments the inbox counts on the card's pull request, for an engine that does not list them.
+ */
+export function cardNeeds(s: Pick<TaskStatus, 'open' | 'needs_you'> | null | undefined, inboxComments = 0): CardNeeds {
+  const o = openOf(s)
+  const listed = o?.counts.kinds?.comment
+  const comments = listed ? listed.needs : inboxComments
+  if (!o) {
+    // An older engine: its stops that hold the card are what needs the person.
+    const stops = (s?.needs_you ?? []).filter((n) => n.blocks !== false)
+    const total = stops.length + comments
+    return { total, byTab: comments ? { decisions: comments } : {}, comments, steps: [], nothingNeeded: total === 0 }
+  }
+  const byTab: Partial<Record<string, number>> = {}
+  for (const t of TABS) {
+    const n = tabCount(o, t)
+    if (n) byTab[t] = n
+  }
+  if (!listed && comments) byTab.decisions = (byTab.decisions ?? 0) + comments
+  const total = o.counts.needs + (listed ? 0 : comments)
+  const steps = o.items.filter((i) => i.kind === 'step' && i.needs).flatMap((i) => i.scenarios?.length ? i.scenarios : [i.key])
+  return { total, byTab, comments, steps, nothingNeeded: total === 0 }
+}
+
+/** "Nothing needed from you", said only when it is true. */
+export const nothingNeeded = (n: CardNeeds): string => (n.nothingNeeded ? ' Nothing needed from you.' : '')

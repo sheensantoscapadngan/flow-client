@@ -10,13 +10,13 @@ import { ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { changedLine, earlierAfter, earlierWords, planReviewSection, toLookAt, type PlanQuestionFold, type PlanReviewRow, type PlanReviewSection, type PlanSyncedRow } from '../../../shared/planreview'
 import { displayText, displayTitle } from '../../../shared/display'
-import { couldnt } from '../../../shared/errors'
+import { planAnswered } from '../../../shared/deciding'
 import { EXPLAIN_SIMPLY, repliesLine } from '../../../shared/record'
 import { runs } from '../../../shared/running'
 import type { TaskStatus } from '../../../shared/types'
 import { checkMark } from '../../../shared/verified'
-import { flow } from '../api'
-import type { Toast } from '../starting'
+import { useIntent } from '../intent'
+import type { Toast } from '../intent'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -69,27 +69,27 @@ export function PlanReviewRows({ s, toast, onChanged, className }: {
     if (f?.startsWith('plan-review:')) setOpen(f)
   }), [task])
   const root = useFocus(task)
+  const { run } = useIntent(task, toast)
   if (!section) return null
   const rows = [...section.rows].sort((a, b) => Number(b.serious) - Number(a.serious))
 
-  const answer = async (r: PlanReviewRow, a: Answer | 'undo', text: string): Promise<boolean> => {
-    const res = await flow().planAnswer(task, r.f.id, a, text)
-    if (!res.ok) {
-      toast(couldnt(a === 'undo' ? 'take the answer back' : 'save the answer', res.error))
-      onChanged()
-      return false
-    }
-    const v = res.value
-    if (v?.due && v.revise?.started) toast('Every finding has your answer. Flow is revising the plan with them.', 'info')
-    else if (v?.due) toast("Every finding has your answer. Flow is busy on this change: revise the plan from the panel above once it's done.", 'info')
-    else if (a !== 'undo') toast(a === 'keep' ? 'Kept the plan on that one.' : 'The plan changes for that one when Flow revises it.', 'info')
-    // The next one still to answer opens in its place.
+  // The answer shows on its row the moment it is clicked (laid over the card's status, intent.ts), and the next one
+  // still to answer opens in its place; a failure puts the row back, with why and Try again.
+  const answer = (r: PlanReviewRow, a: Answer | 'undo', text: string) => {
+    run('plan.answer', { id: r.f.id, answer: a, text }, {
+      target: r.key, status: (x) => planAnswered(x, r.f.id, a, text),
+      onAnswer: (res) => {
+        if (res.state !== 'done') return
+        const v = res.result as { due?: boolean; revise?: { started?: boolean } } | null | undefined
+        if (v?.due) toast(v.revise?.started ? 'Every finding has your answer. Flow is revising the plan with them.'
+          : 'Every finding has your answer. Flow revises the plan with them next.', 'info')
+        onChanged()
+      }
+    })
     if (a !== 'undo') {
       const next = rows.find((x) => x.key !== r.key && x.state === 'open' && (x.serious || !rows.some((y) => y.key !== r.key && y.serious && y.state === 'open')))
       setOpen(next?.key ?? null)
     }
-    onChanged()
-    return true
   }
 
   return (
@@ -168,15 +168,14 @@ function Row({ task, r, open, editable, replies, onToggle, onAnswer }: {
   editable: boolean
   replies?: number
   onToggle: () => void
-  /** Records the answer; true once saved. */
-  onAnswer: (a: Answer | 'undo', text: string) => Promise<boolean>
+  /** Records the answer: shown at once. */
+  onAnswer: (a: Answer | 'undo', text: string) => void
 }) {
   const draftId = `${task}\0${r.key}`
   const kept = drafts.get(draftId)
   // Typing a line: how to change the plan (Say how) or why it stays (Keep the plan).
   const [typing, setTyping] = useState<Answer | null>(kept?.answer ?? null)
   const [text, setText] = useState(kept?.text ?? '')
-  const [busy, setBusy] = useState<string | null>(null)
   const [more, setMore] = useState(false)
   const [asking, setAsking] = useState(Boolean(replies))
   // Answered: its buttons fold away behind Change, so the row is one line of what was chosen.
@@ -191,17 +190,18 @@ function Row({ task, r, open, editable, replies, onToggle, onAnswer }: {
     setText(t)
     if (typing) drafts.set(draftId, { answer: typing, text: t })
   }
+  // The row shows the answer at once and the field closes; what was typed is kept until then (drafts).
   const run = (a: Answer | 'undo', t: string) => {
-    setBusy(a)
-    // Saved: the field closes. Refused: it stays open with what was typed (the toast says why).
-    void onAnswer(a, t).then((ok) => ok && (start(null), setChanging(false))).finally(() => setBusy(null))
+    onAnswer(a, t)
+    start(null)
+    setChanging(false)
   }
   const save = () => typing === 'change' ? run('change', text.trim()) : typing === 'keep' && text.trim() && run('keep', text.trim())
   const answered = r.state !== 'open'
   const buttons = editable && (!answered || changing)
   const what = r.f.consequence || r.f.problem
   return (
-    <div className="min-w-0 outline-none data-[focused=true]:bg-hover" data-testid="plan-review-row" data-entity={r.key} data-id={r.f.id}
+    <div className="min-w-0 outline-none data-[focused=true]:bg-hover" data-testid="plan-review-row" data-intent-region="" data-entity={r.key} data-id={r.f.id}
       data-state={r.state} data-serious={r.serious || undefined} tabIndex={-1}>
       <div className="flex min-h-10 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pr-4 hover:bg-hover">
         <button type="button" onClick={onToggle} aria-expanded={open} data-testid="plan-review-row-open"
@@ -251,9 +251,10 @@ function Row({ task, r, open, editable, replies, onToggle, onAnswer }: {
                 {earlierWords(r.earlier)}{earlierAfter(r.earlier, r.f.title)}
               </p>
               {editable && (
-                <Button variant="outline" size="sm" loading={busy === 'earlier'} disabled={Boolean(busy) || (r.earlier.answer === 'keep' && !r.earlier.text.trim())}
-                  onClick={() => { setBusy('earlier'); void onAnswer(r.earlier!.answer, r.earlier!.text.trim()).finally(() => setBusy(null)) }}
-                  data-testid="plan-review-row-keep-earlier">Keep that answer</Button>
+                <Button variant="outline" size="sm" disabled={r.earlier.answer === 'keep' && !r.earlier.text.trim()}
+                  title={r.earlier.answer === 'keep' && !r.earlier.text.trim() ? 'That answer had no reason: keep the plan with one below' : undefined}
+                  onClick={() => run(r.earlier!.answer, r.earlier!.text.trim())}
+                  data-testid="plan-review-row-keep-earlier" data-intent="plan.answer">Keep that answer</Button>
               )}
             </div>
           )}
@@ -276,7 +277,7 @@ function Row({ task, r, open, editable, replies, onToggle, onAnswer }: {
                   <Button variant="link" size="sm" className="h-auto p-0 text-[12px] text-muted" onClick={() => setChanging(true)} data-testid="plan-review-row-change">Change</Button>
                 )}
                 {editable && r.from === 'row' && !changing && (
-                  <Button variant="link" size="sm" className="h-auto p-0 text-[12px] text-muted" loading={busy === 'undo'} onClick={() => run('undo', '')} data-testid="plan-review-row-undo">Undo</Button>
+                  <Button variant="link" size="sm" className="h-auto p-0 text-[12px] text-muted" onClick={() => run('undo', '')} data-testid="plan-review-row-undo" data-intent="plan.answer">Undo</Button>
                 )}
               </div>
             </div>
@@ -284,23 +285,24 @@ function Row({ task, r, open, editable, replies, onToggle, onAnswer }: {
           {buttons && (typing ? (
             <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="plan-review-row-field" data-answer={typing}>
               <label className="text-[12px] font-medium text-muted" htmlFor={`plan-answer-${r.f.id}`}>{typing === 'keep' ? 'Why it stays' : 'How to change it'}</label>
-              <input id={`plan-answer-${r.f.id}`} type="text" autoFocus value={text} className="h-7 min-w-[200px] flex-1 text-[13px]" disabled={Boolean(busy)}
+              <input id={`plan-answer-${r.f.id}`} type="text" autoFocus value={text} className="h-7 min-w-[200px] flex-1 text-[13px]"
                 placeholder={typing === 'keep' ? 'Why the plan is right as it is' : 'How to change the plan, or leave it to the suggestion'}
                 onChange={(e) => type(e.target.value)}
                 onKeyDown={(e) => (e.key === 'Enter' ? save() : e.key === 'Escape' ? (e.stopPropagation(), start(null)) : undefined)} />
-              <Button variant="outline" size="sm" disabled={typing === 'keep' && !text.trim()} loading={busy === typing} onClick={save} data-testid="plan-review-row-save">
+              <Button variant="outline" size="sm" disabled={typing === 'keep' && !text.trim()} title={typing === 'keep' && !text.trim() ? 'Say why first, in a line' : undefined}
+                onClick={save} data-testid="plan-review-row-save" data-intent="plan.answer">
                 {typing === 'keep' ? 'Keep the plan' : 'Change the plan'}
               </Button>
-              <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => start(null)}>Cancel</Button>
+              <Button variant="ghost" size="sm" onClick={() => start(null)}>Cancel</Button>
             </div>
           ) : (
             <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="plan-review-row-buttons">
-              <Button variant="outline" size="sm" loading={busy === 'change'} disabled={Boolean(busy)} onClick={() => run('change', '')} data-testid="plan-review-change"
+              <Button variant="outline" size="sm" onClick={() => run('change', '')} data-testid="plan-review-change" data-intent="plan.answer"
                 title="Flow changes the plan for it, as the review suggests, once every serious finding has an answer">Change the plan</Button>
-              <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => start('change', r.agreed ?? '')} data-testid="plan-review-change-how"
+              <Button variant="ghost" size="sm" onClick={() => start('change', r.agreed ?? '')} data-testid="plan-review-change-how"
                 title="Change the plan, with a line on how">Say how</Button>
               <span aria-hidden className="mx-1 h-4 w-px bg-border" />
-              <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => start('keep')} data-testid="plan-review-keep"
+              <Button variant="ghost" size="sm" onClick={() => start('keep')} data-testid="plan-review-keep"
                 title="The plan stays as it is; your reason goes to the next round of the plan review">Keep the plan</Button>
               <span className="flex-1" />
               {!asking && <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => setAsking(true)} data-testid="plan-review-ask">Ask</Button>}

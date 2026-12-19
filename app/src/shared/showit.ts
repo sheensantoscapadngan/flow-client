@@ -123,7 +123,6 @@ export function showWhy(error: string): ShowWhy {
   const e = error.replace(/^Error:\s*/, '')
   if (/has a stack|no stack|run the app in/i.test(e)) return NO_APP
   if (/slot/i.test(e) && /(in use|free|busy|could not start)/i.test(e)) return { text: "Every app slot is in use. Stop another change's app, then try again.", fix: null }
-  if (/already running/i.test(e)) return { text: 'Something else is running on this card. Try again once it ends.', fix: null }
   if (/could not write a test|draft pass failed|could not turn/i.test(e)) return { text: "Flow couldn't write a test for it this time. Try again.", fix: null }
   return { text: `Flow couldn't show it working: ${e.replace(/\.$/, '')}.`, fix: null }
 }

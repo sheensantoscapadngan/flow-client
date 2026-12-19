@@ -3476,6 +3476,11 @@ A tile says **Needs you** whenever its page does: a stop that holds it, or what 
 decisions that conflict with earlier ones or are not followed: the engine's `record_needs` on GET /api/tasks), and on
 the Review board every tile in Your turn. Not while Flow is running something on it (QA fresh P3).
 
+**Needs you and running are told apart (0.4.3).** On the card's page, what needs the person is the Next panel's
+sentence even while work runs, with what runs listed under it; "Nothing needed from you" only when the engine's one
+list (`open`) has nothing (shared/open.ts `cardNeeds`, section 43). An engine without the list keeps the running
+sentence as before.
+
 **Stages are milestones reached, not modes: the strip and the column never go back** (2026-12-18). Once a change
 has reached Building, Discussion or In review it stays there, from any path. The engine keeps the furthest stage
 reached (state.json `reached`, raised after every command that moves the change: bin/flow `note_reached`; a card
@@ -4119,8 +4124,17 @@ The window asks for things on timers, and each ask can start processes (`flow do
   backoff). A card whose service is busy says "Flow is busy — reconnecting…" rather than "Can't
   reach Flow".
 
+- **Push first, poll as the fallback (0.4.3).** An open card is watched (renderer/src/push.ts `useCardPush`): each
+  `card` line from its machine's feed lays its sections (what runs, the person's requests, progress, what needs them)
+  over the status at once, a line older than the status shown (its `rev`) is ignored, and a `stale` line reads again
+  what it names. While the machine's feed is healthy the status poll is a 30 s safety net and the one-second
+  progress poll stops (live.ts); while it is down, unknown, or the Flow has none (an older Flow, the demo data),
+  everything polls as before. The feed's health is per machine (`feed-state`).
+
 Tests: `tests/run.py home_one_service_test` (parallel starts, a second serve, a stopped service, doctor single
-flight), `home_port_test` (a non-flow listener still moves the port), `app/tests/unit/poll.test.ts`.
+flight), `home_port_test` (a non-flow listener still moves the port), `app/tests/unit/poll.test.ts`,
+`app/tests/unit/push.test.ts`, `app/tests/e2e/push.spec.mts` (pushed within 300 ms; without a feed, by the card's
+reads within 2 s).
 
 ## 30. Progress, not machinery
 
@@ -4198,19 +4212,16 @@ page does not say how or when.
   the answer over the status it polls every 1.5 s (renderer/src/live.ts `useLiveProgress`); when the progress says the
   run ended, the whole status is fetched at once. Paused while the window is hidden; stopped when nothing runs. A
   Flow without the route (404, an older engine) is asked once and then left to the status poll.
-- **Clicks answer at once.** A card action's button spins from the press, through the POST, until the run shows in
-  the status or the card moves on (renderer/src/starting.ts `useAction`), so it never starts twice. An action that
-  starts a run has its own line on the Next panel at once, in its own words, with a clock: "Starting the build… 0:04",
-  "Opening the pull request…", "Posting your review…", "Starting the plan review…" (shared/starting.ts). Past 15 s
-  with nothing from the engine: "Still starting the build · Flow hasn't picked it up yet" (never a quiet reset, as
-  before 0.4.1). Past a minute: amber, "The build didn't start within a minute." with Try again and Dismiss, and the
-  button is free again. A minute because a healthy start shows within seconds (flow home answers the POST once it has
-  spawned the command, which takes the card's lock at once), and tens of seconds on another machine or a Mac under
-  load where the polls back off; a minute is past any healthy start and still before a person gives up. A POST that
-  fails says why in plain words, as before ("Couldn't start building: …"). Open the PR now, a note on the panel,
-  spins from its press and holds while it starts; once it runs, its own progress shows when the engine writes it.
-  Try it's Start it spins from the press (or while it starts the app by itself) until its first step shows. After the
-  Mac wakes, the sidebar says "Catching up after sleep…" until every machine was asked (main/catchup.ts).
+- **Clicks answer at once.** Every click on a card is a request that shows its result in the same frame (section 43,
+  "Every click answers at once"). One that starts a run lays a pending entry on the card at once, so the Next panel
+  says it in its own words, with a clock: "Starting the build… 0:04", "Opening the pull request…", "Posting your
+  review…", "Starting the plan review…" (shared/starting.ts, renderer/src/intent.ts `startsOf`). Past 15 s with
+  nothing from the engine: "Still starting the build · Flow hasn't picked it up yet". Past a minute: amber, "The build
+  didn't start within a minute." with Try again and Dismiss. A minute because a healthy start shows within seconds,
+  and tens of seconds on another machine or a Mac under load; a minute is past any healthy start and still before a
+  person gives up. A request Flow refuses says why on the same line in the app's words, with Try again. Try it's
+  Start it spins from the press (or while it starts the app by itself) until its first step shows. After the Mac
+  wakes, the sidebar says "Catching up after sleep…" until every machine was asked (main/catchup.ts).
 - **Work beside a test pass has its own line.** The engine reports work that runs beside a test pass in `drafting`
   (progress-drafting.json): drafting the comments, but also posting them, Open the PR now and posting replies. Only
   drafting (`draft-comments`, or `comments` at its first step) is "Drafting 3 comments…" on Comments (`draftWork`);
@@ -4222,7 +4233,7 @@ page does not say how or when.
   from the step's own progress: nothing while it sets up, even when the test file still holds the last pass's
   (`thisPass`, shared/autoprove.ts); an older engine's count is the file's, as before.
 - Code: shared/progress.ts, shared/starting.ts, shared/running.ts (`runGoing`, `withItemNames`),
-  renderer/src/live.ts, renderer/src/starting.ts, components/Progress.tsx (`ProgressLine`, `LiveLine`,
+  renderer/src/live.ts, renderer/src/intent.ts, components/Progress.tsx (`ProgressLine`, `LiveLine`,
   `StartingLine`, `ButtonProgress`). Tests: app/tests/unit/activity.test.ts, app/tests/e2e/activity.spec.mts (the
   demo's `FLOW_APP_DEMO_PROGRESS=activity` counts every time from `FLOW_APP_DEMO_NOW` and the window's clock is fixed
   there, so ages read exactly; `FLOW_APP_DEMO_OLD_ENGINE`, `FLOW_APP_DEMO_NO_PROGRESS_ROUTE` and
@@ -5524,13 +5535,14 @@ holds the card's resources: its status (`taskStatus`, settled by `steadyStatus`,
 walkthrough and plan (`walkthrough`, read again when what it is built from moves), the comments on its PR
 (`address`), its app (`appState`), and its replays (`replay.ts`). `useLastKnown` and Behaviour's own maps are gone.
 
-The transport is the caller's: a poll is one source. A push from Flow (a later change makes `flow home` push card
-changes) delivers a value with `seed(key, value)` or asks for a read with `refresh(key)` at any time, and while its
-subscription is live sets the key's poll with `live(key, every)`: off (`null`) or a long fallback. The steady rules
-run on every value that comes in, whatever brought it. A click's optimistic result is `seed(key, value, { intent })`:
-shown at once, and values that come in meanwhile are kept but not shown until the engine confirms that intent
-(`confirm`, a seed that `confirms` it, or the resource's `confirmed(value)`), or until its hold (`HOLD_MS`, 15 s) runs
-out.
+The transport is the caller's: a poll is one source. A push from Flow (renderer/src/push.ts) delivers a value with
+`seed(key, value, { rev })`, ignored when its `rev` is older than the value held, or asks for a read with
+`refresh(key)` at any time, and while its subscription is live sets the key's poll with `live(key, every)`: off
+(`null`) or a long fallback. The steady rules run on every value that comes in, whatever brought it. A click's
+expected result is an overlay, `overlay(key, id, apply)`: a function laid over whatever value comes in, in the order
+the clicks were made, until the engine lists the click as applied (`confirmed`, the status's `applied` ids), the
+caller drops it (`drop(key, id)`: the rollback of a failure), or its hold (`HOLD_MS`, a minute) runs out. A value
+that comes in meanwhile shows with the overlays on top, so nothing older flashes back (section 43).
 
 ### Steady rules
 
@@ -5655,6 +5667,62 @@ mark in `test-marks.json`. When the pass's own report lands (`accept_pending`), 
 scenarios still waiting on the person (`keep_marks`); a scenario the pass ran again keeps the pass's result, with a
 note saying so.
 
+### Every click answers at once (the app)
+
+"It should feel native. It should feel quick." Every button on a card sends one request, `run(kind, args)`
+(renderer/src/intent.ts `useIntent`), which returns in the same tick having laid the click's expected result over the
+card's status in the shared store (section 42, `overlay`): a pending entry for work it starts, plus the row's own
+result (a finding decided, a thread answered, a test reading Testing again, a chat closed). The next frame shows it.
+The row's result is laid as Flow will record it, and on a status that already shows it, it changes nothing (a note
+added is not added twice, "can't be proven" reads untested as Flow says it): an engine that lags or lists no applied
+ids is settled by its status showing the same thing, so a result that never matches would hide Flow's own for a
+minute. Then the main process sends it (main/intents.ts `sendIntent`): to the card's owner as an intent, or, on a Flow
+without an owner and on the demo data, by the call the app made before intents, answered the same way. The answer
+settles it:
+
+| Answer | What the person sees |
+|---|---|
+| done | the result stays until a status lists the request applied, then the engine's own value shows |
+| started | the pending entry stays until the engine lists the work; past a minute, that it didn't start, with Try again |
+| saved | the request waits, said with what it waits for, roughly how long, and Cancel ("Saved: starts when the review's test pass finishes (about 6 min)") |
+| not needed | the result goes, and why is said once |
+| failed | the result goes (the visible rollback), and why is said in the app's words with Try again, on the row when the row shows it, else as a toast |
+
+A kind the app streams (a chat turn, Go ahead, Fix it, Mark done, Delete) gives its streamed call as the request
+(`via`): the same overlay and rollback, its stream showing the rest. While Flow can't be reached a request is kept in
+the main process and sent again with the same id for a minute (the owner answers a repeated id with what it did),
+then answered "Couldn't reach Flow" with Try again. Try again sends a request Flow never got with its own id, and one
+Flow answered failed as a new request. Nothing is disabled because something else runs: a button is disabled only
+when it cannot be done at all, and then says why.
+
+Every button that sends a request carries `data-intent="<kind>"` and the part of the page it changes
+`data-intent-region`. The kinds are the engine's (`lib/flowintent_kinds.json`); `app/tests/helpers/intents.ts` says,
+for each, the button the instant spec clicks or why it has none, and `intents-inventory.test.ts` keeps it whole.
+
+Targets, measured in the renderer on busy demo cards (`FLOW_APP_DEMO_BUSY`: a write-up and a test pass running on
+every card, progress moving): a click shows its answer within 100 ms with Flow slowed to five seconds
+(`instant.spec.mts`), a tab seen once shows again within 50 ms with no placeholder (`tabs-speed.spec.mts`), a card
+opens from the board within 200 ms (`open-speed.spec.mts`), a pushed change shows within 300 ms (`push.spec.mts`).
+
+### One list of what needs you, whatever runs
+
+What needs the person and what runs are told apart (shared/open.ts `cardNeeds`: the total, per tab, the comments on
+the person's pull request, the tests waiting on their step). The Next panel's sentence is the first thing that needs
+the person even while work runs; what runs is listed under it ("Also running: writing up the review · about 19 min
+left · Stop"), each entry with its own Stop, and each saved request with Cancel (components/Next.tsx `WorkList`).
+"Nothing needed from you" is said only when nothing is. Your step lists the tests the same list names, so the
+panel and Your step never disagree. The comments on the person's PR read "4 new review comments on your pull
+request", and the open decisions say what they are ("2 plan questions and 1 walkthrough choice to answer"), so the
+two counts never read as one. `app/tests/unit/needs.test.ts` checks every mix of open items on every demo card.
+
+### Words are the app's
+
+The engine says why something waits, what runs, why a request is not needed or why it failed as a reason code with
+its fields (`lib/flowreasons.json`); the app writes the sentence (shared/reasons.ts `reasonLine`, `waitLine`,
+`entryLine`), and an API error with a code is said in the app's words (shared/errors.ts). A code the app does not
+know says "Flow couldn't do that. Try again.", never the code. `reasons.test.ts` checks every code has words and none
+leaks an engine name.
+
 ### What still waits, and what is gone
 
 - **Mark done and merge** wait for everything running on the card to finish (`wait_for_card`: the exclusive modes of
@@ -5664,6 +5732,11 @@ note saying so.
   queue files and `started_test`; `CHAT_BUSY`, `REPAIR_WAIT_S`, the stack-setup and PR-now bounded waits; `card_busy`,
   `lock_holder`, `acquire_lock`. A run of the person's own terminal (Try) still answers 409 while their previous
   command there runs: that is one terminal, not the card.
+
+App tests: `app/tests/unit/intent.test.ts`, `resource.test.ts`, `outbox.test.ts`, `reasons.test.ts`,
+`intents-inventory.test.ts`, `needs.test.ts`, `push.test.ts`; e2e `instant`, `tabs-speed`, `open-speed`, `push` and
+`no-refusal` (on busy demo cards: nothing anywhere says Flow is busy, that something already runs, or to wait until
+it ends; what needs the app is saved with what it waits for and Cancel).
 
 Tests: `tests/norefuse_test.py` (matrix: what runs together and what waits, from the resources; guard: no way left
 to refuse for being busy; proof: the real engine with stand-in agents: a test pass beside a review's write-up, a

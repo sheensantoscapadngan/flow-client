@@ -221,17 +221,24 @@ test('a setup that didn’t work: said on the replay, with what may help', async
   await closeReplay()
 })
 
-test('refused in plain words: Flow is testing; a test whose recording can’t be replayed has no Replay to press', async () => {
+test('while Flow is testing, Replay is saved with Cancel, and opens once Flow’s browser is free', async () => {
   await openCard()
   await demo('busy')
   const t1 = await testRow('T1')
+  // Taken back: nothing plays once the browser is free.
   await t1.getByTestId('replay').click()
-  await expect(t1.getByTestId('replay-refused')).toHaveText("Flow is testing; replay when it's done.")
+  const line = t1.getByTestId('replay-refused')
+  await expect(line).toHaveAttribute('data-phase', 'saved')
+  await expect(line).toContainText('Saved: starts when')
+  await line.getByTestId('replay-refused-cancel').click()
+  await expect(line).toHaveCount(0)
+  // Saved, then started as the test pass ends: its tab opens, as the press asked.
+  await t1.getByTestId('replay').click()
+  await expect(line).toHaveAttribute('data-phase', 'saved')
   await expect(replayTab()).toHaveCount(0)
   await demo('free')
-  await t1.getByTestId('replay').click()
   await expect(replayTab()).toHaveAttribute('aria-selected', 'true')
-  await expect(t1.getByTestId('replay-refused')).toHaveCount(0)
+  await expect(line).toHaveCount(0)
   await closeReplay()
 })
 

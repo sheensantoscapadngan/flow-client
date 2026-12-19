@@ -10,8 +10,9 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { gatherLabel, NO_APP, queuedLine, seenWords, showLine, showQueue, showRun, showWhy, type ShowRun, type ShowWhy } from '../../../../shared/showit'
 import { runs } from '../../../../shared/logic'
 import type { RecEvidence } from '../../../../shared/record'
+import { reasonLine } from '../../../../shared/reasons'
 import type { TaskStatus } from '../../../../shared/types'
-import { flow } from '../../api'
+import { useIntent } from '../../intent'
 import { cn } from '../../ui/cn'
 import { RowText } from '../../ui/row-text'
 import { openStackSetup } from '../StackSetup'
@@ -59,7 +60,10 @@ export function useShowIt(task: string, s: TaskStatus | null | undefined, scenar
   const busy = Boolean(s && runs(s).length) && !run
   // Clicked while the card was held: waiting here until the engine's queue (or the run it started) has them.
   const [asked, setAsked] = useState<{ ids: string[]; at: number } | null>(null)
-  const kept = s?.test?.show_queue
+  // Waiting their turn: an older Flow's queue, and the requests the card's owner saved until the card is free.
+  const kept = useMemo(() => [...(s?.test?.show_queue ?? []),
+    ...(s?.intents ?? []).filter((i) => i.kind === 'test.show' && i.state === 'saved').flatMap((i) => (Array.isArray(i.args?.show) ? i.args.show.map(String) : []))],
+  [s?.test?.show_queue, s?.intents])
   useEffect(() => {
     if (!asked) return
     const left = asked.ids.filter((id) => !kept?.includes(id) && !run?.behaviours.includes(id))
@@ -68,28 +72,28 @@ export function useShowIt(task: string, s: TaskStatus | null | undefined, scenar
     return () => clearTimeout(t)
   }, [asked, kept, run])
   const queued = showQueue(kept, asked?.ids ?? [], run)
-  const start = async (ids: string[], clicked: string | null) => {
-    if (!ids.length) return
+  const { run: send } = useIntent(task)
+  const queue = (ids: string[]) => setAsked((a) => ({ ids: [...(a?.ids ?? []), ...ids.filter((id) => !a?.ids.includes(id))], at: Date.now() }))
+  // Shown at once: Testing… on the clicked row, or Up next while something else holds the card; Flow saves it until
+  // the card is free. A failure takes it back and says why on the row.
+  const start = (ids: string[], clicked: string | null) => new Promise<void>((done) => {
+    if (!ids.length) return done()
     setFailed(null)
-    if (run || busy) {
-      // The engine keeps it in the card's queue and starts it once the card is free.
-      setAsked((a) => ({ ids: [...(a?.ids ?? []), ...ids.filter((id) => !a?.ids.includes(id))], at: Date.now() }))
-      try {
-        await flow().action(task, 'test', { show: ids })
-      } catch (e) {
-        setAsked((a) => (a ? { ...a, ids: a.ids.filter((id) => !ids.includes(id)) } : a))
-        setFailed({ row: clicked, why: showWhy(String((e as Error)?.message ?? e)) })
+    const waits = Boolean(run || busy)
+    if (waits) queue(ids)
+    else setLocal({ ids, clicked, seen: false, at: Date.now() })
+    send('test.show', { show: ids }, { target: clicked ?? 'show:all', line: true, onAnswer: (a) => {
+      done()
+      if (a.state === 'saved' && !waits) {
+        setLocal(null)
+        queue(ids)
       }
-      return
-    }
-    setLocal({ ids, clicked, seen: false, at: Date.now() })
-    try {
-      await flow().action(task, 'test', { show: ids })
-    } catch (e) {
-      setLocal(null)
-      setFailed({ row: clicked, why: showWhy(String((e as Error)?.message ?? e)) })
-    }
-  }
+      if (a.state !== 'failed') return
+      if (waits) setAsked((x) => (x ? { ...x, ids: x.ids.filter((id) => !ids.includes(id)) } : x))
+      else setLocal(null)
+      setFailed({ row: clicked, why: a.reason ? { text: reasonLine(a.reason), fix: null } : showWhy(a.error ?? '') })
+    } })
+  })
   return { run, blocked, busy, queued, failed, start }
 }
 
@@ -108,7 +112,6 @@ export function WhyLine({ why, task, onPane, className }: { why: ShowWhy; task: 
 
 /** A row's Show it working, in the slot where Prove it is: "Testing…" while its own run goes on. */
 export function ShowItSlot({ id, fails, show }: { id: string; fails: boolean; show: ShowIt }) {
-  const [starting, setStarting] = useState(false)
   const run = show.run
   if (run?.clicked === id)
     return <span role="status" className="inline-flex h-7 flex-none items-center gap-1.5 text-[12px] text-muted" data-testid="showing"><Loader2 className="size-3.5 animate-spin" aria-hidden />Testing…</span>
@@ -121,10 +124,10 @@ export function ShowItSlot({ id, fails, show }: { id: string; fails: boolean; sh
   return (
     // Quiet, as a row's links are: a list of thirty behaviours is not thirty buttons. Never held back by another run:
     // clicked meanwhile, it waits its turn.
-    <button type="button" disabled={starting} title={wait ?? 'Flow writes a test for it and runs it in the app, with video'}
-      onClick={() => (setStarting(true), void show.start([id], id).finally(() => setStarting(false)))} data-testid="show-it"
+    <button type="button" title={wait ?? 'Flow writes a test for it and runs it in the app, with video'}
+      onClick={() => void show.start([id], id)} data-testid="show-it" data-intent="test.show"
       className={cn(link, 'inline-flex h-7 flex-none items-center gap-1 text-[12px] font-normal text-muted hover:text-text')}>
-      <Video className="size-3.5" aria-hidden />{starting ? 'Starting…' : fails ? 'Show it in the app' : 'Show it working'}
+      <Video className="size-3.5" aria-hidden />{fails ? 'Show it in the app' : 'Show it working'}
     </button>
   )
 }
@@ -153,7 +156,7 @@ export function GatherLine({ task, show, ids, onPane }: { task: string; show: Sh
       {rest.length > 0 && (
         <button type="button" className={cn(link, 'inline-flex items-center gap-1.5 text-[12px] font-normal text-muted hover:text-text')}
           title={waits ? 'Flow shows them once what is running on this card ends' : 'Flow writes a test for each and runs them in the app, with video'}
-          onClick={() => void show.start(rest, null)} data-testid="gather-evidence">
+          onClick={() => void show.start(rest, null)} data-testid="gather-evidence" data-intent="test.show">
           <Sparkles className="size-3.5" aria-hidden />{gatherLabel(rest.length)}
         </button>
       )}

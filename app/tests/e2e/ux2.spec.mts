@@ -131,7 +131,9 @@ test('a card opened while Flow is unreachable shows what it last knew, its actio
   await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).first().click()
   await expect(page.getByTestId('card-offline')).toBeVisible({ timeout: 5000 })
   await expect(page.getByTestId('head-row')).toBeVisible()
-  await expect(page.getByTestId('primary')).toBeDisabled()
+  // Its actions wait rather than refuse: a click is kept and sent once Flow answers (renderer/src/intent.ts).
+  await expect(page.getByTestId('card-offline')).toContainText('its actions wait until Flow is back')
+  await expect(page.getByTestId('primary')).toBeEnabled()
   await shot('card-offline')
   // One never opened: the skeleton, with the reason.
   await page.getByTestId('back').click()
