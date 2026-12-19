@@ -8,6 +8,7 @@
 // no faults, no folding, no model verdicts. No Node, no DOM: unit-tested.
 import { decisionsModel, followedOf, isBuild, isProcess, searchWords, whoLabel, type CardRecord, type DecisionEntry, type RecDecision, type Role } from './record'
 import type { TaskStatus } from './types'
+import { openOf } from './open'
 
 /** Why a made choice is worth a second look: not followed (W1), a live conflict (W2), made without the person and it
  * matters (W3), or Flow set aside a serious finding in its fix rounds (W3'). */
@@ -84,13 +85,13 @@ export interface AttentionContext {
   severity: ReadonlyMap<string, string>
   /** The decisions a Doesn't work row shows (`row.against`): there, not in Worth a second look. */
   against: ReadonlySet<string>
-  /** The findings still listed to decide (the Findings rows): a call on one is shown with it. */
+  /** The findings still listed to decide (the Findings rows, the open list's): a call on one is shown with it. */
   open: ReadonlySet<string>
 }
 
 /** The context from a card's status: its findings, its fix rounds' ledger, its review's triage, and the Behaviour
  * page's broken rows. */
-export function attentionContext(s: Partial<Pick<TaskStatus, 'findings' | 'run' | 'triage'>> & { record?: unknown } | null | undefined): AttentionContext {
+export function attentionContext(s: Partial<Pick<TaskStatus, 'findings' | 'run' | 'triage' | 'open'>> & { record?: unknown } | null | undefined): AttentionContext {
   const findings = new Set<string>()
   const severity = new Map<string, string>()
   const add = (key: unknown, sev?: unknown) => {
@@ -106,7 +107,8 @@ export function attentionContext(s: Partial<Pick<TaskStatus, 'findings' | 'run' 
   for (const d of s?.triage?.decisions ?? []) add(d.key)
   const page = obj(obj(s?.record).page)
   const against = new Set(arr(page.broken).flatMap((r) => strs(obj(r).against)))
-  const open = new Set([...(s?.findings?.open ?? []).map((f) => f.key), ...(s?.triage?.undecided ?? [])])
+  const listed = (openOf(s)?.items ?? []).filter((i) => i.kind === 'finding').map((i) => i.key)
+  const open = new Set([...(s?.findings?.open ?? []).map((f) => f.key), ...(s?.triage?.undecided ?? []), ...listed])
   return { findings, severity, against, open }
 }
 

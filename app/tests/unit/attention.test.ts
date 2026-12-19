@@ -1,7 +1,8 @@
 // What of a card's decisions needs the person (shared/attention.ts, 0.5.1): only what needs them is listed, each
 // decision in one place. With the engine's `record.attention` the app shows its groups as given (laying a kept choice
 // over at once); without it (an older engine, a stored card) the same rules run on the record alone, minus faults,
-// folding and the model's verdicts. The build record is the demo card's (fixtures/record/members-csv.json), invented.
+// folding and the model's verdicts. The build record is the demo card's (fixtures/record/members-csv.json), invented;
+// the engine's own build and review records are fixtures/record/shop-orders-decisions.json (docs/shapes-decisions.md).
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -188,6 +189,54 @@ describe('a record with no attention (an older engine, a stored card)', () => {
     expect([...ctx.against]).toEqual(['plan:Q1'])
     expect([...ctx.open]).toEqual(['BUG-1', 'BUG-4'])
     expect(attentionContext(null).findings.size).toBe(0)
+  })
+})
+
+describe('the engine’s records (docs/shapes-decisions.md)', () => {
+  const shop = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'record', 'shop-orders-decisions.json'), 'utf8')) as
+    Record<'build' | 'review', { record: Record<string, unknown>; open: { items: unknown[] } }>
+  const counts = { tabs: {}, needs: 0, look: 0, kinds: {}, blocks: {} }
+  const view = (kind: 'build' | 'review', rec = shop[kind].record) =>
+    attentionOf(toRecord(rec)!, attentionContext({ open: { ...shop[kind].open, counts }, record: rec } as unknown as TaskStatus), kind)
+  const engine = (kind: 'build' | 'review') => toAttention(shop[kind].record.attention)!
+  const once = (ids: string[]) => expect(new Set(ids).size).toBe(ids.length)
+
+  it('shows a build’s groups as the engine placed them, each decision once, a finding still listed only on Findings', () => {
+    const v = view('build')
+    expect(v.look.map((l) => [l.e.d.id, l.why])).toEqual([['deviation:1', 'unasked']])
+    // The fix rounds set SEC-1 aside, and it is listed to decide again: its Findings row says it, not a second look.
+    expect(engine('build').look.map((l) => l.id)).toContain('SEC-1@9f8e7d')
+    expect(ids(v.rest).sort()).toEqual([...engine('build').rest].sort())
+    expect(ids(v.notes)).toEqual(['rec:2'])
+    expect(v.unseen).toBe((shop.build.record.attention as { rest: { unseen: number } }).rest.unseen)
+    once(shownIds(v))
+    // The decision a Doesn't work row goes against is said on that row, never as a second look.
+    expect(ids(v.look)).not.toContain('plan:Q2')
+    expect(shownIds(v).filter((id) => id.includes('@'))).toEqual([])
+  })
+
+  it('shows a review’s: the author’s choices with where they apply, never a fault or a finding’s triage', () => {
+    const v = view('review')
+    expect(v.look.map((l) => [l.e.d.id, l.why, l.rows.length > 0])).toEqual([['walkthrough:DC4', 'unasked', true], ['walkthrough:DC5', 'unasked', true]])
+    expect(reasonLabel(v.look[0], 'review')).toBe('The author chose this')
+    expect(ids(v.rest).sort()).toEqual([...engine('review').rest].sort())
+    for (const f of engine('review').faults) expect(shownIds(v)).not.toContain(f)
+    expect(shownIds(v).filter((id) => id.includes('@'))).toEqual([])
+    once(shownIds(v))
+  })
+
+  it('works out the same groups from an older record, but for what only the engine knows', () => {
+    const old = (kind: 'build' | 'review') => view(kind, older(shop[kind].record))
+    // A build: the same, Flow's deviation marked not judged.
+    const b = old('build')
+    expect(b.look.map((l) => [l.e.d.id, l.why, l.judged])).toEqual([['deviation:1', 'unasked', false]])
+    expect(ids(b.rest).sort()).toEqual([...engine('build').rest].sort())
+    expect(ids(b.notes)).toEqual(['rec:2'])
+    // A review: the author's build choices wait in the rest for a verdict, and faults are not known as faults.
+    const r = old('review')
+    expect(r.look).toEqual([])
+    expect(ids(r.rest).sort()).toEqual([...engine('review').rest, ...engine('review').faults, 'walkthrough:DC4', 'walkthrough:DC5'].sort())
+    once(shownIds(r))
   })
 })
 
