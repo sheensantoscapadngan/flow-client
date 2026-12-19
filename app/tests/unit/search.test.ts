@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   cardDocs, chatTurns, findDoc, findIn, groupHits, mergeSearch, normalQuery, readText, samePlace, searchCards, shownSnippet,
@@ -98,6 +100,28 @@ describe("a card's words", () => {
     const turns = chatTurns(lines)
     expect(turns).toHaveLength(1)
     expect(turns[0].you).toBe('Can the export be split?')
+  })
+})
+
+describe('a card whose Behaviour is the evidence page', () => {
+  const page = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'record', 'shop-orders-page.json'), 'utf8'))
+  const s = { record: { page }, test: { scenarios: [{ id: 'T1', name: 'A test the old view listed', result: 'pass' }] } } as unknown as TaskStatus
+  const docs = cardDocs({ kind: 'review', s, record: toRecord({ behaviours: [{ id: 'b1', statement: 'A row of the old view', origin: 'intended' }] }) })
+  const at = (q: string) => findIn(docs, q).map((h) => h.doc.place)
+
+  it('finds the words of every item, the pane\'s too, at the item: titles, captions, never-seen lines and detail', () => {
+    // A cell's title, a broken row's expected, a never-seen line, a check on existing behaviour, a detail's before.
+    expect(at('ten newest')[0]).toMatchObject({ tab: 'behaviour', entity: expect.stringMatching(/^page:/) })
+    expect(at('Older is hidden on the last full page')).toContainEqual({ tab: 'behaviour', entity: `page:problem:BUG-1@a1b2c3` })
+    expect(at("signed in with a real shopper")).toContainEqual({ tab: 'behaviour', entity: 'page:scenario:H1' })
+    expect(at('usage: shop orders search')[0]).toEqual({ tab: 'behaviour', entity: 'page:scenario:T2' })
+    expect(at('Lets a shopper search their own orders')).toContainEqual({ tab: 'behaviour' })
+    for (const id of page.unchanged.items as string[]) expect(docs.some((d) => d.place.entity === `page:obs:${id}`)).toBe(true)
+  })
+
+  it('leaves out the old view\'s rows and tests, which the page does not show', () => {
+    expect(findIn(docs, 'A row of the old view')).toEqual([])
+    expect(findIn(docs, 'A test the old view listed')).toEqual([])
   })
 })
 

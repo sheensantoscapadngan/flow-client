@@ -14,6 +14,9 @@ export interface Quote {
   about?: BehaviourRef | null
   /** The walkthrough item it is (raise:2, disputed:rules:1, rules:R1): its thread, and what a comment draft is about. */
   item?: ItemKey | null
+  /** Its own thread's key (`ask:<hash>`), when it has one that must not move as its words change: an item of the
+   * Behaviour page (shared/page.ts itemAsk). Without one, a part's thread is by its behaviour, else by its words. */
+  thread?: string | null
 }
 
 export type AskKind = 'ask' | 'comment' | 'discuss'

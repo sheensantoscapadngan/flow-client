@@ -80,7 +80,7 @@ const handled = new Map<string, number>()
 export function YourStepPanel({ task, steps, groups, at, onWalk, onRerun, onMarked, className }: {
   task: string
   steps: YourStep[]
-  /** The steps folded by what blocks them (shared/step.ts stepGroups): one ask per blocker. Absent: one per step. */
+  /** The steps folded by what blocks them (shared/step.ts stepGroups): one ask per blocker. Absent or empty: one per step. */
   groups?: YourStep[][]
   /** Bumped by See what it needs: the panel scrolls into view and shows marked. */
   at: number
@@ -117,7 +117,8 @@ export function YourStepPanel({ task, steps, groups, at, onWalk, onRerun, onMark
         </span>
       </header>
       <div className="divide-y divide-border/70">
-        {(groups ?? steps.map((st) => [st])).map((g) => (g.length === 1
+        {/* Every step shows: one with no group of its own (or groups given empty) is a group of one. */}
+        {(groups?.length ? groups : steps.map((st) => [st])).map((g) => (g.length === 1
           ? <Step key={g[0].id} task={task} st={g[0]} onZoom={setZoom} onWalk={() => onWalk(g[0])} onRerun={onRerun} onMarked={onMarked} />
           : <StepGroup key={g[0].id} task={task} steps={g} onZoom={setZoom} onWalk={onWalk} onRerun={onRerun} onMarked={onMarked} />))}
       </div>

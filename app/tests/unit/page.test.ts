@@ -5,7 +5,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { changedSinceLook, claimedFindings, lookHash, lookKey, pageItems, pageOf, stepItem, strip, toPage, unchangedLine, unseenTag, type Page } from '../../src/shared/page'
+import { changedSinceLook, claimedFindings, itemAsk, itemLines, lookHash, lookKey, pageItems, pageOf, stepItem, strip, toPage, unchangedLine, unseenTag, type Page } from '../../src/shared/page'
+import { passageKey } from '../../src/shared/record'
 import { findingsModel } from '../../src/shared/findings'
 import { buildFindings } from '../../src/shared/rungate'
 import type { TaskStatus } from '../../src/shared/types'
@@ -136,5 +137,44 @@ describe('one place per finding', () => {
     expect(m.rows.map((r) => r.key)).toEqual([SEC])
     expect(m.tally.total).toBe(1)
     expect(m.claimed.map((r) => r.key)).toEqual([BUG])
+  })
+})
+
+describe('asking about an item', () => {
+  const items = pageItems(page)
+  const at = (key: string) => items.find((x) => x.key === key)!
+
+  it('quotes everything the pane shows of it, so its thread knows what it is about', () => {
+    const q = itemAsk(page, at(`problem:${BUG}`))
+    expect(q.where).toBe("Behaviour · Doesn't work")
+    expect(q.text.split('\n')[0]).toBe(page.broken[0].title)
+    expect(q.text).toContain('Saw: Older was still there on page 2 and opened an empty page 3')
+    expect(q.text).toContain('Expected: Older is hidden on the last full page')
+    // Each check with its result, and what the change says of the items the row shows.
+    expect(q.text).toContain("Doesn't work: ")
+    for (const id of page.broken[0].items) if (page.detail[id]?.title) expect(q.text).toContain(page.detail[id].title)
+    // A never-seen line says why, and a check on existing behaviour says what it saw.
+    expect(itemLines(page, at('scenario:H1'))[0]).toBe('Waits on your step. A test needs a step only you can do before it can show this.')
+    expect(itemLines(page, at('obs:X1/c1'))[0]).toMatch(/^Works: /)
+  })
+
+  it('asks a behaviour in its own thread, as its row did before the page; anything else in a thread of its own', () => {
+    const rule = itemAsk(page, at('item:R7'))
+    expect(rule.about).toMatchObject({ id: 'R7', kind: 'rule' })
+    expect(rule.thread).toBe(passageKey('behaviour R7', ''))
+    const row = itemAsk(page, at('scenario:T2'))
+    expect(row.about).toBeNull()
+    expect(row.thread).toMatch(/^ask:[0-9a-z]{6,24}$/)
+    // The thread stays the same when the item's words are captioned again.
+    const recaptioned = toPage({ ...raw, working: raw.working.map((r: { key: string }) => (r.key === 'scenario:T2' ? { ...r, title: 'Paging shows ten at a time' } : r)) })!
+    const again = itemAsk(recaptioned, pageItems(recaptioned).find((x) => x.key === 'scenario:T2')!)
+    expect(again.text).not.toBe(row.text)
+    expect(again.thread).toBe(row.thread)
+    // Each item its own: no two share a thread.
+    expect(new Set(items.map((x) => itemAsk(page, x).thread)).size).toBe(items.length)
+  })
+
+  it('quotes nothing raw: no test id, finding key or file path', () => {
+    for (const x of items) expect(itemAsk(page, x).text).not.toMatch(/\b(T\d|X\d|H\d|BUG-1|TEST-\d|SEC-1)\b|src\/|\.jsx?\b|::/)
   })
 })

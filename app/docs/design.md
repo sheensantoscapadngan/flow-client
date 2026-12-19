@@ -6299,6 +6299,25 @@ Never seen running is never a fault or a finding: what was only read in the code
 - **Before and after** (the pane and How it's built's contract cards, `shared/worddiff.ts`): long lines wrap, never
   scroll sideways; the words that differ are marked; a condition written as a comment at the end of a line (`# only
   when ...`) is its own line under it. An existing sibling is "Compared with the most similar one that already exists".
+- **Nothing raw.** The page says nothing it can't say plainly (engine side in `docs/shapes-page.md`): a changed part
+  is called by its name once the caption pass gave it one; until then the parts are one line, "A changed part" (or
+  "3 changed parts"), whose pane says Flow names each part once it has read the change and links to where each one is
+  in the code. A file or function is never a title.
+- **⌘F finds the page.** The card's search (`shared/search.ts` `pageDocs`; the engine's ⌘K, `lib/flowsearch.py`
+  `page_docs`, the same) reads the page's own words, the pane's too: each row's and line's title, its checks'
+  captions, what was checked and with what, its steps, and the before, after and why of what the change says of it.
+  A hit opens its item in the pane (entity `page:<key>`), unfolds Never seen running or the unchanged checks when it is
+  there, and marks the words where they show. The find bar sits above the pane (z-40), so going to the next hit never
+  clicks the pane.
+- **Ask in the pane.** The pane's header has one Ask (no Ask on grid cells): it opens the inline thread about that
+  item, given what the pane shows of it (`shared/page.ts` `itemAsk`: its title, each check with what was seen, what
+  was expected, its steps, and what the change says of it, before and after). An item that is one behaviour asks in
+  that behaviour's thread, the one the old view's row used (`passageKey('behaviour <id>')`), so what was said there
+  stays; any other item has its own (`passageKey('page <key>')`). There is no Raise here: a finding a row shows is
+  decided in its pane already.
+- **Your step in the pane.** A never-seen line for a test waiting on the person's step shows that step in the pane
+  (`YourStepPanel`), with what they can do: give Flow what it lacks, let Flow set it up, walk through it, or check it
+  themselves and say whether it worked.
 
 Demo: every demo card with a test pass shows the page the real engine builds from that card's own fixture data
 (`scripts/make-demo-pages.py`, run on purpose, writes `fixtures/record/pages/<card>.json`); `FLOW_APP_DEMO_OLD_VIEW=1`
@@ -6307,5 +6326,7 @@ the review "Search your orders", the engine's own page fixture (`tests/fixtures/
 `fixtures/record/shop-orders-page.json` from `python3 tests/page_test.py --write-app-fixture`). Tests:
 `tests/unit/page.test.ts`, `tests/unit/worddiff.test.ts`, `tests/e2e/evidence-page.spec.mts` (three items in one pane,
 replaced each time, the page's height unchanged, the pane under 100 ms from the click; the finding decided in the pane
-and absent from Findings; before and after wrapped and marked). Screenshots: `docs/ux/evidence-page-{light,dark}.png`,
+and absent from Findings; before and after wrapped and marked; ⌘F on the page's and the pane's words; Ask in the
+pane, in the item's own thread with its context; a waiting test's step in the pane). `tests/page_test.py`
+`nothing_raw` checks every demo page. Screenshots: `docs/ux/evidence-page-{light,dark}.png`,
 `docs/ux/evidence-page-pane-{light,dark}.png`.

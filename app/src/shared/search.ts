@@ -8,6 +8,7 @@ import { displayText, nameIds, plainText } from './display'
 import { toPrDetails } from './github'
 import { aboutCode } from './built'
 import { behaviourTitle, isProcess, type CardRecord } from './record'
+import { itemLines, itemTitle, pageEntity, pageItems, pageOf, type Page } from './page'
 import type { StreamLine, TaskStatus } from './types'
 
 /** The tabs a match can be on: a card's own (a review's Behaviour is its `read` tab, its Decisions its Findings). */
@@ -91,7 +92,7 @@ export function snippet(text: string, at: number, length: number, radius = 48): 
 
 /** A doc from its words: each part read as shown (markdown out), joined as one line. Null when there are no words. */
 export function findDoc(key: string, group: string, place: FindPlace, label: string, parts: (string | null | undefined)[]): FindDoc | null {
-  const text = parts.map((p) => readText(p)).filter(Boolean).join(' · ')
+  const text = [...new Set(parts.map((p) => readText(p)).filter(Boolean))].join(' · ')
   return text ? { key, group, place, label: readText(label) || text.slice(0, 60), text, low: text.toLowerCase() } : null
 }
 
@@ -194,18 +195,21 @@ export function cardDocs(input: CardFindInput): FindDoc[] {
   const seen = new Set<string>()
   const once = (key: string) => (seen.has(key) ? false : (seen.add(key), true))
 
-  // Behaviour: each row with its before and now, why it is not proven, and the proof under it; then the tests.
-  for (const b of record?.behaviours ?? []) {
+  // Behaviour: the evidence page's items, every word its pane shows of each (pageDocs), when the record has the page;
+  // else each row with its before and now, why it is not proven, and the proof under it; then the tests.
+  const page = pageOf(s)
+  if (page) docs.push(...pageDocs(page, tabs.behaviour))
+  for (const b of page ? [] : record?.behaviours ?? []) {
     if (b.origin === 'threatened' || b.status === 'dropped' || !once(`b:${b.id}`)) continue
     add(findDoc(`b:${b.id}`, tabs.behaviour, { tab: 'behaviour', entity: b.id }, b.short || behaviourTitle(b),
       [plainText(b.where), plainText(b.statement), plainText(b.situation), plainText(b.before), plainText(b.after), plainText(b.whyNot?.text)]))
   }
-  for (const e of record?.evidence ?? []) {
+  for (const e of page ? [] : record?.evidence ?? []) {
     if (!e.proves.length || !once(`e:${e.id}`)) continue
     add(findDoc(`e:${e.id}`, tabs.behaviour, { tab: 'behaviour', entity: e.id }, plainText(e.title),
       [plainText(e.title), plainText(e.sawPlain), plainText(e.observed), plainText(e.expected), plainText(e.why)]))
   }
-  for (const t of s.test?.scenarios ?? []) {
+  for (const t of page ? [] : s.test?.scenarios ?? []) {
     add(findDoc(`t:${t.id}`, tabs.behaviour, { tab: 'behaviour', entity: `test:${t.id}` }, plainText(t.name) || 'A test',
       [plainText(t.name), plainText(t.did), plainText(t.expected), plainText(t.seen), plainText(t.why), plainText(t.note)]))
   }
@@ -256,6 +260,20 @@ export function cardDocs(input: CardFindInput): FindDoc[] {
     })
   }
   return docs
+}
+
+/**
+ * The Behaviour page's words (0.5.0): its headline, then each item in the page's order (seen working, doesn't work,
+ * never seen running, the checks on existing behaviour) with everything its pane shows: what was seen and expected,
+ * each check, and what the change says of it. Going to one opens it in the pane (`page:<key>`, EvidencePage.tsx).
+ */
+export function pageDocs(page: Page, group: string): FindDoc[] {
+  const docs = page.headline ? [findDoc('page:headline', group, { tab: 'behaviour' }, 'What the change does', [displayText(page.headline)])] : []
+  for (const it of pageItems(page)) {
+    const title = displayText(itemTitle(it))
+    docs.push(findDoc(`p:${it.key}`, group, { tab: 'behaviour', entity: pageEntity(it.key) }, title, [title, ...itemLines(page, it)]))
+  }
+  return docs.filter((d): d is FindDoc => d !== null)
 }
 
 // ------------------------------------------------------------------------------------------------ every card (⌘K)

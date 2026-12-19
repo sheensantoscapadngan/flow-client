@@ -8,14 +8,16 @@
 // Only what was seen is here (the person's decision, 2026-12-19): what was only read in the code is on Findings or
 // Decisions, and a finding a seen failure shows is decided on its broken row here, so it is listed in one place.
 // "Changed since you looked" marks a row whose results changed after the person opened it; there is no Mark read and
-// no counter.
+// no counter. ⌘F finds the words of every item, the pane's included (shared/search.ts pageDocs): going to one opens it
+// in the pane, its line unfolded when it is in a folded group, and the words are marked where they show.
 import { ChevronRight, Play } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { changedSinceLook, lookHash, lookKey, pageItems, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow } from '../../../../../shared/page'
+import { changedSinceLook, lookHash, lookKey, pageEntity, pageItems, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow } from '../../../../../shared/page'
 import { displayText } from '../../../../../shared/display'
 import type { CardRecord } from '../../../../../shared/record'
 import { cn } from '../../../ui/cn'
 import { useReadMarks } from '../../record/ReadMark'
+import { peekFocus, takeFocus, watchFocus } from '../../record/store'
 import { FrameView } from './Frame'
 import { ItemPane } from './ItemPane'
 
@@ -36,6 +38,21 @@ export function EvidencePage({ task, page, record, ended }: { task: string; page
     if (marks[lookKey(row)] !== hash) void look.current({ key: lookKey(row), hash }, true)
   }, [at, rows, marks, page])
   const openItem = useCallback((key: string, watch = false) => setOpen({ key, watch }), [])
+  // Gone to from ⌘F (or anything that opens Behaviour at an item, `page:<key>`): the item opens in the pane, and a line
+  // of a folded group unfolds so its words show where they are.
+  const [unfold, setUnfold] = useState<{ group: 'unseen' | 'unchanged'; n: number } | null>(null)
+  useEffect(() => {
+    const go = () => {
+      const f = peekFocus(task)
+      const it = f?.startsWith('page:') ? items.find((x) => pageEntity(x.key) === f) : null
+      if (!it) return
+      takeFocus(task)
+      setOpen({ key: it.key, watch: false })
+      if (it.kind !== 'row') setUnfold((u) => ({ group: it.kind, n: (u?.n ?? 0) + 1 }))
+    }
+    go()
+    return watchFocus((t) => t === task && go())
+  }, [task, items])
   const changed = (row: PageRow) => changedSinceLook(marks, page, row)
   const parts = strip(page)
   const go = (g: PageGroup) => document.querySelector(`[data-testid="evidence-page"] [data-group="${g}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
@@ -99,7 +116,7 @@ export function EvidencePage({ task, page, record, ended }: { task: string; page
           <GroupHead text={`Seen working · ${page.working.length}`} />
           <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
             {page.working.map((r) => (
-              <button key={r.key} type="button" onClick={() => openItem(r.key)} data-testid="page-item" data-key={r.key} data-open={at?.key === r.key || undefined}
+              <button key={r.key} type="button" onClick={() => openItem(r.key)} data-testid="page-item" data-key={r.key} data-entity={pageEntity(r.key)} data-open={at?.key === r.key || undefined}
                 className={cn('flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-[10px] border border-border bg-surface p-0 text-left outline-none transition-colors duration-150 hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/60',
                   at?.key === r.key && 'border-ring')}>
                 <span className="block aspect-[16/10] w-full overflow-hidden border-b border-border"><Cover task={task} f={r.frames[0] ?? null} /></span>
@@ -117,7 +134,7 @@ export function EvidencePage({ task, page, record, ended }: { task: string; page
           <GroupHead text={`Doesn't work · ${page.broken.length}`} tone="failed" />
           <div className="flex flex-col divide-y divide-border rounded-[10px] border border-border bg-surface">
             {page.broken.map((r) => (
-              <button key={r.key} type="button" onClick={() => openItem(r.key)} data-testid="page-item" data-key={r.key} data-open={at?.key === r.key || undefined}
+              <button key={r.key} type="button" onClick={() => openItem(r.key)} data-testid="page-item" data-key={r.key} data-entity={pageEntity(r.key)} data-open={at?.key === r.key || undefined}
                 className={cn('flex min-w-0 cursor-pointer items-start gap-3 p-3 text-left outline-none transition-colors duration-150 first:rounded-t-[10px] last:rounded-b-[10px] hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60',
                   at?.key === r.key && 'bg-hover')}>
                 <span className="block aspect-[16/10] w-36 flex-none overflow-hidden rounded-md border border-border"><Cover task={task} f={r.frames[0] ?? null} /></span>
@@ -132,8 +149,8 @@ export function EvidencePage({ task, page, record, ended }: { task: string; page
           </div>
         </section>
       )}
-      {page.unseen.length > 0 && <NeverSeen page={page} open={at?.key ?? null} onOpen={openItem} />}
-      {page.unchanged.items.length > 0 && <Unchanged page={page} open={at?.key ?? null} onOpen={openItem} />}
+      {page.unseen.length > 0 && <NeverSeen page={page} open={at?.key ?? null} onOpen={openItem} unfold={unfold?.group === 'unseen' ? unfold.n : 0} />}
+      {page.unchanged.items.length > 0 && <Unchanged page={page} open={at?.key ?? null} onOpen={openItem} unfold={unfold?.group === 'unchanged' ? unfold.n : 0} />}
       {at && (
         <ItemPane task={task} page={page} items={items} at={at.key} watch={at.watch} record={record} ended={ended}
           onMove={(key) => setOpen({ key, watch: false })} onClose={() => setOpen(null)} onWidth={setPaneWidth} />
@@ -163,8 +180,9 @@ function Marks({ row, changed }: { row: PageRow; changed: boolean }) {
 }
 
 /** "3 never seen running": one line that opens in place to each with its reason. */
-function NeverSeen({ page, open, onOpen }: { page: Page; open: string | null; onOpen: (key: string) => void }) {
+function NeverSeen({ page, open, onOpen, unfold }: { page: Page; open: string | null; onOpen: (key: string) => void; unfold: number }) {
   const [shown, setShown] = useState(false)
+  useEffect(() => void (unfold && setShown(true)), [unfold])
   const n = page.unseen.length
   return (
     <section data-group="unseen" data-testid="never-seen" className="border-t border-border pt-1">
@@ -173,7 +191,7 @@ function NeverSeen({ page, open, onOpen }: { page: Page; open: string | null; on
         <ul className="m-0 flex list-none flex-col p-0 pb-1 pl-5" data-testid="never-seen-list">
           {page.unseen.map((u) => (
             <li key={u.key}>
-              <button type="button" onClick={() => onOpen(u.key)} data-testid="page-item" data-key={u.key} data-open={open === u.key || undefined}
+              <button type="button" onClick={() => onOpen(u.key)} data-testid="page-item" data-key={u.key} data-entity={pageEntity(u.key)} data-open={open === u.key || undefined}
                 className={cn('flex w-full min-w-0 cursor-pointer items-baseline gap-2 rounded-md px-1.5 py-1 text-left text-[13px] outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60', open === u.key && 'bg-hover')}>
                 <span className="min-w-0 flex-1" data-testid="item-title">{displayText(u.title)}</span>
                 <span className={cn('flex-none rounded-full px-2 text-[11px] leading-5', u.why === 'waits_on_you' ? 'bg-needs-soft text-needs' : 'bg-surface-2 text-muted')} data-testid="unseen-tag">{unseenTag(u)}</span>
@@ -187,8 +205,9 @@ function NeverSeen({ page, open, onOpen }: { page: Page; open: string | null; on
 }
 
 /** "Nothing else changed: 6 checks on existing behaviour, all work": one line, each check a click away. */
-function Unchanged({ page, open, onOpen }: { page: Page; open: string | null; onOpen: (key: string) => void }) {
+function Unchanged({ page, open, onOpen, unfold }: { page: Page; open: string | null; onOpen: (key: string) => void; unfold: number }) {
   const [shown, setShown] = useState(false)
+  useEffect(() => void (unfold && setShown(true)), [unfold])
   return (
     <section data-group="unchanged" data-testid="unchanged" className="border-t border-border pt-1">
       <Line open={shown} onToggle={() => setShown((v) => !v)} testid="unchanged-toggle" text={unchangedLine(page.unchanged)} tone={page.unchanged.broken ? 'failed' : undefined} />
@@ -199,7 +218,7 @@ function Unchanged({ page, open, onOpen }: { page: Page; open: string | null; on
             const key = `obs:${id}`
             return (
               <li key={id}>
-                <button type="button" onClick={() => onOpen(key)} data-testid="page-item" data-key={key} data-open={open === key || undefined}
+                <button type="button" onClick={() => onOpen(key)} data-testid="page-item" data-key={key} data-entity={pageEntity(key)} data-open={open === key || undefined}
                   className={cn('flex w-full min-w-0 cursor-pointer items-baseline gap-2 rounded-md px-1.5 py-1 text-left text-[13px] outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60', open === key && 'bg-hover')}>
                   <span className="min-w-0 flex-1" data-testid="item-title">{displayText(o.caption)}</span>
                   <span className={cn('flex-none text-[11px]', o.result === 'works' ? 'text-muted' : 'text-failed')}>{o.result === 'works' ? 'Works' : "Doesn't work"}</span>

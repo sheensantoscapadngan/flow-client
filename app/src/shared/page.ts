@@ -9,7 +9,10 @@
 // was only read in the code (security, edge cases, conventions) stays on Findings (reviews) or Decisions (builds); a
 // finding that a seen failure also shows is decided on its broken row here, and those tabs leave it out
 // (`claimed_findings`), so no item is in two places.
+import type { BehaviourRef, RowKind } from './behaviour'
+import { displayText } from './display'
 import { contentHash } from './readmarks'
+import { passageKey } from './record'
 import type { Exchange } from './types'
 
 /** The page shapes this app reads. A newer engine's page it cannot read falls back to the old view (Behaviour.tsx). */
@@ -80,6 +83,8 @@ export interface PageUnseen {
   action: 'show' | 'retest' | 'step' | null
   /** The scenario it waits on (the person's step, a case that couldn't run), where it is one. */
   scenario: string | null
+  /** The changed parts it is (a line of changed code no test went through): their places are its `refs`. */
+  parts: string[]
 }
 
 export interface PageDetail {
@@ -94,7 +99,8 @@ export interface PageDetail {
 
 export interface PagePart {
   key: string
-  name: string
+  /** The caption pass's plain name; null until it gives one (a part is never named by its file). */
+  name: string | null
   file: string | null
   function: string | null
   by: string[]
@@ -214,7 +220,8 @@ function toUnseen(v: unknown): PageUnseen | null {
     items: strs(o.items),
     refs: strs(o.refs),
     action: oneOf(o.action, ['show', 'retest', 'step'] as const, null as never) ?? null,
-    scenario: strOrNull(o.scenario)
+    scenario: strOrNull(o.scenario),
+    parts: strs(o.parts)
   }
 }
 
@@ -280,7 +287,7 @@ export function toPage(raw: unknown): Page | null {
       how: oneOf(parts.how, ['ran', 'aimed'] as const, null as never) ?? null,
       total: num(parts.total) ?? 0,
       seen: num(parts.seen) ?? 0,
-      items: arr(parts.items).map(obj).filter((p) => str(p.key)).map((p) => ({ key: str(p.key), name: str(p.name) || str(p.function) || str(p.file),
+      items: arr(parts.items).map(obj).filter((p) => str(p.key)).map((p) => ({ key: str(p.key), name: strOrNull(p.name),
         file: strOrNull(p.file), function: strOrNull(p.function), by: strs(p.by) }))
     },
     observations,
@@ -406,3 +413,95 @@ export const changedSinceLook = (marks: Record<string, string> | null | undefine
   const was = marks?.[lookKey(row)]
   return Boolean(was) && was !== lookHash(p, row)
 }
+
+// ------------------------------------------------------------------------------------------------ an item's words
+
+/** Each result as the pane says it. */
+export const RESULT_WORD: Record<ObsResult, string> = {
+  works: 'Works', broken: "Doesn't work", waits: 'Waits on you', skipped: 'Not run', couldnt: "Couldn't run"
+}
+
+/** The group an item is in, as the pane's heading says it. */
+export const GROUP_LABEL = { working: 'Seen working', broken: "Doesn't work", unseen: 'Never seen running', unchanged: 'Existing behaviour, unchanged' } as const
+
+/** Why a line was never seen running, in a sentence, under its tag. */
+export const UNSEEN_WHY: Record<UnseenWhy, string> = {
+  read_in_code: 'The change says it, and the code was read, but no test or person saw it happen.',
+  not_tested: 'No test went through it, so nobody has seen it happen.',
+  waits_on_you: 'A test needs a step only you can do before it can show this.',
+  couldnt_run: "A test tried, but couldn't run it.",
+  skipped: 'You skipped this test, so nobody has seen it happen.',
+  code_not_run: 'This part of the code changed, and no test went through it.'
+}
+
+/** An item's title: a row's, a line's, or what a check on existing behaviour saw. */
+export const itemTitle = (item: PageItem): string => (item.kind === 'row' ? item.row.title : item.kind === 'unseen' ? item.unseen.title : item.obs.caption)
+
+/** An item's group heading. */
+export const itemGroup = (item: PageItem): string => (item.kind === 'row' ? GROUP_LABEL[item.row.group] : GROUP_LABEL[item.kind])
+
+/** How long a step took, as the pane says it: "3.4 s", "12 s". */
+export const seconds = (ms: number) => `${ms < 10_000 ? Number((ms / 1000).toFixed(1)) : Math.round(ms / 1000)} s`
+
+/** One check as the pane lists it: its result and what was seen, what it checked, its input, its step and how long. */
+function checkLines(o: PageObservation): string[] {
+  return [
+    `${RESULT_WORD[o.result]}: ${o.caption}`,
+    ...(o.what && o.what !== o.caption ? [`Checked: ${o.what}`] : []),
+    ...(o.input ? [`With: ${o.input}`] : []),
+    ...(o.step ? [`${o.step.name}${o.step.ms != null ? ` · ${seconds(o.step.ms)}` : ''}`] : [])
+  ]
+}
+
+/** What the change says of the items: each one's words, before and now, and why. */
+function detailLines(p: Page, ids: string[]): string[] {
+  return ids.flatMap((id) => {
+    const d = p.detail[id]
+    if (!d) return []
+    return [d.title, d.before ? `Before: ${d.before}` : '', d.after ? `Now: ${d.after}` : '', d.why ? `Why: ${d.why}` : ''].filter(Boolean)
+  })
+}
+
+/**
+ * Everything the pane shows of an item, as lines of words, after its title: for a row what was seen and expected,
+ * each check, and what the change says of its items; for a line never seen running why, and its items; for a check on
+ * existing behaviour, the check. What ⌘F finds on the item, and what Ask quotes into its thread so the thread knows
+ * what it is about.
+ */
+export function itemLines(p: Page, item: PageItem): string[] {
+  const lines = item.kind === 'row'
+    ? [...(item.row.group === 'broken' ? [`Saw: ${item.row.seen}`, ...(item.row.expected ? [`Expected: ${item.row.expected}`] : [])] : []),
+        ...rowObservations(p, item.row).flatMap(checkLines), ...detailLines(p, item.row.items)]
+    : item.kind === 'unseen'
+      ? [`${unseenTag(item.unseen)}. ${UNSEEN_WHY[item.unseen.why]}`, ...detailLines(p, item.unseen.items)]
+      : checkLines(item.obs)
+  return lines.map((l) => displayText(l)).filter(Boolean)
+}
+
+/** The kinds of walkthrough item a page item can be, as a behaviour row names them. */
+const ROW_KIND: Record<string, RowKind> = {
+  criterion: 'criterion', scenario: 'scenario', journeys: 'journey', screens: 'screen', rules: 'rule', contracts: 'contract',
+  existing_users: 'existing', outputs: 'output', copy: 'copy'
+}
+
+/**
+ * Ask about an item: what its thread quotes (its title and every line the pane shows), and its thread. An item that is
+ * one behaviour (`item:<id>`) asks in that behaviour's own thread, the one its row had in the view before this page
+ * (Behaviour.tsx Shell: `behaviour <id>`), and a decision recorded from it is about it; any other item has a thread of
+ * its own by its key, which stays the same as its words are captioned again.
+ */
+export function itemAsk(p: Page, item: PageItem): { text: string; where: string; about: BehaviourRef | null; thread: string } {
+  const title = displayText(itemTitle(item))
+  const id = item.key.startsWith('item:') ? item.key.slice(5) : null
+  const d = id ? p.detail[id] : null
+  const about: BehaviourRef | null = id ? { id, kind: ROW_KIND[d?.kind ?? ''] ?? 'criterion', question: 'behaves', statement: displayText(d?.title || title) } : null
+  return {
+    text: [title, ...itemLines(p, item)].join('\n'),
+    where: `Behaviour · ${itemGroup(item)}`,
+    about,
+    thread: about ? passageKey(`behaviour ${about.id}`, '') : passageKey(`page ${item.key}`, '')
+  }
+}
+
+/** The find bar's place for an item of the page (`data-entity` on the item and on the pane showing it). */
+export const pageEntity = (key: string) => `page:${key}`

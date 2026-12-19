@@ -3,12 +3,13 @@
 // never grows. Everything in it is the record's page already in hand (shared/page.ts), so a click shows at once with
 // nothing to fetch. The arrow keys move to the previous or next item. Its actions are the card's own: Test again,
 // Show it working, the person's step, and on a review the comment, drop and ask choices of the finding a broken row
-// shows.
-import { Play } from 'lucide-react'
+// shows. Ask, in its header, opens the item's thread (the card's threads, InlineAsk), quoting everything the pane shows
+// of it, so the thread knows what it is about.
+import { MessageSquare, Play } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
-import { rowObservations, rowVideo, stepItem, unseenTag, type Page, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
+import { itemAsk, itemGroup, itemTitle, pageEntity, RESULT_WORD, rowObservations, rowVideo, seconds, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
 import type { CardRecord } from '../../../../../shared/record'
 import { fileUrl } from '../../../api'
 import { Badge, type Tone } from '../../../ui/badge'
@@ -18,22 +19,13 @@ import { RetestLink } from '../../record/Retest'
 import { ShowItSlot } from '../../record/ShowIt'
 import { useProof } from '../../record/Evidence'
 import { YourStepPanel } from '../../YourStep'
+import { useBehaviour } from '../context'
 import { RefChip } from '../Md'
 import { BeforeAfter } from '../Parts'
 import { Sheet } from '../Side'
 import { FrameView } from './Frame'
 
-const RESULT: Record<PageObservation['result'], { word: string; tone: Tone }> = {
-  works: { word: 'Works', tone: 'ready' },
-  broken: { word: "Doesn't work", tone: 'failed' },
-  waits: { word: 'Waits on you', tone: 'needs' },
-  skipped: { word: 'Not run', tone: 'neutral' },
-  couldnt: { word: "Couldn't run", tone: 'neutral' }
-}
-
-const GROUP_LABEL = { working: 'Seen working', broken: "Doesn't work", unseen: 'Never seen running', unchanged: 'Existing behaviour, unchanged' }
-
-const secs = (ms: number) => `${ms < 10_000 ? Number((ms / 1000).toFixed(1)) : Math.round(ms / 1000)} s`
+const TONE: Record<PageObservation['result'], Tone> = { works: 'ready', broken: 'failed', waits: 'needs', skipped: 'neutral', couldnt: 'neutral' }
 
 /** Where the arrow keys move the pane: never while the person types, nor on the sheet's resize edge. */
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.getAttribute('role') === 'separator')
@@ -68,11 +60,19 @@ export function ItemPane({ task, page, items, at, record, watch, ended, onMove, 
     return () => window.removeEventListener('keydown', key)
   }, [items, at])
   const i = items.findIndex((x) => x.key === at)
-  const group = !item ? '' : item.kind === 'row' ? GROUP_LABEL[item.row.group] : item.kind === 'unseen' ? GROUP_LABEL.unseen : GROUP_LABEL.unchanged
-  const title = !item ? '' : item.kind === 'row' ? item.row.title : item.kind === 'unseen' ? item.unseen.title : item.obs.caption
+  const group = item ? itemGroup(item) : ''
+  const title = item ? itemTitle(item) : ''
+  const c = useBehaviour()
+  // One Ask for whatever the pane shows: the item's thread, quoting all of it.
+  const ask = () => {
+    if (!item) return
+    const q = itemAsk(page, item)
+    c.ask({ text: q.text, where: q.where, about: q.about, thread: q.thread }, 'ask')
+  }
   return (
-    <Sheet title={displayText(title)} sub={i >= 0 ? `${group} · ${i + 1} of ${items.length} · ↑↓ to move` : group} onClose={onClose} onWidth={onWidth} testid="item-pane">
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3" data-testid="item-pane-body" data-item={at}>
+    <Sheet title={displayText(title)} sub={i >= 0 ? `${group} · ${i + 1} of ${items.length} · ↑↓ to move` : group} onClose={onClose} onWidth={onWidth} testid="item-pane"
+      actions={item && <Button variant="ghost" size="sm" onClick={ask} title="Ask about this" data-testid="pane-ask"><MessageSquare />Ask</Button>}>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3" data-testid="item-pane-body" data-item={at} data-entity={pageEntity(at)}>
         {item?.kind === 'row' && <RowBody key={at} task={task} page={page} row={item.row} record={record} watch={watch} ended={ended} />}
         {item?.kind === 'unseen' && <UnseenBody key={at} task={task} page={page} u={item.unseen} ended={ended} />}
         {item?.kind === 'unchanged' && <ObservationList task={task} obs={[item.obs]} />}
@@ -171,13 +171,13 @@ function ObservationList({ task, obs, pictures = true }: { task: string; obs: Pa
       {obs.map((o) => (
         <div key={o.id} className="rounded-md border border-border px-3 py-2 text-[13px]" data-testid="pane-case" data-result={o.result}>
           <div className="flex items-start gap-2">
-            <Badge tone={RESULT[o.result].tone} className="mt-px flex-none">{RESULT[o.result].word}</Badge>
+            <Badge tone={TONE[o.result]} className="mt-px flex-none">{RESULT_WORD[o.result]}</Badge>
             <span className="min-w-0 flex-1">{displayText(o.caption)}</span>
             {o.source === 'you' && <span className="flex-none text-[11px] text-muted">You saw it</span>}
           </div>
           {o.what && o.what !== o.caption && <div className="mt-1 text-[12px] text-muted">Checked: {displayText(o.what)}</div>}
           {o.input && <div className="mt-0.5 text-[12px] text-muted">With: {displayText(o.input)}</div>}
-          {o.step && <div className="mt-0.5 text-[12px] text-muted" data-testid="pane-step">{displayText(o.step.name)}{o.step.ms != null ? ` · ${secs(o.step.ms)}` : ''}</div>}
+          {o.step && <div className="mt-0.5 text-[12px] text-muted" data-testid="pane-step">{displayText(o.step.name)}{o.step.ms != null ? ` · ${seconds(o.step.ms)}` : ''}</div>}
           {o.older && <div className="mt-0.5 text-[12px] text-needs">Ran on older code</div>}
           {pictures && o.frames.length > 0 && <div className="mt-2"><Frames task={task} frames={o.frames} /></div>}
         </div>
@@ -233,27 +233,18 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
     <div className="flex flex-col gap-2" data-testid="pane-unseen" data-why={u.why}>
       <div><Badge tone={u.why === 'waits_on_you' ? 'needs' : 'neutral'}>{unseenTag(u)}</Badge></div>
       <p className="m-0 text-[13px] text-muted">{UNSEEN_WHY[u.why]}</p>
+      {/* Changed parts Flow has not named yet: each one's place in the code, never its file as a name. */}
+      {u.key.startsWith('parts:') && <p className="m-0 text-[13px] text-muted" data-testid="pane-unnamed-parts">Flow names each part once it has read the change. Until then, here is where each one is in the code.</p>}
       <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions">
         {showable && <ShowItSlot id={u.items[0]} fails={false} show={proof!.show} />}
         {retest && u.scenario && u.why !== 'waits_on_you' && <RetestLink retest={retest} ids={[u.scenario]} />}
       </div>
       {steps.length > 0 && proof?.setup.steps && (
-        <YourStepPanel task={task} steps={steps} groups={[]} at={proof.setup.steps.at} onMarked={proof.setup.steps.onMarked}
+        <YourStepPanel task={task} steps={steps} at={proof.setup.steps.at} onMarked={proof.setup.steps.onMarked}
           onWalk={proof.setup.steps.onWalk} onRerun={proof.setup.steps.onRerun} />
       )}
       <Refs refs={u.refs} />
       <Detail ids={u.items} page={page} />
     </div>
   )
-}
-
-/** Why it was never seen running, in a sentence, under its tag. */
-
-const UNSEEN_WHY: Record<PageUnseen['why'], string> = {
-  read_in_code: 'The change says it, and the code was read, but no test or person saw it happen.',
-  not_tested: 'No test went through it, so nobody has seen it happen.',
-  waits_on_you: 'A test needs a step only you can do before it can show this.',
-  couldnt_run: "A test tried, but couldn't run it.",
-  skipped: 'You skipped this test, so nobody has seen it happen.',
-  code_not_run: 'This part of the code changed, and no test went through it.'
 }

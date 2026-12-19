@@ -200,7 +200,7 @@ export function Shell({ task, kind, session, w, openChapter, ended = false, test
   const ask = useCallback((q: Quote, k: AskKind = 'ask') => {
     const from = document.activeElement
     if (inline && k !== 'comment' && from && root.current?.contains(from)) {
-      const key = k === 'discuss' && q.item ? q.item : q.about ? passageKey(`behaviour ${q.about.id}`, '') : passageKey(q.where, q.text)
+      const key = k === 'discuss' && q.item ? q.item : q.thread ?? (q.about ? passageKey(`behaviour ${q.about.id}`, '') : passageKey(q.where, q.text))
       return inline.open(from, { key, task, quote: q, preface: key.startsWith('ask:') ? passagePreface(q.where, q.text) : undefined })
     }
     setCode(null)

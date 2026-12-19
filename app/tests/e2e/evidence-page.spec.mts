@@ -266,3 +266,122 @@ test('before and after wrap, mark the words that differ, and give a condition it
   expect(await sideways('[data-testid="how-built"]')).toEqual([])
   await expect(built.getByTestId('sibling').first()).toContainText('Compared with the most similar one that already exists')
 })
+
+/** The words marked as the one gone to: their text, whether they are in the window's sight, and whether in the pane. */
+const marked = () => page.evaluate(() => {
+  const h = (CSS as unknown as { highlights: Map<string, Set<Range>> }).highlights.get('flow-find-current')
+  const r = h ? [...h][0] : null
+  if (!r) return null
+  const box = r.getBoundingClientRect()
+  const el = r.startContainer.parentElement
+  return { text: r.toString().toLowerCase(), seen: box.height > 0 && box.top >= 0 && box.bottom <= innerHeight, inPane: Boolean(el?.closest('[data-testid="item-pane"]')) }
+})
+
+test('⌘F finds every word of the page, the pane’s too, and opens the item in the pane with the words marked', async () => {
+  await setTheme('light')
+  await openPage()
+  await page.keyboard.press('ControlOrMeta+f')
+  await expect(page.getByTestId('find-bar')).toHaveAttribute('data-mode', 'card')
+  const field = page.getByTestId('find-input')
+  const hit = page.locator('[data-testid=find-hit][data-tab=behaviour]')
+  // Words only the pane shows: what the change says of an item a cell shows.
+  await field.fill('holds at most ten orders')
+  await expect(hit).toHaveCount(1)
+  await hit.click()
+  await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'scenario:T2')
+  await expect.poll(marked).toEqual({ text: 'holds at most ten orders', seen: true, inPane: true })
+  // A cell's title: the item opens, the words marked where the page shows them.
+  await field.fill('typed markup shows as text in the results')
+  await hit.first().click()
+  await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'scenario:T3')
+  await expect.poll(marked).toMatchObject({ text: 'typed markup shows as text in the results', seen: true })
+  // A line never seen running, folded away: its group opens, the line is marked, and its pane shows it.
+  await expect(page.getByTestId('never-seen-list')).toHaveCount(0)
+  await field.fill('only spaces lists every order')
+  await hit.first().click()
+  await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'item:R8')
+  await expect(item('item:R8')).toBeVisible()
+  await expect.poll(marked).toEqual({ text: 'only spaces lists every order', seen: true, inPane: false })
+  // A check on existing behaviour that did not change, in its folded line.
+  await field.fill('opened with its items and total')
+  await hit.first().click()
+  await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'obs:X1/c1')
+  await expect.poll(marked).toMatchObject({ text: 'opened with its items and total', seen: true })
+  // Nothing raw is findable as the page's: a test's id finds nothing on Behaviour.
+  await field.fill('T2')
+  await expect(page.locator('[data-testid=find-hit][data-tab=behaviour]')).toHaveCount(0)
+  await page.getByTestId('find-close').click()
+  await expect(page.getByTestId('find-bar')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(pane()).toHaveCount(0)
+})
+
+test('Ask in the pane opens the item’s own thread, which is given everything the pane shows of it', async () => {
+  await setTheme('light')
+  await openPage()
+  await item('scenario:T2').click()
+  await pane().getByTestId('pane-ask').click()
+  const thread = page.getByTestId('inline-ask')
+  await expect(thread).toHaveAttribute('data-thread', /^ask:[0-9a-z]+$/)
+  const key = (await thread.getAttribute('data-thread'))!
+  await expect(thread.getByTestId('inline-quote')).toContainText('Results come ten at a time, newest first')
+  const box = thread.locator('textarea')
+  await expect(box).toBeFocused()
+  await box.fill('Does Older ever lead nowhere?')
+  await box.press('Enter')
+  await expect(thread).toContainText('That passage says what the change does', { timeout: 10_000 })
+  await expect(thread.getByTestId('chat')).toHaveAttribute('data-busy', 'false', { timeout: 10_000 })
+  // The thread was told what the item is: its title, each check with what was seen, and what the change says of it.
+  const first = await page.evaluate(async (k) => {
+    const lines = await (window as unknown as { flow: { transcript: (n: string, s: string) => Promise<{ type: string; event?: string; text?: string }[]> } }).flow.transcript('review-shop-orders', `thread:${k}`)
+    return lines.find((l) => l.type === 'flow' && l.event === 'turn_start')?.text ?? ''
+  }, key)
+  expect(first).toContain('About this passage (Behaviour · Seen working)')
+  expect(first).toContain('> Results come ten at a time, newest first')
+  expect(first).toContain('> Works: Page 1 showed orders 24 to 15, newest first')
+  expect(first).toContain('> A page of results holds at most ten orders')
+  expect(first).toContain('Does Older ever lead nowhere?')
+  expect(first).not.toMatch(/\b(T\d|X\d|H\d|BUG-1|TEST-\d)\b|src\/|\.jsx?\b/)
+  await page.keyboard.press('Escape')
+  // The same item asks in the same thread, with what was said in it.
+  await pane().getByTestId('pane-ask').click()
+  await expect(thread).toHaveAttribute('data-thread', key)
+  await expect(thread).toContainText('Does Older ever lead nowhere?')
+  await page.keyboard.press('Escape')
+  // A line never seen running that is one rule asks in that rule's own thread; a check on existing behaviour has one too.
+  await page.getByTestId('never-seen-toggle').click()
+  await item('item:R7').click()
+  await pane().getByTestId('pane-ask').click()
+  await expect(thread).toHaveAttribute('data-thread', /^ask:/)
+  await expect(thread).not.toHaveAttribute('data-thread', key)
+  await expect(thread.getByTestId('inline-quote')).toContainText('Only a signed-in shopper can search')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await expect(pane()).toHaveCount(0)
+  await page.getByTestId('never-seen-toggle').click()
+})
+
+test('a test waiting on your step: its never-seen line opens your step in the pane, with what you can do', async () => {
+  await setTheme('light')
+  await openPage()
+  await page.getByTestId('never-seen-toggle').click()
+  await item('scenario:H1').click()
+  const body = pane().getByTestId('pane-unseen')
+  await expect(body).toHaveAttribute('data-why', 'waits_on_you')
+  const step = body.getByTestId('your-step-item')
+  await expect(step).toHaveAttribute('data-id', 'H1')
+  await expect(step.getByTestId('your-step-name')).toHaveText("Search works signed in with a real shopper's account")
+  await expect(step.getByTestId('your-step-why')).toBeVisible()
+  // What the person can do: give Flow what it lacks, let Flow set it up, walk through it with Flow, or check it
+  // themselves, which says whether it worked.
+  await expect(step.getByTestId('your-step-unblock-row')).toBeVisible()
+  await expect(step.getByTestId('your-step-setup')).toBeVisible()
+  await expect(step.getByTestId('your-step-walk')).toBeVisible()
+  await expect(step.getByTestId('your-step-worked')).toHaveCount(0)
+  await step.getByTestId('your-step-manual-toggle').click()
+  await expect(step.getByTestId('your-step-worked')).toBeVisible()
+  await expect(step.getByTestId('your-step-failed')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(pane()).toHaveCount(0)
+  await page.getByTestId('never-seen-toggle').click()
+})

@@ -395,7 +395,7 @@ export function App() {
         <TopBarSlot.Provider value={topBar}>
         <div className="relative flex min-h-0 flex-1 flex-col">
         {find.open && (
-          <div className="pointer-events-none absolute inset-x-0 top-2 z-30 flex justify-end px-4">
+          <div className="pointer-events-none absolute inset-x-0 top-2 z-40 flex justify-end px-4">
             <FindBar card={cardHere} />
           </div>
         )}
