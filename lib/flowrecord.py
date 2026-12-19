@@ -1336,7 +1336,13 @@ def build_decisions(task_dir, status, walk, behaviours):
                     "recommended": None, "why": c.get("why") or "", "who": "claude", "at": walk.get("generated"),
                     "source": "walkthrough", "ref": {"file": "walkthrough.json", "anchor": c["id"]}, "from": None,
                     "about": decides("%s %s" % (c["choice"], c.get("instead_of") or ""), about, known),
-                    "precedent": c.get("precedent"), "expect_given": expect_list(c.get("expect"))})
+                    "precedent": c.get("precedent"), "expect_given": expect_list(c.get("expect")),
+                    # Where the code makes the choice, and what the row says of itself: a fault, or a restatement of
+                    # (`settles`) or a turn from (`against`) one of the person's decisions (lib/flowattention.py).
+                    "code": [r for r in ids(c.get("code")) if CODE_REF.match(r)][:5],
+                    "_fault": c.get("fault") is True,
+                    "_settles": c.get("settles") if isinstance(c.get("settles"), str) else None,
+                    "_against": c.get("against") if isinstance(c.get("against"), str) else None})
     out = fold_restated(out)
 
     for r in own(task_dir)["decisions"]:
@@ -1348,7 +1354,7 @@ def build_decisions(task_dir, status, walk, behaviours):
                     r.get("supersedes"), "conflicts": r.get("conflicts") or [],
                     "conflict_details": r.get("conflict_details") or [], "check": r.get("check"),
                     "replaces": r.get("replaces") or [],
-                    "kind": r.get("kind"), "expect_given": expect_list(r.get("expect")),
+                    "kind": r.get("kind"), "_given_kind": r.get("kind"), "expect_given": expect_list(r.get("expect")),
                     **({"after_build": r["after_build"]} if r.get("after_build") else {})})
     out = fold_said_choices(out)
 
@@ -1413,7 +1419,13 @@ def build_decisions(task_dir, status, walk, behaviours):
                        "from": None, "about": [key] if key in known else [], "settles": f.get("question"),
                        "supersedes": None, "superseded_by": None, "conflicts": [], "conflict_details": [],
                        "status": "open", "kind": "behaviour"})
-    return opened + out
+    # What each one is: a call on a finding, an answer to a risk or point, a note, or a choice (lib/flowattention.py).
+    return attention().roles(opened + out, status)
+
+
+def attention():
+    import flowattention
+    return flowattention
 
 
 def fold_said_choices(out):
@@ -1798,6 +1810,15 @@ FOLLOW_ORDER = ("not_followed", "unchecked", "stale", "followed")
 # Calls on a review's findings (comment on it, fix it now or later, how the author answered), not on the product:
 # nothing running shows them, so they have no `followed`.
 REVIEW_CALLS = ("triage", "review_fix_loop", "followup")
+# The person's own answers, which may take what to look for from the behaviours they are about (follow_decisions).
+DERIVES = ("plan", "recorded", "discuss")
+
+
+def reliably_not_followed(d):
+    """Whether the running app was seen going against a decision, judged by what it was meant to show: its stated
+    expectations, or the behaviours the person's own answer is about (`followed.basis`)."""
+    f = d.get("followed") or {}
+    return d.get("status") == "current" and f.get("state") == "not_followed" and f.get("basis") in ("stated", "derived")
 
 
 def follow_decisions(decisions, behaviours, evidence, task):
@@ -1805,7 +1826,13 @@ def follow_decisions(decisions, behaviours, evidence, task):
     person, else derived from the behaviours it is about) and `followed` {state, why, refs, checked_at, instead?}:
     followed when every expectation was seen holding on the current code, not_followed when one was seen failing,
     stale when the code changed since, unchecked when nothing seen running shows one. Null for an open, superseded or
-    process decision; state null when nothing can be seen (`expect: []`)."""
+    process decision, and for a call on a finding; state null when nothing can be seen (`expect: []`).
+
+    `followed.basis` says what it is judged by: `stated` (the expectations were given), `derived` (taken from the
+    behaviours it is about), or null (nothing). Only the person's own behaviour decisions derive (a plan answer, one
+    recorded or discussed), and never from a behaviour that states a fault: a choice Flow or a PR's author made is
+    about the journey it shapes, so that journey's tests passing or failing says nothing about the choice. Such a
+    choice with no expectation of its own is state null when it is about the code (`build`), else unchecked."""
     by_id = {e["id"]: e for e in evidence}
     rows = {b["id"]: b for b in behaviours}
     linked = {}
@@ -1814,27 +1841,32 @@ def follow_decisions(decisions, behaviours, evidence, task):
             linked.setdefault(decision_ref(r, task), []).append(e)
     for d in decisions:
         given = d.pop("expect_given", None)
-        if d.get("kind") == "process" or d.get("source") in REVIEW_CALLS:
+        if d.get("kind") == "process" or d.get("source") in REVIEW_CALLS or d.get("role") in ("finding", "note"):
             d["expect"], d["followed"] = [], None
             continue
         stated = given is not None
         if given is None:
             given = []
-            for a in d.get("about") or []:
-                b = rows.get(a)
-                if b and not b.get("context") and b.get("status") != "dropped" and b.get("statement"):
-                    given.append({"id": "E%d" % (len(given) + 1), "what": b["statement"],
-                                  "via": "screen" if b.get("question") == "looks" else "test", "from": a})
+            if d.get("kind") == "behaviour" and d.get("source") in DERIVES:
+                for a in d.get("about") or []:
+                    b = rows.get(a)
+                    if b and not b.get("context") and not b.get("fault") and b.get("status") != "dropped" \
+                            and b.get("statement"):
+                        given.append({"id": "E%d" % (len(given) + 1), "what": b["statement"],
+                                      "via": "screen" if b.get("question") == "looks" else "test", "from": a})
         d["expect"] = given
         if d.get("status") != "current":
             d["followed"] = None
             continue
+        basis = "stated" if stated else "derived" if given else None
         if not given:
-            # Said to be unseeable (`expect: []`): no state, not a made-up one. Else nobody has said what to look for.
-            d["followed"] = {"state": None, "refs": [], "checked_at": None,
+            # Said to be unseeable (`expect: []`), or a choice about the code with nothing said: no state, not a
+            # made-up one. Else nobody has said what to look for.
+            unseeable = stated or (d.get("kind") == "build" and d.get("source") not in DERIVES)
+            d["followed"] = {"state": None, "refs": [], "checked_at": None, "basis": basis,
                              "why": "Nothing you could see shows whether this is followed: it is about how the code "
-                                    "is built."} if stated else {
-                "state": "unchecked", "refs": [], "checked_at": None,
+                                    "is built."} if unseeable else {
+                "state": "unchecked", "refs": [], "checked_at": None, "basis": basis,
                 "why": "Nothing says yet what you would see if this is followed."}
             continue
         for x in given:
@@ -1857,7 +1889,7 @@ def follow_decisions(decisions, behaviours, evidence, task):
                             for x in these)
         f = {"state": state, "why": why[:1].upper() + why[1:] + ("" if why.endswith(".") else "."),
              "refs": list(dict.fromkeys(i for x in these for i in x["refs"])),
-             "checked_at": max((x["_at"] for x in given if x["_at"]), default=None)}
+             "checked_at": max((x["_at"] for x in given if x["_at"]), default=None), "basis": basis}
         if state == "not_followed":
             f["instead"] = "; ".join(clip(" ".join(str(by_id[i].get("observed") or "").split()), 200)
                                      for i in f["refs"] if by_id.get(i, {}).get("observed")) or None
@@ -2091,9 +2123,12 @@ def conflict_stop(record):
 def check_input(record, decision, plan_file=None, repo_cards=(), card=None):
     """What the conflict check reads: the new decision, the card's other current decisions, the plan's intended
     behaviour, the current decisions other cards made about the same behaviours' lineage (`lineage_decisions`), and
-    the current decisions of the repository's other cards (newest first)."""
+    the current decisions of the repository's other cards (newest first). Notes and faults are never in it: a remark
+    about the work or a fault phrased as a choice is nothing to contradict (lib/flowattention.py weightless)."""
+    light = attention().weightless
     mine = [{k: d.get(k) for k in ("id", "question", "chosen", "why", "about", "at", "source")}
-            for d in record.get("decisions") or [] if d.get("status") == "current" and d.get("id") != decision["id"]]
+            for d in record.get("decisions") or [] if d.get("status") == "current" and d.get("id") != decision["id"]
+            and not light(d)]
     behaviours = [{k: b.get(k) for k in ("id", "question", "statement", "before", "after", "status")}
                   for b in record.get("behaviours") or [] if b.get("origin") != "threatened"]
     others = []
@@ -2101,7 +2136,7 @@ def check_input(record, decision, plan_file=None, repo_cards=(), card=None):
         if c.get("card") == card:
             continue
         for d in (c.get("record") or {}).get("decisions") or []:
-            if d.get("status") == "current" and d.get("chosen"):
+            if d.get("status") == "current" and d.get("chosen") and not light(d):
                 others.append({"id": "%s/%s" % (c.get("card"), d.get("id")), "card": c.get("card"),
                                "card_title": c.get("title"), "question": d.get("question"), "chosen": d.get("chosen"),
                                "why": d.get("why"), "at": d.get("at")})
@@ -2280,7 +2315,7 @@ def index_cards(cards):
                           "lineage": [x for x in b.get("lineage") or [] if isinstance(x, dict) and x.get("uid")],
                           "decisions": [{k: decisions[i].get(k) for k in (
                               "id", "uid", "question", "chosen", "why", "who", "at", "status", "supersedes",
-                              "conflicts")} for i in b.get("decisions") or [] if i in decisions],
+                              "conflicts", "role", "kind")} for i in b.get("decisions") or [] if i in decisions],
                           "evidence": [{k: evidence[i].get(k) for k in (
                               "id", "uid", "kind", "name", "result", "fresh", "at", "observed", "media")}
                               for i in b.get("evidence") or [] if i in evidence]})
@@ -2392,7 +2427,8 @@ def lineage_decisions(record, decision, repo_cards, card):
                              if x["uid"] in (mine, u)), None)
             for d in e["decisions"]:
                 key = "%s/%s" % (e["card"], d.get("id"))
-                if d.get("status") != "current" or not d.get("chosen") or key in seen or e["card"] == card:
+                if d.get("status") != "current" or not d.get("chosen") or key in seen or e["card"] == card \
+                        or attention().weightless(d):
                     continue
                 seen.add(key)
                 out.append({"id": key, "card": e["card"], "card_title": e.get("card_title"), "behaviour": u,
@@ -2629,7 +2665,7 @@ def decided_before(cards, about, card, limit=DECIDED_BEFORE_MAX):
         e, uid = h["entity"], "%s/%s" % (h["card"], h["id"])
         when = (h.get("at") or "")[:10] or "undated"
         if h["kind"] == "decision":
-            if e.get("status") != "current" or not e.get("chosen") or uid in replaced:
+            if e.get("status") != "current" or not e.get("chosen") or uid in replaced or attention().weightless(e):
                 continue
             why = " because %s" % e["why"] if e.get("why") else ""
             text = "Decided on %s (%s): %s → %s%s" % (h["card"], when, e.get("question"), e.get("chosen"), why)
@@ -2719,7 +2755,9 @@ def recent(cards, entries, since=None, limit=RECENT_LIMIT):
         behaviours = [b for b in rec.get("behaviours") or [] if isinstance(b, dict)]
         standing = live_conflicts([d for d in rec.get("decisions") or [] if isinstance(d, dict)])
         for d in rec.get("decisions") or []:
-            if not isinstance(d, dict) or d.get("status") != "current" or not d.get("chosen"):
+            # A note or a fault is no change in the team's thinking (lib/flowattention.py weightless).
+            if not isinstance(d, dict) or d.get("status") != "current" or not d.get("chosen") \
+                    or attention().weightless(d):
                 continue
             uid = uid_of(name, d["id"])
             about = list(dict.fromkeys([uid_of(name, a) for a in d.get("about") or []] +
