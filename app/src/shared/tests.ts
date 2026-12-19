@@ -8,7 +8,6 @@
 import type { Scenario, TaskStatus } from './types'
 import { nameOf } from './display'
 import { toReplayBroke, type ReplayBroke } from './replay'
-import { isCheckRow } from './evidence'
 
 export interface ScenarioCheck {
   what: string
@@ -78,34 +77,6 @@ export interface KeptResult {
   commit: string | null
 }
 
-/** A kept result in a line: "Not tested again: only the docs changed · ran on commit 1a2b3c4". */
-export function keptLine(k: KeptResult): string {
-  return [`Not tested again${k.why ? `: ${k.why.replace(/[.\s]+$/, '')}` : ''}`, k.commit ? `ran on commit ${k.commit.slice(0, 7)}` : 'ran on an earlier commit'].join(' · ')
-}
-
-const quoted = (t: string) => `‘${t.length > 60 ? `${t.slice(0, 59)}…` : t}’`
-
-/**
- * Out of date, said once for a list (design.md "Answered once", out of date only on a real change): "The code changed
- * since 6 results; 2 of them rest on what changed: ‘Export members’ and ‘Sign in’". A result counts as changed under
- * only when what it rests on changed (`fresh` false, from the engine); one taken on older code the changes do not reach
- * (`older`) is counted but not called out of date. Null when nothing rests on what changed: then nothing is said, and
- * no row says anything either. `said`: the list already says the code changed (Test everything again's line), so only
- * what rests on it is added: "1 result rests on what changed: ‘…’".
- */
-export function staleLine(items: { fresh: boolean; older?: boolean; title: string; running?: boolean }[], noun = 'result', said = false): string | null {
-  const shown = items.filter((i) => !i.running)
-  const stale = shown.filter((i) => !i.fresh)
-  if (!stale.length) return null
-  const since = shown.filter((i) => !i.fresh || i.older).length
-  const names = [...new Set(stale.map((i) => i.title.trim()).filter(Boolean))]
-  const named = names.length <= 3 ? names.map(quoted) : [...names.slice(0, 2).map(quoted), `${names.length - 2} more`]
-  const list = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0] ?? ''
-  if (said) return `${stale.length === 1 ? `1 ${noun} rests` : `${stale.length} ${noun}s rest`} on what changed${list ? `: ${list}` : ''}`
-  const which = stale.length === since ? (since === 1 ? 'it rests' : 'all of them rest') : `${stale.length} of them rest${stale.length === 1 ? 's' : ''}`
-  return `The code changed since ${since === 1 ? `1 ${noun}` : `${since} ${noun}s`}; ${which} on what changed${list ? `: ${list}` : ''}`
-}
-
 export type CaseOp = { op: 'draft'; words: string; check_of?: string; correct?: string } | { op: 'keep' | 'remove'; id: string }
 export interface CaseResult {
   draft?: AddedCase
@@ -113,16 +84,7 @@ export interface CaseResult {
   removed?: AddedCase
 }
 
-export type TestResult = 'pass' | 'fail' | 'untestable' | 'needs-you' | 'not-run' | 'running'
-
-export const RESULT_LABEL: Record<TestResult, string> = {
-  pass: 'Passed',
-  fail: 'Failed',
-  untestable: "Couldn't be tested",
-  'needs-you': 'Needs a step from you',
-  'not-run': 'Not run yet',
-  running: 'Running'
-}
+type TestResult = 'pass' | 'fail' | 'untestable' | 'needs-you' | 'not-run' | 'running'
 
 export interface TestRow {
   id: string
@@ -196,9 +158,6 @@ export function testRows(test: TestView | null | undefined): TestRow[] {
 /** Who added a case: Flow, when the engine says so; else the person (an older Flow said nothing). */
 export const addedBy = (c: AddedCase): 'you' | 'flow' => (c.added_by === 'flow' ? 'flow' : 'you')
 
-/** The chip on a test someone added: "Added by you", or "Written by Flow" on a test Flow wrote itself. */
-export const addedLabel = (by: 'you' | 'flow'): string => (by === 'flow' ? 'Written by Flow' : 'Added by you')
-
 function fromScenario(sc: Scenario, by: 'you' | 'flow' | null, own?: AddedCase): TestRow {
   const result = asResult(sc.result)
   const steps = (sc.steps ?? []).map((s) => ({ text: s.name, ms: typeof s.ms === 'number' ? s.ms : null }))
@@ -241,66 +200,4 @@ function fromAdded(c: AddedCase): TestRow {
     checks: (c.checks ?? []).map((x) => ({ what: x.what, result: 'not-run' as const, actual: null, added: true })),
     mocks: [], shots: [], video: null, proves: c.proves ?? [], decisions: c.decisions ?? []
   }
-}
-
-/** The drafts waiting for the person: cases and checks Claude wrote from their words, not kept yet. */
-export function drafts(test: TestView | null | undefined): AddedCase[] {
-  const a = test?.added
-  return a ? [...a.scenarios, ...a.checks].filter((c) => c.status === 'draft') : []
-}
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
-
-/** "7 passed, 1 couldn't be tested", from counts by result. */
-function parts(c: Pick<TestedCounts, 'pass' | 'fail' | 'untestable' | 'needs_you'>): string {
-  return [c.pass && `${c.pass} passed`, c.fail && `${c.fail} failed`, c.untestable && `${c.untestable} couldn't be tested`,
-    c.needs_you && `${c.needs_you} need${c.needs_you === 1 ? 's' : ''} a step from you`].filter(Boolean).join(', ')
-}
-
-/** Tests in a line: "Tested 8 cases: 7 passed, 1 couldn't be tested"; a rerun, "Tested 1 case again: 1 failed". */
-export function testedLine(c: TestedCounts): string {
-  const what = `Tested ${plural(c.cases, 'case')}${c.again ? ' again' : ''}`
-  const rest = parts(c)
-  // A pass that reran only what the changes could affect: the others' results are kept from earlier.
-  const kept = c.kept ? `; ${plural(c.kept, 'other')} kept from earlier, as the changes don't reach ${c.kept === 1 ? 'it' : 'them'}` : ''
-  return `${rest ? `${what}: ${rest}` : what}${kept}`
-}
-
-/** The card's tests now, in a line ("Tested 8 cases: 7 passed, 1 couldn't be tested"), counting the latest result of
- * each; "Not tested yet" before any ran. The project's own checks are not counted: they are not behaviour. */
-export function testsLine(test: TestView | null | undefined): string {
-  const rows = testRows(test).filter((r) => r.result !== 'not-run' && r.result !== 'running' && !isCheckRow(r))
-  if (!rows.length) return 'Not tested yet'
-  const n = (r: TestResult) => rows.filter((x) => x.result === r && !x.accepted).length
-  const accepted = rows.filter((x) => x.accepted).length
-  const line = testedLine({ cases: rows.length, pass: n('pass'), fail: n('fail'), untestable: n('untestable'), needs_you: n('needs-you') })
-  return accepted ? `${line}${/:/.test(line) ? ',' : ':'} ${accepted} failed as you accepted` : line
-}
-
-/** The failed ones to run again: a failure the person accepted is not one of them. */
-export const failedIds = (rows: TestRow[]) => rows.filter((r) => r.result === 'fail' && !r.accepted).map((r) => r.id)
-
-/** A failing test's result in words: "Failed", or "Failed · you accepted it" once the person accepted the failure. */
-export const resultLabel = (r: Pick<TestRow, 'result' | 'accepted'>): string =>
-  r.result === 'fail' && r.accepted ? 'Failed · you accepted it' : RESULT_LABEL[r.result]
-
-/** "420 ms", "3.6 s". */
-export function msLabel(ms: number | null): string | null {
-  if (ms === null || !Number.isFinite(ms)) return null
-  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`
-}
-
-/** "POST /v1/charges · 201", and the mock's name when there is one. */
-export function mockLine(m: ScenarioMock): string {
-  const req = [m.method, m.path].filter(Boolean).join(' ')
-  return [m.service, req, m.status ? String(m.status) : null].filter(Boolean).join(' · ')
-}
-
-/** Why the card's tests cannot run here, in plain words; null when they can. */
-export function cannotRun(test: TestView | null | undefined, kind: 'build' | 'review'): string | null {
-  if (test?.skipped_code === 'no_stack' && !test.suite_only)
-    return kind === 'review'
-      ? "This PR's app can't run here yet: its repository has no stack set up, so its cases wait until it has one."
-      : "This can't run here yet: its repository has no stack set up, so its cases wait until it has one."
-  return null
 }

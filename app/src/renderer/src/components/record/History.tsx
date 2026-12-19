@@ -23,7 +23,7 @@ import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { Banner, Skeleton } from '../../ui/feedback'
 import { Sheet } from '../behaviour/Side'
-import { VideoTile, Zoom, type Zoomed } from './Evidence'
+import { MediaViewer as Zoom, VideoTile, type Zoomed } from '../Media'
 
 /** GET /api/record/behaviour for one behaviour (`<card>/<id>`): its steps, or why they could not be read. */
 export function useHistory(repo: string | null, uid: string) {

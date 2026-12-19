@@ -2,7 +2,6 @@
 // tag, then the sentence. The label is the record's `where`, else a "<label>: " lead-in a row recorded before it says
 // (shared/rowlabel.ts). The words people quote, ask about and search stay the whole title.
 import { displayText } from '../../../../shared/display'
-import { behaviourParts, type RecBehaviour } from '../../../../shared/record'
 import { labelled, type Labelled } from '../../../../shared/rowlabel'
 import { Inline } from './Md'
 
@@ -10,11 +9,6 @@ import { Inline } from './Md'
  * text, where the place shows no Markdown. */
 export function RowTitle({ text, where, plain = false }: { text: string; where?: string | null; plain?: boolean }) {
   return <Parts l={labelled(text, where)} plain={plain} />
-}
-
-/** A record behaviour's title as tag and sentence (record.ts behaviourParts). */
-export function BehaviourTitle({ b, plain = false }: { b: Pick<RecBehaviour, 'statement' | 'kind'> & { after?: string | null; where?: string }; plain?: boolean }) {
-  return <Parts l={behaviourParts(b)} plain={plain} />
 }
 
 function Parts({ l, plain }: { l: Labelled; plain: boolean }) {

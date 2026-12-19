@@ -2,20 +2,12 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  storyNow,
   anchorWords,
-  approveCells,
-  behaviourItems,
   rowFacets,
-  withoutFirstTable,
   behaviourModel,
   changeChoices,
   riskChoiceId,
   itemKeys,
-  proofLine,
-  questionProof,
-  QUESTIONS,
-  displayMarkdown,
   rowItemKey,
   behaviourRef,
   checkRows,
@@ -23,87 +15,50 @@ import {
   comparison,
   contractParts,
   disputedClaims,
-  embeddedData,
-  feelOf,
-  feelOutcome,
   flowsOf,
   fileDiff,
   freshness,
   groupByQuestion,
   groupDetails,
   intended,
-  isBeforeAfterTable,
   lineDiff,
   parseFlows,
   parseMd,
-  parseOverview,
   parseRaise,
   parseRisks,
   parseSurface,
   planFromMarkdown,
-  rulesAnswer,
   splitData,
   surfaceOf,
-  feelAnswer,
-  rulesOf,
-  screenPath,
-  splitChecks,
   toQuestion,
   toWalkthrough,
-  versionView,
-  withoutPageTalk,
-  questionCount,
   withRecord,
   type Walkthrough,
-  feelWithout,
   underneathAnswer,
   underneathDoubts,
   underneathOf
 } from '../../src/shared/behaviour'
-import { behaviourCount, cardRecord, contextOf, ownChips, toBehaviour, toRecord } from '../../src/shared/record'
+import { builtPartsOf } from '../../src/shared/builtread'
+import { behaviourCount, cardRecord, ownChips, toBehaviour, toRecord } from '../../src/shared/record'
 import type { TaskStatus } from '../../src/shared/types'
 
 const fx = join(import.meta.dirname, '..', '..', 'fixtures')
 const json = (p: string) => JSON.parse(readFileSync(join(fx, p), 'utf8'))
 const members = toWalkthrough(json('behaviour/members-csv/walkthrough.json'))!
 const onboarding = toWalkthrough(json('behaviour/review-onboarding-copy/walkthrough.json'))!
-const standIn = toWalkthrough(embeddedData(readFileSync(join(fx, 'review/task/walkthrough.html'), 'utf8')))!
+const standIn = toWalkthrough(json('review/task/walkthrough.json'))!
 const sec = (w: Walkthrough, id: string) => w.sections.find((s) => s.id === id)!.md
 
 describe('reading the walkthrough', () => {
-  it('reads the data DocBuilder embedded in walkthrough.html (the stopgap until walkthrough.json)', () => {
+  it('reads walkthrough.json', () => {
     expect(standIn.title).toBe('Fix average')
     expect(standIn.sections.map((s) => s.id)).toEqual(['surface', 'flows', 'risk', 'raise'])
-    expect(standIn.versions.map((v) => v.v)).toEqual([1, 2])
     expect(standIn.tests[0].video).toBe('test-videos/T1.webm')
-  })
-
-  it('gives null for a page with no data, an unfilled template, or something that is not a walkthrough', () => {
-    expect(embeddedData('<html></html>')).toBeNull()
-    expect(embeddedData('<script type="application/json" id="doc-data">__DATA__</script>')).toBeNull()
-    expect(toWalkthrough({ hello: 1 })).toBeNull()
-    expect(toWalkthrough(null)).toBeNull()
   })
 
   it('reads D2 structured blocks beside the Markdown', () => {
     expect(members.sections.find((s) => s.id === 'rules')!.json).toMatchObject({ part: 'rules' })
     expect(onboarding.sections.find((s) => s.id === 'surface')!.json).toBeNull()
-  })
-})
-
-describe('versions', () => {
-  it('shows the latest by default, and an older version with its own text and what the next round changed', () => {
-    const latest = versionView(standIn)
-    expect(latest.v).toBe(2)
-    expect(latest.latest).toBe(true)
-    expect(latest.changed('G1')).toEqual({ added: false, lines: ['Now covers the fix.'] })
-    expect(latest.changedKeys).toEqual(['G1'])
-    const v1 = versionView(standIn, 1)
-    expect(v1.latest).toBe(false)
-    expect(v1.text('G1', 'latest text')).toContain('Chapter G1 explains')
-    expect(v1.changed('G1')).toBeNull()
-    expect(versionView(standIn, 9).v).toBe(2)
-    expect(versionView(members).all).toEqual([])
   })
 })
 
@@ -115,29 +70,12 @@ describe('Markdown', () => {
   })
 })
 
-describe('the overview', () => {
-  it('reads the status strip and the lead line', () => {
-    const o = parseOverview(members.overview)
-    expect(o.glance.map((g) => [g.label, g.level])).toEqual([['Stakes', 'medium'], ['Client surface', null], ['Platform risk', 'low'], ['Database', null]])
-    expect(o.lead).toMatch(/^owners and admins download the member list/)
-    expect(o.rest).toContain('### What this change does')
-    expect(o.rest).not.toContain('At a glance')
-  })
-})
-
 describe('what users and clients touch', () => {
   const s = parseSurface(sec(members, 'surface'))
 
   it('lists public contracts first, each with its kind', () => {
     expect(s.inventory!.map((r) => [r.kind, r.public])).toEqual([['new', true], ['changed', true], ['new', false], ['new', false]])
     expect(s.inventory![0].surface).toContain('POST /api/members/export')
-  })
-
-  it('groups screens by journey, pairs before and after, and finds the path to open', () => {
-    expect(s.screens!.map((x) => x.journey)).toEqual(['An admin exports the member list', 'An admin exports the member list', 'When it cannot export', 'When it cannot export'])
-    expect(s.screens![0].shots.map((x) => x.phase)).toEqual(['before', 'after'])
-    expect(s.screens![0].path).toBe('/members')
-    expect(screenPath('Nothing here')).toBeNull()
   })
 
   it('reads contract cards: method and path, request, response, errors, who, and the sibling with its differences', () => {
@@ -152,23 +90,18 @@ describe('what users and clients touch', () => {
     expect(get.after).toContain('"rows": 2400')
   })
 
-  it('reads existing users and outputs', () => {
-    expect(s.existing!.length).toBe(4)
-    expect(s.existing![0].situation).toBe('Scripts that list exports')
-    // The page's table has no title column: the row's title is in the JSON block only.
-    expect(s.existing![0].statement).toBeUndefined()
-    expect(s.outputs).toEqual([expect.objectContaining({ label: 'The email an admin gets when the file is ready', lang: 'text' })])
+  it("leaves the screens, the cases for existing users and the outputs to the Behaviour page, never How it's built", () => {
     expect(s.other).toEqual([])
+    expect(Object.keys(s).sort()).toEqual(['contracts', 'intro', 'inventory', 'other'])
   })
 
   it('falls back to Markdown for a subsection that does not match its shape', () => {
     // The change is the Behaviour page's, never repeated as a part of How it's built.
-    const led = parseSurface('### The change\n\n- **Was:** A shopper paged by date.\n  **Now:** They search.\n\n### Outputs\n\nNone.')
-    expect(led.other.map((o) => o.title)).toEqual(['Outputs'])
+    const led = parseSurface('### The change\n\n- **Was:** A shopper paged by date.\n  **Now:** They search.\n\n### Outputs\n\nNone.\n\n### Notes\n\nNone.')
+    expect(led.other.map((o) => o.title)).toEqual(['Notes'])
     const odd = parseSurface('### Inventory\n\nNothing client-facing changes.\n\n### Screens\n\nNone.')
     expect(odd.inventory).toBeNull()
     expect(odd.other.map((o) => o.title)).toEqual(['Inventory'])
-    expect(odd.screens).toEqual([{ journey: null, text: 'None.', shots: [], path: null, states: [] }])
   })
 
   it('splits a contract at its markers and compares a Name-first table by rows', () => {
@@ -179,82 +112,32 @@ describe('what users and clients touch', () => {
   })
 })
 
-describe('flows, rules and feel', () => {
-  it('lifts decisions and the rules out of the flows', () => {
+describe('flows and the surface block', () => {
+  it('lifts decisions and the rules an older walkthrough wrote there out of the flows', () => {
     const f = parseFlows(sec(members, 'flows'))
     expect(f.decisions!.map((d) => d.choice)).toHaveLength(3)
-    expect(f.status).toContain('stateDiagram-v2')
     expect(f.subs.map((s) => s.title)).toEqual(['1. An export, from the click to the file', '2. Where an export starts, before and after', 'Data'])
+    expect(f.subs.some((s) => s.md.includes('stateDiagram-v2'))).toBe(false)
   })
 
-  it('reads the D2 rules part', () => {
-    const r = rulesOf(members, parseSurface(sec(members, 'surface')), parseFlows(sec(members, 'flows')))
-    expect(r.permissions!.roles).toEqual(['Owner', 'Admin', 'Member', 'API token'])
-    expect(r.permissions!.rows.map((x) => x.changed)).toEqual([false, true])
-    expect(r.permissions!.rows[0].cells).toEqual(['yes', 'yes', 'no', 'with members:read'])
-    expect(r.items.map((x) => x.type)).toEqual(['permission', 'limit', 'limit', 'limit', 'default', 'invariant', 'contract'])
-    expect(r.items[3]).toMatchObject({ kind: 'changed', before: '7 days, as for invoices.', evidence: [{ unconfirmed: true }] })
-    expect(r.items[0].evidence).toEqual([{ scenario: 'T4' }, { ref: 'api/members/export.ts:18' }])
-    expect(r.states[0].diagram).toContain('Expired (new)')
-    expect(rulesAnswer(r)).toMatch(/^2 new, 1 changed/)
-  })
-
-  it('finds an older walkthrough rules in surface and flows', () => {
-    const r = rulesOf(onboarding, parseSurface(sec(onboarding, 'surface')), parseFlows(sec(onboarding, 'flows')))
-    expect(r.permissions).toBeNull()
-    expect(r.items.map((i) => [i.type, i.rule])).toEqual([['invariant', 'Nobody gets the same onboarding email twice.']])
-    expect(r.contracts!.map((c) => c.kind)).toEqual(['new', 'changed'])
-    expect(rulesAnswer(r)).toBe('1 new, 3 changed.')
-  })
-
-  it('reads how it feels: waits, states (with the ones nobody met) and words from the part, journeys from the test pass', () => {
-    const f = feelOf(members)
-    expect(f.journeys[0]).toMatchObject({ id: 'T1', video: 'test-videos/T1.webm', total: 5060 })
-    expect(f.journeys.map((j) => j.id)).toEqual(['T1', 'T2'])
-    expect(f.waits.filter((w) => w.slow).map((w) => w.step)).toEqual(['Wait for the file'])
-    expect(f.states.map((s) => [s.state, s.scenario])).toEqual([['loading', 'T2'], ['empty', 'T3'], ['error', 'T2'], ['no permission', 'T4'], ['expired link', null]])
-    expect(f.copy).toHaveLength(3)
-    const old = feelOf(onboarding)
-    expect(old.journeys.map((j) => [j.id, j.total])).toEqual([['T1', null]])
-    expect(old.states).toEqual([])
-    expect(feelAnswer(old)).toBe('1 journey recorded; no timings yet.')
-  })
-
-  it('marks a Feel row whose test failed, waits on the person or was staged, and leaves a passing one as it was', () => {
-    const f = feelOf(members)
-    // The demo's failed export was staged: its row names the condition, and the passing rows carry nothing new.
-    expect(f.waits.map((w) => [w.step, w.result, w.standsIn])).toEqual([
-      ['Confirm the export', undefined, undefined], ['Wait for the file', undefined, undefined],
-      ['See a failed export', undefined, 'the file store being down']])
-    expect(f.states.find((s) => s.state === 'error')!.standsIn).toBe('the file store being down')
-    expect(Object.keys(f.waits[0])).toEqual(['id', 'step', 'ms', 'shows', 'scenario', 'slow'])
-    expect(feelOutcome(f.waits[0])).toBeNull()
-    expect(feelOutcome(f.waits[2])).toEqual({ label: 'Staged', tone: 'neutral', standsIn: 'the file store being down' })
-    const block = { part: 'feel', waits: [
-      { id: 'FW1', step: 'Re-check the order', ms: 40, shows: 'The refund was issued a second time.', scenario: 'T2', result: 'fail', stands_in: 'a server clock running behind the database' },
-      { id: 'FW2', step: 'Refund over the limit', ms: null, shows: '', scenario: 'T3', result: 'needs-you' },
-      { id: 'FW3', step: 'Refund the order', ms: 800, shows: 'a spinner', scenario: 'T1', result: 'pass' }] }
-    const w = { ...members, sections: members.sections.map((s) => (s.id === 'feel' ? { ...s, json: block } : s)) }
-    const [failed, yours, passed] = feelOf(w).waits
-    expect(feelOutcome(failed)).toEqual({ label: 'Failed in testing', tone: 'failed', standsIn: 'a server clock running behind the database' })
-    expect(feelOutcome(yours)).toEqual({ label: 'Waiting on your step', tone: 'needs', standsIn: null })
-    expect(passed.result).toBeUndefined()
-    expect(feelOutcome(passed)).toBeNull()
-    expect(feelOutcome({ result: 'untestable' })!.label).toBe('Skipped in testing')
-  })
-
-  it('reads the D2 surface block, keeping the Markdown screens for their screenshots', () => {
+  it('reads the D2 surface block', () => {
     const s = surfaceOf(members.sections.find((x) => x.id === 'surface'))!
     expect(s.inventory!.map((r) => r.surface)).toEqual(['POST /api/members/export', 'GET /api/exports/{id}', 'Members page, Export CSV button', 'Your member export is ready'])
-    expect(s.screens![0].shots).toHaveLength(2)
-    expect(s.screens!.map((x) => x.states)).toEqual([['default', 'after'], ['default', 'loading', 'error'], ['empty'], ['no permission']])
     const [post, get] = s.contracts!
     expect(post).toMatchObject({ title: 'POST /api/members/export', kind: 'new', before: null })
     expect(post.errors.map((e) => e.status)).toEqual(['403', '409', '422'])
     expect(post.nearest!.differences).toHaveLength(3)
     expect(get.kind).toBe('changed')
     expect(lineDiff(get.before!, get.after!).after.filter((l) => l.added).map((l) => l.text.trim())).toEqual(['"id": "exp_8f2k",', '"kind": "members",', '"rows": 2400,', '"url": "https://files.acme.dev/exp_8f2k.csv",', '"expires_at": "2026-12-13T10:00:00Z"'])
-    expect(s.outputs![0]).toMatchObject({ label: 'Your member export is ready', lang: 'text' })
+  })
+
+  it("takes the surface block's summary as its intro, with the notes its check left", () => {
+    const block = { part: 'surface', summary: 'One new button on Orders.', inventory: [] }
+    const at = (md: string) => surfaceOf({ id: 'surface', title: '', md, check: null, json: block })!.intro
+    expect(at('')).toBe('One new button on Orders.')
+    expect(at('**Disputed:** the button shows for viewers too.')).toBe('One new button on Orders.\n\n**Disputed:** the button shows for viewers too.')
+    // A walkthrough from before wrote its own intro in the Markdown: that stays.
+    expect(at('Orders gets a search box.\n\n### Inventory\n\n| a |\n|---|\n| b |')).toBe('Orders gets a search box.')
   })
 
   it('takes the JSON block off a part and reads it as its data', () => {
@@ -319,9 +202,9 @@ describe('code', () => {
 describe('the page against the code, and freshness', () => {
   it('lists every part with its check', () => {
     const rows = checkRows(members)
-    expect(rows[0]).toMatchObject({ id: 'overview', check: { claims: 9 } })
+    expect(rows[0].id).toBe('surface')
     expect(rows.find((r) => r.id === 'G3')!.check).toBeNull()
-    expect(rows.at(-1)!.id).toBe('testing')
+    expect(rows.at(-1)!.id).toBe('G3')
   })
 
   it('takes D1\'s freshness when status has it, else compares stage times', () => {
@@ -345,19 +228,16 @@ describe('the plan, before and after the build', () => {
     expect(after.decisions.map((d) => d.settles)).toEqual(['rules', 'rules'])
   })
 
-  it('takes what is proven from the one count, so the rows, headings and record agree', () => {
+  it('takes what is proven from the one count, so the rows and the record agree', () => {
     const rec = json('record/members-csv.json')
     const record = cardRecord({ ...status, record: rec } as TaskStatus)
     const plan = withRecord(intended(status, null), record)
-    const { states, byQuestion } = behaviourCount(record)
+    const { states } = behaviourCount(record)
     // A row reads proven only where the count calls its behaviour proven: every piece of evidence holds and is current.
     for (const c of plan.criteria) {
       const b = record.behaviours.find((x) => x.id === c.id)!
       expect([c.id, c.status === 'proven']).toEqual([c.id, states.get(b.id) === 'proven'])
     }
-    // Each heading's count is the record's for that question, behaviours with none read under "behaves".
-    const total = QUESTIONS.reduce((n, q) => n + questionCount(byQuestion, q).behaviours, 0)
-    expect(total).toBe(behaviourCount(record).behaviours)
     // Before a test pass, built reads as planned; a criterion the record drops is not counted; no record changes nothing.
     const before = withRecord(intended({ ...status, test: undefined }, null), { behaviours: record.behaviours.map((b) => ({ ...b, status: b.id === 'A1' ? 'dropped' : 'built' })), evidence: [] })
     expect(before.proven).toBe(false)
@@ -365,7 +245,7 @@ describe('the plan, before and after the build', () => {
     expect(withRecord(intended(status, null), null)).toEqual(intended(status, null))
   })
 
-  it('nests a criterion\'s facets under it, and their chips never repeat its own (one behaviour per fact)', () => {
+  it("nests a criterion's facets under it, and their chips never repeat its own (one behaviour per fact)", () => {
     const r = toRecord(json('record/proof.json'))!
     const plan = {
       answers: { behaves: null, looks: null, feels: null, rules: null },
@@ -378,11 +258,6 @@ describe('the plan, before and after the build', () => {
     expect(a2.facets!.every((f) => f.ref.under === 'A2')).toBe(true)
     // A state reads as where it is and what it shows, not "error on Empty name, v1" or "the error state".
     expect(a2.facets!.find((f) => f.ref.id === 'FS1')!.ref.statement).toBe('Empty name, v1: "Organization name is required" under a red-outlined field')
-    // The headings' count: the standalone behaviours, 5 of 6 (the rule it keeps and the case that stays the same are
-    // around the change).
-    const { byQuestion } = behaviourCount(r)
-    expect(QUESTIONS.reduce((n, q) => n + questionCount(byQuestion, q).behaviours, 0)).toBe(6)
-    expect(QUESTIONS.reduce((n, q) => n + questionCount(byQuestion, q).proven, 0)).toBe(5)
     // A nested facet's chips say only what is its own.
     for (const c of out.criteria) {
       const parent = r.behaviours.find((b) => b.id === c.id)!
@@ -433,30 +308,66 @@ describe('the plan, before and after the build', () => {
   })
 })
 
-describe('the whole view', () => {
-  it('answers each question in a line', () => {
-    const m = behaviourModel(members)
-    expect(m.answers.behaves).toMatch(/^Owners and admins download.*ready\.$/)
-    expect(m.answers.looks).toBe('4 screens, 5 screenshots · 1 output.')
-    expect(m.answers.feels).toMatch(/^Quick to start/)
-    expect(m.answers.rules).toMatch(/^2 new, 1 changed/)
-    expect(m.counts).toMatchObject({ raise: 3, risk: 2, chapters: 3 })
-    expect(m.disputed).toHaveLength(1)
+describe('a walkthrough written before 0.5.3, and one written after', () => {
+  // members-csv is an older walkthrough: it still carries the overview, the story, the manual tests, its versions,
+  // rules' permissions and states, and feel's waits. None of that is read any more, and none of it may break a read.
+  const raw = json('behaviour/members-csv/walkthrough.json')
+
+  it('reads an older walkthrough without tripping on what is no longer read', () => {
+    expect(['overview', 'story', 'testing', 'versions'].every((k) => k in raw)).toBe(true)
+    const rules = raw.sections.find((s: { id: string }) => s.id === 'rules')
+    const feel = raw.sections.find((s: { id: string }) => s.id === 'feel')
+    expect(Object.keys(rules.data ?? rules.json)).toEqual(expect.arrayContaining(['permissions', 'states']))
+    expect(Object.keys(feel.data ?? feel.json)).toContain('waits')
+    const w = toWalkthrough(raw)!
+    expect(Object.keys(w)).not.toEqual(expect.arrayContaining(['overview']))
+    expect(() => behaviourModel(w)).not.toThrow()
   })
 
-  it('shows an older version without its test pass or feel', () => {
-    const m = behaviourModel(standIn, 1)
-    expect(m.version.latest).toBe(false)
-    expect(m.feel.journeys).toEqual([])
+  it("still gives How it's built the surface, the flows, what is underneath and the rules' inventory", () => {
+    const m = behaviourModel(toWalkthrough(raw)!)
+    expect(m.surface!.inventory!.map((r) => r.id)).toEqual(['I2', 'I3', 'I1', 'I4'])
+    expect(m.surface!.contracts!.map((c) => c.id)).toEqual(['C1', 'C2'])
+    expect(m.surface!.intro).toBeTruthy()
+    expect(m.flows!.subs.slice(0, 2).map((f) => f.id)).toEqual(['J1', 'J2'])
+    expect(m.flows!.subs[0].md).toContain('```mermaid')
+    expect(m.underneath!.routes.map((r) => r.id)).toEqual(['P1', 'P2'])
+    const built = builtPartsOf(m)
+    expect(built.inventory!.map((r) => r.id)).toEqual(['I2', 'I3', 'I1', 'I4'])
+    expect(built.u).toBe(m.underneath)
+    expect(m.raise).toHaveLength(3)
+    expect(m.risks!.decide).toHaveLength(2)
+  })
+
+  it('reads a walkthrough with only blocks and the prose that stays', () => {
+    const w = toWalkthrough({
+      title: 'Search orders', generated: '2026-12-20 10:00',
+      sections: [
+        { id: 'surface', title: 'What users and clients touch', md: '', data: { part: 'surface', summary: 'A search box on Orders.', inventory: [{ id: 'I1', surface: 'Orders page, search box', what: 'new', why: 'find an order', who: 'shoppers' }], contracts: [] } },
+        { id: 'flows', title: 'How the parts touch', md: '### 1. A search\n\n```mermaid\nflowchart LR\n  A --> B\n```\n', data: { part: 'flows', journeys: [{ id: 'J1', title: 'A search', statement: 'A shopper searches.' }], decisions: [] } },
+        { id: 'rules', title: 'Rules', md: '', data: { part: 'rules', summary: 'One new limit', rules: [{ id: 'R1', type: 'limit', rule: 'At most 50 results' }] } },
+        { id: 'underneath', title: 'Underneath', md: '', data: { part: 'underneath', summary: 'One new route', schema: [], migrations: [], routes: [{ id: 'P1', method: 'GET', path: '/api/orders', kind: 'changed' }], also: [] } },
+        { id: 'feel', title: 'Feel', md: '', data: { part: 'feel', summary: 'Quick', states: [], copy: [] } },
+        { id: 'risk', title: 'Risks', md: 'Nothing here can take the platform down.\n', data: null },
+        { id: 'raise', title: 'Worth raising', md: '', data: null }
+      ],
+      chapters: [], tests: [], files: ['web/orders.ts']
+    })!
+    const m = behaviourModel(w)
+    expect(m.surface!.intro).toBe('A search box on Orders.')
+    expect(m.surface!.inventory!.map((r) => r.id)).toEqual(['I1'])
+    expect(m.flows!.subs).toEqual([expect.objectContaining({ id: 'J1', title: '1. A search' })])
+    expect(m.flows!.decisions).toBeNull()
+    expect(m.underneath!.routes.map((r) => r.path)).toEqual(['/api/orders'])
+    expect(m.raise).toEqual([])
+    expect(checkRows(w).map((r) => r.id)).toEqual(['flows', 'risk'])
   })
 })
 
 describe('behaviour ids (design.md section 19)', () => {
   it("keeps D2's own ids for rules, contracts and screens", () => {
     const m = behaviourModel(members)
-    expect(m.rules.items.map((r) => r.id)).toContain('R1')
     expect(m.surface!.contracts!.map((c) => c.id)).toEqual(['C1', 'C2'])
-    expect(m.surface!.screens!.map((s) => s.id)).toContain('S1')
   })
 
   it('makes a stable id from the text when there is none', () => {
@@ -483,21 +394,7 @@ describe("D2's final shapes (docs/shapes-behaviour.md)", () => {
 
   it('carries every id the block gives', () => {
     expect(m.surface!.inventory!.map((r) => r.id)).toEqual(['I2', 'I3', 'I1', 'I4'])
-    expect(m.surface!.existing!.map((r) => r.id)).toEqual(['U1', 'U2', 'U3', 'U4'])
-    // Each case for existing users carries its title, which says what changes for them; who stays the situation.
-    expect(m.surface!.existing![0]).toMatchObject({ situation: 'Scripts that list exports', statement: 'Scripts that list exports now get members exports too, and can tell them apart by their kind' })
-    expect(m.surface!.outputs!.map((r) => r.id)).toEqual(['O1'])
-    expect(m.rules.states.map((r) => r.id)).toEqual(['ST1'])
-    expect(m.feel.waits.map((r) => r.id)).toEqual(['FW1', 'FW2', 'FW3'])
-    expect(m.feel.states.map((r) => r.id)).toEqual(['FS1', 'FS2', 'FS3', 'FS4', 'FS5'])
-    expect(m.feel.copy.map((r) => r.id)).toEqual(['FC1', 'FC2', 'FC3'])
-  })
-
-  it("takes the block's screens and shots when the Markdown has no screens", () => {
-    const sec = members.sections.find((x) => x.id === 'surface')!
-    const sur = surfaceOf({ ...sec, md: '' })!
-    expect(sur.screens!.map((x) => x.id)).toEqual(['S1', 'S2', 'S3', 'S4'])
-    expect(sur.screens![0].shots.map((x) => x.phase)).toEqual(['before', 'after'])
+    expect(m.surface!.contracts!.map((r) => r.id)).toEqual(['C1', 'C2'])
   })
 
   it("prefers the plan's criteria objects, ticks them by what proves them, and answers from its questions", () => {
@@ -538,18 +435,9 @@ describe('walkthrough items, as flow names them (lib/flowitems.py)', () => {
     const old = { ...members, items: null }
     expect(itemKeys(old).raise(parseRaise(sec(members, 'raise'))[0])).toBeNull()
     expect(itemKeys(old).disputed(disputedClaims(sec(members, 'flows'))[0])).toBeNull()
-    expect(toWalkthrough({ overview: 'x' })!.items).toBeNull()
-  })
-
-  it("sums up a question's behaviours for its heading, and drops the ids text cites", () => {
-    const c = (status: string, question: string | null = 'rules') => ({ id: null, text: 'x', question, scenarios: [], status }) as Parameters<typeof questionProof>[0][number]
-    expect(proofLine(questionProof([c('proven'), c('proven')], 'rules'))).toBe('2 behaviours, all proven')
-    expect(proofLine(questionProof([c('proven'), c('failed'), c('untested')], 'rules'))).toBe('3 behaviours, 1 proven')
-    expect(proofLine(questionProof([c('planned')], 'rules'))).toBe('1 behaviour, not tested yet')
-    expect(proofLine(questionProof([c('proven', null)], 'rules'))).toBeNull()
-    expect(questionProof([c('proven', null)], 'behaves').items).toHaveLength(1)
-    expect(displayMarkdown('- **T1:** Owners export; others get 403 (T4).\n  Ask: why?\n\n```\nT1\n```')).toBe('- Owners export; others get 403.\n  Ask: why?\n\n```\nT1\n```')
-    expect(displayMarkdown('> It returns 0 now, `calc.js:2`. See `T1` (T2).')).toBe('> It returns 0 now, `calc.js:2`. See `T1`.')
+    expect(toWalkthrough({ sections: [] })!.items).toBeNull()
+    // An overview alone was never a walkthrough the app reads now.
+    expect(toWalkthrough({ overview: 'x' })).toBeNull()
   })
 
   it('says where a comment will sit', () => {
@@ -560,31 +448,9 @@ describe('walkthrough items, as flow names them (lib/flowitems.py)', () => {
 })
 
 describe('what a real walkthrough says that a reviewer does not need', () => {
-  it('drops the walkthrough talking about its own chapters, and nothing else', () => {
-    expect(withoutPageTalk('It checks first. One chapter covers both pages, because the change is the same in each.')).toBe('It checks first.')
-    expect(withoutPageTalk('- **Unchanged:** nothing.\n\nChapter 1 covers both pages.\n\n<details>x</details>')).toBe('- **Unchanged:** nothing.\n\n<details>x</details>')
-    expect(withoutPageTalk('Chapters 1 and 2 explain the retry.')).toBe('')
-    const kept = 'The chapter on retries is in the plan. A test covers both pages.\n\n```\nChapter 1 covers x.\n```'
-    expect(withoutPageTalk(kept)).toBe(kept)
-  })
-
-  it('opens a short before-and-now table, not a diagram or a long one', () => {
-    expect(isBeforeAfterTable('| Name entered | Message before | Message now |\n|---|---|---|\n| Empty | Name must be at least 1 character | Organization name is required |')).toBe(true)
-    expect(isBeforeAfterTable('| Step | Who |\n|---|---|\n| a | b |')).toBe(false)
-    expect(isBeforeAfterTable('```mermaid\nflowchart LR\n```\n\n| Before | Now |\n|---|---|\n| a | b |')).toBe(false)
-    expect(isBeforeAfterTable(`| Before | Now |\n|---|---|\n${'| a | b |\n'.repeat(11)}`)).toBe(false)
-  })
-
   it('reads a scenario\'s before shots on the base commit, only as paths', () => {
     const w = toWalkthrough({ ...json('behaviour/members-csv/walkthrough.json'), tests: [{ id: 'T1', screenshots: ['test-shots/T1-1-error.png'], before_screenshots: ['test-shots/T1-1-before-error.png', 3] }, { id: 'T2' }] })!
     expect(w.tests.map((t) => t.before_screenshots)).toEqual([['test-shots/T1-1-before-error.png'], []])
-  })
-
-  it('keeps the suites the test pass ran apart from its scenarios', () => {
-    const t = (id: string, via: string, proves: string[] = []) => ({ id, via, proves })
-    const { scenarios, checks } = splitChecks([t('T1', 'ui', ['A1']), t('X2', 'suite'), t('X3', 'suite', ['A2']), t('X4', 'api')])
-    expect(scenarios.map((x) => x.id)).toEqual(['T1', 'X3', 'X4'])
-    expect(checks.map((x) => x.id)).toEqual(['X2'])
   })
 })
 
@@ -620,13 +486,6 @@ describe('rows around the change, and why a behaviour is not proven', () => {
     decisions: [],
     evidence: []
   })!
-  it('leaves the rows around the change out of the count, and lists them apart', () => {
-    expect(behaviourCount(r).behaviours).toBe(2)
-    expect(contextOf(r).map((b) => b.id)).toEqual(['FS6'])
-    const f = feelWithout(feelOf(members), new Set(['FS1']))
-    expect(f.states.some((x) => x.id === 'FS1')).toBe(false)
-    expect(f.waits).toEqual(feelOf(members).waits)
-  })
   it('reads why_not as a line, with the evidence why_not_refs names', () => {
     expect(r.behaviours[0].whyNot).toEqual({ text: 'v2 could not be tested: the live v2 page sends you to /admin/signup', refs: ['test:T2'] })
     expect(toBehaviour({ id: 'A2', statement: 's', why_not: 'not tested yet', why_not_refs: [] })!.whyNot).toEqual({ text: 'not tested yet', refs: [] })
@@ -635,57 +494,6 @@ describe('rows around the change, and why a behaviour is not proven', () => {
 })
 
 describe('the first screen (design.md section 18)', () => {
-  it('says what the change is from the overview\'s In one line, else its Fix and Unchanged bullets, else the story', () => {
-    const o = parseOverview('### In one line\n\n**Headline:** Both sign-up pages say the name is required.\n\n**Scope:** on v1 and v2; nothing else changes.\n\n### What this change does\n\n- **Problem:** an empty name read like a length rule.\n')
-    expect([o.headline, o.scope]).toEqual(['Both sign-up pages say the name is required.', 'on v1 and v2; nothing else changes.'])
-    expect(o.rest).not.toContain('In one line')
-    const old = parseOverview('### What this change does\n\n- **Problem:** p.\n- **Fix:** both pages check the name first.\n- **Unchanged:** the server.\n')
-    expect([old.headline, old.scope]).toEqual(['both pages check the name first.', 'Unchanged: the server.'])
-    const m = behaviourModel(members)
-    expect(m.headline).toBe('This change adds Export CSV to the Members page: the export runs in the background, and the admin gets an emailed link that works for 24 hours.')
-     // From the story: its second sentence, with the first kept before it when it opens on a word pointing back.
-    expect(storyNow('Averages of empty lists were NaN. Now they are 0.')).toBe('Averages of empty lists were NaN. Now they are 0.')
-    expect(storyNow('Averages of empty lists were NaN. The function returns 0 for them.')).toBe('The function returns 0 for them.')
-    expect(behaviourModel(onboarding).headline).toBe('New sign-ups were getting two long emails that asked for everything at once. This PR replaces them with three short emails, each asking for one thing, that stop once the person has done it.')
-  })
-  it('keeps one before/after table: the overview\'s, and a copy in How it works loses its table but keeps its words', () => {
-    const proof = toWalkthrough(json('behaviour/proof/walkthrough.json'))!
-    const m = behaviourModel(proof)
-    expect(m.inputs).toMatch(/^\|/)
-    expect(m.overview.rest).not.toContain('What each input gets')
-    expect(m.flows!.subs.some((f) => isBeforeAfterTable(f.md))).toBe(false)
-    expect(m.flows!.subs.some((f) => /Which message each name gets/.test(f.title))).toBe(true)
-    expect(withoutFirstTable('Intro.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nAfter.')).toBe('Intro.\n\nAfter.')
-  })
-  it('reads the approve strip: Database and API from What changed underneath, never the client surface', () => {
-    const m = behaviourModel(members)
-    const cells = approveCells({ behaviours: 10, proven: 5, failing: 0 }, m.underneath, m.overview.glance)
-    expect(cells.map((c) => [c.id, c.text, c.tone])).toEqual([
-      ['behaviours', '5 of 10 proven', 'needs'], ['database', '3 schema changes, 1 migration', 'needs'], ['api', '1 new route, 1 changed', 'needs'], ['risk', 'Low', 'neutral']
-    ])
-    const none = underneathOf({ id: 'underneath', title: '', md: '', check: null, json: { part: 'underneath', schema: [], routes: [] } }, null)
-    expect(approveCells({ behaviours: 2, proven: 2, failing: 0 }, none, []).map((c) => c.text)).toEqual(['2 of 2 proven', 'None', 'None', 'Not checked'])
-    // No underneath part: the glance's Database line, and the API is not guessed.
-    expect(approveCells(null, null, m.overview.glance).slice(0, 3).map((c) => c.text)).toEqual(['None recorded', m.overview.glance.find((g) => g.label === 'Database')!.text.split(/[.;]/)[0].replace(/^./, (x) => x.toUpperCase()), 'Not checked'])
-  })
-  it('lists one row per behaviour the count counts: the plan\'s criteria, then the record\'s other standalone ones', () => {
-    const r = toRecord({
-      behaviours: [
-        { id: 'A1', statement: 'Signing up needs a name', status: 'built', origin: 'intended', kind: 'criterion', question: 'behaves' },
-        { id: 'R6', statement: 'The API still accepts no name', status: 'built', origin: 'built', kind: 'rules', question: 'rules' },
-        { id: 'S1', statement: 'The sign-up page', status: 'built', origin: 'built', kind: 'screens', question: 'looks', shows: ['A1'] },
-        { id: 'FS6', statement: 'redirect on /login', status: 'built', origin: 'built', kind: 'states', question: 'feels', context: true }
-      ],
-      decisions: [],
-      evidence: []
-    })!
-    const plan = { answers: { behaves: null, looks: null, feels: null, rules: null }, criteria: [{ id: 'A1', text: 'Signing up needs a name', question: 'behaves' as const, scenarios: [], status: 'planned' as const }], scenarios: [], decisions: [], proven: true }
-    const items = behaviourItems(withRecord(plan, r), r)
-    expect(items.map((c) => [c.id, c.row ?? 'criterion'])).toEqual([['A1', 'criterion'], ['R6', 'rule']])
-    expect(items.length).toBe(behaviourCount(r).behaviours)
-    expect(behaviourItems(plan, null)).toEqual(plan.criteria)
-  })
-
   it("lists a reference row's facets by its own id, never by a criterion that names it", () => {
     const r = toRecord({
       version: 1, task: 'proof', updated: null, summary: null,
@@ -773,10 +581,10 @@ describe('a walkthrough is modelled once', () => {
     const raw = JSON.parse(readFileSync(join(__dirname, '..', '..', 'fixtures', 'behaviour', 'members-csv', 'walkthrough.json'), 'utf8'))
     const w = toWalkthrough(raw)!
     expect(toWalkthrough(raw)).toBe(w)
-    expect(behaviourModel(w, null)).toBe(behaviourModel(w))
+    expect(behaviourModel(w)).toBe(behaviourModel(w))
     const again = toWalkthrough(JSON.parse(JSON.stringify(raw)))!
     expect(again).not.toBe(w)
-    expect(behaviourModel(again, null)).not.toBe(behaviourModel(w, null))
-    expect(JSON.stringify(behaviourModel(again, null))).toBe(JSON.stringify(behaviourModel(w, null)))
+    expect(behaviourModel(again)).not.toBe(behaviourModel(w))
+    expect(JSON.stringify(behaviourModel(again))).toBe(JSON.stringify(behaviourModel(w)))
   })
 })

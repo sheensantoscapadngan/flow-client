@@ -293,10 +293,6 @@ export function roundWaiting(v: Pick<ReviewView, 'followup' | 'drafts' | 'toDraf
   return repliesDue(v) || v.drafts.some((d) => !d.posted) || v.toDraft.length > 0
 }
 
-export function pageHref(v: ReviewView, name: string): string | null {
-  return v.pages.find((p) => p.name === name)?.href ?? null
-}
-
 // ------------------------------------------------------------------------------------------------ strip and action
 
 export interface ReviewStep {

@@ -5,11 +5,7 @@
 // list, never a spinner on every row. Where Flow could not prove a behaviour, the row says what the person can do
 // instead: a test Flow couldn't run is theirs to try (Your step), with Try again for Flow to have another go, never a
 // dead end.
-import { blockerOf, triedBlocker } from './step'
-import type { TestRow } from './tests'
 import { active, toWorking } from './progress'
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 // ------------------------------------------------------------------------------------------------ the run going on
 
@@ -77,56 +73,4 @@ export function rowTesting(run: ProofRun | null, behaviour: string, scenarios: s
   return mine.length > 0 && !finished(run, mine)
 }
 
-/**
- * The one line at the top of the list while a run goes on that was not a click on one row: "Testing all behaviours
- * again (3 of 7 done)", "Testing 2 behaviours again (1 of 2 done)". Null for a click (its row says it) or with no run.
- */
-export function runLine(run: ProofRun | null, rows: { id: string; scenarios: string[] }[]): string | null {
-  if (!run || run.clicked) return null
-  const inRun = (r: { scenarios: string[] }) => (run.only ? r.scenarios.filter((id) => run.only!.includes(id)) : r.scenarios)
-  const counted = rows.filter((r) => inRun(r).length > 0)
-  const done = counted.filter((r) => finished(run, inRun(r))).length
-  const count = counted.length ? ` (${done} of ${counted.length} done)` : ''
-  if (!run.only) return `Testing all behaviours again${count}.`
-  return counted.length ? `Testing ${plural(counted.length, 'behaviour')} again${count}.` : 'Testing again.'
-}
-
 // ------------------------------------------------------------------------------------------------ the row's slot
-
-/** What a behaviour's row offers when no run is going on. */
-export type RowSlot =
-  /** A step only the person can do: it opens Your step. */
-  | { kind: 'needs-you'; text: string }
-  /** Flow ran its test and could not: the person tries it (it opens Your step), or Flow tries again (Try again). */
-  | { kind: 'try-it'; text: string }
-  /** Test again (or Prove it, where nothing was tested yet): the person's click is what runs it. */
-  | { kind: 'prove' }
-
-const lowerFirst = (s: string) => s.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())
-const sentence = (s: string) => s.trim().replace(/[.\s]+$/, '')
-
-/**
- * The row's slot. `state` is the behaviour's evidence state; `scenarios` the tests that show it, with `tests` the card's
- * test rows (shared/tests.ts testRows); `rerun` whether a test can show it at all (its out of date proof is not only a
- * code check or CI). Null when there is nothing to offer (proven, or only a code check to redo).
- */
-export function rowSlot(o: { state: 'proven' | 'stale' | 'fails' | 'unproven'; scenarios: string[]; tests: TestRow[]; rerun: boolean }): RowSlot | null {
-  if (o.state === 'proven') return null
-  const mine = o.tests.filter((t) => o.scenarios.includes(t.id) && t.fresh)
-  // A step only the person can do says why Flow couldn't, in one plain line (shared/step.ts), never Flow's own
-  // working notes.
-  const step = mine.find((t) => t.result === 'needs-you')
-  if (step) {
-    const why = sentence(blockerOf(step.why).why)
-    return { kind: 'needs-you', text: `Needs you: ${/^Flow\b/.test(why) ? why : lowerFirst(why)}.` }
-  }
-  // A test Flow couldn't run is the person's to try, in one plain line of why (shared/step.ts), its note behind Your
-  // step's Details; unless the person chose to leave it untested.
-  const tried = mine.find((t) => t.result === 'untestable' && t.by !== 'you')
-  if (tried) {
-    const why = sentence(triedBlocker(tried.why).why)
-    return { kind: 'try-it', text: `Needs you to try it: ${/^Flow\b/.test(why) ? why : lowerFirst(why)}.` }
-  }
-  if (o.state !== 'fails' && !o.rerun) return null
-  return { kind: 'prove' }
-}

@@ -281,10 +281,6 @@ export function seamReason(s: Seam): string | null {
  * places are all there is to go on. */
 export const seamOpensWhere = (s: Seam): boolean => !s.ok && !seamReason(s)
 
-/** The repositories a test scenario exercised on a card across several (test-report.md's `apps`). */
-export const appsOf = (v: unknown): string[] =>
-  Array.isArray(v) ? [...new Set(v.map(str).filter((x): x is string => Boolean(x)))] : []
-
 /** Status's contracts between the card's repositories, and the card's own repository's name (a side without a
  * `<name>:` prefix is in it). */
 export function seamsOf(status: unknown): { seams: Seam[]; own: string | null } {

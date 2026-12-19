@@ -4,20 +4,6 @@ import { ChevronRight } from 'lucide-react'
 import { useEffect, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { cn } from '../../ui/cn'
 
-/** The first `top` items, then "Show N more" (never hiding just one). */
-export function useMore<T>(items: T[], top = 3): { shown: T[]; more: ReactNode } {
-  const [all, setAll] = useState(false)
-  const shown = all || items.length <= top + 1 ? items : items.slice(0, top)
-  const hidden = items.length - shown.length
-  const more = hidden > 0 ? (
-    <button type="button" onClick={() => setAll(true)} data-testid="show-more"
-      className="mt-1 inline-flex cursor-pointer items-center gap-1 rounded-md py-1 text-[12px] text-muted outline-none transition-colors duration-150 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
-      <ChevronRight className="size-3" aria-hidden />Show {hidden} more
-    </button>
-  ) : null
-  return { shown, more }
-}
-
 /** One row standing for something long, "An export, from the click to the file · Show diagram"; it opens in place
  * and mounts its content only then (so a diagram draws when asked for). */
 export function ShowRow({ label, detail, verb = 'Show', right, below, children, testid, attrs, className, startOpen = false, fold, onToggle }: {

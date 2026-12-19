@@ -190,8 +190,8 @@ export interface BuiltParts {
 }
 
 /** The parts of the walkthrough's model How it's built shows under What it touches. */
-export function builtPartsOf(m: Pick<BehaviourModel, 'underneath' | 'rules' | 'surface'>): BuiltParts {
-  return { u: m.underneath, inventory: m.rules.inventory ?? null, intro: m.surface?.intro ?? '', other: m.surface?.other ?? [] }
+export function builtPartsOf(m: Pick<BehaviourModel, 'underneath' | 'surface'>): BuiltParts {
+  return { u: m.underneath, inventory: m.surface?.inventory ?? null, intro: m.surface?.intro ?? '', other: m.surface?.other ?? [] }
 }
 
 /** The tab's read items in page order: the database (or the part as written), each route, each other change, the

@@ -1,7 +1,7 @@
 // Reads what the Behaviour view needs from a task folder, through the data source (the service or the fixtures):
 // flow's walkthrough data, and plan.md when status does not carry the plan's criteria yet. The renderer maps it
 // (src/shared/behaviour.ts); this file only fetches.
-import { embeddedData, plain, toWalkthrough, type BehaviourRead, type CommentAbout, type CommentDraft, type FileAt } from '../shared/behaviour'
+import { plain, toWalkthrough, type BehaviourRead, type CommentAbout, type CommentDraft, type FileAt } from '../shared/behaviour'
 import type { OwnFinding } from '../shared/types'
 import type { DataSource } from './datasource'
 import { drop } from './http'
@@ -27,22 +27,15 @@ async function text(ds: DataSource, name: string, path: string): Promise<string 
 }
 
 export async function readBehaviour(ds: DataSource, name: string, want: { walkthrough?: boolean; plan?: boolean }): Promise<BehaviourRead> {
-  const out: BehaviourRead = { walkthrough: null, from: null, plan: null }
+  const out: BehaviourRead = { walkthrough: null, plan: null }
   if (want.walkthrough) {
     const json = await text(ds, name, 'walkthrough.json')
     if (json) {
       try {
         out.walkthrough = stoppedDemo(name, JSON.parse(json), Boolean(standIn.docs.get(name)?.done))
-        out.from = 'json'
       } catch {
-        // A half-written file: fall through to the page.
+        // A half-written file: no walkthrough until the next read.
       }
-    }
-    if (!out.walkthrough) {
-      // Stopgap for task folders written before D1: the page carries the same data in a script tag.
-      const html = await text(ds, name, 'walkthrough.html')
-      const data = html ? embeddedData(html) : null
-      if (data) [out.walkthrough, out.from] = [data, 'html']
     }
   }
   if (want.plan) out.plan = await text(ds, name, 'plan.md')

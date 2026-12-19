@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { partWords } from '../../src/shared/evidence'
-import { behaviourParts, behaviourTitle, toBehaviour } from '../../src/shared/record'
-import { labelLine, labelled, splitLabel } from '../../src/shared/rowlabel'
+import { behaviourTitle, toBehaviour } from '../../src/shared/record'
+import { labelled, splitLabel } from '../../src/shared/rowlabel'
 
 describe("a behaviour's label, apart from its sentence (issue 31)", () => {
   it('takes a short lead-in and a colon, as rows recorded before the label had its own field say it, as a tag', () => {
@@ -31,8 +30,6 @@ describe("a behaviour's label, apart from its sentence (issue 31)", () => {
     // A label with a verb in it is still the record's label.
     expect(labelled('a member has no invites: Shows "No invites yet"', 'a member has no invites').tag).toBe('a member has no invites')
     expect(labelled('Shows "No invites yet"', 'Invite dialog').text).toBe('Shows "No invites yet"')
-    expect(labelLine({ tag: 'Invite dialog', text: 'Shows "Send"' })).toBe('Invite dialog · Shows "Send"')
-    expect(labelLine({ tag: null, text: 'An admin sends an invite' })).toBe('An admin sends an invite')
   })
 
   it("reads the record's `where`, and an engine without it still works", () => {
@@ -43,12 +40,5 @@ describe("a behaviour's label, apart from its sentence (issue 31)", () => {
     // Where only text fits, the label stays with the sentence, as an older record says it.
     expect(behaviourTitle(now)).toBe('Invite dialog: Shows "No invites yet"')
     expect(behaviourTitle(old)).toBe('Invite dialog: No invites yet')
-    expect(behaviourParts(now)).toEqual({ tag: 'Invite dialog', text: 'Shows "No invites yet"' })
-    expect(behaviourParts(old)).toEqual({ tag: 'Invite dialog', text: 'No invites yet' })
-    // A screen's line of words: where it is and the words, from either.
-    expect(partWords(now)).toMatchObject({ where: 'Invite dialog', words: 'No invites yet' })
-    expect(partWords(old)).toMatchObject({ where: 'Invite dialog', words: 'No invites yet' })
-    const screen = toBehaviour({ id: 'S1', kind: 'screens', question: 'looks', statement: 'An Invite button opens a dialog', where: 'Members page' })!
-    expect(behaviourParts(screen)).toEqual({ tag: 'Members page', text: 'An Invite button opens a dialog' })
   })
 })

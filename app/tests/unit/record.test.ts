@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { proofKind } from '../../src/shared/showit'
 import {
   REPLAY_BROKE_CHIP,
   ASK_SUGGESTIONS,
@@ -20,12 +19,10 @@ import {
   behaviourTitle,
   longTime,
   saysNothing,
-  shownBeforeNow,
   cardRecord,
   chipNames,
   chipsFor,
   conflictLine,
-  contextOf,
   citedAnswer,
   contentWords,
   conversationName,
@@ -36,10 +33,8 @@ import {
   decidedTitle,
   decisionsModel,
   deriveRecord,
-  facetsLabel,
   underneathLine,
   isBuild,
-  evidenceModel,
   evidenceLine,
   evidenceRequest,
   earlierThinking,
@@ -54,7 +49,6 @@ import {
   alsoLine,
   standaloneIds,
   decisionsFor,
-  provePlan,
   feedShared,
   recentFeed,
   recentOf,
@@ -62,8 +56,6 @@ import {
   fromLabel,
   historyOf,
   intoRepo,
-  looseEvidence,
-  facetEvidence,
   mergeRecords,
   mediaSource,
   provenBy,
@@ -82,7 +74,6 @@ import {
   toDecision,
   toBehaviour,
   existingTitle,
-  behaviourParts,
   toRepoRecord,
   wasLine,
   followedCounts,
@@ -187,22 +178,10 @@ describe('the one behaviour count', () => {
   it('counts the same behaviours the header and Evidence show, overall and per question', () => {
     const c = behaviourCount(r)
     expect([c.behaviours, c.proven, c.outOfDate, c.notProven]).toEqual([r.summary.behaviours, r.summary.proven, r.summary.stale, 2])
-    expect(c.behaviours).toBe(evidenceModel(r).flatMap((q) => q.groups).length)
     const sum = (k: keyof BehaviourCount) => Object.values(c.byQuestion).reduce((n, q) => n + q[k], 0)
     expect([sum('behaviours'), sum('proven'), sum('outOfDate'), sum('notProven')]).toEqual([c.behaviours, c.proven, c.outOfDate, c.notProven])
     expect(c.byQuestion.rules).toEqual({ behaviours: 5, proven: 2, outOfDate: 1, notProven: 2, failing: 0 })
     expect(countLine(c.byQuestion.rules)).toBe('2 of 5 behaviours proven · 1 out of date · 2 not proven')
-  })
-
-  it('says what Prove it reruns, and once, plainly, what went out of date', () => {
-    const of = (id: string) => provePlan(r, r.behaviours.find((b) => b.id === id)!)
-    // A7: its test can run again; the rules' code check cannot. One line, no walkthrough part named.
-    expect(of('A7')).toMatchObject({ tests: ['T5'], line: 'The code changed after it was checked.' })
-    // R2 rests only on the code check: nothing to test, and the row says what is out of date.
-    expect(of('R2')).toMatchObject({ tests: [], line: 'The code changed after it was checked.' })
-    // A6's test holds now: testing again would change nothing, so it offers none.
-    expect(of('A6')).toMatchObject({ tests: [], line: 'The code changed after it was checked.' })
-    expect(of('A1').line).toBeNull()
   })
 
   it('does not care how the record splits behaviours', () => {
@@ -221,15 +200,6 @@ describe('one behaviour per fact (the proof card, as lib/flowrecord.py builds it
     expect([c.behaviours, c.proven, c.states.get('A1')]).toEqual([6, 5, 'unproven'])
     expect(proof.summary).toMatchObject({ behaviours: 6 })
     expect(summaryParts(proof.summary).find((p) => p.view === 'behaviour')!.text).toBe('5 of 6 behaviours proven')
-    // The Evidence list is those six, each facet under the criterion it shows; a state is never its own (P1-3).
-    const groups = evidenceModel(proof).flatMap((q) => q.groups)
-    expect(groups.map((g) => g.b.id).sort()).toEqual(['A1', 'A2', 'A3', 'A4', 'A5', 'A6'])
-    // The states around the change (an inherited redirect, a loading state) are no criterion's and count nowhere; nor
-    // are a rule it keeps (R6) and a case for existing users that stays the same (U6), standing alone.
-    expect(contextOf(proof).map((b) => b.id).sort()).toEqual(['FS12', 'FS6', 'FS7', 'R6', 'U6'])
-    expect(groups.flatMap((g) => g.facets.map((f) => f.id))).not.toContain('FS7')
-    expect(groups.find((g) => g.b.id === 'A3')!.facets.map((f) => f.id)).toEqual(expect.arrayContaining(['U2', 'J2', 'R1', 'FS2', 'S1']))
-    expect(facetsLabel(groups.find((g) => g.b.id === 'A3')!.facets)).toBe('2 screens · 1 state · 1 wait · 1 rule · 1 flow · 1 existing user')
     expect(countLine(c)).toBe('5 of 6 behaviours proven · 1 not proven')
     // With no way to run the app, what has no proof was not tested, not unproven.
     expect(countLine({ behaviours: 8, proven: 6, outOfDate: 0, notProven: 2, failing: 0 }, 'behaviours', true)).toBe('6 of 8 behaviours proven · 2 not tested by Flow')
@@ -256,9 +226,6 @@ describe('one behaviour per fact (the proof card, as lib/flowrecord.py builds it
     })!
     expect(behaviourTitle(old)).toBe('Someone who leaves the sync interval out: syncs once an hour, so a cancelled order shows up to an hour later')
     expect(old.situation).toBe('Someone who leaves the sync interval out')
-    // A short who reads as the row's tag, the change as its sentence.
-    expect(behaviourParts(toBehaviour({ id: 'U3', kind: 'existing_users', statement: 'Someone on the old app', after: 'a warning above the form' })!))
-      .toEqual({ tag: 'Someone on the old app', text: 'A warning above the form' })
     // An engine row with an empty who is not mistaken for an old one; other kinds are left alone.
     expect(toBehaviour({ id: 'U4', kind: 'existing_users', statement: 'Orders now sync hourly', situation: '', after: 'hourly' })!.statement).toBe('Orders now sync hourly')
     expect(toBehaviour({ id: 'R1', kind: 'rules', statement: 'Someone who picks a sync interval', after: 'gets it' })!.statement).toBe('Someone who picks a sync interval')
@@ -321,17 +288,12 @@ describe('one behaviour per fact (the proof card, as lib/flowrecord.py builds it
     const c = behaviourCount(proof)
     const heads = Object.values(c.byQuestion).reduce((n, q) => [n[0] + q.behaviours, n[1] + q.proven], [0, 0])
     expect(heads).toEqual([proof.summary.behaviours, proof.summary.proven])
-    expect(evidenceModel(proof).flatMap((q) => q.groups).filter((g) => g.state === 'proven')).toHaveLength(proof.summary.proven)
   })
 
   it('names each test by what its report calls it, and no two rows on the card read the same', () => {
     const t2 = proof.evidence.find((e) => e.id === 'test:T2')!
     expect([t2.title, t2.observed]).toEqual(['Empty name, v1', '"Organization name is required" under the red-outlined field; no request after the click'])
     expect(t2.media).toEqual([{ kind: 'image', path: 'test-shots/T2-1-empty-error.png' }])
-    for (const r of [proof, toRecord(read('record/members-csv.json'))!]) {
-      const rows = evidenceModel(r).flatMap((q) => q.groups).flatMap((g) => g.items.map((e) => `${g.b.id}: ${e.title} ${e.observed}`))
-      expect(rows.filter((x, i) => rows.indexOf(x) !== i)).toEqual([])
-    }
     // A test with only an id is named by the whole statement of what it proves, never its first words.
     const bare = toRecord({ ...read('record/proof.json'), evidence: [{ id: 'test:T9', kind: 'test', scenario: 'T9', name: 'T9', proves: ['A3'], result: 'holds', observed: '' }] })!
     expect(bare.evidence[0].title).toBe('Test of ‘A name of only spaces is treated as empty and shows "Organization name is required".’')
@@ -347,32 +309,6 @@ describe('one behaviour per fact (the proof card, as lib/flowrecord.py builds it
 })
 
 describe('the Evidence view', () => {
-  const r = toRecord(members)!
-
-  it('groups behaviours by question, gaps and stale proof first', () => {
-    const m = evidenceModel(r)
-    expect(m.map((g) => g.question)).toEqual(['behaves', 'looks', 'feels', 'rules'])
-    const rules = m.find((g) => g.question === 'rules')!.groups
-    expect(rules.map((g) => [g.b.id, g.state])).toEqual([['A8', 'unproven'], ['R2', 'unproven'], ['A7', 'stale'], ['A6', 'proven'], ['R5', 'proven']])
-    // Fresh evidence before stale.
-    expect(rules.find((g) => g.b.id === 'A6')!.items.map((e) => e.id)).toEqual(['test:T4', 'codex:rules'])
-    // A CI check proves no behaviour in particular: it shows on its own.
-    expect(looseEvidence(r).map((e) => e.id)).toEqual(['ci:build/unit'])
-  })
-
-  it('shows proof of a facet only under the behaviour it belongs to, or on its own; never drops it', () => {
-    // obs:2 proves only the route P1, which A1, A6 and A7 show: no behaviour lists it, and it is not loose.
-    const placed = new Set([...evidenceModel(r).flatMap((q) => q.groups.flatMap((g) => g.items)), ...looseEvidence(r)].map((e) => e.id))
-    expect(placed.has('obs:2')).toBe(false)
-    expect(facetEvidence(r).map((f) => [f.owner, f.facet.id, f.items.map((e) => e.id)])).toEqual([['A1', 'P1', ['obs:2']]])
-    // A row no counted behaviour owns (its criterion was dropped) is a group of its own.
-    const dropped = { ...r, behaviours: r.behaviours.map((b) => (b.id === 'A1' || b.id === 'A6' || b.id === 'A7' ? { ...b, status: 'dropped' } : b)) } as typeof r
-    expect(facetEvidence(dropped).find((f) => f.facet.id === 'P1')).toMatchObject({ owner: null, items: [{ id: 'obs:2' }] })
-    // Every piece of evidence shows somewhere.
-    const all = new Set([...placed, ...facetEvidence(r).flatMap((f) => f.items.map((e) => e.id))])
-    expect(r.evidence.filter((e) => !all.has(e.id)).map((e) => e.id)).toEqual([])
-  })
-
   it('a test whose replay broke: out of date until the person acts; a failure still wins (design.md section 41)', () => {
     const broke = { step: 2, of: 5, name: 'Click Export CSV', reason: 'no Export CSV button on the page', at: '2026-12-18T11:02:00' }
     // Broke beats fresh, sits with stale, and a current failure beats it; a failing test's call-out never hides the failure.
@@ -392,8 +328,6 @@ describe('the Evidence view', () => {
     expect(rowChips(r, { id: 'A2' })).toMatchObject({ state: 'proven', label: 'Proven' })
     // Only out of date by itself says so as before.
     expect(rowChips(toRecord(members)!, { id: 'A1' })!.label).toBe('Proven')
-    // Prove it reruns the test: it is not current while its replay broke.
-    expect(provePlan(r, r.behaviours.find((b) => b.id === 'A1')!).tests).toEqual(['T1'])
   })
 
   it('proves only what was seen running: a code check, a contract, a reading or CI never does (lib/flowrecord.py evidence_state)', () => {
@@ -411,9 +345,6 @@ describe('the Evidence view', () => {
     expect(evidenceState([{ ...codex, result: 'unsure' }, ev({})])).toBe('unproven')
     // Seen, but on older code: out of date.
     expect(evidenceState([codex, ev({ fresh: false })])).toBe('stale')
-    // Code-only reads as "Found in the code", which offers Show it working; seen reads as tested or shown.
-    expect(proofKind(evidenceState([codex]), [codex])).toBe('code')
-    expect(proofKind(evidenceState([codex, ev({})]), [codex, ev({})])).toBe('tested')
   })
 
   it('says how a behaviour is proven', () => {
@@ -591,13 +522,6 @@ describe('the Record page', () => {
     expect(behaviourTitle({ statement: 'empty on Orders page', kind: 'states', after: 'Nothing' })).toBe('Orders page shows nothing when it is empty')
     expect(longTime(5400)).toBe('1.5 hours')
     expect(longTime(172800)).toBe('2 days')
-    // A side that says only "Nothing" is no side: no "Before: Nothing" beside a change.
-    expect(shownBeforeNow('Members can export the list', 'Nothing', 'Admins and members can export', 'rules')).toEqual({ before: null, after: 'Admins and members can export', label: 'Now' })
-    expect(shownBeforeNow('An empty list averages to 0', 'NaN', '0', 'journeys')).toEqual({ before: 'NaN', after: '0', label: 'Now' })
-    expect(shownBeforeNow('Between sync runs lasts about 1 hour', null, 'nothing between runs', 'waits')).toEqual({ before: null, after: null, label: 'Meanwhile it shows' })
-    expect(shownBeforeNow('Send the invite takes 2.4 s', null, 'a spinner on Send', 'waits')).toEqual({ before: null, after: 'a spinner on Send', label: 'Meanwhile it shows' })
-    expect(shownBeforeNow('Orders page: No orders yet', null, 'No orders yet', 'states').after).toBeNull()
-    expect(shownBeforeNow('Nothing limits invites before', 'Nothing limits how many invites an admin sends', 'At most 50 a day', 'rules').before).toBe('Nothing limits how many invites an admin sends')
     expect(['No output', 'none', '—', ''].every(saysNothing)).toBe(true)
     expect(saysNothing('No orders yet')).toBe(false)
     // A state by where it is and what it shows, never "the other state": the kind of state is the engine's word

@@ -2,7 +2,7 @@
 // offers, and for the pane's replay tab where the replay is, the toolbar's words, the note and the step list.
 import { describe, expect, it } from 'vitest'
 import {
-  brokeWords, replayControl, replayGoing, replayNote, replayOffer, replayPage, replayPhase, replaySteps, replayWords, toReplayBroke,
+   replayControl, replayGoing, replayNote, replayOffer, replayPage, replayPhase, replaySteps, replayWords, toReplayBroke,
   toReplayView, type ReplayAsk, type ReplayView
 } from '../../src/shared/replay'
 
@@ -152,16 +152,5 @@ describe('a replay that broke, called out on the test (design.md section 41)', (
     expect(toReplayBroke(raw)).toEqual({ step: 2, of: 4, name: 'Fill in the invoice', reason: 'no Amount field on the page', at: '2026-12-18T11:02:00' })
     for (const bad of [null, undefined, 'broke', 3, {}, { step: 0 }, { step: 'two' }, { step: -1 }]) expect(toReplayBroke(bad)).toBeNull()
     expect(toReplayBroke({ step: 3 })).toEqual({ step: 3, of: 0, name: '', reason: '', at: null })
-  })
-
-  it('says which step and why in plain words, and that nothing is retried by itself', () => {
-    const w = brokeWords(toReplayBroke(raw)!)
-    expect(w.title).toBe('Replay broke at step 2')
-    expect(w.reason).toBe('Fill in the invoice: no Amount field on the page.')
-    expect(w.hint).toMatch(/regression, or a change made on purpose/)
-    expect(w.hint).toMatch(/doesn’t test it again by itself/)
-    // Without a step name or reason it still says something whole.
-    expect(brokeWords(toReplayBroke({ step: 1 })!).reason).toBe('It couldn’t do that step.')
-    for (const t of Object.values(w)) expect(t).not.toMatch(/T\d|replay_broke|flow /)
   })
 })

@@ -1,15 +1,14 @@
-// The Behaviour view's data (design.md sections 17 and 18): what flow's walkthrough (DocBuilder's `data`, read from
-// walkthrough.json or, until D1 lands everywhere, from the JSON embedded in walkthrough.html) and the plan say, as the
-// four questions a person judges a change by: how the system behaves, how it looks, how it feels, and its rules.
+// What flow's walkthrough (walkthrough.json, DocBuilder's `data`) and the plan say, as How it's built, the Decisions
+// tab and the plan before the build read them. The Behaviour tab itself is the engine's page (record.page).
 //
-// The walkthrough's parts are Markdown with fixed `###` headings (skills/walkthrough-doc/SKILL.md). Until the skill
-// also writes structured JSON for `surface`, `rules` and `feel` (D2), this file reads those headings from the Markdown
-// AST, and any part that does not match falls back to plain Markdown. Pure functions only: unit-tested in
-// tests/unit/behaviour.test.ts.
-import type { Root, RootContent, Table, PhrasingContent } from 'mdast'
-import { displayText, nameOf, plainText } from './display'
+// Each part's structured block (`data`) is what it says; a part's Markdown carries the journeys and their diagrams
+// (flows), the risks and the points worth raising, and elsewhere only the notes its check left. A walkthrough written
+// before that also had Markdown for every part: this file still reads its headings from the Markdown AST, and any part
+// that does not match falls back to plain Markdown. Pure functions only: unit-tested in tests/unit/behaviour.test.ts.
+import type { Root, RootContent, Table } from 'mdast'
+import { displayText, plainText } from './display'
 import { changeFiles, type PatchEntry } from './diff'
-import { behaviourCount, behaviourFor, behaviourTitle, countsAsBehaviour, facetsOf, isBuild, toExchanges, type BehaviourCount, type CardRecord, type EvidenceState, type RecBehaviour, type RecDecision } from './record'
+import { behaviourCount, behaviourFor, behaviourTitle, facetsOf, isBuild, toExchanges, type CardRecord, type EvidenceState, type RecBehaviour, type RecDecision } from './record'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { toString } from 'mdast-util-to-string'
@@ -53,16 +52,8 @@ export interface DocStopped {
   parts: Record<string, string>
 }
 
-export interface DocVersion {
-  v: number
-  round: number | null
-  parts: Record<string, string>
-  summaries: Record<string, string[]>
-  added: string[]
-}
-
 /** A test scenario as the walkthrough carries it; D2 adds per-step timings and the states the test met. */
-export interface ProofScenario extends Scenario {
+interface ProofScenario extends Scenario {
   /** Each step's observed time (test-report.md's JSON, design.md section 18). */
   steps?: { name: string; ms: number | null }[]
   /** The states the scenario met: loading, empty, error, no permission, … */
@@ -79,19 +70,8 @@ export interface ProofScenario extends Scenario {
 /** DocBuilder's `data` (bin/flow assemble_doc), read tolerantly. */
 export interface Walkthrough {
   title: string
-  subtitle: string
-  url: string | null
   generated: string | null
-  story: string
-  overview: string
-  overviewCheck: PartCheck | null
-  testing: string
-  testingCheck: PartCheck | null
   sections: DocSection[]
-  reviews: { summary: string; href: string } | null
-  versions: DocVersion[]
-  followupPages: { round: number; href: string; needs: number }[]
-  verify: boolean
   /** Null when the last build wrote every part (or predates flow keeping track). */
   stopped: DocStopped | null
   chapters: DocChapter[]
@@ -143,6 +123,9 @@ export function partStopped(w: Walkthrough, key: string): string | null {
 }
 
 // flow's reasons end with the log to read in a terminal ("; see <path>"): the page leaves the path out.
+/** A one-line answer as a sentence: a capital first, a full stop last. */
+const sentence = (t: string) => (t ? t[0].toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.') : t)
+
 const plainReason = (s: string) => s.replace(/;\s*see \S+/g, '').trim().replace(/[.\s]+$/, '')
 
 function toCheck(v: unknown): PartCheck | null {
@@ -180,17 +163,10 @@ export function toWalkthrough(raw: unknown): Walkthrough | null {
 
 function readWalkthrough(raw: unknown): Walkthrough | null {
   const d = obj(raw)
-  if (!('sections' in d) && !('chapters' in d) && !('overview' in d)) return null
+  if (!('sections' in d) && !('chapters' in d)) return null
   return {
     title: str(d.title),
-    subtitle: str(d.subtitle),
-    url: strOrNull(d.url),
     generated: strOrNull(d.generated),
-    story: str(d.story),
-    overview: str(d.overview),
-    overviewCheck: toCheck(d.overviewCheck),
-    testing: str(d.testing),
-    testingCheck: toCheck(d.testingCheck),
     sections: arr(d.sections).map(obj).filter((s) => typeof s.id === 'string').map((s) => {
       const { md, data } = splitData(str(s.md))
       return { id: s.id as string, title: str(s.title), md, check: toCheck(s.check), json: s.data ?? s.json ?? data }
@@ -201,14 +177,6 @@ function readWalkthrough(raw: unknown): Walkthrough | null {
           quote: strOrNull(i.quote), claim: strOrNull(i.claim)
         }))
       : null,
-    reviews: d.reviews && typeof d.reviews === 'object' ? { summary: str(obj(d.reviews).summary), href: str(obj(d.reviews).href) } : null,
-    versions: arr(d.versions).map(obj).filter((v) => num(v.v) != null).map((v) => ({
-      v: num(v.v)!, round: num(v.round), parts: obj(v.parts) as Record<string, string>,
-      summaries: Object.fromEntries(Object.entries(obj(v.summaries)).map(([k, x]) => [k, arr(x).filter((s): s is string => typeof s === 'string')])),
-      added: arr(v.added).filter((s): s is string => typeof s === 'string')
-    })),
-    followupPages: arr(d.followupPages).map(obj).filter((f) => num(f.round) != null).map((f) => ({ round: num(f.round)!, href: str(f.href), needs: num(f.needs) ?? 0 })),
-    verify: d.verify !== false,
     stopped: toStopped(d.stopped),
     chapters: arr(d.chapters).map(obj).filter((c) => typeof c.id === 'string').map((c) => ({
       id: c.id as string, title: str(c.title) || (c.id as string), files: arr(c.files).filter((f): f is string => typeof f === 'string'), md: str(c.md), check: toCheck(c.check),
@@ -232,65 +200,8 @@ function readWalkthrough(raw: unknown): Walkthrough | null {
 export interface BehaviourRead {
   /** DocBuilder's `data`, as written; null when the task has no walkthrough. */
   walkthrough: unknown
-  /** Where it came from: walkthrough.json (D1), or the JSON embedded in walkthrough.html (the stopgap). */
-  from: 'json' | 'html' | null
   /** plan.md's text, asked for only while status lacks the plan's acceptance criteria (the stopgap until D1). */
   plan: string | null
-}
-
-/**
- * Stopgap until every task folder has walkthrough.json (D1): the data DocBuilder embedded in walkthrough.html, in
- * `<script type="application/json" id="doc-data">`. Null when the page has none.
- */
-export function embeddedData(html: string): unknown {
-  const m = /<script type="application\/json" id="doc-data">([\s\S]*?)<\/script>/.exec(html)
-  if (!m || m[1].trim() === '__DATA__') return null
-  try {
-    return JSON.parse(m[1])
-  } catch {
-    return null
-  }
-}
-
-// ------------------------------------------------------------------------------------------------ versions
-
-export interface VersionView {
-  /** Every version, oldest first; empty when the walkthrough was never followed up. */
-  all: { v: number; round: number | null }[]
-  v: number
-  latest: boolean
-  round: number | null
-  /** A part's text in this version. */
-  text: (key: string, latest: string) => string
-  /** What a follow-up round changed in a part: its summary lines, or null when this version did not change it. */
-  changed: (key: string) => { added: boolean; lines: string[] } | null
-  /** The parts this version changed, in page order. */
-  changedKeys: string[]
-}
-
-/** The walkthrough as of version `want` (the latest when absent or out of range), as the page's ?v= did. */
-export function versionView(w: Walkthrough, want?: number | null): VersionView {
-  const versions = w.versions
-  const last = versions.length ? versions[versions.length - 1].v : 0
-  const v = versions.length ? Math.min(Math.max(want ?? last, 1), last) : 0
-  const ver = versions.find((x) => x.v === v)
-  const latest = !versions.length || v === last
-  const changed = (key: string) => {
-    if (!ver || v <= 1) return null
-    const lines = ver.summaries[key] ?? []
-    const added = ver.added.includes(key)
-    return lines.length || added ? { added, lines } : null
-  }
-  const order = ['overview', ...w.sections.map((s) => s.id), ...w.chapters.map((c) => c.id), 'testing']
-  return {
-    all: versions.map((x) => ({ v: x.v, round: x.round })),
-    v,
-    latest,
-    round: ver?.round ?? null,
-    text: (key, fallback) => (latest || !ver ? fallback : ver.parts[key] ?? ''),
-    changed,
-    changedKeys: order.filter((k) => changed(k))
-  }
 }
 
 // ------------------------------------------------------------------------------------------------ Markdown
@@ -413,80 +324,6 @@ export function groupByQuestion<T>(items: T[], of: (t: T) => unknown): { questio
 
 // ------------------------------------------------------------------------------------------------ overview
 
-export type Level = 'low' | 'medium' | 'high' | 'none' | 'attention' | null
-
-export interface Glance {
-  label: string
-  text: string
-  level: Level
-}
-
-export interface Overview {
-  /** The status strip: Stakes, Client surface, Platform risk, Database. */
-  glance: Glance[]
-  /** "What this change does", and anything else the overview holds. */
-  rest: string
-  /** The first bullet of "What this change does", in plain words: Behaviour's one-line answer. */
-  lead: string | null
-  /** What the change is, in one sentence (Markdown): the overview's `**Headline:**`, else its "Fix:" bullet. */
-  headline: string | null
-  /** Where it reaches and what it leaves alone, in a line: `**Scope:**`, else the "Unchanged:" bullet. */
-  scope: string | null
-  /** "What each input gets": the one before/after table, kept apart from `rest` so it is shown once. */
-  inputs: string | null
-}
-
-/** The overview's bold lead-ins ("**Fix:** …", "- **Unchanged:** …"), by lead-in in lower case; the first of each. */
-function leadIns(md: string): Map<string, string> {
-  const out = new Map<string, string>()
-  for (const line of md.split('\n')) {
-    const m = /^\s*(?:[-*+]\s+)?\*\*([^*]+?):?\*\*:?\s*(.+)$/.exec(line)
-    const k = m?.[1].trim().toLowerCase()
-    if (m && k && !out.has(k)) out.set(k, m[2].trim())
-  }
-  return out
-}
-
-function levelOf(text: string): Level {
-  const w = text.toLowerCase()
-  if (/^(high)\b/.test(w)) return 'high'
-  if (/^(medium)\b/.test(w)) return 'medium'
-  if (/^needs attention\b/.test(w)) return 'attention'
-  if (/^(low)\b/.test(w)) return 'low'
-  if (/^(none)\b/.test(w)) return 'none'
-  return null
-}
-
-export function parseOverview(md: string): Overview {
-  const { intro, subs } = splitHeadings(md)
-  const glanceSub = findSub(subs, /^at a glance/i)
-  const glance: Glance[] = []
-  for (const line of (glanceSub?.md ?? '').split(/\n+/)) {
-    const m = /^\s*\*\*([^*]+?):?\*\*:?\s*(.+)$/.exec(line)
-    if (m) glance.push({ label: m[1].replace(/:$/, ''), text: m[2].trim(), level: levelOf(m[2].trim()) })
-  }
-  // "In one line" holds the headline and scope; "What each input gets" is the before/after table, shown on its own.
-  const oneLine = findSub(subs, /^in one line/i)
-  const inputsSub = findSub(subs, /^what each input gets/i)
-  const rest = [intro, ...subs.filter((s) => s !== glanceSub && s !== oneLine && s !== inputsSub).map((s) => `### ${s.title}\n\n${s.md}`)].filter(Boolean).join('\n\n')
-  const does = findSub(subs, /^what this change does/i)
-  const ins = leadIns(md)
-  const unchanged = ins.get('unchanged')
-  const headline = ins.get('headline') ?? ins.get('fix') ?? ins.get('now') ?? null
-  const scope = ins.get('scope') ?? (unchanged ? `Unchanged: ${unchanged}` : null)
-  const first = does?.nodes.find((n) => n.type === 'list')
-  let lead: string | null = null
-  if (first && first.type === 'list' && first.children[0]) {
-    const item = first.children[0].children[0]
-    if (item && item.type === 'paragraph') {
-      const kids = item.children as PhrasingContent[]
-      const body = kids[0]?.type === 'strong' ? kids.slice(1) : kids
-      lead = body.map((k) => toString(k)).join('').replace(/^[:\s]+/, '').trim() || null
-    }
-  } else if (does) lead = plain(does.md).split(/(?<=\.)\s/)[0] || null
-  return { glance: glanceSub ? glance : [], rest, lead, headline, scope, inputs: inputsSub?.md.trim() || null }
-}
-
 // ------------------------------------------------------------------------------------------------ surface
 
 export type ChangeKind = 'new' | 'changed' | 'removed' | 'same'
@@ -501,25 +338,6 @@ export interface InventoryRow {
   who: string
   /** An API endpoint or field, a CLI flag, a Terraform attribute, an SDK method, a webhook or event. */
   public: boolean
-}
-
-export interface Shot {
-  src: string
-  caption: string
-  phase: 'before' | 'after' | null
-}
-
-export interface Screen {
-  /** D2's id for the screen (S1…), when the walkthrough's block gives one. */
-  id?: string | null
-  journey: string | null
-  /** The screen, the control and what changes (Markdown). */
-  text: string
-  shots: Shot[]
-  /** The path in the running app to open it at, when the text names one. */
-  path: string | null
-  /** The states a reviewer judges it in (default, empty, loading, error, no permission, after), when D2 names them. */
-  states: string[]
 }
 
 export interface ContractPart {
@@ -559,34 +377,10 @@ export interface ContractCard {
   notes: string
 }
 
-export interface ExistingRow {
-  /** D2's id (docs/shapes-behaviour.md), when the walkthrough's block gives one. */
-  id?: string | null
-  /** The criteria (or a rule, R1) the row belongs to, as the block names them; undefined when it names none. */
-  criteria?: string[]
-  situation: string
-  before: string
-  after: string
-  /** Its title: who, what changes for them and what they notice (the block's `statement`); none on a walkthrough
-   * from before rows had one, or a row read from the page's table (existingTitle stands in). */
-  statement?: string
-}
-
-export interface Output {
-  /** D2's id (docs/shapes-behaviour.md), when the walkthrough's block gives one. */
-  id?: string | null
-  label: string | null
-  code: string
-  lang: string | null
-}
-
 export interface Surface {
   intro: string
   inventory: InventoryRow[] | null
-  screens: Screen[] | null
   contracts: ContractCard[] | null
-  existing: ExistingRow[] | null
-  outputs: Output[] | null
   /** Subsections this file does not read as components, and those that did not match their shape: shown as Markdown. */
   other: { title: string; md: string }[]
 }
@@ -611,52 +405,6 @@ export function parseInventory(text: string, nodes: RootContent[]): InventoryRow
   }))
   // Public contracts first, as the skill lists them; otherwise in the order written.
   return [...rows.filter((r) => r.public), ...rows.filter((r) => !r.public)]
-}
-
-const PATH_IN_TEXT = /(?:^|[\s(`"'])(\/[a-z0-9][\w\-./:]*)/i
-
-/** The first app path a screen's words name ("On /settings/members, …"), for "Open in the app". */
-export function screenPath(text: string): string | null {
-  const m = PATH_IN_TEXT.exec(plain(text))
-  return m ? m[1].replace(/[.,:;]+$/, '') : null
-}
-
-const imagesOnly = (n: RootContent) =>
-  n.type === 'paragraph' && n.children.length > 0 && n.children.every((c) => c.type === 'image' || (c.type === 'text' && !c.value.trim()) || c.type === 'break')
-
-const shotPhase = (caption: string): Shot['phase'] => (/^\s*before\b/i.test(caption) ? 'before' : /^\s*(after|now)\b/i.test(caption) ? 'after' : null)
-
-/** A paragraph that is only a bold label ("**Admin invites a member**", "**Before:**"). */
-function boldLabel(n: RootContent): string | null {
-  if (n.type === 'heading' && n.depth >= 4) return toString(n).trim()
-  if (n.type !== 'paragraph') return null
-  const kids = n.children.filter((c) => !(c.type === 'text' && !c.value.trim()))
-  return kids.length === 1 && kids[0].type === 'strong' ? toString(kids[0]).replace(/:$/, '').trim() : null
-}
-
-export function parseScreens(text: string, nodes: RootContent[]): Screen[] | null {
-  const screens: Screen[] = []
-  let journey: string | null = null
-  const add = (md: string) => screens.push({ journey, text: md, shots: [], path: screenPath(md), states: [] })
-  for (const n of nodes) {
-    const label = boldLabel(n)
-    if (label) {
-      journey = label
-      continue
-    }
-    if (imagesOnly(n) && n.type === 'paragraph') {
-      if (!screens.length || screens[screens.length - 1].journey !== journey) add('')
-      const last = screens[screens.length - 1]
-      for (const c of n.children)
-        if (c.type === 'image') last.shots.push({ src: c.url, caption: c.alt ?? '', phase: shotPhase(c.alt ?? '') })
-      continue
-    }
-    if (n.type === 'list') for (const item of n.children) add(sourceOf(text, item.children as RootContent[]))
-    else if (n.type === 'paragraph') add(sourceOf(text, [n]))
-    else if (screens.length) screens[screens.length - 1].text += '\n\n' + sourceOf(text, [n])
-    else add(sourceOf(text, [n]))
-  }
-  return screens.length ? screens : null
 }
 
 const METHOD_PATH = /\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\/\S*)/
@@ -691,6 +439,14 @@ export function comparison(t: MdTable): Comparison | null {
     items,
     aspects: aspects.map((a) => ({ ...a, differs: new Set(a.values.map((v) => plain(v).toLowerCase())).size > 1 }))
   }
+}
+
+/** A paragraph that is only a bold label ("**Before:**"), or a small heading. */
+function boldLabel(n: RootContent): string | null {
+  if (n.type === 'heading' && n.depth >= 4) return toString(n).trim()
+  if (n.type !== 'paragraph') return null
+  const kids = n.children.filter((c) => !(c.type === 'text' && !c.value.trim()))
+  return kids.length === 1 && kids[0].type === 'strong' ? toString(kids[0]).replace(/:$/, '').trim() : null
 }
 
 export function parseContracts(text: string, nodes: RootContent[], inventory: InventoryRow[] | null): ContractCard[] | null {
@@ -743,25 +499,6 @@ export function parseContracts(text: string, nodes: RootContent[], inventory: In
   return done.length ? done : null
 }
 
-export function parseExisting(text: string, nodes: RootContent[]): ExistingRow[] | null {
-  const t = firstTable(text, nodes)
-  if (!t || t.head.length < 3) return null
-  const [s, b, a] = [col(t.head, /situation|who|case/i, 0), col(t.head, /before/i, 1), col(t.head, /after|now/i, 2)]
-  return t.rows.map((r) => ({ situation: r[s] ?? '', before: r[b] ?? '', after: r[a] ?? '' }))
-}
-
-export function parseOutputs(text: string, nodes: RootContent[]): Output[] | null {
-  const out: Output[] = []
-  let label: string | null = null
-  for (const n of nodes) {
-    if (n.type === 'code') {
-      out.push({ label, code: n.value, lang: n.lang ?? null })
-      label = null
-    } else if (n.type === 'paragraph' || n.type === 'heading') label = plain(sourceOf(text, [n])).replace(/:$/, '')
-  }
-  return out.length ? out : null
-}
-
 /** "What users and clients touch", read into its five subsections; any that does not match stays Markdown. */
 export function parseSurface(md: string): Surface {
   const { intro, subs } = splitHeadings(md)
@@ -773,20 +510,18 @@ export function parseSurface(md: string): Surface {
     return v
   }
   const inventory = read(/^inventory/i, (s) => parseInventory(s.md, parseMd(s.md).children))
-  const screens = read(/^screens?/i, (s) => parseScreens(s.md, parseMd(s.md).children))
   const contracts = read(/^(api|contracts?)/i, (s) => parseContracts(s.md, parseMd(s.md).children, inventory))
-  const existing = read(/^what changes for existing/i, (s) => parseExisting(s.md, parseMd(s.md).children))
-  const outputs = read(/^outputs?/i, (s) => parseOutputs(s.md, parseMd(s.md).children))
-  // The change leads the Behaviour page (record.page.change), never a part of How it's built too.
-  read(/^the change/i, () => true)
-  return { intro, inventory, screens, contracts, existing, outputs, other: subs.filter((s) => !used.has(s)).map((s) => ({ title: s.title, md: s.md })) }
+  // The change, the screens, the cases of existing users and the outputs are the Behaviour page's (record.page), never
+  // a part of How it's built too.
+  for (const re of [/^the change/i, /^screens?/i, /^what changes for existing/i, /^outputs?/i]) read(re, () => true)
+  return { intro, inventory, contracts, other: subs.filter((s) => !used.has(s)).map((s) => ({ title: s.title, md: s.md })) }
 }
 
 /** D2: surface's structured block, when the skill wrote one; Markdown otherwise. */
 export function surfaceOf(sec: DocSection | undefined): Surface | null {
   if (!sec) return null
   const j = obj(sec.json)
-  if (sec.json && (Array.isArray(j.inventory) || Array.isArray(j.contracts) || Array.isArray(j.screens))) return surfaceFromJson(j, sec.md)
+  if (sec.json && (Array.isArray(j.inventory) || Array.isArray(j.contracts) || Array.isArray(j.screens) || typeof j.summary === 'string')) return surfaceFromJson(j, sec.md)
   return sec.md.trim() ? parseSurface(sec.md) : null
 }
 
@@ -818,43 +553,24 @@ function contractFromJson(c: Record<string, unknown>): ContractCard {
 }
 
 /**
- * D2's surface block (skills/walkthrough-doc "Client surface"). Screens keep the Markdown's: that is where flow places
- * the screenshots; the block adds the states each one is judged in.
+ * D2's surface block (skills/walkthrough-doc "Client surface"): its summary is the part's intro, and the part's
+ * Markdown adds only the notes its check left (Disputed, not confirmed in the code). A walkthrough from before, whose
+ * Markdown says more than those notes, keeps its own intro.
  */
 function surfaceFromJson(j: Record<string, unknown>, md: string): Surface {
-  const fromMd = md.trim() ? parseSurface(md) : null
+  const mdIntro = md.trim() ? parseSurface(md).intro.trim() : ''
+  const paras = mdIntro.split(/\n{2,}/).filter((p) => p.trim())
+  const notes = paras.filter((p) => p.includes(DISPUTED) || p.includes(UNCONFIRMED))
   const inventory = arr(j.inventory).map(obj).map((r) => ({
     id: strOrNull(r.id),
     surface: str(r.surface), change: str(r.what) || str(r.change), why: str(r.why), who: str(r.who),
     kind: kindOf(r.change, str(r.what)), public: typeof r.public === 'boolean' ? r.public : PUBLIC.test(str(r.surface))
   }))
-  const jsonScreens = arr(j.screens).map(obj).map((x) => ({
-    id: strOrNull(x.id),
-    journey: strOrNull(x.journey), text: [x.screen && `**${str(x.screen)}**`, str(x.what)].filter(Boolean).join(': '),
-    shots: arr(x.shots).map(obj).filter((sh) => str(sh.shot ?? sh.src)).map((sh): Shot => {
-      const state = str(sh.state).toLowerCase()
-      const caption = str(sh.caption)
-      const phase = state === 'before' || /^\s*before\b/i.test(caption) ? 'before' : state === 'after' || /^\s*(after|now)\b/i.test(caption) ? 'after' : null
-      return { src: str(sh.shot ?? sh.src), caption, phase }
-    }),
-    path: strOrNull(x.path) ?? screenPath(str(x.what)), states: arr(x.states).map(str)
-  }))
-  // The Markdown's screens carry the prose and the screenshots; the block's ids, states and (flow fills them from the
-  // part's illustrations) shots lay over them where they line up. Where they don't, the block's screens stand alone.
-  const mdScreens = fromMd?.screens ?? []
-  const screens = mdScreens.length && (!jsonScreens.length || jsonScreens.length === mdScreens.length)
-    ? mdScreens.map((sc, i) => (jsonScreens[i] ? { ...sc, id: jsonScreens[i].id, states: jsonScreens[i].states, shots: sc.shots.length ? sc.shots : jsonScreens[i].shots } : sc))
-    : jsonScreens
   const contracts = arr(j.contracts).map(obj).map(contractFromJson)
-  const existing = arr(j.existing_users ?? j.existing).map(obj).map((r) => ({ id: strOrNull(r.id), ...criteriaOf(r.criteria), situation: str(r.situation), before: str(r.before), after: str(r.after), ...(str(r.statement).trim() ? { statement: str(r.statement).trim() } : {}) }))
-  const outputs = arr(j.outputs).map(obj).map((o) => ({ id: strOrNull(o.id), label: strOrNull(o.name) ?? strOrNull(o.kind), code: str(o.sample ?? o.code), lang: 'text' }))
   return {
-    intro: fromMd?.intro ?? str(j.summary),
+    intro: paras.length > notes.length ? mdIntro : [str(j.summary).trim(), ...notes].filter(Boolean).join('\n\n'),
     inventory: inventory.length ? [...inventory.filter((r) => r.public), ...inventory.filter((r) => !r.public)] : null,
-    screens: screens.length ? screens : null,
     contracts: contracts.length ? contracts : null,
-    existing: existing.length ? existing : null,
-    outputs: outputs.length ? outputs : null,
     other: []
   }
 }
@@ -879,10 +595,6 @@ export interface Flows {
   /** The journeys and their diagrams, in the order written; D2's journey id (J1…) and statement where they line up. */
   subs: { id?: string | null; title: string; md: string; statement?: string | null }[]
   decisions: DecisionRow[] | null
-  /** Rules the part states (Status changes, Guarantees, What it commits us to): shown under Rules, not here. */
-  status: string | null
-  guarantees: string | null
-  commits: string | null
 }
 
 /**
@@ -905,7 +617,7 @@ export function flowsOf(sec: DocSection | undefined): Flows | null {
     precedentCode: d.precedent_code === undefined ? pathsIn(str(d.precedent)) : arr(d.precedent_code).map(str).filter(Boolean)
   })).filter((d) => d.choice)
   if (!fromMd && !journeys.length && !decisions.length) return null
-  const base: Flows = fromMd ?? { intro: '', subs: [], decisions: null, status: null, guarantees: null, commits: null }
+  const base: Flows = fromMd ?? { intro: '', subs: [], decisions: null }
   const norm = (t: string) => plain(t).toLowerCase().replace(/^\d+[.)]\s*/, '')
   const used = new Set<number>()
   const subs = base.subs.map((sub, i) => {
@@ -929,23 +641,13 @@ export function parseFlows(md: string): Flows {
       return { choice: r[col(t.head, /choice/i, 0)] ?? '', instead: r[col(t.head, /instead/i, 1)] ?? '', why: r[col(t.head, /why/i, 2)] ?? '', precedent, code: [], precedentCode: pathsIn(precedent) }
     })
     : null
-  const status = findSub(subs, /^status changes/i)
-  const guarantees = findSub(subs, /^guarantees/i)
-  const commits = findSub(subs, /^what it commits/i)
-  const lifted = new Set([decisions ? dec : null, status, guarantees, commits].filter(Boolean))
-  return {
-    intro,
-    subs: subs.filter((s) => !lifted.has(s)).map((s) => ({ title: s.title, md: s.md })),
-    decisions,
-    status: status?.md ?? null,
-    guarantees: guarantees?.md ?? null,
-    commits: commits?.md ?? null
-  }
+  // An older walkthrough's rules written here (Status changes, Guarantees, What it commits us to) are not journeys.
+  const rules = [/^status changes/i, /^guarantees/i, /^what it commits/i].map((re) => findSub(subs, re))
+  const lifted = new Set([decisions ? dec : null, ...rules].filter(Boolean))
+  return { intro, subs: subs.filter((s) => !lifted.has(s)).map((s) => ({ title: s.title, md: s.md })), decisions }
 }
 
 // ------------------------------------------------------------------------------------------------ rules
-
-export type RuleType = 'permission' | 'limit' | 'validation' | 'default' | 'state' | 'invariant' | 'contract'
 
 export interface Evidence {
   /** A test scenario that exercised it. */
@@ -956,275 +658,7 @@ export interface Evidence {
   unconfirmed?: boolean
 }
 
-export interface RuleItem {
-  /** D2's id for the rule (R1…), when the walkthrough's block gives one. */
-  id?: string | null
-  /** The criteria the rule belongs to, as the block names them; undefined when it names none. */
-  criteria?: string[]
-  type: RuleType
-  rule: string
-  before: string | null
-  after: string | null
-  kind: ChangeKind
-  evidence: Evidence[]
-}
-
-export interface Permissions {
-  roles: string[]
-  rows: { action: string; cells: string[]; changed: boolean }[]
-}
-
-export interface StateRule {
-  /** D2's id (docs/shapes-behaviour.md), when the walkthrough's block gives one. */
-  id?: string | null
-  /** The criteria the states belong to, as the block names them; undefined when it names none. */
-  criteria?: string[]
-  thing: string | null
-  diagram: string | null
-  /** The changed moves, when the states stay and only when or why a thing moves changes. */
-  moves: { move: string; when: string; before: string }[]
-  /** An older walkthrough's "Status changes" Markdown. */
-  md: string | null
-}
-
-export interface Rules {
-  summary: string | null
-  permissions: Permissions | null
-  /** Every rule, in the order written. */
-  items: RuleItem[]
-  states: StateRule[]
-  /** Contracts integrators build on, with the inventory and what changes for existing users. */
-  inventory: InventoryRow[] | null
-  contracts: ContractCard[] | null
-  existing: ExistingRow[] | null
-  /** A `rules` part with no structured block: its Markdown. */
-  md: string | null
-}
-
-export const RULE_GROUPS: { title: string; types: RuleType[] }[] = [
-  { title: 'Who can do what', types: ['permission'] },
-  { title: 'Limits, validation and defaults', types: ['limit', 'validation', 'default'] },
-  { title: 'Invariants', types: ['invariant'] },
-  { title: 'Promises to integrators', types: ['contract'] }
-]
-
-/** Bold one-line rules ("**A reconnect always beats a racing refresh.** Because…"), an older walkthrough's Guarantees. */
-export function boldRules(md: string | null): RuleItem[] {
-  if (!md) return []
-  const out: RuleItem[] = []
-  for (const n of parseMd(md).children) {
-    const items = n.type === 'list' ? n.children.map((li) => li.children[0]).filter(Boolean) : [n]
-    for (const p of items) {
-      if (p.type !== 'paragraph') continue
-      const s = p.children[0]
-      const bold = s?.type === 'strong'
-      const rest = bold ? p.children.slice(1).map((c) => toString(c)).join('').replace(/^[:\s]+/, '').trim() : ''
-      const text = bold ? toString(s).trim() : toString(p).trim()
-      out.push({ type: 'invariant', rule: text, before: null, after: rest || null, kind: 'new', evidence: text.includes(UNCONFIRMED) || rest.includes(UNCONFIRMED) ? [{ unconfirmed: true }] : [] })
-    }
-  }
-  return out
-}
-
-const mermaidIn = (md: string | null): string | null => {
-  if (!md) return null
-  const c = parseMd(md).children.find((n) => n.type === 'code' && n.lang === 'mermaid')
-  return c && c.type === 'code' ? c.value : null
-}
-
-const RULE_TYPES: RuleType[] = ['permission', 'limit', 'validation', 'default', 'state', 'invariant', 'contract']
-
-function ruleFromJson(r: Record<string, unknown>): RuleItem {
-  const ev = obj(r.evidence)
-  const statement = str(r.statement ?? r.rule)
-  return {
-    id: strOrNull(r.id),
-    ...criteriaOf(r.criteria),
-    type: RULE_TYPES.includes(r.kind as RuleType) ? (r.kind as RuleType) : 'invariant',
-    rule: statement, before: strOrNull(r.before), after: strOrNull(r.after), kind: kindOf(r.change),
-    evidence: [
-      ...arr(ev.scenarios).map((x) => ({ scenario: str(x) })),
-      ...arr(ev.refs).map((x) => ({ ref: str(x) })),
-      ...(statement.includes(UNCONFIRMED) || str(r.after).includes(UNCONFIRMED) ? [{ unconfirmed: true }] : [])
-    ]
-  }
-}
-
-/** A Who-can-do-what row's cells by role, and whether any changed ("no (was yes)"). */
-function permissionsFromJson(p: Record<string, unknown>): Permissions | null {
-  const roles = arr(p.roles).map(str).filter(Boolean)
-  if (!roles.length) return null
-  return {
-    roles,
-    rows: arr(p.rows).map(obj).map((r) => {
-      const c = r.cells
-      const cells = Array.isArray(c) ? c.map(str) : roles.map((role) => str(obj(c)[role]))
-      return { action: str(r.action), cells, changed: cells.some((x) => /\(was\b/i.test(x)) }
-    })
-  }
-}
-
-/**
- * The rules: the `rules` part's block when the walkthrough has one, else the rules an older walkthrough states across
- * `surface` (contracts, the inventory, existing users) and `flows` (status changes, guarantees, commitments). The
- * contracts' shapes always come from the Contract part.
- */
-export function rulesOf(w: Walkthrough, surface: Surface | null, flows: Flows | null): Rules {
-  const sec = w.sections.find((s) => s.id === 'rules')
-  const j = obj(sec?.json)
-  const fromSurface = { inventory: surface?.inventory ?? null, contracts: surface?.contracts ?? null, existing: surface?.existing ?? null }
-  const status = flows?.status ?? null
-  const flowStates: StateRule[] = status ? [{ thing: null, diagram: mermaidIn(status), moves: [], md: status }] : []
-  const flowInvariants = [...boldRules(flows?.guarantees ?? null), ...boldRules(flows?.commits ?? null)]
-  if (sec?.json && Array.isArray(j.rules)) {
-    const items = arr(j.rules).map(obj).map(ruleFromJson).filter((r) => r.rule)
-    const states = arr(j.states).map(obj).map((x) => ({
-      id: strOrNull(x.id),
-      ...criteriaOf(x.criteria),
-      thing: strOrNull(x.thing), diagram: strOrNull(x.diagram), md: null,
-      moves: arr(x.moves).map(obj).map((m) => ({ move: str(m.move), when: str(m.when), before: str(m.before) }))
-    }))
-    return { summary: strOrNull(j.summary), permissions: permissionsFromJson(obj(j.permissions)), items, states, ...fromSurface, md: null }
-  }
-  return {
-    summary: null,
-    permissions: null,
-    items: flowInvariants,
-    states: flowStates,
-    ...fromSurface,
-    md: sec?.md.trim() ? sec.md : null
-  }
-}
-
-/** Rules' one-line answer: the part's own summary, else what the inventory counts ("2 new, 1 changed"). */
-export function rulesAnswer(r: Rules): string {
-  if (r.summary) return r.summary
-  const all = [...(r.inventory ?? []).map((x) => x.kind), ...r.items.filter((x) => x.type !== 'invariant').map((x) => x.kind)]
-  const n = (k: ChangeKind) => all.filter((x) => x === k).length
-  const counts = [n('new') && `${n('new')} new`, n('changed') && `${n('changed')} changed`, n('removed') && `${n('removed')} removed`].filter(Boolean)
-  return counts.length ? `${counts.join(', ')}.` : r.items.length || r.states.length ? 'No contract changes; the rules it keeps are below.' : 'Nothing a client builds on changes.'
-}
-
 // ------------------------------------------------------------------------------------------------ feel
-
-export interface Journey {
-  id: string
-  name: string
-  video: string | null
-  result: string | null
-  steps: { name: string; ms: number | null }[]
-  total: number | null
-}
-
-export interface Wait {
-  /** D2's id (docs/shapes-behaviour.md), when the walkthrough's block gives one. */
-  id?: string | null
-  step: string
-  ms: number | null
-  shows: string
-  scenario: string | null
-  slow: boolean
-  /** Its scenario's result when that did not pass (fail, needs-you, untestable); `shows` is then what the test saw. */
-  result?: string | null
-  /** The real-world condition a setup made by hand stood in for ("a server clock running behind the database"). */
-  standsIn?: string | null
-}
-
-export interface StateMet {
-  /** D2's id (docs/shapes-behaviour.md), when the walkthrough's block gives one. */
-  id?: string | null
-  state: string
-  where: string | null
-  /** What the user sees, as shown. */
-  shows: string | null
-  /** The scenario that met it; null when the test pass never did. */
-  scenario: string | null
-  /** As a wait's: its scenario's result when that did not pass. */
-  result?: string | null
-  /** As a wait's: what a staged setup stood in for. */
-  standsIn?: string | null
-}
-
-/**
- * How a Feel row's test went, when it is not a step that worked under real conditions: the words for its result
- * ("Failed in testing") and their tone, and the condition its setup stood in for. Null for a passing, unstaged row,
- * which shows as it always has.
- */
-export function feelOutcome(x: { result?: string | null; standsIn?: string | null }): { label: string; tone: 'failed' | 'needs' | 'neutral'; standsIn: string | null } | null {
-  const standsIn = x.standsIn?.trim() || null
-  const result = x.result?.trim() || null
-  if (!result && !standsIn) return null
-  if (result === 'fail') return { label: 'Failed in testing', tone: 'failed', standsIn }
-  if (result === 'needs-you') return { label: 'Waiting on your step', tone: 'needs', standsIn }
-  if (result) return { label: result === 'untestable' ? 'Skipped in testing' : `Not passed: ${result}`, tone: 'neutral', standsIn }
-  return { label: 'Staged', tone: 'neutral', standsIn }
-}
-
-export interface Feel {
-  summary: string | null
-  journeys: Journey[]
-  waits: Wait[]
-  states: StateMet[]
-  copy: { id?: string | null; where: string; text: string }[]
-  /** A `feel` part with no structured block: its Markdown. */
-  md: string | null
-}
-
-/** The states a reviewer judges every screen in (design.md section 18). */
-export const STATES = ['loading', 'empty', 'error', 'no permission'] as const
-
-export const stateName = (s: string) => {
-  const n = s.toLowerCase().replace(/[-_]/g, ' ').trim()
-  return /^(forbidden|unauthori[sz]ed|no access|permission denied|not allowed)$/.test(n) ? 'no permission' : n
-}
-
-/** A Feel row's `result` and `stands_in` (bin/flow `feel_outcomes`), only when it has them. */
-function outcomeOf(x: Record<string, unknown>): { result?: string; standsIn?: string } {
-  const result = strOrNull(x.result)
-  const standsIn = strOrNull(x.stands_in)
-  return { ...(result && result !== 'pass' ? { result } : {}), ...(standsIn ? { standsIn } : {}) }
-}
-
-/**
- * How it feels: the `feel` part's block (waits, states, words as shown) when the walkthrough has one, and the test
- * pass's journeys as videos with each step's time (test-report.md's `steps`) and the states it met (`states_seen`).
- */
-export function feelOf(w: Walkthrough): Feel {
-  const sec = w.sections.find((s) => s.id === 'feel')
-  const j = obj(sec?.json)
-  const journeys = w.tests.filter((t) => t.video || t.steps?.length).map((t) => {
-    const steps = (t.steps ?? []).map((x) => obj(x)).map((x) => ({ name: str(x.name ?? x.label), ms: num(x.ms) })).filter((x) => x.name)
-    const total = steps.some((x) => x.ms != null) ? steps.reduce((a, x) => a + (x.ms ?? 0), 0) : null
-    return { id: t.id, name: nameOf(t.name, 'A test'), video: t.video, result: t.result ?? null, steps, total }
-  })
-  const seen: StateMet[] = w.tests.flatMap((t) => (t.states_seen ?? []).map((x) => ({ state: stateName(x), where: null, shows: null, scenario: t.id })))
-  const states: StateMet[] = Array.isArray(j.states)
-    ? arr(j.states).map(obj).map((x) => ({ id: strOrNull(x.id), state: stateName(str(x.state)), where: strOrNull(x.where), shows: strOrNull(x.shows), scenario: strOrNull(x.scenario), ...outcomeOf(x) }))
-    : seen
-  return {
-    summary: strOrNull(j.summary),
-    journeys,
-    waits: arr(j.waits).map(obj).map((x) => ({ id: strOrNull(x.id), step: str(x.step), ms: num(x.ms), shows: str(x.shows), scenario: strOrNull(x.scenario), slow: x.slow === true, ...outcomeOf(x) })),
-    states,
-    copy: arr(j.copy).map(obj).map((c) => ({ id: strOrNull(c.id), where: str(c.where), text: str(c.text) })).filter((c) => c.text),
-    md: sec && !sec.json && sec.md.trim() ? sec.md : null
-  }
-}
-
-export const seconds = (ms: number | null): string => (ms == null ? 'not measured' : ms < 1000 ? `${Math.round(ms / 10) * 10} ms` : `${(ms / 1000).toFixed(1)} s`)
-
-export function feelAnswer(f: Feel): string {
-  if (f.summary) return f.summary
-  const slow = f.waits.filter((x) => x.slow)
-  const timed = f.journeys.filter((x) => x.total != null)
-  const met = new Set(f.states.filter((x) => x.scenario).map((x) => x.state))
-  const parts = [
-    slow.length ? `${slow[0].step} waits ${seconds(slow[0].ms)}` : timed.length ? timed.slice(0, 2).map((x) => `${x.name} takes ${seconds(x.total)}`).join('; ') : '',
-    met.size ? `${met.size} state${met.size === 1 ? '' : 's'} seen` : ''
-  ].filter(Boolean)
-  if (parts.length) return parts.join(' · ') + '.'
-  return f.journeys.length ? `${f.journeys.length} journey${f.journeys.length === 1 ? '' : 's'} recorded; no timings yet.` : 'Nothing was recorded to show it.'
-}
 
 // ------------------------------------------------------------------------------------------------ what changed underneath
 
@@ -1895,10 +1329,8 @@ export interface CheckRow {
 /** Every part and how Codex's check of it went, as "The page against the code" lists them. */
 export function checkRows(w: Walkthrough): CheckRow[] {
   return [
-    { id: 'overview', title: 'Overview', check: w.overviewCheck },
     ...w.sections.filter((s) => s.md).map((s) => ({ id: s.id, title: SECTION_TITLE[s.id] ?? s.title, check: s.check })),
-    ...w.chapters.map((c, i) => ({ id: c.id, title: `${i + 1}. ${c.title}`, check: c.check })),
-    ...(w.testing ? [{ id: 'testing', title: 'Test it yourself', check: w.testingCheck }] : [])
+    ...w.chapters.map((c, i) => ({ id: c.id, title: `${i + 1}. ${c.title}`, check: c.check }))
   ]
 }
 
@@ -1947,7 +1379,7 @@ export function freshness(s: Pick<TaskStatus, 'stages'> & { walkthrough?: unknow
 
 // ------------------------------------------------------------------------------------------------ the plan, before the build
 
-export type CriterionStatus = 'proven' | 'partly' | 'stale' | 'failed' | 'untested' | 'planned'
+type CriterionStatus = 'proven' | 'partly' | 'stale' | 'failed' | 'untested' | 'planned'
 
 export interface Criterion {
   id: string | null
@@ -2018,39 +1450,11 @@ export function displayMarkdown(md: string): string {
   }).join('\n')
 }
 
-/** A question's behaviours (the plan's criteria; one naming no question is about how it behaves), and how many are proven. */
-export function questionProof(criteria: Criterion[], q: Question): { items: Criterion[]; proven: number } {
-  const items = criteria.filter((c) => (c.question ?? 'behaves') === q)
-  return { items, proven: items.filter((c) => c.status === 'proven').length }
-}
-
-/** "5 behaviours, all proven", "5 behaviours, 3 proven", or "2 behaviours, not tested yet"; null with none. */
-export function proofLine(p: { items: Criterion[]; proven: number }): string | null {
-  const n = p.items.length
-  if (!n) return null
-  const what = `${n} behaviour${n === 1 ? '' : 's'}`
-  if (p.proven === n) return n === 1 ? `${what}, proven` : `${what}, all proven`
-  if (!p.proven && p.items.every((c) => c.status === 'planned')) return `${what}, not tested yet`
-  return `${what}, ${p.proven} proven`
-}
-
 /** The row kind a facet's nested row is, by the record's kind. */
 const FACET_ROW: Record<string, RowKind> = {
   screens: 'screen', states: 'feel-state', waits: 'wait', copy: 'copy', existing_users: 'existing', outputs: 'output',
   journeys: 'journey', rules: 'rule', contracts: 'contract',
   schema: 'underneath', migrations: 'underneath', backfills: 'underneath', json_keys: 'underneath', routes: 'underneath', also: 'underneath'
-}
-
-/** A record behaviour's row, by its kind (a Feel state is a feel-state row), as the view keys it. */
-export function recRowRef(b: Pick<RecBehaviour, 'id' | 'kind' | 'question'>, statement: string): BehaviourRef {
-  return behaviourRef(FACET_ROW[b.kind ?? ''] ?? 'criterion', b.question ?? 'feels', statement, b.id)
-}
-
-/** How it feels without the rows the record files as around the change: those show once, apart (AroundIt). */
-export function feelWithout(f: Feel, ids: Set<string>): Feel {
-  if (!ids.size) return f
-  const keep = <T extends { id?: string | null }>(xs: T[]) => xs.filter((x) => !x.id || !ids.has(x.id))
-  return { ...f, waits: keep(f.waits), states: keep(f.states), copy: keep(f.copy) }
 }
 
 /** How the one count's state (record.ts evidenceState) reads on a criterion's row. */
@@ -2094,79 +1498,6 @@ export function rowFacets(r: Pick<CardRecord, 'behaviours'>, row: Pick<Behaviour
   return b && b.status !== 'dropped' ? facetItems(r, b, b.question) : []
 }
 
-/**
- * What the change does, one row per behaviour the one count counts (design.md section 18's first screen): the plan's
- * criteria as withRecord reads them, then the record's other standalone behaviours (a walkthrough rule, a built
- * behaviour the plan did not name), so the list and "N of M proven" agree. Without a record, the plan's criteria.
- */
-export function behaviourItems(plan: Intended, r: Pick<CardRecord, 'behaviours' | 'evidence'> | null): Criterion[] {
-  if (!r?.behaviours.length) return plan.criteria
-  const { states } = behaviourCount(r)
-  const counted = r.behaviours.filter(countsAsBehaviour)
-  const have = new Set<string>()
-  const fromPlan = plan.criteria.filter((c) => {
-    const b = behaviourFor(r, { id: c.id ?? '', kind: 'criterion', statement: c.text })
-    if (b) have.add(b.id)
-    return !b || counted.includes(b)
-  })
-  const more = counted.filter((b) => !have.has(b.id)).map((b): Criterion => {
-    const status = b.status === 'threatened' ? 'failed' : FROM_STATE[states.get(b.id) ?? 'unproven']
-    const facets = facetItems(r, b, b.question)
-    return { id: b.id, text: behaviourTitle(b), ...(b.where ? { where: plainText(b.where) } : {}), question: b.question, scenarios: b.scenarios, status: status === 'untested' && !plan.proven ? 'planned' : status, row: recRowRef(b, '').kind, ...(facets.length ? { facets } : {}) }
-  })
-  return [...fromPlan, ...more]
-}
-
-export interface ApproveCell {
-  id: 'behaviours' | 'database' | 'api' | 'risk'
-  label: string
-  /** Short: "6 of 7 proven", "None", "1 new route", "Low". */
-  text: string
-  /** The whole of it, where `text` shortens it. */
-  title?: string
-  /** A second, quieter line: "3 not tested by Flow" on a card with no way to run the app. */
-  note?: string
-  tone: 'ready' | 'needs' | 'failed' | 'neutral'
-}
-
-const n = (k: number, one: string, many = `${one}s`) => (k ? `${k} ${k === 1 ? one : many}` : '')
-
-/**
- * "Can I approve it" as four cells: how many behaviours are proven, then the database, the API and the platform risk.
- * Database and API come from What changed underneath (never the glance's client surface, which counts screens and
- * messages); a walkthrough without that part takes the glance's Database line and says the API was not checked.
- */
-export function approveCells(count: Pick<BehaviourCount, 'behaviours' | 'proven' | 'failing'> | null, u: Underneath | null, glance: Glance[]): ApproveCell[] {
-  const glanced = (label: RegExp) => glance.find((g) => label.test(g.label)) ?? null
-  const behaviours: ApproveCell = !count?.behaviours
-    ? { id: 'behaviours', label: 'Behaviours', text: 'None recorded', tone: 'neutral' }
-    : { id: 'behaviours', label: 'Behaviours', text: `${count.proven} of ${count.behaviours} proven`, tone: count.failing ? 'failed' : count.proven === count.behaviours ? 'ready' : 'needs' }
-  let database: ApproveCell, api: ApproveCell
-  if (u && !u.md) {
-    const db = [n(u.schema.length, 'schema change'), n(u.migrations.length, 'migration'), n(u.backfills.length, 'backfill'), n(u.jsonKeys.length, 'JSON key')].filter(Boolean)
-    database = { id: 'database', label: 'Database', text: db.length ? db.join(', ') : 'None', tone: u.migrations.length || u.backfills.length ? 'needs' : 'neutral' }
-    const kinds = (['new', 'changed', 'removed'] as const).map((k) => [k, u.routes.filter((r) => r.kind === k).length] as const).filter(([, k]) => k)
-    api = { id: 'api', label: 'API', text: kinds.length ? kinds.map(([k, c], i) => (i ? `${c} ${k}` : `${c} ${k} route${c === 1 ? '' : 's'}`)).join(', ') : 'None', tone: u.routes.some((r) => r.kind === 'removed' || r.kind === 'changed') ? 'needs' : 'neutral' }
-  } else {
-    const g = glanced(/^database$/i)
-    database = g ? { id: 'database', label: 'Database', text: shortGlance(g.text), title: plain(g.text), tone: 'neutral' } : { id: 'database', label: 'Database', text: 'Not checked', tone: 'neutral' }
-    api = { id: 'api', label: 'API', text: 'Not checked', tone: 'neutral' }
-  }
-  const g = glanced(/risk/i)
-  const risk: ApproveCell = g
-    ? { id: 'risk', label: 'Risk', text: g.level ? LEVEL_WORD[g.level] : shortGlance(g.text), title: plain(g.text), tone: g.level === 'high' ? 'failed' : g.level === 'medium' || g.level === 'attention' ? 'needs' : 'neutral' }
-    : { id: 'risk', label: 'Risk', text: 'Not checked', tone: 'neutral' }
-  return [behaviours, database, api, risk]
-}
-
-const LEVEL_WORD: Record<NonNullable<Level>, string> = { none: 'None', low: 'Low', medium: 'Medium', high: 'High', attention: 'Needs attention' }
-
-/** A glance line's first sentence, as a cell shows it: "None", "Low", "No schema change". */
-function shortGlance(md: string): string {
-  const t = plain(md).split(/(?<=[.;])\s|\s[-–—]\s/)[0].replace(/[.;]$/, '')
-  return t ? t[0].toUpperCase() + t.slice(1) : t
-}
-
 /** The plan's decisions the record files as how it is built (isBuild): the view folds them under "How it's built". */
 function withBuild(ds: PlannedDecision[], rec: RecDecision[]): PlannedDecision[] {
   const key = (t: string | null | undefined) => plainText(t).trim().toLowerCase()
@@ -2174,14 +1505,6 @@ function withBuild(ds: PlannedDecision[], rec: RecDecision[]): PlannedDecision[]
     const hit = rec.find((x) => (d.id && x.id === `plan:${d.id}`) || key(x.title) === key(d.question))
     return hit && isBuild(hit) ? { ...d, build: true } : d
   })
-}
-
-/** One question's part of the one count; behaviours the record files under no question are read under "behaves", as
- * the plan's criteria are. */
-export function questionCount(byQuestion: Record<Question | 'other', BehaviourCount>, q: Question): BehaviourCount {
-  if (q !== 'behaves') return byQuestion[q]
-  const a = byQuestion.behaves, o = byQuestion.other
-  return { behaviours: a.behaviours + o.behaviours, proven: a.proven + o.proven, outOfDate: a.outOfDate + o.outOfDate, notProven: a.notProven + o.notProven, failing: a.failing + o.failing }
 }
 
 /** What the main process gives about the plan: the plan as status has it, and plan.md's text when status lacks criteria. */
@@ -2319,7 +1642,7 @@ export interface BehaviourRef {
   ownResult?: boolean
 }
 
-export const slug = (text: string): string =>
+const slug = (text: string): string =>
   plain(text).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'row'
 
 /** A row's behaviour: its own id when D2 gave one, else one made from what it says. */
@@ -2419,105 +1742,29 @@ export interface FileAt {
 
 export interface BehaviourModel {
   w: Walkthrough
-  version: VersionView
-  story: string
-  overview: Overview
   flows: Flows | null
   surface: Surface | null
-  rules: Rules
   /** What changed underneath; null for a walkthrough written before the part. */
   underneath: Underneath | null
-  feel: Feel
   risks: Risks | null
   raise: RaisePoint[]
-  /** Disputed claims across the reading, each with the part it is in. */
-  disputed: { part: string; claim: string }[]
-  answers: Record<Question, string>
-  counts: Record<string, number>
-  /** What the change is, in one sentence (Markdown), and where it reaches: the first screen's lead (design.md 18). */
-  headline: string
-  scope: string | null
-  /** The overview's before/after table ("What each input gets"); a copy in How it works then loses its table. */
-  inputs: string | null
 }
 
-/**
- * The story's "what happens now": its second sentence when it has one, else its first. A second sentence that leans
- * on the first in its opening words ("This PR replaces them …", "It now …") keeps the first before it, so the
- * headline never starts on a word that points at nothing.
- */
-export function storyNow(story: string): string {
-  const ss = plain(withoutPageTalk(story)).split(/(?<=[.!?])\s+(?=[A-Z])/).filter(Boolean)
-  if (!ss[1]) return ss[0] ?? ''
-  const opening = ss[1].split(/[,;:]/)[0].split(/\s+/).slice(0, 5).join(' ')
-  return /\b(?:it|its|they|them|their|these|those|there)\b/i.test(opening) ? `${ss[0]} ${ss[1]}` : ss[1]
-}
-
-/** Markdown without its first table: a second copy of a before/after table the page already shows. */
-export function withoutFirstTable(md: string): string {
-  return md.replace(/(?:^|\n)((?:[ \t]*\|.*\|[ \t]*(?:\n|$))+)/, '\n').replace(/\n{3,}/g, '\n\n').trim()
-}
-
-/**
- * Prose without the walkthrough talking about its own pages ("Chapter 1 covers both pages.", "One chapter covers both
- * pages, because …"): the view has no chapters up top, and a reviewer reasons about the change, not the document.
- * Only whole sentences whose subject is a chapter go; code and everything else stay as written.
- */
-export function withoutPageTalk(md: string): string {
-  const talk = /(^|(?<=[.!?]) +)(?:(?:One|Each|This|The|A single) chapters?|Chapters? \d+(?:(?:,| and) \d+)*) (?:covers?|explains?|walks? through|describes?|is about)\b[^.!?\n]*[.!?]/gm
-  return md.split(/(```[\s\S]*?```)/).map((part, i) => (i % 2 ? part : part.replace(talk, '').replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n'))).join('').trim()
-}
-
-/** Whether a part is a short "before / now" table (what each input got before and gets now): worth showing open. */
-export function isBeforeAfterTable(md: string): boolean {
-  if (/```mermaid/.test(md)) return false
-  const tables = parseMd(md).children.filter((n): n is Table => n.type === 'table')
-  if (tables.length !== 1) return false
-  const head = tables[0].children[0]?.children.map((c) => toString(c).toLowerCase()) ?? []
-  return head.some((h) => /\b(before|was|old)\b/.test(h)) && head.some((h) => /\b(now|after|new)\b/.test(h)) && tables[0].children.length - 1 <= 10
-}
-
-/** The proof's scenarios apart from the existing suites it ran (`via: suite`: lint, format, type checks). */
-export function splitChecks<T extends { via?: string; proves?: string[] }>(tests: T[]): { scenarios: T[]; checks: T[] } {
-  const check = (t: T) => t.via === 'suite' && !(t.proves ?? []).length
-  return { scenarios: tests.filter((t) => !check(t)), checks: tests.filter(check) }
-}
-
-/** A one-line answer as a sentence: a capital first, a full stop last. */
-const sentence = (t: string) => (t ? t[0].toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.') : t)
-
-/** Everything the Behaviour view shows, for one version of the walkthrough. */
-/** The latest version's model of each walkthrough, built once: it takes a large walkthrough a tenth of a second or more,
- * and every view of a card (Behaviour, How it's built, Decisions, the read marks) asks for it. */
+/** The latest model of each walkthrough, built once: it takes a large walkthrough a tenth of a second or more, and
+ * every view of a card (How it's built, Decisions, the read marks) asks for it. */
 const models = new WeakMap<Walkthrough, BehaviourModel>()
 
-export function behaviourModel(w: Walkthrough, want?: number | null): BehaviourModel {
-  if (want != null) return buildModel(w, want)
-  if (!models.has(w)) models.set(w, buildModel(w, null))
+/** What How it's built and the decisions read from a walkthrough: its parts' blocks, with the Markdown where a part
+ * still carries prose (the journeys and their diagrams, the risks, the points worth raising). */
+export function behaviourModel(w: Walkthrough): BehaviourModel {
+  if (!models.has(w)) models.set(w, buildModel(w))
   return models.get(w)!
 }
 
-function buildModel(w: Walkthrough, want: number | null): BehaviourModel {
-  const version = versionView(w, want)
-  const part = (id: string) => {
-    const sec = w.sections.find((s) => s.id === id)
-    if (!sec) return undefined
-    if (version.latest) return sec
-    const { md, data } = splitData(version.text(id, sec.md))
-    return { ...sec, md, json: data }
-  }
-  const parsed = parseOverview(version.text('overview', w.overview))
-  const overview = { ...parsed, rest: withoutPageTalk(parsed.rest) }
-  const flowsRead = flowsOf(part('flows'))
-  // One before/after table (older walkthroughs wrote it in the overview and again in How it works): the first copy
-  // shows, the second loses its table and keeps its words.
-  const flows = flowsRead && overview.inputs
-    ? { ...flowsRead, subs: flowsRead.subs.map((f) => (isBeforeAfterTable(f.md) ? { ...f, md: withoutFirstTable(f.md) } : f)).filter((f) => f.md.trim()) }
-    : flowsRead
+function buildModel(w: Walkthrough): BehaviourModel {
+  const part = (id: string) => w.sections.find((s) => s.id === id)
   const surface = surfaceOf(part('surface'))
-  const rules = rulesOf({ ...w, sections: w.sections.map((s) => part(s.id)!) }, surface, flows)
   const underneath = underneathOf(part('underneath'), surface)
-  const feel = version.latest ? feelOf(w) : { summary: null, journeys: [], waits: [], states: [], copy: [], md: null }
   const riskMd = part('risk')?.md ?? ''
   const risks = riskMd.trim() ? parseRisks(riskMd, part('risk')?.json) : null
   // Each point by flow's key for it (walkthrough.json `items`), so its answer, thread and comment draft stay on it when
@@ -2529,38 +1776,7 @@ function buildModel(w: Walkthrough, want: number | null): BehaviourModel {
     const row = key && /^raise:[A-Z]/.test(key) ? (Array.isArray(raiseRows) ? raiseRows : []).find((r) => r && `raise:${String(r.id)}` === key) : undefined
     return { ...p, key, since: typeof row?.since === 'string' ? row.since : null, when: contextLine(row?.when), ifRaise: contextLine(row?.if_raise), ifDrop: contextLine(row?.if_drop) }
   })
-  const disputed = ['overview', ...w.sections.map((s) => s.id)].flatMap((id) =>
-    disputedClaims(id === 'overview' ? version.text('overview', w.overview) : part(id)?.md ?? '').map((claim) => ({ part: id, claim })))
-  const shots = (surface?.screens ?? []).reduce((a, sc) => a + sc.shots.length, 0)
-  const outputs = surface?.outputs?.length ?? 0
-  const screens = surface?.screens?.length ?? 0
-  const looks = screens || outputs
-    ? [screens && `${screens} screen${screens === 1 ? '' : 's'}${shots ? `, ${shots} screenshot${shots === 1 ? '' : 's'}` : ''}`, outputs && `${outputs} output${outputs === 1 ? '' : 's'}`].filter(Boolean).join(' · ') + '.'
-    : 'Nothing on screen changes.'
-  const passed = w.tests.filter((t) => t.result === 'pass').length
-  return {
-    w, version, story: withoutPageTalk(w.story), overview, flows, surface, rules, underneath, feel, risks, raise, disputed,
-    // The story says what was wrong, then what happens now: without a headline, its "now" is the change in a sentence.
-    headline: overview.headline ? sentence(overview.headline) : sentence(storyNow(w.story) || w.title || 'What the change does.'),
-    scope: overview.scope,
-    inputs: overview.inputs,
-    answers: {
-      behaves: sentence(overview.lead ?? (plain(w.story).split(/(?<=\.)\s/)[0] || 'What the change does, and how its parts hand work to each other.')),
-      looks,
-      feels: feelAnswer(feel),
-      rules: rulesAnswer(rules)
-    },
-    counts: {
-      behaves: w.tests.length ? passed : 0,
-      looks: screens + outputs,
-      feels: feel.journeys.length,
-      rules: (rules.inventory?.length ?? 0) + rules.items.length,
-      underneath: underneath ? underneath.schema.length + underneath.migrations.length + underneath.backfills.length + underneath.jsonKeys.length + underneath.routes.length + underneath.also.length : 0,
-      risk: risks?.decide?.length ?? 0,
-      raise: raise.length,
-      chapters: w.chapters.length
-    }
-  }
+  return { w, flows: flowsOf(part('flows')), surface, underneath, risks, raise }
 }
 
 /** Whether the task has a walkthrough: D1's status says; a review lists its pages; else only reading tells (null). */

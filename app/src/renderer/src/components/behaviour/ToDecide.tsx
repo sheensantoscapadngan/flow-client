@@ -76,7 +76,7 @@ export function useChoicesLeft(task: string, kind: 'build' | 'review', s: TaskSt
 export function useOpenChoices(task: string, kind: 'build' | 'review', s: TaskStatus | undefined, record: CardRecord | null): { c: ChangeChoice; open: boolean; answer: string | null; earlier: ChoiceAnswer | null }[] {
   const { w } = useWalkthrough(task, kind, s ?? NO_STATUS, Boolean(s))
   const ended = s ? cardEnded(s) : true
-  const all = useMemo(() => (s && w && record && !ended ? changeChoices(behaviourModel(w, null), kind) : []), [s, w, record, ended, kind])
+  const all = useMemo(() => (s && w && record && !ended ? changeChoices(behaviourModel(w), kind) : []), [s, w, record, ended, kind])
   const m = useChoiceMatches(task, all, record)
   return useMemo(() => all.map((c) => {
     const st = m.of.get(c.id)
@@ -113,7 +113,7 @@ export function useToDecide({ task, kind, s, session, record, onRecorded }: {
 }): ToDecide {
   const slots = useBehaviourSlots()
   const { w } = useWalkthrough(task, kind, s)
-  const m = useMemo(() => (w ? behaviourModel(w, null) : null), [w])
+  const m = useMemo(() => (w ? behaviourModel(w) : null), [w])
   const ended = cardEnded(s)
   const all = useMemo(() => (m && !ended ? changeChoices(m, kind) : []), [m, kind, ended])
   // Made here: kept in place, saying what was chosen, so the conversation it opened stays open beside it. Kept from

@@ -540,11 +540,9 @@ export class FixtureSource implements DataSource {
    * A demo card's evidence page (`record.page`) as the real engine builds it (lib/flowpage.py) from the card's own
    * fixture data: fixtures/record/pages/<card>.json, written on purpose by scripts/make-demo-pages.py, never at
    * runtime. "Search your orders" reads the engine's own fixture page (fixtures/record/shop-orders-page.json, written by
-   * tests/page_test.py --write-app-fixture). FLOW_APP_DEMO_OLD_VIEW=1 leaves every page out, as a record an engine
-   * before 0.5.0 made: the old Behaviour view, still shown for those.
+   * tests/page_test.py --write-app-fixture).
    */
   private demoPage(name: string): unknown {
-    if (process.env.FLOW_APP_DEMO_OLD_VIEW === '1') return null
     if (!this.pages.has(name)) {
       const path = name === 'review-shop-orders' ? join(this.dir, 'record', 'shop-orders-page.json') : join(this.dir, 'record', 'pages', `${name}.json`)
       this.pages.set(name, existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null)

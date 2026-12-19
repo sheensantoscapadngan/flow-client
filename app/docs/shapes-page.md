@@ -2,8 +2,8 @@
 
 The Behaviour tab's evidence-led view. `lib/flowpage.py` builds it from files only (no model, no network) at the end
 of `lib/flowrecord.py build()`, so it rides every `record` in GET /api/tasks/<id> and `flow status --json`, and
-`flow record --page [--json]` prints it. A record without `page` (an older engine, a stored record from before 0.5.0)
-is shown by the old Behaviour view.
+`flow record --page [--json]` prints it. A record without `page` (an older engine, a stored record from before 0.5.0,
+or a build that failed) shows one line saying Flow could not build the page; there is no older view of it (0.5.3).
 
 The rule it is built by: a row exists only for something seen running; each fact appears once, in one place; words
 are captions to the pictures; the model writes captions only, code builds the rows.

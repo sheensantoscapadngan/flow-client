@@ -6,7 +6,6 @@
 import { outcomeOf, rowReason } from './decided'
 import { displayText, isInternalName, nameOf, plainText } from './display'
 import { toCardRepos, type CardRepo } from './multi'
-import { labelled, type Labelled } from './rowlabel'
 import type { Decision, DecisionOutcome, Exchange, Finding, OpenDecision, QuestionAnswer, Scenario, TaskStatus } from './types'
 import type { KeptResult } from './tests'
 import { toReplayBroke, type ReplayBroke } from './replay'
@@ -260,7 +259,7 @@ export interface RecEvidence {
   /** The repositories whose apps a test scenario exercised, on a card across several (design.md section 20). */
   apps?: string[]
   /** A test the pass ran of the project's own (lint, formatting, types, its test suite), not a scenario of the change;
-   * absent from an engine that does not say (shared/evidence.ts isCodeCheck). */
+   * absent from an engine that does not say (as the project's own checks). */
   check?: boolean  /** A test's expected outcome, as the test pass wrote it. */
   expected?: string | null
   /** What a test saw, in plain words, written once when it ran (the test report's `seen`); `observed` keeps the detail. */
@@ -899,7 +898,7 @@ export const replayBroke = (e: Pick<RecEvidence, 'replayBroke' | 'result'>): boo
 
 /** Evidence that saw it running: a test or what the person saw. A code check, a contract, a reading of a file or a CI
  * check only read the code (or ran something else), so it never makes a behaviour proven. lib/flowrecord.py `SEEN`. */
-export const isSeen = (e: Pick<RecEvidence, 'kind'>): boolean => e.kind === 'scenario' || e.kind === 'observation'
+const isSeen = (e: Pick<RecEvidence, 'kind'>): boolean => e.kind === 'scenario' || e.kind === 'observation'
 
 /**
  * How well a behaviour is shown. Proven means it was seen running: at least one test or observation, and every one of
@@ -922,7 +921,7 @@ export function evidenceState(items: RecEvidence[]): EvidenceState {
 
 type Entities = Pick<CardRecord, 'behaviours' | 'decisions' | 'evidence'>
 
-export function evidenceFor(r: Pick<CardRecord, 'evidence'>, b: Pick<RecBehaviour, 'id' | 'evidence' | 'refs'>): RecEvidence[] {
+function evidenceFor(r: Pick<CardRecord, 'evidence'>, b: Pick<RecBehaviour, 'id' | 'evidence' | 'refs'>): RecEvidence[] {
   const ids = new Set([b.id, ...b.refs])
   return r.evidence.filter((e) => b.evidence.includes(e.id) || e.proves.some((p) => ids.has(p)))
 }
@@ -964,7 +963,7 @@ const live = (b: RecBehaviour) => b.status !== 'dropped'
 const UNCHANGED_WORDS = /^(?:unchanged|same|no change|nothing changes|still the same)\b|\bas before\b/i
 const wordsOf = (t: string | null | undefined) => (t ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 /** A before and after that say nothing changes: the same words, or an after of "Unchanged", "Same …", "… as before". */
-export const saysUnchanged = (before: string | null | undefined, after: string | null | undefined): boolean =>
+const saysUnchanged = (before: string | null | undefined, after: string | null | undefined): boolean =>
   Boolean(after?.trim()) && (wordsOf(before) === wordsOf(after) || UNCHANGED_WORDS.test(after!.trim().replace(/^["“]/, '')))
 
 /**
@@ -972,7 +971,7 @@ export const saysUnchanged = (before: string | null | undefined, after: string |
  * `context`, and, standing alone with nothing under it, a rule the change keeps or a case for existing users that says
  * it is unchanged (lib/flowrecord.py marks both `context` too; this reads records written before it did).
  */
-export const isAround = (b: Pick<RecBehaviour, 'context' | 'kind' | 'change' | 'before' | 'after' | 'shows' | 'facets' | 'origin'>): boolean =>
+const isAround = (b: Pick<RecBehaviour, 'context' | 'kind' | 'change' | 'before' | 'after' | 'shows' | 'facets' | 'origin'>): boolean =>
   Boolean(b.context) || (b.origin === 'built' && !isFacet(b) && !b.facets?.length &&
     ((b.kind === 'rules' && b.change === 'kept') || (b.kind === 'existing_users' && saysUnchanged(b.before, b.after))))
 
@@ -1006,7 +1005,7 @@ export const partsOf = (r: Pick<CardRecord, 'behaviours'>, b: Pick<RecBehaviour,
   r.behaviours.filter((x) => x.onScreen === b.id && live(x))
 
 /** What a behaviour's state rests on: its own proof and its parts' (a screen's words, states and waits), each once. */
-export function proofFor(r: Pick<CardRecord, 'behaviours' | 'evidence'>, b: RecBehaviour): RecEvidence[] {
+function proofFor(r: Pick<CardRecord, 'behaviours' | 'evidence'>, b: RecBehaviour): RecEvidence[] {
   const own = evidenceFor(r, b)
   const seen = new Set(own.map((e) => e.id))
   return [...own, ...partsOf(r, b).flatMap((p) => evidenceFor(r, p)).filter((e) => !seen.has(e.id) && Boolean(seen.add(e.id)))]
@@ -1015,10 +1014,6 @@ export function proofFor(r: Pick<CardRecord, 'behaviours' | 'evidence'>, b: RecB
 /** What counts as a behaviour of the change: every standalone one the record lists, not a facet of a criterion (one
  * per fact), not a finding (it threatens one), not one around the change and not one dropped. */
 export const countsAsBehaviour = (b: RecBehaviour) => live(b) && b.origin !== 'threatened' && !isFacet(b) && !isAround(b)
-
-/** The rows around the change (a redirect it inherits, a loading state it keeps, a rule it keeps): no criterion's,
- * never counted. */
-export const contextOf = (r: Pick<CardRecord, 'behaviours'>): RecBehaviour[] => r.behaviours.filter((b) => isAround(b) && live(b))
 
 export interface BehaviourCount {
   behaviours: number
@@ -1389,14 +1384,6 @@ export function shortName(statement: string, words = 5): string {
   return `${all.slice(0, words).join(' ').replace(/[,;:]$/, '')}…`
 }
 
-const FACET_NOUN: Record<string, [string, string]> = {
-  screens: ['screen', 'screens'], states: ['state', 'states'], waits: ['wait', 'waits'], copy: ['message', 'messages'],
-  rules: ['rule', 'rules'], journeys: ['flow', 'flows'], existing_users: ['existing user', 'existing users'],
-  outputs: ['output', 'outputs'], contracts: ['contract', 'contracts'], routes: ['route', 'routes'],
-  schema: ['schema change', 'schema changes'], migrations: ['migration', 'migrations'], backfills: ['backfill', 'backfills'],
-  json_keys: ['JSON key', 'JSON keys'], also: ['change underneath', 'changes underneath']
-}
-
 /** The facets that lie under the screens: the API, the database, and other changes underneath. */
 const API_KINDS = new Set(['routes', 'contracts'])
 const DATA_KINDS = new Set(['schema', 'migrations', 'backfills', 'json_keys'])
@@ -1411,19 +1398,6 @@ export function underneathLine(facets: Pick<RecBehaviour, 'kind'>[]): string | n
   const data = facets.some((f) => DATA_KINDS.has(f.kind ?? ''))
   if (api || data) return `Changes ${[api && 'the API', data && 'the database'].filter(Boolean).join(' and ')} underneath`
   return facets.some((f) => f.kind === 'also') ? 'Changes something underneath' : null
-}
-
-/** What a criterion's facets hold, by kind: "2 screens · 6 states · 4 messages". */
-export function facetsLabel(facets: Pick<RecBehaviour, 'kind'>[]): string {
-  const n = new Map<string, number>()
-  for (const f of facets) {
-    const k = f.kind && FACET_NOUN[f.kind] ? f.kind : 'other'
-    n.set(k, (n.get(k) ?? 0) + 1)
-  }
-  // What it looks like first: screens, states, waits and messages, then the rest.
-  const order = [...Object.keys(FACET_NOUN), 'other']
-  return [...n].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]))
-    .map(([k, c]) => `${c} ${(FACET_NOUN[k] ?? ['other item', 'other items'])[c === 1 ? 0 : 1]}`).join(' · ')
 }
 
 /** A behaviour's name in a few words: the engine's short name, else the start of its statement. */
@@ -1517,64 +1491,6 @@ export function settleConflictRequest(task: string, d: RecDecision, other: strin
 }
 
 // ------------------------------------------------------------------------------------------------ the Evidence view
-
-export interface EvidenceGroup {
-  b: RecBehaviour
-  items: RecEvidence[]
-  /** Its own proof's state, and its parts' (proofFor): a failing word on a screen fails the screen. */
-  state: EvidenceState
-  /** What shows it: the screens, states, waits and copy attached to it. */
-  facets: RecBehaviour[]
-  /** A screen's words, states and waits (foldOntoScreens), each a line inside its row with its own proof. */
-  parts: EvidenceGroup[]
-}
-
-const byFreshness = (x: RecEvidence, y: RecEvidence) => Number(y.fresh) - Number(x.fresh) || (y.at ?? '').localeCompare(x.at ?? '')
-
-const STATE_ORDER: Record<EvidenceState, number> = { fails: 0, unproven: 1, stale: 2, proven: 3 }
-
-/** Evidence by behaviour, grouped by question: what proves each one, how fresh, and the gaps first in each group. */
-export function evidenceModel(r: Entities): { question: Question | null; groups: EvidenceGroup[] }[] {
-  // The behaviours the count counts, so the list and its header agree (findings show in Decisions).
-  const groups = r.behaviours.filter(countsAsBehaviour).map((b): EvidenceGroup => {
-    const items = evidenceFor(r, b).sort(byFreshness)
-    const parts = partsOf(r, b).map((p): EvidenceGroup => {
-      const own = evidenceFor(r, p).sort(byFreshness)
-      return { b: p, items: own, state: evidenceState(own), facets: [], parts: [] }
-    })
-    return { b, items, state: evidenceState(proofFor(r, b)), facets: facetsOf(r, b), parts }
-  })
-  const out: { question: Question | null; groups: EvidenceGroup[] }[] = []
-  for (const q of [...QUESTIONS, null]) {
-    const gs = groups.filter((g) => g.b.question === q).sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state])
-    if (gs.length) out.push({ question: q, groups: gs })
-  }
-  return out
-}
-
-/** Evidence that proves nothing the record lists (a CI run, a note on the whole change). */
-export function looseEvidence(r: Entities): RecEvidence[] {
-  const ids = new Set(r.behaviours.flatMap((b) => [b.id, ...b.refs, ...b.evidence]))
-  return r.evidence.filter((e) => !ids.has(e.id) && !e.proves.some((p) => ids.has(p)))
-}
-
-/** Evidence on a row that is not a behaviour of its own: a facet (a route, a table, a rule underneath) or a row no
- * longer counted. No behaviour's list has it, and it is not loose, so the Evidence view shows it under the first
- * behaviour the row belongs to (`owner`), or under the row itself when none does; it is never left out. */
-export function facetEvidence(r: Entities): { owner: string | null; facet: RecBehaviour; items: RecEvidence[] }[] {
-  const counted = r.behaviours.filter(countsAsBehaviour)
-  // A screen's parts show their own proof inside its row.
-  const placed = new Set([...counted.flatMap((b) => proofFor(r, b)), ...looseEvidence(r)].map((e) => e.id))
-  const out = new Map<string, { owner: string | null; facet: RecBehaviour; items: RecEvidence[] }>()
-  for (const e of r.evidence.filter((x) => !placed.has(x.id))) {
-    const facet = r.behaviours.find((b) => b.evidence.includes(e.id) || e.proves.some((p) => p === b.id || b.refs.includes(p)))
-    if (!facet) continue
-    const owner = counted.find((b) => facetsOf(r, b).some((f) => f.id === facet.id))?.id ?? null
-    const at = out.get(facet.id) ?? out.set(facet.id, { owner, facet, items: [] }).get(facet.id)!
-    at.items.push(e)
-  }
-  return [...out.values()]
-}
 
 export const KIND_LABEL: Record<EvidenceKind, string> = {
   scenario: 'Test',
@@ -1820,25 +1736,6 @@ const STATE_WHEN: Record<string, string> = {
 /** Whether a line says only that there is nothing ("No output", "Nothing", "none"): never a sentence of its own. */
 export const saysNothing = (t: string | null | undefined): boolean => /^\W*(?:nothing|no output|none|n\/?a|empty|—|-)?\W*$/i.test(t ?? '')
 
-/** What a row's `after` is, by its kind, where it is not the "now" of a change: what a wait or a state shows, the
- * words themselves, a sample of what it sends, what a contract answers. */
-const AFTER_LABEL: Record<string, string> = { waits: 'Meanwhile it shows', states: 'It shows', copy: 'Words as shown', outputs: 'Sample', contracts: 'Answers' }
-
-/**
- * The before and now an opened behaviour shows. A side that says only "Nothing" is no side: a row never reads
- * "Before: Nothing" beside a change, nor "Now: nothing …". Only a row with both shows them as a change; one with only
- * an `after` shows it under what it is (`kind`: the record's kind, AFTER_LABEL), else "Now", and not at all when the
- * row's own sentence already says it.
- */
-export function shownBeforeNow(title: string, before: string | null, after: string | null, kind?: string | null): { before: string | null; after: string | null; label: string } {
-  const words = (t: string) => plainText(t).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-  const b = before?.trim() && !saysNothing(before) ? before : null
-  // What a wait or a state shows, when it is "nothing between runs", is no more than nothing.
-  let a = after?.trim() && !saysNothing(after) && !((kind === 'waits' || kind === 'states') && /^nothing\b/i.test(after.trim())) ? after : null
-  if (a && !b && words(title).includes(words(a))) a = null
-  return { before: b, after: a, label: b ? 'Now' : AFTER_LABEL[kind ?? ''] ?? 'Now' }
-}
-
 /** A long time in words: "about 1 hour", "12 minutes", never "3600.0 s". */
 export function longTime(secs: number): string {
   if (secs < 60) return `${secs.toFixed(1)} s`
@@ -1853,11 +1750,6 @@ export function behaviourTitle(b: Pick<RecBehaviour, 'statement' | 'kind'> & { a
   // text fits, the label stays with the sentence; a row shows it as a tag (behaviourParts).
   const sentence = titleSentence(b)
   return b.where?.trim() ? `${plainText(b.where.trim())}: ${sentence}` : sentence
-}
-
-/** A behaviour's title as its row shows it: the label as a tag, the sentence after it (rowlabel.ts). */
-export function behaviourParts(b: Pick<RecBehaviour, 'statement' | 'kind'> & { after?: string | null; where?: string }): Labelled {
-  return labelled(behaviourTitle(b), b.where ? plainText(b.where.trim()) : null)
 }
 
 function titleSentence(b: Pick<RecBehaviour, 'statement' | 'kind'> & { after?: string | null }): string {
@@ -2282,28 +2174,6 @@ function evidenceName(e: Pick<RecEvidence, 'kind' | 'title' | 'observed'>): stri
     : e.kind === 'codex' ? 'The check against the code'
     : e.kind === 'observation' ? `What you saw, ${quoted(e.observed || e.title)}`
     : e.kind === 'ci' ? `CI check ${quoted(e.title)}` : `Contract ${quoted(e.title)}`
-}
-
-// What changed after each kind of proof that is not a test, for the one line a stale row carries.
-const STALE_AFTER: Partial<Record<EvidenceKind, string>> = { codex: 'it was checked', observation: 'you saw it', ci: 'CI ran', contract: 'its contract was checked' }
-
-/**
- * What Prove it can do for a behaviour: rerun its tests. Out-of-date evidence that is not a test (a code check, CI,
- * what you saw) it cannot redo, so the row says once, plainly, what went out of date: "The code changed after it was
- * checked.". Check again, beside it, redoes a code check.
- */
-export function provePlan(r: Pick<CardRecord, 'behaviours' | 'evidence'>, b: RecBehaviour): { tests: string[]; stays: RecEvidence[]; line: string | null } {
-  const items = evidenceFor(r, b)
-  const stays = items.filter((e) => !e.fresh && e.kind !== 'scenario')
-  // Tests worth running again: all of them while one is out of date, failing, unsure or missing; none when all hold now.
-  const all = scenariosFor(r, b)
-  const ran = items.filter((e) => e.kind === 'scenario')
-  const current = all.every((t) => ran.some((e) => e.scenario === t)) && ran.every((e) => e.fresh && e.result === 'holds' && !replayBroke(e))
-  const tests = stays.length && current ? [] : all
-  if (!stays.length) return { tests, stays, line: null }
-  const after = [...new Set(stays.map((e) => STALE_AFTER[e.kind] ?? 'it was proven'))]
-  const list = after.length === 1 ? after[0] : `${after.slice(0, -1).join(', ')} and ${after[after.length - 1]}`
-  return { tests, stays, line: `The code changed after ${list}.` }
 }
 
 export function staleSentence(e: Pick<RecEvidence, 'kind' | 'title' | 'observed'>): string {

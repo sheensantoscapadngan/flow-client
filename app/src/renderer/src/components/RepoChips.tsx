@@ -118,14 +118,3 @@ export function RepoTag({ name, className }: { name: string; className?: string 
     </span>
   )
 }
-
-/** The apps a test scenario exercised, on a card across repositories (test-report.md's `apps`); nothing otherwise. */
-export function RanAgainst({ apps, className }: { apps: string[] | null | undefined; className?: string }) {
-  if (!apps?.length) return null
-  return (
-    <span className={cn('inline-flex flex-none items-center gap-1 align-middle text-[11px] font-normal text-muted', className)}
-      title={`Ran against ${apps.join(' and ')}`} data-testid="ran-against">
-      {apps.map((a) => <RepoTag key={a} name={a} />)}
-    </span>
-  )
-}

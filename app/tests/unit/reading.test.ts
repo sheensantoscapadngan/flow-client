@@ -2,7 +2,6 @@
 // `read` evidence is a reading, as a code check is, never a test or CI.
 import { describe, expect, it } from 'vitest'
 import { toEvidence } from '../../src/shared/record'
-import { proofKind } from '../../src/shared/showit'
 
 describe("Flow's reading of a file", () => {
   it('reads as a reading of the code, with what the file says', () => {
@@ -11,6 +10,5 @@ describe("Flow's reading of a file", () => {
     expect(e?.kind).toBe('codex')
     expect(e?.title).toBe('Read in docs/shipping.md')
     expect(e?.observed).toBe('docs/shipping.md says “Orders ship within 2 days”')
-    expect(proofKind('unproven', e ? [e] : [])).toBe('code')
   })
 })

@@ -5,17 +5,14 @@
 // once the card is free, never refused. Only the person's click starts it: Flow never shows rows working by itself.
 // When Flow cannot, it says why in one line with the fix. What a test saw shows in plain words, with what is technical
 // (markup, URLs, test accounts) under Details.
-import { Loader2, Sparkles, Video } from 'lucide-react'
-import { createContext, useContext, useEffect, useMemo, useState } from 'react'
-import { gatherLabel, NO_APP, queuedLine, seenWords, showLine, showQueue, showRun, showWhy, type ShowRun, type ShowWhy } from '../../../../shared/showit'
+import { Loader2, Video } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { NO_APP, showQueue, showRun, showWhy, type ShowRun, type ShowWhy } from '../../../../shared/showit'
 import { runs } from '../../../../shared/logic'
-import type { RecEvidence } from '../../../../shared/record'
 import { reasonLine } from '../../../../shared/reasons'
 import type { TaskStatus } from '../../../../shared/types'
 import { useIntent } from '../../intent'
 import { cn } from '../../ui/cn'
-import { RowText } from '../../ui/row-text'
-import { openStackSetup } from '../StackSetup'
 
 export interface ShowIt {
   run: ShowRun | null
@@ -99,17 +96,6 @@ export function useShowIt(task: string, s: TaskStatus | null | undefined, scenar
 
 const link = 'cursor-pointer font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:underline disabled:cursor-default disabled:text-faint disabled:no-underline'
 
-/** Why Flow could not, in one line, with the fix as a link when there is one. */
-export function WhyLine({ why, task, onPane, className }: { why: ShowWhy; task: string; onPane?: () => void; className?: string }) {
-  return (
-    <span className={cn('text-[12px] text-muted', className)} data-testid="show-why">
-      {why.text}
-      {why.fix === 'setup' && <> <button type="button" className={link} data-testid="show-why-fix"
-        onClick={() => (openStackSetup(task), onPane?.())}>Set up how it runs</button></>}
-    </span>
-  )
-}
-
 /** A row's Show it working, in the slot where Prove it is: "Testing…" while its own run goes on. */
 export function ShowItSlot({ id, fails, show }: { id: string; fails: boolean; show: ShowIt }) {
   const run = show.run
@@ -132,70 +118,4 @@ export function ShowItSlot({ id, fails, show }: { id: string; fails: boolean; sh
   )
 }
 
-/**
- * The list's top line for Show it working: Gather evidence for the rows only checked in the code (a quiet button), the
- * one progress line while it runs, or why Flow cannot. Nothing when there is nothing to gather and nothing to say.
- */
-export function GatherLine({ task, show, ids, onPane }: { task: string; show: ShowIt; ids: string[]; onPane?: () => void }) {
-  const line = showLine(show.run)
-  // What Gather evidence would add: not what runs now, nor what already waits.
-  const rest = ids.filter((id) => !show.run?.behaviours.includes(id) && !show.queued.includes(id))
-  const failed = show.failed && !show.failed.row ? show.failed.why : null
-  if (!line && !rest.length && !show.queued.length && !failed) return null
-  if (show.blocked && !line)
-    return rest.length ? <div className="px-1" data-testid="gather-blocked"><WhyLine why={show.blocked} task={task} onPane={onPane} /></div> : null
-  const waits = show.run || show.busy
-  return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1" data-testid="gather">
-      {line && (
-        <span role="status" className="inline-flex items-center gap-2 text-[12px] text-muted" data-testid="gather-line">
-          <Loader2 className="size-3.5 flex-none animate-spin" aria-hidden />{line}
-        </span>
-      )}
-      {show.queued.length > 0 && <span className="text-[12px] text-faint" data-testid="show-queued">{queuedLine(show.queued.length)}</span>}
-      {rest.length > 0 && (
-        <button type="button" className={cn(link, 'inline-flex items-center gap-1.5 text-[12px] font-normal text-muted hover:text-text')}
-          title={waits ? 'Flow shows them once what is running on this card ends' : 'Flow writes a test for each and runs them in the app, with video'}
-          onClick={() => void show.start(rest, null)} data-testid="gather-evidence" data-intent="test.show">
-          <Sparkles className="size-3.5" aria-hidden />{gatherLabel(rest.length)}
-        </button>
-      )}
-      {failed && <WhyLine why={failed} task={task} onPane={onPane} />}
-    </div>
-  )
-}
-
 // ------------------------------------------------------------------------------------------------ what was seen
-
-/** The card's test scenarios, so a piece of proof can say what its test saw in plain words (their checks). */
-export const ScenariosCtx = createContext<Map<string, { what?: string | null; result?: string | null; actual?: string | null }[]>>(new Map())
-
-export function useScenarioChecks(s: TaskStatus | null | undefined) {
-  return useMemo(() => new Map((s?.test?.scenarios ?? []).map((x) => [x.id, x.checks ?? []] as const)), [s?.test?.scenarios])
-}
-
-/** What a piece of proof saw: plain words, with anything technical (markup, URLs, test accounts) under Details. */
-export function Seen({ e }: { e: RecEvidence }) {
-  const checks = useContext(ScenariosCtx).get(e.scenario ?? '')
-  const [open, setOpen] = useState(false)
-  // What a person saw is their own words: shown as they wrote them, never tucked under Details.
-  // A test's own plain words (the pass's `seen`) lead, and its shorthand stays under Details (seenWords).
-  const { plain, raw } = e.kind === 'observation'
-    ? { plain: e.observed.trim() || null, raw: null }
-    : seenWords(e.observed, e.result, e.kind === 'scenario' ? checks : null, e.sawPlain)
-  if (!plain && !raw) return null
-  return (
-    <div className="mt-0.5 text-[12px] text-muted" data-testid="evidence-seen">
-      {plain && <p className={cn('m-0', e.result === 'fails' && e.fresh && 'text-text')}><RowText text={plain} /></p>}
-      {raw && (
-        <>
-          <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} data-testid="evidence-details"
-            className="cursor-pointer text-faint underline-offset-2 outline-none hover:text-text hover:underline focus-visible:underline">
-            {open ? 'Hide details' : 'Details'}
-          </button>
-          {open && <pre className="m-0 mt-1 whitespace-pre-wrap break-words rounded-md bg-surface-2 px-2 py-1.5 font-mono text-[11px] text-muted" data-testid="evidence-raw">{raw}</pre>}
-        </>
-      )}
-    </div>
-  )
-}

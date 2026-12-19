@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addedLabel, cannotRun, drafts, failedIds, keptLine, mockLine, msLabel, resultLabel, staleLine, testedLine, testRows, testsLine } from '../../src/shared/tests'
+import { testRows } from '../../src/shared/tests'
 import { toEvidence } from '../../src/shared/record'
 import type { TaskStatus } from '../../src/shared/types'
 
@@ -70,43 +70,12 @@ describe('testRows', () => {
     expect(rows.find((r) => r.id === 'H4')!.asked).toBeNull()
     expect(rows.find((r) => r.id === 'H1')!.asked).toBe('a name with an emoji should be accepted')
     expect(rows[0].checks.find((c) => c.what === 'The heading names the search')).toMatchObject({ added: true, flow: true })
-    expect(addedLabel('flow')).toBe('Written by Flow')
-    expect(addedLabel('you')).toBe('Added by you')
   })
 
   it('no test view, no rows', () => {
     expect(testRows(null)).toEqual([])
-    expect(testsLine(undefined)).toBe('Not tested yet')
   })
 })
-
-describe('lines', () => {
-  it('says the tests now and one pass in a line', () => {
-    expect(testsLine(view())).toBe("Tested 3 cases: 1 passed, 1 failed, 1 couldn't be tested")
-    expect(testedLine({ cases: 8, pass: 7, fail: 0, untestable: 1, needs_you: 0 })).toBe("Tested 8 cases: 7 passed, 1 couldn't be tested")
-    expect(testedLine({ cases: 1, again: true, pass: 0, fail: 1, untestable: 0, needs_you: 0 })).toBe('Tested 1 case again: 1 failed')
-    expect(testedLine({ cases: 2, pass: 1, fail: 0, untestable: 0, needs_you: 1 })).toBe('Tested 2 cases: 1 passed, 1 needs a step from you')
-    expect(failedIds(testRows(view()))).toEqual(['H1'])
-    expect(drafts(view()).map((d) => d.id)).toEqual(['H3', 'T1+2'])
-  })
-
-  it('timings and mock requests', () => {
-    expect(msLabel(420)).toBe('420 ms')
-    expect(msLabel(3600)).toBe('3.6 s')
-    expect(msLabel(12400)).toBe('12 s')
-    expect(msLabel(null)).toBeNull()
-    expect(mockLine({ service: 'email', method: 'POST', path: '/v1/messages', status: 202 })).toBe('email · POST /v1/messages · 202')
-    expect(mockLine({ method: 'GET', path: '/x' })).toBe('GET /x')
-  })
-
-  it('says plainly when the app cannot run here, unless a library suite runs the cases', () => {
-    expect(cannotRun(view({ skipped_code: 'no_stack' }), 'build')).toMatch(/^This can't run here yet/)
-    expect(cannotRun(view({ skipped_code: 'no_stack' }), 'review')).toMatch(/^This PR's app can't run here yet/)
-    expect(cannotRun(view({ skipped_code: 'no_stack', suite_only: true }), 'build')).toBeNull()
-    expect(cannotRun(view(), 'build')).toBeNull()
-  })
-})
-
 
 describe('results kept from an earlier commit', () => {
   const kept = { why: 'only the docs changed.', commit: '1a2b3c4d5e6f' }
@@ -121,20 +90,6 @@ describe('results kept from an earlier commit', () => {
     // A result that is fresh again (rerun since) is no longer kept; one kept and current on older code still is.
     expect(rows[2].kept).toBeUndefined()
     expect(rows[3]).toMatchObject({ fresh: true, older: true, kept })
-    expect(keptLine({ why: null, commit: null })).toBe('Not tested again · ran on an earlier commit')
-  })
-  it('out of date is one line for the list, naming only what rests on what changed', () => {
-    const row = (title: string, fresh: boolean, older = false) => ({ title, fresh, older })
-    expect(staleLine([row('Sign in', true), row('Order total', true, true)])).toBeNull()
-    expect(staleLine([row('Sign in', true, true), row('Order total', false), row('Refund', true, true), row('Invoice', false), row('Export', true)]))
-      .toBe('The code changed since 4 results; 2 of them rest on what changed: ‘Order total’ and ‘Invoice’')
-    expect(staleLine([row('Order total', false)])).toBe('The code changed since 1 result; it rests on what changed: ‘Order total’')
-    expect(staleLine([row('A', false), row('B', false), row('C', false), row('D', false)]))
-      .toBe('The code changed since 4 results; all of them rest on what changed: ‘A’, ‘B’ and 2 more')
-    expect(staleLine([{ title: 'Sign in', fresh: false, running: true }])).toBeNull()
-    // The list already says the code changed (Test everything again's line): only what rests on it, never twice.
-    expect(staleLine([row('Order total', false), row('Sign in', true, true)], 'result', true)).toBe('1 result rests on what changed: ‘Order total’')
-    expect(staleLine([row('A', false), row('B', false)], 'result', true)).toBe('2 results rest on what changed: ‘A’ and ‘B’')
   })
   it('a failure the person accepted says so, and is not one of the failed ones to run again', () => {
     const rows = testRows(view({ scenarios: [
@@ -143,22 +98,9 @@ describe('results kept from an earlier commit', () => {
       { id: 'T3', name: 'Refund', result: 'pass', accepted: 'note', screenshots: [], video: null }
     ], added: { scenarios: [], checks: [] } }))
     expect(rows.map((r) => r.accepted)).toEqual(['drop', null, null])
-    expect(resultLabel(rows[0])).toBe('Failed · you accepted it')
-    expect(resultLabel(rows[1])).toBe('Failed')
-    expect(failedIds(rows)).toEqual(['T2'])
-    expect(testsLine(view({ scenarios: [
-      { id: 'T1', name: 'Sign in', result: 'fail', accepted: 'drop', screenshots: [], video: null },
-      { id: 'T2', name: 'Order total', result: 'pass', screenshots: [], video: null }
-    ], added: { scenarios: [], checks: [] } }))).toBe('Tested 2 cases: 1 passed, 1 failed as you accepted')
   })
   it('the evidence of a kept test says it is from an earlier commit, and a fresh one does not', () => {
     expect(toEvidence({ id: 'test:T1', kind: 'test', fresh: false, kept })?.kept).toEqual({ why: 'only the docs changed.', commit: '1a2b3c4d5e6f' })
     expect(toEvidence({ id: 'test:T1', kind: 'test', fresh: true, kept })).not.toHaveProperty('kept')
-  })
-  it('a pass that kept some says so in its line', () => {
-    expect(testedLine({ cases: 3, again: true, pass: 3, fail: 0, untestable: 0, needs_you: 0, kept: 56 }))
-      .toBe("Tested 3 cases again: 3 passed; 56 others kept from earlier, as the changes don't reach them")
-    expect(testedLine({ cases: 1, again: true, pass: 0, fail: 1, untestable: 0, needs_you: 0, kept: 1 }))
-      .toBe("Tested 1 case again: 1 failed; 1 other kept from earlier, as the changes don't reach it")
   })
 })

@@ -13,10 +13,10 @@ import type { BehaviourRef, RowKind } from './behaviour'
 import type { CastCut } from './cast'
 import { displayText } from './display'
 import { contentHash } from './readmarks'
-import { passageKey } from './record'
-import type { Exchange } from './types'
+import { cardRecord, passageKey } from './record'
+import type { Exchange, TaskStatus } from './types'
 
-/** The page shapes this app reads. A newer engine's page it cannot read falls back to the old view (Behaviour.tsx). */
+/** The page shapes this app reads. A newer engine's page it cannot read says so on the Behaviour tab (behaviourShows). */
 export const PAGE_V = 1
 
 export type ObsResult = 'works' | 'broken' | 'waits' | 'skipped' | 'couldnt'
@@ -366,6 +366,20 @@ export function toPage(raw: unknown): Page | null {
 
 /** The page in a card's record (`status.record.page`), or null. */
 export const pageOf = (s: unknown): Page | null => toPage(obj(obj(s).record).page)
+
+/** What the Behaviour tab shows (Behaviour.tsx): the engine's page; a line that a newer Flow wrote a page this app
+ * cannot read; a line that Flow could not build one, once something was built (a walkthrough, a test pass, any
+ * evidence: the engine builds the page with every status, so only a failure leaves it out); else, before the build,
+ * the plan's intended behaviour, or on a review how far Flow's reading has got. Never an older view of the change. */
+export type BehaviourShows = 'page' | 'newer' | 'no-page' | 'reading' | 'intended'
+
+export function behaviourShows(s: unknown, o: { walkthrough: boolean; proven: boolean; kind: 'build' | 'review' }): BehaviourShows {
+  if (pageOf(s)) return 'page'
+  const v = num(obj(obj(obj(s).record).page).v)
+  if (v !== null && Math.floor(v) > PAGE_V) return 'newer'
+  if (o.walkthrough || o.proven || cardRecord(s as TaskStatus).evidence.length > 0) return 'no-page'
+  return o.kind === 'review' ? 'reading' : 'intended'
+}
 
 /** The finding keys the card's Behaviour page decides on its broken rows: Findings and Decisions leave them out. */
 export const claimedFindings = (s: unknown): Set<string> => new Set(pageOf(s)?.claimed ?? [])
