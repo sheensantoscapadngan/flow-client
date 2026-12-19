@@ -75,6 +75,7 @@ best source for "what now"). `flow next` runs that step; `flow next --resume` (F
 Real listing after a stand-in run: `plan.md plan-review.md plan-review/round-N.md deviations.md manifest.md
 review-*.md (11) finding-confirmations/ findings.md autofix/round-N/{findings.json,findings.md,report.md}
 autofix-report.md test-report.md test-report.html test-shots/ test-videos/ test-replays/ test-capture.jsonl replays/ test-progress.md
+scenarios.json changed-parts.json
 walkthrough.html
 discuss-notes.md finish-report.md pr.md logs/*.log state.json .pending/ .res/holders/`.
 
@@ -127,7 +128,9 @@ contract; the Markdown is for people. Formats that matter to the app:
 | `deviations.md` | `{"deviations":[{"summary","reason"}],"blocked","blocked_reason"}` |
 | `review-*.md` | `{"findings":[{"id","file","line","severity","title"}], "files_reviewed", gate: "verdict"}`; Problem/Fix/Trigger text only in Markdown `### ID: title` blocks |
 | `autofix/round-N/report.md` | `{"applied":[{"id","summary"}],"deferred":[{"id","reason"}],"out_of_scope":[...],"rejected":[...]}` |
-| `test-report.md` | `{"scenarios":[{"id","name","via","did","expected","actual","result":pass|fail|needs-you|untestable,"note","file","line","screenshots","setup","needs"}],"logins","values":[{"label","value","used_in","fresh"}]}`; videos are `test-videos/<id>.mp4|webm` by convention, recordings `test-replays/<id>.json` (shapes-replay.md) |
+| `test-report.md` | `{"scenarios":[{"id","name","via","did","expected","actual","result":pass|fail|needs-you|untestable,"note","file","line","screenshots","setup","needs","checks":[{"id":"c1","what","result","seen","actual","input","shot","exchange","step"}],"kind":change|existing,"main","parts":[part keys],"on_base":pass|fail}],"logins","values":[{"label","value","used_in","fresh"}]}`; read each scenario's checks as cases through `flowscenarios.cases(sc)` (validated: a `shot` only from its own `screenshots`, `exchange`/`step` only in range; a scenario with no checks is one case `c0`) and `kind`/`main`/`parts`/`on_base` through `scenario_facts(sc)`; videos are `test-videos/<id>.mp4|webm` by convention, recordings `test-replays/<id>.json` (shapes-replay.md) |
+| `scenarios.json` | what each scenario id means now, written after each accepted test report (`flowscenarios.record`): `{"v":1,"next":{"T":10,"X":9},"items":{"T3":{"name","did","via","kind","since","epoch","retired","began"?,"fixed"?,"seeded"?}}}`. An id a report gives to another scenario starts a new epoch (`since` moves on; event `scenarios`, code `renumbered`). Every link to a scenario by id counts only when made at or after its `since` (`link_holds`, `holding`, `checked_block`); a card from before it is seeded from its report in memory (`seeded`: older links hold only when their words are about that test, `trusted_link`). Walkthrough sections carry `written` (when their writer started, `written.json` in the parts' folder) for this check |
+| `changed-parts.json` | the changed parts the last test pass was aimed at (`flowscenarios.changed_parts`, read with `parts_of`): `{"v":1,"at","code":diff hash,"parts":[{"key":"src/db.js::searchOrders","file","function","lines":[[first,last]]}]}`, tests, docs and generated files left out; each scenario's `parts` names the ones its path went through (aimed, not measured) |
 | `discuss-notes.md` | `{"points":[{"id":"D1","decision":change|note|drop,"status","finding":<key>,"file","line","note","summary"}]}` |
 | `finish-report.md` | `{"verification":[{"command","result"}],"status"}` |
 | `pr.md` | plain Markdown, first line `# <title>` |

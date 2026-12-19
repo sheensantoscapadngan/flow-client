@@ -18488,6 +18488,30 @@ def retest_scope(t, suites):
     return scope
 
 
+def test_parts_lines(t):
+    """The test pass's lines that aim it at the change's code: each changed part (a function, or a file where git
+    names none; lib/flowscenarios.py changed_parts), tests, docs and generated files left out, which the pass takes
+    onto its scenarios' paths and names in their `parts`. Kept in the task folder for the record (parts_of). Never
+    fails the pass: without them it is aimed as before."""
+    fs = scenarios_lib()
+    try:
+        files = t.manifest()
+        skip = {f["path"] for f in files if f["group"] in ("Tests", "Docs") or f["skim"] or f.get("repo")}
+        parts = fs.changed_parts(t.worktree, t.base(), skip)
+        for f in files:
+            if f.get("untracked") and f["path"] not in skip:
+                try:
+                    lines = len((t.worktree / f["path"]).read_text(errors="replace").splitlines())
+                except OSError:
+                    continue
+                parts.append({"key": f["path"], "file": f["path"], "function": None, "lines": [[1, max(lines, 1)]]})
+        fs.save_parts(t.dir, parts, t.diff_hash())
+    except Exception as e:  # noqa: BLE001 - aiming is worth having, never worth a failed pass
+        print("note: the changed parts were not listed for the test pass (%s)." % e, file=sys.stderr)
+        return []
+    return fs.parts_lines(parts)
+
+
 def retest_lines(t, scope, progress):
     """The test pass's lines for a pass that follows a finished pass on older code (retest_scope)."""
     changed = scope["changed"]
@@ -18758,6 +18782,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
                 if step == "test" else None)
     extra = ["- Mode: test", intent, regression, resume, "- Write test-report.md to: %s" % out]
     extra += scenarios_lib().registry_lines(t.dir)
+    extra += test_parts_lines(t)
     if scope:
         extra += retest_lines(t, scope, progress)
     if suites:
@@ -19746,9 +19771,16 @@ def render_test_page(t):
         scenarios = last_json(report).get("scenarios", [])
     except FlowError:
         return None
+    fs = scenarios_lib()
+    registry = fs.registry(t.dir)
     for sc in scenarios:
         sc["screenshots"] = [p for p in sc.get("screenshots") or [] if isinstance(p, str) and (t.dir / p).exists()]
-        sc["video"] = scenario_video(t, sc.get("id"))
+        sc["video"] = scenario_video(t, sc.get("id"), registry)
+        # Each thing it checked with the picture that shows it (lib/flowscenarios.py cases), and what it is about.
+        poster = str(Path(sc["video"]).with_suffix(".jpg")) if sc["video"] else None
+        sc["cases"] = fs.cases(sc, poster if poster and (t.dir / poster).is_file() else None)
+        sc["shown_exchanges"] = fs.exchanges(sc)
+        sc.update(fs.scenario_facts(sc))
     pr = t.state.get("review", {}).get("pr") if t.kind == "review" else None
     data = {"title": "Test pass: %s" % ((pr and pr.get("title")) or t.state.get("ticket") or t.branch),
             "subtitle": "PR #%d" % pr["number"] if pr else "Branch %s" % t.branch,

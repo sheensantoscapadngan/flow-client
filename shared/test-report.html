@@ -44,6 +44,17 @@ code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: va
 .shots img { display: block; height: 170px; width: auto; max-width: 100%; }
 .shots figcaption { font-size: 12px; color: var(--muted); padding: 2px 6px; }
 .empty { color: var(--muted); }
+.tag { color: var(--muted); font-size: 12px; }
+.cases { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.case { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--panel); }
+.case.fail { border-color: var(--fail); }
+.case img { display: block; width: 100%; height: 150px; object-fit: cover; object-position: top; }
+.case pre { margin: 0; padding: 6px 8px; height: 150px; overflow: hidden; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--bg); border-bottom: 1px solid var(--border); white-space: pre-wrap; }
+.case .cap { padding: 6px 8px; font-size: 13px; }
+.case .what { color: var(--muted); font-size: 12px; padding: 0 8px 8px; }
+.case.pass .badge { color: var(--pass); } .case.fail .badge { color: var(--fail); } .case.open .badge { color: var(--wait); }
 </style>
 </head>
 <body>
@@ -59,15 +70,31 @@ const counts = {};
 scenarios.forEach(s => counts[s.result] = (counts[s.result] || 0) + 1);
 let filter = scenarios.some(s => s.result !== "pass") ? "attention" : "all";
 
+// One case: the frame that shows it (its screenshot, else the exchange it points at), captioned with what was seen.
+function caseItem(s, c) {
+  const ex = c.exchange != null ? (s.shown_exchanges || [])[c.exchange] : null;
+  const frame = c.shot && safeUrl(c.shot, true)
+    ? `<a href="${esc(c.shot)}" target="_blank"><img src="${esc(c.shot)}" alt="${esc(c.seen || c.what)}" loading="lazy"></a>`
+    : ex ? `<pre>${esc([ex.status ? "Status " + ex.status : "", ex.request.split("\n")[0], ex.response].filter(Boolean).join("\n").split("\n").slice(0, 9).join("\n"))}</pre>` : "";
+  const result = c.result || "open";
+  return `<li class="case ${esc(result)}">${frame}<div class="cap"><span class="badge">${esc(result)}</span> ${esc(c.seen || c.what)}</div>` +
+    (c.seen && c.seen !== c.what ? `<div class="what">Checks: ${esc(c.what)}${c.input ? `, with ${esc(c.input)}` : ""}</div>` : c.input ? `<div class="what">With ${esc(c.input)}</div>` : "") + "</li>";
+}
+
 function card(s) {
   const rows = [["Did", s.did], ["Expected", s.expected], ["Got", s.actual],
     [s.result === "pass" ? "" : "Note", s.result === "pass" ? "" : s.note],
     ["Code", s.file ? `<code>${esc(s.file)}${s.line ? ":" + s.line : ""}</code>` : ""]]
     .filter(r => r[0] && r[1]).map(r => `<dt>${r[0]}</dt><dd>${r[0] === "Code" ? r[1] : esc(r[1])}</dd>`).join("");
-  const shots = (s.screenshots || []).filter(p => safeUrl(p, true)).map(p => `<figure style="margin:0"><a href="${esc(p)}" target="_blank"><img src="${esc(p)}" alt="${esc(p)}" loading="lazy"></a><figcaption>${esc(p.split("/").pop())}</figcaption></figure>`).join("");
+  const cases = (s.cases || []).filter(c => c.id !== "c0");
+  const framed = new Set(cases.map(c => c.shot).filter(Boolean));
+  const shots = (s.screenshots || []).filter(p => safeUrl(p, true) && !framed.has(p)).map(p => `<figure style="margin:0"><a href="${esc(p)}" target="_blank"><img src="${esc(p)}" alt="${esc(p)}" loading="lazy"></a><figcaption>${esc(p.split("/").pop())}</figcaption></figure>`).join("");
   const video = s.video && safeUrl(s.video) ? `<video controls preload="metadata" src="${esc(s.video)}" style="display:block;max-width:100%;margin-top:10px;border-radius:6px"></video>` : "";
-  return `<div class="card ${esc(s.result)}"><div class="head"><span class="badge">${esc(s.result)}</span><span class="id">${esc(s.id)}</span><span>${esc(s.name)}</span>${s.via ? `<span class="via">${esc(s.via)}</span>` : ""}</div>` +
-    (rows ? `<dl>${rows}</dl>` : "") + video + (shots ? `<div class="shots">${shots}</div>` : "") + "</div>";
+  return `<div class="card ${esc(s.result)}"><div class="head"><span class="badge">${esc(s.result)}</span><span class="id">${esc(s.id)}</span><span>${esc(s.name)}</span>${s.via ? `<span class="via">${esc(s.via)}</span>` : ""}` +
+    (s.main ? `<span class="tag">the change's main path</span>` : s.kind === "existing" ? `<span class="tag">existing behaviour</span>` : "") +
+    (s.on_base ? `<span class="tag">${s.on_base === "pass" ? "passed" : "failed"} on the base branch</span>` : "") + "</div>" +
+    (rows ? `<dl>${rows}</dl>` : "") + (cases.length ? `<ul class="cases">${cases.map(c => caseItem(s, c)).join("")}</ul>` : "") +
+    video + (shots ? `<div class="shots">${shots}</div>` : "") + "</div>";
 }
 
 function render() {

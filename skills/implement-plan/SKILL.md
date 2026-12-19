@@ -266,9 +266,12 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
   carries out in the UI is tested there, the way they would do it: open the slot's browser URL,
   click through the screens, fill the forms, and check what the page shows afterwards, not only
   what the API returns.
-- **Screenshots.** For each UI scenario, take a screenshot of its end state with the browser tools (your prompt says how they save), and of
-  one or two in-between states when they show what the scenario is about (the form before submitting,
-  the error a user sees). Copy each saved file into the screenshots folder from your prompt as
+- **Screenshots.** A reviewer sees each check of a scenario as one picture with a line under it, and judges the
+  change from those pictures. So for each check of a UI scenario, take the one screenshot that shows it holding or
+  failing, at the moment it does, with what it is about in view, and name it in the check (`shot`). Its caption is
+  the check's `seen`: what a person watching would have seen there. Take a screenshot of the scenario's end state
+  too, and of an in-between state when it shows what the scenario is about (the form before submitting, the error a
+  user sees), with the browser tools (your prompt says how they save). Copy each saved file into the screenshots folder from your prompt as
   `<scenario ID>-<n>-<state>.<ext>` (`T3-1-form.png`, `T3-2-saved.png`), keeping its extension, and
   list them in the scenario's `screenshots`. A failing scenario's screenshot is the most useful one.
   The walkthrough page reuses these to show the reader each changed screen, so capture every state
@@ -388,7 +391,7 @@ code, response excerpt, log line), and the result. In test mode, add `## Input c
 per input, alternative, and mode from step 1, with the IDs of the scenarios that cover it. End with:
 
 ```json
-{"report": "test-report", "scenarios": [{"id": "T1", "name": "member reads an invoice", "via": "api", "did": "GET /api/v1/invoices/inv-1 as a member of the team", "expected": "200 with the invoice", "actual": "500 Internal Server Error", "result": "fail", "note": "GET /api/v1/... returned 500: ...", "file": "api/services/invoices/invoice-service.ts", "line": 120, "screenshots": [], "exchanges": [{"kind": "http", "request": "GET /api/v1/invoices/inv-1\nAuthorization: Bearer <token>", "status": 500, "response": "HTTP/1.1 500 Internal Server Error\nContent-Type: application/json\n\n{\"error\": \"internal\"}"}], "steps": [{"name": "read the invoice", "ms": 140}], "states_seen": ["error"], "question": "rules", "proves": ["A2"]}, {"id": "T2", "name": "admin creates an invoice", "via": "ui", "did": "Invoices page, New invoice, filled customer and amount, Save", "expected": "the new invoice appears in the table", "actual": "it appears, with a success toast", "result": "pass", "screenshots": ["test-shots/T2-1-form.png", "test-shots/T2-2-saved.png"], "steps": [{"name": "open the Invoices page", "ms": 820}, {"name": "save the invoice", "ms": 2410}], "states_seen": ["loading", "success"], "checks": [{"what": "the new invoice appears in the table", "result": "pass"}, {"what": "a success toast shows", "result": "pass"}], "setup": [{"method": "POST", "url": "/api/v1/sessions", "body": {"email": "{{login_email}}", "password": "{{login_password}}"}, "save": {"token": "token"}, "what": "a session"}, {"method": "POST", "url": "/api/v1/customers", "headers": {"Authorization": "Bearer {{token}}"}, "body": {"name": "flow-test-customer"}, "what": "the customer"}], "question": "behaves", "proves": ["A1"]}], "logins": [{"where": "Sign-in, http://slot1.localhost:8101/login", "user": "flow-test-member@example.com", "password": "flow-test-Kd82qx", "role": "member of team flow-test-acme", "made_by": "T1"}, {"where": "Sign-in, http://slot1.localhost:8101/login", "user": "admin@example.com", "password": "admin", "role": "admin", "made_by": "seeded"}], "values": [{"label": "Team name", "value": "flow-test-acme", "used_in": ["T1", "T2"]}, {"label": "Invoice customer", "value": "flow-test-customer", "used_in": ["T2"], "fresh": true}]}
+{"report": "test-report", "scenarios": [{"id": "T1", "name": "member reads an invoice", "via": "api", "did": "GET /api/v1/invoices/inv-1 as a member of the team", "expected": "200 with the invoice", "actual": "500 Internal Server Error", "result": "fail", "note": "GET /api/v1/... returned 500: ...", "file": "api/services/invoices/invoice-service.ts", "line": 120, "screenshots": [], "exchanges": [{"kind": "http", "request": "GET /api/v1/invoices/inv-1\nAuthorization: Bearer <token>", "status": 500, "response": "HTTP/1.1 500 Internal Server Error\nContent-Type: application/json\n\n{\"error\": \"internal\"}"}], "steps": [{"name": "read the invoice", "ms": 140}], "states_seen": ["error"], "checks": [{"id": "c1", "what": "a member can read their team's invoice", "result": "fail", "seen": "Reading the invoice as a member failed with a server error", "exchange": 0, "step": 0}], "kind": "change", "parts": ["api/services/invoices/invoice-service.ts::getInvoice"], "question": "rules", "proves": ["A2"]}, {"id": "T2", "name": "admin creates an invoice", "via": "ui", "did": "Invoices page, New invoice, filled customer and amount, Save", "expected": "the new invoice appears in the table", "actual": "it appears, with a success toast", "result": "pass", "screenshots": ["test-shots/T2-1-form.png", "test-shots/T2-2-saved.png"], "steps": [{"name": "open the Invoices page", "ms": 820}, {"name": "save the invoice", "ms": 2410}], "states_seen": ["loading", "success"], "checks": [{"id": "c1", "what": "the new invoice appears in the table", "result": "pass", "seen": "The table showed the new invoice for flow-test-customer at the top", "shot": "test-shots/T2-2-saved.png", "step": 1}, {"id": "c2", "what": "a success toast shows", "result": "pass", "seen": "A toast said Invoice saved", "shot": "test-shots/T2-2-saved.png", "step": 1}], "kind": "change", "main": true, "parts": ["web/invoices/NewInvoice.tsx::save"], "setup": [{"method": "POST", "url": "/api/v1/sessions", "body": {"email": "{{login_email}}", "password": "{{login_password}}"}, "save": {"token": "token"}, "what": "a session"}, {"method": "POST", "url": "/api/v1/customers", "headers": {"Authorization": "Bearer {{token}}"}, "body": {"name": "flow-test-customer"}, "what": "the customer"}], "question": "behaves", "proves": ["A1"]}], "logins": [{"where": "Sign-in, http://slot1.localhost:8101/login", "user": "flow-test-member@example.com", "password": "flow-test-Kd82qx", "role": "member of team flow-test-acme", "made_by": "T1"}, {"where": "Sign-in, http://slot1.localhost:8101/login", "user": "admin@example.com", "password": "admin", "role": "admin", "made_by": "seeded"}], "values": [{"label": "Team name", "value": "flow-test-acme", "used_in": ["T1", "T2"]}, {"label": "Invoice customer", "value": "flow-test-customer", "used_in": ["T2"], "fresh": true}]}
 ```
 
 flow renders this block as `test-report.html`, a page the user skims in a minute, so keep the fields
@@ -442,10 +445,30 @@ short and concrete:
   verify mode, keep the test pass's for scenarios you do not rerun.
 - `steps` and `states_seen`: as "Timings and states" above says (test mode; in verify mode, keep the
   test pass's for scenarios you do not rerun). Both are empty lists for a `suite` scenario.
-- `checks`: each thing the scenario checks, as `{"what", "result", "actual"}`: `what` one short line that can pass or
-  fail on its own ("the invite is saved", "no request is sent to Payments"), `result` `pass` or `fail` (left out on
-  a check still open for the person's step), and `actual` what you saw when the result alone does not say it. The scenario fails when any check fails. Checks the
-  person added to a scenario (your prompt lists them) go in that scenario's `checks` too.
+- `checks`: each thing the scenario checks, a case of its own, as `{"id", "what", "result", "seen", "actual", "input",
+  "shot", "exchange", "step"}`. A reviewer reads each case as a picture with a caption, so:
+  - `what`: what must hold for the change to be right, one short line that can pass or fail on its own ("the invite
+    is saved", "no request is sent to Payments"). Passing shows it works; failing shows it doesn't.
+  - `result`: `pass` or `fail`, left out on a check still open for the person's step. The scenario fails when any
+    check fails.
+  - `seen`: the caption, what a person watching would have seen when it held or failed ("Page 1 showed orders 28 to
+    19, newest first"), by "Every line stands alone" below. The picture carries the rest.
+  - `shot`: the screenshot that shows this check (one of the scenario's `screenshots`); `exchange`: for an API or
+    command-line check, the index in the scenario's `exchanges` of the one that shows it; `step`: the index in its
+    `steps` of the step it happened in. Leave out what does not apply.
+  - `input`: the case's input when it differs from the scenario's ("a term with exactly ten matches").
+  - `actual`: the terse detail, when `seen` does not already say it.
+  - `id`: `c1`, `c2`, ... within the scenario. A check keeps its id on every pass, as scenarios do, and an id is
+    never given to another check.
+  Checks the person added to a scenario (your prompt lists them) go in that scenario's `checks` too.
+- `kind`: `change` for a scenario of what the change does, `existing` for one of existing behaviour it must keep
+  (the impact review's `regression` list and the "Nothing broke" scenarios).
+- `main`: `true` on the one scenario that is the change's main path end to end, the first of step 1; leave it out on
+  the others.
+- `parts`: the keys of the changed parts (your prompt lists them) whose code this scenario's path goes through.
+- `on_base`: for an `existing` scenario that fails, run it once on the base commit when a free slot allows (the
+  throwaway worktree of "Before shots"), and say how it went there, `pass` or `fail`: a failure the base branch
+  does not have is the change's. Leave it out when you did not run it there.
 - `mocks`: the requests the scenario made to the slot's mocks (`flow stack mocks --json` after it), as
   `{"service", "method", "path", "status"}`; leave it out when it made none or the stack has no mocks.
 - `added_by`: `"you"` on a scenario the person added; copy it, with its `proves` and `decisions`.
@@ -547,6 +570,10 @@ plan (the user's own build) or `pr-context.md` (a PR or branch under review).
      version of the change is a starting point: check its entries against the current diff, drop
      the ones that no longer apply, and add what changed since. Never test unrelated features or
      run whole suites.
+   - **Every changed part on a path.** When your prompt lists the change's changed parts (its functions, or files),
+     the scenarios together go through each of them, the way a user or client reaches that code. Where none does,
+     add one. Each scenario names the parts its path went through in `parts`, so the reviewer sees which changed
+     code a recording ran and which none did. A part no scenario can reach is left out, with why in the report.
    - **What each decision says you'd see.** When your prompt lists decisions' expectations
      (`plan:Q1/E1 (test): A name of only spaces says "Organization name is required"`), show each
      one running. Reuse a scenario that already shows it, or add a small X scenario. List the

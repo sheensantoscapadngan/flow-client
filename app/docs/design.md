@@ -3125,6 +3125,34 @@ round's pass (`flow followup`), when the person starts them; Flow's own check of
 - **The person's own tests run everything.** `flow test`, `flow test --again` (Test everything again) and
   `flow review --force` run every test, as before. Test again on one test is `--only`, as before.
 
+### A test's id names one test for good (0.5.0)
+
+Everything that shows a test links to it by its id: a walkthrough row's `scenarios`, a Feel row's `scenario`, a
+confirmed finding's failing test, a show-plan link, a kept result, a recording named `T3.mp4`. A pass that runs
+every test again used to number its list afresh, so a row written against the first pass's `T3` (the paging test)
+showed the second pass's `T3` (the markup test). Now the engine owns what an id means (lib/flowscenarios.py,
+`scenarios.json`):
+
+- **Prevention.** Every test prompt lists the tests the card has, each under its id, and the next free ids: a test
+  that tests the same thing keeps its id, a new one takes the next free id, and an id is never given to another
+  test (the implement-plan skill's "An id names one scenario for good").
+- **Detection.** After each accepted report the engine compares each id with what it meant: the same name, or names
+  and what each did alike enough (lib/flowcarry.py tier b's bars, strict on purpose). Otherwise the id starts a new
+  epoch, from that report's time, and the event log says so (`scenarios`, `renumbered`). The plan's own tests and
+  the person's never change meaning.
+- **Links hold only for the meaning they were made against.** A link counts only when it was made at or after its
+  id's current `since`: a walkthrough part's `written` (when its writer started; a trim, revision or carry keeps
+  it), a confirmation's time (its `scenarios`, else its words, "Test T5"), a show-plan link's `at`, a kept result's
+  `ran_at`, a recording's file time against the pass that gave the id its meaning. A link that fails is dropped: the
+  row shows no test rather than another test's picture. A card from before the registry is seeded from its report;
+  a link older than that holds only when the row's words are about that test (`trusted_link`, rare words).
+- **Cases with key frames** (0.5.0). Each check of a test is a case: what must hold, its result, a caption of what
+  was seen, its input, and the one screenshot (or exchange) that shows it, read through `flowscenarios.cases`.
+  test-report.html shows each case as its picture with its caption. A test also says its `kind` (the change, or
+  existing behaviour it keeps), whether it is the change's `main` path, the changed `parts` its path went through
+  (the prompt lists them from the diff's hunk headers, `changed-parts.json`), and for a failing existing test
+  `on_base`, how it went on the base branch.
+
 **Engine (record track).**
 - `lib/flowrecord.py`: build the three entities with links from the existing sources. Use the ids D2 already
   writes: plan criteria, walkthrough rules, test scenarios, findings by question.

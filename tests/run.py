@@ -9491,8 +9491,24 @@ def renumber_test():
     open(e.repo + "/calc.js", "w").write("a\nB\n")
     e.commit("change")
     open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
-    e.flow("test")
+    caption = "The page showed No numbers yet where the average goes"
+    e.flow("test", env={"FAKE_T2_FIELDS": json.dumps({
+        "screenshots": ["test-shots/T1-1-end.png"], "kind": "existing", "on_base": "pass",
+        "checks": [{"id": "c1", "what": "an empty list shows a hint", "result": "fail", "seen": caption,
+                    "shot": "test-shots/T1-1-end.png", "step": 0},
+                   {"id": "c2", "what": "no error shows", "result": "pass", "shot": "test-shots/never-taken.png"}]})})
     task = glob.glob(e.work + "/*/state.json")[0].rsplit("/", 1)[0]
+    page = open(task + "/test-report.html").read()
+    shown = json.loads(re.search(r'<script type="application/json" id="report-data">(.*?)</script>', page, re.S)
+                       .group(1).replace("<\\/", "</"))
+    t2 = next(sc for sc in shown["scenarios"] if sc["id"] == "T2")
+    check([c["id"] for c in t2["cases"]] == ["c1", "c2"] and t2["cases"][0]["shot"] == "test-shots/T1-1-end.png"
+          and t2["cases"][0]["seen"] == caption and t2["cases"][1]["shot"] is None and t2["kind"] == "existing"
+          and t2["on_base"] == "pass" and "caseItem" in page,
+          "the test page shows each case with the screenshot that shows it and its caption, never a picture it lacks")
+    t1 = next(sc for sc in shown["scenarios"] if sc["id"] == "T1")
+    check([c["id"] for c in t1["cases"]] == ["c0"] and t1["cases"][0]["shot"] == "test-shots/T1-1-end.png",
+          "a scenario with no checks is one case with its first screenshot")
     reg = json.load(open(task + "/scenarios.json"))["items"]
     check(reg["T1"]["name"] == "average" and reg["T2"]["name"] == "empty" and reg["T1"]["epoch"] == 1,
           "the accepted report names each scenario in the card's registry")
@@ -9501,6 +9517,10 @@ def renumber_test():
     check("These scenarios exist on this card" in prompt and "  - T1: average\n" in prompt
           and "  - T2: empty\n" in prompt and "(T3, then on)" in prompt,
           "the next pass is given every scenario under its id, and the next free id")
+    parts = json.load(open(task + "/changed-parts.json"))["parts"]
+    check("The changed parts of the code" in prompt and "  - calc.js (calc.js lines 2)" in prompt
+          and parts[0] == {"key": "calc.js", "file": "calc.js", "function": None, "lines": [[2, 2]]},
+          "the pass is aimed at the changed parts, kept for the record")
     reg = json.load(open(task + "/scenarios.json"))["items"]
     events = [json.loads(l) for l in open(task + "/events.jsonl")]
     check(reg["T1"]["name"] == "empty" and reg["T1"]["epoch"] == 2 and reg["T2"]["epoch"] == 2

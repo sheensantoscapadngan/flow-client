@@ -117,6 +117,89 @@ def exchanges(sc):
     return out
 
 
+def _kept_exchanges(sc):
+    """The indexes in a scenario's own `exchanges` list of the ones exchanges() keeps, in its order."""
+    raw = (sc.get("exchanges") if isinstance(sc, dict) else None) or []
+    kept = [i for i, x in enumerate(raw) if isinstance(x, dict) and isinstance(x.get("request"), str)
+            and x["request"].strip()] if isinstance(raw, list) else []
+    return kept[:EXCHANGES_MAX]
+
+
+# A case's id within its scenario: c1, c2, ... (c0 is the one Flow makes for a scenario that lists no checks).
+CASE_ID = re.compile(r"^c\d{1,3}$")
+CASE_TEXT = 600
+CASE_RESULTS = ("pass", "fail")
+
+
+def _index(value, size):
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < size else None
+
+
+def cases(sc, poster=None):
+    """A test scenario's cases, each one thing it checked and the picture that shows it: [{id, what, result?, seen,
+    actual, input, shot, exchange, step}]. From its `checks`, as the test pass wrote them (implement-plan's
+    test-report.md): `shot` only when it is one of the scenario's own screenshots, `exchange` an index into
+    exchanges() and `step` into its `steps` only when in range; anything else is dropped, never guessed. A check
+    with no id, or one another check already took, gets the first free one. `result` is left out while a check is
+    open for the person's step. A scenario that lists no checks (an older report, a suite) is one case, `c0`, from
+    its expected and seen outcomes and its result, with its first screenshot as its frame, else `poster` (the
+    video's first frame, task-relative)."""
+    if not isinstance(sc, dict):
+        return []
+    shots = [p for p in sc.get("screenshots") or [] if isinstance(p, str)] \
+        if isinstance(sc.get("screenshots"), list) else []
+    kept = _kept_exchanges(sc)
+    steps = sc.get("steps") if isinstance(sc.get("steps"), list) else []
+    checks = [c for c in sc.get("checks") or [] if isinstance(c, dict) and _text(c.get("what"))] \
+        if isinstance(sc.get("checks"), list) else []
+    text = lambda v: _text(v, CASE_TEXT) or None  # noqa: E731
+    if not checks:
+        result = sc.get("result") if sc.get("result") in CASE_RESULTS else None
+        case = {"id": "c0", "what": text(sc.get("expected")) or text(sc.get("name")) or "",
+                "seen": text(sc.get("seen")) or text(sc.get("actual")), "actual": text(sc.get("actual")),
+                "input": None, "shot": shots[0] if shots else poster, "exchange": 0 if kept else None, "step": None}
+        return [dict(case, result=result) if result else case]
+    taken = {c["id"] for c in checks if isinstance(c.get("id"), str) and CASE_ID.match(c["id"])}
+    used, out = set(), []
+    for c in checks:
+        cid = c.get("id") if isinstance(c.get("id"), str) and CASE_ID.match(c["id"]) and c["id"] not in used else None
+        if cid is None:
+            n = 1
+            while "c%d" % n in taken or "c%d" % n in used:
+                n += 1
+            cid = "c%d" % n
+        used.add(cid)
+        exchange = _index(c.get("exchange"), len((sc.get("exchanges") or []) if isinstance(sc.get("exchanges"), list)
+                                                 else []))
+        case = {"id": cid, "what": _text(c.get("what"), CASE_TEXT), "seen": text(c.get("seen")),
+                "actual": text(c.get("actual")), "input": text(c.get("input")),
+                "shot": c["shot"] if isinstance(c.get("shot"), str) and c["shot"] in shots else None,
+                "exchange": kept.index(exchange) if exchange in kept else None,
+                "step": _index(c.get("step"), len(steps))}
+        out.append(dict(case, result=c["result"]) if c.get("result") in CASE_RESULTS else case)
+    return out
+
+
+def scenario_facts(sc):
+    """What a test scenario says about itself, beside its cases, as the report gives it: `kind` ("change": what the
+    change does, or "existing": behaviour it must keep), `main` (true on the one scenario that is the change's main
+    path end to end), `parts` (the keys of the changed parts its path was aimed at, changed_parts) and `on_base`
+    (how it went on the base branch, when the pass ran it there too: "pass" makes a failure a regression). Anything
+    malformed is left out."""
+    if not isinstance(sc, dict):
+        return {}
+    out = {}
+    if sc.get("kind") in SCENARIO_KINDS:
+        out["kind"] = sc["kind"]
+    if sc.get("main") is True:
+        out["main"] = True
+    if isinstance(sc.get("parts"), list):
+        out["parts"] = list(dict.fromkeys(p.strip() for p in sc["parts"] if isinstance(p, str) and p.strip()))
+    if sc.get("on_base") in CASE_RESULTS:
+        out["on_base"] = sc["on_base"]
+    return out
+
+
 def your_step(sc):
     """Whether a scenario of a test pass waits on the person: `needs-you`, or `untestable` on one that proves a
     behaviour (an older pass gave up on it, and a blocked test is never a dead end: it becomes their step), unless the
@@ -1198,3 +1281,118 @@ def registry_lines(task_dir):
         e = items[sid]
         lines.append("  - %s: %s%s" % (sid, e.get("name") or "(no name)", " (retired)" if e.get("retired") else ""))
     return lines
+
+
+# ------------------------------------------------------------------------------------------------ changed parts
+
+# What a test pass aims at: the parts of the code the change touched, each a function (or a file, where git names no
+# function), from the hunk headers of `git diff -U0 <base>` ("@@ -85,3 +85,4 @@ function searchOrders"). The pass is
+# asked to take every part on at least one scenario's path and to say which parts each scenario went through
+# (`parts`). That is its claim, "aimed", never measured. Kept in the task folder (PARTS) for the record to read.
+PARTS = "changed-parts.json"
+PARTS_MAX = 60
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@ ?(.*)$")
+FUNCTION_NAME = (
+    re.compile(r"\b(?:function\*?|def|func|fn|sub|class|interface|struct|enum|trait|module|impl)\s+(?:\([^)]*\)\s*)?"
+               r"([A-Za-z_$][\w$]*)"),
+    re.compile(r"([A-Za-z_$][\w$.]*)\s*[:=]\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)"),
+    re.compile(r"^\s*(?:(?:public|private|protected|internal|static|async|export|default|override|final|virtual|"
+               r"abstract|const|unsafe|pub(?:\([^)]*\))?)\s+)*(?:[\w<>\[\],.?*&]+\s+)?([A-Za-z_$][\w$]*)\s*\("))
+CONTROL = frozenset(("if", "for", "while", "switch", "catch", "return", "else", "do", "try", "with", "elif", "when"))
+
+
+def function_name(header):
+    """The name of the function a hunk header's context line names ("export async function searchOrders(q) {" is
+    searchOrders), else None."""
+    text = str(header or "").strip()
+    for pattern in FUNCTION_NAME:
+        m = pattern.search(text)
+        if m and m.group(1) not in CONTROL:
+            return m.group(1)
+    return None
+
+
+def diff_parts(diff, skip=()):
+    """The changed parts in the text of `git diff -U0`: [{key, file, function, lines: [[first, last], ...]}], in the
+    diff's order, one per function (key "<file>::<function>") or per file where git names none (key "<file>"). Files
+    in `skip` (generated files, tests and docs: the manifest's) and deleted files are left out; so are hunks that only
+    remove lines at the top of a file. At most PARTS_MAX, the rest of a file's parts folded into the file."""
+    parts, order, path = {}, [], None
+    skip = set(skip or ())
+    for line in str(diff or "").splitlines():
+        if line.startswith("diff --git "):
+            path = None
+        elif line.startswith("+++ "):
+            name = line[4:].strip()
+            path = None if name == "/dev/null" else re.sub(r"^b/", "", name)
+            if path in skip:
+                path = None
+        elif path and line.startswith("@@"):
+            m = HUNK.match(line)
+            if not m:
+                continue
+            first, count = int(m.group(1)), int(m.group(2)) if m.group(2) is not None else 1
+            if count == 0 and first == 0:
+                continue
+            span = [first, first + count - 1] if count else [first, first]
+            name = function_name(m.group(3))
+            key = "%s::%s" % (path, name) if name else path
+            if key not in parts:
+                parts[key] = {"key": key, "file": path, "function": name, "lines": []}
+                order.append(key)
+            parts[key]["lines"].append(span)
+    out = [parts[k] for k in order]
+    if len(out) > PARTS_MAX:
+        folded = {}
+        for p in out:
+            f = folded.setdefault(p["file"], {"key": p["file"], "file": p["file"], "function": None, "lines": []})
+            f["lines"] += p["lines"]
+        out = list(folded.values())[:PARTS_MAX]
+    return out
+
+
+def changed_parts(worktree, base, skip=(), paths=()):
+    """The changed parts of the worktree's code since `base` (diff_parts over `git diff -U0 <base>`), or [] when git
+    cannot say. `paths` narrows the diff to those paths."""
+    import subprocess
+    try:
+        diff = subprocess.run(["git", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", str(base), "--"]
+                              + list(paths), cwd=str(worktree), capture_output=True, text=True, errors="replace",
+                              timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return diff_parts(diff.stdout, skip) if diff.returncode == 0 else []
+
+
+def save_parts(task_dir, parts, code=None):
+    """Keeps the parts a test pass was aimed at (PARTS), with the code they were read from."""
+    path = Path(task_dir) / PARTS
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"v": 1, "at": now(), "code": code, "parts": parts}, indent=1) + "\n")
+    os.replace(str(tmp), str(path))
+
+
+def parts_of(task_dir):
+    """The changed parts the last test pass was aimed at, as save_parts kept them: {"at", "code", "parts"}, or None
+    before any. Reads a file only."""
+    try:
+        data = json.loads((Path(task_dir) / PARTS).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("parts"), list):
+        return None
+    return {"at": data.get("at"), "code": data.get("code"),
+            "parts": [p for p in data["parts"] if isinstance(p, dict) and isinstance(p.get("key"), str)]}
+
+
+def parts_lines(parts):
+    """The test pass's lines that aim it at the changed parts: each part by its key, where it is, and what to do."""
+    if not parts:
+        return []
+    where = lambda p: "%s lines %s" % (p["file"], ", ".join(  # noqa: E731
+        "%d" % a if a == b else "%d-%d" % (a, b) for a, b in p["lines"][:6]))
+    return ["- The changed parts of the code, each a function, or a file where git names none: take every part on "
+            "at least one scenario's path, the way a user or client reaches it, adding a scenario where none does "
+            "(the next free id), and give each scenario `parts`, the keys of the parts its path went through. A "
+            "part no scenario can reach stays out of every `parts`; say in the report why:"] + [
+        "  - %s (%s)" % (p["key"], where(p)) for p in parts]

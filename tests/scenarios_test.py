@@ -867,9 +867,100 @@ def registry_test():
     check(kept.get("seeded") and kept["since"] == "2026-12-19T10:00:00", "the seed's identities carry into the file")
 
 
+def cases_test():
+    print("== scenarios: each check is a case with the picture that shows it, and only a picture the scenario has")
+    sc = {"id": "T1", "name": "Search shows ten orders at a time", "result": "fail",
+          "screenshots": ["test-shots/T1-1-page1.png", "test-shots/T1-2-page2.png"],
+          "steps": [{"name": "search", "ms": 300}, {"name": "next page", "ms": 200}],
+          "exchanges": ["junk", {"request": "GET /orders/search?q=lamp&page=2", "status": 200, "response": "[]"}],
+          "checks": [{"id": "c1", "what": "page 1 shows the ten newest orders", "result": "pass",
+                      "seen": "Page 1 showed orders 28 to 19, newest first", "shot": "test-shots/T1-1-page1.png",
+                      "step": 0, "input": "a term with exactly ten matches"},
+                     {"id": "c1", "what": "page 2 is empty", "result": "fail", "shot": "test-shots/elsewhere.png",
+                      "exchange": 1, "step": 9},
+                     {"what": "Older is hidden", "shot": "../../secret.png", "exchange": 0},
+                     {"id": "c9", "what": "   "}, "junk"],
+          "kind": "change", "main": True, "parts": ["src/db.js::searchOrders", "", 3], "on_base": "maybe"}
+    got = fs.cases(sc)
+    check([c["id"] for c in got] == ["c1", "c2", "c3"], "each check is a case; an id taken twice or missing gets the next free one")
+    check(got[0] == {"id": "c1", "what": "page 1 shows the ten newest orders", "result": "pass",
+                     "seen": "Page 1 showed orders 28 to 19, newest first", "actual": None,
+                     "input": "a term with exactly ten matches", "shot": "test-shots/T1-1-page1.png", "exchange": None,
+                     "step": 0}, "a case keeps its caption, input, frame and step")
+    check(got[1]["shot"] is None and got[1]["exchange"] == 0 and got[1]["step"] is None and got[1]["result"] == "fail",
+          "a frame the scenario does not have, or a step out of range, is dropped; an exchange points into the shown ones")
+    check(got[2]["shot"] is None and got[2]["exchange"] is None and "result" not in got[2],
+          "a path outside the scenario's pictures and a malformed exchange are never shown; an open check has no result")
+    old = {"id": "X1", "name": "export", "expected": "a file downloads", "seen": "A file named orders.csv downloaded",
+           "actual": "200, orders.csv", "result": "pass", "screenshots": ["test-shots/X1-1-done.png"]}
+    check(fs.cases(old) == [{"id": "c0", "what": "a file downloads", "seen": "A file named orders.csv downloaded",
+                             "actual": "200, orders.csv", "input": None, "shot": "test-shots/X1-1-done.png",
+                             "exchange": None, "step": None, "result": "pass"}]
+          and fs.cases(dict(old, screenshots=[]), poster="test-videos/X1.jpg")[0]["shot"] == "test-videos/X1.jpg"
+          and "result" not in fs.cases(dict(old, result="needs-you"))[0],
+          "an older report's scenario is one case, c0, with its first screenshot or the video's poster as its frame")
+    check(fs.scenario_facts(sc) == {"kind": "change", "main": True, "parts": ["src/db.js::searchOrders"]}
+          and fs.scenario_facts({"kind": "other", "main": "yes", "on_base": "pass"}) == {"on_base": "pass"},
+          "kind, main, parts and how it went on the base branch are kept only when well formed")
+
+
+PARTS_DIFF = """diff --git a/src/db.js b/src/db.js
+index 1111111..2222222 100644
+--- a/src/db.js
++++ b/src/db.js
+@@ -85,3 +85,4 @@ export async function searchOrders(q, page) {
+@@ -102 +103 @@ export async function searchOrders(q, page) {
+@@ -140,0 +142,6 @@ function pageOf(n) {
+diff --git a/src/views/Heading.jsx b/src/views/Heading.jsx
+--- a/src/views/Heading.jsx
++++ b/src/views/Heading.jsx
+@@ -12 +12 @@
+diff --git a/src/old.js b/src/old.js
+deleted file mode 100644
+--- a/src/old.js
++++ /dev/null
+@@ -1,20 +0,0 @@ function gone() {
+diff --git a/tests/db.test.js b/tests/db.test.js
+--- a/tests/db.test.js
++++ b/tests/db.test.js
+@@ -5,0 +6,9 @@ describe("search", () => {
+diff --git a/src/top.js b/src/top.js
+--- a/src/top.js
++++ b/src/top.js
+@@ -1,2 +0,0 @@
+"""
+
+
+def parts_test():
+    print("== scenarios: the changed parts a test pass is aimed at, from the diff's hunk headers")
+    parts = fs.diff_parts(PARTS_DIFF, skip={"tests/db.test.js"})
+    check([p["key"] for p in parts] == ["src/db.js::searchOrders", "src/db.js::pageOf", "src/views/Heading.jsx"],
+          "one part per function git names, one per file where it names none; tests, deleted files and pure "
+          "deletions at the top are left out")
+    check(parts[0]["lines"] == [[85, 88], [103, 103]] and parts[1]["lines"] == [[142, 147]]
+          and parts[0]["function"] == "searchOrders" and parts[2]["function"] is None,
+          "each part keeps the lines it changed, hunk by hunk")
+    d = os.path.join(rt.TMP, "scenarios-parts")
+    os.makedirs(d)
+    check(fs.parts_of(d) is None, "before a pass is aimed, there are no parts")
+    fs.save_parts(d, parts, "abc123")
+    kept = fs.parts_of(d)
+    lines = fs.parts_lines(parts)
+    check(kept["code"] == "abc123" and [p["key"] for p in kept["parts"]] == [p["key"] for p in parts]
+          and "give each scenario `parts`" in lines[0] and lines[1] == "  - src/db.js::searchOrders (src/db.js lines "
+          "85-88, 103)", "the parts are kept for the record and listed for the pass, each by its key and lines")
+    many = "".join("diff --git a/f%d.js b/f%d.js\n+++ b/f%d.js\n@@ -1 +1 @@ function a%d() {\n@@ -9 +9 @@ function b%d() {\n"
+                   % ((i,) * 5) for i in range(40))
+    check(len(fs.diff_parts(many)) == 40 and fs.diff_parts(many)[0] == {"key": "f0.js", "file": "f0.js",
+                                                                      "function": None, "lines": [[1, 1], [9, 9]]},
+          "more parts than a pass can aim at fold into their files")
+
+
 def main():
     try:
         registry_test()
+        cases_test()
+        parts_test()
         exchanges_test()
         unit_test()
         tried_test()
