@@ -13492,6 +13492,7 @@ def replay_broke_test():
         e.flow("run")
     task = "TEST-92"
     folder = os.path.join(e.work, task)
+    background_done(folder)
     cache = os.path.join(e.count, "cache")
     browser_dir = os.path.join(cache, "agent-browser")
     stand = ReplayStandIn()
@@ -14032,6 +14033,7 @@ def in_process_status_test():
     e.commit("their change")
     e.flow("review", "--no-triage", "--no-test")
     review = os.path.join(e.work, "review-review-me")
+    background_done(review)
     elsewhere = os.path.realpath(TMP)
     with flow_in_process(e, "flow_in_process_status") as flow:
         reads = flow.EngineReads()
@@ -14081,6 +14083,7 @@ def in_process_status_test():
         e.flow("plan", env={"FAKE_PLAN_ANSWER": "yes"})
         e.flow("approve", "--no-run")
         e.flow("run", env={"FAKE_AUTOFIX": "none"})
+        background_done(planning)
         mine, changed = compare("a built card", planning, e.repo)
         check(mine["stages"] and not changed, "a built card: its second read wrote nothing (%s)" % changed[:5])
         # Four threads at once read the same status: reads inside the service run side by side.
@@ -14303,8 +14306,31 @@ def kept_status_test():
             after.owner.close()
 
 
+def background_done(folder, limit=120):
+    """Wait until the background pass a command left on the card (`flow record --plain`, started once the walkthrough
+    is written or a test pass ends) has finished, so a check that a read writes or starts nothing measures the read,
+    not that pass. Its log gets its last line only as it exits."""
+    logs, deadline = os.path.join(folder, "logs"), time.time() + limit
+
+    def running():
+        try:
+            names = [n for n in os.listdir(logs) if n.startswith("record-plain-")]
+        except OSError:
+            return []
+        out = []
+        for n in names:
+            text = open(os.path.join(logs, n), errors="replace").read()
+            if not any(mark in text for mark in ("Put ", "Traceback", "\nflow: ")):
+                out.append(n)
+        return out
+    while running() and time.time() < deadline:
+        time.sleep(0.1)
+    check(not running(), "the card's background pass finished (%s)" % running())
+
+
 def built_card(name, ticket):
-    """An Env with a build card planned, approved and built by the stand-in agents."""
+    """An Env with a build card planned, approved and built by the stand-in agents, the background pass its run left
+    finished."""
     e = Env(name)
     e.git("init", "-q", "-b", "main")
     open(e.repo + "/orders.js", "w").write("".join("line %d\n" % i for i in range(1, 21)))
@@ -14314,6 +14340,7 @@ def built_card(name, ticket):
     e.flow("plan", ticket, env={"FAKE_PLAN_ANSWER": "yes"})
     e.flow("approve", "--no-run")
     e.flow("run", env={"FAKE_AUTOFIX": "none"})
+    background_done(os.path.join(e.work, ticket))
     return e
 
 
