@@ -9899,6 +9899,15 @@ def agents_test():
               "every review, the gate and the confirmation run on Gemini, and their reports are read from its stream")
         check(e.n("codex-agent") == len(steps) and "simplicity-gate" not in steps,
               "no review runs on Codex once Code review is set to another tool")
+        used = [json.loads(l) for l in open(os.path.join(task, "usage.jsonl"))]
+        machine = [json.loads(l) for l in open(os.path.join(e.work, "usage.jsonl"))]
+        impl_used = [u for u in used if u["label"] == "implement"]
+        check(impl_used and impl_used[0]["tool"] == "codex" and impl_used[0]["model"] == "gpt-stand-in"
+              and impl_used[0]["effort"] == "high" and impl_used[0]["role"] == "build" and impl_used[0]["tokens"] == 2
+              and impl_used[0]["card"] == "TEST-80" and all(u in machine for u in used)
+              and not [u for u in used if u["tool"] == "gemini"],
+              "each run that reported what it used is recorded on the card and the machine, with its tool, model and "
+              "effort; the Gemini stand-in reports no counts, so its runs record nothing")
 
     print("== runners: a conversation in the app on Codex, and it stays there")
     e = Env("runners-turn")
@@ -9940,11 +9949,13 @@ def agents_test():
         code, view = api.route("GET", "/api/machine/models", {}, None)
         rows = {x["id"]: x for x in view["roles"]}
         tools = {x["id"]: x for x in view["tools"]}
-        check(code == 200 and list(rows) == ["default", "build", "plan_review", "code_review", "writeups"]
+        check(code == 200 and list(rows) == ["default", "build", "testing", "plan_review", "code_review", "writeups"]
               and rows["code_review"]["mixed"] == ["claude", "codex"] and rows["build"]["set"] is None
               and rows["plan_review"]["effective"]["model"] == "fable" and tools["claude"]["signed_in"]
-              and tools["gemini"]["installed"] and not tools["gemini"]["signed_in"] and view["used"] == ["claude", "codex"],
-              "GET /api/machine/models: five roles as Flow runs them today, Flow's mix for code review, and each tool's state")
+              and tools["gemini"]["installed"] and not tools["gemini"]["signed_in"] and view["used"] == ["claude", "codex"]
+              and rows["build"]["week"]["tokens"] >= 2 and rows["plan_review"]["week"] is None,
+              "GET /api/machine/models: six roles as Flow runs them today, Flow's mix for code review, each tool's "
+              "state, and what each role used here this week (the planning turns on Codex)")
         code, view = api.route("POST", "/api/machine/models", {}, {"roles": {"writeups": {"runner": "claude",
                                                                                          "model": "claude-sonnet-5-5"}},
                                                                      "tools": ["claude"]})

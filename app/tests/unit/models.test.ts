@@ -1,16 +1,17 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { changed, MIX, patchFor, preChecked, roleRow, specWords, toolLine, toolOptions, type ModelsView } from '@shared/models'
+import { changed, MIX, patchFor, preChecked, roleRow, specWords, toolLine, toolOptions, wholeModels, type ModelsView } from '@shared/models'
 
 // The engine's own answer (lib/flowrunners.py view()) for a Mac with Claude Code and Codex set up, Gemini not installed.
 const engine = (): ModelsView => JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'models.json'), 'utf8'))
-const row = (v: ModelsView, id: string) => roleRow(v.roles.find((r) => r.id === id)!, v)
+const role = (v: ModelsView, id: string) => v.roles.find((r) => r.id === id)!
+const row = (v: ModelsView, id: string) => roleRow(role(v, id), v)
 
 describe('the Models section (design.md section 33)', () => {
-  it("shows the engine's five roles in its order, each with what runs in its own fields, chosen or not", () => {
+  it("shows the engine's six roles in its order, each with what runs in its own fields, chosen or not", () => {
     const v = engine()
-    expect(v.roles.map((r) => r.label)).toEqual(['Default', 'Building', 'Plan review', 'Code review', 'Write-ups'])
+    expect(v.roles.map((r) => r.label)).toEqual(['Default', 'Building', 'Testing', 'Plan review', 'Code review', 'Write-ups'])
     // Flow's choice shows as what runs: the settings Flow had before roles give Plan review and Write-ups theirs.
     expect(row(v, 'plan_review')).toMatchObject({ tool: 'claude', model: 'fable', effort: '', chosen: null })
     expect(row(v, 'writeups')).toMatchObject({ tool: 'claude', model: 'sonnet', effort: 'xhigh', chosen: null })
@@ -26,10 +27,10 @@ describe('the Models section (design.md section 33)', () => {
     expect(changed(plan, 'effort', 'high', v)).toEqual({ runner: 'claude', model: 'fable', effort: 'high' })
     expect(changed(plan, 'model', 'claude-fable-5-2', v)).toEqual({ runner: 'claude', model: 'claude-fable-5-2', effort: null })
     expect(changed(row(v, 'code_review'), 'tool', MIX, v)).toBeNull()
-    v.roles[1].set = { runner: 'codex', model: 'gpt-5.5', effort: null }
+    role(v, 'build').set = { runner: 'codex', model: 'gpt-5.5', effort: null }
     expect(row(v, 'build')).toMatchObject({ tool: 'codex', model: 'gpt-5.5', chosen: 'codex' })
-    v.roles[3].set = { runner: 'codex', model: null, effort: null }
-    v.roles[3].mixed = null
+    role(v, 'code_review').set = { runner: 'codex', model: null, effort: null }
+    role(v, 'code_review').mixed = null
     expect(row(v, 'code_review')).toMatchObject({ tool: 'codex', mix: 'Claude Code and Codex', chosen: 'codex' })
   })
   it('recommends only what differs, with the reason, and Use recommended sets exactly that', () => {
@@ -41,7 +42,7 @@ describe('the Models section (design.md section 33)', () => {
     expect(row(v, 'plan_review').recommend!.words).toBe('Claude Code · claude-fable-5-2')
     expect(row(v, 'writeups').recommend!.words).toBe('Claude Code · claude-sonnet-5-5')
     expect(row(v, 'code_review').recommend!.spec.runner).toBe('codex')
-    v.roles[1].set = { runner: 'claude', model: 'claude-opus-5-5', effort: 'high' }
+    role(v, 'build').set = { runner: 'claude', model: 'claude-opus-5-5', effort: 'high' }
     expect(row(v, 'build').recommend).toBeNull()
   })
   it('offers only the tools set up on the machine, and says where the others are missing', () => {
@@ -51,14 +52,14 @@ describe('the Models section (design.md section 33)', () => {
       { value: 'codex', label: 'Codex', disabled: false },
       { value: 'gemini', label: 'Gemini CLI (not set up)', disabled: true }
     ])
-    v.roles[1].set = { runner: 'gemini', model: null, effort: null }
+    role(v, 'build').set = { runner: 'gemini', model: null, effort: null }
     expect(row(v, 'build').notSetUp).toBe('gemini')
     expect(row(v, 'default').notSetUp).toBeNull()
     expect(toolOptions(v, row(v, 'code_review'))[0]).toEqual({ value: MIX, label: 'Claude Code and Codex', disabled: false })
   })
   it("a chosen tool's efforts and model suggestions; another tool keeps none of the old one's model or effort", () => {
     const v = engine()
-    v.roles[1].set = { runner: 'codex', model: 'gpt-5.5', effort: 'xhigh' }
+    role(v, 'build').set = { runner: 'codex', model: 'gpt-5.5', effort: 'xhigh' }
     const r = row(v, 'build')
     expect(r.efforts).toEqual(['low', 'medium', 'high', 'xhigh'])
     expect(r.warnings.join(' ')).toMatch(/Codex can't hold a session in Terminal .* those steps run on Claude/)
@@ -66,9 +67,9 @@ describe('the Models section (design.md section 33)', () => {
     expect(changed(r, 'model', ' gpt-5.5-codex ', v)).toEqual({ runner: 'codex', model: 'gpt-5.5-codex', effort: 'xhigh' })
     expect(changed(r, 'effort', '', v)).toEqual({ runner: 'codex', model: 'gpt-5.5', effort: null })
     expect(changed(r, 'tool', MIX, v)).toBeNull()
-    v.roles[1].set = { runner: 'claude', model: null, effort: null }
+    role(v, 'build').set = { runner: 'claude', model: null, effort: null }
     expect(row(v, 'build').suggestions).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'])
-    v.roles[1].set = { runner: 'gemini', model: null, effort: null }
+    role(v, 'build').set = { runner: 'gemini', model: null, effort: null }
     expect(row(v, 'build').efforts).toEqual([])
   })
   it('a role on a tool the machine does not use adds that tool, so its checks ask for it', () => {
@@ -92,6 +93,34 @@ describe('the Models section (design.md section 33)', () => {
     expect(preChecked({ codex: { installed: true, signed_in: true }, gemini: { installed: true, signed_in: false } })).toEqual(['codex'])
     expect(preChecked({ claude: { installed: false, signed_in: false } })).toEqual(['claude', 'codex'])
     expect(preChecked(undefined)).toEqual(['claude', 'codex'])
+  })
+  it('Testing unset shows what runs as Building is set, and offers medium effort only as Use recommended', () => {
+    const v = engine()
+    role(v, 'build').set = { runner: 'claude', model: null, effort: null }
+    // The engine resolves an unset Testing as Building (lib/flowrunners.py `follows`).
+    role(v, 'testing').effective = { runner: 'claude', model: null, effort: null, source: 'follows' }
+    const t = row(v, 'testing')
+    expect(t).toMatchObject({ tool: 'claude', model: '', effort: '', chosen: null })
+    expect(t.recommend).toMatchObject({ words: 'Claude Code · claude-opus-5-5 · medium', spec: { runner: 'claude', model: 'claude-opus-5-5', effort: 'medium' } })
+    expect(t.recommend!.tip).toMatch(/medium effort is enough and costs less; put it back to high if its verdicts look wrong/)
+    expect(patchFor(v, 'testing', t.recommend!.spec)).toEqual({ roles: { testing: { runner: 'claude', model: 'claude-opus-5-5', effort: 'medium' } } })
+  })
+  it("says each role's last 7 days here, so its effort can be judged; nothing for a role that ran nothing", () => {
+    const v = engine()
+    expect(row(v, 'testing').week).toBe('Last 7 days: 4.1M tokens, about $11.20')
+    expect(row(v, 'code_review').week).toBe('Last 7 days: 5.9M tokens, at least $7.80')
+    role(v, 'testing').week = null
+    expect(row(v, 'testing').week).toBeNull()
+    delete role(v, 'writeups').week
+    expect(row(v, 'writeups').week).toBeNull()
+  })
+  it('gives another machine every role it has: an older Flow gets no Testing, which it would refuse', () => {
+    const v = engine()
+    role(v, 'testing').set = { runner: 'claude', model: 'claude-opus-5-5', effort: 'medium' }
+    expect(Object.keys(wholeModels(v).roles!)).toEqual(['default', 'build', 'testing', 'plan_review', 'code_review', 'writeups'])
+    expect(Object.keys(wholeModels(v, 26).roles!)).toContain('testing')
+    expect(Object.keys(wholeModels(v, 25).roles!)).toEqual(['default', 'build', 'plan_review', 'code_review', 'writeups'])
+    expect(wholeModels(v, null).roles!.testing).toEqual({ runner: 'claude', model: 'claude-opus-5-5', effort: 'medium' })
   })
   it('words a setting as a person reads it', () => {
     expect(specWords({ runner: 'codex', model: null, effort: 'high' }, engine())).toBe('Codex · its default model · high')

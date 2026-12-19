@@ -802,7 +802,10 @@ def bundled(root):
 # notice, each a Was and a Now with `was_from` and the rows that show it, and each row's `shifts`;
 # app/docs/shapes-page.md),
 # and terminal recordings (`flow rec`, lib/flowcast.py): an exchange that names a recording carries `cast`, the
-# evidence page has frames of kind `cast` and each observation `base_cast`, and test-casts/*.cast are served.
+# evidence page has frames of kind `cast` and each observation `base_cast`, and test-casts/*.cast are served. Also in
+# 26: What this card used (GET /api/tasks/<task>/usage, lib/flowusage.py card_view), and the Models page's Testing role
+# with each role's `week` (what it used over the last 7 days); an older Flow has neither role, which Settings then
+# leaves out of what it gives that machine (shared/models.ts wholeModels).
 API_LEVEL = 26
 
 

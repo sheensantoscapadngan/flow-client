@@ -27,18 +27,19 @@ import { THIS_MACHINE } from '../os'
 const FIELD = 'rounded-md border border-border bg-bg px-2.5 py-1.5 text-[13px] text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60'
 
 /** The other machines a setting goes to: linked, answering, and running a Flow the app can talk to. */
-export function otherMachines(list: MachineEntry[] | undefined): { id: string; name: string }[] {
-  return (list ?? []).filter((m) => !m.this && m.reachable && m.capacity).map((m) => ({ id: m.id, name: m.name }))
+export function otherMachines(list: MachineEntry[] | undefined): { id: string; name: string; api?: number }[] {
+  return (list ?? []).filter((m) => !m.this && m.reachable && m.capacity)
+    .map((m) => ({ id: m.id, name: m.name, ...(typeof m.flow?.api === 'number' ? { api: m.flow.api } : {}) }))
 }
 
 /** Gives every other machine This Mac's whole setting: Models and Review lanes, as they are. Returns the machines that
  * didn't take it, with why. */
-export async function giveEveryMachine(others: { id: string; name: string }[], what: { models?: ModelsView; lanes?: LanesView; testing?: TestingSettings }) {
+export async function giveEveryMachine(others: { id: string; name: string; api?: number }[], what: { models?: ModelsView; lanes?: LanesView; testing?: TestingSettings }) {
   const failed: { name: string; error: string }[] = []
   await Promise.all(others.map(async (m) => {
     const errors: string[] = []
     if (what.models) {
-      const r = await flow().setModels(m.id, wholeModels(what.models))
+      const r = await flow().setModels(m.id, wholeModels(what.models, m.api))
       if (!r.ok) errors.push(r.error ?? 'Models were not saved.')
     }
     if (what.lanes) {

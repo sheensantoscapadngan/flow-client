@@ -708,6 +708,8 @@ app.whenReady().then(() => {
   // Deleting a card (design.md section 23): what it removes, for the confirm (null from an engine without the route),
   // then the delete itself, only once the person confirmed.
   ipcMain.handle('card-delete-check', async (_e, name: string) => result(async () => (await ds()).deleteCheck?.(name) ?? null))
+  // What this card used (design.md section 33): null from an engine without the route.
+  ipcMain.handle('card-usage', async (_e, name: string) => result(async () => (await ds()).usage?.(name) ?? null))
   ipcMain.handle('card-delete', (e, id: string, name: string, force: boolean) =>
     streamed(e.sender, id, async (onLine) => {
       const d = await ds()

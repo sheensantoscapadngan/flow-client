@@ -2,6 +2,7 @@
 // `flow models --json` there (GET /api/machine/models). The roles, their words and what "Use recommended" picks all
 // come from the engine's one table (lib/flowrunners.py ROLES); this file only turns them into what each row shows and
 // what a change sends back. Pure, for the tests.
+import { weekWords, type UsageSum } from './usage'
 
 export type ToolId = 'claude' | 'codex' | 'gemini'
 
@@ -29,6 +30,9 @@ export interface ModelsRole {
   recommended: ModelSpec | null
   /** Per tool: what it can't do for this role's steps, in plain lines. */
   warnings: Partial<Record<ToolId, string[]>>
+  /** What it used on this machine over the last 7 days (lib/flowusage.py), null when it ran nothing; an older Flow
+   * leaves it out. */
+  week?: UsageSum | null
 }
 
 export interface ModelsTool {
@@ -51,10 +55,18 @@ export interface ModelsView {
   used_set?: boolean
 }
 
+/** The roles a Flow before this API level (lib/flowops.py API_LEVEL) doesn't have: it refuses a setting naming one. */
+export const ROLE_SINCE: Record<string, number> = { testing: 26 }
+
 /** The whole setting as this view has it, for another machine to take as it is: every role (null where Flow
- * chooses) and, when chosen here, the tools used. */
-export function wholeModels(view: ModelsView): ModelsPatch {
-  return { roles: Object.fromEntries(view.roles.map((r) => [r.id, r.set])), ...(view.used_set ? { tools: view.used } : {}) }
+ * chooses) and, when chosen here, the tools used. `api`: that machine's level, when known; the roles it doesn't have
+ * yet are left out (its own steps for them keep running as they did there). */
+export function wholeModels(view: ModelsView, api?: number | null): ModelsPatch {
+  const knows = (id: string) => typeof api !== 'number' || api >= (ROLE_SINCE[id] ?? 0)
+  return {
+    roles: Object.fromEntries(view.roles.filter((r) => knows(r.id)).map((r) => [r.id, r.set])),
+    ...(view.used_set ? { tools: view.used } : {})
+  }
 }
 
 /** A change from the page: roles to set (null puts one back to Flow's choice), and the tools used here. */
@@ -110,6 +122,8 @@ export interface RoleRow {
   warnings: string[]
   /** The tool it runs on is not installed or signed in on this machine. */
   notSetUp: ToolId | null
+  /** "Last 7 days: 1.2M tokens, about $3.40", so the effort chosen can be judged; null when it ran nothing. */
+  week: string | null
 }
 
 /** One role's row: what it is set to, what runs today, the recommendation and what to warn about. */
@@ -135,7 +149,8 @@ export function roleRow(r: ModelsRole, view: ModelsView): RoleRow {
     recommend: r.recommended && !same(r.recommended, r.set ?? (r.mixed && r.mixed.length > 1 ? null : r.effective))
       ? { words: specWords(r.recommended, view), tip: r.tip, spec: r.recommended } : null,
     warnings: runs ? r.warnings[runs] ?? [] : [],
-    notSetUp: runs && !ready(view.tools.find((t) => t.id === runs)) ? runs : null
+    notSetUp: runs && !ready(view.tools.find((t) => t.id === runs)) ? runs : null,
+    week: weekWords(r.week)
   }
 }
 

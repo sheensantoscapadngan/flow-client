@@ -27,12 +27,19 @@
         "gemini": [
           "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
         ]
+      },
+      "week": {
+        "tokens": 310000,
+        "cost": 0.94,
+        "unpriced": false,
+        "runs": 21,
+        "seconds": 610.0
       }
     },
     {
       "id": "build",
       "label": "Building",
-      "hint": "Planning with you, building, the test pass, review fixes, the final check.",
+      "hint": "Planning with you, building, review fixes, the final check.",
       "tip": "The strongest model you have: it writes the code.",
       "mix": false,
       "set": null,
@@ -58,6 +65,51 @@
           "Gemini CLI can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
           "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
         ]
+      },
+      "week": {
+        "tokens": 8400000,
+        "cost": 21.7,
+        "unpriced": false,
+        "runs": 34,
+        "seconds": 9100.0
+      }
+    },
+    {
+      "id": "testing",
+      "label": "Testing",
+      "hint": "The test pass, the Before pass on the old app, and setting up replays.",
+      "tip": "It mostly drives the browser and records what it sees, so medium effort is enough and costs less; put it back to high if its verdicts look wrong.",
+      "mix": false,
+      "set": null,
+      "effective": {
+        "runner": "claude",
+        "model": null,
+        "effort": null,
+        "source": "flow"
+      },
+      "mixed": null,
+      "recommended": {
+        "runner": "claude",
+        "model": "claude-opus-5-5",
+        "effort": "medium"
+      },
+      "warnings": {
+        "claude": [],
+        "codex": [
+          "Codex can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
+          "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; its sandbox keeps its edits inside the change's folders."
+        ],
+        "gemini": [
+          "Gemini CLI can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
+          "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
+        ]
+      },
+      "week": {
+        "tokens": 4100000,
+        "cost": 11.2,
+        "unpriced": false,
+        "runs": 12,
+        "seconds": 4300.0
       }
     },
     {
@@ -83,6 +135,13 @@
         "claude": [],
         "codex": [],
         "gemini": []
+      },
+      "week": {
+        "tokens": 1250000,
+        "cost": 8.6,
+        "unpriced": false,
+        "runs": 6,
+        "seconds": 1150.0
       }
     },
     {
@@ -111,6 +170,13 @@
         "claude": [],
         "codex": [],
         "gemini": []
+      },
+      "week": {
+        "tokens": 5900000,
+        "cost": 7.8,
+        "unpriced": true,
+        "runs": 44,
+        "seconds": 5200.0
       }
     },
     {
@@ -140,6 +206,13 @@
         "gemini": [
           "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
         ]
+      },
+      "week": {
+        "tokens": 2300000,
+        "cost": 3.1,
+        "unpriced": false,
+        "runs": 27,
+        "seconds": 1900.0
       }
     }
   ],
@@ -173,8 +246,7 @@
         "claude-fable-5-2"
       ],
       "installed": true,
-      "signed_in": true,
-      "used": true
+      "signed_in": true
     },
     {
       "id": "codex",
@@ -197,8 +269,7 @@
       ],
       "models": [],
       "installed": true,
-      "signed_in": true,
-      "used": true
+      "signed_in": true
     },
     {
       "id": "gemini",
@@ -214,8 +285,7 @@
       "efforts": [],
       "models": [],
       "installed": false,
-      "signed_in": false,
-      "used": false
+      "signed_in": false
     }
   ],
   "used": [

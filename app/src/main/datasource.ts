@@ -44,6 +44,7 @@ import type { RepliesPosted, RoundReply } from '../shared/rounds'
 import type { CommentsPosted } from '../shared/review'
 import type { Glance, Inbox, InboxPreview } from '../shared/inbox'
 import type { DeleteCheck, MergeMethod, MergeReadiness } from '../shared/done'
+import type { CardUsage } from '../shared/usage'
 import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '../shared/address'
 import type { SavedLogin, SavedLogins } from '../shared/test-logins'
 import type { FeedLine } from '../shared/feed'
@@ -180,6 +181,9 @@ export interface DataSource {
    */
   deleteCheck?(name: string): Promise<DeleteCheck | null>
   deleteCard?(name: string, force: boolean, onLine: (l: StreamLine) => void): Promise<void>
+  /** What the AI tools used for the card, by kind of work (`flow usage`, GET /api/tasks/<task>/usage); null where the
+   * engine has no such route (flowops.API_LEVEL below 26). */
+  usage?(name: string): Promise<CardUsage | null>
   /** PRs waiting on the person's review, across the repositories the app knows. */
   reviewsWaiting(repos: string[]): Promise<WaitingPr[]>
   /**

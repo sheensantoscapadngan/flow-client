@@ -4769,19 +4769,32 @@ skills and the chats' prompts).
 
 ## 33. Models per role: which AI runs what
 
-People use Claude, Codex or Gemini, each with their own models, and want to say which runs what. Five roles, one
+People use Claude, Codex or Gemini, each with their own models, and want to say which runs what. Six roles, one
 table (`lib/flowrunners.py` ROLES) that both the engine and the app read:
 
 | Role | Covers (label prefixes; the longest prefix wins) | Recommended (Use recommended) |
 |---|---|---|
 | Default | chat, and anything not listed | the primary tool, its own default model |
-| Building | plan, implement, autofix, test, finish (planning *is* building) | Claude `claude-opus-5-5`, high |
+| Building | plan, implement, autofix, finish (planning *is* building) | Claude `claude-opus-5-5`, high |
+| Testing | test (the test pass), before-* (the Before pass on the old app), replay-setup (the quick agent that sets a test up for a replay, section 41) | Claude `claude-opus-5-5`, medium |
 | Plan review | plan-review | Claude `claude-fable-5-2` |
 | Code review | gate, review-*, confirm-findings, merge-check, doc-check, triage-brief | a second tool (not the one Building uses); Claude `claude-opus-5-5` |
-| Write-ups | doc-*, followup-*, writing-*, comment-drafts/revise, check-decision-draft/scenario, replay-setup (the quick agent that sets a test up for a replay, section 41) | Claude `claude-sonnet-5-5` |
+| Write-ups | doc-*, followup-*, writing-*, comment-drafts/revise, check-decision-draft/scenario | Claude `claude-sonnet-5-5` |
 
 Only those four Claude ids are written down anywhere; every other model is the CLI's own default unless the person
-types one. The PR draft is written inside Building's final check (`finish`), so it is Building's, not Write-ups'.
+types one. The PR draft is written inside Building's final check (`finish`), so it is Building's, not Write-ups'; the
+final check's retest is Building's too.
+
+**Testing** was split from Building (and replay setup from Write-ups) in 0.5.3, so the test pass's model and effort
+can be chosen apart from the code writing: it mostly drives the browser and records what it sees, so medium effort is
+enough and costs less (its tip, shown with Use recommended on hover: put it back to high if its verdicts look wrong).
+It needs what the test pass needs: the browser, and a Terminal session for the interactive pass (`test_interactive`),
+which another tool hands to Claude. **Unset, it follows** (ROLES `follows`):
+the test pass and the Before pass run on what Building is set to, replay setup on what Write-ups is set to, tool,
+model and effort alike, so a machine where someone chose Building runs exactly what it ran before the split; the row
+shows that, and medium comes only from the person's own Use recommended (or setting Testing). Nobody's machine moves to
+medium by updating. Settings gives Testing only to machines whose Flow has it (API level 26, `shared/models.ts`
+wholeModels): an older Flow refuses a role it doesn't know, and runs its tests as Building there.
 
 **Settings** (each machine's `machine.json`; the app's Settings page keeps every linked machine on This Mac's, section 34):
 
@@ -4791,6 +4804,7 @@ types one. The PR draft is written inside Building's final check (`finish`), so 
   "agents": {
     "default": {"runner": "claude", "model": "claude-opus-5-5", "effort": "high"},
     "build": {"runner": "codex"},
+    "testing": {"runner": "claude", "model": "claude-opus-5-5", "effort": "medium"},
     "plan_review": {"runner": "claude", "model": "claude-fable-5-2"},
     "code_review": {"runner": "gemini", "model": "gemini-2.5-pro"},
     "writeups": {"runner": "claude", "model": "claude-sonnet-5-5"},
@@ -4808,6 +4822,26 @@ What a setting leaves out comes from the settings Flow had before roles (`claude
 else set: only Codex runs everything on Codex; Claude and Codex is Flow's usual mix; Claude alone runs every review on
 Claude. `flow models [--json]` and `flow models set '{"roles": {...}, "tools": [...]}'` read and change it; the app
 uses GET/POST `/api/machine/models` (400 for an unknown role, an effort the tool doesn't take, or no tools).
+
+**What the work used.** Every run Flow starts is metered as its output goes by (`lib/flowusage.py` Meter, read by
+bin/flow `spawn`'s readers for every unattended step and by `run_turn` for every conversation turn), and once it ends
+one line goes to the card's `usage.jsonl` and to the work folder's `usage.jsonl` (the machine's; a chat without a card,
+a repair, goes there only; it keeps 35 days once past 2 MB): the time, card, stage label (without `@repo`), role, tool,
+model (the one the tool says it started on, else the one chosen) and effort, input (not from a cache), output, cache
+read and cache write tokens, their sum, the cost when the tool reports one, and the run's seconds. Only counts: no
+prompt, answer or path. Claude Code's result gives `modelUsage` per model (else `usage`) and `total_cost_usd`; they
+count the whole process, so a live session's turn (section 45) records its result less the turn before's
+(`used_before` from the session manager). Codex's `turn.completed` usage is the thread's running total (its input
+includes the cached part), so a resumed thread records what its earlier runs did not; without `--json` (the reviews)
+only the "tokens used" count it prints last. Gemini's result `stats` likewise; neither says a cost. A line that can't
+be read, or a run that said nothing countable, records nothing; metering never fails a run. An interactive Terminal
+session (planning in a terminal) prints no counts, so it records nothing. `flow usage [<task>] [--days N] [--json]`
+sums a card (or the machine's last 7 days) by role and by stage. The app shows it in two places, in plain words and
+rounded ("1.2M tokens, about $3.40"; "at least" when some runs had no cost): a card's ⋯ **What this card used**
+(build and review cards, ended ones too), a side panel with each kind of work it did (the roles' names; Default reads
+"Chats and other work"), its tokens, cost and time, then In all (GET `/api/tasks/<task>/usage`, API level 26; an older
+Flow's cards don't offer it); and under each role on the Models page, "Last 7 days: …" (`week` in `flow models
+--json`), so the effort chosen can be judged. Neither names a tool or a stage.
 
 **Runners.** Each tool is an adapter (`lib/flowrunners.py` Runner: Claude, Codex, Gemini) that builds the command for
 one run, turns its output into Claude-shaped events (what the app and the terminal already read), names the session
@@ -4856,13 +4890,15 @@ live run. Gemini: no guard and no sandbox (edits run with `--approval-mode yolo`
 effort setting, no Terminal session; `--resume`, the MCP settings file (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`) and its
 stream-json events were checked only against the stand-in.
 
-Code: `lib/flowrunners.py` (roles, resolution, adapters, the Models view), `bin/flow` (`start_agent`, `choose_runner`,
-`note_fallback`, `flow models`), `lib/flowops.py` (`check_agents_chosen`, tools in use), `lib/flowsignin.py` (Gemini),
-`lib/flowinbox.py` (the glance), `lib/flowapi.py`; app `shared/models.ts`, `components/Models.tsx`, `shared/setup.ts`
+Code: `lib/flowrunners.py` (roles, resolution, adapters, the Models view), `lib/flowusage.py` (what each run used),
+`bin/flow` (`start_agent`, `choose_runner`, `note_fallback`, `usage_meter`, `flow models`, `flow usage`), `lib/flowops.py` (`check_agents_chosen`, tools in use), `lib/flowsignin.py` (Gemini),
+`lib/flowinbox.py` (the glance), `lib/flowapi.py`; app `shared/models.ts`, `components/Models.tsx`, `shared/usage.ts`,
+`components/CardUsage.tsx`, `shared/setup.ts`
 (`agents`, `gemini` steps), `views/Setup.tsx` (AgentsStep), `main/setup.ts`/`setup-remote.ts` (`flow models set`),
 `shared/signins.ts`. Demo: `main/fixtures-models.ts` from `fixtures/models.json`
-(the engine's own answer). Tests: `tests/runners_test.py`, `tests/run.py agents_test`, `app/tests/unit/models.test.ts`,
-`setup.test.ts`, `app/tests/e2e/settings.spec.mts` (docs/ux/models-*.png), `setup.spec.mts` (the AI tools step).
+(the engine's own answer), `main/fixtures-usage.ts`. Tests: `tests/runners_test.py`, `tests/usage_test.py`, `tests/run.py
+agents_test`, `app/tests/unit/models.test.ts`, `usage.test.ts`, `setup.test.ts`, `app/tests/e2e/settings.spec.mts`
+(docs/ux/models-*.png), `card-usage.spec.mts`, `setup.spec.mts` (the AI tools step).
 
 ## 34. Settings, and review lanes
 
@@ -5471,7 +5507,7 @@ domain) and that one goes everywhere the old one was, in the setup and in the st
 runs now (the recording keeps the `app` and `api` addresses it ran on). Then:
 1. **Setup.** The recorded `setup` requests go to the slot's API again, in order, sharing cookies, with the login
    file's email and password where they say `{{login_email}}` and `{{login_password}}`.
-2. **The fallback.** A test with only `needs`, or whose setup fails, gets a quick agent (`replay-setup`, Write-ups' role
+2. **The fallback.** A test with only `needs`, or whose setup fails, gets a quick agent (`replay-setup`, Testing's role
    in section 33): it is told what the test needs (or which request failed and what the requests make), the fresh
    values to use, the app's and the API's addresses, the login file's path and the report's test accounts, and has
    the Playwright MCP on the same browser. It answers in a file (`replays/setup-<ID>.json`: ready, or why not), within
@@ -5542,7 +5578,7 @@ form's password field, shown filled in the MCP's code, or sent as a password by 
 
 Code: `lib/flowplay.py`, `lib/flowplay.js`, bin/flow `cmd_replay` and `replay_*`, `browser_claim` (in `run_test` and
 `run_turn`), `pump_stream`'s mask, lib/flowapi.py `replay_view`, `replay_start`, `replay_stop`, `replay_holds`;
-lib/flowrunners.py (replay-setup under Write-ups). Tests: `tests/play_test.py` (fresh values, setup, the browser's
+lib/flowrunners.py (replay-setup under Testing). Tests: `tests/play_test.py` (fresh values, setup, the browser's
 users, states, and the player in a real headless Chrome on a stand-in page: a full replay, a step whose button
 changed, a stop mid-replay; skipped where there is no Chrome), `tests/run.py replay_play_test` (`flow replay` with a
 stand-in player and agent: the whole replay, fresh values, setup failing to the agent, the agent failing, a step that
