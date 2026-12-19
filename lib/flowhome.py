@@ -464,4 +464,9 @@ def serve(port, work_dir, page_data, version, password_for=None, api=None):
     health = {"flow_home": True, "version": version, "pid": os.getpid(), "api": api is not None}
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(work_dir, page_data, health, password_for, api))
     server.daemon_threads = True
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        # The live agents end cleanly (killed, they end anyway: their input closes with this process).
+        if api is not None:
+            api.live_close()

@@ -506,7 +506,7 @@ function SetupEnd({ task, id, onDone }: { task: string; id: string; onDone: () =
   const session = setupSession(id)
   const snap = useChatSession(task, session)
   const state = setupState(snap.lines)
-  const busy = snap.running || chatBusy(toChat(snap.lines))
+  const busy = (snap.running && !snap.answered) || chatBusy(toChat(snap.lines))
   const [kept, setKept] = useState<{ busy: boolean; done: boolean; error: string | null }>({ busy: false, done: false, error: null })
   // A setup that ended changed the test's result: the card reads it again.
   const ended = state.phase === 'tested' || state.phase === 'set-up'

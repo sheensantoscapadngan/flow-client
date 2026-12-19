@@ -241,6 +241,44 @@ describe('flow\'s own lines', () => {
     ])
     expect(t.steps).toEqual([{ type: 'text', id: expect.any(String), text: 'Turn 1 of the discuss conversation.', streaming: false }])
   })
+  it('says once that a message waits behind a terminal session, offering to take it over, until its turn starts', () => {
+    const waiting = { type: 'flow', event: 'waiting', reason: { code: 'wait.conversation', fields: {} },
+      message: 'Waiting for the discussion to end. Press Ctrl+C to cancel.', terminal: true, behind: 'e7' }
+    const held = toChat([{ type: 'user_message', text: 'is the total right?' }, waiting, waiting])
+    expect(held).toHaveLength(1)
+    expect(held[0].notes).toEqual([{ id: expect.any(String), kind: 'waiting', text: 'Waiting for the discussion to end.', behind: 'e7' }])
+    const [t] = toChat([
+      { type: 'user_message', text: 'is the total right?' },
+      waiting,
+      { type: 'flow', event: 'turn_start', text: 'is the total right?' },
+      { type: 'assistant', message: { id: 'm', content: [{ type: 'text', text: 'Yes.' }] } },
+      { type: 'flow', event: 'turn_end', code: 0 }
+    ])
+    expect([t.state, answerText(t), t.notes]).toEqual(['done', 'Yes.', []])
+    const [other] = toChat([{ type: 'user_message', text: 'hi' }, { ...waiting, terminal: undefined, behind: undefined }])
+    expect(other.notes).toEqual([{ id: expect.any(String), kind: 'waiting', text: 'Waiting for the discussion to end.' }])
+  })
+  it('marks where Flow summarised the earlier messages for the agent, with what it was given', () => {
+    const [t] = toChat([
+      { type: 'user_message', text: 'what does tax do here?' },
+      { type: 'assistant', message: { id: 'm', content: [{ type: 'text', text: 'It is charged first.' }] } },
+      { type: 'flow', event: 'turn_end', code: 0 },
+      { type: 'flow', event: 'summarised', kind: 'thread', kept: { summary: 'The person asked about tax.', preferences: [], record_items: 2, verbatim_turns: 3 } }
+    ])
+    expect(t.notes).toEqual([{ id: expect.any(String), kind: 'summary', summary: 'The person asked about tax.' }])
+  })
+  it('reads a turn as answered at its result, with nothing shown for Flow\'s answered line or the bookkeeping after it', () => {
+    const lines = [
+      { type: 'user_message', text: 'and the empty list?' },
+      { type: 'assistant', message: { id: 'm', content: [{ type: 'text', text: 'A header row only.' }] } },
+      { type: 'result', subtype: 'success', duration_ms: 900 },
+      { type: 'flow', event: 'answered' }
+    ]
+    const [t] = toChat(lines)
+    expect([t.state, answerText(t), t.notes, chatBusy([t])]).toEqual(['done', 'A header row only.', [], false])
+    const [after] = toChat([...lines, { type: 'flow', event: 'timing' }, { type: 'flow', event: 'turn_end', code: 0 }])
+    expect([after.state, after.notes]).toEqual(['done', []])
+  })
 })
 
 describe('IDs as links', () => {

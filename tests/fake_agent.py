@@ -85,6 +85,146 @@ elif prompt.startswith("Read ") and os.path.isfile(prompt.split()[1]):
     prompt = open(prompt.split()[1]).read()
 C = os.environ["FAKE_COUNTER_DIR"]
 sleep = float(os.environ.get("FAKE_SLEEP", "0"))
+
+
+def fake_live():
+    """A live session (`claude -p --input-format stream-json --replay-user-messages`, lib/flowsessions.py): stays up
+    and takes one message per line on stdin, as Claude Code 2.1 does. Each message is echoed back, then answered by one
+    turn of the stand-in (fake_turn, run as a child with the session's arguments: the first message starts the
+    session, later ones resume it; a fork copies its session first). A control_request interrupt stops the turn
+    running, answered by a control_response and an error_during_execution result. stdin closing ends it.
+
+    For the tests: every start is counted (live-start) with its arguments (live-argv), every message's arrival time
+    kept (live-arrivals, seconds since the epoch). A file `live-crash` (before | after, used once) ends the process
+    at the next message before or after its first answer; `live-hang` makes it take the next message and say nothing.
+    With CLAUDE_CONFIG_DIR set, Claude's own file of the session is written there as Claude Code writes it, so Flow
+    can see a session exists (never in the real ~/.claude)."""
+    import queue
+    import signal
+    import threading
+    drop = {"--input-format": 1, "--replay-user-messages": 0, "--session-id": 1, "--resume": 1, "--fork-session": 0}
+    base, i = [], 0
+    while i < len(args):
+        if args[i] in drop:
+            i += 1 + drop[args[i]]
+            continue
+        base.append(args[i])
+        i += 1
+    get = lambda flag: args[args.index(flag) + 1] if flag in args else None  # noqa: E731
+    sessions_path = os.path.join(C, "sessions.json")
+    if "--fork-session" in args:
+        sid = get("--session-id")
+        known = json.load(open(sessions_path)) if os.path.exists(sessions_path) else {}
+        if get("--resume") in known:
+            known[sid] = dict(known[get("--resume")])
+            json.dump(known, open(sessions_path, "w"))
+        start = ["--resume", sid]
+    else:
+        sid = get("--session-id") or get("--resume")
+        start = ["--session-id", sid] if "--session-id" in args else ["--resume", sid]
+    with open(os.path.join(C, "live-argv"), "a") as f:
+        f.write(json.dumps(args) + "\n")
+    bump("live-start")
+    home = os.environ.get("CLAUDE_CONFIG_DIR")
+    own = os.path.join(home, "projects", "stand-in", "%s.jsonl" % sid) if home else None
+    lines = queue.Queue()
+
+    def read():
+        for raw in sys.stdin:
+            lines.put(raw)
+        lines.put(None)
+    threading.Thread(target=read, daemon=True).start()
+
+    def once(name):
+        path = os.path.join(C, name)
+        if not os.path.exists(path):
+            return None
+        how = open(path).read().strip()
+        os.unlink(path)
+        return how or "before"
+    while True:
+        raw = lines.get()
+        if raw is None:
+            sys.exit(0)
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            continue
+        if msg.get("type") == "control_request":
+            continue
+        with open(os.path.join(C, "live-arrivals"), "a") as f:
+            f.write("%.6f %s\n" % (time.time(), sid))
+        crash = once("live-crash")
+        if crash == "before":
+            os._exit(1)
+        stream_out({"type": "user", "session_id": sid, "message": msg.get("message")})
+        if once("live-hang"):
+            time.sleep(3600)
+        content = (msg.get("message") or {}).get("content")
+        child = [sys.executable, os.path.abspath(__file__), "claude"] + base + start
+        if isinstance(content, list):
+            child += ["--input-format", "stream-json"]
+            given, text = raw, "\n".join(b.get("text", "") for b in content if b.get("type") == "text")
+        else:
+            child.append(str(content))
+            given, text = None, str(content)
+        if own:
+            os.makedirs(os.path.dirname(own), exist_ok=True)
+            with open(own, "a") as f:
+                f.write(json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n")
+        proc = subprocess.Popen(child, stdin=subprocess.PIPE, stdout=subprocess.PIPE, universal_newlines=True)
+        if given:
+            proc.stdin.write(given)
+        proc.stdin.close()
+        out = queue.Queue()
+        threading.Thread(target=lambda: ([out.put(l) for l in proc.stdout], out.put(None)), daemon=True).start()
+        stopped, ended, said = False, False, None
+        while not ended:
+            try:
+                line = out.get(timeout=0.02)
+            except queue.Empty:
+                line = ""
+            if line is None:
+                ended = True
+            elif line:
+                ev = json.loads(line) if line.strip().startswith("{") else None
+                if crash == "after" and isinstance(ev, dict) and ev.get("type") in ("assistant", "stream_event"):
+                    stream_out(ev)
+                    os._exit(1)
+                if isinstance(ev, dict) and ev.get("type") == "result":
+                    said = ev  # the turn's own result, sent once the turn ends, as the live process's
+                    continue
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            try:
+                ctl = lines.get_nowait()
+            except queue.Empty:
+                continue
+            if ctl is None:
+                proc.kill()
+                sys.exit(0)
+            c = json.loads(ctl)
+            if c.get("type") == "control_request" and (c.get("request") or {}).get("subtype") == "interrupt":
+                stopped = True
+                stream_out({"type": "control_response", "response": {"subtype": "success",
+                                                                     "request_id": c.get("request_id")}})
+                proc.send_signal(signal.SIGINT)
+            else:
+                lines.put(ctl)
+        code = proc.wait()
+        if own:
+            with open(own, "a") as f:
+                f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": "answered"}}) + "\n")
+        start = ["--resume", sid]
+        result = dict(said or {"result": "", "usage": {"input_tokens": 120, "output_tokens": 45}})
+        result.update({"type": "result", "session_id": sid,
+                       "is_error": not stopped and bool(result.get("is_error") or code)})
+        if stopped or "subtype" not in result:
+            result["subtype"] = "error_during_execution" if stopped else "success"
+        result.setdefault("modelUsage", {"stand-in": {"contextWindow": 1000000}})
+        stream_out(result)
+
+
 if kind == "claude" and args[-2:] == ["--input-format", "stream-json"]:
     # A turn with attached images: the message arrives on stdin as stream-json content blocks. Each one is recorded
     # (an image as its media type, size and first bytes) and its text is the prompt.
@@ -577,7 +717,7 @@ def fake_turn():
         kind = ("chat" if opening.startswith("A chat on this change")
                 else "repochat" if opening.startswith(("Repository chat:", "Chat: the user opened a chat"))
                 else "plan" if "plan-task/SKILL.md" in prompt
-                else "thread" if "Finding thread" in prompt or "Walkthrough thread" in prompt or "Record thread" in prompt or "Passage thread" in prompt or "Review thread" in prompt or "Step thread" in prompt or "Plan review thread" in prompt
+                else "thread" if "Finding thread" in prompt or "Findings pass" in prompt or "Review comments pass" in prompt or "Walkthrough thread" in prompt or "Record thread" in prompt or "Passage thread" in prompt or "Review thread" in prompt or "Step thread" in prompt or "Plan review thread" in prompt
                 else "discuss" if "discuss-change/SKILL.md" in prompt or opening.startswith("The review's main chat")
                 else "stack" if "stack-init/SKILL.md" in prompt
                 else "cardfix" if "Fix it with Flow: the card" in prompt
@@ -791,8 +931,11 @@ def fake_turn():
         not carried or os.environ.get("FAKE_TURN_SAYS_AGAIN")) else ""
     print(json.dumps({"type": "stream_event", "session_id": sid, "event": {"type": "content_block_delta",
                       "delta": {"type": "text_delta", "text": reply[:10]}}}))
-    print(json.dumps({"type": "assistant", "session_id": sid, "message": {"role": "assistant", "content": [
-        {"type": "text", "text": reply}]}}))
+    # FAKE_TURN_CONTEXT: how large the session's context is (its last request's input), for the rollover.
+    size = os.environ.get("FAKE_TURN_CONTEXT") or (open(os.path.join(C, "turn-context")).read().strip()
+                                                    if os.path.exists(os.path.join(C, "turn-context")) else "")
+    print(json.dumps({"type": "assistant", "session_id": sid, "message": dict({"role": "assistant", "content": [
+        {"type": "text", "text": reply}]}, **({"usage": {"input_tokens": int(size)}} if size else {}))}))
     print(json.dumps({"type": "result", "subtype": "success", "session_id": sid, "result": reply, "duration_ms": 10,
                       "duration_api_ms": 8, "num_turns": 1, "total_cost_usd": 0.0123,
                       "usage": {"input_tokens": 120, "output_tokens": 45, "cache_read_input_tokens": 30}}))
@@ -1062,6 +1205,16 @@ def fake_claude():
             {"id": p["id"], "same": True} if flat(p["then"]) == flat(p["now"]) else
             {"id": p["id"], "same": False, "change": "Says something new: " + (p["now"].get("words") or "")[:40]}
             for p in given["pairs"]]}))
+        return
+    if "-p" in args and "skills/summarise-chat/SKILL.md" in prompt:
+        # A conversation rolled over (bin/flow session_rollover): its summary, from the exchanges it was given (their
+        # count, and the person's last words), with the model it ran on kept for the test.
+        bump("summarise-chat")
+        given = json.load(open(re.search(r"The conversation and the card's record: (\S+?)\. ", prompt).group(1)))
+        open(os.path.join(C, "summarise-chat-args"), "w").write(json.dumps(args[:-1]))
+        said = [x["user"] for x in given["exchanges"]]
+        print("```json\n%s\n```" % json.dumps({"summary": "The person asked %d things, last: %s" % (
+            len(said), said[-1] if said else ""), "preferences": ["plain numbers please"]}))
         return
     if "-p" in args and ("skills/check-decision/SKILL.md" in prompt or "skills/link-behaviours/SKILL.md" in prompt):
         # The record's cheap passes (tests/record_test.py answers them with its own stand-in): nothing conflicts or
@@ -2222,5 +2375,5 @@ def fake_replay_setup():
     print("Set up.")
 
 
-{"gh": fake_gh, "claude": fake_claude_stream if STREAM else fake_claude, "chrome": fake_chrome, "codex": fake_codex, "gemini": fake_gemini, "flow-stack": fake_flow_stack, "curl": fake_curl,
+{"gh": fake_gh, "claude": fake_live if "--replay-user-messages" in args else fake_claude_stream if STREAM else fake_claude, "chrome": fake_chrome, "codex": fake_codex, "gemini": fake_gemini, "flow-stack": fake_flow_stack, "curl": fake_curl,
  "pbcopy": fake_pbcopy, "player": fake_player}[kind]()

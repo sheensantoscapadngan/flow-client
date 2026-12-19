@@ -54,6 +54,12 @@ export type Step =
 export type Note =
   | { id: string; kind: 'plan-updated' }
   | { id: string; kind: 'status'; text: string; tone: 'info' | 'good' | 'bad' }
+  /** The message waits for something else to finish first, said once; gone when its turn starts. `behind`: the session
+   * in a terminal it waits for, which the person may take over (that entry's stop, confirmed first). */
+  | { id: string; kind: 'waiting'; text: string; behind?: string }
+  /** Flow summarised the conversation's earlier messages for the agent (its context grew long); the transcript keeps
+   * them all. `summary`: what the agent was given instead, when known. */
+  | { id: string; kind: 'summary'; summary?: string }
 
 export interface ChatTurn {
   id: string
@@ -393,6 +399,9 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
         break
       case 'flow':
         if (line.event === 'turn_start') {
+          // What the message waited for is over: it no longer says so.
+          const last = turns[turns.length - 1]
+          if (last) last.notes = last.notes.filter((x) => x.kind !== 'waiting')
           const text = typeof line.text === 'string' ? line.text : ''
           if (text || attachmentsOf(line.attachments).length) userTurn(text, attachmentsOf(line.attachments), at)
           else if (!turn || turn.steps.length) open(null, at)
@@ -439,6 +448,18 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
         } else if (line.event === 'plan_updated') {
           const t = current()
           if (!t.notes.some((x) => x.kind === 'plan-updated')) t.notes.push({ id: id('n'), kind: 'plan-updated' })
+        } else if (line.event === 'waiting') {
+          // Said once: a second line about the same wait changes nothing shown.
+          const t = current()
+          // The terminal's line, less how to cancel there (the app's Stop does that).
+          const said = typeof line.message === 'string' ? engineLine(line.message.replace(/\s*Press Ctrl\+C to cancel\.?/i, '')) : ''
+          const text = said || 'Waiting for another step to finish first.'
+          const behind = line.terminal === true && typeof line.behind === 'string' && line.behind ? line.behind : undefined
+          if (!t.notes.some((x) => x.kind === 'waiting')) t.notes.push({ id: id('n'), kind: 'waiting', text, ...(behind ? { behind } : {}) })
+        } else if (line.event === 'summarised') {
+          const kept = line.kept && typeof line.kept === 'object' ? (line.kept as Raw) : {}
+          const summary = typeof kept.summary === 'string' && kept.summary.trim() ? kept.summary.trim() : undefined
+          current().notes.push({ id: id('n'), kind: 'summary', ...(summary ? { summary } : {}) })
         } else {
           const shown = flowNote(line)
           if (shown) current().notes.push({ id: id('n'), kind: 'status', ...shown })

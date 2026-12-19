@@ -203,6 +203,16 @@ def adapters_test():
     check(claude.command(fr.Run("p", TMP, mode="live", session="s")).watch is None
           and claude.command(fr.Run("p", TMP, mode="turn", session="s")).watch is None,
           "a live run and a chat turn are followed as they always were")
+    live = claude.command(fr.Run("p", TMP, mode="live", session="s"))
+    check(live.argv[-1] == "p" and "--input-format" not in live.argv and live.stdin is None,
+          "a live run still takes its prompt on argv: the kept turns' stdin form is theirs alone")
+    kept = claude.command(fr.Run("p", TMP, mode="kept", resume="old", session="new", fork=True))
+    check(kept.argv[-7:] == ["--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                             "--input-format", "stream-json", "--replay-user-messages"]
+          and kept.argv[kept.argv.index("--resume"):kept.argv.index("--resume") + 5]
+          == ["--resume", "old", "--fork-session", "--session-id", "new"]
+          and json.loads(kept.stdin)["message"]["content"] == "p",
+          "a kept turn: the message on stdin as stream-json, a fork continuing a copy under the new id")
     codex_cmds = {m: fr.runner("codex").command(fr.Run("p", TMP, mode=m, out_file="/o.md", session=None if m == "result" else "x"))
                   for m in ("log", "result", "live")}
     check(codex_cmds["log"].watch == "events" and codex_cmds["result"].watch == "stderr"

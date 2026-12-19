@@ -1,0 +1,386 @@
+"""Briefs and passes for live sessions (app/docs/design.md section 45): what the agent is handed about an item, so it
+answers from it instead of reading the code again, and how a review's findings are grouped into the conversations
+that go through them.
+
+A brief is deterministic, made from files on disk in milliseconds, with no model call:
+  - the item's own fields (a finding's title, severity, problem, who it hits, the fix, how it was checked, where it
+    is; a reviewer's comment's words, Flow's proposal for it, and the code it was written on when that has changed);
+  - the code around it, numbered, as it is now;
+  - one hop of surroundings: the definitions of the names that code calls, from the change's files and the files they
+    import (what an agent otherwise opens next);
+  - the decisions already made that touch it, one line each.
+It stays under BRIEF_CHARS (about 6k tokens): the surroundings are cut first, then the code window.
+
+A pass is a list of items a person goes through one at a time (the findings open after a review, the reviewers'
+comments on their own PR), in the app's order, grouped by file into groups of at most `pass_group_items`; each group
+is one agent session (bin/flow pass_turn).
+
+earlier() finds the exchange of a long conversation that a message is about, by the words they share, for a session
+that was rolled over to a summary (bin/flow session_rollover).
+
+Standard library only."""
+import hashlib
+import json
+import math
+import os
+import re
+from pathlib import Path
+
+# About 6k tokens.
+BRIEF_CHARS = 24000
+WINDOW = 30
+SURROUNDINGS_LINES = 150
+DEF_LINES = 40
+# The change's diff goes into a pass's opening whole up to this many lines, else only the pass's files.
+WHOLE_DIFF_LINES = 300
+FIELDS = (("severity", "Severity"), ("problem", "Problem"), ("consequence", "What follows"), ("who", "Who it hits"),
+          ("trigger", "When"), ("failure_scenario", "How it fails"), ("question", "Question"), ("fix", "Suggested fix"),
+          ("review_fix", "Fix the review suggested"), ("agreed_fix", "Fix agreed so far"),
+          ("confirmation_verdict", "Checked against the code"), ("confirmation_evidence", "Evidence"))
+CODE_EXT = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rb", ".java", ".kt", ".rs", ".php", ".cs",
+            ".swift", ".scala")
+DEF_RE = re.compile(
+    r"^(?P<indent>[ \t]*)(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:"
+    r"def\s+(?P<py>\w+)|class\s+(?P<cls>\w+)|function\s*\*?\s*(?P<fn>\w+)|func\s+(?:\([^)]*\)\s*)?(?P<go>\w+)"
+    r"|(?:const|let|var)\s+(?P<js>\w+)\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|\w+\s*=>)"
+    r"|(?:(?:public|private|protected|static|readonly)\s+)*(?P<meth>\w+)\s*\([^)]*\)\s*(?::\s*[\w<>\[\]| ]+)?\s*\{)",
+    re.M)
+CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+IMPORT_RE = re.compile(r"^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+)|.*?from\s+['\"](\.[^'\"]+)['\"]"
+                       r"|.*?require\(\s*['\"](\.[^'\"]+)['\"]\s*\))", re.M)
+KEYWORDS = {"if", "for", "while", "return", "print", "len", "str", "int", "float", "dict", "list", "set", "tuple",
+            "isinstance", "range", "super", "switch", "catch", "function", "typeof", "new", "await", "async", "def",
+            "class", "not", "and", "or", "in", "is", "elif", "else", "with", "assert", "raise", "lambda", "sorted",
+            "min", "max", "sum", "any", "all", "open", "round", "abs", "map", "filter", "zip", "enumerate", "bool",
+            "type", "hasattr", "getattr", "setattr", "format", "require", "import", "from", "export", "const", "let",
+            "var", "this", "self"}
+
+
+def read_lines(path):
+    try:
+        return Path(path).read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+
+
+def numbered(lines, line, around=WINDOW):
+    """`lines` around `line` (1-based), each with its number: (text, first, last)."""
+    line = max(1, min(int(line or 1), len(lines) or 1))
+    lo, hi = max(1, line - around), min(len(lines), line + around)
+    return "\n".join("%4d  %s" % (i, lines[i - 1]) for i in range(lo, hi + 1)), lo, hi
+
+
+def definitions(lines):
+    """{name: (first line, last line)} of the definitions in a file (1-based): a definition runs until the next line
+    indented as little as it is (Python), or until its braces close (the rest), at most DEF_LINES."""
+    out = {}
+    text = "\n".join(lines)
+    starts = [0]
+    for ln in lines:
+        starts.append(starts[-1] + len(ln) + 1)
+    for m in DEF_RE.finditer(text):
+        name = next((m.group(g) for g in ("py", "cls", "fn", "go", "js", "meth") if m.group(g)), None)
+        if not name or name in KEYWORDS or name in out:
+            continue
+        first = text.count("\n", 0, m.start()) + 1
+        indent = len(m.group("indent").expandtabs())
+        last, depth, braces = first, 0, "{" in lines[first - 1]
+        for i in range(first, min(len(lines), first + DEF_LINES - 1) + 1):
+            ln = lines[i - 1]
+            if braces:
+                depth += ln.count("{") - ln.count("}")
+                last = i
+                if depth <= 0 and i > first:
+                    break
+                if depth <= 0 and i == first and "}" in ln:
+                    break
+            else:
+                if i > first and ln.strip() and len(ln) - len(ln.lstrip()) <= indent \
+                        and not ln.strip().startswith((")", "]", "}")):
+                    break
+                last = i if ln.strip() else last
+        out[name] = (first, last)
+    return out
+
+
+def imported(worktree, rel, lines):
+    """The files of the worktree a file imports (relative imports and Python modules that resolve inside it)."""
+    here = Path(rel).parent
+    out = []
+    for m in IMPORT_RE.finditer("\n".join(lines)):
+        mod, imp, js, req = m.groups()
+        cands = []
+        if mod or imp:
+            name = (mod or imp)
+            if name.startswith("."):
+                base = here
+                while name.startswith(".."):
+                    base, name = base.parent, name[1:]
+                name = name.lstrip(".")
+                cands.append(base / name.replace(".", "/"))
+            else:
+                cands.append(Path(name.replace(".", "/")))
+                cands.append(here / name.replace(".", "/"))
+        for js_path in (js, req):
+            if js_path:
+                cands.append(Path(os.path.normpath(str(here / js_path))))
+        for c in cands:
+            for ext in ("",) + CODE_EXT + ("/__init__.py", "/index.js", "/index.ts"):
+                p = Path(str(c) + ext)
+                if (Path(worktree) / p).is_file():
+                    out.append(str(p))
+                    break
+    return out
+
+
+def surroundings(worktree, rel, window_text, files, budget=SURROUNDINGS_LINES):
+    """The definitions of the names the code window calls, from `files` (the change's) and the files `rel` imports,
+    less the ones already in the window: [(file, first, last, text)], at most `budget` lines in all."""
+    called = []
+    for name in CALL_RE.findall(window_text):
+        if name not in KEYWORDS and name not in called:
+            called.append(name)
+    if not called:
+        return []
+    lines = read_lines(Path(worktree) / rel) or []
+    look = [rel] + [f for f in imported(worktree, rel, lines) if f != rel] + [f for f in files if f != rel]
+    seen, out, used = set(), [], 0
+    for f in dict.fromkeys(look):
+        if not f.endswith(CODE_EXT):
+            continue
+        flines = read_lines(Path(worktree) / f)
+        if not flines:
+            continue
+        defs = definitions(flines)
+        for name in called:
+            if name in seen or name not in defs:
+                continue
+            first, last = defs[name]
+            body = "\n".join("%4d  %s" % (i, flines[i - 1]) for i in range(first, last + 1))
+            if f == rel and ("%4d  %s" % (first, flines[first - 1])) in window_text:
+                seen.add(name)
+                continue
+            if used + (last - first + 1) > budget:
+                continue
+            seen.add(name)
+            used += last - first + 1
+            out.append((f, first, last, body))
+    return out
+
+
+def words_of(text):
+    return [w for w in re.findall(r"[a-z0-9_]{3,}", (text or "").lower()) if w not in KEYWORDS]
+
+
+def related(answers, item, limit=6):
+    """The decisions already made that touch `item` (a finding, a reviewer's comment): the card's answers (bin/flow
+    card_answers) whose subject is the item, or that share its file or enough of its words. One line each."""
+    key = item.get("key") or item.get("id")
+    mine = set(words_of(" ".join([str(item.get(k) or "") for k in ("title", "problem", "fix", "who")]
+                                 + [str(w) for _, w in item.get("said") or []])))
+    out = []
+    for a in answers or []:
+        if not isinstance(a, dict) or not a.get("answer"):
+            continue
+        about = [str(x) for x in a.get("about") or []]
+        text = "%s %s" % (a.get("question") or "", " ".join(about))
+        overlap = len(mine & set(words_of(text)))
+        if (key and (a.get("id") == key or key in about)) or (item.get("file") and item["file"] in text) \
+                or overlap >= 3:
+            out.append("%s -> %s" % (" ".join(str(a.get("question") or a.get("id") or "").split())[:200],
+                                     " ".join(str(a["answer"]).split())[:200]))
+    return out[-limit:]
+
+
+def proposal_lines(p):
+    """Flow's proposal for a reviewer's thread (bin/flow address_proposal) as lines of a brief."""
+    if not isinstance(p, dict) or not p.get("action"):
+        return []
+    out = ["- Flow proposes: %s" % {"fix": "fix it", "reply": "reply", "skip": "skip it"}.get(p["action"], p["action"])]
+    for k, label in (("about", "Why"), ("change", "The change"), ("reply", "The reply")):
+        if p.get(k):
+            out.append("- %s: %s" % (label, " ".join(str(p[k]).split())[:1200]))
+    return out
+
+
+def brief(item, worktree, files=(), answers=(), budget=BRIEF_CHARS, what="finding"):
+    """The brief for an item of a pass (`what`: a finding, a review comment): what it says (a comment: the reviewer's
+    words and Flow's proposal), the code around it now, what that code calls, and the decisions that touch it, at
+    most `budget` characters."""
+    title = " ".join(str(item.get("title") or item.get("key") or "").split())
+    fields = {label: " ".join(str(item[k]).split()) for k, label in FIELDS if item.get(k)}
+    rel, line = item.get("file"), item.get("line")
+    said = ["- %s: %s" % (who, " ".join(str(words).split())[:2000]) for who, words in item.get("said") or []]
+    head = ["Brief for the %s “%s” (Flow made it from the %s and the code as it is now):"
+            % (what, title, "thread" if said else "review"),
+            "What the reviewer said, in order:\n" + "\n".join(said) if said else "",
+            "\n".join(["- %s: %s" % (k, v) for k, v in fields.items()] + proposal_lines(item.get("proposal"))
+                      + (["- Where: %s%s" % (rel, ":%s" % line if line else "")] if rel else []))]
+    head = [h for h in head if h]
+    if item.get("outdated") and item.get("diff_hunk"):
+        head.append("The code the comment was written on (it has changed since):\n```diff\n%s\n```"
+                    % str(item["diff_hunk"])[-3000:])
+    code, around = None, []
+    lines = read_lines(Path(worktree) / rel) if rel else None
+    if lines:
+        text, lo, hi = numbered(lines, line or 1)
+        code = (rel, lo, hi, text)
+        around = surroundings(worktree, rel, text, list(files))
+    decided = related(answers, item)
+    tail = ["Decided already on this change, which touches it:\n" + "\n".join("- " + d for d in decided)] \
+        if decided else []
+
+    def render(code, around):
+        parts = list(head)
+        if code:
+            parts.append("The code around it, %s lines %d-%d as it is now:\n```\n%s\n```" % code)
+        for f, first, last, body in around:
+            parts.append("What it calls, %s lines %d-%d:\n```\n%s\n```" % (f, first, last, body))
+        return "\n\n".join(parts + tail)
+    out = render(code, around)
+    while len(out) > budget and around:
+        around = around[:-1]
+        out = render(code, around)
+    while len(out) > budget and code:
+        rel_, lo, hi, text = code
+        rows = text.splitlines()
+        if len(rows) <= 10:
+            code = None
+        else:
+            cut = max(1, len(rows) // 4)
+            rows = rows[cut // 2:len(rows) - (cut - cut // 2)]
+            code = (rel_, int(rows[0].split()[0]), int(rows[-1].split()[0]), "\n".join(rows))
+        out = render(code, around)
+    return out[:budget]
+
+
+def names(words, title):
+    """Whether a message names an item by its title: the title as written, or nearly all of its words."""
+    said, title = " ".join(words_of(words)), words_of(title)
+    if not title:
+        return False
+    if " ".join(title) in said:
+        return True
+    have = set(said.split())
+    return len(title) >= 3 and sum(1 for w in title if w in have) >= 0.8 * len(title)
+
+
+def groups(items, size):
+    """The items of a pass (in the app's order) in groups of at most `size`, the items of one file together, the
+    groups in the order their first item comes."""
+    size = max(1, int(size or 1))
+    by_file, order = {}, []
+    for it in items:
+        f = it.get("file") or ""
+        if f not in by_file:
+            by_file[f] = []
+            order.append(f)
+        by_file[f].append(it["key"])
+    out, cur = [], []
+    for f in order:
+        keys = by_file[f]
+        if cur and len(cur) + len(keys) > size:
+            out.append(cur)
+            cur = []
+        while len(keys) > size:
+            out.append(keys[:size])
+            keys = keys[size:]
+        cur += keys
+    if cur:
+        out.append(cur)
+    return out
+
+
+def pass_id(keys):
+    """A pass's id: what its items are (a new review round with other findings is another pass)."""
+    return hashlib.sha256("\n".join(sorted(keys)).encode()).hexdigest()[:12]
+
+
+def diff_lines(diff_text, files=None):
+    """The change's diff for a pass's opening: whole when short, else only the hunks of `files`."""
+    if len(diff_text.splitlines()) <= WHOLE_DIFF_LINES or not files:
+        return diff_text, True
+    keep, on = [], False
+    for ln in diff_text.splitlines():
+        if ln.startswith("diff --git "):
+            on = any(ln.endswith(" b/" + f) for f in files)
+        if on:
+            keep.append(ln)
+    return "\n".join(keep) + ("\n" if keep else ""), False
+
+
+# ------------------------------------------------------------------------------------------ earlier exchanges
+
+def earlier(exchanges, words, skip_last=0, threshold=0.25, chars=6000):
+    """The exchange of a conversation (a list of (question, answer) text pairs, oldest first) that `words` asks about,
+    by the rare words they share; None when none shares enough. The last `skip_last` are left out (they went whole)."""
+    pool = exchanges[:len(exchanges) - skip_last] if skip_last else list(exchanges)
+    asked = set(words_of(words))
+    if not pool or not asked:
+        return None
+    docs = [set(words_of(q + " " + a)) for q, a in pool]
+    df = {}
+    for d in docs:
+        for w in d:
+            df[w] = df.get(w, 0) + 1
+    weight = {w: math.log(1 + len(docs) / df.get(w, 0.5)) for w in asked}
+    total = sum(weight.values()) or 1.0
+    best, at = 0.0, None
+    for i, d in enumerate(docs):
+        score = sum(weight[w] for w in asked & d) / total
+        if score > best:
+            best, at = score, i
+    if at is None or best < threshold:
+        return None
+    q, a = pool[at]
+    text = "The user: %s\n\nYou: %s" % (q.strip(), a.strip())
+    return text[:chars]
+
+
+def exchanges_of(transcript):
+    """A conversation's transcript (Flow's .jsonl: turn_start lines, the agent's assistant text, and a `summarised`
+    line where a rollover happened) as [("x", question, answer)] for exchanges and [("summary", text, "")] for those
+    lines, oldest first."""
+    out, q, a = [], None, []
+    try:
+        lines = Path(transcript).read_text(errors="replace").splitlines()
+    except OSError:
+        return out
+
+    def close():
+        if q is not None:
+            out.append(("x", q, "\n".join(a)))
+    for raw in lines:
+        try:
+            ev = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("type") == "flow" and ev.get("event") == "turn_start":
+            close()
+            q, a = str(ev.get("text") or ""), []
+        elif ev.get("type") == "flow" and ev.get("event") == "summarised":
+            close()
+            q, a = None, []
+            out.append(("summary", str((ev.get("kept") or {}).get("summary") or ""), ""))
+        elif ev.get("type") == "assistant" and q is not None:
+            for c in (ev.get("message") or {}).get("content") or []:
+                if isinstance(c, dict) and c.get("type") == "text" and c.get("text"):
+                    a.append(c["text"])
+    close()
+    return out
+
+
+def since_summary(transcript):
+    """(the last summary's text or None, the exchanges since it as (question, answer))."""
+    items = exchanges_of(transcript)
+    at = max([i for i, x in enumerate(items) if x[0] == "summary"], default=-1)
+    return (items[at][1] if at >= 0 else None), [(q, a) for k, q, a in items[at + 1:] if k == "x"]
+
+
+def before_summary(transcript):
+    """The exchanges before the last summary, as (question, answer); none when there was no rollover."""
+    items = exchanges_of(transcript)
+    at = max([i for i, x in enumerate(items) if x[0] == "summary"], default=-1)
+    return [(q, a) for k, q, a in items[:at] if k == "x"] if at >= 0 else []

@@ -189,6 +189,19 @@ notification).
   hand-off. The session id is kept in `state.json`, so a later `flow plan` resumes the same conversation.
   What happens after the session (validation, plan review, fixes check) runs when the process exits:
   **exiting the session is the "I'm done" signal.**
+- The app's conversation turns (plan, discuss, a thread, a card's chat, a repository chat), with `flow home` running (since 0.4.3,
+  design.md section 45): `flow home` starts the turn command ahead of the message (`--turn` with `FLOW_TURN_AWAIT=1`,
+  `Api.prepare`), which reads what its turn reads and waits; the message arrives on its stdin. Its Claude turn goes
+  to the conversation's agent, kept running between messages by `flow home` (`lib/flowsessions.py` `Manager`, a
+  Unix socket named by `FLOW_SESSIONS_SOCK`): `claude -p ... --input-format stream-json --replay-user-messages`, one
+  message per turn on its stdin (`flowrunners` mode `kept`). Without `flow home`, or when it can't take the turn, the
+  turn spawns `claude -p --resume` as before. A conversation past `live_sessions.rollover_tokens` (or half its
+  window) goes on in a new session started from a summary (`flow session-rollover`, the `summarise-chat` skill).
+  The manager keeps how to start each conversation's agent again in the card's `sessions/live.json` (no secrets), so
+  the first warm after `flow home` restarts works. A turn's stream says `answered` right after the agent's result,
+  before the command's own bookkeeping, and the app frees its box then. The items a person goes through one by one
+  (findings on their change or on a review, the reviewers' comments on their PR) share one agent session per group
+  (`passes.json`), each item's first message carrying its brief (`lib/flowbriefs.py`).
 - `setup_chat()` (a short question before a run) only runs on a TTY and is skipped with `FLOW_SETUP=0`.
 - No card locks: each step of a command holds the resources it uses (the code, the app, a conversation, ...) for as
   long as it runs, as a claim in `.res/holders/` kept alive by a flock (`lib/flowres.py`, design.md section 43).

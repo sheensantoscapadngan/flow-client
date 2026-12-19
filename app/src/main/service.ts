@@ -281,6 +281,15 @@ export class ServiceSource implements DataSource {
     await this.json(`${this.sessionPath(name, session)}/stop`, { method: 'POST', body: '{}' })
   }
 
+  async warmTurn(name: string, session: SessionKind | `thread:${string}`) {
+    // An engine from before live sessions has no such route: the turn then starts when it is sent, as before.
+    await this.maybe(`${this.sessionPath(name, session)}/warm`, this.post())
+  }
+
+  async stopEntry(name: string, entry: string) {
+    await this.json(`${this.t(name)}/work/${encodeURIComponent(entry)}/stop`, this.post({ confirm: true }))
+  }
+
   done(name: string, session: SessionKind, onLine: (l: StreamLine) => void) {
     return this.stream(`${this.sessionPath(name, session)}/done`, {}, onLine)
   }

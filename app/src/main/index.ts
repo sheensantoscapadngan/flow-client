@@ -465,6 +465,12 @@ app.whenReady().then(() => {
     }))
   ipcMain.handle('copy-text', (_e, text: unknown) => clipboard.writeText(String(text ?? '')))
   ipcMain.handle('stop-turn', (_e, name: string, session: string) => result(async () => (await ds()).stopTurn(name, session as SessionKind)))
+  ipcMain.handle('warm-turn', (_e, name: string, session: string) => result(async () => (await ds()).warmTurn?.(name, session as SessionKind)))
+  ipcMain.handle('stop-entry', (_e, name: string, entry: unknown) => result(async () => {
+    const s = await ds()
+    if (!s.stopEntry) throw new Error("This Flow can't stop that from the app.")
+    await s.stopEntry(name, String(entry ?? ''))
+  }))
   ipcMain.handle('models', (_e, machine: string | null) =>
     result(async () => {
       const s = await ds()

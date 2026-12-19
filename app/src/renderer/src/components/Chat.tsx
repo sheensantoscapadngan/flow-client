@@ -18,7 +18,7 @@ import { DRAFT_SESSION } from '../../../shared/chats'
 import type { StreamLine } from '../../../shared/types'
 import { answerMessage, nameIds } from '../../../shared/display'
 import { signedOutText, type SignInTool } from '../../../shared/signins'
-import { runsOn, useOpenMachine } from './Machines'
+import { runsOn, useCardEngine, useOpenMachine } from './Machines'
 import { SignInAgain } from './SignInAgain'
 import { LogView } from './LogView'
 import { useStickToBottomContext } from 'use-stick-to-bottom'
@@ -33,6 +33,7 @@ import { drivesBrowser, paneAddress, watchTurn } from '../chat-browser'
 import { prepare } from '../attach'
 import { onComposerFiles } from '../composer'
 import { Button } from '../ui/button'
+import { Confirm } from '../ui/confirm'
 import { cn } from '../ui/cn'
 import * as Collapsible from '@radix-ui/react-collapsible'
 import { ChevronRight, Clock } from 'lucide-react'
@@ -51,6 +52,9 @@ interface Session {
   session: string
   lines: StreamLine[]
   running: boolean
+  /** The running turn's answer is whole (flow's `answered`): the box is free while flow finishes its bookkeeping, and
+   * a message sent now waits for that, not for the answer. */
+  answered: boolean
   finishing: boolean
   stopping: boolean
   error: string | null
@@ -69,6 +73,7 @@ interface Session {
 interface Snapshot {
   lines: StreamLine[]
   running: boolean
+  answered: boolean
   finishing: boolean
   stopping: boolean
   error: string | null
@@ -84,8 +89,8 @@ function sessionOf(task: string, session: string): Session {
   const key = `${task}\u0000${session}`
   let s = sessions.get(key)
   if (!s) {
-    const snapshot: Snapshot = { lines: [], running: false, finishing: false, stopping: false, error: null, queue: [], returned: [], loaded: false }
-    s = { task, session, lines: [], running: false, finishing: false, stopping: false, error: null, queue: [], stopped: false, returned: [], loaded: false, listeners: new Set(), snapshot }
+    const snapshot: Snapshot = { lines: [], running: false, answered: false, finishing: false, stopping: false, error: null, queue: [], returned: [], loaded: false }
+    s = { task, session, lines: [], running: false, answered: false, finishing: false, stopping: false, error: null, queue: [], stopped: false, returned: [], loaded: false, listeners: new Set(), snapshot }
     sessions.set(key, s)
     const ss = s
     // The box with no chat yet (shared/chats.ts DRAFT_SESSION) has nothing to read: sending starts a chat.
@@ -108,18 +113,25 @@ function sessionOf(task: string, session: string): Session {
 }
 
 function emit(s: Session) {
-  s.snapshot = { lines: s.lines, running: s.running, finishing: s.finishing, stopping: s.stopping, error: s.error, queue: s.queue, returned: s.returned, loaded: s.loaded }
+  s.snapshot = { lines: s.lines, running: s.running, answered: s.answered, finishing: s.finishing, stopping: s.stopping, error: s.error, queue: s.queue, returned: s.returned, loaded: s.loaded }
   for (const l of s.listeners) l()
 }
 
 /** Runs one streamed call, drawing at most every 30 ms (a timer, so a hidden window still catches up). */
 async function stream(s: Session, call: (onLine: (l: StreamLine) => void) => Promise<{ ok: boolean; error?: string }>) {
   s.running = true
+  s.answered = false
   s.error = null
   emit(s)
   let pending = false
   const onLine = (l: StreamLine) => {
     s.lines = [...s.lines, l]
+    // Drawn at once: the box frees the moment the answer is whole.
+    if (l.type === 'flow' && l.event === 'answered') {
+      s.answered = true
+      emit(s)
+      return
+    }
     if (!pending) {
       pending = true
       setTimeout(() => ((pending = false), emit(s)), 30)
@@ -127,6 +139,7 @@ async function stream(s: Session, call: (onLine: (l: StreamLine) => void) => Pro
   }
   const r = await call(onLine).catch((e) => ({ ok: false, error: String(e?.message ?? e) }))
   s.running = false
+  s.answered = false
   s.stopping = false
   if (!r.ok) s.error = r.error ?? 'The turn did not finish'
   emit(s)
@@ -208,6 +221,22 @@ export function unqueue(task: string, session: string, key: string) {
   const s = sessionOf(task, session)
   s.queue = s.queue.filter((q) => q.key !== key)
   emit(s)
+}
+
+// The box taking focus gets the conversation's next turn and its agent ready (design.md section 45), so Send pays no
+// start: at most once a minute per conversation (a card's, or a repository chat's), on a Flow that has it.
+const WARM_EVERY_MS = 60_000
+const warmedAt = new Map<string, number>()
+const warmable = (session: string) => session === 'plan' || session === 'discuss' || session === 'repo'
+  || session.startsWith('thread:') || (session.startsWith('chat:') && session !== DRAFT_SESSION)
+
+function warmTurn(task: string, session: string) {
+  const key = `${task}\u0000${session}`
+  const now = Date.now()
+  if (!warmable(session) || now - (warmedAt.get(key) ?? 0) < WARM_EVERY_MS) return
+  warmedAt.set(key, now)
+  // A head start only: nothing to say when it does not happen, the turn then starts when it is sent.
+  void flow().warmTurn(task, session).catch(() => {})
 }
 
 export async function stopTurn(task: string, session: string) {
@@ -434,6 +463,7 @@ export function Chat({
 }) {
   const snap = useSession(task, session)
   const all = useTurns(snap.lines)
+  const live = useCardEngine(task).has('liveSessions')
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const turns = useMemo(() => (only ? all.filter(only) : all), [all])
   const marksKey = JSON.stringify(marks ?? null)
@@ -457,7 +487,7 @@ export function Chat({
   const thread = threadOf(session)
   const chooseHost = useMemo<ChooseHost | null>(() => choose ?? (cardChoose && thread ? { ...cardChoose, own: thread } : null),
     [choose, cardChoose, thread])
-  const busy = snap.running || chatBusy(turns)
+  const busy = (snap.running && !snap.answered) || chatBusy(turns)
   // A turn's files and logs are read from the card's folder; a repository chat has no card.
   const fileTask = session === 'repo' ? '' : task
   // What is typed (and attached) stays when the person switches tabs and comes back.
@@ -671,6 +701,7 @@ export function Chat({
               busy={busy}
               onPasteFiles={addFiles}
               onRemoveLast={files.length ? () => setFiles((fs) => fs.slice(0, -1)) : undefined}
+              onFocus={live ? () => warmTurn(task, session) : undefined}
               disabled={snap.finishing}
               placeholder={shotHint && files.length ? 'Say what’s wrong with this screen, or what to change' : busy ? 'Queue a message' : placeholder ?? 'Message Flow'}
             />
@@ -785,7 +816,7 @@ const Turn = memo(function Turn({ t, index, task, links, onLink, last, onView, f
           <FileChips files={made} />
           {t.state === 'stopped' && !showWork && <p className="m-0 text-[12px] text-muted" data-testid="turn-stopped">Stopped</p>}
           {failed && <TurnError error={t.error} log={t.log} task={task} signin={t.signin} onRetry={failure === 'latest' && t.user && onRetry ? () => onRetry(t) : undefined} />}
-          {t.notes.length > 0 && <Notes notes={t.notes} onLink={onLink} />}
+          {t.notes.length > 0 && <Notes notes={t.notes} onLink={onLink} task={task} />}
           {!running && answer.length > 0 && <AnswerActions t={t} links={links} />}
         </Message>
       )}
@@ -940,11 +971,15 @@ function BrowserShots({ t }: { t: ChatTurn }) {
   )
 }
 
-function Notes({ notes, onLink }: { notes: Note[]; onLink?: LinkHandler }) {
+function Notes({ notes, onLink, task }: { notes: Note[]; onLink?: LinkHandler; task: string }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
       {notes.map((n) =>
-        n.kind === 'plan-updated' ? (
+        n.kind === 'waiting' ? (
+          <WaitingNote key={n.id} text={n.text} behind={n.behind} task={task} />
+        ) : n.kind === 'summary' ? (
+          <SummaryNote key={n.id} summary={n.summary} />
+        ) : n.kind === 'plan-updated' ? (
           <button key={n.id} type="button" onClick={() => onLink?.('plan', '')} data-testid="plan-updated"
             className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-border px-2.5 text-[11.5px] font-medium text-text transition-colors duration-150 hover:bg-hover [&_svg]:size-3">
             <MapIcon className="text-muted" /> Plan updated
@@ -956,6 +991,59 @@ function Notes({ notes, onLink }: { notes: Note[]; onLink?: LinkHandler }) {
         )
       )}
     </div>
+  )
+}
+
+/**
+ * The message waits for something to finish first, said once. Behind a conversation open in a terminal, the person may
+ * take it over: that session ends (asked first, since it is someone's conversation) and the message goes on.
+ */
+function WaitingNote({ text, behind, task }: { text: string; behind?: string; task: string }) {
+  const [asking, setAsking] = useState(false)
+  const [state, setState] = useState<'idle' | 'busy' | 'done'>('idle')
+  const [error, setError] = useState<string | null>(null)
+  const take = async () => {
+    setAsking(false)
+    setState('busy')
+    setError(null)
+    const r = await flow().stopEntry(task, behind!)
+    if (r.ok) setState('done')
+    else {
+      setState('idle')
+      setError(r.error ?? 'The terminal session did not stop.')
+    }
+  }
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2 text-[12px] text-muted" data-testid="chat-waiting">
+      <Clock className="size-3 shrink-0" />
+      {text}
+      {behind && task && state !== 'done' && (
+        <Button variant="outline" size="sm" loading={state === 'busy'} onClick={() => setAsking(true)} data-testid="chat-take-over">Take it over</Button>
+      )}
+      {state === 'done' && <span>Taking it over…</span>}
+      {error && <span className="text-failed">{error}</span>}
+      {asking && (
+        <Confirm title="Take over the conversation?" action="Take it over" testid="chat-take-over-confirm"
+          onCancel={() => setAsking(false)} onConfirm={() => void take()}>
+          The session open in the terminal ends, and your message goes on here. What was said there stays in the conversation.
+        </Confirm>
+      )}
+    </span>
+  )
+}
+
+/** Where Flow summarised the earlier messages for the agent (the conversation had grown long): what it gave the agent
+ * instead opens under it. Every message stays in the transcript. */
+function SummaryNote({ summary }: { summary?: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <Collapsible.Root open={open} onOpenChange={setOpen} className="group/summary w-full text-[12px] text-muted" data-testid="chat-summary">
+      <Collapsible.Trigger disabled={!summary} className="inline-flex cursor-pointer items-center gap-1 disabled:cursor-default [&_svg]:size-3">
+        {summary && <ChevronRight className="transition-transform duration-150 group-data-[state=open]/summary:rotate-90" />}
+        Earlier messages summarised for Flow
+      </Collapsible.Trigger>
+      {summary && <Collapsible.Content className="mt-1 whitespace-pre-wrap pl-4 text-text">{summary}</Collapsible.Content>}
+    </Collapsible.Root>
   )
 }
 

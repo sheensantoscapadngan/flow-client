@@ -70,13 +70,15 @@ export function PromptInputAttachments({ files, onRemove, onOpen }: { files: Com
   )
 }
 
-export function PromptInputTextarea({ value, onChange, onSubmit, onStop, onPasteFiles, onRemoveLast, placeholder, disabled, busy, inputRef }: {
+export function PromptInputTextarea({ value, onChange, onSubmit, onStop, onPasteFiles, onRemoveLast, onFocus, placeholder, disabled, busy, inputRef }: {
   value: string
   onChange: (v: string) => void
   onSubmit: () => void
   onStop?: () => void
   onPasteFiles: (files: File[]) => void
   onRemoveLast?: () => void
+  /** The box took focus: the person is about to write. */
+  onFocus?: () => void
   placeholder: string
   disabled?: boolean
   busy?: boolean
@@ -101,6 +103,7 @@ export function PromptInputTextarea({ value, onChange, onSubmit, onStop, onPaste
       disabled={disabled}
       placeholder={placeholder}
       onChange={(e) => onChange(e.target.value)}
+      onFocus={onFocus}
       onKeyDown={keyDown}
       onPaste={(e) => {
         const files = pastedFiles(e)

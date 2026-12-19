@@ -79,6 +79,10 @@ const api = {
     streamed((id) => ipcRenderer.invoke('turn', id, name, session, message, attachments, at), onLine),
   /** Interrupts the running turn; the next message resumes the session. */
   stopTurn: (name: string, session: string): Promise<Result> => ipcRenderer.invoke('stop-turn', name, session),
+  /** The person is about to write: the conversation's next turn and agent made ready, no message sent. */
+  warmTurn: (name: string, session: string): Promise<Result> => ipcRenderer.invoke('warm-turn', name, session),
+  /** Stops one thing working on the card (a session in a terminal, after the person confirmed). */
+  stopEntry: (name: string, entry: string): Promise<Result> => ipcRenderer.invoke('stop-entry', name, entry),
   /** Stores a file for the next message: an image Claude sees, or a file it reads by path. */
   upload: (name: string, file: { name: string; type: string; bytes: ArrayBuffer }): Promise<Result & { value?: Attachment }> =>
     ipcRenderer.invoke('upload', name, file),
