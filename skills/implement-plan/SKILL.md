@@ -300,6 +300,20 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
   into the videos folder as `<scenario ID>.webm` (`T3.webm`). Rerunning a scenario replaces its video.
   Record only the scenario: setup through the API or a sign-in stays out of it. If the video tools fail,
   note it in the progress file and keep testing; a missing video never blocks a scenario.
+- **Command-line checks: record, don't retype** (test and verify modes). Run each command a scenario checks through
+  Flow's recorder, `flow rec --as <scenario ID>-<what> -- <command>` (`flow rec --as T3-export -- ./bin/shop orders
+  export`), from the folder you would run it in. It shows the output as usual and ends with the command's exit code.
+  Name the recording in the exchange (`exchanges` below). Flow shows what the recording holds, so a person watches
+  the command really run; anything you type beside it is ignored.
+- **Before on the base branch** (test mode). When the change changes what a command does (its output, its exit code,
+  a flag or a command added or removed), record it on the base branch as well, with the same name and command:
+  `flow rec --base --as T3-export -- ./bin/shop orders export`. Flow runs it in a checkout of the commit the change
+  starts from, in the same folder, and shows the two as Before and After. Do this only when running it there is
+  safe: it only reads, or it writes only to this card's slot or a scratch folder in the task folder. Never one that
+  writes to anything shared (another database, a real account, a remote). Run the checkout's own copy of the command
+  (`./bin/shop`, `node bin/shop.js`, `python -m shop`), never one installed on the PATH, which is the same program
+  both times. When it must be built first, build it in `flow rec --base-dir` the way the project builds it. When the
+  base branch can't run it, say why in the scenario's `note`.
 - **Replayable steps** (test mode). Flow records each UI scenario's browser actions from your tool calls, so
   the person can replay the test later in Flow's browser and take over from any point: the actions between
   `browser_start_video` and `browser_stop_video` are its steps, and the browser actions before it (since
@@ -320,7 +334,7 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
     entries that started after that mark, minus the mark (a step with no request is `0`); for a step
     that loads a new page, whose clock starts at zero, the latest `responseEnd` among its
     `navigation` and `resource` entries; for an API call, curl's `-w '%{time_total}'`; for a CLI
-    command, `/usr/bin/time -p`. Round to 10 ms.
+    command, the time `flow rec` prints. Round to 10 ms.
     `ms` is null when you could not measure it; never guess one. Keep these timing scripts to reading
     `performance` and computing with it (`const`, `Math`, `filter`, `map`), so they stay out of the recording.
   - `states_seen`: every state the scenario met on its way, in plain words from `loading`, `empty`,
@@ -427,9 +441,11 @@ short and concrete:
   HTTP, `request` is the method and path with the query, the headers that matter, and the body
   (`"POST /api/v1/invites\nContent-Type: application/json\n\n{\"email\": \"flow-test@example.com\"}"`), `status` the
   status code, and `response` the status line, the headers that matter, and the body as it came back, pretty-printed
-  and cut to the part the scenario is about (`…` where you cut). For a command, `request` is the command line and
-  `response` what it printed. Up to four per scenario: the ones that prove it, a failing one first. Never a real
-  credential: write `<session>`, `<token>` or `<password>` in its place (Flow also hides any it finds).
+  and cut to the part the scenario is about (`…` where you cut). For a command, name its recording instead:
+  `{"kind": "cli", "cast": "test-casts/T3-export.cast"}` (Flow pairs `T3-export.base.cast` with it as its Before);
+  only a command you could not record gets `request` (the command line) and `response` (what it printed). Up to four
+  per scenario: the ones that prove it, a failing one first. Never a real credential: write `<session>`, `<token>` or
+  `<password>` in its place (Flow also hides any it finds).
 - `before_screenshots`: the same states on the base commit (see "Before shots"); leave it out when there
   are none.
 - `question` and `proves`: which of the four questions the scenario answers (`behaves`, `looks`,

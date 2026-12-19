@@ -798,7 +798,9 @@ def bundled(root):
 # 25: decisions by what needs attention (`record.attention`, each decision's `role`, `followed.basis`, a broken row's
 # `against` and `cause`, the open list's `fault` items; app/docs/shapes-decisions.md), and Keep it / Fine as is
 # (POST /api/decisions/keep).
-API_LEVEL = 25
+# 26: terminal recordings (`flow rec`, lib/flowcast.py): an exchange that names a recording carries `cast`, the
+# evidence page has frames of kind `cast` and each observation `base_cast`, and test-casts/*.cast are served.
+API_LEVEL = 26
 
 
 def version(root):

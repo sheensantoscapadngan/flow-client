@@ -1,0 +1,523 @@
+"""Terminal recordings of a command-line test (`flow rec`, skills/implement-plan Mode: test): the command run in a
+pseudo-terminal of its own, its output passed through as it comes, and kept in the card folder as an asciicast v2 file
+(test-casts/<name>.cast), so the evidence page plays what really ran instead of showing what the tester typed.
+
+    record(argv, cwd, out, ...)        runs the command and writes its recording; {exit, duration, cut, bytes}
+    read(path)                         a recording read back, tolerantly: {header, events}
+    plain(cast)                        what it printed, as plain text (no colours, no cursor moves)
+    reader(task_dir, holds=None)       rel path -> the exchange a recording says (lib/flowscenarios.py exchanges)
+    base_checkout(task_dir, repo, commit, name)   the base commit's checkout `flow rec --base` runs in, made or reused
+    drop_base_checkouts(task_dir)      removes them, as a card's cleanup removes its other worktrees (lib/flowdone.py)
+
+The file: line 1 the header {version: 2, width, height, duration, command, idle_time_limit, env: {TERM}, flow: {exit,
+duration, cut, base}}, then one [seconds, "o", text] per output event. `flow.exit` is the command's exit code,
+`flow.cut` why the recording stops early ("size", "time", "stopped", else null), `flow.base` the commit a recording on
+the base branch ran on (else null). The header has no time of day: running the same command twice gives the same
+header.
+
+Credentials never reach the file: the output goes through hide_secrets (lib/flowscenarios.py) a line at a time (Hider),
+so a token split across two reads of the terminal is whole when it is read. What passes through live to the person or
+the agent running it is the command's own output, as it would be without Flow.
+
+Stdlib only; macOS and Linux (pty).
+"""
+import codecs
+import errno
+import fcntl
+import json
+import os
+import re
+import select
+import shlex
+import signal
+import struct
+import sys
+import termios
+import time
+import tty
+from pathlib import Path
+
+import flowscenarios
+
+CASTS = "test-casts"
+BASE_DIR = "base-checkout"
+SUFFIX = ".cast"
+BASE_SUFFIX = ".base.cast"
+COLS, ROWS = 100, 30
+# What a recording keeps of a command's output, and how long it may run, before Flow cuts it (and says so in it).
+MAX_BYTES = 256 * 1024
+MAX_SECONDS = 600
+# A player shortens a pause longer than this (asciicast's idle_time_limit).
+IDLE_LIMIT = 2.0
+# The longest stretch of output with no line end that is held back to be read whole for credentials.
+HOLD_MAX = 4096
+# The most of a recording file Flow reads back.
+READ_MAX = 4 * 1024 * 1024
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+CSI = re.compile(r"\x1b\[[0-9;?<>=!]*[ -/]*[@-~]")
+OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+OTHER_ESC = re.compile(r"\x1b[()][0-9A-Za-z]|\x1b[=>78DEHMNOZc]")
+CUTS = ("size", "time", "stopped")
+
+
+class CastError(Exception):
+    pass
+
+
+# ------------------------------------------------------------------------------------------------ hiding credentials
+
+# The words every credential hide_secrets finds comes after (lib/flowscenarios.py SECRET_HEADER, SECRET_PARAM, BEARER).
+SECRET_WORDS = ("authorization", "cookie", "api-key", "x-auth-token", "bearer", "password", "passwd", "secret", "token",
+                "api_key", "apikey", "access_key")
+
+
+def may_hold_secret(text):
+    """Whether a stretch of output with no line end may be, or begin, a credential: it has one of SECRET_WORDS, or ends
+    with the start of one."""
+    low = text.lower()
+    return any(w in low for w in SECRET_WORDS) or any(low.endswith(w[:i]) for w in SECRET_WORDS for i in range(1, len(w)))
+
+
+class Hider:
+    """Credentials hidden in a stream of output, whichever way the terminal splits it: text is let out up to its last
+    line end, and the rest waits for the next chunk when it may be (or begin) a credential, so a secret is read whole.
+    Anything else is let out at once, so a progress line plays as it was written. A stretch with no line end longer
+    than HOLD_MAX is let out at its last space (a credential has none)."""
+
+    def __init__(self):
+        self.decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
+        self.held = ""
+
+    def feed(self, data):
+        text = self.held + self.decode(data)
+        cut = max(text.rfind("\n"), text.rfind("\r"))
+        if cut < 0 and len(text) > HOLD_MAX:
+            cut = max(text.rfind(" "), text.rfind("\t"))
+            cut = cut if cut >= 0 else len(text) - 1
+        out, held = text[:cut + 1], text[cut + 1:]
+        if held and not may_hold_secret(held):
+            out, held = text, ""
+        self.held = held
+        return flowscenarios.hide_secrets(out) if out else ""
+
+    def end(self):
+        text, self.held = self.held + self.decode(b"", final=True), ""
+        return flowscenarios.hide_secrets(text) if text else ""
+
+
+# ------------------------------------------------------------------------------------------------ recording
+
+def exit_code(status):
+    """(code, signal) as a shell says it: a signal's end is 128 + its number."""
+    if os.WIFSIGNALED(status):
+        return 128 + os.WTERMSIG(status), os.WTERMSIG(status)
+    return (os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1), None
+
+
+def shown_command(argv):
+    return flowscenarios.hide_secrets(shlex.join(argv))
+
+
+def marker(cut, max_bytes=MAX_BYTES, max_seconds=MAX_SECONDS):
+    """The line a cut recording ends with, dim, on a line of its own."""
+    words = {"size": "Flow cut the recording here: the output went past %s." % (
+                 "%d KB" % (max_bytes // 1024) if max_bytes >= 1024 else "%d bytes" % max_bytes),
+             "time": "Flow stopped the command here: it ran past %s." % say(max_seconds),
+             "stopped": "Flow stopped the command here: the recording was stopped."}[cut]
+    return "\r\n\x1b[2m-- %s --\x1b[0m\r\n" % words
+
+
+class Recorder:
+    def __init__(self, max_bytes):
+        self.events = []
+        self.size = 0
+        self.max = max_bytes
+        self.cut = None
+
+    def add(self, at, text):
+        if not text or self.cut:
+            return
+        data = text.encode("utf-8")
+        if self.size + len(data) > self.max:
+            text = data[:self.max - self.size].decode("utf-8", "ignore")
+            self.cut = "size"
+        if text:
+            self.size += len(text.encode("utf-8"))
+            if self.events and self.events[-1][0] == at:
+                self.events[-1][1] += text
+            else:
+                self.events.append([at, text])
+
+
+def record(argv, cwd, out, cols=COLS, rows=ROWS, max_bytes=MAX_BYTES, max_seconds=MAX_SECONDS, live=1, stdin=0,
+           base=None, clock=time.monotonic):
+    """Runs `argv` in `cwd` in a pseudo-terminal of `cols` x `rows`, passes its output through to the fd `live` (None:
+    nowhere) as it comes, and writes its recording to `out` (credentials hidden; cut at `max_bytes` of output or after
+    `max_seconds`, with a marker saying so). Standard input: a terminal's keys are passed on to the command; anything
+    else (a pipe, a file) is the command's own standard input, read by it directly. `base` is the commit the run is on,
+    for a recording on the base branch. Returns {exit, duration, cut, bytes}."""
+    if not argv:
+        raise CastError("no command to record")
+    if not os.path.isdir(cwd):
+        raise CastError("the folder %s isn't there" % cwd)
+    env = dict(os.environ, TERM="xterm-256color", PWD=str(cwd))
+    env.pop("COLUMNS", None)
+    env.pop("LINES", None)
+    keys = stdin is not None and _isatty(stdin)
+    given = None
+    if stdin is not None and not keys:
+        try:
+            given = os.dup(stdin)
+        except OSError:
+            given = None
+    pid, master = os.forkpty()
+    if pid == 0:  # the child: its terminal sized, Python's ignored signals back to normal, then the command
+        try:
+            fcntl.ioctl(1, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            for sig in (signal.SIGPIPE, signal.SIGXFSZ, signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP, signal.SIGTTIN,
+                        signal.SIGTTOU):
+                signal.signal(sig, signal.SIG_DFL)
+            if given is not None:
+                os.dup2(given, 0)
+                os.close(given)
+            elif not keys:
+                null = os.open(os.devnull, os.O_RDONLY)
+                os.dup2(null, 0)
+                os.close(null)
+            os.chdir(str(cwd))
+            os.execvpe(argv[0], argv, env)
+        except BaseException as e:  # noqa: BLE001 - nothing may run on in the child
+            try:
+                os.write(2, ("flow rec: could not start %s: %s\r\n" % (argv[0], e)).encode("utf-8", "replace"))
+            finally:
+                os._exit(127)
+    if given is not None:
+        os.close(given)
+    hider, rec = Hider(), Recorder(max_bytes)
+    start = clock()
+    status, stop = None, None
+    stopping = []
+    old = {}
+
+    def on_signal(*_):
+        stopping.append(True)
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        try:
+            old[sig] = signal.signal(sig, on_signal)
+        except ValueError:  # not the main thread: the caller handles its own signals
+            pass
+    saved = None
+    if keys:
+        try:
+            saved = termios.tcgetattr(stdin)
+            tty.setraw(stdin)
+        except termios.error:
+            saved = None
+
+    def at():
+        return round(clock() - start, 3)
+
+    def take(data):
+        if live is not None and data:
+            try:
+                os.write(live, data)
+            except OSError:
+                pass
+        rec.add(at(), hider.feed(data))
+
+    def read_master(wait):
+        """Reads what the terminal has within `wait` seconds; False once it is closed."""
+        r, _, _ = select.select([master] + ([stdin] if keys else []), [], [], wait)
+        if keys and stdin in r:
+            try:
+                data = os.read(stdin, 4096)
+                if data:
+                    os.write(master, data)
+            except OSError:
+                pass
+        if master not in r:
+            return True
+        try:
+            data = os.read(master, 65536)
+        except OSError as e:
+            if e.errno in (errno.EIO, errno.EBADF):
+                return False
+            raise
+        if not data:
+            return False
+        take(data)
+        return True
+    try:
+        open_ = True
+        while True:
+            if stopping:
+                stop = "stopped"
+            elif clock() - start > max_seconds:
+                stop = "time"
+            if stop:
+                status = end_group(pid)
+                break
+            wait = min(0.1, max(0.0, max_seconds - (clock() - start)))
+            if open_:
+                open_ = read_master(wait)
+            else:
+                time.sleep(wait)
+            done, st = os.waitpid(pid, os.WNOHANG)
+            if done == pid:
+                status = st
+                # Its last words: what it printed before it ended, then nothing more (a program it left running in
+                # the background keeps the terminal open, and is not waited for).
+                while open_ and select.select([master], [], [], 0.05)[0]:
+                    open_ = read_master(0)
+                break
+        if status is None:
+            _, status = os.waitpid(pid, 0)
+    finally:
+        if saved is not None:
+            termios.tcsetattr(stdin, termios.TCSAFLUSH, saved)
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+        try:
+            os.close(master)
+        except OSError:
+            pass
+    duration = at()
+    rec.add(duration, hider.end())
+    cut = stop or rec.cut
+    if cut:
+        rec.cut = None
+        rec.max += 1024
+        rec.add(duration, marker(cut, max_bytes, max_seconds))
+    code, _ = exit_code(status)
+    header = {"version": 2, "width": cols, "height": rows, "duration": duration, "command": shown_command(argv),
+              "idle_time_limit": IDLE_LIMIT, "env": {"TERM": "xterm-256color"},
+              "flow": {"exit": code, "duration": duration, "cut": cut, "base": base}}
+    write(out, header, rec.events)
+    return {"exit": code, "duration": duration, "cut": cut, "bytes": rec.size}
+
+
+def end_group(pid):
+    """Ends the command and what it started in its terminal: SIGHUP and SIGTERM, then SIGKILL after a moment. Returns
+    its wait status once it ended (None: still to be waited for)."""
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        try:
+            os.killpg(pid, sig)
+        except OSError:
+            pass
+    deadline = time.monotonic() + 2
+    status = None
+    while status is None and time.monotonic() < deadline:
+        done, st = os.waitpid(pid, os.WNOHANG)
+        if done == pid:
+            status = st
+        else:
+            time.sleep(0.05)
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+    return status
+
+
+def _isatty(fd):
+    try:
+        return os.isatty(fd)
+    except OSError:
+        return False
+
+
+def write(out, header, events):
+    """Writes a recording at once (a reader never sees half of one)."""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(".%s.tmp" % out.name)
+    with open(str(tmp), "w", encoding="utf-8") as f:
+        f.write(json.dumps(header, ensure_ascii=False) + "\n")
+        for t, text in events:
+            f.write(json.dumps([t, "o", text], ensure_ascii=False) + "\n")
+    os.replace(str(tmp), str(out))
+
+
+# ------------------------------------------------------------------------------------------------ reading back
+
+def read(path):
+    """A recording read back: {header, events: [[seconds, text]]}, or None for a file that is not one. Only output
+    events are kept; a line that is not one is skipped."""
+    try:
+        with open(str(path), "rb") as f:
+            raw = f.read(READ_MAX + 1)
+    except OSError:
+        return None
+    if len(raw) > READ_MAX:
+        return None
+    lines = raw.decode("utf-8", "replace").splitlines()
+    try:
+        header = json.loads(lines[0]) if lines else None
+    except ValueError:
+        return None
+    if not isinstance(header, dict) or header.get("version") != 2:
+        return None
+    events = []
+    for line in lines[1:]:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, list) and len(e) >= 3 and e[1] == "o" and isinstance(e[2], str) \
+                and isinstance(e[0], (int, float)) and not isinstance(e[0], bool):
+            events.append([float(e[0]), e[2]])
+    return {"header": header, "events": events}
+
+
+def plain(cast):
+    """What a recording printed, as plain text: colours and cursor moves left out, a line a carriage return rewrote
+    as it ended up."""
+    text = "".join(t for _, t in (cast or {}).get("events") or [])
+    text = OTHER_ESC.sub("", CSI.sub("", OSC.sub("", text))).replace("\r\n", "\n")
+    lines = []
+    for line in text.split("\n"):
+        while "\b" in line:
+            line = re.sub(r"[^\b]?\b", "", line, count=1)
+        lines.append(line.rsplit("\r", 1)[-1] if "\r" in line.rstrip("\r") else line.rstrip("\r"))
+    return "\n".join(lines).strip("\n")
+
+
+def facts(cast, src):
+    """What the page says of a recording without opening it: {src, exit, duration, cut}."""
+    h = cast["header"]
+    flow = h.get("flow") if isinstance(h.get("flow"), dict) else {}
+    exit_ = flow.get("exit")
+    duration = flow.get("duration", h.get("duration"))
+    return {"src": src, "exit": exit_ if isinstance(exit_, int) and not isinstance(exit_, bool) else None,
+            "duration": round(float(duration), 2) if isinstance(duration, (int, float))
+            and not isinstance(duration, bool) else None,
+            "cut": flow.get("cut") if flow.get("cut") in CUTS else None}
+
+
+def inside(task_dir, rel):
+    """The file a recording's task-relative path names, or None when it is not one Flow reads: absolute, climbing out
+    of the card folder (a link out of it included), not a .cast file, or not there."""
+    if not isinstance(rel, str) or not rel.strip() or rel.startswith(("/", "~")) or "\\" in rel \
+            or ".." in Path(rel).parts or not rel.endswith(SUFFIX):
+        return None
+    try:
+        root = Path(task_dir).resolve()
+        target = (root / rel).resolve()
+    except (OSError, RuntimeError):
+        return None
+    if root not in target.parents or not target.is_file():
+        return None
+    return target
+
+
+def base_of(rel):
+    """The base branch's recording beside a change's (test-casts/T3-export.cast -> test-casts/T3-export.base.cast)."""
+    return rel[:-len(SUFFIX)] + BASE_SUFFIX if rel.endswith(SUFFIX) and not rel.endswith(BASE_SUFFIX) else None
+
+
+def reader(task_dir, holds=None):
+    """rel path -> the exchange a recording says, for lib/flowscenarios.py exchanges(): {kind: "cli", request (the
+    command), response (what it printed), status (its exit code), cast: {src, exit, duration, cut, base: {...} | null}},
+    or None when Flow does not read it (inside()) or `holds(rel)` says it is not this scenario's. The recording beside it
+    from the base branch (base_of) is its `base`, when there is one."""
+    kept = {}
+
+    def one(rel):
+        if rel not in kept:
+            path = inside(task_dir, rel)
+            cast = read(path) if path and (holds is None or holds(rel)) else None
+            kept[rel] = cast
+        return kept[rel]
+
+    def exchange(rel):
+        cast = one(rel)
+        if not cast:
+            return None
+        command = cast["header"].get("command")
+        info = facts(cast, rel)
+        b = base_of(rel)
+        before = one(b) if b else None
+        info["base"] = facts(before, b) if before else None
+        out = {"kind": "cli", "request": flowscenarios.hide_secrets(command) if isinstance(command, str) else "",
+               "response": flowscenarios.hide_secrets(plain(cast)), "cast": info}
+        if info["exit"] is not None:
+            out["status"] = info["exit"]
+        return out
+    return exchange
+
+
+# ------------------------------------------------------------------------------------------------ the base checkout
+
+def _git(args, cwd, timeout=60):
+    import flowrepos
+    return flowrepos.git(args, cwd, timeout=timeout)
+
+
+def base_checkout(task_dir, repo, commit, name):
+    """The checkout of `commit` (the base the change starts from) that `flow rec --base` runs in: a detached worktree of
+    the repository `repo` (any checkout of it) in the card folder, base-checkout/<name>-<commit>. Made once and reused
+    while the base is that commit; a checkout of an earlier base of the same repository goes. Returns (path, made)."""
+    import flowbranches
+    root = Path(task_dir) / BASE_DIR
+    root.mkdir(parents=True, exist_ok=True)
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", name or "repo").strip("-") or "repo"
+    path = root / ("%s-%s" % (safe, commit[:12]))
+    with open(str(root / ".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        made = not (path / ".git").exists() or _git(["rev-parse", "HEAD"], path).stdout.strip() != commit
+        if made:
+            try:
+                flowbranches.worktree(repo, commit, path)
+            except flowbranches.BranchError as e:
+                raise CastError(str(e))
+        for old in root.glob("%s-*" % safe):
+            if old != path and old.is_dir() and re.fullmatch(r"[0-9a-f]{12}", old.name[len(safe) + 1:]):
+                flowbranches.drop(repo, old)
+    return path, made
+
+
+def drop_base_checkouts(task_dir):
+    """Removes every base checkout of the card (each from its repository's worktree list too) and their folder.
+    Returns how many it removed."""
+    import flowbranches
+    root = Path(task_dir) / BASE_DIR
+    if not root.is_dir():
+        return 0
+    n = 0
+    for path in sorted(root.iterdir()):
+        if not path.is_dir():
+            continue
+        common = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path).stdout.strip() \
+            if (path / ".git").exists() else ""
+        flowbranches.drop(str(Path(common).parent) if common.endswith("/.git") else None, path)
+        n += 1
+    import shutil
+    shutil.rmtree(str(root), ignore_errors=True)
+    return n
+
+
+def next_name(task_dir):
+    """rec-1, rec-2, ...: the first name no recording of the card has."""
+    folder = Path(task_dir) / CASTS
+    n = 1
+    while (folder / ("rec-%d%s" % (n, SUFFIX))).exists() or (folder / ("rec-%d%s" % (n, BASE_SUFFIX))).exists():
+        n += 1
+    return "rec-%d" % n
+
+
+def say(seconds):
+    """A length of time as a person says it: 1.2 s, 45 s, 10 minutes, 2 min 5 s."""
+    if seconds < 10:
+        return "%.1f s" % seconds
+    if seconds < 60:
+        return "%d s" % seconds
+    m, s = divmod(int(seconds), 60)
+    return ("%d minute%s" % (m, "" if m == 1 else "s")) if not s else "%d min %d s" % (m, s)
+
+
+if __name__ == "__main__":  # python3 flowcast.py OUT -- COMMAND ...: a recording outside a card (scripts, tests)
+    a = sys.argv[1:]
+    if len(a) < 3 or a[1] != "--":
+        raise SystemExit("usage: flowcast.py OUT -- COMMAND [ARG ...]")
+    r = record(a[2:], os.getcwd(), a[0])
+    sys.exit(r["exit"])

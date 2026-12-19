@@ -2506,6 +2506,69 @@ def suite_pass_test():
           "that stop is emitted once")
 
 
+def rec_test():
+    print("== a command-line test is recorded, not retyped: its recording is the evidence, with a before on the base")
+    e = Env("rec")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    os.makedirs(e.repo + "/cli")
+    open(e.repo + "/cli/shop.py", "w").write('print("Exported 3 orders")\n')
+    open(e.repo + "/calc.js", "w").write("a\n")
+    e.git("add", ".")
+    e.commit("init")
+    base = e.git("rev-parse", "HEAD")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/cli/shop.py", "w").write('import sys\nprint("Exported 3 orders, total 42.00")\n'
+                                             'print("token=flow-test-not-a-real-token")\nsys.exit(4)\n')
+    e.commit("change")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.flow("test", env={"FAKE_REC": "python3 cli/shop.py", "FAKE_REC_BASE": "1"})
+    task = e.work + "/review-feature"
+    runs = [json.loads(l) for l in open(e.count + "/rec-runs")] if os.path.exists(e.count + "/rec-runs") else []
+    casts = sorted(os.listdir(task + "/test-casts")) if os.path.isdir(task + "/test-casts") else []
+    check(casts == ["T2-run.base.cast", "T2-run.cast"] and [r["code"] for r in runs] == [4, 0]
+          and "total 42.00" in runs[0]["out"] and "kept test-casts/T2-run.cast" in runs[0]["err"],
+          "flow rec passes the output through, ends with the command's exit code and keeps both recordings (%r)"
+          % [(r["code"], r["err"][-200:]) for r in runs])
+    after = open(task + "/test-casts/T2-run.cast").read() if casts else ""
+    before = open(task + "/test-casts/T2-run.base.cast").read() if casts else ""
+    check("flow-test-not-a-real-token" not in after and "token=<hidden>" in after,
+          "a credential the command printed is hidden in its recording")
+    check('"base": "%s"' % base in before and "Exported 3 orders\\r\\n" in before and "total" not in before,
+          "the before ran on the base commit, in the same folder of the repository")
+    d = json.loads(e.flow("status", "--json"))
+    t2 = next((s for s in d["test"]["scenarios"] if s["id"] == "T2"), {})
+    ex = t2.get("exchanges") or []
+    check(len(ex) == 1 and ex[0]["request"] == "python3 cli/shop.py" and "total 42.00" in ex[0]["response"]
+          and ex[0]["status"] == 4 and ex[0]["cast"]["src"] == "test-casts/T2-run.cast"
+          and ex[0]["cast"]["base"]["src"] == "test-casts/T2-run.base.cast"
+          and "typed by hand" not in json.dumps(ex) and "REENACTMENT" not in json.dumps(ex),
+          "the exchange is what the recording says, never the typed text, and one outside the card is left out (%r)" % ex)
+    page = json.loads(e.flow("record", "--page", "--json"))
+    obs = (page or {}).get("observations") or {}
+    c1, c2 = obs.get("T2/c1") or {}, obs.get("T2/c2") or {}
+    f = (c1.get("frames") or [{}])[0]
+    check(f.get("kind") == "cast" and f.get("src") == "test-casts/T2-run.cast" and f.get("exit") == 4
+          and (f.get("base") or {}).get("src") == "test-casts/T2-run.base.cast"
+          and c1.get("base_cast") == "test-casts/T2-run.base.cast",
+          "the page plays the recording with its before beside it, and the case says it has a base recording (%r)" % f)
+    check(c2 and "elsewhere" not in json.dumps(page) and "typed by hand" not in json.dumps(page),
+          "a case pointing at a recording outside the card never shows it, nor the typed text beside it")
+    # Run again on the same base, the checkout is reused; then the card's cleanup removes it, from git's list too.
+    checkouts = os.listdir(task + "/base-checkout") if os.path.isdir(task + "/base-checkout") else []
+    out = subprocess.run([FLOW, "rec", "--base", "--as", "T2-again", "--", "python3", "shop.py"], cwd=e.repo + "/cli",
+                         env=dict(e.env, FLOW_TASK_DIR=task), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    check(out.returncode == 0 and "checked out" not in out.stderr and "Exported 3 orders" in out.stdout
+          and sorted(os.listdir(task + "/base-checkout")) == checkouts and len([c for c in checkouts if c[0] != "."]) == 1,
+          "a second recording on the base reuses its checkout, from a folder inside the repository (%s)" % out.stderr)
+    out = subprocess.run([FLOW, "rec", "--as", "../escape", "--", "true"], cwd=e.repo, env=dict(e.env, FLOW_TASK_DIR=task),
+                         capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    check(out.returncode != 0 and not os.path.exists(e.work + "/escape.cast"), "a recording's name never leaves the card")
+    e.flow("delete", "review-feature", "--yes", "--force")
+    check("base-checkout" not in e.git("worktree", "list") and not os.path.exists(task),
+          "deleting the card removes its base checkout, from the repository's worktree list too")
+
+
 def untestable_step_test():
     print("== a blocked test is never a dead end: a scenario a pass gave up on is your step, and you can mark it")
     e = Env("untestable-step")
@@ -14854,7 +14917,7 @@ def pid_alive(pid):
 
 suites = (in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, address_auto_test, address_progress_test, fix_check_owed_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
+          address_app_test, address_auto_test, address_progress_test, fix_check_owed_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

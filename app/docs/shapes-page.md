@@ -95,21 +95,37 @@ observation: {id: "T3/c2" | "obs:4" | "T1/slow1" | "T1/wait-FW2" | "copy:FC6",
   finding: key | null,                       // the failing test's own finding (TEST-n), once folded
   related: bool,                             // false: a failure that is not the change's (below)
   slow?: true, words?: true,                 // a slow step or wait; changed words people already knew
+  base_cast: path | null,                    // the base branch's recording of the command this case ran (its frame's
+                                             // base.src): what it did before the change, seen running
   at, fresh, older?, kept?, accepted?}
 
-frame: {kind: "shot" | "exchange" | "poster", src?: task-relative path, exchange?: {kind, request, status?, response},
+frame: {kind: "shot" | "exchange" | "cast" | "poster", src?: task-relative path,
+        exchange?: {kind, request, status?, response},                     // an exchange the tester wrote down
+        exit?, duration?, cut?, command?, base?: {src, exit, duration, cut} | null,   // a cast: a terminal recording
         caption, obs: observation id}
 ```
 
-- A case's frame is its own screenshot (`shot`) or exchange (`exchange`). A scenario that names none gives each case
-  its screenshots in order (the last one repeats), then its exchanges, then its video's poster (`<id>.jpg`).
+- A case's frame is its own screenshot (`shot`), exchange (`exchange`) or recording (`cast`). A scenario that names
+  none gives each case its screenshots in order (the last one repeats), then its exchanges, then its video's poster
+  (`<id>.jpg`).
+- A `cast` is a command-line test recorded with `flow rec` (lib/flowcast.py): `src` its asciicast v2 file
+  (test-casts/T3-export.cast), `exit` the command's exit code, `duration` how long it ran in seconds, `cut` why the
+  recording stops early (`size`, `time`, `stopped`, else null), `command` the command line, and `base` the same
+  command recorded on the base branch (`flow rec --base`, test-casts/T3-export.base.cast), shown beside it as Before and
+  After. The app plays it in its own terminal (read-only, play, pause, replay, long pauses shortened); the tile shows its
+  last screen at once.
+- **The recording is the truth.** An exchange in the report that names a recording (`{"kind": "cli", "cast":
+  "test-casts/T3-export.cast"}`) is what the recording says: its command, what it printed and its exit code. What the
+  tester typed beside it is never shown. A recording outside the card folder (an absolute path, `..`, a link out of
+  it), one that is not a `.cast` file, or one made before the scenario's id took its meaning is not read, and the
+  exchange is left out. A report whose exchanges were typed shows them as before (`exchange`).
 - A picture or recording named after a scenario counts only when it was made once the scenario's id took the meaning
   it has now (`flowscenarios.media_holds`, by the file's time): a screenshot an earlier test took under the same id is
   left out, never shown as this one's.
 - The findings in the status (`findings.open`) carry `scenario` (a failing test's own finding) and `scenario_ids`
   (the failing tests placed under a finding), which the page folds by.
 - Media paths are relative to the task folder and are served by GET /api/record/media (`flowrecord.card_media`
-  keeps every frame of a finished card).
+  keeps every frame of a finished card, a recording's base twin included).
 
 ### unseen
 
@@ -202,7 +218,9 @@ scenario: {id, name, did, expected, actual, seen, result, note, file, line, scre
             seen?,                    // the caption: what a person watching saw
             actual?, input?,          // the terse detail; the case's input when it differs
             shot?,                    // one of the scenario's own screenshots, that shows this check
-            exchange?, step?}]}       // an index into its exchanges, and into its steps
+            exchange?, step?}],       // an index into its exchanges, and into its steps
+  exchanges: [{kind, request, status?, response}   // typed by the tester (an older report)
+              | {kind: "cli", cast: "test-casts/T3-export.cast"}]}   // recorded with `flow rec`: read from the file
 ```
 
 - The page reads the cases through `flowscenarios.cases(sc, poster)` and `kind`, `main`, `parts` and `on_base`

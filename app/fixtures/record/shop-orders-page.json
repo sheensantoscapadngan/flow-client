@@ -635,6 +635,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
+   "base_cast": null,
    "step": {
     "name": "Open the orders page",
     "ms": 640
@@ -682,6 +683,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
+   "base_cast": null,
    "step": {
     "name": "Run the search",
     "ms": 3400
@@ -729,6 +731,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": {
     "name": "Run the search",
     "ms": 3400
@@ -777,6 +780,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": {
     "name": "Search for mug",
     "ms": 820
@@ -822,6 +826,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": {
     "name": "Open page 2",
     "ms": 410
@@ -867,6 +872,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": "<b>lamp</b>",
    "items": [
@@ -901,6 +907,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -935,6 +942,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -969,6 +977,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -1008,6 +1017,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": "%",
    "items": [
@@ -1049,6 +1059,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": "_",
    "items": [
@@ -1090,6 +1101,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -1129,6 +1141,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -1163,6 +1176,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -1195,6 +1209,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -1227,6 +1242,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -1259,6 +1275,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -1293,6 +1310,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -1327,6 +1345,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -1354,6 +1373,7 @@
    "expected": null,
    "frames": [],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -1385,6 +1405,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -1416,6 +1437,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [

@@ -27,6 +27,7 @@ import json
 import re
 from pathlib import Path
 
+import flowcast
 import flowplain
 import flowrecord as fr
 import flowscenarios
@@ -154,14 +155,25 @@ def poster_of(folder, reg, sid, video):
     return poster if poster and media_ok(folder, reg, sid, poster) else None
 
 
-def fallback_frames(sc, shots, poster, n_cases):
-    """The frames a scenario gives cases that name none: its screenshots in order, then its exchanges, then its
-    video's poster."""
+def frame_of(exchange):
+    """The frame an exchange is: a terminal recording (`cast`: its file, exit code, how long it ran, whether Flow cut
+    it, and the base branch's recording of the same command beside it) when the test recorded it with `flow rec`, else
+    the request and its answer as the tester wrote them down (`exchange`)."""
+    cast = exchange.get("cast")
+    if isinstance(cast, dict) and cast.get("src"):
+        return {"kind": "cast", "src": cast["src"], "exit": cast.get("exit"), "duration": cast.get("duration"),
+                "cut": cast.get("cut"), "command": exchange.get("request") or "", "base": cast.get("base")}
+    return {"kind": "exchange", "exchange": exchange}
+
+
+def fallback_frames(sc, shots, poster, n_cases, casts=None):
+    """The frames a scenario gives cases that name none: its screenshots in order, then its exchanges (recorded or
+    written down), then its video's poster."""
     if shots:
         return [{"kind": "shot", "src": shots[min(i, len(shots) - 1)]} for i in range(n_cases)]
-    ex = flowscenarios.exchanges(sc)
+    ex = flowscenarios.exchanges(sc, casts)
     if ex:
-        return [{"kind": "exchange", "exchange": ex[min(i, len(ex) - 1)]} for i in range(n_cases)]
+        return [frame_of(ex[min(i, len(ex) - 1)]) for i in range(n_cases)]
     if poster:
         return [{"kind": "poster", "src": poster}] * n_cases
     return [None] * n_cases
@@ -171,10 +183,11 @@ def pending(task_dir):
     """Whether the caption pass has words to write: a case that needs a caption, or a changed part with no name, and
     no answer kept for it. Cheap (the report, the parts and the kept answers), for deciding to start the pass."""
     cache = flowplain.captions(task_dir)
+    casts = flowcast.reader(task_dir)
     for sc in fr.test_scenarios(task_dir):
         if fr.project_check(sc):
             continue
-        for case in flowscenarios.cases(sc):
+        for case in flowscenarios.cases(sc, casts=casts):
             c = dict(case, result=case.get("result") or sc.get("result"))
             if flowplain.needs_caption(c, sc) and flowplain.slot_key(
                     "captions", flowplain.case_input(sc, c)) not in cache.get("captions", {}):
@@ -251,9 +264,11 @@ class Builder:
             poster = poster_of(self.folder, reg, sid, video)
             shots = [p for p in sc.get("screenshots") or [] if isinstance(p, str)
                      and media_ok(self.folder, reg, sid, p)] if isinstance(sc.get("screenshots"), list) else []
-            found = flowscenarios.cases(dict(sc, screenshots=shots), poster)
-            backs = fallback_frames(sc, shots, poster, len(found))
-            exchanges = flowscenarios.exchanges(sc)
+            # A recording counts as a screenshot does: only when made once the scenario's id meant what it means now.
+            casts = flowcast.reader(self.folder, lambda p, sid=sid: media_ok(self.folder, reg, sid, p))
+            found = flowscenarios.cases(dict(sc, screenshots=shots), poster, casts)
+            backs = fallback_frames(sc, shots, poster, len(found), casts)
+            exchanges = flowscenarios.exchanges(sc, casts)
             steps = [s for s in sc.get("steps") or [] if isinstance(s, dict)]
             names[sid] = clean(sc.get("name"))
             for case, back in zip(found, backs):
@@ -274,7 +289,7 @@ class Builder:
                 if case["shot"]:
                     frame = {"kind": "shot" if case["shot"] != poster else "poster", "src": case["shot"]}
                 elif case["exchange"] is not None:
-                    frame = {"kind": "exchange", "exchange": exchanges[case["exchange"]]}
+                    frame = frame_of(exchanges[case["exchange"]])
                 else:
                     frame = back
                 frames = [dict(frame, caption=caption, obs=oid)] if frame else []
@@ -283,6 +298,10 @@ class Builder:
                     "id": oid, "scenario": sid, "case": case["id"], "source": "test", "kind": kind, "result": result,
                     "what": what, "caption": caption, "expected": said(case["what"]) if result == "broken" else None,
                     "frames": frames, "video": video,
+                    # The base branch's recording of the command this case ran, when the test recorded one: what it
+                    # did before the change, seen running (app/docs/shapes-page.md).
+                    "base_cast": ((frame or {}).get("base") or {}).get("src") if (frame or {}).get("kind") == "cast"
+                    else None,
                     "step": {"name": said(step.get("name")) or "A step", "ms": step.get("ms")} if step else None,
                     "input": said(case["input"]), "items": items_of.get(sid, []), "parts": parts, "parts_how": how,
                     "finding": None, "related": True,
@@ -321,7 +340,7 @@ class Builder:
             self.obs[oid] = {"id": oid, "scenario": sid, "case": None, "source": "test", "kind": kind,
                              "result": "works", "what": caption, "caption": caption, "expected": None,
                              "frames": [{"kind": "shot", "src": shot, "caption": caption, "obs": oid}] if shot else [],
-                             "video": None, "step": {"name": name, "ms": ms}, "input": None,
+                             "video": None, "base_cast": None, "step": {"name": name, "ms": ms}, "input": None,
                              "items": items, "parts": parts, "parts_how": how, "finding": None, "related": True,
                              "slow": True, "at": ev.get("at"), "fresh": bool(ev.get("fresh", True))}
 
@@ -346,7 +365,7 @@ class Builder:
             kind = next((o["kind"] for o in self.obs.values() if o["scenario"] == sid), "change")
             self.obs[oid] = {"id": oid, "scenario": sid, "case": None, "source": "test", "kind": kind,
                              "result": "works", "what": caption, "caption": caption, "expected": None, "frames": [],
-                             "video": None, "step": {"name": step, "ms": ms}, "input": None,
+                             "video": None, "base_cast": None, "step": {"name": step, "ms": ms}, "input": None,
                              "items": items_of.get(sid, []), "parts": [], "parts_how": None, "finding": None,
                              "related": True, "slow": True, "at": None, "fresh": True}
 
@@ -373,8 +392,9 @@ class Builder:
             self.obs[oid] = {"id": oid, "scenario": sid, "case": None, "source": "test", "kind": "change",
                              "result": "works", "what": caption, "caption": caption, "expected": None,
                              "frames": [dict(first, caption=caption, obs=oid)] if first else [], "video": None,
-                             "step": None, "input": None, "items": [str(c["id"])], "parts": [], "parts_how": None,
-                             "finding": None, "related": True, "words": True, "at": None, "fresh": True}
+                             "base_cast": None, "step": None, "input": None, "items": [str(c["id"])], "parts": [],
+                             "parts_how": None, "finding": None, "related": True, "words": True, "at": None,
+                             "fresh": True}
 
     def observed_by_you(self):
         for e in self.evidence.values():
@@ -389,7 +409,7 @@ class Builder:
                              "result": result, "what": caption, "caption": caption,
                              "expected": None, "frames": [{"kind": "shot", "src": p, "caption": caption, "obs": oid}
                                                           for p in shots],
-                             "video": None, "step": None, "input": None,
+                             "video": None, "base_cast": None, "step": None, "input": None,
                              "items": [p for p in e.get("proves") or [] if p in self.behaviours], "parts": [],
                              "parts_how": None, "finding": None, "related": True, "at": e.get("at"),
                              "fresh": bool(e.get("fresh"))}
