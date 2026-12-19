@@ -1,0 +1,23 @@
+{
+ "decisions": [],
+ "evidence": [
+  {
+   "id": "obs:1",
+   "kind": "observation",
+   "proves": [
+    "J1"
+   ],
+   "result": "holds",
+   "observed": "Searching for lamp on a phone showed the same ten orders, newest first",
+   "media": {
+    "screenshots": [
+     "attachments/phone-search.png"
+    ],
+    "video": null
+   },
+   "at": "2026-12-10T11:30:00",
+   "diff": "abc",
+   "who": "user"
+  }
+ ]
+}

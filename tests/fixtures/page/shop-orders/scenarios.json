@@ -1,0 +1,92 @@
+{
+ "v": 1,
+ "next": {
+  "T": 7,
+  "X": 3,
+  "H": 2
+ },
+ "items": {
+  "T1": {
+   "name": "Search finds orders by a word in their note",
+   "did": "Orders page, typed lamp in the search box and pressed Enter",
+   "via": "ui",
+   "kind": "change",
+   "since": "2026-12-10T09:00:00",
+   "epoch": 1,
+   "retired": false
+  },
+  "T2": {
+   "name": "Results come ten at a time, newest first",
+   "did": "searched for mug (24 matches), read page 1, pressed Older",
+   "via": "ui",
+   "kind": "change",
+   "since": "2026-12-10T09:00:00",
+   "epoch": 1,
+   "retired": false
+  },
+  "T3": {
+   "name": "Typed markup shows as text in the results heading",
+   "did": "searched for <b>lamp</b>",
+   "via": "ui",
+   "kind": "change",
+   "since": "2026-12-10T11:00:00",
+   "epoch": 2,
+   "retired": false
+  },
+  "T4": {
+   "name": "Older on the last full page leads nowhere",
+   "did": "searched for lamp (20 matches), paged to page 2, pressed Older",
+   "via": "ui",
+   "kind": "change",
+   "since": "2026-12-10T11:00:00",
+   "epoch": 2,
+   "retired": false
+  },
+  "T5": {
+   "name": "A search for a percent sign matches only orders with one",
+   "did": "GET /orders/search?q=%25 and ?q=_",
+   "via": "api",
+   "kind": "change",
+   "since": "2026-12-10T09:00:00",
+   "epoch": 1,
+   "retired": false
+  },
+  "T6": {
+   "name": "The orders API gives the next page's cursor",
+   "did": "GET /orders/search?q=lamp, then the cursor it gave, to the end",
+   "via": "api",
+   "kind": "change",
+   "since": "2026-12-10T09:00:00",
+   "epoch": 1,
+   "retired": false
+  },
+  "X1": {
+   "name": "Opening an order from the list still shows its details",
+   "did": "Orders page, opened order 42, pressed Print",
+   "via": "ui",
+   "kind": "existing",
+   "since": "2026-12-10T09:00:00",
+   "epoch": 1,
+   "retired": false
+  },
+  "X2": {
+   "name": "The orders list without a search still pages by date",
+   "did": "Orders page, no search, pressed Older twice",
+   "via": "ui",
+   "kind": "existing",
+   "since": "2026-12-10T09:00:00",
+   "epoch": 1,
+   "retired": false
+  },
+  "H1": {
+   "name": "Search works signed in with a real shopper's account",
+   "did": "not run",
+   "via": "ui",
+   "kind": "change",
+   "since": "2026-12-10T09:00:00",
+   "epoch": 1,
+   "retired": false,
+   "fixed": true
+  }
+ }
+}

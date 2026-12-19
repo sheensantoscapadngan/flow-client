@@ -1,0 +1,459 @@
+{
+ "generated": "2026-12-10T11:10:00",
+ "sections": [
+  {
+   "id": "surface",
+   "title": "What the user sees",
+   "written": "2026-12-10T09:30:00",
+   "check": {
+    "claims": 20,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0,
+    "doubts": []
+   },
+   "md": "",
+   "raw": "",
+   "data": {
+    "part": "surface",
+    "summary": "A search box on the orders page",
+    "screens": [
+     {
+      "id": "S1",
+      "journey": "J1",
+      "screen": "Orders page",
+      "change": "changed",
+      "what": "The orders page has a search box over the list",
+      "states": [
+       "default",
+       "empty"
+      ],
+      "criteria": [],
+      "shots": [
+       {
+        "shot": "test-shots/T1-2-results.png",
+        "caption": "Results for lamp",
+        "state": "after"
+       }
+      ]
+     }
+    ],
+    "contracts": [
+     {
+      "id": "C1",
+      "kind": "http",
+      "change": "new",
+      "method": "GET",
+      "path": "/orders/search",
+      "request": "q, cursor",
+      "response": "{orders, next}",
+      "errors": [],
+      "who": "a shopper",
+      "fields_by_role": [],
+      "sibling": {
+       "name": "GET /orders",
+       "shape": "{orders, next}",
+       "differences": [
+        "takes q"
+       ]
+      },
+      "scenarios": [
+       "T6"
+      ]
+     }
+    ],
+    "existing_users": [
+     {
+      "id": "U1",
+      "situation": "A shopper who pages without searching",
+      "statement": "A shopper who pages without searching: still sees orders by date",
+      "before": "orders by date",
+      "after": "orders by date",
+      "criteria": [],
+      "scenarios": [
+       "X2"
+      ]
+     }
+    ],
+    "outputs": []
+   }
+  },
+  {
+   "id": "flows",
+   "title": "How it works",
+   "written": "2026-12-10T09:30:00",
+   "check": {
+    "claims": 20,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0,
+    "doubts": []
+   },
+   "md": "",
+   "raw": "",
+   "data": {
+    "part": "flows",
+    "journeys": [
+     {
+      "id": "J1",
+      "title": "Search and page",
+      "statement": "A shopper searches their orders and pages through the results",
+      "before": null,
+      "after": "ten matches a page, newest first",
+      "criteria": [],
+      "scenarios": [
+       "T1",
+       "T2"
+      ]
+     }
+    ],
+    "decisions": []
+   }
+  },
+  {
+   "id": "rules",
+   "title": "Its rules",
+   "written": "2026-12-10T09:30:00",
+   "check": {
+    "claims": 20,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0,
+    "doubts": []
+   },
+   "md": "",
+   "raw": "",
+   "data": {
+    "part": "rules",
+    "summary": "8 rules",
+    "rules": [
+     {
+      "id": "R1",
+      "kind": "limit",
+      "change": "new",
+      "statement": "Someone on the last full page of results still sees Older",
+      "before": null,
+      "after": "Older shows on the last full page",
+      "evidence": {
+       "scenarios": [
+        "T3"
+       ],
+       "refs": [
+        "src/orders/search.js:90"
+       ]
+      },
+      "fault": true
+     },
+     {
+      "id": "R2",
+      "kind": "validation",
+      "change": "changed",
+      "statement": "The results heading shows typed markup as text",
+      "before": "markup ran",
+      "after": "shown as typed",
+      "evidence": {
+       "scenarios": [
+        "T4"
+       ],
+       "refs": [
+        "src/orders/Heading.jsx:12"
+       ]
+      }
+     },
+     {
+      "id": "R3",
+      "kind": "validation",
+      "change": "new",
+      "statement": "A search for a percent sign matches only orders with one",
+      "before": null,
+      "after": "only those orders",
+      "evidence": {
+       "scenarios": [
+        "T5"
+       ],
+       "refs": [
+        "src/orders/search.js:44"
+       ]
+      }
+     },
+     {
+      "id": "R4",
+      "kind": "validation",
+      "change": "new",
+      "statement": "A search for an underscore matches only orders with one",
+      "before": null,
+      "after": "only those orders",
+      "evidence": {
+       "scenarios": [
+        "T5"
+       ],
+       "refs": [
+        "src/orders/search.js:45"
+       ]
+      }
+     },
+     {
+      "id": "R5",
+      "kind": "default",
+      "change": "new",
+      "statement": "Results come newest first",
+      "before": null,
+      "after": "newest first",
+      "evidence": {
+       "scenarios": [
+        "T2"
+       ],
+       "refs": [
+        "src/orders/search.js:96"
+       ]
+      }
+     },
+     {
+      "id": "R6",
+      "kind": "limit",
+      "change": "new",
+      "statement": "A page of results holds at most ten orders",
+      "before": null,
+      "after": "ten a page",
+      "evidence": {
+       "scenarios": [
+        "T2"
+       ],
+       "refs": [
+        "src/orders/search.js:84"
+       ]
+      }
+     },
+     {
+      "id": "R7",
+      "kind": "permission",
+      "change": "new",
+      "statement": "Only a signed-in shopper can search, and only their own orders",
+      "before": null,
+      "after": "their own orders",
+      "evidence": {
+       "scenarios": [],
+       "refs": [
+        "src/api/orders.js:28"
+       ]
+      }
+     },
+     {
+      "id": "R8",
+      "kind": "validation",
+      "change": "new",
+      "statement": "A search of only spaces lists every order",
+      "before": null,
+      "after": "every order",
+      "evidence": {
+       "scenarios": [],
+       "refs": [
+        "src/orders/search.js:81"
+       ]
+      }
+     }
+    ],
+    "permissions": null,
+    "states": []
+   }
+  },
+  {
+   "id": "feel",
+   "title": "How it feels",
+   "written": "2026-12-10T11:10:00",
+   "check": {
+    "claims": 20,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0,
+    "doubts": []
+   },
+   "md": "",
+   "raw": "",
+   "data": {
+    "part": "feel",
+    "summary": "Quick, except the search itself",
+    "waits": [
+     {
+      "id": "FW1",
+      "step": "Open the orders page",
+      "ms": 0,
+      "shows": "the list",
+      "scenario": "T1",
+      "slow": false
+     },
+     {
+      "id": "FW2",
+      "step": "Type a search",
+      "ms": 0,
+      "shows": "the typed word",
+      "scenario": "T1",
+      "slow": false
+     },
+     {
+      "id": "FW3",
+      "step": "Open page 2",
+      "ms": 0,
+      "shows": "the next ten",
+      "scenario": "T2",
+      "slow": false
+     },
+     {
+      "id": "FW4",
+      "step": "Run the search",
+      "ms": 3400,
+      "shows": "a spinner, then the results",
+      "scenario": "T1",
+      "slow": true
+     }
+    ],
+    "states": [
+     {
+      "id": "FS1",
+      "state": "default",
+      "where": "Orders page",
+      "shows": "the latest orders",
+      "scenario": "T1",
+      "criteria": []
+     },
+     {
+      "id": "FS2",
+      "state": "loading",
+      "where": "Orders page",
+      "shows": "a spinner over the list",
+      "scenario": "T1",
+      "criteria": []
+     },
+     {
+      "id": "FS3",
+      "state": "after",
+      "where": "Orders page",
+      "shows": "the matching orders",
+      "scenario": "T1",
+      "criteria": []
+     },
+     {
+      "id": "FS4",
+      "state": "empty",
+      "where": "Orders page",
+      "shows": "No orders match",
+      "scenario": null,
+      "criteria": []
+     },
+     {
+      "id": "FS5",
+      "state": "error",
+      "where": "Orders page",
+      "shows": "Search failed, try again",
+      "scenario": null,
+      "criteria": []
+     },
+     {
+      "id": "FS6",
+      "state": "default",
+      "where": "Results heading",
+      "shows": "Results for lamp",
+      "scenario": "T3",
+      "criteria": []
+     },
+     {
+      "id": "FS7",
+      "state": "after",
+      "where": "Page 2",
+      "shows": "the next ten",
+      "scenario": "T2",
+      "criteria": []
+     },
+     {
+      "id": "FS8",
+      "state": "empty",
+      "where": "Page 3",
+      "shows": "No orders",
+      "scenario": "T4",
+      "criteria": []
+     },
+     {
+      "id": "FS9",
+      "state": "default",
+      "where": "Order details",
+      "shows": "items and total",
+      "scenario": "X1",
+      "criteria": []
+     },
+     {
+      "id": "FS10",
+      "state": "loading",
+      "where": "Order details",
+      "shows": "a spinner",
+      "scenario": "X1",
+      "criteria": []
+     },
+     {
+      "id": "FS11",
+      "state": "no permission",
+      "where": "Orders page",
+      "shows": "Sign in to search",
+      "scenario": null,
+      "criteria": []
+     },
+     {
+      "id": "FS12",
+      "state": "after",
+      "where": "Orders list without a search",
+      "shows": "orders by date",
+      "scenario": "X2",
+      "criteria": []
+     }
+    ],
+    "copy": [
+     {
+      "id": "FC1",
+      "where": "Search box",
+      "text": "Search your orders",
+      "scenarios": [
+       "T1"
+      ]
+     },
+     {
+      "id": "FC2",
+      "where": "Results heading",
+      "text": "Results for lamp",
+      "scenarios": [
+       "T3"
+      ]
+     },
+     {
+      "id": "FC3",
+      "where": "No matches",
+      "text": "No orders match"
+     },
+     {
+      "id": "FC4",
+      "where": "Pager",
+      "text": "Older",
+      "scenarios": [
+       "T2"
+      ]
+     },
+     {
+      "id": "FC5",
+      "where": "Pager",
+      "text": "Newer",
+      "scenarios": [
+       "T2"
+      ]
+     },
+     {
+      "id": "FC6",
+      "where": "Orders page title",
+      "text": "Your orders",
+      "before": "Order history",
+      "scenarios": [
+       "T1"
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

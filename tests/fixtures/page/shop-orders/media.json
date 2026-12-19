@@ -1,0 +1,21 @@
+{
+ "images": [
+  "attachments/phone-search.png",
+  "test-shots/T1-1-orders.png",
+  "test-shots/T1-2-results.png",
+  "test-shots/T2-1-page1.png",
+  "test-shots/T2-2-page2.png",
+  "test-shots/T3-1-heading.png",
+  "test-shots/T4-1-page2.png",
+  "test-shots/T4-2-empty.png",
+  "test-shots/X1-1-details.png",
+  "test-shots/X1-2-print.png",
+  "test-shots/X2-1-list.png"
+ ],
+ "videos": [
+  "test-videos/T1.mp4"
+ ],
+ "posters": [
+  "test-videos/T1.jpg"
+ ]
+}
