@@ -243,6 +243,11 @@ const BRANCHES: Record<string, string[]> = {
   default: ['main', 'develop', 'release/2.0', 'fix/flaky-export']
 }
 
+/** The description of a demo PR that has its own (the evidence page's review, FLOW_APP_DEMO_PAGE). */
+const OWN_PR_BODY: Record<number, string> = {
+  24: 'Search your orders by a word. Results come ten at a time, newest first, with Older and Newer to page through them.\n\n- The search keeps its word when you come back\n- `shop orders search` takes `--page`'
+}
+
 /** A PR's details as lib/flowgithub.py pr_details() gives them, for the demo cards (design.md section 15). */
 function demoPrDetails(number: number, author: string, review: boolean) {
   const url = `https://github.com/acme/app/pull/${number}`
@@ -250,9 +255,9 @@ function demoPrDetails(number: number, author: string, review: boolean) {
   const who = (login: string) => ({ login, name: null, avatar: avatar(login), bot: false })
   return {
     author: who(author),
-    body: review
+    body: OWN_PR_BODY[number] ?? (review
       ? 'Round half up in `average`, and a title helper for the report header.\n\n- `average([])` returns 0\n- `title(name)` escapes the name\n\nCloses ENG-131.'
-      : 'Lets people archive projects they no longer use. Archived projects leave the sidebar and stay searchable.\n\n## Testing\nArchived a project, searched for it, restored it.',
+      : 'Lets people archive projects they no longer use. Archived projects leave the sidebar and stay searchable.\n\n## Testing\nArchived a project, searched for it, restored it.'),
     labels: [{ name: review ? 'bug' : 'feature', color: review ? 'd73a4a' : '0e8a16', description: null }, { name: 'web', color: '1d76db', description: null }],
     additions: review ? 48 : 212, deletions: review ? 9 : 31, changed_files: review ? 3 : 11,
     mergeable: 'mergeable', conflicts: false,
@@ -372,6 +377,11 @@ export class FixtureSource implements DataSource {
     // the code, a failing test on one, the project's own tests apart (fixtures/record/review-search-notes.json).
     if (process.env.FLOW_APP_DEMO_SEARCH === '1')
       this.cards.set('review-search-notes', this.reviewCard('review-search-notes', 'Search your notes', 1, 'teammate', RAT['3-triage']))
+    // A review with the evidence-led Behaviour page (0.5.0, FLOW_APP_DEMO_PAGE=1): its record carries `page`, built from
+    // what its tests and the person saw (fixtures/record/review-shop-orders.json), with its own test pass and findings
+    // (fixtures/behaviour/review-shop-orders/), one of them decided on the page's broken row.
+    if (process.env.FLOW_APP_DEMO_PAGE === '1')
+      this.cards.set('review-shop-orders', this.reviewCard('review-shop-orders', 'Search your orders', 24, 'teammate', RAT['3-triage']))
     // A built "Export orders as CSV" for the shop acme, to change what it does after the build (FLOW_APP_DEMO_CHANGE=1,
     // fixtures-change.ts).
     if (changeCardOn())
@@ -422,16 +432,36 @@ export class FixtureSource implements DataSource {
     return (this.prNowDemoOf ??= new DemoPrNow(this.speed))
   }
 
-  /** A demo card's own status fields (fixtures/behaviour/<card>/status.json): its plan, test pass and decisions. */
-  private overlay(c: Card, s: TaskStatus): TaskStatus {
+  /** A demo card's own status fields (fixtures/behaviour/<card>/status.json), read once; null when it has none. */
+  private ownStatus(c: Card) {
     if (!this.overlays.has(c.name)) {
       const path = join(this.dir, 'behaviour', c.name, 'status.json')
       this.overlays.set(c.name, existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null)
     }
+    return this.overlays.get(c.name) ?? null
+  }
+
+  /** A review's findings and their triage at its step: the card's own when it has them (a demo review with its own
+   * test pass), else the shared snapshot's. */
+  private reviewFindings(c: Card): Pick<TaskStatus, 'findings' | 'triage'> {
+    const own = this.ownStatus(c)
+    const snap = this.reviewSnapshots[c.at]
+    return { findings: (own?.findings as TaskStatus['findings']) ?? snap.findings, triage: (own?.triage as TaskStatus['triage']) ?? snap.triage }
+  }
+
+  /** A demo card's own status fields (fixtures/behaviour/<card>/status.json): its plan, test pass and decisions. */
+  private overlay(c: Card, s: TaskStatus): TaskStatus {
+    this.ownStatus(c)
     // Update in the Behaviour view: the stand-in rewrite (src/main/behaviour.ts) while it runs and once it is done.
     const over = this.overlays.get(c.name)
     if (!over) return standInStatus(c.name, s)
     const out = { ...s, ...over } as TaskStatus
+    // A card's own findings to decide: what the person decided here stands over them, as over the snapshot's.
+    if (over.triage && c.triaged?.size) {
+      const mine = [...c.triaged.values()]
+      out.triage = { ...over.triage, decisions: [...(over.triage.decisions ?? []).filter((d: { key: string }) => !c.triaged!.has(d.key)), ...mine],
+        undecided: (over.triage.undecided ?? []).filter((k: string) => !c.triaged!.has(k)), started: true }
+    }
     if (over.plan && s.plan) out.plan = { ...s.plan, ...over.plan }
     // A card's own run (its changes from the plan) over the snapshot's: the gate and the fix loop stay the snapshot's.
     if (over.run && s.run) out.run = { ...s.run, ...over.run }
@@ -627,14 +657,14 @@ export class FixtureSource implements DataSource {
   }
 
   private reviewKeys(c: Card): string[] {
-    return (this.reviewSnapshots[c.at].triage?.groups ?? []).flatMap((g) => g.keys)
+    return (this.reviewFindings(c).triage?.groups ?? []).flatMap((g) => g.keys)
   }
 
   /** Records triage decisions, as `flow decide` does; once every finding has one, triage is done and the raised
    * findings wait for their drafts. */
   private triage(c: Card, items: { key: string; decision: TriageChoice | 'undecided'; note?: string; said?: string }[]) {
     // A note alone (Add a note) changes only the note on the decision already made, at any step (bin/flow note_only).
-    const earlier = (key: string) => c.triaged!.get(key) ?? (c.undone?.has(key) ? undefined : this.reviewSnapshots[c.at].triage?.decisions.find((d) => d.key === key))
+    const earlier = (key: string) => c.triaged!.get(key) ?? (c.undone?.has(key) ? undefined : this.reviewFindings(c).triage?.decisions.find((d) => d.key === key))
     if (items.length && items.every((i) => i.said !== undefined && i.note === undefined && earlier(i.key)?.decision === i.decision)) {
       for (const it of items) {
         const { said: _was, ...d } = earlier(it.key)!
@@ -646,7 +676,7 @@ export class FixtureSource implements DataSource {
     // Undo right after the last decision: the drafts have not started in the stand-in, so the review is back in triage.
     if (c.at === RAT['4-to-draft'] && items.some((i) => i.decision === 'undecided')) c.at = RAT['3-triage']
     if (c.at !== RAT['2-ready-to-read'] && c.at !== RAT['3-triage']) throw new Error('This review is past its findings.')
-    const found = new Map((this.reviewSnapshots[c.at].findings?.open ?? []).map((f) => [f.key, f]))
+    const found = new Map((this.reviewFindings(c).findings?.open ?? []).map((f) => [f.key, f]))
     for (const it of items) {
       const f = found.get(it.key)
       if (!f) throw new Error(`no finding ${it.key}`)
@@ -661,7 +691,7 @@ export class FixtureSource implements DataSource {
       const said = it.said !== undefined ? it.said.trim() : was?.decision === it.decision ? was.said ?? '' : ''
       c.triaged!.set(it.key, { id: f.id, key: it.key, decision: it.decision, note: it.note ?? '', reason: it.note ?? '', file: f.file ?? null, line: f.line ?? null, ...(said ? { said } : {}) })
     }
-    const snap = this.reviewSnapshots[c.at].triage
+    const snap = this.reviewFindings(c).triage
     const decided = new Set([...(snap?.decisions ?? []).map((d) => d.key).filter((k) => !c.undone?.has(k)), ...c.triaged!.keys()])
     if (this.reviewKeys(c).every((k) => decided.has(k))) c.at = RAT['4-to-draft']
     else if (c.at === RAT['2-ready-to-read']) c.at = RAT['3-triage']

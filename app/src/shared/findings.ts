@@ -64,6 +64,9 @@ export interface FindingsModel {
   /** The walkthrough's choices that went under a finding: their decisions are the finding's. */
   folded: Set<string>
   tally: Tally
+  /** The findings a seen failure also shows (the Behaviour page's `claimed_findings`, shared/page.ts): each is decided
+   * on its broken row there, so it is in neither list nor the tally here; the row's pane reads it from here. */
+  claimed: FindingRow[]
 }
 
 export interface Tally {
@@ -165,11 +168,13 @@ export interface FindingsInput {
   /** Where the engine placed each choice that restates a finding or a risk (the record's `choices`, bin/flow
    * fold_choices); absent from an older engine, when the app matches them itself (matchChoice). */
   under?: Map<string, ChoiceUnder>
+  /** The finding keys the Behaviour page decides on its broken rows (shared/page.ts claimedFindings). */
+  claimed?: Set<string>
 }
 
 const isOwn = (p: DiscussPoint) => !p.finding && !p.round && (p.decision === 'comment' || p.decision === 'ask')
 
-export function findingsModel({ v, points = [], choices = [], answered = () => null, under: placed }: FindingsInput): FindingsModel {
+export function findingsModel({ v, points = [], choices = [], answered = () => null, under: placed, claimed: onPage }: FindingsInput): FindingsModel {
   const keys = (['judgment', 'defect', 'cleanup', 'unsure'] as const).flatMap((g) => v.groups[g])
   const found = keys.map((k) => v.findings.get(k)).filter((f): f is Finding => Boolean(f))
   // A comment's text: the draft once written (posted or not), else the point you raise.
@@ -264,14 +269,19 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
   const tidy = rows.filter((r) => r.tidy).sort((a, b) => newest(a, b) || rowOrder(a, b))
   // Yours newest first: the one just added is at the top, where you added it (in its round).
   const yours = [...mine].reverse()
-  const all = [...yours, ...sorted].sort(newest).concat(tidy)
+  // One place per item: a finding a seen failure also shows is the Behaviour page's broken row, decided there.
+  const isClaimed = (r: FindingRow) => Boolean(onPage?.size && r.source === 'found' && onPage.has(r.key))
+  const claimed = [...sorted, ...tidy].filter(isClaimed)
+  const listed = sorted.filter((r) => !isClaimed(r))
+  const tidied = tidy.filter((r) => !isClaimed(r))
+  const all = [...yours, ...listed].sort(newest).concat(tidied)
   const tally: Tally = {
     comments: all.filter((r) => r.state === 'comment').length,
     dropped: all.filter((r) => r.state === 'drop').length,
     left: all.filter((r) => r.state === 'open').length,
     total: all.length
   }
-  return { rows: [...yours, ...sorted].sort(newest), tidy, folded, tally }
+  return { rows: [...yours, ...listed].sort(newest), tidy: tidied, folded, tally, claimed }
 }
 
 /** What a row restating an earlier finding says of the drop that stands for it, with the person's note or the reason:

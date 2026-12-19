@@ -18,7 +18,7 @@ import { PrComments, PrHeaderLine } from '../components/PrDetails'
 import { Avatar } from '../components/TicketCard'
 import { toPrDetails } from '../../../shared/github'
 import { CommentsPanel, OverviewPanel, usePosting, useTogether } from '../components/review'
-import { Findings, firstOpen, useFindings } from '../components/record/Findings'
+import { FindingChoices, Findings, firstOpen, useFindings } from '../components/record/Findings'
 import { Button } from '../ui/button'
 import { Confirm } from '../ui/confirm'
 import { MoreMenu } from '../ui/menu'
@@ -512,6 +512,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           <OverviewPanel s={s} v={v} proof={record ? {
             record, change: { s, kind: 'review' }, session: 'discuss', threads: s.threads, onRecorded: refresh, untested: untestedNoStack(s),
             onProve: null, retest,
+            // A finding a seen failure shows is decided on its broken row of the Behaviour page, with Findings' choices.
+            finding: findings ? (key) => <FindingChoices s={s} v={v} model={findings} findingKey={key} toast={toast} onChanged={refresh} /> : null,
             // The PR's slot runs its tests the same way; nothing goes to GitHub.
             tests: { test: s.test, working: s.working, kind: 'review', onRun: retest && !notRun ? runTests : null },
             onPane: () => pane.layout === 'closed' && pane.cycle(),

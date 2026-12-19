@@ -8,6 +8,7 @@ import { ledgerSummary } from './ledger'
 import { active, toWorking, type Working } from './progress'
 import { runs } from './running'
 import type { Finding, TaskStatus } from './types'
+import { claimedFindings } from './page'
 
 /** The parts that can wait: a review's record tabs, and a build's findings (inside its Decisions). */
 export type GateTab = 'behaviour' | 'decisions' | 'built' | 'findings'
@@ -74,7 +75,9 @@ export const EARLY_LINE = 'The reviews are still running. You can decide what sh
  * problem and some wrong, are not shown or counted until confirm-findings has checked them and folded the repeats.
  * While the reviews or the fix rounds still run, what was checked shows, early. */
 export function buildFindings(s: Pick<TaskStatus, 'running' | 'working' | 'findings' | 'stages'>): BuildFindings {
-  const all = s.findings?.open ?? []
+  // One place per item: a finding a seen failure also shows is the Behaviour page's broken row, decided there.
+  const claimed = claimedFindings(s)
+  const all = (s.findings?.open ?? []).filter((f) => !claimed.has(f.key))
   const open = all.filter((f) => f.confirmation_verdict !== 'unconfirmed')
   const unchecked = all.length - open.length
   const running = buildRunning(s)

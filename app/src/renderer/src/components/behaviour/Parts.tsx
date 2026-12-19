@@ -3,12 +3,12 @@
 // worth raising. Visual rules: design.md section 10 (11/12/13/15 type, 4..32
 // spacing, radii 6/10/12, colour only for state).
 import { Check, ChevronRight, CircleDashed, CircleX, ExternalLink, ShieldCheck } from 'lucide-react'
-import { useState, type HTMLAttributes, type ReactNode } from 'react'
+import { useMemo, useState, type HTMLAttributes, type ReactNode } from 'react'
+import { beforeAfter, type DiffLine, type Seg } from '../../../../shared/worddiff'
 import {
   behaviourRef,
   CRITERION_LABEL,
   feelOutcome,
-  lineDiff,
   seconds,
   STATES,
   toQuestion,
@@ -620,21 +620,45 @@ export function Inventory({ rows }: { rows: InventoryRow[] }) {
   )
 }
 
-function DiffColumn({ label, lines, tone }: { label: string; lines: { text: string; on: boolean }[]; tone: 'del' | 'add' }) {
+/** One side of a before and after: every line wraps (a change at the end of a long line is never behind a sideways
+ * scroll), the words that differ are marked, and a comment at a line's end (a condition: "# only with --force") is a
+ * line of its own (shared/worddiff.ts). */
+function DiffColumn({ label, lines, tone, mono = true, testid }: { label: string; lines: DiffLine[]; tone: 'del' | 'add'; mono?: boolean; testid?: string }) {
+  const mark = tone === 'add' ? 'diff-add-word' : 'diff-del-word'
+  const runs = (segs: Seg[]) => segs.map((g, i) => (g.on ? <mark key={i} className={mark} data-testid="diff-word">{g.text}</mark> : <span key={i}>{g.text}</span>))
   return (
-    <div className="min-w-0">
+    <div className="min-w-0" data-testid={testid}>
       <div className="mb-1 text-[11px] font-medium text-muted">{label}</div>
-      <pre className="m-0 overflow-x-auto rounded-[10px] border border-border bg-surface-2/50 py-2 font-mono text-[12px] leading-5">
-        {lines.map((l, i) => <div key={i} className={cn('px-3', l.on && (tone === 'add' ? 'diff-add' : 'diff-del'))}>{l.text || ' '}</div>)}
-      </pre>
+      <div className={cn('m-0 rounded-[10px] border border-border bg-surface-2/50 py-2 leading-5', mono ? 'font-mono text-[12px]' : 'text-[13px]')} data-testid="diff-box">
+        {lines.map((l, i) => (
+          <div key={i} className={cn('px-3 whitespace-pre-wrap [overflow-wrap:anywhere]', l.changed && (tone === 'add' ? 'diff-add' : 'diff-del'))} data-testid="diff-line" data-changed={l.changed || undefined}>
+            {l.code.length ? runs(l.code) : l.comment ? null : ' '}
+            {l.comment && <span className="block pl-3 text-muted" data-testid="diff-comment">{runs(l.comment)}</span>}
+          </div>
+        ))}
+      </div>
     </div>
   )
 }
 
+/** Before and after side by side (stacked when narrow), every difference marked to the word. `mono`: code, a request
+ * or a command; otherwise words, as a row's before and now. */
+export function BeforeAfter({ before, after, mono = true, labels = ['Before', 'After'], className }: { before: string; after: string; mono?: boolean; labels?: [string, string]; className?: string }) {
+  const d = useMemo(() => beforeAfter(before, after), [before, after])
+  return (
+    <div className={cn('grid grid-cols-2 gap-3 narrow:grid-cols-1', className)} data-testid="contract-diff">
+      <DiffColumn label={labels[0]} tone="del" lines={d.before} mono={mono} testid="diff-before" />
+      <DiffColumn label={labels[1]} tone="add" lines={d.after} mono={mono} testid="diff-after" />
+    </div>
+  )
+}
+
+/** What "its nearest sibling" is, in plain words: the existing one most like it, with every difference listed. */
+export const SIBLING_LABEL = 'Compared with the most similar one that already exists'
+
 /** One contract: method and path, who can call it, request and response (or before and after), errors, and its nearest
  * sibling with every difference marked. */
 export function ContractView({ c }: { c: ContractCard }) {
-  const diff = c.before && c.after ? lineDiff(c.before, c.after) : null
   const b = behaviourRef('contract', 'rules', c.title, c.id)
   return (
     <Askable about={b} quote={() => ({ text: [c.title, ...c.parts.map((p) => `${p.label ?? ''}\n${p.code}`), c.before && `Before:\n${c.before}`, c.after && `After:\n${c.after}`].filter(Boolean).join('\n\n'), where: 'Contracts' })}>
@@ -648,12 +672,7 @@ export function ContractView({ c }: { c: ContractCard }) {
         </div>
         <div className="px-4 py-3">
           {c.who && <p className="m-0 mb-3 flex items-start gap-1.5 text-[12px]"><ShieldCheck className="mt-0.5 size-3.5 flex-none text-muted" aria-hidden /><span><Inline text={c.who.replace(/^who can call it:\s*/i, '')} /></span></p>}
-          {diff ? (
-            <div className="grid grid-cols-2 gap-3 narrow:grid-cols-1" data-testid="contract-diff">
-              <DiffColumn label="Before" tone="del" lines={diff.before.map((l) => ({ text: l.text, on: l.gone }))} />
-              <DiffColumn label="After" tone="add" lines={diff.after.map((l) => ({ text: l.text, on: l.added }))} />
-            </div>
-          ) : (
+          {c.before && c.after ? <BeforeAfter before={c.before} after={c.after} /> : (
             c.parts.map((p, i) => (
               <div key={i} className="mt-2 first:mt-0">
                 {p.label && <div className="mb-1 text-[11px] font-medium text-muted">{p.label}</div>}
@@ -679,7 +698,7 @@ export function ContractView({ c }: { c: ContractCard }) {
           )}
           {c.nearest && (
             <div className="mt-3 rounded-[10px] bg-surface-2/60 px-3 py-2.5" data-testid="sibling">
-              <div className="text-[11px] font-medium text-muted">Beside its nearest sibling</div>
+              <div className="text-[11px] font-medium text-muted">{SIBLING_LABEL}</div>
               <div className="mt-0.5 font-mono text-[12px]">{c.nearest.name}</div>
               {c.nearest.shape && <div className="mt-0.5 font-mono text-[11px] text-muted">{c.nearest.shape}</div>}
               <ul className="m-0 mt-2 list-none p-0">
@@ -693,6 +712,7 @@ export function ContractView({ c }: { c: ContractCard }) {
           )}
           {c.sibling && (
             <div className="mt-3 overflow-x-auto rounded-[10px] border border-border" data-testid="sibling">
+              <div className="bg-surface-2/60 px-3 pt-1.5 text-[11px] font-medium text-muted">{SIBLING_LABEL}</div>
               <table className="w-full border-collapse text-[12px]">
                 <thead>
                   <tr className="bg-surface-2/60"><th className="px-3 py-1.5 text-left font-medium text-muted" />{c.sibling.items.map((x, i) => <th key={i} className="px-3 py-1.5 text-left font-medium text-muted"><Inline text={x} /></th>)}</tr>

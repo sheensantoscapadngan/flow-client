@@ -1,0 +1,739 @@
+{
+ "behaviours": [
+  {
+   "id": "R1",
+   "question": "rules",
+   "statement": "Results come ten at a time, newest first, with Older and Newer between pages.",
+   "before": "Orders had no search",
+   "after": "Ten matching orders a page",
+   "origin": "built",
+   "kind": "rules",
+   "status": "threatened",
+   "decisions": [],
+   "evidence": [
+    "test:T2",
+    "test:T3"
+   ],
+   "refs": [],
+   "scenarios": [
+    "T2",
+    "T3"
+   ]
+  },
+  {
+   "id": "S3",
+   "question": "looks",
+   "statement": "A shopper whose search matches nothing sees “No orders match mug”.",
+   "before": null,
+   "after": null,
+   "origin": "built",
+   "kind": "screens",
+   "status": "built",
+   "decisions": [],
+   "evidence": [],
+   "refs": [],
+   "scenarios": []
+  }
+ ],
+ "decisions": [],
+ "evidence": [
+  {
+   "id": "test:T2",
+   "kind": "test",
+   "scenario": "T2",
+   "name": "Older and Newer page through the results",
+   "proves": [
+    "R1"
+   ],
+   "result": "fails",
+   "observed": "Older was offered on the last full page",
+   "fresh": true,
+   "at": "2026-12-19T09:31:00",
+   "media": {
+    "screenshots": [
+     "test-shots/T2-2-empty.png"
+    ],
+    "video": null
+   }
+  },
+  {
+   "id": "test:T3",
+   "kind": "test",
+   "scenario": "T3",
+   "name": "Newer goes back to the first page",
+   "proves": [
+    "R1"
+   ],
+   "result": "fails",
+   "observed": "Order 28 was skipped",
+   "fresh": true,
+   "at": "2026-12-19T09:32:00",
+   "media": {
+    "screenshots": [
+     "test-shots/T3-1-newer.png"
+    ],
+    "video": null
+   }
+  }
+ ],
+ "page": {
+  "v": 1,
+  "headline": {
+   "text": "Lets a shopper search their own orders by a word, ten at a time, newest first.",
+   "from": "caption"
+  },
+  "counts": {
+   "working": 4,
+   "broken": 1,
+   "unseen": 3,
+   "unchanged": 2
+  },
+  "action": {
+   "row": "T1",
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-results.png",
+     "caption": "Searching mug listed orders 28 to 19, newest first",
+     "obs": "T1/c1"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-row.png",
+     "caption": "Each result showed its number, date and total",
+     "obs": "T1/c2"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-3-waiting.png",
+     "caption": "Searching 2,400 orders took 3.4 s, with a spinner the whole time",
+     "obs": "T1/slow"
+    }
+   ],
+   "video": "test-videos/T1.webm",
+   "from": "main"
+  },
+  "working": [
+   {
+    "key": "T1",
+    "group": "working",
+    "title": "Searching lists your matching orders, newest first",
+    "seen": "Searching mug listed orders 28 to 19, newest first",
+    "expected": null,
+    "obs": [
+     "T1/c1",
+     "T1/c2",
+     "T1/slow"
+    ],
+    "frames": [
+     {
+      "kind": "shot",
+      "src": "test-shots/T1-1-results.png",
+      "caption": "Searching mug listed orders 28 to 19, newest first",
+      "obs": "T1/c1"
+     },
+     {
+      "kind": "shot",
+      "src": "test-shots/T1-2-row.png",
+      "caption": "Each result showed its number, date and total",
+      "obs": "T1/c2"
+     },
+     {
+      "kind": "shot",
+      "src": "test-shots/T1-3-waiting.png",
+      "caption": "Searching 2,400 orders took 3.4 s, with a spinner the whole time",
+      "obs": "T1/slow"
+     }
+    ],
+    "items": [
+     "J1",
+     "S1",
+     "W2"
+    ],
+    "findings": [],
+    "decisions": [],
+    "fresh": true,
+    "parts": [
+     "src/orders/search.js::searchOrders"
+    ]
+   },
+   {
+    "key": "T2",
+    "group": "working",
+    "title": "Older shows the next ten orders",
+    "seen": "Older showed orders 18 to 9",
+    "expected": null,
+    "obs": [
+     "T2/c1"
+    ],
+    "frames": [
+     {
+      "kind": "shot",
+      "src": "test-shots/T2-1-older.png",
+      "caption": "Older showed orders 18 to 9",
+      "obs": "T2/c1"
+     }
+    ],
+    "items": [
+     "R1",
+     "C1"
+    ],
+    "findings": [],
+    "decisions": [],
+    "fresh": true,
+    "parts": [
+     "src/orders/search.js::pageOf"
+    ]
+   },
+   {
+    "key": "T4",
+    "group": "working",
+    "title": "Typed markup shows as text in the results heading",
+    "seen": "The heading read Results for <b>mug</b>, as typed",
+    "expected": null,
+    "obs": [
+     "T4/c1"
+    ],
+    "frames": [
+     {
+      "kind": "exchange",
+      "caption": "The heading read Results for <b>mug</b>, as typed",
+      "obs": "T4/c1",
+      "exchange": {
+       "kind": "http",
+       "request": "GET /orders/search?q=%3Cb%3Emug%3C%2Fb%3E",
+       "status": 200,
+       "response": "<h1>Results for &lt;b&gt;mug&lt;/b&gt;</h1>\n<ol class=\"orders\">\n  <li>Order 28 · 2 Dec · $18.00</li>"
+      }
+     }
+    ],
+    "items": [
+     "R2"
+    ],
+    "findings": [],
+    "decisions": [],
+    "fresh": true,
+    "parts": [
+     "src/orders/views.js::resultsHeading"
+    ]
+   },
+   {
+    "key": "obs:1",
+    "group": "working",
+    "title": "The search keeps its word after going back",
+    "seen": "Back from order 24 showed the search for mug again, word and results kept",
+    "expected": null,
+    "obs": [
+     "obs:1"
+    ],
+    "frames": [
+     {
+      "kind": "shot",
+      "src": "test-shots/you-back.png",
+      "caption": "Back from order 24 kept the search for mug",
+      "obs": "obs:1"
+     }
+    ],
+    "items": [
+     "J1"
+    ],
+    "findings": [],
+    "decisions": [],
+    "fresh": true,
+    "parts": []
+   }
+  ],
+  "broken": [
+   {
+    "key": "problem:PAGE-1@3f9a2c",
+    "group": "broken",
+    "title": "Paging is off by one at the end of the results",
+    "seen": "On the last full page, Older was still offered and led to an empty page",
+    "expected": "Older is not offered on the last full page",
+    "obs": [
+     "T2/c2",
+     "T3/c1"
+    ],
+    "frames": [
+     {
+      "kind": "shot",
+      "src": "test-shots/T2-2-empty.png",
+      "caption": "Older led to an empty page after the last full page",
+      "obs": "T2/c2"
+     },
+     {
+      "kind": "shot",
+      "src": "test-shots/T3-1-newer.png",
+      "caption": "Newer from page 2 started at order 27",
+      "obs": "T3/c1"
+     }
+    ],
+    "items": [
+     "R1"
+    ],
+    "findings": [
+     "PAGE-1@3f9a2c"
+    ],
+    "decisions": [],
+    "fresh": true,
+    "parts": [
+     "src/orders/search.js::pageOf"
+    ]
+   }
+  ],
+  "unseen": {
+   "count": 3,
+   "items": [
+    {
+     "key": "item:S3",
+     "title": "A shopper whose search matches nothing sees “No orders match mug”",
+     "why": "not_tested",
+     "fault": false,
+     "finding": null,
+     "items": [
+      "S3"
+     ],
+     "refs": [],
+     "action": "show"
+    },
+    {
+     "key": "T5",
+     "title": "Searching right after signing in with an emailed code",
+     "why": "waits_on_you",
+     "fault": false,
+     "finding": null,
+     "items": [
+      "J2"
+     ],
+     "refs": [],
+     "action": "step",
+     "scenario": "T5"
+    },
+    {
+     "key": "part:src/orders/search.js::highlightTerm",
+     "title": "Highlighting the searched word in each result",
+     "why": "code_not_run",
+     "fault": false,
+     "finding": null,
+     "items": [],
+     "refs": [
+      "src/orders/search.js:58"
+     ],
+     "action": null
+    }
+   ]
+  },
+  "unchanged": {
+   "count": 2,
+   "works": 2,
+   "broken": 0,
+   "items": [
+    "X1/c1",
+    "X2/c1"
+   ]
+  },
+  "parts": {
+   "how": "aimed",
+   "total": 4,
+   "seen": 3,
+   "items": [
+    {
+     "key": "src/orders/search.js::searchOrders",
+     "name": "Finding the orders that match",
+     "file": "src/orders/search.js",
+     "function": "searchOrders",
+     "lines": [
+      12,
+      40
+     ],
+     "by": [
+      "T1/c1"
+     ]
+    },
+    {
+     "key": "src/orders/search.js::pageOf",
+     "name": "Cutting the results into pages",
+     "file": "src/orders/search.js",
+     "function": "pageOf",
+     "lines": [
+      41,
+      57
+     ],
+     "by": [
+      "T2/c1",
+      "T2/c2",
+      "T3/c1"
+     ]
+    },
+    {
+     "key": "src/orders/views.js::resultsHeading",
+     "name": "The results heading",
+     "file": "src/orders/views.js",
+     "function": "resultsHeading",
+     "lines": [
+      8,
+      14
+     ],
+     "by": [
+      "T4/c1"
+     ]
+    },
+    {
+     "key": "src/orders/search.js::highlightTerm",
+     "name": "Highlighting the searched word",
+     "file": "src/orders/search.js",
+     "function": "highlightTerm",
+     "lines": [
+      58,
+      70
+     ],
+     "by": []
+    }
+   ]
+  },
+  "observations": {
+   "T1/c1": {
+    "scenario": "T1",
+    "case": "c1",
+    "source": "test",
+    "kind": "change",
+    "result": "works",
+    "what": "searching mug lists the orders with a mug, newest first",
+    "caption": "Searching mug listed orders 28 to 19, newest first",
+    "frames": [
+     {
+      "kind": "shot",
+      "src": "test-shots/T1-1-results.png",
+      "caption": "Searching mug listed orders 28 to 19, newest first",
+      "obs": "T1/c1"
+     }
+    ],
+    "video": "test-videos/T1.webm",
+    "step": {
+     "name": "Search for mug",
+     "ms": 420
+    },
+    "input": "mug",
+    "items": [
+     "J1",
+     "S1"
+    ],
+    "parts": [
+     "src/orders/search.js::searchOrders"
+    ],
+    "at": "2026-12-19T09:30:00",
+    "fresh": true
+   },
+   "T1/c2": {
+    "scenario": "T1",
+    "case": "c2",
+    "source": "test",
+    "kind": "change",
+    "result": "works",
+    "what": "each result shows its order number, date and total",
+    "caption": "Each result showed its number, date and total",
+    "frames": [
+     {
+      "kind": "shot",
+      "src": "test-shots/T1-2-row.png",
+      "caption": "Each result showed its number, date and total",
+      "obs": "T1/c2"
+     }
+    ],
+    "video": "test-videos/T1.webm",
+    "step": {
+     "name": "Read the first result",
+     "ms": 90
+    },
+    "items": [
+     "S1"
+    ],
+    "parts": [],
+    "at": "2026-12-19T09:30:00",
+    "fresh": true
+   },
+   "T1/slow": {
+    "scenario": "T1",
+    "case": "slow",
+    "source": "test",
+    "kind": "change",
+    "result": "works",
+    "what": "searching finishes",
+    "caption": "Searching 2,400 orders took 3.4 s, with a spinner the whole time",
+    "frames": [
+     {
+      "kind": "shot",
+      "src": "test-shots/T1-3-waiting.png",
+      "caption": "Searching 2,400 orders took 3.4 s, with a spinner the whole time",
+      "obs": "T1/slow"
+     }
+    ],
+    "step": {
+     "name": "Search all 2,400 orders",
+     "ms": 3400
+    },
+    "items": [
+     "W2"
+    ],
+    "parts": [],
+    "at": "2026-12-19T09:30:00",
+    "fresh": true
+   },
+   "T2/c1": {
+    "scenario": "T2",
+    "case": "c1",
+    "source": "test",
+    "kind": "change",
+    "result": "works",
+    "what": "Older shows the next ten orders",
+    "caption": "Older showed orders 18 to 9",
+    "frames": [
+     {
+      "kind": "shot",
+      "src": "test-shots/T2-1-older.png",
+      "caption": "Older showed orders 18 to 9",
+      "obs": "T2/c1"
+     }
+    ],
+    "video": null,
+    "step": {
+     "name": "Press Older",
+     "ms": 310
+    },
+    "items": [
+     "R1"
+    ],
+    "parts": [
+     "src/orders/search.js::pageOf"
+    ],
+    "at": "2026-12-19T09:31:00",
+    "fresh": true
+   },
+   "T2/c2": {
+    "scenario": "T2",
+    "case": "c2",
+    "source": "test",
+    "kind": "change",
+    "result": "broken",
+    "what": "Older is not offered on the last full page",
+    "caption": "On the last full page, Older was still offered and led to an empty page",
+    "expected": "Older is not offered on the last full page",
+    "frames": [
+     {
+      "kind": "shot",
+      "src": "test-shots/T2-2-empty.png",
+      "caption": "Older led to an empty page after the last full page",
+      "obs": "T2/c2"
+     }
+    ],
+    "video": null,
+    "step": {
+     "name": "Press Older on page 2",
+     "ms": 290
+    },
+    "input": "a word with exactly 20 matches",
+    "items": [
+     "R1"
+    ],
+    "parts": [
+     "src/orders/search.js::pageOf"
+    ],
+    "finding": "PAGE-1@3f9a2c",
+    "at": "2026-12-19T09:31:00",
+    "fresh": true
+   },
+   "T3/c1": {
+    "scenario": "T3",
+    "case": "c1",
+    "source": "test",
+    "kind": "change",
+    "result": "broken",
+    "what": "Newer from page 2 shows orders 28 to 19 again",
+    "caption": "Newer from page 2 showed orders 27 to 18: order 28 was skipped",
+    "expected": "Newer from page 2 shows orders 28 to 19 again",
+    "frames": [
+     {
+      "kind": "shot",
+      "src": "test-shots/T3-1-newer.png",
+      "caption": "Newer from page 2 started at order 27",
+      "obs": "T3/c1"
+     }
+    ],
+    "step": {
+     "name": "Press Newer on page 2",
+     "ms": 300
+    },
+    "items": [
+     "R1"
+    ],
+    "parts": [
+     "src/orders/search.js::pageOf"
+    ],
+    "at": "2026-12-19T09:32:00",
+    "fresh": true
+   },
+   "T4/c1": {
+    "scenario": "T4",
+    "case": "c1",
+    "source": "test",
+    "kind": "change",
+    "result": "works",
+    "what": "typed markup shows as text in the results heading",
+    "caption": "The heading read Results for <b>mug</b>, as typed",
+    "frames": [
+     {
+      "kind": "exchange",
+      "caption": "The heading read Results for <b>mug</b>, as typed",
+      "obs": "T4/c1",
+      "exchange": {
+       "kind": "http",
+       "request": "GET /orders/search?q=%3Cb%3Emug%3C%2Fb%3E",
+       "status": 200,
+       "response": "<h1>Results for &lt;b&gt;mug&lt;/b&gt;</h1>\n<ol class=\"orders\">\n  <li>Order 28 · 2 Dec · $18.00</li>"
+      }
+     }
+    ],
+    "items": [
+     "R2"
+    ],
+    "parts": [
+     "src/orders/views.js::resultsHeading"
+    ],
+    "at": "2026-12-19T09:33:00",
+    "fresh": true
+   },
+   "obs:1": {
+    "source": "you",
+    "kind": "change",
+    "result": "works",
+    "what": "the search keeps its word after going back",
+    "caption": "Back from order 24 showed the search for mug again, word and results kept",
+    "frames": [
+     {
+      "kind": "shot",
+      "src": "test-shots/you-back.png",
+      "caption": "Back from order 24 kept the search for mug",
+      "obs": "obs:1"
+     }
+    ],
+    "items": [
+     "J1"
+    ],
+    "parts": [],
+    "at": "2026-12-19T09:40:00",
+    "fresh": true
+   },
+   "X1/c1": {
+    "scenario": "X1",
+    "case": "c1",
+    "source": "test",
+    "kind": "existing",
+    "result": "works",
+    "what": "an order still opens from its number",
+    "caption": "Order 24 opened from its number, as before",
+    "frames": [
+     {
+      "kind": "shot",
+      "src": "test-shots/X1-1-order.png",
+      "caption": "Order 24 opened from its number",
+      "obs": "X1/c1"
+     }
+    ],
+    "items": [],
+    "parts": [],
+    "at": "2026-12-19T09:34:00",
+    "fresh": true
+   },
+   "X2/c1": {
+    "scenario": "X2",
+    "case": "c1",
+    "source": "test",
+    "kind": "existing",
+    "result": "works",
+    "what": "the orders list without a search is unchanged",
+    "caption": "The orders list showed the 20 newest orders, as before",
+    "frames": [
+     {
+      "kind": "shot",
+      "src": "test-shots/X2-1-list.png",
+      "caption": "The orders list, as before",
+      "obs": "X2/c1"
+     }
+    ],
+    "items": [],
+    "parts": [],
+    "at": "2026-12-19T09:34:00",
+    "fresh": true
+   },
+   "T5/c1": {
+    "scenario": "T5",
+    "case": "c1",
+    "source": "test",
+    "kind": "change",
+    "result": "waits",
+    "what": "searching right after signing in with an emailed code works",
+    "caption": "Waits for the code emailed to tester@example.com",
+    "frames": [],
+    "items": [
+     "J2"
+    ],
+    "parts": [],
+    "at": "2026-12-19T09:35:00",
+    "fresh": true
+   }
+  },
+  "detail": {
+   "R1": {
+    "kind": "rules",
+    "title": "Results come ten at a time, newest first, with Older and Newer between pages",
+    "before": "Orders had no search",
+    "after": "A search shows ten matching orders a page, with Older and Newer",
+    "why": "A shopper with years of orders finds one without scrolling",
+    "refs": [
+     "src/orders/search.js:41"
+    ],
+    "decisions": []
+   },
+   "S1": {
+    "kind": "screens",
+    "title": "The search results page",
+    "before": null,
+    "after": "A search box over the orders list; results replace the list",
+    "why": null,
+    "refs": [
+     "src/orders/views.js:8"
+    ],
+    "decisions": []
+   },
+   "J1": {
+    "kind": "journeys",
+    "title": "A shopper searches their orders by a word",
+    "before": "They scrolled the orders list",
+    "after": "They type a word and get the matching orders",
+    "why": null,
+    "refs": [],
+    "decisions": []
+   },
+   "C1": {
+    "kind": "contracts",
+    "title": "The orders search command",
+    "before": "shop orders search --customer tester@example.com --limit 10 --sort newest --format table --fields number,date,total",
+    "after": "shop orders search --customer tester@example.com --limit 10 --sort newest --format table --fields number,date,total --page <n>  # only when there are more than ten results",
+    "why": "Scripts page through a long search the way the page does",
+    "refs": [
+     "src/cli/orders.js:30"
+    ],
+    "decisions": []
+   }
+  },
+  "sections": [],
+  "claimed_findings": [
+   "PAGE-1@3f9a2c"
+  ],
+  "from": {
+   "report": "5e2a91c0",
+   "walkthrough": "2026-12-19T09:45:00",
+   "built": "2026-12-19T09:46:00"
+  }
+ }
+}

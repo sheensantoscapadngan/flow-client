@@ -326,20 +326,23 @@ test('with the pane closed the same window shows the rows as before: the status 
   expect(status.y, 'beside the title, on its first line').toBeLessThan(words.y + 20)
   expect(status.x, 'at the right').toBeGreaterThan(head.x + head.width * 0.5)
   // Opened, what proves it has its state and actions beside "What proves it", at the right, on its first line; and a
-  // line of proof has its title at the left and its Ask beside it at the right, on one line.
-  if ((await row.getAttribute('data-open')) === null) await row.getByTestId('behaviour-open').click()
-  const proofHead = row.getByTestId('row-proof').getByTestId('row-proof-head')
+  // line of proof has its title at the left and its Ask beside it at the right, on one line. A row only read in the
+  // code has no line of proof to show (only what was seen proves, 0.5.0): the first row a test ran is the one.
+  const rows = page.getByTestId('read').locator('[data-testid=what-it-does] [data-testid=behaviour-item]')
+  const tested = rows.filter({ has: page.getByTestId('row-status').filter({ hasNotText: 'Not proven' }) }).first()
+  if ((await tested.getAttribute('data-open')) === null) await tested.getByTestId('behaviour-open').click()
+  const proofHead = tested.getByTestId('row-proof').getByTestId('row-proof-head')
   if (await proofHead.count()) {
     const [h, s] = await Promise.all([box(proofHead), box(proofHead.getByTestId('evidence-status'))])
     expect(s.y, 'beside "What proves it", on its first line').toBeLessThan(h.y + 20)
     expect(s.x, 'at the right').toBeGreaterThan(h.x + 200)
   }
-  const ev = row.getByTestId('row-proof').getByTestId('evidence-item').first()
+  const ev = tested.getByTestId('row-proof').getByTestId('evidence-item').first()
   const [title, st] = await Promise.all([box(ev.getByTestId('evidence-item-toggle')), box(ev.getByTestId('ask-row'))])
   expect(st.y).toBeLessThan(title.y + 20)
   expect(st.x).toBeGreaterThan(title.x + 200)
   expect(await overflow()).toEqual([])
-  await row.getByTestId('behaviour-open').click()
+  await tested.getByTestId('behaviour-open').click()
 })
 
 test('a build beside the pane: the same on its Behaviour, rows and their proof, and nothing runs off any tab', async () => {

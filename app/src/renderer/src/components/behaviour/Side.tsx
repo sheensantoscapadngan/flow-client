@@ -95,11 +95,15 @@ function useSheetWidth(testid: string, wide: boolean) {
  * one that sits beside the page it is about (a quoted part) opens narrow, so the part stays in view. Either resizes by
  * its left edge, and keeps the width chosen. `dismiss`: a layer the person opened only to read (a behaviour's history)
  * also closes on a click on the page outside it, takes focus when it opens and gives it back when it closes; Esc
- * closes every sheet (an overlay the person opens is fine when one step dismisses it).
+ * closes every sheet (an overlay the person opens is fine when one step dismisses it). `onWidth`: told the sheet's
+ * width as it opens and resizes, for a page that keeps itself beside the sheet rather than under it.
  */
-export function Sheet({ title, sub, onClose, actions, children, testid, dismiss, wide = false }: { title: ReactNode; sub?: ReactNode; onClose: () => void; actions?: ReactNode; children: ReactNode; testid: string; dismiss?: boolean; wide?: boolean }) {
+export function Sheet({ title, sub, onClose, actions, children, testid, dismiss, wide = false, onWidth }: { title: ReactNode; sub?: ReactNode; onClose: () => void; actions?: ReactNode; children: ReactNode; testid: string; dismiss?: boolean; wide?: boolean; onWidth?: (px: number) => void }) {
   useEscape(onClose)
   const { width, edge } = useSheetWidth(testid, wide)
+  const told = useRef(onWidth)
+  told.current = onWidth
+  useEffect(() => told.current?.(width), [width])
   const self = useRef<HTMLElement>(null)
   const close = useRef(onClose)
   close.current = onClose

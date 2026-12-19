@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { proofKind } from '../../src/shared/showit'
 import {
   REPLAY_BROKE_CHIP,
   ASK_SUGGESTIONS,
@@ -136,9 +137,11 @@ describe('reading the engine record', () => {
   })
 
   it('summarises: decisions, open, and behaviours proven by evidence that all still holds', () => {
-    // The behaviour counts are the one count, whatever the engine's summary says.
-    expect(r.summary).toEqual({ decisions: 5, open: 1, behaviours: 10, proven: 5, stale: 4, threatened: 0, conflicts: 1, followed: { followed: 3, not_followed: 0, stale: 1, unseen: 1, first: null } })
-    expect(summaryParts(r.summary).map((p) => p.text)).toEqual(['5 decisions', '1 open', '1 conflict', '5 of 10 behaviours proven'])
+    // The behaviour counts are the one count, whatever the engine's summary says. Only what was seen running proves:
+    // R2 rests on a code check alone, so it is not proven; A6 and R5 have a current test, so the code check the code
+    // outran changes nothing.
+    expect(r.summary).toEqual({ decisions: 5, open: 1, behaviours: 10, proven: 7, stale: 1, threatened: 0, conflicts: 1, followed: { followed: 3, not_followed: 0, stale: 1, unseen: 1, first: null } })
+    expect(summaryParts(r.summary).map((p) => p.text)).toEqual(['5 decisions', '1 open', '1 conflict', '7 of 10 behaviours proven'])
     expect(summaryParts(r.summary).map((p) => p.view)).toEqual(['decisions', 'decisions', 'decisions', 'behaviour'])
     expect(summaryParts({ decisions: 1, open: 0, behaviours: 1, proven: 1, stale: 0, threatened: 0, conflicts: 0 }).map((p) => p.text)).toEqual(['1 decision', '1 of 1 behaviour proven'])
   })
@@ -183,12 +186,12 @@ describe('the one behaviour count', () => {
 
   it('counts the same behaviours the header and Evidence show, overall and per question', () => {
     const c = behaviourCount(r)
-    expect([c.behaviours, c.proven, c.outOfDate, c.notProven]).toEqual([r.summary.behaviours, r.summary.proven, r.summary.stale, 1])
+    expect([c.behaviours, c.proven, c.outOfDate, c.notProven]).toEqual([r.summary.behaviours, r.summary.proven, r.summary.stale, 2])
     expect(c.behaviours).toBe(evidenceModel(r).flatMap((q) => q.groups).length)
     const sum = (k: keyof BehaviourCount) => Object.values(c.byQuestion).reduce((n, q) => n + q[k], 0)
     expect([sum('behaviours'), sum('proven'), sum('outOfDate'), sum('notProven')]).toEqual([c.behaviours, c.proven, c.outOfDate, c.notProven])
-    expect(c.byQuestion.rules).toEqual({ behaviours: 5, proven: 0, outOfDate: 4, notProven: 1, failing: 0 })
-    expect(countLine(c.byQuestion.rules)).toBe('0 of 5 behaviours proven · 4 out of date · 1 not proven')
+    expect(c.byQuestion.rules).toEqual({ behaviours: 5, proven: 2, outOfDate: 1, notProven: 2, failing: 0 })
+    expect(countLine(c.byQuestion.rules)).toBe('2 of 5 behaviours proven · 1 out of date · 2 not proven')
   })
 
   it('says what Prove it reruns, and once, plainly, what went out of date', () => {
@@ -350,7 +353,7 @@ describe('the Evidence view', () => {
     const m = evidenceModel(r)
     expect(m.map((g) => g.question)).toEqual(['behaves', 'looks', 'feels', 'rules'])
     const rules = m.find((g) => g.question === 'rules')!.groups
-    expect(rules.map((g) => [g.b.id, g.state])).toEqual([['A8', 'unproven'], ['A6', 'stale'], ['A7', 'stale'], ['R2', 'stale'], ['R5', 'stale']])
+    expect(rules.map((g) => [g.b.id, g.state])).toEqual([['A8', 'unproven'], ['R2', 'unproven'], ['A7', 'stale'], ['A6', 'proven'], ['R5', 'proven']])
     // Fresh evidence before stale.
     expect(rules.find((g) => g.b.id === 'A6')!.items.map((e) => e.id)).toEqual(['test:T4', 'codex:rules'])
     // A CI check proves no behaviour in particular: it shows on its own.
@@ -393,6 +396,26 @@ describe('the Evidence view', () => {
     expect(provePlan(r, r.behaviours.find((b) => b.id === 'A1')!).tests).toEqual(['T1'])
   })
 
+  it('proves only what was seen running: a code check, a contract, a reading or CI never does (lib/flowrecord.py evidence_state)', () => {
+    const codex = ev({ kind: 'codex' })
+    // Read in the code alone, however many readings agree: not proven.
+    expect(evidenceState([codex])).toBe('unproven')
+    expect(evidenceState([codex, ev({ kind: 'contract' }), ev({ kind: 'ci' })])).toBe('unproven')
+    expect(evidenceState([{ ...codex, fresh: false }])).toBe('unproven')
+    // A test or what the person saw, current and holding, proves it; a code check beside it changes nothing...
+    expect(evidenceState([codex, ev({})])).toBe('proven')
+    expect(evidenceState([codex, ev({ kind: 'observation' })])).toBe('proven')
+    expect(evidenceState([{ ...codex, fresh: false }, ev({})])).toBe('proven')
+    // ...unless it raises a doubt: a current one that fails, or could not confirm it.
+    expect(evidenceState([{ ...codex, result: 'fails' }, ev({})])).toBe('fails')
+    expect(evidenceState([{ ...codex, result: 'unsure' }, ev({})])).toBe('unproven')
+    // Seen, but on older code: out of date.
+    expect(evidenceState([codex, ev({ fresh: false })])).toBe('stale')
+    // Code-only reads as "Found in the code", which offers Show it working; seen reads as tested or shown.
+    expect(proofKind(evidenceState([codex]), [codex])).toBe('code')
+    expect(proofKind(evidenceState([codex, ev({})]), [codex, ev({})])).toBe('tested')
+  })
+
   it('says how a behaviour is proven', () => {
     expect(evidenceState([])).toBe('unproven')
     expect(evidenceState([ev({ fresh: false })])).toBe('stale')
@@ -422,7 +445,8 @@ describe('chips in Behaviour rows', () => {
     expect(a8.decisions.map((d) => d.id)).toEqual(['plan:Q2#2'])
     expect(a8).toMatchObject({ state: 'unproven', label: 'Not proven' })
     expect(chipsFor(r, { id: 'A1' })!.label).toBe('Proven')
-    expect(chipsFor(r, { id: 'R2' })!.label).toBe('Out of date')
+    // Only a code check, and the code has since outrun it: not proven (only what was seen running proves).
+    expect(chipsFor(r, { id: 'R2' })!.label).toBe('Not proven')
   })
 
   it('treats a test scenario row as its own evidence', () => {

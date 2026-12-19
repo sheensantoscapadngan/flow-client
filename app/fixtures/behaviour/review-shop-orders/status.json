@@ -1,0 +1,230 @@
+{
+ "test": {
+  "status": "done",
+  "skipped": null,
+  "failed": [
+   "T2",
+   "T3"
+  ],
+  "report": null,
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "Search your orders by a word",
+    "via": "ui",
+    "did": "Searched mug as tester@example.com",
+    "expected": "the orders with a mug, newest first",
+    "actual": "orders 28 to 19, newest first",
+    "seen": "orders 28 to 19, newest first",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T1-1-results.png",
+     "test-shots/T1-2-row.png"
+    ],
+    "video": "test-videos/T1.webm",
+    "question": "behaves",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "ran_at": "2026-12-19T09:30:00",
+    "fresh": true
+   },
+   {
+    "id": "T2",
+    "name": "Older and Newer page through the results",
+    "via": "ui",
+    "did": "Searched a word with 20 matches, pressed Older twice",
+    "expected": "Older not offered on the last full page",
+    "actual": "Older led to an empty page",
+    "seen": "Older led to an empty page",
+    "result": "fail",
+    "screenshots": [
+     "test-shots/T2-1-older.png",
+     "test-shots/T2-2-empty.png"
+    ],
+    "video": null,
+    "question": "behaves",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "ran_at": "2026-12-19T09:30:00",
+    "fresh": true
+   },
+   {
+    "id": "T3",
+    "name": "Newer goes back to the first page",
+    "via": "ui",
+    "did": "On page 2, pressed Newer",
+    "expected": "orders 28 to 19 again",
+    "actual": "orders 27 to 18",
+    "seen": "orders 27 to 18",
+    "result": "fail",
+    "screenshots": [
+     "test-shots/T3-1-newer.png"
+    ],
+    "video": null,
+    "question": "behaves",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "ran_at": "2026-12-19T09:30:00",
+    "fresh": true
+   },
+   {
+    "id": "T4",
+    "name": "Typed markup shows as text in the heading",
+    "via": "api",
+    "did": "Searched <b>mug</b>",
+    "expected": "the heading shows the markup as text",
+    "actual": "Results for <b>mug</b>, as text",
+    "seen": "Results for <b>mug</b>, as text",
+    "result": "pass",
+    "screenshots": [],
+    "video": null,
+    "question": "behaves",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "ran_at": "2026-12-19T09:30:00",
+    "fresh": true
+   },
+   {
+    "id": "T5",
+    "name": "Searching right after signing in with an emailed code",
+    "via": "ui",
+    "did": "Signed in with an emailed code, then searched",
+    "expected": "the search works",
+    "actual": "waits for the emailed code",
+    "seen": "waits for the emailed code",
+    "result": "needs_you",
+    "screenshots": [],
+    "video": null,
+    "question": "behaves",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "ran_at": "2026-12-19T09:30:00",
+    "fresh": true
+   },
+   {
+    "id": "X1",
+    "name": "An order still opens from its number",
+    "via": "ui",
+    "did": "Opened order 24",
+    "expected": "the order page",
+    "actual": "order 24 opened",
+    "seen": "order 24 opened",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/X1-1-order.png"
+    ],
+    "video": null,
+    "question": "behaves",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "ran_at": "2026-12-19T09:30:00",
+    "fresh": true
+   },
+   {
+    "id": "X2",
+    "name": "The orders list is unchanged",
+    "via": "ui",
+    "did": "Opened the orders list",
+    "expected": "the 20 newest orders",
+    "actual": "the 20 newest orders",
+    "seen": "the 20 newest orders",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/X2-1-list.png"
+    ],
+    "video": null,
+    "question": "behaves",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "ran_at": "2026-12-19T09:30:00",
+    "fresh": true
+   }
+  ]
+ },
+ "findings": {
+  "open": [
+   {
+    "key": "PAGE-1@3f9a2c",
+    "id": "PAGE-1",
+    "title": "Paging is off by one at the end of the results",
+    "kind": "defect",
+    "severity": "medium",
+    "likelihood": "everyday",
+    "problem": "pageOf counts pages from 1 but slices from page * 10, so the last full page offers Older and Newer skips the newest order.",
+    "failure_scenario": "A shopper with exactly 20 matching orders presses Older on page 2 and gets an empty page.",
+    "who": "Every shopper whose results end on a full page",
+    "file": "src/orders/search.js",
+    "line": 44,
+    "confirmation_verdict": "confirmed",
+    "scenarios": [
+     {
+      "id": "TEST-2",
+      "key": "TEST-2@81c2d4",
+      "name": "Older and Newer page through the results",
+      "did": "pressed Older on the last full page",
+      "expected": "Older not offered",
+      "actual": "an empty page",
+      "note": null
+     }
+    ]
+   },
+   {
+    "key": "SEC-2@7d41b0",
+    "id": "SEC-2",
+    "title": "A search for % matches every order",
+    "kind": "defect",
+    "severity": "low",
+    "likelihood": "realistic",
+    "problem": "The search word goes into a LIKE pattern without escaping % and _.",
+    "failure_scenario": "A shopper who searches for % sees every order they have.",
+    "who": "Shoppers who type % or _",
+    "file": "src/orders/search.js",
+    "line": 21,
+    "confirmation_verdict": "confirmed"
+   }
+  ],
+  "folded": [],
+  "stale": [],
+  "error": null
+ },
+ "triage": {
+  "groups": [
+   {
+    "name": "defect",
+    "keys": [
+     "PAGE-1@3f9a2c",
+     "SEC-2@7d41b0"
+    ],
+    "by_likelihood": [
+     {
+      "likelihood": "everyday",
+      "keys": [
+       "PAGE-1@3f9a2c"
+      ]
+     },
+     {
+      "likelihood": "realistic",
+      "keys": [
+       "SEC-2@7d41b0"
+      ]
+     }
+    ]
+   }
+  ],
+  "decisions": [],
+  "undecided": [
+   "PAGE-1@3f9a2c",
+   "SEC-2@7d41b0"
+  ],
+  "started": false,
+  "notes": true,
+  "complete": false
+ }
+}

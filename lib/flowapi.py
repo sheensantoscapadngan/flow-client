@@ -2869,7 +2869,8 @@ class Api:
     # row of How it's built (read for progress only). Kept in a folder of the task's own, which the status
     # stamp does not read (a mark never rebuilds the status) and Done keeps.
     READ_MAX = 2000
-    READ_KEY = re.compile(r"^[bdeh]:[^\x00-\x1f]{1,300}$")
+    # p:<row key>: a row of the Behaviour page the person opened, with a hash of its results (0.5.0).
+    READ_KEY = re.compile(r"^[bdehp]:[^\x00-\x1f]{1,300}$")
     READ_HASH = re.compile(r"^[0-9a-f]{1,32}$")
 
     # With each mark, what the person saw on the item in words (the app's ReadSeen), so a row that changed since can
@@ -2943,7 +2944,7 @@ class Api:
         as GET does."""
         key, digest, seen = (body or {}).get("key"), (body or {}).get("hash"), (body or {}).get("seen")
         if not isinstance(key, str) or not self.READ_KEY.match(key):
-            raise ApiError(400, "a read mark is {key: b:<id>|d:<id>|e:<id>|h:<id>, hash}")
+            raise ApiError(400, "a read mark is {key: b:<id>|d:<id>|e:<id>|h:<id>|p:<row>, hash}")
         if digest is not None and (not isinstance(digest, str) or not self.READ_HASH.match(digest)):
             raise ApiError(400, "a read mark's hash is up to 32 hex digits, or null to unmark")
         if seen is not None and (not isinstance(seen, dict) or len(json.dumps(seen)) > self.READ_SEEN_MAX):

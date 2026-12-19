@@ -20,6 +20,7 @@ import { displayText, displayTitle } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
 import { byRound, carriedLine, clearDefects, findingSections, findingsModel, hasRounds, likelihoodWord, nextOpen, otherPlaces, ownFindingOf, sameAsTitle, scenarioParts, sectionOf, stepsToReach, tallyLine, type FindingRow, type FindingSection, type FindingsModel } from '../../../../shared/findings'
 import { decisionRequest, EXPLAIN_SIMPLY, repliesLine, type CardRecord } from '../../../../shared/record'
+import { claimedFindings } from '../../../../shared/page'
 import { codeLink, type ReviewView } from '../../../../shared/review'
 import type { FindingScenario, TaskStatus } from '../../../../shared/types'
 import { checkMark, EXPLAINED_LINE, NOT_CONFIRMED } from '../../../../shared/verified'
@@ -57,7 +58,10 @@ export function useFindings(task: string, s: TaskStatus | null | undefined, v: R
   const choices = useMemo(() => (w && !ended ? changeChoices(behaviourModel(w, null), 'review') : []), [w, ended])
   const matches = useChoiceMatches(task, choices, record)
   const points = s?.discuss?.points
-  return useMemo(() => (v ? findingsModel({ v, points, choices, answered: (c) => answerOf(matches, c), under: matches?.under }) : null), [v, points, choices, matches])
+  // The findings the Behaviour page decides on its broken rows: left out here, read by that row's pane.
+  const claimedKey = useMemo(() => [...claimedFindings(s)].sort().join('\n'), [s])
+  const claimed = useMemo(() => new Set(claimedKey ? claimedKey.split('\n') : []), [claimedKey])
+  return useMemo(() => (v ? findingsModel({ v, points, choices, answered: (c) => answerOf(matches, c), under: matches?.under, claimed }) : null), [v, points, choices, matches, claimed])
 }
 
 /** The first row still to decide: where Go through findings goes. */
@@ -107,50 +111,8 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
   const root = useFocus(task)
   useRowKeys(root, (id) => setAsking((a) => (a === id ? a : id)))
 
-  // Every decision shows on its row the moment it is clicked (intent.ts): a finding of Flow's is laid over the card's
-  // status decided (shared/deciding.ts triageDecided), so it moves to its part and the counts drop in the same frame;
-  // a failure puts it back, with why and Try again.
   const { run } = useIntent(task, toast)
-  // `said`: the person's own note, given in the row as they decide (how the comment should read, why it is dropped).
-  const decide = useCallback((r: FindingRow, choice: 'comment' | 'drop' | 'undecided', note = '', said = '') => {
-    if (r.source === 'found') {
-      // With a note, the decision and the note go together (`flow decide --said`), never one without the other.
-      const withSaid = Boolean(said && notes && choice !== 'undecided')
-      run('decide', withSaid ? { batch: [{ key: r.key, decision: choice, note, said }] } : { key: r.key, decision: choice, note }, {
-        target: r.key, status: (x) => triageDecided(x, [{ key: r.key, decision: choice, ...(withSaid ? { said } : {}) }])
-      })
-    } else if (r.source === 'point' && r.choice && choice !== 'undecided') {
-      const c = r.choice
-      const chosen = choice === 'comment' ? 'Comment on it' : 'Drop it'
-      const req = decisionRequest({ task, question: c.question, chosen, why: said, options: c.options, conversation: 'discuss', kind: 'process', subject: c.subject })
-      // A comment on the walkthrough's point: noted at the line it is about, with what the person said it should say
-      // (Flow drafts it with the others), and the answer recorded. The row shows it answered from the click (its
-      // request's `decision`, rowState).
-      run('record.decision', { decision: choice }, {
-        target: r.key,
-        via: async () => {
-          if (choice === 'comment') {
-            try {
-              await flow().commentDraft(task, c.kind === 'raise' ? c.id : { quote: c.title, part: 'risk' }, said || null)
-            } catch (e) {
-              return { ok: false, error: String((e as Error)?.message ?? e) }
-            }
-          }
-          if ('error' in req) return { ok: true }
-          const res = await flow().recordDecision(req)
-          onChanged()
-          return res
-        }
-      })
-    }
-  }, [task, run, onChanged, notes])
-
-  // The person's own note on a decision (Add a note): kept with it, only the note changes (`flow decide --said`).
-  const saveNote = useCallback((r: Pick<FindingRow, 'key' | 'state'>, said: string) => {
-    const decision = v.decisions.get(r.key)?.decision ?? v.followup.findings?.find((f) => f.key === r.key)?.decision ?? (r.state === 'drop' ? 'drop' : 'comment')
-    run('decide', { batch: [{ key: r.key, decision, said }] }, { target: r.key, status: (x) => triageDecided(x, [{ key: r.key, decision, said }]) })
-    return true
-  }, [run, v])
+  const { decide, saveNote } = useFindingDecide(task, v, notes, onChanged, toast)
 
   // Where to land once a decision shows: a row decided leaves Needs you, and the next one not decided opens in its
   // place and takes the keyboard (going through the list is one click per row, the page left where it is); a row
@@ -285,6 +247,89 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
           <div className="flex flex-col gap-3">{list(model.tidy, true)}</div>
         </FoldedRows>
       )}
+    </div>
+  )
+}
+
+/**
+ * Deciding a finding of the review (Comment on it, Drop it, Undo, a note), the same from the Findings tab and from a
+ * broken row's pane on Behaviour (a finding a seen failure shows is decided there).
+ */
+function useFindingDecide(task: string, v: ReviewView, notes: boolean, onChanged: () => void, toast: Toast) {
+  const { run } = useIntent(task, toast)
+  // Every decision shows on its row the moment it is clicked (intent.ts): a finding of Flow's is laid over the card's
+  // status decided (shared/deciding.ts triageDecided), so it moves to its part and the counts drop in the same frame;
+  // a failure puts it back, with why and Try again.
+  // `said`: the person's own note, given in the row as they decide (how the comment should read, why it is dropped).
+  const decide = useCallback((r: FindingRow, choice: 'comment' | 'drop' | 'undecided', note = '', said = '') => {
+    if (r.source === 'found') {
+      // With a note, the decision and the note go together (`flow decide --said`), never one without the other.
+      const withSaid = Boolean(said && notes && choice !== 'undecided')
+      run('decide', withSaid ? { batch: [{ key: r.key, decision: choice, note, said }] } : { key: r.key, decision: choice, note }, {
+        target: r.key, status: (x) => triageDecided(x, [{ key: r.key, decision: choice, ...(withSaid ? { said } : {}) }])
+      })
+    } else if (r.source === 'point' && r.choice && choice !== 'undecided') {
+      const c = r.choice
+      const chosen = choice === 'comment' ? 'Comment on it' : 'Drop it'
+      const req = decisionRequest({ task, question: c.question, chosen, why: said, options: c.options, conversation: 'discuss', kind: 'process', subject: c.subject })
+      // A comment on the walkthrough's point: noted at the line it is about, with what the person said it should say
+      // (Flow drafts it with the others), and the answer recorded. The row shows it answered from the click (its
+      // request's `decision`, rowState).
+      run('record.decision', { decision: choice }, {
+        target: r.key,
+        via: async () => {
+          if (choice === 'comment') {
+            try {
+              await flow().commentDraft(task, c.kind === 'raise' ? c.id : { quote: c.title, part: 'risk' }, said || null)
+            } catch (e) {
+              return { ok: false, error: String((e as Error)?.message ?? e) }
+            }
+          }
+          if ('error' in req) return { ok: true }
+          const res = await flow().recordDecision(req)
+          onChanged()
+          return res
+        }
+      })
+    }
+  }, [task, run, onChanged, notes])
+
+  // The person's own note on a decision (Add a note): kept with it, only the note changes (`flow decide --said`).
+  const saveNote = useCallback((r: Pick<FindingRow, 'key' | 'state'>, said: string) => {
+    const decision = v.decisions.get(r.key)?.decision ?? v.followup.findings?.find((f) => f.key === r.key)?.decision ?? (r.state === 'drop' ? 'drop' : 'comment')
+    run('decide', { batch: [{ key: r.key, decision, said }] }, { target: r.key, status: (x) => triageDecided(x, [{ key: r.key, decision, said }]) })
+    return true
+  }, [run, v])
+
+  return { decide, saveNote }
+}
+
+/**
+ * A finding the Behaviour page decides on its broken row (a seen failure shows it, `claimed_findings`): its row as the
+ * Findings tab has it, with Comment on it, Drop it and Ask, and the same decision code, in the row's pane. Nothing when
+ * the review does not have it.
+ */
+export function FindingChoices({ s, v, model, findingKey, toast, onChanged }: {
+  s: TaskStatus
+  v: ReviewView
+  model: FindingsModel
+  findingKey: string
+  toast: Toast
+  onChanged: () => void
+}) {
+  const task = s.task!.name
+  const editable = !cardEnded(s) && v.stage !== 'reviewing'
+  const notes = editable && Boolean(v.triage.notes)
+  const { decide, saveNote } = useFindingDecide(task, v, notes, onChanged, toast)
+  const [open, setOpen] = useState(false)
+  const [asking, setAsking] = useState(false)
+  const r = model.claimed.find((x) => x.key === findingKey) ?? null
+  if (!r) return null
+  return (
+    <div className="overflow-hidden rounded-[10px] border border-border bg-surface" data-testid="pane-finding" data-key={r.key}>
+      <Row task={task} r={r} v={v} editable={editable} mixed asking={asking} open={open} replies={s.threads?.[threadKey(r)]}
+        canNote={notes && !r.carried && !r.comment?.posted} onNote={(said) => saveNote(r, said)} asksNote={notes && !r.carried}
+        together={false} onToggle={() => setOpen((o) => !o)} onAsk={() => setAsking((a) => !a)} onDecide={(c, note, said) => decide(r, c, note, said)} />
     </div>
   )
 }

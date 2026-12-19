@@ -8,6 +8,7 @@ import { buildChoices } from '../../../../shared/built'
 import { builtPartsOf, builtReadItems, codeKeysOf } from '../../../../shared/builtread'
 import { behaviourRows } from '../../../../shared/fold'
 import { behaviourTabReads, gatesReview } from '../../../../shared/evidence'
+import { pageOf } from '../../../../shared/page'
 import { decisionReadItems, readProgress, type ReadItem, type ReadProgress } from '../../../../shared/readmarks'
 import type { CardRecord, RecDecision } from '../../../../shared/record'
 import type { TaskStatus } from '../../../../shared/types'
@@ -39,13 +40,15 @@ export function useCardReading(task: string, kind: 'build' | 'review', s: TaskSt
   const { marks, seen, meaning } = useReadMarks(task, true)
   const { w, plan, read } = useWalkthrough(task, kind, s ?? ({} as TaskStatus), Boolean(s) && active)
   const scenarios = s?.test?.scenarios
+  // The evidence-led page (record.page, shared/page.ts) has nothing to mark read: what changes there says so on its row.
+  const onPage = useMemo(() => Boolean(pageOf(s)), [s])
   // The rows as the Behaviour tab lists them: the walkthrough's, or with none, the record's (Behaviour.tsx Rows).
   const behaviours = useMemo(() => {
-    if (!record || (!w && (!read || !record.behaviours.length))) return []
+    if (onPage || !record || (!w && (!read || !record.behaviours.length))) return []
     const m = w ? behaviourModel(w, null) : NONE
     const { items, folded } = behaviourRows(plan, record, m, m.w.tests)
     return behaviourTabReads(items, folded, record, scenarios)
-  }, [w, read, plan, record, scenarios])
+  }, [onPage, w, read, plan, record, scenarios])
   useCarryMarks(task, behaviours)
   const built = useMemo(() => {
     if (!w) return []

@@ -181,8 +181,9 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.getByTestId('record-summary')).toHaveCount(0)
     await expect(page.locator('.tabs .tab')).toHaveText([/^Chat/, /^Behaviour/, /^Decisions/, /^How it’s built/])
     const notes = page.getByTestId('next').getByTestId('next-note')
-    await notes.filter({ hasText: "isn't proven" }).click()
-    // Behaviour, at the row that is not proven.
+    // Only what was seen running proves: A8 (no proof) and R2 (only a code check) are not proven.
+    await notes.filter({ hasText: "2 behaviours aren't proven yet" }).click()
+    // Behaviour, at the first row that is not proven.
     await expect(tab('behaviour')).toHaveAttribute('aria-current', 'page')
     await expect(page.getByTestId('behaviour')).toBeVisible()
     await expect(page.locator('[data-testid=behaviour] [data-entity="A8"][data-focused="true"]').first()).toBeVisible()
@@ -221,13 +222,16 @@ for (const theme of ['light', 'dark'] as const) {
     const view = page.getByTestId('behaviours')
     // The rows that need the person lead (the gaps); the proven ones follow, folded.
     await expect(view.getByTestId('behaviour-item').first().getByTestId('evidence-chip')).not.toHaveText('Proven')
-    await expect(view.getByTestId('proven-fold')).toHaveText('6 more, proven · 6 unread')
+    await expect(view.getByTestId('proven-fold')).toHaveText('8 more, proven · 8 unread')
     await openAllRows()
     // No count line and no headings by question (QA 2026-12-13): each behaviour says where it stands.
     await expect(page.getByTestId('evidence-summary')).toHaveCount(0)
     await expect(view.locator('h3')).toHaveCount(0)
-    await expect(view.locator('[data-testid=row-proof][data-state=proven]')).toHaveCount(5)
-    await expect(view.locator('[data-testid=row-proof][data-state=stale]')).toHaveCount(4)
+    // A test current and holding proves a row, whatever code check beside it the code outran (A6, R5); one only read
+    // in the code (R2) is never proven, nor out of date: it was never seen running.
+    await expect(view.locator('[data-testid=row-proof][data-state=proven]')).toHaveCount(7)
+    await expect(view.locator('[data-testid=row-proof][data-state=stale]')).toHaveCount(1)
+    await expect(proofOf('R2')).toHaveAttribute('data-state', 'unproven')
     const rules = proofOf('A8')
     await expect(rules).toHaveAttribute('data-state', 'unproven')
     // The state chip says it is not proven; the title does not say it again.
@@ -704,13 +708,14 @@ test('Prove it says what it reruns, runs on its row, and the row says once what 
   await expect(page.getByTestId('proving')).toHaveCount(1)
   for (const b of await page.getByTestId('prove-it').all()) await expect(b).toBeEnabled()
   await expect(a7.getByTestId('proving')).toHaveCount(0, { timeout: 10_000 })
-  // Its test is current again; the rules' code check it also rests on is still out of date, and the row names it.
+  // Its test is current again, so it is proven: only what was seen running proves, and a code check the code outran
+  // casts no doubt. The row still names the code check that is out of date.
   await expect(a7.locator('[data-testid=evidence-item][data-fresh=true]').filter({ hasText: 'A second export while one runs is refused' })).toBeVisible()
-  await expect(a7).toHaveAttribute('data-state', 'stale')
+  await expect(a7).toHaveAttribute('data-state', 'proven')
   await expect(a7.getByTestId('prove-stays')).toHaveText(/^The code changed after it was checked\./)
   // A8 was proven by what you saw, above.
   await openAllRows()
-  await expect(page.locator('[data-testid=row-proof][data-state=proven]')).toHaveCount(6)
+  await expect(page.locator('[data-testid=row-proof][data-state=proven]')).toHaveCount(9)
 })
 
 test('a long answer wraps inside its card at any width, light and dark; an answer in your own words goes to the plan', async () => {

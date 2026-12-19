@@ -8,8 +8,12 @@ const ev = (id: string, kind: RecEvidence['kind'], result: RecEvidence['result']
 
 describe('how a behaviour is known', () => {
   it('says a behaviour only read in the code is checked in the code, not proven', () => {
-    expect(proofKind('proven', [ev('codex:rules', 'codex')])).toBe('code')
-    expect(proofKind('proven', [ev('codex:surface', 'codex'), ev('contract:C1', 'contract'), ev('ci:unit', 'ci')])).toBe('code')
+    // Not proven (shared/record.ts evidenceState): only what was seen running proves.
+    expect(proofKind('unproven', [ev('codex:rules', 'codex')])).toBe('code')
+    expect(proofKind('unproven', [ev('codex:surface', 'codex'), ev('contract:C1', 'contract'), ev('ci:unit', 'ci')])).toBe('code')
+    // A reading that is out of date, or not confirmed, is not found in the code either.
+    expect(proofKind('unproven', [ev('codex:rules', 'codex', 'holds', { fresh: false })])).toBe('unproven')
+    expect(proofKind('unproven', [ev('codex:rules', 'codex', 'unsure')])).toBe('unproven')
     expect(PROOF_LABEL.code).toBe('Found in the code')
   })
 
@@ -19,8 +23,8 @@ describe('how a behaviour is known', () => {
     expect(proofKind('proven', [ev('obs:1', 'observation')])).toBe('shown')
     // A test that passed with nothing to watch (a suite test) is tested, not shown.
     expect(proofKind('proven', [ev('codex:rules', 'codex'), ev('test:X2', 'scenario')])).toBe('tested')
-    // An out of date video does not count.
-    expect(proofKind('proven', [ev('codex:rules', 'codex'), { ...video, fresh: false }])).toBe('code')
+    // An out of date video makes it out of date, not found in the code.
+    expect(proofKind('stale', [ev('codex:rules', 'codex'), { ...video, fresh: false }])).toBe('stale')
     expect(PROOF_LABEL.shown).toBe('Shown working')
   })
 

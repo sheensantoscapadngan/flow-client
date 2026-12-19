@@ -17,7 +17,7 @@ import type { MarkSet, MeaningAnswer, MeaningAsk, MeaningMap, MeaningWords, Read
 
 type Marks = Record<string, string>
 
-const KEY = /^[bdeh]:[^\x00-\x1f]{1,300}$/
+const KEY = /^[bdehp]:[^\x00-\x1f]{1,300}$/
 const HASH = /^[0-9a-f]{1,32}$/
 
 export class DemoReadMarks {
@@ -57,7 +57,7 @@ export class DemoReadMarks {
 
   /** As POST /api/tasks/<id>/read: the same checks as the engine, and every mark back. */
   mark(card: string, key: string, hash: string | null, seen?: ReadSeen | null): MarkSet {
-    if (typeof key !== 'string' || !KEY.test(key)) throw new Error('a read mark is {key: b:<id>|d:<id>|e:<id>|h:<id>, hash}')
+    if (typeof key !== 'string' || !KEY.test(key)) throw new Error('a read mark is {key: b:<id>|d:<id>|e:<id>|h:<id>|p:<row>, hash}')
     if (hash !== null && (typeof hash !== 'string' || !HASH.test(hash))) throw new Error("a read mark's hash is up to 32 hex digits, or null to unmark")
     if (seen && JSON.stringify(seen).length > 8000) throw new Error('what a read mark saw is an object of 8000 bytes at most')
     const marks = { ...(this.cards[card] ?? {}) }
