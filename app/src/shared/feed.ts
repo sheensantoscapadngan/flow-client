@@ -5,7 +5,8 @@
 // The engine streams one JSON object per line over a long-lived GET:
 //   GET /api/feed?cards=<name>,<name>&board=1
 //   {"type":"hello","revs":{"shop-orders":412},"api":22}
-//   {"type":"card","card":"shop-orders","rev":413,"sections":{"entries":[…],"intents":[…],"working":{…},"open":{…}}}
+//   {"type":"card","card":"shop-orders","rev":413,"sections":{"head":{"title":"Shop orders"},"entries":[…],
+//     "intents":[…],"working":{…},"open":{…}}}
 //   {"type":"stale","card":"shop-orders","rev":414,"what":["status","walkthrough","address"]}
 //   {"type":"board","rev":88}
 //   {"type":"beat"}
@@ -76,9 +77,19 @@ export interface IntentItem {
   merged?: boolean
 }
 
-/** What a `card` line carries inline: small, and what the person waits on. Each key present replaces the card's own;
- * a key absent leaves it as it was. */
+/** What a card's head shows that its state.json says outright (lib/flowowner.py head_of): read in a moment, never
+ * built, so a rename or a stage reached shows at once. Each key present is laid over the status: `title` over its
+ * `task.title`, `reached` over its `reached`. */
+export interface CardHead {
+  title?: string
+  reached?: { stage: string }
+}
+
+/** What a `card` line carries inline: small, and what the person waits on. Each key present replaces the card's own
+ * (`head` is laid over the parts of the status it names); a key absent leaves it as it was. */
 export interface CardSections {
+  /** The card's title and the stage it reached, as state.json says them now. */
+  head?: CardHead
   /** What runs on the card now (its registry). */
   entries?: RunEntry[]
   /** Its open and recently ended intents. */
@@ -164,7 +175,12 @@ export function feedPath(cards: Iterable<string>, board: boolean): string {
   return `/api/feed${q.length ? `?${q.join('&')}` : ''}`
 }
 
-/** Sections laid over what a card had: each key the line carries replaces the card's own. */
+/** Sections laid over what a card had: each key the line carries replaces the card's own, and its head is laid over
+ * the status's title and the stage it reached. */
 export function mergeSections<T extends object>(prev: T, sections: CardSections): T {
-  return { ...prev, ...sections }
+  const { head, ...rest } = sections
+  const out: Record<string, unknown> = { ...prev, ...rest }
+  if (head?.title && isObj(out.task)) out.task = { ...out.task, title: head.title }
+  if (head?.reached) out.reached = head.reached
+  return out as T
 }

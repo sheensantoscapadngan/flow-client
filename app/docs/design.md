@@ -6069,7 +6069,12 @@ card read slowly three times in a row is read through the command for 10 minutes
 `lib/flowowner.py` `Owner.status`: the status built last is the answer, at once, while what it is built from is the
 same (`Api.stamp`: the card's files, its registry, its worktrees) and it is under 30 s old. Otherwise the last one is
 still the answer, marked `stale: true`, while it is built again in the background, once however many ask, and pushed
-once built. Only a card's first read, or `max_age=0`, waits for a build, and never the board's: a card with no status
+once built. **The same inputs are built once**: a build under way answers for the stamp it started from, or for any
+stamp while it has not read one yet, so the watcher, a command's report and the app's reads noticing the same write
+all join one build (`Owner._current`, `Owner.ensure`). Only a change the stamp cannot see (`forget_status`) counts as
+new by itself (`marks`); a change during a build is built once more after it. Each build asks git each question about
+where a folder sits once (`flowrepos.one_look`: its top, main checkout, origin, HEAD, whether a ref is there), which
+halves it (about 200 to about 100 ms on an invented card). Only a card's first read, or `max_age=0`, waits for a build, and never the board's: a card with no status
 built yet (just made, or the service just started) is listed with `building: true` and what its folder says, and its
 build goes on in the background and is pushed once done (a `board` line); the app keeps the card's last tile meanwhile
 and reads nothing more for it. As the service starts it builds every card's status ahead, newest first
@@ -6094,22 +6099,31 @@ One long-lived NDJSON stream per machine (`Api.feed`; the contract is `app/src/s
 ```
 GET /api/feed?cards=ABC-123,ABC-124&board=1
 {"type":"hello","revs":{"ABC-123":412},"api":22,"board":88}
-{"type":"card","card":"ABC-123","rev":413,"sections":{"entries":[…],"intents":[…],"applied":[…],"working":{…},"drafting":null,"open":{…}}}
+{"type":"card","card":"ABC-123","rev":413,"sections":{"head":{"title":"Shop export","reached":{"stage":"building"}},"entries":[…],"intents":[…],"applied":[…],"working":{…},"drafting":null,"open":{…}}}
 {"type":"stale","card":"ABC-123","rev":414,"what":["status","walkthrough"]}
 {"type":"board","rev":89}
 {"type":"beat"}
 ```
 
-- `card`: what runs, the intents, progress, and `open` when a status was just built; each key present replaces the
-  card's own.
+- `card`: the card's head, what runs, the intents, progress, and `open` when a status was just built; each key present
+  replaces the card's own. **The small things never wait on the big build**: what the person watches that is read in
+  a moment rides the line itself. `head` is what state.json says outright (`flowowner.head_of`): the title, worded as
+  the status words it, and on a build card the furthest stage reached; it is laid over the status's `task.title` and
+  `reached`, and every status read lays it over the status it answers with too, so a read of one still being built
+  never takes a rename back. `working` carries progress and the agents' latest action. The phase and the stage strip's
+  steps are judged with the plan, the stops and who runs, so they come with the build.
 - `stale`: read that again (`status`, `walkthrough`, `address`, `chats`, `events`).
-- `board`: a tile may have changed, or the cards did.
+- `board`: a tile may have changed, or the cards did (at most every 0.5 s, `BOARD_GAP_S`: the app reads the board on
+  each).
 - `beat` every 10 s. A card that is not there is left out of `hello`, never a 404: a 404 means an older Flow.
 
-The owner learns of a change two ways. A command reports it (`lib/flowclient.py`: `emit` posts each event to `POST
-/api/report {card, lines}` from a sender thread, at most 300 ms, never failing the command). The watcher looks at the
-followed cards' folders every 0.15 s (`files_sig`: one scandir per folder, no read), their worktrees every 2 s, and
-every card's folders once a second while a board listens. Lock, temporary and intents files and the status's own
+The owner learns of a change two ways. A command reports it (`lib/flowclient.py`: `emit` posts each event, and the
+progress Ticker each write of progress.json, to `POST /api/report {card, lines}` from a sender thread, at most 300 ms,
+never failing the command); a record written through the owner (`flow title`, a decision) is looked at as the owner
+writes it, so its card line is on the feed before the command that asked has ended. The watcher looks at the followed
+cards' folders every 0.05 s (`flowowner.FOLLOW_S`; `files_sig`: one scandir per folder, no read, under a millisecond
+for a card of a few hundred files), every other card it keeps every 0.15 s, the followed cards' worktrees every 2 s,
+and every card's folders once a second while a board listens. Lock, temporary and intents files and the status's own
 caches are left out, so the owner's own writes never echo back.
 
 The main process keeps one stream per machine (`main/feed.ts`) and hands each card's lines to the windows
@@ -6125,6 +6139,10 @@ one-second progress poll stops (`live.ts`); while it is not (connecting, dying, 
 demo data has no feed, as an older Flow, unless `FLOW_APP_DEMO_FEED=1` (`main/fixtures-feed.ts`), which streams
 `hello`, beats and what a spec sends (`app/tests/e2e/push.spec.mts`: a pushed line on screen within 300 ms).
 
+The boards are watched the same way (`useBoardPush`, `feedWatch(BOARD_KEY)`): a `board` line reads the cards again at
+once (one read in flight at a time, one more after it). While this Mac's feed is healthy and the boards show no other
+machine, their two-second poll drops to the 30-second safety net; otherwise it goes on as before.
+
 ### One list of what needs you, on review cards and for comments
 
 A review card's status has `open` too (bin/flow `review_open`): each finding checked and not decided (triage's and
@@ -6137,7 +6155,13 @@ the Decisions tab's count and "Nothing needed from you" all read it (`shared/ope
 comments); an engine without it counts them from the comments as the app read them (`shared/address.ts`
 `commentsNeed`), or the inbox's count before that.
 
-Timings, on the real `flow home` with an invented card (ABC-123 "Shop export", stand-in agents): a warm status read
+Timings with the built app on the real `flow home` (invented card ABC-123, stand-in agents; until the open card shows
+it, medians of 7 to 9): a title written into state.json 386 → 42 ms; `flow title` 240 ms after the command exited →
+on the feed about 25 ms before it exits; a progress line from a running command 51 ms (up to 165, unreported) → 18 ms
+(reported; 33 ms when not); a file only the built status shows (the plan's open question) 317 → 208 ms. One status
+build per change throughout.
+
+Earlier timings, on the real `flow home` with an invented card (ABC-123 "Shop export", stand-in agents): a warm status read
 over HTTP 2 to 11 ms (median), 4 to 24 ms at the 95th percentile; the first read after the service started 0.3 to
 2.5 s. A file written on the card reaches the feed in 46 to 151 ms; a walkthrough written, 44 to 159 ms; `flow
 title` (written by the owner) on the feed before the command has even exited. While a review, a test pass and a chat
@@ -6146,6 +6170,11 @@ turn ran, status reads took 3 to 23 ms (median), 8 to 94 ms at the 95th percenti
 
 Tests: `tests/run.py in_process_status_test` (the in-process read is the command's, writes nothing, leaves the
 process as it was), `owner_status_speed_test` (warm reads, stale then pushed, and no read saying "failed" after an
-automatic walkthrough run ends), `feed_latency_test`, `board_never_waits_test` (the board answers under 500 ms while
+automatic walkthrough run ends), `feed_latency_test` (a report and a file reach the feed at once, `flow title`'s
+title rides the card line before the command ends, and one build per change while the app reads all along),
+`tests/feed_builds_test.py` (one build per change with an app-like reader on every line and polling during the build,
+reported or not; the title within one report), `board_never_waits_test` (the board answers under 500 ms while
 a card's first status build is held, then pushes the tile), `open_review_test`, `cli_parity_test` (a record written
-through the owner is the record a terminal command writes alone), `tests/pid_test.py`, `app/tests/unit/feed.test.ts`.
+through the owner is the record a terminal command writes alone), `tests/pid_test.py`, `app/tests/unit/feed.test.ts`,
+`app/tests/unit/push.test.ts` (the head laid over, a `board` line read), `app/tests/e2e/push.spec.mts` (a head renames
+the card in about 10 ms with no read; the board polls only as a safety net and shows a `board` line in about 20 ms).

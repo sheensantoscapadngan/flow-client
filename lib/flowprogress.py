@@ -150,11 +150,12 @@ def estimate(command, phase, repo, default):
 class Progress:
     """A long command's progress: `step(n)`, `count(done, of, unit)`, `output()` when it writes anything, `end(state)`.
     `emit(event)` gets each progress event (a dict); with `path`, progress.json there is kept current too. `steps`
-    is [(phase, label, default seconds, ...)], or plain labels (each a phase of its own, 60 s by default)."""
+    is [(phase, label, default seconds, ...)], or plain labels (each a phase of its own, 60 s by default). `wrote()`
+    is called once progress.json was written (a command tells flow home, which pushes it to the app at once)."""
 
     def __init__(self, command, steps, emit=None, repo=None, path=None, pid=None, clock=time.time, first=1,
-                 rework=None, also=()):
-        self.command, self.emit, self.repo = command, emit, repo
+                 rework=None, also=(), wrote=None):
+        self.command, self.emit, self.repo, self.wrote = command, emit, repo, wrote
         # The files kept current besides `path`: the command's own entry's (entry_file), which nothing else writes.
         self.also = [Path(p) for p in also]
         self.steps = [(x, x, 60) if isinstance(x, str) else tuple(x[:3]) for x in steps]
@@ -229,6 +230,11 @@ class Progress:
                 tmp.write_text(json.dumps(out) + "\n")
                 os.replace(str(tmp), str(path))
             except OSError:
+                pass
+        if self.wrote:
+            try:
+                self.wrote()
+            except Exception:  # noqa: BLE001 - progress never fails the command
                 pass
 
     def activity(self, seen):
@@ -637,7 +643,7 @@ class Ticker:
     folders, whose newest file is the last output."""
 
     def __init__(self, command, task_dir, logs, pending, stages, procs, emit, repo=None, clock=time.time, name=FILE,
-                 names=None, rework=None, lanes=None, also=()):
+                 names=None, rework=None, lanes=None, also=(), wrote=None):
         self.rules = steps_for(command)
         self.task_dir, self.logs, self.pending = Path(task_dir), logs, pending
         self.stages, self.procs, self.names = stages, procs, names
@@ -646,7 +652,8 @@ class Ticker:
         # How many agents the command had started at the last look: a new one is looked at in full at once.
         self.started = 0
         self.progress = Progress(command, self.rules, emit=emit, repo=repo,
-                                 path=self.task_dir / name if name else None, clock=clock, rework=rework, also=also)
+                                 path=self.task_dir / name if name else None, clock=clock, rework=rework, also=also,
+                                 wrote=wrote)
         # A count the command knows itself, by step (flow test: the scenarios its progress file has results for):
         # count_from(phase) -> (done, of, unit) | None, for a step whose rule has no count of its own.
         self.count_from = None

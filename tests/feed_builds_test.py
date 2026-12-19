@@ -1,0 +1,282 @@
+#!/usr/bin/python3
+"""How fast a change on a card reaches the app through its owner (lib/flowowner.py, design.md section 46): a status is
+built once per change however many notice it (the watcher, a command's report, the app reading while it is built), and
+what the person watches that state.json says outright (the title, the stage reached) rides the `card` line itself, so
+it never waits for a build: python3 tests/feed_builds_test.py
+
+Runs against a stand-in for the service's Api in a temp folder with an invented card; nothing outside it is touched.
+The real service is timed in tests/run.py feed_latency_test."""
+import json
+import os
+import queue
+import shutil
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.join(os.path.dirname(HERE), "lib")
+TMP = Path(tempfile.mkdtemp(prefix="flow-feed-latency-"))
+sys.path.insert(0, LIB)
+import flowintent  # noqa: E402
+import flowowner  # noqa: E402
+
+failures = []
+# How long the stand-in build takes: about what a real status takes, so a read always lands while one is built.
+BUILD_S = 0.3
+
+
+def check(cond, msg):
+    print(("PASS " if cond else "FAIL ") + msg)
+    if not cond:
+        failures.append(msg)
+
+
+class FakeApi:
+    """The parts of flowapi.Api the owner uses, with a status build that counts itself."""
+
+    def __init__(self, work):
+        self.work = work
+        self.lock = threading.Lock()
+        self.builds = []
+        self._flights = {}
+
+    def task_dir(self, name):
+        return self.work / name
+
+    def res_scopes(self, d):
+        return {}
+
+    def task_state(self, d):
+        return json.loads((Path(d) / "state.json").read_text())
+
+    def tree_stamp_fresh(self, wt):
+        return None
+
+    def single_flight(self, key, compute):
+        return compute()
+
+    def route(self, method, path, query, body):
+        # POST /api/tasks/<card>/title, as `flow title` writes it.
+        name = path.split("/")[3]
+        p = self.work / name / "state.json"
+        state = json.loads(p.read_text())
+        state["title"] = body["title"]
+        write(p, json.dumps(state))
+        return 200, {"task": name, "title": body["title"]}
+
+    def stamp(self, name):
+        """What Api.stamp reads: every file of the card (its mtime and size), but its intents and progress."""
+        d = self.work / name
+        return tuple(sorted((e.name, e.stat().st_mtime_ns, e.stat().st_size) for e in os.scandir(str(d))
+                            if e.is_file() and e.name not in (flowintent.FILE, flowintent.LOCK, "progress.json")
+                            and not e.name.endswith((".lock", ".tmp"))))
+
+    def build(self, name):
+        def run():
+            with self.lock:
+                self.builds.append(time.time())
+            state = json.loads((self.work / name / "state.json").read_text())
+            time.sleep(BUILD_S)
+            return {"task": {"name": name, "title": state.get("title")}, "open": {"items": []}}
+        return run
+
+
+def write(p, text):
+    tmp = Path(str(p) + ".tmp")
+    tmp.write_text(text)
+    os.replace(str(tmp), str(p))
+
+
+def card(name, title):
+    d = TMP / "work" / name
+    d.mkdir(parents=True, exist_ok=True)
+    write(d / "state.json", json.dumps({"ticket": name, "branch": name, "stages": {}, "title": title,
+                                        "reached": {"stage": "planning"}}))
+    return d
+
+
+def lines_until(q, pred, limit):
+    """The feed's lines until one matches `pred` (that one last), or until `limit` seconds pass."""
+    got, deadline = [], time.time() + limit
+    while time.time() < deadline:
+        try:
+            got.append(q.get(timeout=max(0.0, deadline - time.time())))
+        except queue.Empty:
+            break
+        if pred(got[-1]):
+            break
+    return got
+
+
+def one_build_per_change_test():
+    """The double build: a change noticed by the watcher, by a command's report and by the app's reads (one on every
+    `card` line, as a status read lands right after it, and a poll every few ms) is built once."""
+    name = "ABC-123"
+    folder = card(name, "shop export")
+    api = FakeApi(TMP / "work")
+    owner = flowowner.Owner(api)
+    stamp, build = (lambda: api.stamp(name)), api.build(name)
+    try:
+        owner.status(name, stamp, build)
+        q = owner.subscribe([name])
+        stop = threading.Event()
+        app = queue.Queue()
+
+        def reader():
+            # The app: every line it gets is passed on, and a `card` line is followed by a status read at once.
+            while not stop.is_set():
+                try:
+                    line = q.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if line.get("type") == "card":
+                    owner.status(name, stamp, build)
+                app.put(line)
+
+        def poller():
+            while not stop.is_set():
+                owner.status(name, stamp, build)
+                time.sleep(0.005)
+        threads = [threading.Thread(target=reader, daemon=True), threading.Thread(target=poller, daemon=True)]
+        for t in threads:
+            t.start()
+        counts = []
+        for i in range(6):
+            time.sleep(0.4)
+            with api.lock:
+                before = len(api.builds)
+            write(folder / "notes.md", "the orders export, take %d\n" % i)
+            if i % 2:
+                # A command's report of the same write (lib/flowclient.py), racing the watcher.
+                owner.report(name)
+            lines_until(app, lambda l: l.get("type") == "stale" and "status" in l["what"], 10)
+            # Anything a second build would push comes within one more build.
+            time.sleep(BUILD_S * 2.5)
+            with api.lock:
+                counts.append(len(api.builds) - before)
+        stop.set()
+        for t in threads:
+            t.join(5)
+        check(counts == [1] * 6, "each change is built once, with the app reading on every line and polling while "
+                                 "it is built, reported or not (builds per change: %r)" % counts)
+        s, stale = owner.status(name, stamp, build)
+        check(not stale, "the status read after them is current")
+
+        # A change made while a build is under way is built once more after it: the same inputs never twice, newer
+        # ones always.
+        with api.lock:
+            before = len(api.builds)
+        write(folder / "notes.md", "first\n")
+        owner.report(name)
+        time.sleep(BUILD_S / 3)
+        write(folder / "notes.md", "second, while the first is built\n")
+        owner.report(name)
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            s, stale = owner.status(name, stamp, build)
+            if not stale:
+                break
+            time.sleep(0.02)
+        time.sleep(BUILD_S * 2.5)
+        with api.lock:
+            n = len(api.builds) - before
+        check(n == 2 and not owner.status(name, stamp, build)[1],
+              "a change while a build runs is built once more after it, and the status is then current (%d builds)" % n)
+
+        # What the stamp cannot see (forget_status) is built again even when the stamp stayed the same.
+        with api.lock:
+            before = len(api.builds)
+        owner.forget_status(name)
+        time.sleep(BUILD_S * 2.5)
+        with api.lock:
+            n = len(api.builds) - before
+        check(n == 1, "a change the stamp cannot see is built again, once (%d builds)" % n)
+        owner.unsubscribe([name], q)
+    finally:
+        owner.close()
+
+
+def title_inline_test():
+    """A rename reaches the feed within one report, carried on the `card` line itself: no build waited for."""
+    name = "ABC-124"
+    folder = card(name, "shop export")
+    api = FakeApi(TMP / "work")
+    owner = flowowner.Owner(api, poll=60, follow=60)  # no watcher look: only the report and the intent push
+    stamp, build = (lambda: api.stamp(name)), api.build(name)
+    try:
+        owner.status(name, stamp, build)
+        q = owner.subscribe([name])
+        with api.lock:
+            before = len(api.builds)
+
+        # A file written by a command that reports it: the line is on the feed by the time report() returns.
+        state = json.loads((folder / "state.json").read_text())
+        state.update(title="shop export, renamed", reached={"stage": "building"})
+        write(folder / "state.json", json.dumps(state))
+        began = time.time()
+        owner.report(name)
+        took = time.time() - began
+        line = next((l for l in iter_now(q) if l.get("type") == "card"), None)
+        head = (line or {}).get("sections", {}).get("head") or {}
+        check(head.get("title") == "shop export, renamed" and head.get("reached") == {"stage": "building"},
+              "the report's card line carries the new title and stage (%r)" % head)
+        with api.lock:
+            built = len(api.builds) - before
+        check(took < BUILD_S / 2 and built <= 1,
+              "it went out within the report (%.0f ms), not after a build of the status" % (took * 1000))
+
+        # A read while the status is built again answers with the old status, but the new title and stage on it.
+        s, stale = owner.status(name, stamp, build)
+        laid = flowowner.with_head(s, flowowner.head_of(folder))
+        check(stale and s["task"]["title"] == "shop export" and laid["task"]["title"] == "shop export, renamed"
+              and laid["reached"] == {"stage": "building"},
+              "a read of the status still being built shows the new title too (with_head), never the old one")
+
+        # `flow title` with flow home running: the owner writes it (a records-only intent), and the card line with
+        # the new title is on the feed before the intent answers, so before the command that asked prints and ends.
+        answer = owner.intent(name, {"kind": "card.title", "args": {"title": "shop export, final"}}, source="terminal")
+        line = next((l for l in iter_now(q) if l.get("type") == "card"
+                     and (l["sections"].get("head") or {}).get("title") == "shop export, final"), None)
+        check(answer.get("state") == "done" and line is not None,
+              "a title written through the owner is on the feed when its intent answers (%r)" % answer.get("state"))
+        owner.unsubscribe([name], q)
+    finally:
+        owner.close()
+
+
+def iter_now(q):
+    """The lines already on the feed, without waiting."""
+    while True:
+        try:
+            yield q.get_nowait()
+        except queue.Empty:
+            return
+
+
+def head_test():
+    d = TMP / "work" / "review-ABC-125"
+    d.mkdir(parents=True, exist_ok=True)
+    write(d / "state.json", json.dumps({"kind": "review", "ticket": "ABC-125", "review": {"pr": {"title": "Shop list"}},
+                                        "reached": {"stage": "planning"}}))
+    check(flowowner.head_of(d) == {"title": "Shop list"},
+          "a review card's head is its title as its status words it, and no build stage")
+    write(d / "state.json", "{not json")
+    check(flowowner.head_of(d) == {} and flowowner.with_head({"task": {"title": "x"}}, {}) == {"task": {"title": "x"}},
+          "a state.json that does not read says nothing, and the status stays as built")
+
+
+try:
+    for suite in (one_build_per_change_test, title_inline_test, head_test):
+        suite()
+finally:
+    shutil.rmtree(str(TMP), ignore_errors=True)
+if failures:
+    print("\n%d FAILED" % len(failures))
+    for f in failures:
+        print("  - " + f)
+    sys.exit(1)
+print("\nALL PASSED")

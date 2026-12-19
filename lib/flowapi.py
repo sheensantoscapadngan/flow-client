@@ -716,10 +716,12 @@ class Api:
             parts.append(("marks/" + flowmeaning.CACHE, st.st_mtime_ns, st.st_size))
         except OSError:
             pass
-        # Who runs what on the card, from its registry (lib/flowres.py): an entry starting, moving on or ending.
+        # Who runs what on the card, from its registry (lib/flowres.py): an entry starting, moving on, waiting behind
+        # another or ending. The owner's watcher counts on it seeing every change its look at the registry sees
+        # (lib/flowowner.py tick), so it builds the status once for each.
         for h in flowres.holders(d):
             parts.append((h.get("id"), h.get("legacy"), json.dumps(h.get("holds"), sort_keys=True),
-                          json.dumps(h.get("what"), sort_keys=True), bool(h.get("waits"))))
+                          json.dumps(h.get("what"), sort_keys=True), json.dumps(h.get("waits"), sort_keys=True)))
         state = self.task_state(d)
         trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or [] if isinstance(l, dict)]
         return tuple(parts) + tuple(self.tree_stamp_now(wt) for wt in trees if wt)
@@ -1623,6 +1625,10 @@ class Api:
             # are said the way older apps read them too.
             live = self.owner.sections(name)
             s = dict(s, stale=stale, **live)
+            # Its title and the stage it reached as state.json says them now, as its `card` lines carry them: a read
+            # of a status still being built again never takes back a rename the feed already showed.
+            import flowowner
+            s = flowowner.with_head(s, flowowner.head_of(d))
             retest, show = self.retest_queue(name), self.show_waiting(name)
             if show or retest["all"] or retest["scenarios"]:
                 s = dict(s, test=dict(s.get("test") or {}, show_queue=show,
@@ -1780,6 +1786,13 @@ class Api:
         return value
 
     def status_now(self, d, wt, name):
+        # Built from one look at its repositories: each question about where a folder sits is put to git once
+        # (flowrepos.one_look), not once per part of the status that wants it; that halves a build.
+        import flowrepos
+        with flowrepos.one_look():
+            return self._status_now(d, wt, name)
+
+    def _status_now(self, d, wt, name):
         s = self.engine_read(name, lambda: self.engine.status(d), lambda: self.flow_json(["status", "--json"], wt, name))
         import flowdone
         s = dict(s, done=flowdone.view(d)) if isinstance(s, dict) else s

@@ -223,11 +223,14 @@ def sh(args, cwd=None, check=True, env=None):
     # A read inside the service (EngineReads) never waits on a hung git for good, and never runs one in the service's
     # own working directory, which is no card's (the read fails, and the service reads through the command instead).
     limit = None
+    run = subprocess.run
     if getattr(READING, "on", False):
         limit = READ_GIT_TIMEOUT_S
         if cwd is None:
             raise ReadOutsideCard("%s without a folder, in a read inside the service" % " ".join(args[:3]))
-    r = subprocess.run(args, cwd=cwd, env=env, text=True, capture_output=True, timeout=limit)
+        # Within the service's status build, a question already asked of this folder is answered once.
+        run = repos_lib().looked_up
+    r = run(args, cwd=cwd, env=env, text=True, capture_output=True, timeout=limit)
     if check and r.returncode != 0:
         raise FlowError("%s failed:\n%s" % (" ".join(args), (r.stderr or r.stdout).strip()))
     return r.stdout
@@ -569,8 +572,8 @@ def repo_of(path):
     """The repository `path` is a worktree of, as its shared git dir, or None when that can't be told."""
     if not path or not os.path.isdir(path):
         return None
-    r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=path,
-                       capture_output=True, text=True)
+    r = repos_lib().looked_up(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=path,
+                              capture_output=True, text=True)
     return str(Path(r.stdout.strip()).resolve()) if r.returncode == 0 else None
 
 
@@ -2127,8 +2130,8 @@ def repo_settings(path):
     """CONFIG with the matching repos/<name>/repo.json on top, for the repository that holds `path`. A repo.json
     matches by its "remote" (`owner/name`, any case), or by its folder name when it sets none. Its folder is kept
     as "_repo_dir" so the notes beside it can be found."""
-    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(path), capture_output=True,
-                         text=True).stdout.strip() or str(path)
+    top = repos_lib().looked_up(["git", "rev-parse", "--show-toplevel"], cwd=str(path), capture_output=True,
+                                text=True).stdout.strip() or str(path)
     known = _REPO_SETTINGS.get(top)
     if known is not None:
         # Kept per process; the service reads them again when a repo.json changes (fresh_settings).
@@ -26053,7 +26056,9 @@ clone already there; --json prints its progress as one JSON line per step."""
 
 
 def repos_lib():
-    sys.path.insert(0, str(ROOT / "lib"))
+    # Called on every git question a status build asks (sh): lib goes on the path once.
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
     import flowrepos
     return flowrepos
 
@@ -26963,7 +26968,10 @@ def start_progress(t, command):
                          name=name, also=[entry_dir / fp.entry_file()],
                          names={stage: spec["lane"]["name"] for stage, spec in CUSTOM_LANES.items()}, lanes=lanes,
                          # A re-check of a change already in Discussion says so from its first event (rework_of).
-                         rework=rework_of(t) if command == "run" else None)
+                         rework=rework_of(t) if command == "run" else None,
+                         # Each write is reported, so the open card shows the step or the agents' latest action at
+                         # once rather than at flow home's next look (lib/flowclient.py: never slows the command).
+                         wrote=lambda: owner_report(t, {"type": "progress"}))
     return PROGRESS
 
 
@@ -27521,7 +27529,8 @@ def owner_report(t, line):
         return
     try:
         fr = res_lib()
-        sys.path.insert(0, str(ROOT / "lib"))
+        if str(ROOT / "lib") not in sys.path:
+            sys.path.insert(0, str(ROOT / "lib"))
         import flowclient
         c = flowclient.client(home_found)
         if c is not None:

@@ -1,7 +1,8 @@
 // The demo data's push (FLOW_APP_DEMO_FEED=1): GET /api/feed as flow home streams it (shared/feed.ts), so an e2e spec
 // can check a change reaches the open card through the app's whole push path: main/feed.ts's stream and its health,
 // the preload's `card-push`, renderer/src/push.ts laying it over the card. A spec sends a line from the main process
-// with `__flowFeed.send(line)`, once `__flowFeed.cards()` lists the card it is for. Without the setting the demo data
+// with `__flowFeed.send(line)`, once `__flowFeed.cards()` lists the card it is for (`__flowFeed.board()`: once a
+// stream watches the boards). Without the setting the demo data
 // has no feed, as an older Flow: its machine is `old` and every view polls.
 import type { FeedLine } from '../shared/feed'
 
@@ -27,7 +28,9 @@ export class DemoFeed {
           if (l.type === 'board' ? s.board : 'card' in l && s.cards.includes(l.card)) s.onLine(l)
       },
       /** The cards the open streams watch now. */
-      cards: () => [...new Set([...this.streams].flatMap((s) => s.cards))]
+      cards: () => [...new Set([...this.streams].flatMap((s) => s.cards))],
+      /** Whether an open stream watches the boards. */
+      board: () => [...this.streams].some((s) => s.board)
     }
   }
 

@@ -2,7 +2,8 @@
 // 300 ms, where the card's Flow has a feed (the demo feed, FLOW_APP_DEMO_FEED: a line goes through main/feed.ts's
 // stream, the preload's `card-push` and push.ts; a `card` line laid over the status at once, a `stale` line read
 // again); and where it has none (an older Flow, as the demo data is by default), by the card's own reads, within two
-// seconds. Both on a busy card (FLOW_APP_DEMO_BUSY).
+// seconds. Both on a busy card (FLOW_APP_DEMO_BUSY). A `card` line's head renames the card with no read at all, and the
+// boards, watched too, read the cards again on a `board` line and otherwise poll only as a safety net.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -60,7 +61,8 @@ test('without a feed, a change on the engine’s side shows within two seconds b
   console.log(`Seen by the card's reads in ${Date.now() - at} ms`)
 })
 
-type DemoFeed = { __flowFeed?: { send: (l: unknown) => void; cards: () => string[] } }
+type DemoFeed = { __flowFeed?: { send: (l: unknown) => void; cards: () => string[]; board: () => boolean } }
+type NetCalls = { __flowNetCalls?: Record<string, number> }
 
 test('with a feed, a pushed line shows within 300 ms, and a stale line is read again', async () => {
   await launch(true)
@@ -85,4 +87,40 @@ test('with a feed, a pushed line shows within 300 ms, and a stale line is read a
   await app.evaluate((_e, key) => (globalThis as DemoFeed).__flowFeed!.send({ type: 'card', card: key, rev: 1_000_000, sections: { entries: [] } }), name)
   await expect(page.getByTestId('work-entry')).toHaveCount(0, { timeout: 300 })
   console.log(`Pushed and shown in ${Date.now() - at} ms`)
+})
+
+test('with a feed, a card line’s head renames the open card at once, before any status is read', async () => {
+  await launch(true)
+  const name = await openCard()
+  await expect.poll(() => app.evaluate(() => (globalThis as DemoFeed).__flowFeed!.cards())).toContain(name)
+  // The status the card reads keeps its old title: only the line's head can rename it.
+  const at = Date.now()
+  await app.evaluate((_e, key) => (globalThis as DemoFeed).__flowFeed!.send({ type: 'card', card: key, rev: 1_000_000,
+    sections: { head: { title: 'Average of no numbers' } } }), name)
+  await expect(page.getByTestId('change-title')).toHaveText('Average of no numbers', { timeout: 300 })
+  console.log(`Renamed from the card line in ${Date.now() - at} ms`)
+})
+
+test('with a feed, the board polls only as a safety net and shows a tile’s change on a board line at once', async () => {
+  await launch(true)
+  await page.getByTestId('nav-build').click()
+  const tile = page.getByTestId('tile').filter({ hasText: CARD })
+  await expect(tile).toBeVisible()
+  await expect.poll(() => app.evaluate(() => (globalThis as DemoFeed).__flowFeed!.board())).toBe(true)
+  const calls = () => app.evaluate(() => (globalThis as NetCalls).__flowNetCalls?.tasks ?? 0)
+  // Pushed, the cards are not read every two seconds any more: a quiet stretch longer than the old poll comes.
+  await expect.poll(async () => {
+    const before = await calls()
+    await page.waitForTimeout(2500)
+    return (await calls()) - before
+  }, { timeout: 20_000, intervals: [0] }).toBe(0)
+  await app.evaluate(() => {
+    const g = globalThis as { __flowNet?: Record<string, unknown> }
+    g.__flowNet ??= {}
+    g.__flowNet.tasks = { change: (v: { title?: string }[]) => v.map((t) => (t.title === 'Make average handle empty lists' ? { ...t, title: 'Average of no numbers' } : t)) }
+  })
+  const at = Date.now()
+  await app.evaluate(() => (globalThis as DemoFeed).__flowFeed!.send({ type: 'board', rev: 2 }))
+  await expect(page.getByTestId('tile').filter({ hasText: 'Average of no numbers' })).toBeVisible({ timeout: 300 })
+  console.log(`Board line read and shown in ${Date.now() - at} ms`)
 })

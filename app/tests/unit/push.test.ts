@@ -51,6 +51,37 @@ describe('a pushed change', () => {
     expect(reads).toEqual([])
   })
 
+  it('lays its head over the title and the stage shown, before the status is built again', async () => {
+    const { onPush, taskStatus } = await load()
+    taskStatus.seed('shop', { ...structuredClone(base), task: { name: 'shop', title: 'Shop export' }, reached: { stage: 'planning' } } as unknown as TaskStatus)
+    onPush(card(5, { head: { title: 'Shop export, renamed', reached: { stage: 'building' } } }))
+    const s = taskStatus.get('shop').value as unknown as { task: { name: string; title: string }; reached: { stage: string }; head?: unknown }
+    expect(s.task).toEqual({ name: 'shop', title: 'Shop export, renamed' })
+    expect(s.reached).toEqual({ stage: 'building' })
+    expect(s.head).toBeUndefined()
+    expect(reads).toEqual([])
+  })
+
+  it('reads the cards again at once on a `board` line, for as long as the boards are watched', async () => {
+    const { onPush, watchBoard } = await load()
+    const watched: string[] = []
+    Object.assign((window as unknown as { flow: object }).flow, {
+      onFeedState: () => () => {},
+      onCardPush: () => () => {},
+      feedWatch: async (key: string) => (watched.push(`+${key}`), { machine: null, healthy: true }),
+      feedUnwatch: async (key: string) => void watched.push(`-${key}`)
+    })
+    let n = 0
+    const off = watchBoard(() => n++)
+    onPush({ key: '@board', machine: null, line: { type: 'board', rev: 3 } })
+    onPush(card(5, { entries: [entry] }))
+    expect(n).toBe(1)
+    off()
+    onPush({ key: '@board', machine: null, line: { type: 'board', rev: 4 } })
+    expect(n).toBe(1)
+    expect(watched).toEqual(['+@board', '-@board'])
+  })
+
   it('ignores a line older than what is shown', async () => {
     const { onPush, taskStatus } = await load()
     taskStatus.seed('shop', structuredClone(base))

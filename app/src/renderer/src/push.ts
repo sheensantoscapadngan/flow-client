@@ -4,9 +4,10 @@
 // store at once, a line older than the status shown is ignored (its `rev`), and a `stale` line reads again what it
 // names. While the card's machine's feed is healthy the status poll drops to a safety net (SAFETY_POLL_MS) and the
 // one-second progress poll stops (live.ts); while it is not (connecting, dying, or `old`: a Flow from before API level
-// 22, or the demo data without FLOW_APP_DEMO_FEED), everything polls as it always did.
-import { useEffect, useSyncExternalStore } from 'react'
-import { mergeSections, SAFETY_POLL_MS, type CardPush, type FeedApi, type FeedState } from '../../shared/feed'
+// 22, or the demo data without FLOW_APP_DEMO_FEED), everything polls as it always did. The boards are watched the
+// same way (BOARD_KEY): a `board` line reads the cards again at once (useBoardPush).
+import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { BOARD_KEY, mergeSections, SAFETY_POLL_MS, type CardPush, type FeedApi, type FeedState } from '../../shared/feed'
 import { flow } from './api'
 import { address, taskStatus, walkthrough } from './resources'
 
@@ -25,6 +26,8 @@ const healthListeners = new Set<() => void>()
 let stateOff: (() => void) | null = null
 let pushOff: (() => void) | null = null
 const watchers = new Map<string, number>()
+/** What reads the cards again when a `board` line comes (useBoardPush). */
+const boardListeners = new Set<() => void>()
 
 const machineKey = (m: string | null) => m ?? ''
 
@@ -47,7 +50,7 @@ export function useFeedHealthy(key: string): boolean {
   return useSyncExternalStore((l) => (healthListeners.add(l), () => void healthListeners.delete(l)), () => feedHealthy(key))
 }
 
-/** One line for one card: laid over its status, or what it names read again. */
+/** One line for one card: laid over its status, or what it names read again; a `board` line: the cards read again. */
 export function onPush({ key, line }: CardPush) {
   if (line.type === 'card') {
     const prev = taskStatus.get(key).value
@@ -59,6 +62,8 @@ export function onPush({ key, line }: CardPush) {
     if (what.has('status') || !what.size) void taskStatus.refresh(key)
     if (what.has('walkthrough')) void walkthrough.refresh(key)
     if (what.has('address')) void address.refresh(key)
+  } else if (line.type === 'board') {
+    boardListeners.forEach((l) => l())
   }
 }
 
@@ -90,6 +95,26 @@ export function useCardPush(key: string) {
   return healthy
 }
 
+/** Watches the boards: each `board` line (a card's tile changed, or the cards did) calls `changed` at once. Returns
+ * the unwatch. */
+export function watchBoard(changed: () => void): () => void {
+  boardListeners.add(changed)
+  const off = watchCard(BOARD_KEY)
+  return () => {
+    boardListeners.delete(changed)
+    off()
+  }
+}
+
+/** Watches the boards while mounted (watchBoard). Returns whether this Mac's feed is healthy: while it is, the boards'
+ * poll can be a safety net. */
+export function useBoardPush(changed: () => void): boolean {
+  const latest = useRef(changed)
+  latest.current = changed
+  useEffect(() => watchBoard(() => latest.current()), [])
+  return useFeedHealthy(BOARD_KEY)
+}
+
 /** Forgets the feed's state (tests). */
 export function resetPush() {
   stateOff?.()
@@ -97,4 +122,5 @@ export function resetPush() {
   stateOff = pushOff = null
   health.clear()
   watchers.clear()
+  boardListeners.clear()
 }

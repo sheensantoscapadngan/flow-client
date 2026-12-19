@@ -25,9 +25,12 @@ import flowintent
 import flowreasons
 import flowres
 
-# How often the watcher looks at what runs on the cards it keeps, and at the folders of the cards the app follows
-# (GET /api/feed): a change no command reported reaches the app within this.
+# How often the watcher looks at what runs on the cards it keeps.
 POLL_S = 0.15
+# How often it looks at the cards the app follows (GET /api/feed): a change no command reported (an agent's file, an
+# older flow) reaches the app within this. One look is a scandir of the card's few folders and its registry, well
+# under a millisecond for a card of a few hundred files.
+FOLLOW_S = 0.05
 # A card nothing has happened on for this long is forgotten (its owner is made again when asked).
 IDLE_S = 600
 APPLIED_KEEP = 200
@@ -36,6 +39,9 @@ APPLIED_KEEP = 200
 STATUS_TRUST = 30
 # While the boards listen, every card's folders are looked at this often.
 BOARD_EVERY = 1.0
+# A `board` line goes out at most this often: the app reads the board on each (about 30 ms of the service's time), and
+# while cards are busy one could be due every watch tick. A tile's change still goes out within one tick of the gap.
+BOARD_GAP_S = 0.5
 
 
 class CardOwner:
@@ -51,14 +57,16 @@ class CardOwner:
         self.waiting = {}   # intent id -> flowres.Claim of a saved intent (its place in line)
         self.items = []     # the card's intents (intents.json), oldest first
         self.used = time.time()
-        # Its status: (stamp, value, when built) of the last one built, whether it must be built again, how (the
+        # Its status: (stamp, value, when built, marks) of the last one built; `marks` counts the changes its stamp
+        # cannot see (forget_status), so one built before the latest of them is not current. How it is built (the
         # (stamp, build) the last read gave), and a build running in the background (and one more wanted after it).
         self.status = None
-        self.status_dirty = False
+        self.marks = 0
         self.status_fns = None
         self.building = False
         self.again = False
-        # The stamp the build under way started from.
+        # What the build under way is built from, (stamp, marks), once it has read them; None before (a build that
+        # has not read its stamp yet sees every change made so far).
         self.building_from = None
         # Its folders as the watcher last saw them (files_sig), and when its worktrees were last looked at.
         self.files = None
@@ -81,9 +89,11 @@ class Work:
 
 
 class Owner:
-    def __init__(self, api, poll=POLL_S):
+    def __init__(self, api, poll=POLL_S, follow=FOLLOW_S):
         self.api = api
         self.poll = poll
+        self.follow = min(poll, follow)
+        self._polled = 0
         self.cards = {}
         self._lock = threading.Lock()
         self._watcher = None
@@ -95,6 +105,7 @@ class Owner:
         self.board_due = False
         self._board_seen = None
         self._board_at = 0
+        self._board_said = 0
         self._trees_at = 0
         self._trees_busy = False
 
@@ -232,7 +243,10 @@ class Owner:
         intent.update(state="done", result=obj if isinstance(obj, (dict, list)) else None)
         c.items.append(intent)
         c.applied.append(intent["id"])
-        self._changed(c)
+        self._save(c)
+        # What it wrote is looked at now, not at the next watch tick: pushed with the card's head (a new title shows
+        # before the command that asked for it ends), and its status built again.
+        self.notice(c, force=True)
         return self.answer(c, intent)
 
     def _waits(self, c, intent, claim):
@@ -464,14 +478,34 @@ class Owner:
             return self.api.single_flight(("owner-status", name), lambda: self._build(c, stamp, build)), False
         now = stamp()
         with c.lock:
-            fresh = c.status is not None and c.status[0] == now and not c.status_dirty and \
-                time.time() - c.status[2] < STATUS_TRUST
+            fresh, coming = self._current(c, now)
             value = c.status[1]
-            # A build already under way from what it is built from now answers this read too: no second one after it.
-            coming = c.building and c.building_from == now and not c.status_dirty
         if not fresh and not coming:
             self.rebuild(c)
         return value, not fresh
+
+    def _current(self, c, now):
+        """(fresh, coming) for the card's status against its stamp `now` (under c.lock): the one built last is still
+        current, or a build under way answers for `now` (it started from it, or has not read its stamp yet). Either
+        way no other build is started: the same inputs are built once, however many read or notice them."""
+        marks = c.marks
+        fresh = c.status is not None and c.status[0] == now and c.status[3] == marks and \
+            time.time() - c.status[2] < STATUS_TRUST
+        coming = c.building and c.building_from in (None, (now, marks))
+        return fresh, coming
+
+    def ensure(self, c):
+        """Builds the card's status again in the background when it is not current, unless a build under way answers
+        for what it is built from now (the watcher, a report, a written record: what a read would do, with no read)."""
+        with c.lock:
+            fns = c.status_fns
+            if fns is None or c.status is None:
+                return
+        now = fns[0]()
+        with c.lock:
+            fresh, coming = self._current(c, now)
+        if not fresh and not coming:
+            self.rebuild(c)
 
     def built(self, name):
         """(the card's status as last built, when it was built), or (None, None): never builds one (search reads
@@ -484,33 +518,31 @@ class Owner:
         return (have[1], have[2]) if have and isinstance(have[1], dict) else (None, None)
 
     def _build(self, c, stamp, build):
+        # The marks first: one made while the stamp is read is then built again after this one.
+        with c.lock:
+            marks = c.marks
         st = stamp()
         with c.lock:
-            dirty = c.status_dirty
-            c.status_dirty = False
-            c.building_from = st
-        try:
-            value = build()
-        except BaseException:
-            with c.lock:
-                c.status_dirty = c.status_dirty or dirty
-            raise
+            c.building_from = (st, marks)
+        value = build()
         with c.lock:
-            c.status = (st, value, time.time())
+            c.status = (st, value, time.time(), marks)
         return value
 
     def rebuild(self, c):
         """Builds the card's status again in the background, and pushes it once built (a `stale` line for the status,
-        and its `open`); one build at a time per card, and one more after it when something changed meanwhile."""
+        and its `open`); one build at a time per card. One asked for meanwhile runs after it only when what the status
+        is built from moved since that one started (its stamp, or a change it cannot see): never the same inputs
+        twice."""
         with c.lock:
             if c.status_fns is None:
-                c.status_dirty = True
                 return
             if c.building:
                 c.again = True
                 return
             c.building = True
             c.again = False
+            c.building_from = None
 
         def run():
             while True:
@@ -524,10 +556,16 @@ class Owner:
                 with c.lock:
                     if value is not None:
                         self._publish(c, ["status"], open_=value.get("open") if isinstance(value, dict) else None)
-                    if not c.again:
-                        c.building = False
+                    wanted, c.again = c.again, False
+                    if not wanted:
+                        c.building, c.building_from = False, None
                         return
-                    c.again = False
+                now = c.status_fns[0]()
+                with c.lock:
+                    if self._current(c, now)[0] and not c.again:
+                        c.building, c.building_from = False, None
+                        return
+                    c.again, c.building_from = False, None
         threading.Thread(target=run, daemon=True, name="flow-status-" + c.name).start()
 
     def forget_status(self, name):
@@ -537,7 +575,7 @@ class Owner:
         if c is None:
             return
         with c.lock:
-            c.status_dirty = True
+            c.marks += 1
         self.rebuild(c)
 
     # ------------------------------------------------------------------------------------------- push
@@ -586,7 +624,7 @@ class Owner:
             return
         live = self.sections(c.name)
         live.pop("rev", None)
-        sections = dict(live, **progress_of(c.dir))
+        sections = dict(live, head=head_of(c.dir), **progress_of(c.dir))
         if open_ is not None:
             sections["open"] = open_
         lines = [{"type": "card", "card": c.name, "rev": c.rev, "sections": sections}]
@@ -603,10 +641,14 @@ class Owner:
 
     def notice(self, c, force=False):
         """What changed in the card's folders since the last look (files_sig): pushed now with the card's live
-        sections and the `stale` line for what changed (the walkthrough, the comments, the chats, the events), and
-        its status built again when something it is built from changed (pushed once built)."""
-        sig = files_sig(c)
+        sections (its head, what runs, its progress) and the `stale` line for what changed (the walkthrough, the
+        comments, the chats, the events), and its status built again when what it is built from changed (pushed once
+        built). Everything files_sig sees is in the status's stamp, so a build already under way from it is joined
+        (ensure): the watcher and a command's report noticing the same write build it once."""
+        # Looked at under the card's lock: the watcher and a report looking at once never take turns pushing an older
+        # look over a newer one.
         with c.lock:
+            sig = files_sig(c)
             before, c.files = c.files, sig
         if before is None and not force:
             return
@@ -617,9 +659,7 @@ class Owner:
         with c.lock:
             self._publish(c, [w for w in what if w != "status"])
         if "status" in what or force:
-            with c.lock:
-                c.status_dirty = True
-            self.rebuild(c)
+            self.ensure(c)
 
     # ------------------------------------------------------------------------------------------- watching
 
@@ -640,12 +680,20 @@ class Owner:
                 c.waiting.clear()
 
     def _loop(self):
-        while not self._stop.wait(self.poll):
+        """Every `follow`, the cards the app follows; every `poll`, every card kept, the worktrees and the board."""
+        while not self._stop.wait(self.follow):
+            full = time.time() - self._polled >= self.poll - self.follow / 2
+            if full:
+                self._polled = time.time()
             for c in list(self.cards.values()):
+                if not (full or c.subscribers):
+                    continue
                 try:
                     self.tick(c)
                 except Exception as e:  # noqa: BLE001 - one card's trouble never stops the others
                     print("flow home: watching %s: %s" % (c.name, e), file=sys.stderr, flush=True)
+            if not full:
+                continue
             try:
                 self._trees_tick()
                 self._board_tick()
@@ -676,17 +724,17 @@ class Owner:
                     with c.lock:
                         before, c.trees = c.trees, now
                     if before is not None and before != now:
+                        # The stamp reads the tree_stamp just taken: a build from it already under way is joined.
                         with c.lock:
-                            c.status_dirty = True
                             self._publish(c)
-                        self.rebuild(c)
+                        self.ensure(c)
             finally:
                 self._trees_busy = False
         threading.Thread(target=run, daemon=True, name="flow-trees").start()
 
     def _board_tick(self):
         """While the boards listen: every BOARD_EVERY, every card's folders (a card not open in the app changes its
-        tile too) and the list of cards; a `board` line goes out once per tick when any changed."""
+        tile too) and the list of cards; a `board` line goes out when any changed, at most every BOARD_GAP_S."""
         with self._lock:
             listening = bool(self.board_subs)
         if not listening:
@@ -708,8 +756,10 @@ class Owner:
                 if not c.subscribers:
                     self.notice(c)
         with self._lock:
-            due, self.board_due = self.board_due, False
+            due = self.board_due and time.time() - self._board_said >= BOARD_GAP_S
             if due:
+                self.board_due = False
+                self._board_said = time.time()
                 self.board_rev += 1
             line = {"type": "board", "rev": self.board_rev}
             subs = list(self.board_subs) if due else []
@@ -736,10 +786,10 @@ class Owner:
             moved = sig != c.sig
             c.sig = sig
         if moved:
+            # What runs is in the status's stamp (Api.stamp reads the registry): a build from it under way is joined.
             with c.lock:
-                c.status_dirty = True
                 self._publish(c)
-            self.rebuild(c)
+            self.ensure(c)
             if c.waiting:
                 self.drain(c.name)
 
@@ -825,6 +875,41 @@ def stale_of(changed):
             what.append("events")
         what.append("status")
     return list(dict.fromkeys(what))
+
+
+def head_of(card_dir):
+    """What the card's head shows that its state.json says outright, read in a moment rather than built: its title
+    (worded as its status words it, lib/flowtickets.py card_title) and, on a build card, the furthest stage it reached.
+    A `card` line carries it, and every status read lays it over the status it answers with (lib/flowapi.py status),
+    so a rename or a stage reached shows at once, before the status is built again. {} when there is nothing to say."""
+    import json
+    import flowtickets
+    try:
+        state = json.loads((Path(card_dir) / "state.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(state, dict):
+        return {}
+    out = {}
+    title = flowtickets.card_title(state, card_dir) or state.get("ticket")
+    if isinstance(title, str) and title:
+        out["title"] = title
+    reached = (state.get("reached") or {}).get("stage") if isinstance(state.get("reached"), dict) else None
+    if reached and (state.get("kind") or "build") == "build":
+        out["reached"] = {"stage": reached}
+    return out
+
+
+def with_head(status, head):
+    """A card's status with its head (head_of) laid over it: the same title and stage its `card` lines carry."""
+    if not head or not isinstance(status, dict) or not isinstance(status.get("task"), dict):
+        return status
+    out = dict(status)
+    if head.get("title"):
+        out["task"] = dict(status["task"], title=head["title"])
+    if head.get("reached"):
+        out["reached"] = head["reached"]
+    return out
 
 
 def progress_of(card_dir):

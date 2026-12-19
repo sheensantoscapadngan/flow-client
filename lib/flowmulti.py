@@ -50,13 +50,14 @@ class MultiError(Exception):
 
 def git(args, cwd, timeout=120, hooks=True):
     """`hooks=False`: no hook runs (someone else's PR being checked out; flowrepos.no_hooks)."""
+    import flowrepos
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     if not hooks:
-        import flowrepos
         env = flowrepos.no_hooks(env)
     try:
-        return subprocess.run(["git"] + list(args), cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
-                              env=env, stdin=subprocess.DEVNULL)
+        # Within a status build, a question already asked of this folder is answered once (flowrepos.one_look).
+        return flowrepos.looked_up(["git"] + list(args), cwd=str(cwd), capture_output=True, text=True,
+                                   timeout=timeout, env=env, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
         return subprocess.CompletedProcess(args, 1, "", str(e))
 

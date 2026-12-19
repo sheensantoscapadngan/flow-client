@@ -10,7 +10,7 @@ import { zonedSource } from '../../src/main/machinetime'
 import { Homes } from '../../src/main/homes'
 import type { DataSource } from '../../src/main/datasource'
 import {
-  BEAT_DEAD_MS, BOARD_KEY, DEATHS_WINDOW_MS, feedPath, RESUBSCRIBE_MS, toFeedLine,
+  BEAT_DEAD_MS, BOARD_KEY, DEATHS_WINDOW_MS, feedPath, mergeSections, RESUBSCRIBE_MS, toFeedLine,
   type CardPush, type FeedLine, type FeedState
 } from '@shared/feed'
 
@@ -36,6 +36,16 @@ describe('feed lines', () => {
     expect(feedPath(['acme cart'], false)).toBe('/api/feed?cards=acme%20cart')
     expect(feedPath([], true)).toBe('/api/feed?board=1')
     expect(feedPath([], false)).toBe('/api/feed')
+  })
+})
+
+describe('mergeSections', () => {
+  it('replaces each section the line carries, and lays its head over the title and the stage reached', () => {
+    const prev = { task: { name: 'shop', title: 'Shop export' }, reached: { stage: 'planning' }, entries: [{ id: 'e1' }], phase: 'planning' }
+    const next = mergeSections(prev, { entries: [], head: { title: 'Shop export, renamed', reached: { stage: 'building' } } })
+    expect(next).toEqual({ task: { name: 'shop', title: 'Shop export, renamed' }, reached: { stage: 'building' }, entries: [], phase: 'planning' })
+    expect(prev.task.title).toBe('Shop export')
+    expect(mergeSections(prev, { head: {} })).toEqual(prev)
   })
 })
 

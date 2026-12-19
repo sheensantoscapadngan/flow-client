@@ -80,6 +80,8 @@ A refusal is a 422 with `{reason: {code, fields}}`; never a 409 for busy.
 
 `GET /api/feed?cards=<card>,...` streams one JSON line per change (`src/shared/feed.ts`): `hello` (the revs it starts
 from), `card` (`{card, rev, sections}`: `entries`, `intents`, `applied`, `working`, `drafting`, `open`, laid over the
-status as they are), `stale` (`{card, rev, what}`: read again `status`, `walkthrough`, `address`, `chats` or
+status as they are, and `head`, `{title?, reached?: {stage}}` from state.json, laid over the status's `task.title` and
+`reached`), `stale` (`{card, rev, what}`: read again `status`, `walkthrough`, `address`, `chats` or
 `events`), `board`, and `beat`. The main process keeps one feed per machine and tells the windows `card-push` and
-`feed-state` (`{machine, healthy, why}`); the app polls whenever a machine's feed is not healthy.
+`feed-state` (`{machine, healthy, why}`); the app polls whenever a machine's feed is not healthy. A status read lays
+the same `head` over the status it answers with, stale or not.

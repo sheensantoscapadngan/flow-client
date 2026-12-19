@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FlowApi } from '../../preload'
 import { startPoll, windowShown } from '../../shared/poll'
 
@@ -22,14 +22,18 @@ export function fileUrl(task: string, path: string): string {
 }
 
 /** Calls `load` now and again `ms` after each answer while mounted (shared/poll.ts: never two at once, slower while
- * calls fail or are slow, paused while the window is hidden); returns the latest value and a way to refresh at once.
+ * calls fail or are slow, paused while the window is hidden); returns the latest value, a way to refresh at once (the
+ * poll started again), the error, and a way to load at once without starting again (a run in flight is followed by
+ * one more, never two at once: for a push that can come many times a second).
  * It also loads at once when cards catch up after a sleep, so the board and open cards show what happened meanwhile. */
-export function usePoll<T>(load: () => Promise<T>, ms: number, deps: unknown[]): [T | undefined, () => void, string | null] {
+export function usePoll<T>(load: () => Promise<T>, ms: number, deps: unknown[]): [T | undefined, () => void, string | null, () => void] {
   const [value, setValue] = useState<T>()
   const [error, setError] = useState<string | null>(null)
   const loadRef = useRef(load)
   loadRef.current = load
   const [tick, setTick] = useState(0)
+  const pollRef = useRef<{ now(): void } | null>(null)
+  const now = useCallback(() => pollRef.current?.now(), [])
   useEffect(() => {
     let alive = true
     const poll = startPoll(() => loadRef.current().then(
@@ -39,18 +43,20 @@ export function usePoll<T>(load: () => Promise<T>, ms: number, deps: unknown[]):
         throw e
       }
     ), { every: ms, active: windowShown })
+    pollRef.current = poll
     const off = flow().onCaughtUp((c) => c.cards.length && poll.now())
     const shown = () => windowShown() && poll.now()
     document.addEventListener('visibilitychange', shown)
     return () => {
       alive = false
       poll.stop()
+      if (pollRef.current === poll) pollRef.current = null
       off()
       document.removeEventListener('visibilitychange', shown)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, tick, ms])
-  return [value, () => setTick((t) => t + 1), error]
+  return [value, () => setTick((t) => t + 1), error, now]
 }
 
 /** Runs `fn` now (unless `immediate` is false) and again `ms` after each run ends, while mounted and `on`, the way

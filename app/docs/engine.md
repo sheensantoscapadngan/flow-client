@@ -238,8 +238,13 @@ passed to `flowapi.Api` as `engine`), not as one `flow status --json` per read. 
   write are the status's own caches (`flowapi.STATUS_CACHES`).
 - **Any failure is a fallback, not an error**: the service logs it and reads through the command
   (`Api.engine_read`). Three reads of one card over 8 s in a row read it through the command for 10 minutes.
-- **Commands report to the service** (`lib/flowclient.py`): `emit` sends each event to `POST /api/report` from a
-  sender thread (300 ms at most, never failing the command), so the app hears of it at once (design.md section 46).
+- **Commands report to the service** (`lib/flowclient.py`): `emit` sends each event, and the progress Ticker each
+  write of progress.json (`Progress(wrote=...)`), to `POST /api/report` from a sender thread (300 ms at most, never
+  failing the command), so the app hears of it at once (design.md section 46).
+- **A status build asks git once per question** (`flowrepos.one_look`, around `Api.status_now`): `git rev-parse`,
+  `git remote [get-url]` and `git config --get` about the same folder are answered from the first time within one
+  build (`flowrepos.looked_up`, used by bin/flow `sh` inside a read, `repo_settings`, `repo_of`, and the git helpers
+  of flowupdate, flowmulti and flowrepos).
 - **A terminal's record goes through the card's owner** while `flow home` runs (`bin/flow owner_write`, flowclient
   `call`): title, dismiss, PR additions, thread decisions and Undo, decisions, marks, recorded decisions and evidence.
   The owner runs the same command for it and the terminal prints its answer; with no service the command writes

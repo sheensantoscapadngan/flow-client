@@ -15,6 +15,7 @@ owner/name, a repository's branches, and a blobless clone with progress.
 Nothing here writes to a repository flow did not clone, and nothing goes in the engine folder: the GitHub listing is
 cached under the cache folder. Every git and gh call runs without prompts.
 """
+import contextlib
 import glob
 import json
 import os
@@ -22,6 +23,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -108,10 +110,46 @@ def no_hooks(base):
     return out
 
 
+# What a card's status build asks git about where a folder sits (its top, its main checkout, its origin, HEAD, whether
+# a ref is there), asked once per build (one_look) rather than once per part of the status that wants it. Only these
+# questions: none of them writes.
+_LOOK = threading.local()
+
+
+@contextlib.contextmanager
+def one_look():
+    """While it holds, on this thread: each question in looked_up's list is put to git once per folder, and asked
+    again it answers the same (a status is built from one moment, lib/flowapi.py status_now). Nests."""
+    if getattr(_LOOK, "memo", None) is not None:
+        yield
+        return
+    _LOOK.memo = {}
+    try:
+        yield
+    finally:
+        _LOOK.memo = None
+
+
+def looked_up(args, cwd=None, **kw):
+    """subprocess.run(args, cwd=cwd, **kw) for a git command, answered from one_look when this same question about
+    this same folder was asked in it already: `git rev-parse ...`, `git remote` / `git remote get-url ...`, and
+    `git config --get ...`. Anything else, or outside one_look, runs."""
+    memo = getattr(_LOOK, "memo", None)
+    a = list(args)
+    asks = len(a) > 1 and a[0] == "git" and (a[1] == "rev-parse" or a[1:2] == ["remote"] and a[2:3] in ([], ["get-url"])
+                                             or a[1] == "config" and "--get" in a)
+    if memo is None or not asks:
+        return subprocess.run(args, cwd=cwd, **kw)
+    key = (tuple(a), str(cwd), bool(kw.get("text") or kw.get("universal_newlines")))
+    if key not in memo:
+        memo[key] = subprocess.run(args, cwd=cwd, **kw)
+    return memo[key]
+
+
 def git(args, cwd=None, timeout=60):
     try:
-        return subprocess.run(["git"] + list(args), cwd=str(cwd) if cwd else None, capture_output=True, text=True,
-                              env=env(), timeout=timeout, stdin=subprocess.DEVNULL)
+        return looked_up(["git"] + list(args), cwd=str(cwd) if cwd else None, capture_output=True, text=True,
+                         env=env(), timeout=timeout, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
         return subprocess.CompletedProcess(args, 1, "", str(e))
 

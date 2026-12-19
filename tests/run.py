@@ -14387,7 +14387,9 @@ def feed_latency_test():
                   % ("%.0f" % ((status - wrote) * 1000) if status else "never"))
             check(wait_for(lambda l: l["type"] == "board", wrote, 5) is not None,
                   "the board hears that a tile may have changed")
-            # A real command that writes an event (renaming the card) is heard while it runs, not after a poll.
+            # A real command that writes an event (renaming the card) is heard while it runs, not after a poll; the new
+            # title itself rides the card line (its head), so it is on the feed before the command has even ended.
+            time.sleep(1)
             before = time.time()
             e.flow("title", "ABC-123", "Shop export")
             ended = time.time()
@@ -14395,6 +14397,38 @@ def feed_latency_test():
             check(got is not None and got <= ended + 0.15,
                   "`flow title` reports its event: the feed has it %s ms after the command ended"
                   % ("%.0f" % ((got - ended) * 1000) if got else "never"))
+            named = wait_for(lambda l: l["type"] == "card" and (l["sections"].get("head") or {}).get("title")
+                             == "Shop export", before, 5)
+            check(named is not None and named <= ended,
+                  "`flow title`'s new title is on the feed's card line before the command ended (%s ms after it)"
+                  % ("%.0f" % ((named - ended) * 1000) if named else "never"))
+            code, s = api_call(base, token, "/api/tasks/ABC-123")
+            check(s["task"]["title"] == "Shop export", "a status read meanwhile has the new title too, stale or not")
+            # The status is built once per change, with an app reading it on every line and polling it while it is
+            # built (the double build: a read landing as a build starts must join it, never start another).
+            wait_for(lambda l: l["type"] == "stale" and "status" in l["what"], before, 30)
+            time.sleep(1.5)
+            stop_reads, counts = threading.Event(), []
+
+            def app_reads():
+                seen = len(lines)
+                while not stop_reads.is_set():
+                    if len(lines) > seen and any(l["type"] == "card" for _, l in lines[seen:]):
+                        seen = len(lines)
+                    api_call(base, token, "/api/tasks/ABC-123")
+                    time.sleep(0.01)
+            reader_app = threading.Thread(target=app_reads, daemon=True)
+            reader_app.start()
+            for i in range(3):
+                wrote = time.time()
+                open(folder + "/notes.md", "w").write("the orders export, take %d\n" % i)
+                wait_for(lambda l: l["type"] == "stale" and "status" in l["what"], wrote, 30)
+                time.sleep(1.5)
+                counts.append(sum(1 for at, l in list(lines)
+                                  if at >= wrote and l["type"] == "stale" and "status" in l["what"]))
+            stop_reads.set()
+            reader_app.join(10)
+            check(counts == [1, 1, 1], "each change is built once while the app reads all along (builds: %r)" % counts)
             beat = wait_for(lambda l: l["type"] == "beat", 0, 12)
             check(beat is not None and beat - lines[0][0] <= 11, "a beat comes within 11 s of nothing to say")
             stop.set()

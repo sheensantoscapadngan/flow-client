@@ -7,6 +7,8 @@ import type { CardRequest, DoctorItem, MachineInfo, StreamLine, TaskSummary } fr
 import type { RepoChat } from '../../shared/chats'
 import type { CardRepoRequest } from '../../shared/multi'
 import { flow, usePoll, useRepeat } from './api'
+import { useBoardPush } from './push'
+import { SAFETY_POLL_MS } from '../../shared/feed'
 import { NewCard, NewCardProgress, prefillNewCard } from './components/NewCard'
 import { NewReview } from './components/NewReview'
 import { NewChat } from './components/NewChat'
@@ -78,7 +80,15 @@ export function App() {
   // The waiting PR New review opens on, from the empty Review board.
   const [reviewPr, setReviewPr] = useState<string | undefined>()
   const [machine, setMachine] = useState<MachineInfo>()
-  const [tasks, refreshTasks, tasksError] = usePoll(() => flow().tasks(), 2000, [machine?.source])
+  // Every machine (design.md section 13): the Machines page, a card's head says where it runs and opens that machine.
+  const [machines] = useMachines()
+  // The boards are pushed (design.md section 46): a `board` line reads the cards again at once. While this Mac's feed
+  // is healthy and the boards show no other machine, their poll is only a safety net; otherwise it goes on as before.
+  const boardNow = useRef<() => void>(() => {})
+  const boardFed = useBoardPush(() => boardNow.current())
+  const boardPushed = boardFed && machines !== undefined && !machines.some((m) => !m.this)
+  const [tasks, refreshTasks, tasksError, tasksNow] = usePoll(() => flow().tasks(), boardPushed ? SAFETY_POLL_MS : 2000, [machine?.source])
+  boardNow.current = tasksNow
   // Chat (design.md section 37): the chats about a repository, asked often while the page is open and now and then
   // otherwise (the sidebar, ⌘K). Null from a Flow without Chat: it is not offered.
   const onChats = nav.view === 'chats'
@@ -90,8 +100,6 @@ export function App() {
   const [toastText, setToastText] = useState<{ text: string; tone: 'error' | 'info'; action?: { label: string; run: () => void } } | null>(null)
   const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const [topBar, setTopBar] = useState<HTMLElement | null>(null)
-  // Every machine (design.md section 13): the Machines page, a card's head says where it runs and opens that machine.
-  const [machines] = useMachines()
   useEffect(() => rememberMachines(tasks), [tasks])
   useEffect(() => {
     setMachineOpener((id) => setNav({ view: 'machine', id }))
