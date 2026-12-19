@@ -795,7 +795,10 @@ def bundled(root):
 # 24: the evidence page (`record.page`, app/docs/shapes-page.md, and `flow record --page`), built over the card's
 # scenario registry (scenarios.json: a test id keeps one meaning, and links to an earlier one stop counting), and the
 # `p:` read marks of its rows (POST /api/tasks/<task>/read).
-API_LEVEL = 24
+# 25: decisions by what needs attention (`record.attention`, each decision's `role`, `followed.basis`, a broken row's
+# `against` and `cause`, the open list's `fault` items; app/docs/shapes-decisions.md), and Keep it / Fine as is
+# (POST /api/decisions/keep).
+API_LEVEL = 25
 
 
 def version(root):

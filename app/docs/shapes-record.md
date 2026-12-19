@@ -116,8 +116,9 @@ the code:
 - Ids look like `plan:Q1`, `plan-review:PLAN-1`, `deviation:1`, a finding key, `discuss:D1`,
   `walkthrough:DC1` or `rec:N`. A repeated subject gets `#2`.
 - A recorded decision's `subject` is its id, except an answer to a walkthrough risk card, recorded with the risk's
-  key (`risk:RK2`, POST /api/decisions `subject`; any other value is refused). A later answer under the same subject
-  supersedes it, however the risk is worded by then.
+  key (`risk:RK2`, POST /api/decisions `subject`), a point worth raising's (`raise:RP1`), or a fault's the Behaviour
+  page does not show (`fault:DC2`, app/docs/shapes-decisions.md); any other value is refused. A later answer under the
+  same subject supersedes it, however the risk is worded by then.
 - A conflict with a decision on another card has the id `<card>/<id>`.
 - `from` is filled in automatically for discuss and thread decisions, with the last user turn before the
   decision.
@@ -596,3 +597,28 @@ test named "average" still has an outcome to show.
   - On the proof card, Feel's one dispute (a T3 loading row) is about T3's rows FW3, FS9 and FS10. Only A2 loses
     proven, so the card reads 5 of 7, not 1 of 7. A1 is the other: its v2 check couldn't be tested.
   - A check from before needs an Update, which only reassembles the page, to gain `doubts`.
+
+## Decisions by what needs attention (0.5.1, API level 25)
+
+The full shape is in app/docs/shapes-decisions.md; in short, what the record gains:
+- Each decision has `role` (`finding`, `fault`, `answer`, `note`, `choice`), `code` (a walkthrough row's
+  `path:line` refs), `chosen_by: "author"` on a review's walkthrough choices, `accepted: {at, key}` once kept as it
+  is, and `judged: {sees, costly, contested, effect}` once the second-look pass judged it. A folded member in `also`
+  has `role: "same_as"` and `same_as: <lead id>`.
+- `followed.basis`: `stated` (its own `expect`), `derived` (only the person's own `behaviour` decisions take one from
+  the behaviours they are about, never from a fault) or null. Nothing borrows: a walkthrough or deviation choice with
+  no `expect` is null, or `unchecked` when it is about what people see. A deviation's `expect` (implement-plan) is
+  read as stated.
+- `record.attention`: `{v, needs, look, rest, notes, faults, off_page, from}` and `summary.attention: {look, rest,
+  unseen}`. `summary.decisions` still counts every decision.
+- One decision said in several places is one entry (`fold_same`): the walkthrough row's `settles`/`against`, the
+  words, then the same-decisions pass.
+- A broken page row carries `against` and `cause` (app/docs/shapes-page.md).
+- `record.json` keeps `accepted: [{id, key, at}]` (POST /api/decisions/keep `{task, id, key?}`, `flow record --keep
+  ID [--key KEY]`, lib/flowrecord.py `keep_choice`): the choice leaves Worth a second look while it says the same.
+- The open list gains `fault` items (`ask: decision|finding`), answered with POST /api/decisions `{question:
+  "Fault: <title>", options, chosen, subject: "fault:<id>"}`; a point worth raising a fault is at is listed whether it
+  has a stake or not. `record.attention.needs` is the open list's Decisions-tab items that need the person, and
+  nothing in it is also in `look`.
+- Intent kind `decision.keep` (records only) carries Keep it / Fine as is through the card's owner.
+- `flow record --attention [--json]`: the card's decisions by group, in plain words.

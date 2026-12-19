@@ -236,8 +236,15 @@ by itself when that ends. A decision, a mark or an answer is written at once, wh
   under Details. The same cheap pass writes the evidence page's captions (each failing check's caption, a problem's
   title, a plain name for each changed part, the headline), each by the id it was given and kept per input in the task
   folder's `captions.json`; then, when failures the links leave apart may be one problem, the fold pass
-  (skills/same-finding, problems mode) says which are. Flow runs it in the background after a test pass and after
-  `flow doc`, only when something is left to say.
+  (skills/same-finding, problems mode) says which are. Then the decisions' two cheap passes: which of the card's
+  decisions are one decision said twice, or answer one question two ways (skills/same-finding, decisions mode), and
+  which choices made without you are worth a second look (skills/second-look); each answer is kept per input in the
+  task folder's `record-checks`, so nothing is asked twice. Flow runs it in the background after a test pass, after
+  `flow doc` and after a decision is recorded, only when something is left to say.
+- `flow record --attention [--json]`: the card's decisions by what needs you (app/docs/shapes-decisions.md): what
+  needs you, what is worth a second look and why, the rest in one line, the notes about the work, and the faults the
+  Behaviour page does not show. Built from the card's files on every status read, no model. `flow record --keep ID`
+  keeps a choice made without you as it is (Keep it, Fine as is): it leaves Worth a second look until it changes.
 - `flow record --page [--json]`: the evidence page of the Behaviour tab (app/docs/shapes-page.md): what was seen
   working, what doesn't work (with the findings folded into each problem), what was never seen running, and the
   checks on existing behaviour. Built from the card's files on every status read, no model.

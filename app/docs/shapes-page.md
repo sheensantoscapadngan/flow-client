@@ -48,6 +48,7 @@ record.page = {v: 1,
 row: {key, group: "working" | "broken", title, seen, expected: text | null,
       obs: [observation ids], frames: [frame],           // every frame of every observation; the grid shows the first
       items: [behaviour ids], findings: [finding keys], decisions: [decision ids],
+      against: [decision ids], cause: [{file, line}],    // broken rows only (app/docs/shapes-decisions.md)
       fresh: bool, older?: true, parts: [part keys]}
 ```
 
@@ -67,6 +68,10 @@ row: {key, group: "working" | "broken", title, seen, expected: text | null,
 - `claimed_findings`: the engine's own open list counts each of them on Behaviour (`open.items[].tab` is
   `evidence`), not on Decisions; what each one holds (finishing, the PR) is unchanged.
 - `fresh: false` with `older: true` means it ran on older code. The row keeps its group and says so in one line.
+- `against` (broken rows): the current decisions with a reliable `not_followed` whose failing evidence is this row's
+  observations, each on its first such row only; they are in `decisions` too, and nowhere else on Decisions
+  (record.attention). The pane leads with them ("Goes against: <chosen>").
+- `cause` (broken rows): where the row's failures and findings are, each place once.
 
 ### observation
 
