@@ -3,138 +3,351 @@
   "status": "done",
   "skipped": null,
   "failed": [
-   "T2",
-   "T3"
+   "T4",
+   "T6",
+   "X1"
   ],
   "report": null,
   "scenarios": [
    {
     "id": "T1",
-    "name": "Search your orders by a word",
+    "name": "Search finds orders by a word in their note",
     "via": "ui",
-    "did": "Searched mug as tester@example.com",
-    "expected": "the orders with a mug, newest first",
-    "actual": "orders 28 to 19, newest first",
-    "seen": "orders 28 to 19, newest first",
+    "did": "Orders page, typed lamp in the search box and pressed Enter",
+    "expected": "only orders whose note says lamp, under a heading Results for lamp",
+    "actual": "the ten newest of 20 lamp orders, 42 down to 24, listed under Results for lamp",
     "result": "pass",
+    "steps": [
+     {
+      "name": "Open the orders page",
+      "ms": 640
+     },
+     {
+      "name": "Run the search",
+      "ms": 3400
+     }
+    ],
+    "checks": [
+     {
+      "id": "c1",
+      "what": "the search box is on the orders page",
+      "result": "pass",
+      "seen": "The orders page opened with a search box above the list",
+      "shot": "test-shots/T1-1-orders.png",
+      "step": 0
+     },
+     {
+      "id": "c2",
+      "what": "only orders whose note says lamp are listed",
+      "result": "pass",
+      "seen": "Searching for lamp listed the ten newest lamp orders, 42 down to 24, each with lamp in its note",
+      "shot": "test-shots/T1-2-results.png",
+      "step": 1,
+      "input": "lamp"
+     }
+    ],
     "screenshots": [
-     "test-shots/T1-1-results.png",
-     "test-shots/T1-2-row.png"
+     "test-shots/T1-1-orders.png",
+     "test-shots/T1-2-results.png"
     ],
     "video": "test-videos/T1.webm",
     "question": "behaves",
     "proves": [],
-    "steps": [],
     "states_seen": [],
-    "ran_at": "2026-12-19T09:30:00",
+    "ran_at": "2026-12-10T11:00:00",
     "fresh": true
    },
    {
     "id": "T2",
-    "name": "Older and Newer page through the results",
+    "name": "Results come ten at a time, newest first",
     "via": "ui",
-    "did": "Searched a word with 20 matches, pressed Older twice",
-    "expected": "Older not offered on the last full page",
-    "actual": "Older led to an empty page",
-    "seen": "Older led to an empty page",
-    "result": "fail",
+    "did": "searched for mug (24 matches), read page 1, pressed Older",
+    "expected": "ten newest first, then the next ten",
+    "actual": "orders 24 to 15, then 14 to 5",
+    "result": "pass",
+    "steps": [
+     {
+      "name": "Search for mug",
+      "ms": 820
+     },
+     {
+      "name": "Open page 2",
+      "ms": 410
+     }
+    ],
+    "checks": [
+     {
+      "id": "c1",
+      "what": "page 1 shows the ten newest matches",
+      "result": "pass",
+      "seen": "Page 1 showed orders 24 to 15, newest first",
+      "shot": "test-shots/T2-1-page1.png",
+      "step": 0,
+      "input": "mug"
+     },
+     {
+      "id": "c2",
+      "what": "Older opens the next ten",
+      "result": "pass",
+      "seen": "Older opened page 2 with orders 14 to 5",
+      "shot": "test-shots/T2-2-page2.png",
+      "step": 1
+     }
+    ],
     "screenshots": [
-     "test-shots/T2-1-older.png",
-     "test-shots/T2-2-empty.png"
+     "test-shots/T2-1-page1.png",
+     "test-shots/T2-2-page2.png"
     ],
     "video": null,
     "question": "behaves",
     "proves": [],
-    "steps": [],
     "states_seen": [],
-    "ran_at": "2026-12-19T09:30:00",
+    "ran_at": "2026-12-10T11:00:00",
     "fresh": true
    },
    {
     "id": "T3",
-    "name": "Newer goes back to the first page",
+    "name": "Typed markup shows as text in the results heading",
     "via": "ui",
-    "did": "On page 2, pressed Newer",
-    "expected": "orders 28 to 19 again",
-    "actual": "orders 27 to 18",
-    "seen": "orders 27 to 18",
-    "result": "fail",
+    "did": "searched for <b>lamp</b>",
+    "expected": "the heading shows the tags as typed",
+    "actual": "Results for <b>lamp</b>, tags shown as text",
+    "result": "pass",
+    "checks": [
+     {
+      "id": "c1",
+      "what": "the heading shows typed tags as text",
+      "result": "pass",
+      "seen": "The heading read Results for <b>lamp</b>, tags and all",
+      "shot": "test-shots/T3-1-heading.png",
+      "input": "<b>lamp</b>"
+     },
+     {
+      "id": "c2",
+      "what": "nothing in the heading is bold",
+      "result": "pass",
+      "shot": "test-shots/T3-1-heading.png"
+     }
+    ],
     "screenshots": [
-     "test-shots/T3-1-newer.png"
+     "test-shots/T3-1-heading.png"
     ],
     "video": null,
     "question": "behaves",
     "proves": [],
     "steps": [],
     "states_seen": [],
-    "ran_at": "2026-12-19T09:30:00",
+    "ran_at": "2026-12-10T11:00:00",
     "fresh": true
    },
    {
     "id": "T4",
-    "name": "Typed markup shows as text in the heading",
-    "via": "api",
-    "did": "Searched <b>mug</b>",
-    "expected": "the heading shows the markup as text",
-    "actual": "Results for <b>mug</b>, as text",
-    "seen": "Results for <b>mug</b>, as text",
-    "result": "pass",
-    "screenshots": [],
-    "video": null,
-    "question": "behaves",
-    "proves": [],
-    "steps": [],
-    "states_seen": [],
-    "ran_at": "2026-12-19T09:30:00",
-    "fresh": true
-   },
-   {
-    "id": "T5",
-    "name": "Searching right after signing in with an emailed code",
+    "name": "Older on the last full page leads nowhere",
     "via": "ui",
-    "did": "Signed in with an emailed code, then searched",
-    "expected": "the search works",
-    "actual": "waits for the emailed code",
-    "seen": "waits for the emailed code",
-    "result": "needs_you",
-    "screenshots": [],
-    "video": null,
-    "question": "behaves",
-    "proves": [],
-    "steps": [],
-    "states_seen": [],
-    "ran_at": "2026-12-19T09:30:00",
-    "fresh": true
-   },
-   {
-    "id": "X1",
-    "name": "An order still opens from its number",
-    "via": "ui",
-    "did": "Opened order 24",
-    "expected": "the order page",
-    "actual": "order 24 opened",
-    "seen": "order 24 opened",
-    "result": "pass",
+    "did": "searched for lamp (20 matches), paged to page 2, pressed Older",
+    "expected": "Older is hidden on the last full page",
+    "actual": "Older shows and opens an empty page 3",
+    "result": "fail",
+    "file": "src/orders/search.js",
+    "line": 92,
+    "checks": [
+     {
+      "id": "c1",
+      "what": "page 2 shows matches 11 to 20",
+      "result": "pass",
+      "seen": "Page 2 showed the last ten of the twenty lamp orders",
+      "shot": "test-shots/T4-1-page2.png"
+     },
+     {
+      "id": "c2",
+      "what": "Older is hidden on the last full page",
+      "result": "fail",
+      "seen": "Older was still there on page 2 and opened an empty page 3",
+      "actual": "Older visible; page 3 empty",
+      "shot": "test-shots/T4-2-empty.png"
+     }
+    ],
     "screenshots": [
-     "test-shots/X1-1-order.png"
+     "test-shots/T4-1-page2.png",
+     "test-shots/T4-2-empty.png"
     ],
     "video": null,
     "question": "behaves",
     "proves": [],
     "steps": [],
     "states_seen": [],
-    "ran_at": "2026-12-19T09:30:00",
+    "ran_at": "2026-12-10T11:00:00",
+    "fresh": true
+   },
+   {
+    "id": "T5",
+    "name": "A search for a percent sign matches only orders with one",
+    "via": "api",
+    "did": "GET /orders/search?q=%25 and ?q=_",
+    "expected": "only orders whose note has that sign",
+    "actual": "orders 7 and 42 for %, order 9 for _",
+    "result": "pass",
+    "checks": [
+     {
+      "id": "c1",
+      "what": "a percent sign matches only orders with one",
+      "result": "pass",
+      "seen": "Searching for % returned only orders 17 and 7",
+      "exchange": 0,
+      "input": "%"
+     },
+     {
+      "id": "c2",
+      "what": "an underscore matches only orders with one",
+      "result": "pass",
+      "seen": "Searching for _ returned only order 9",
+      "exchange": 1,
+      "input": "_"
+     }
+    ],
+    "exchanges": [
+     {
+      "kind": "http",
+      "request": "GET /orders/search?q=%25",
+      "status": 200,
+      "response": "{\"orders\": [{\"id\": 17, \"note\": \"50% off\"}, {\"id\": 7, \"note\": \"100% wool\"}]}"
+     },
+     {
+      "kind": "http",
+      "request": "GET /orders/search?q=_",
+      "status": 200,
+      "response": "{\"orders\": [{\"id\": 9, \"note\": \"gift_wrap\"}]}"
+     }
+    ],
+    "screenshots": [],
+    "video": null,
+    "question": "behaves",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "ran_at": "2026-12-10T11:00:00",
+    "fresh": true
+   },
+   {
+    "id": "T6",
+    "name": "The orders API gives the next page's cursor",
+    "via": "api",
+    "did": "GET /orders/search?q=lamp, then the cursor it gave, to the end",
+    "expected": "a cursor on every page but the last",
+    "actual": "page 2 of 2 still has a cursor; it returns []",
+    "result": "fail",
+    "file": "src/orders/search.js",
+    "line": 88,
+    "checks": [
+     {
+      "id": "c1",
+      "what": "the first page gives a cursor to the next",
+      "result": "pass",
+      "seen": "The first page came back with a cursor to page 2",
+      "exchange": 0
+     },
+     {
+      "id": "c2",
+      "what": "the last full page gives no cursor",
+      "result": "fail",
+      "seen": "The last full page still gave a cursor, which led to an empty page",
+      "actual": "next: c3 on page 2 of 2",
+      "exchange": 1
+     }
+    ],
+    "exchanges": [
+     {
+      "kind": "http",
+      "request": "GET /orders/search?q=lamp",
+      "status": 200,
+      "response": "{\"orders\": [\"...ten orders...\"], \"next\": \"c2\"}"
+     },
+     {
+      "kind": "http",
+      "request": "GET /orders/search?q=lamp&cursor=c2",
+      "status": 200,
+      "response": "{\"orders\": [\"...ten orders...\"], \"next\": \"c3\"}"
+     }
+    ],
+    "screenshots": [],
+    "video": null,
+    "question": "behaves",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "ran_at": "2026-12-10T11:00:00",
+    "fresh": true
+   },
+   {
+    "id": "X1",
+    "name": "Opening an order from the list still shows its details",
+    "via": "ui",
+    "did": "Orders page, opened order 42, pressed Print",
+    "expected": "its details, and the print dialog",
+    "actual": "details shown; Print did nothing",
+    "result": "fail",
+    "file": "src/orders/print.js",
+    "line": 12,
+    "checks": [
+     {
+      "id": "c1",
+      "what": "an order opens from the list with its details",
+      "result": "pass",
+      "seen": "Order 42 opened with its items and total",
+      "shot": "test-shots/X1-1-details.png"
+     },
+     {
+      "id": "c2",
+      "what": "the order's address is shown",
+      "result": "pass",
+      "shot": "test-shots/X1-1-details.png"
+     },
+     {
+      "id": "c3",
+      "what": "Print opens the print dialog",
+      "result": "fail",
+      "seen": "Pressing Print did nothing",
+      "shot": "test-shots/X1-2-print.png"
+     }
+    ],
+    "screenshots": [
+     "test-shots/X1-1-details.png",
+     "test-shots/X1-2-print.png"
+    ],
+    "video": null,
+    "question": "behaves",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "ran_at": "2026-12-10T11:00:00",
     "fresh": true
    },
    {
     "id": "X2",
-    "name": "The orders list is unchanged",
+    "name": "The orders list without a search still pages by date",
     "via": "ui",
-    "did": "Opened the orders list",
-    "expected": "the 20 newest orders",
-    "actual": "the 20 newest orders",
-    "seen": "the 20 newest orders",
+    "did": "Orders page, no search, pressed Older twice",
+    "expected": "ten at a time by date, as before",
+    "actual": "pages by date as before",
     "result": "pass",
+    "checks": [
+     {
+      "id": "c1",
+      "what": "the list shows the ten latest orders",
+      "result": "pass",
+      "shot": "test-shots/X2-1-list.png"
+     },
+     {
+      "id": "c2",
+      "what": "Older opens the ten before them",
+      "result": "pass"
+     },
+     {
+      "id": "c3",
+      "what": "Newer comes back to the first ten",
+      "result": "pass"
+     }
+    ],
     "screenshots": [
      "test-shots/X2-1-list.png"
     ],
@@ -143,51 +356,145 @@
     "proves": [],
     "steps": [],
     "states_seen": [],
-    "ran_at": "2026-12-19T09:30:00",
+    "ran_at": "2026-12-10T11:00:00",
     "fresh": true
+   },
+   {
+    "id": "H1",
+    "name": "Search works signed in with a real shopper's account",
+    "via": "ui",
+    "did": "not run",
+    "expected": "the same results for a real account",
+    "actual": "needs a real account's login",
+    "result": "needs-you",
+    "note": "Needs a shopper's own login, which Flow does not have",
+    "checks": [
+     {
+      "id": "c1",
+      "what": "a real shopper sees only their own orders"
+     }
+    ],
+    "screenshots": [],
+    "video": null,
+    "question": "behaves",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "ran_at": "2026-12-10T11:00:00",
+    "fresh": true,
+    "your_step": true
    }
   ]
  },
  "findings": {
   "open": [
    {
-    "key": "PAGE-1@3f9a2c",
-    "id": "PAGE-1",
-    "title": "Paging is off by one at the end of the results",
-    "kind": "defect",
-    "severity": "medium",
-    "likelihood": "everyday",
-    "problem": "pageOf counts pages from 1 but slices from page * 10, so the last full page offers Older and Newer skips the newest order.",
-    "failure_scenario": "A shopper with exactly 20 matching orders presses Older on page 2 and gets an empty page.",
-    "who": "Every shopper whose results end on a full page",
+    "id": "BUG-1",
+    "key": "BUG-1@a1b2c3",
+    "review": "bugs",
+    "title": "The last full page of results offers Older, which opens an empty page",
     "file": "src/orders/search.js",
-    "line": 44,
-    "confirmation_verdict": "confirmed",
-    "scenarios": [
+    "line": 90,
+    "severity": "high",
+    "question": "behaves",
+    "verified": "confirmed",
+    "confirmation_verdict": "valid",
+    "failure_scenario": "A shopper on the last full page presses Older and gets an empty page.",
+    "fix": "Stop paging when the page is the last one.",
+    "kind": "defect",
+    "likelihood": "everyday",
+    "who": "Every shopper whose results end on a full page",
+    "context": "The orders page lists a shopper's orders ten at a time, newest first, with Older and Newer to page through a search.",
+    "problem": "searchOrders asks for one more page whenever the last page it read was full, so a search whose matches fill the last page exactly still offers Older."
+   },
+   {
+    "id": "TEST-1",
+    "key": "TEST-1@0d1e2f",
+    "review": "test",
+    "title": "Older stays on the last full page",
+    "file": "src/orders/search.js",
+    "line": 92,
+    "severity": "high",
+    "question": "behaves",
+    "scenario": "T4",
+    "verified": "observed",
+    "confirmation_verdict": "observed",
+    "explained": true,
+    "failure_scenario": "Older shows on the last full page and opens an empty page 3.",
+    "kind": "defect",
+    "likelihood": "everyday",
+    "who": "Every shopper whose results end on a full page",
+    "problem": "Older stayed on page 2 of a search with twenty matches and opened an empty page 3."
+   },
+   {
+    "id": "TEST-2",
+    "key": "TEST-2@3a4b5c",
+    "review": "test",
+    "title": "The last page still gives a next cursor",
+    "file": "src/orders/search.js",
+    "line": 88,
+    "severity": "high",
+    "question": "behaves",
+    "scenario": "T6",
+    "verified": "observed",
+    "confirmation_verdict": "observed",
+    "explained": true,
+    "failure_scenario": "The API gives a cursor on the last full page, and it leads to an empty page.",
+    "kind": "defect",
+    "likelihood": "everyday",
+    "who": "Every client of the orders API that pages to the end",
+    "problem": "The last full page of the orders API still gave a next cursor, which led to an empty page.",
+    "choices": [
      {
-      "id": "TEST-2",
-      "key": "TEST-2@81c2d4",
-      "name": "Older and Newer page through the results",
-      "did": "pressed Older on the last full page",
-      "expected": "Older not offered",
-      "actual": "an empty page",
-      "note": null
+      "id": "raise:RP1",
+      "kind": "raise",
+      "title": "The last full page of results still offers Older, which opens an empty page"
      }
     ]
    },
    {
-    "key": "SEC-2@7d41b0",
-    "id": "SEC-2",
-    "title": "A search for % matches every order",
+    "id": "TEST-3",
+    "key": "TEST-3@6d7e8f",
+    "review": "test",
+    "title": "Print does nothing on an order's page",
+    "file": "src/orders/print.js",
+    "line": 12,
+    "severity": "medium",
+    "question": "behaves",
+    "scenario": "X1",
+    "verified": "observed",
+    "confirmation_verdict": "observed",
+    "explained": true,
+    "failure_scenario": "Pressing Print on an order's page does nothing.",
     "kind": "defect",
-    "severity": "low",
     "likelihood": "realistic",
-    "problem": "The search word goes into a LIKE pattern without escaping % and _.",
-    "failure_scenario": "A shopper who searches for % sees every order they have.",
-    "who": "Shoppers who type % or _",
-    "file": "src/orders/search.js",
-    "line": 21,
-    "confirmation_verdict": "confirmed"
+    "who": "Shoppers who print an order",
+    "problem": "Pressing Print on an order's page did nothing; the print code was not changed by this PR."
+   },
+   {
+    "id": "SEC-1",
+    "key": "SEC-1@9f8e7d",
+    "review": "security",
+    "title": "A search without a shop id reads every shop's orders",
+    "file": "src/api/orders.js",
+    "line": 31,
+    "severity": "high",
+    "question": "behaves",
+    "verified": "confirmed",
+    "confirmation_verdict": "valid",
+    "failure_scenario": "A request that leaves out the shop id gets other shops' orders.",
+    "kind": "defect",
+    "likelihood": "rare",
+    "who": "Any signed-in shopper who calls the API by hand",
+    "context": "The orders API answers the orders page's search; each request names the shop it is for.",
+    "problem": "searchRoute takes the shop id from the query and falls back to every shop when it is missing, so a hand-made request reads other shops' orders.",
+    "choices": [
+     {
+      "id": "raise:RP2",
+      "kind": "raise",
+      "title": "A search that leaves out the shop id reads every shop's orders"
+     }
+    ]
    }
   ],
   "folded": [],
@@ -199,20 +506,31 @@
    {
     "name": "defect",
     "keys": [
-     "PAGE-1@3f9a2c",
-     "SEC-2@7d41b0"
+     "BUG-1@a1b2c3",
+     "TEST-1@0d1e2f",
+     "TEST-2@3a4b5c",
+     "TEST-3@6d7e8f",
+     "SEC-1@9f8e7d"
     ],
     "by_likelihood": [
      {
       "likelihood": "everyday",
       "keys": [
-       "PAGE-1@3f9a2c"
+       "BUG-1@a1b2c3",
+       "TEST-1@0d1e2f",
+       "TEST-2@3a4b5c"
       ]
      },
      {
       "likelihood": "realistic",
       "keys": [
-       "SEC-2@7d41b0"
+       "TEST-3@6d7e8f"
+      ]
+     },
+     {
+      "likelihood": "rare",
+      "keys": [
+       "SEC-1@9f8e7d"
       ]
      }
     ]
@@ -220,8 +538,11 @@
   ],
   "decisions": [],
   "undecided": [
-   "PAGE-1@3f9a2c",
-   "SEC-2@7d41b0"
+   "BUG-1@a1b2c3",
+   "TEST-1@0d1e2f",
+   "TEST-2@3a4b5c",
+   "TEST-3@6d7e8f",
+   "SEC-1@9f8e7d"
   ],
   "started": false,
   "notes": true,

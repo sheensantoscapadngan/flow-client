@@ -4,7 +4,7 @@
 import { _electron as electron } from '@playwright/test'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 const root = join(import.meta.dirname, '..')
 const out = (card) => join(root, 'fixtures', 'behaviour', card, 'test-shots')
@@ -42,31 +42,41 @@ ${rows.length ? `<table><tr><th>Name</th><th>Email</th><th>Role</th><th>Last act
 const invite = '<button class="btn primary">Invite member</button>'
 const exportBtn = (cls = '', dis = '') => `<button class="btn ${cls}" ${dis}>Export CSV</button>`
 
+// The weekly orders report (report-timezones): each run's time as the viewer's zone shows it, the zone named above.
+const report = (zone, action, times) => shell('Overview', `<div class="head"><h1>Weekly orders report</h1>${action}</div><div class="muted" style="margin-bottom:10px">${zone}</div>
+<table><tr><th>Day</th><th>Run at</th><th>Orders</th><th>Total</th></tr>${['Mon 14 Dec', 'Tue 15 Dec', 'Wed 16 Dec', 'Thu 17 Dec', 'Fri 18 Dec']
+  .map((d, i) => `<tr><td>${d}</td><td>${times[i]}</td><td>${120 + i * 7}</td><td>$${(2400 + i * 135).toLocaleString('en-US')}.00</td></tr>`).join('')}</table>`)
 const emails = (list, note = '') => shell('Settings', `<div class="head"><h1>Onboarding emails</h1><button class="btn">Send me a test</button><button class="btn primary">Save</button></div>${note}
 ${list.map(([d, s, p]) => `<div class="card"><div class="day">${d}</div><div class="grow"><div class="subj">${s}</div><div class="muted">${p}</div></div><button class="btn">Edit</button></div>`).join('')}`)
 
-// Acme's shop, a shopper's orders and the new search over them (review-shop-orders, the Behaviour page's demo).
-const orders = (from, to) => Array.from({ length: from - to + 1 }, (_, i) => from - i)
-  .map((n) => [n, `${n} Dec`, n % 3 ? 'Blue mug, set of 2' : 'Mug and saucer', `$${(12 + (n % 7) * 3).toFixed(2)}`])
-const shop = (body) => `<style>${css}</style><div class="app"><div class="side"><div class="logo">Acme Shop</div>${['Home', 'Orders', 'Addresses', 'Account']
+// Acme's shop, a shopper's orders and the new search over them (review-shop-orders, "Search your orders": the engine's
+// page fixture, tests/fixtures/page/shop-orders, whose test report names these screenshots).
+const NOTES = ['Desk lamp, brass', 'Blue mug, set of 2', 'Lamp shade, linen', 'Mug and saucer', 'Reading lamp', 'Tea towel']
+const orders = (from, to, word) => Array.from({ length: from - to + 1 }, (_, i) => from - i)
+  .map((n) => [n, n <= 30 ? `${n} Nov` : `${n - 30} Dec`, word === 'lamp' ? NOTES[[0, 2, 4][n % 3]] : word === 'mug' ? NOTES[[1, 3][n % 2]] : NOTES[n % NOTES.length], `$${(12 + (n % 7) * 3).toFixed(2)}`])
+const shop = (body, width = '') => `<style>${css}</style><div class="app"${width}><div class="side"><div class="logo">Acme Shop</div>${['Home', 'Orders', 'Addresses', 'Account']
   .map((n) => `<div class="nav ${n === 'Orders' ? 'on' : ''}">${n}</div>`).join('')}</div><div class="main">${body}</div></div>`
-const searchBox = (q) => `<input class="btn" style="width:320px;font-weight:400" value="${q}" placeholder="Search your orders">`
-const orderTable = (rows) => `<table><tr><th>Order</th><th>Date</th><th>Items</th><th>Total</th></tr>${rows.map((o) => `<tr><td>#${o[0]}</td><td class="muted">${o[1]}</td><td>${o[2]}</td><td>${o[3]}</td></tr>`).join('')}</table>`
-const pager = (newer, older) => `<div class="row" style="justify-content:space-between">${newer ? '<button class="btn">← Newer</button>' : '<span></span>'}${older ? '<button class="btn">Older →</button>' : ''}</div>`
-const results = (q, rows, { newer = false, older = true, extra = '' } = {}) =>
-  shop(`<div class="head"><h1>Orders</h1>${searchBox(q)}</div>${extra}<div class="muted" style="margin-bottom:10px">Results for ${q}</div>${orderTable(rows)}${pager(newer, older)}`)
+const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const searchBox = (q) => `<input class="btn" style="width:320px;font-weight:400" value="${esc(q)}" placeholder="Search your orders">`
+const orderTable = (rows) => `<table><tr><th>Order</th><th>Date</th><th>Note</th><th>Total</th></tr>${rows.map((o) => `<tr><td>#${o[0]}</td><td class="muted">${o[1]}</td><td>${o[2]}</td><td>${o[3]}</td></tr>`).join('')}</table>`
+const pager = (newer, older, mark = '') => `<div class="row" style="justify-content:space-between">${newer ? '<button class="btn">← Newer</button>' : '<span></span>'}${older ? `<button class="btn ${mark}">Older →</button>` : ''}</div>`
+const results = (q, rows, { newer = false, older = true, extra = '', mark = '', heading = `Results for ${esc(q)}` } = {}) =>
+  shop(`<div class="head"><h1>Your orders</h1>${searchBox(q)}</div>${extra}<div class="muted" style="margin-bottom:10px">${heading}</div>${orderTable(rows)}${pager(newer, older, mark)}`)
+const orderPage = (extra = '', print = '') => shop(`<div class="head"><h1>Order #42</h1><button class="btn ${print}">Print</button><button class="btn">Reorder</button></div>${extra}<div class="card"><div class="grow"><div class="subj">Desk lamp, brass</div><div class="muted">2 items · Delivered 14 Dec</div></div><div>$48.00</div></div><div class="card"><div class="grow"><div class="subj">Deliver to</div><div class="muted">Tess Tester, 1 Example Street, Springfield</div></div></div>`)
 
 const SHOTS = {
   'review-shop-orders': {
-    'T1-1-results.png': results('mug', orders(28, 19)),
-    'T1-2-row.png': results('mug', orders(28, 25), { extra: '<div class="tip" style="top:150px">Number, date and total on every result</div>' }),
-    'T1-3-waiting.png': shop(`<div class="head"><h1>Orders</h1>${searchBox('mug')}</div><div class="toast" style="position:static;width:260px"><div class="spin"></div>Searching 2,400 orders…</div>`),
-    'T2-1-older.png': results('mug', orders(18, 9), { newer: true }),
-    'T2-2-empty.png': shop(`<div class="head"><h1>Orders</h1>${searchBox('mug')}</div><div class="empty"><h3>No more orders</h3><div class="muted">Page 3 of a search with 20 results</div></div>${pager(true, false)}`),
-    'T3-1-newer.png': results('mug', orders(27, 18), { extra: '<div class="banner" style="background:#fffbeb;border-color:#fde68a;color:#92400e">Order #28 is missing from page 1</div>' }),
-    'you-back.png': results('mug', orders(28, 21), { extra: '<div class="muted" style="margin-bottom:6px">← Back from order #24</div>' }),
-    'X1-1-order.png': shop('<div class="head"><h1>Order #24</h1><button class="btn">Reorder</button></div><div class="card"><div class="grow"><div class="subj">Blue mug, set of 2</div><div class="muted">Delivered 26 Dec</div></div><div>$21.00</div></div>'),
-    'X2-1-list.png': shop(`<div class="head"><h1>Orders</h1>${searchBox('')}</div>${orderTable(orders(28, 21))}`)
+    'T1-1-orders.png': shop(`<div class="head"><h1>Your orders</h1>${searchBox('')}</div>${orderTable(orders(48, 41))}${pager(false, true)}`),
+    'T1-2-results.png': results('lamp', orders(42, 33, 'lamp')),
+    'T2-1-page1.png': results('mug', orders(24, 15, 'mug')),
+    'T2-2-page2.png': results('mug', orders(14, 5, 'mug'), { newer: true }),
+    'T3-1-heading.png': results('<b>lamp</b>', [], { older: false, heading: 'Results for &lt;b&gt;lamp&lt;/b&gt;' }),
+    'T4-1-page2.png': results('lamp', orders(32, 23, 'lamp'), { newer: true, mark: 'new' }),
+    'T4-2-empty.png': shop(`<div class="head"><h1>Your orders</h1>${searchBox('lamp')}</div><div class="empty"><h3>No more orders</h3><div class="muted">Page 3 of a search with 20 results</div></div>${pager(true, true)}`),
+    'X1-1-details.png': orderPage(),
+    'X1-2-print.png': orderPage('', 'new'),
+    'X2-1-list.png': shop(`<div class="head"><h1>Your orders</h1>${searchBox('')}</div>${orderTable(orders(48, 39))}${pager(false, true)}`),
+    '../attachments/phone-search.png': results('lamp', orders(42, 37, 'lamp')).replace('<div class="app"', '<div class="app" style="width:390px;overflow:hidden"')
   },
   'members-csv': {
     'T1-1-before.png': members(invite),
@@ -81,6 +91,11 @@ const SHOTS = {
     'T1-1-before.png': emails([['Day 0', 'Welcome to Acme', 'Thanks for signing up! Here is everything Acme can do…'], ['Day 2', 'Tips and tricks', '12 things power users love about Acme']]),
     'T1-2-after.png': emails([['Day 0', 'Welcome, {first_name}', 'Your workspace is ready. One thing to do first: invite your team.'], ['Day 1', 'Set up your first project', 'Projects keep your work in one place. It takes two minutes.'], ['Day 3', 'Invite your team', 'Acme works best with the people you work with.']],
       '<div class="banner" style="background:#eef2ff;border-color:#c7d2fe;color:#3730a3">New: emails stop once someone has done what the email asks.</div>')
+  },
+  // "Show reports in the viewer's timezone": the weekly orders report for a viewer in New York, and one with no timezone.
+  'report-timezones': {
+    'T1-1-new-york.png': report('Times in New York time', '', ['9:00 AM', '9:00 AM', '9:00 AM', '9:00 AM', '9:00 AM']),
+    'T2-1-utc.png': report('Times in UTC', '<button class="btn">Set your timezone</button>', ['14:00', '14:00', '14:00', '14:00', '14:00'])
   }
 }
 
@@ -95,6 +110,7 @@ for (const [card, shots] of Object.entries(SHOTS).filter(([c]) => !only || c ===
   mkdirSync(out(card), { recursive: true })
   for (const [name, html] of Object.entries(shots)) {
     await page.setContent(html)
+    mkdirSync(dirname(join(out(card), name)), { recursive: true })
     await page.screenshot({ path: join(out(card), name) })
     console.log(card, name)
   }

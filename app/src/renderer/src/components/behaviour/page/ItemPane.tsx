@@ -231,8 +231,8 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
   const showable = !ended && proof?.setup.built !== false && u.action === 'show' && u.items[0] && proof?.show
   return (
     <div className="flex flex-col gap-2" data-testid="pane-unseen" data-why={u.why}>
-      <div><Badge tone={u.fault ? 'failed' : u.why === 'waits_on_you' ? 'needs' : 'neutral'}>{unseenTag(u)}</Badge></div>
-      <p className="m-0 text-[13px] text-muted">{u.fault ? FAULT_WHY : UNSEEN_WHY[u.why]}</p>
+      <div><Badge tone={u.why === 'waits_on_you' ? 'needs' : 'neutral'}>{unseenTag(u)}</Badge></div>
+      <p className="m-0 text-[13px] text-muted">{UNSEEN_WHY[u.why]}</p>
       <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions">
         {showable && <ShowItSlot id={u.items[0]} fails={false} show={proof!.show} />}
         {retest && u.scenario && u.why !== 'waits_on_you' && <RetestLink retest={retest} ids={[u.scenario]} />}
@@ -248,7 +248,6 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
 }
 
 /** Why it was never seen running, in a sentence, under its tag. */
-const FAULT_WHY = "The description of the change says this doesn't work as it should, and no test has shown it yet."
 
 const UNSEEN_WHY: Record<PageUnseen['why'], string> = {
   read_in_code: 'The change says it, and the code was read, but no test or person saw it happen.',

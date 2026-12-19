@@ -243,7 +243,7 @@ const BRANCHES: Record<string, string[]> = {
   default: ['main', 'develop', 'release/2.0', 'fix/flaky-export']
 }
 
-/** The description of a demo PR that has its own (the evidence page's review, FLOW_APP_DEMO_PAGE). */
+/** The description of a demo PR that has its own (the evidence page's review, FLOW_APP_DEMO_SHOP). */
 const OWN_PR_BODY: Record<number, string> = {
   24: 'Search your orders by a word. Results come ten at a time, newest first, with Older and Newer to page through them.\n\n- The search keeps its word when you come back\n- `shop orders search` takes `--page`'
 }
@@ -377,10 +377,10 @@ export class FixtureSource implements DataSource {
     // the code, a failing test on one, the project's own tests apart (fixtures/record/review-search-notes.json).
     if (process.env.FLOW_APP_DEMO_SEARCH === '1')
       this.cards.set('review-search-notes', this.reviewCard('review-search-notes', 'Search your notes', 1, 'teammate', RAT['3-triage']))
-    // A review with the evidence-led Behaviour page (0.5.0, FLOW_APP_DEMO_PAGE=1): its record carries `page`, built from
-    // what its tests and the person saw (fixtures/record/review-shop-orders.json), with its own test pass and findings
-    // (fixtures/behaviour/review-shop-orders/), one of them decided on the page's broken row.
-    if (process.env.FLOW_APP_DEMO_PAGE === '1')
+    // The review the evidence page was designed on (0.5.0, FLOW_APP_DEMO_SHOP=1): "Search your orders" in acme's shop,
+    // built by the engine from tests/fixtures/page/shop-orders (scripts/make-demo-pages.py): two renumbered test passes,
+    // a problem seen failing twice with a review finding at its place, a code-only finding, a slow step.
+    if (process.env.FLOW_APP_DEMO_SHOP === '1')
       this.cards.set('review-shop-orders', this.reviewCard('review-shop-orders', 'Search your orders', 24, 'teammate', RAT['3-triage']))
     // A built "Export orders as CSV" for the shop acme, to change what it does after the build (FLOW_APP_DEMO_CHANGE=1,
     // fixtures-change.ts).
@@ -529,6 +529,23 @@ export class FixtureSource implements DataSource {
   }
 
   private records = new Map<string, Record<string, unknown> | null>()
+  private pages = new Map<string, unknown>()
+
+  /**
+   * A demo card's evidence page (`record.page`) as the real engine builds it (lib/flowpage.py) from the card's own
+   * fixture data: fixtures/record/pages/<card>.json, written on purpose by scripts/make-demo-pages.py, never at
+   * runtime. "Search your orders" reads the engine's own fixture page (fixtures/record/shop-orders-page.json, written by
+   * tests/page_test.py --write-app-fixture). FLOW_APP_DEMO_OLD_VIEW=1 leaves every page out, as a record an engine
+   * before 0.5.0 made: the old Behaviour view, still shown for those.
+   */
+  private demoPage(name: string): unknown {
+    if (process.env.FLOW_APP_DEMO_OLD_VIEW === '1') return null
+    if (!this.pages.has(name)) {
+      const path = name === 'review-shop-orders' ? join(this.dir, 'record', 'shop-orders-page.json') : join(this.dir, 'record', 'pages', `${name}.json`)
+      this.pages.set(name, existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null)
+    }
+    return this.pages.get(name) ?? null
+  }
 
   /** A demo card's record as the engine writes it (fixtures/record/<card>.json), with what the person recorded. */
   private withRecord(c: Card, s: TaskStatus): TaskStatus {
@@ -537,7 +554,8 @@ export class FixtureSource implements DataSource {
       this.records.set(c.name, existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null)
     }
     const rec = this.rounds.has(c.name) ? this.rounds.record(c.at === RAT['8-followup']) : this.records.get(c.name)
-    if (!rec && !c.recorded && !c.proved?.size) return s
+    const page = this.demoPage(c.name)
+    if (!rec && !page && !c.recorded && !c.proved?.size) return s
     // Recorded on a card with no record file: lay it over what the app derives, as the engine would hold it.
     // The file's counts no longer hold once something is recorded: left out, the app counts for itself.
     const { summary, ...base } = (rec ?? cardRecord(s)) as unknown as Record<string, unknown[]>
@@ -548,7 +566,7 @@ export class FixtureSource implements DataSource {
       return o.kind === 'test' && c.proved?.has(String(o.scenario)) ? { ...o, fresh: true, result: 'holds', at: new Date().toISOString() } : o
     }
     const changed = c.recorded || c.proved?.size
-    return { ...s, record: { ...base, ...(changed ? {} : { summary }), decisions: [...(base.decisions ?? []), ...mine.decisions],
+    return { ...s, record: { ...base, ...(changed ? {} : { summary }), ...(page ? { page } : { page: undefined }), decisions: [...(base.decisions ?? []), ...mine.decisions],
       evidence: [...(base.evidence ?? []).map(proved), ...mine.evidence] } } as TaskStatus
   }
 

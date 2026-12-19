@@ -25,7 +25,7 @@ record.page = {v: 1,
   working: [row], broken: [row],
   unseen: {count, items: [unseen]},
   unchanged: {count, works, broken, items: [observation ids]},
-  parts: {how: "ran" | "aimed", total, seen, items: [part]} | null,   // null: the pass named no changed parts
+  parts: {how: "aimed", total, seen, items: [part]} | null,   // null: no test pass was aimed at changed parts yet
   observations: {<id>: observation},                     // everything the pane shows; no fetch on click
   detail: {<behaviour id>: detail},
   claimed_findings: [finding keys],                      // folded into broken rows: Findings and Decisions skip them
@@ -65,20 +65,22 @@ The unit of the page: one case of one scenario, one of the person's own observat
 known text.
 
 ```
-observation: {id: "T3/c2" | "obs:4" | "T1/slow1" | "copy:FC6",
+observation: {id: "T3/c2" | "obs:4" | "T1/slow1" | "T1/wait-FW2" | "copy:FC6",
   scenario: "T3" | null, case: "c2" | null, source: "test" | "you",
   kind: "change" | "existing",
   result: "works" | "broken" | "waits" | "skipped" | "couldnt",   // pass | fail | needs-you | skipped by you | untestable
   what,                                      // what must hold for the change to be right
-  caption,                                   // what was seen: the case's `seen`, else the caption pass, else `what` on a
+  caption,                                   // what was seen: the case's `seen` (a scenario with no checks: its own
+                                             // `seen`, else its plain words), else the caption pass, else `what` on a
                                              // pass, else the test's own `actual`
   expected: text | null,                     // on broken: `what`
   frames: [frame], video: "test-videos/T3.mp4" | null, step: {name, ms} | null, input: text | null,
   items: [behaviour ids],                    // the plan criteria and walkthrough items its scenario shows; links made
                                              // against an earlier meaning of the scenario's id are dropped
-  parts: [part keys], parts_how: "ran" | "aimed" | null,
-  finding: key | null,                       // the failing test's finding made from it, or the finding it shows
-  related: bool,                             // false: a failure about something the change did not touch (below)
+  parts: [part keys], parts_how: "aimed" | null,   // the changed parts its scenario's path was aimed at
+  finding: key | null,                       // the failing test's own finding (TEST-n), once folded
+  related: bool,                             // false: a failure that is not the change's (below)
+  slow?: true, words?: true,                 // a slow step or wait; changed words people already knew
   at, fresh, older?, kept?, accepted?}
 
 frame: {kind: "shot" | "exchange" | "poster", src?: task-relative path, exchange?: {kind, request, status?, response},
@@ -87,6 +89,9 @@ frame: {kind: "shot" | "exchange" | "poster", src?: task-relative path, exchange
 
 - A case's frame is its own screenshot (`shot`) or exchange (`exchange`). A scenario that names none gives each case
   its screenshots in order (the last one repeats), then its exchanges, then its video's poster (`<id>.jpg`).
+- A picture or recording named after a scenario counts only when it was made once the scenario's id took the meaning
+  it has now (`flowscenarios.media_holds`, by the file's time): a screenshot an earlier test took under the same id is
+  left out, never shown as this one's.
 - The findings in the status (`findings.open`) carry `scenario` (a failing test's own finding) and `scenario_ids`
   (the failing tests placed under a finding), which the page folds by.
 - Media paths are relative to the task folder and are served by GET /api/record/media (`flowrecord.card_media`
@@ -96,7 +101,8 @@ frame: {kind: "shot" | "exchange" | "poster", src?: task-relative path, exchange
 
 ```
 unseen: {key, title, why: "read_in_code" | "not_tested" | "waits_on_you" | "couldnt_run" | "skipped" | "code_not_run",
-         finding: null, items: [behaviour ids], refs: ["path:line"], action: "show" | "retest" | "step" | null}
+         scenario: "H1" | null,              // the test it is, on a line for a test (its pane's step and Test again)
+         items: [behaviour ids], refs: ["path:line"], action: "show" | "retest" | "step" | null}
 ```
 
 - It lists:
@@ -110,20 +116,21 @@ unseen: {key, title, why: "read_in_code" | "not_tested" | "waits_on_you" | "coul
   unless a failure shows it: it joins a broken row when that row's failing scenario shows it or the row's cause is at
   its place (as findings fold). Otherwise it was only read in the code, and it reaches the person as one of the
   walkthrough's points worth raising (or a risk to decide), on Findings or Decisions.
-- A confirmed finding no observation shows is not here (it stays on Findings or Decisions): `finding` is always
-  null in v1.
+- A confirmed finding no observation shows is not here (it stays on Findings or Decisions). A line never carries a
+  fault or a finding.
 
 ### part and detail
 
 ```
-part:   {key: "src/orders/search.js::searchOrders", name, file, function | null, lines: "80-110" | null,
+part:   {key: "src/orders/search.js::searchOrders", name, file, function | null, lines: [[80, 110], ...],
          by: [observation ids]}
 detail: {kind, title, before, after, why, refs: ["path:line"], decisions: [decision ids]}
 ```
 
 - `name` is the caption pass's plain name for the part, else "<function> in <file>".
 - `detail` holds every behaviour a row or an unseen line names, for the pane: its words, before and after, why, where
-  in the code, and the decisions about it.
+  in the code, and the decisions about it. A changed contract (`kind: "contracts"` with the walkthrough's `before`)
+  has its request and response then as `before` and now as `after`; a new one, only its response as `after`.
 
 ## How the rows are made
 
@@ -133,13 +140,15 @@ detail: {kind, title, before, after, why, refs: ["path:line"], decisions: [decis
    out.
 2. **Doesn't work**: every `broken` observation about the change, folded by problem:
    - existing links: a failing test's finding (`scenario`), a finding's `scenarios` and `also` entries;
-   - the place of the fault: two causes in the same file and the same changed part's lines, or within 15 lines;
+   - the place of the fault: two causes in the same file and one changed hunk of a part, or within 15 lines. A
+     failure's cause is where explain-failure found it (its failing test's finding), else where the test pass
+     suspected it (the scenario's `file` and `line`);
    - the fold pass's groups (cached; it only decides members the links leave apart and that share a scenario, an
      item or a file).
-   A failure is about the change when its scenario is a `change` one, runs through a changed part (`parts`), or is a
-   `regression` (it passed on the base branch). An `existing` scenario's failure that touches no changed part is a
-   finding or a setup problem, never a row, and its finding is not claimed. When the pass named no parts at all, every
-   failure counts.
+   A failure is about the change unless its scenario is an `existing` one and either failed on the base branch too
+   (`on_base: "fail"`) or went through no changed part (`parts`) and is no regression (`on_base` is not `"pass"`).
+   One that is not the change's is a finding or a setup problem, never a row, and its finding is not claimed. When the
+   pass named no parts at all, only `on_base` can set a failure apart.
 3. **Seen working**: one cell per `change` scenario from its passing cases. Two scenarios that each show exactly one
    and the same item are one cell. A change with no `change` scenarios takes its `existing` ones that went through a
    changed part.
@@ -156,20 +165,63 @@ come back as observations, by data:
 - a Feel copy row with `before` that differs from its `text`, shown by a scenario, is its own working cell
   ('Orders page title now reads "Your orders" (was "Order history")').
 
-## What the page reads from the test report
+## What the page reads from the task folder
 
-All optional; an older report gives each scenario one case and counts every scenario as `change`.
+The test report (`test-report.md`, skills/implement-plan, Mode: test). All of it optional; an older report gives each
+scenario one case and counts every scenario as `change`.
 
 ```
-scenario: {..., kind: "change" | "existing", main: true?, parts: [part keys], regression: true?,
-           checks: [{id: "c1", what, result: "pass" | "fail" | absent, seen?, actual?, input?, shot?, exchange?,
-                     step?, file?, line?}]}
+scenario: {id, name, did, expected, actual, seen, result, note, file, line, screenshots, exchanges, steps, ...,
+  kind: "change" | "existing",        // what the change does, or existing behaviour it must keep
+  main: true?,                        // the one scenario that is the change's main path end to end
+  parts: [part keys],                 // the changed parts its path went through (the pass's claim: "aimed")
+  on_base: "pass" | "fail"?,          // an `existing` scenario that failed, run once on the base commit
+  file?, line?,                       // where the pass suspects a failure's cause
+  checks: [{id: "c1",                 // c1, c2, ... kept on reruns, never given to another check
+            what,                     // what must hold for the change to be right
+            result: "pass" | "fail" | absent,   // absent while open for the person's step
+            seen?,                    // the caption: what a person watching saw
+            actual?, input?,          // the terse detail; the case's input when it differs
+            shot?,                    // one of the scenario's own screenshots, that shows this check
+            exchange?, step?}]}       // an index into its exchanges, and into its steps
 ```
 
-- `shot` must be one of the scenario's own screenshots, and `exchange` and `step` must be in range; anything else is
-  dropped.
-- The changed parts are `lib/flowscenarios.py changed_parts(task_dir)` when the engine has it, else the task
-  folder's `changed-parts.json` (`{parts: [{key, file, function, lines}]}`).
+- The page reads the cases through `flowscenarios.cases(sc, poster)` and `kind`, `main`, `parts` and `on_base`
+  through `flowscenarios.scenario_facts(sc)`: a `shot` that is not one of the scenario's screenshots, an `exchange` or
+  `step` out of range, or a malformed value is dropped, never guessed. A scenario with no checks is one case, `c0`,
+  from its `expected`, `seen` and `actual`, with its first screenshot (else the recording's poster) as its frame.
+
+`changed-parts.json`, the changed parts the last test pass was aimed at (bin/flow `test_parts_lines`, read with
+`flowscenarios.parts_of`):
+
+```
+{v: 1, at: "2026-12-19T09:20:00", code: diff hash,
+ parts: [{key: "src/orders/search.js::searchOrders", file, function | null, lines: [[first, last], ...]}]}
+```
+
+One part per function a hunk header names (`@@ -85,3 +85,4 @@ function searchOrders`), else per file; tests, docs and
+generated files are left out. The test prompt lists them and asks for each on some scenario's path.
+
+`scenarios.json`, what each scenario id means now (`flowscenarios.record`, after each accepted report):
+
+```
+{v: 1, next: {T: 7, X: 3},
+ items: {"T3": {name, did, via, kind, since: "2026-12-10T11:00:00", epoch: 2, retired: false,
+                began?, fixed?, seeded?}}}
+```
+
+- An id a report gives to another scenario starts a new epoch: `since` moves to that report's time, and the card's
+  `events.jsonl` gets `{"event": "scenarios", "code": "renumbered", "ids": ["T3", "T4"]}`. The next test prompt lists
+  the registry so a pass keeps its ids.
+- A link to a scenario counts only when it was made at or after its `since` (`link_holds`): the walkthrough's links
+  against the part's `written` time, checked as `lib/flowrecord.py walkthrough_data` reads them (`checked_block`), so
+  neither the page nor the record joins a test it was not written about; a screenshot named after a test by its file's
+  time (`media_holds`); a confirmation's link by its `confirmed_at`; a kept result by when it ran; a value's
+  `used_in` and a login's `made_by` are dropped from an earlier report when a rerun gives the id to another scenario;
+  a person's acceptance of a failure answers a renumbered id only by the scenario's name.
+- The plan's own scenarios and the person's (`H1`) are owned outright (`fixed`) and never change meaning. A card from
+  before the registry is seeded in memory from its report (`seeded`): a link of unknown age holds only when its words
+  are about that test (`trusted_link`).
 
 ## Captions (`flow record --plain`)
 
@@ -192,4 +244,5 @@ asked twice, and an answer for an id not asked, an extra field, or a row is drop
 
 `tests/fixtures/page/shop-orders/` is an invented review (acme's shop, "search your orders, ten at a time"), and
 `app/fixtures/record/shop-orders-page.json` is the page the engine builds from it (`python3 tests/page_test.py
---write-app-fixture` writes it again).
+--write-app-fixture` writes it again). The demo's "Search your orders" (`FLOW_APP_DEMO_SHOP=1`) is this review, and
+`app/scripts/make-demo-pages.py` builds every other demo card's page with the same engine.

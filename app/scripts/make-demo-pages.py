@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Each demo card's evidence page (`record.page`, app/docs/shapes-page.md), built by the real engine (lib/flowrecord.py
+build, which ends in lib/flowpage.py) from the card's own fixture data, so the demo shows what the engine makes. Run it
+on purpose after the engine or a card's data changes, never at runtime:
+
+    python3 scripts/make-demo-pages.py
+
+- "Search your orders" (review-shop-orders, FLOW_APP_DEMO_SHOP=1) is the engine's own page fixture,
+  tests/fixtures/page/shop-orders: its test pass, findings, walkthrough and record are copied to
+  fixtures/behaviour/review-shop-orders/ and fixtures/record/review-shop-orders.json. Its page is the one
+  `python3 tests/page_test.py --write-app-fixture` writes (fixtures/record/shop-orders-page.json), which the app's tests
+  read too. Its screenshots come from scripts/make-behaviour-shots.mjs, under the names its test report gives them.
+- Every other demo card that has test evidence: fixtures/record/pages/<card>.json.
+
+The app reads them in src/main/fixtures.ts (demoPage); FLOW_APP_DEMO_OLD_VIEW=1 leaves them out, as a record an engine
+before 0.5.0 made.
+"""
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+APP = Path(__file__).resolve().parent.parent
+ROOT = APP.parent
+sys.path.insert(0, str(ROOT / "lib"))
+import flowcarry  # noqa: E402
+import flowitems  # noqa: E402
+import flowrecord as fr  # noqa: E402
+
+FIXTURES = APP / "fixtures"
+SHOP = ROOT / "tests" / "fixtures" / "page" / "shop-orders"
+SHOP_CARD = "review-shop-orders"
+
+
+def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+
+
+# ------------------------------------------------------------------------------------------------ Search your orders
+
+# What the app's status carries of each scenario (bin/flow test_view), from the report and the pass's view of it.
+VIEW_FIELDS = ("id", "name", "via", "did", "expected", "actual", "seen", "why", "result", "note", "file", "line",
+               "steps", "states_seen", "checks", "exchanges")
+PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+       b"\x00\x00\x00\rIDATx\x9cc\xf8\xff\xff?\x00\x05\xfe\x02\xfe\xa7V\xbd\xfa\x00\x00\x00\x00IEND\xaeB`\x82")
+
+
+def triage_of(findings):
+    """A review's triage before anything is decided: every open finding, grouped by kind, then by how likely."""
+    groups = {}
+    for f in findings:
+        g = groups.setdefault(f.get("kind") or "defect", {})
+        g.setdefault(f.get("likelihood") or "realistic", []).append(f["key"])
+    order = ("everyday", "realistic", "rare")
+    return {"groups": [{"name": kind, "keys": [k for lk in order for k in by.get(lk, [])],
+                        "by_likelihood": [{"likelihood": lk, "keys": by[lk]} for lk in order if lk in by]}
+                       for kind, by in groups.items()],
+            "decisions": [], "undecided": [f["key"] for f in findings], "started": False, "notes": True,
+            "complete": False}
+
+
+def place_choices(d, rec, findings):
+    """The walkthrough's risks and points worth raising that restate a finding go under it, as flow status places them
+    (bin/flow fold_choices): the record's card says where, and the finding lists the choices it answers."""
+    cards = rec["choices"]["cards"]
+    listed = {c["id"]: c for c in fr.walk_choices(fr.walkthrough_data(d)) or [] if c["id"] in cards}
+    on = {}
+    for cid, where in flowcarry.choices_under(list(listed.values()), findings).items():
+        cards[cid] = dict(cards[cid], under=where)
+        if where.get("finding"):
+            on.setdefault(where["finding"], []).append({"id": cid, "kind": listed[cid]["kind"],
+                                                        "title": listed[cid]["title"]})
+    for f in findings:
+        if on.get(f["key"]):
+            f["choices"] = on[f["key"]]
+
+
+def shop_orders():
+    """"Search your orders" from the engine's page fixture: its test pass, findings and walkthrough as the card's own
+    status and files, and the record the engine builds from them (its page comes from tests/page_test.py)."""
+    own = FIXTURES / "behaviour" / SHOP_CARD
+    with tempfile.TemporaryDirectory(prefix="flow-demo-pages-") as tmp:
+        d = Path(tmp) / SHOP_CARD
+        shutil.copytree(str(SHOP), str(d))
+        media = json.loads((d / "media.json").read_text())
+        for p in media["images"] + media["posters"] + media["videos"]:
+            (d / p).parent.mkdir(parents=True, exist_ok=True)
+            (d / p).write_bytes(PNG)
+        status = json.loads((d / "status.json").read_text())
+        rec = fr.build(d, status, diff_hash="abc", head="h1")
+        report = fr.test_scenarios(d)
+        place_choices(d, rec, status["findings"]["open"])
+    rec.pop("page", None)
+    write_json(FIXTURES / "record" / ("%s.json" % SHOP_CARD), rec)
+    views = {v["id"]: v for v in status["test"]["scenarios"]}
+    scenarios = []
+    for sc in report:
+        view = views.get(sc["id"], {})
+        item = {k: sc[k] for k in VIEW_FIELDS if k in sc}
+        item.update({"screenshots": view.get("screenshots") or [], "video": view.get("video"),
+                     "question": "behaves", "proves": [], "steps": sc.get("steps") or [],
+                     "states_seen": sc.get("states_seen") or [], "ran_at": view.get("ran_at"),
+                     "fresh": view.get("fresh", True)})
+        if view.get("your_step"):
+            item["your_step"] = True
+        scenarios.append(item)
+    findings = status["findings"]["open"]
+    write_json(own / "status.json", {
+        "test": {"status": "done", "skipped": None, "failed": [s["id"] for s in report if s.get("result") == "fail"],
+                 "report": None, "scenarios": scenarios},
+        "findings": {"open": findings, "folded": [], "stale": [], "error": None},
+        "triage": triage_of(findings)})
+    walk = json.loads((SHOP / "walkthrough.json").read_text())
+    write_json(own / "walkthrough.json", dict(walk, items=flowitems.listing(walk)))
+    shutil.copyfile(str(SHOP / "test-report.md"), str(own / "test-report.md"))
+    print("wrote %s's status, walkthrough, test report and record" % SHOP_CARD)
+
+
+# ------------------------------------------------------------------------------------------------ the other demo cards
+
+def other_cards():
+    """Every other demo card that has something seen running gets the page the engine builds from its own fixture data:
+    a task folder assembled as src/main/fixtures.ts serves the card (its own files in fixtures/behaviour/<card>/ over
+    the shared task folder's) and its status as the app shows it (the stage snapshot with the card's own status.json
+    laid over), through flowrecord.build. Written to fixtures/record/pages/<card>.json."""
+    out = FIXTURES / "record" / "pages"
+    for card, kind, stage, title, number in DEMO_CARDS:
+        status = demo_status(card, kind, stage, title, number)
+        with tempfile.TemporaryDirectory(prefix="flow-demo-pages-") as tmp:
+            d = Path(tmp) / card
+            # The code's fingerprint now: the walkthrough's, else one made up, which the card's fresh observations share.
+            code = (status.get("walkthrough") or {}).get("diff") or "demo"
+            demo_task(card, kind, status, d, code)
+            page = fr.build(d, status, diff_hash=code, head="demo")["page"]
+        if not page:
+            raise SystemExit("%s: the engine built no page" % card)
+        missing = [p for p in page_media(page) if not served(card, kind, p)]
+        if missing:
+            raise SystemExit("%s: the page names files the demo does not serve: %s" % (card, ", ".join(missing)))
+        write_json(out / ("%s.json" % card), page)
+        c = page["counts"]
+        print("%s: %d seen working, %d don't work, %d never seen running, %d unchanged"
+              % (card, c["working"], c["broken"], c["unseen"], c["unchanged"]))
+
+
+# The demo cards whose Behaviour shows something seen running, as src/main/fixtures.ts holds them (DEMO, REVIEW_DEMO and
+# the opt-in cards): (card, build or review, the stage snapshot it shows, its title, a review's PR number). Left out,
+# with nothing seen running yet: invoices-empty-state (planning), webhook-retries (plan ready), login-rate-limit
+# (building), review-search-filters (its review still running), orders-csv-early (FLOW_APP_DEMO_PR_NOW: its PR opened
+# before any test ran).
+DEMO_CARDS = [
+    ("average-empty-lists", "build", "5-needs-you", "Make average handle empty lists", None),
+    ("members-csv", "build", "6-ready-to-test", "Export members as CSV", None),
+    ("report-timezones", "build", "7-finished", "Show reports in the viewer’s timezone", None),
+    ("orders-csv", "build", "6-ready-to-test", "Export orders as CSV", None),  # FLOW_APP_DEMO_CHANGE=1
+    ("proof", "build", "7-finished", "Say “Organization name is required” at sign-up", None),  # FLOW_APP_DEMO_PROOF=1
+    ("review-onboarding-copy", "review", "2-ready-to-read", "Rewrite the onboarding emails", 18),
+    ("review-fix-average", "review", "3-triage", "Fix average", 7),
+    ("review-billing-retries", "review", "5-comments", "Retry failed card payments", 15),
+    ("review-csv-import", "review", "6-waiting", "Import members from CSV", 9),
+    ("review-dark-mode", "review", "7-author-pushed", "Dark mode for the dashboard", 21),
+    ("review-search-notes", "review", "3-triage", "Search your notes", 1),  # FLOW_APP_DEMO_SEARCH=1
+]
+# What only the app's status says of a scenario (bin/flow test_view), never the report.
+VIEW_ONLY = ("fresh", "older", "kept", "accepted", "replay_broke", "your_step")
+
+
+def shared_task(kind):
+    return FIXTURES / ("review/task" if kind == "review" else "task")
+
+
+def demo_status(card, kind, stage, title, number):
+    """The card's status as src/main/fixtures.ts makes it: the stage snapshot named as the card (buildStatus,
+    reviewStatus), with the card's own status.json over it (overlay(): its plan and run merged in; no test pass laid
+    over a stage before the build)."""
+    snap = json.loads((FIXTURES / ("review/status" if kind == "review" else "status") / ("%s.json" % stage)).read_text())
+    task = dict(snap.get("task") or {}, name=card, title=title)
+    task.update({"ticket": "PR #%d" % number} if kind == "review" else {"branch": card, "request": title})
+    snap["task"] = task
+    if kind == "review" and snap.get("pr"):
+        snap["pr"] = dict(snap["pr"], number=number, title=title)
+    path = FIXTURES / "behaviour" / card / "status.json"
+    over = json.loads(path.read_text()) if path.exists() else {}
+    out = dict(snap, **over)
+    for key in ("plan", "run"):
+        if over.get(key) and snap.get(key):
+            out[key] = dict(snap[key], **over[key])
+    if over.get("test") and (snap.get("test") or {}).get("status", "pending") == "pending":
+        out["test"] = snap.get("test")
+    return out
+
+
+def demo_task(card, kind, status, d, code):
+    """The card's task folder as the demo serves it (src/main/fixtures.ts file()): the shared folder's pictures and
+    recordings with the card's own over them, its walkthrough, the person's observations (fixtures/record/<card>.json),
+    and its test report. The report's scenarios are the ones the status shows (what flow status read from the report),
+    each with what the card's own report says of it laid over: its cases, their captions and pictures. The shared
+    report is the card's only while the card shows the shared snapshot's test pass."""
+    own = FIXTURES / "behaviour" / card
+    d.mkdir(parents=True)
+    for folder in ("test-shots", "test-videos"):
+        for root in (shared_task(kind), own):
+            if (root / folder).is_dir():
+                shutil.copytree(str(root / folder), str(d / folder), dirs_exist_ok=True, copy_function=shutil.copy)
+    if (own / "walkthrough.json").exists():
+        shutil.copy(str(own / "walkthrough.json"), str(d / "walkthrough.json"))
+    rec = FIXTURES / "record" / ("%s.json" % card)
+    # Each as record.json keeps it: one the stored record calls fresh was made on the code as it is now.
+    seen = [dict(e, diff=code if e.get("fresh") else "older") for e in json.loads(rec.read_text()).get("evidence") or []
+            if e.get("kind") == "observation"] if rec.exists() else []
+    if seen:
+        write_json(d / fr.RECORD_FILE, {"evidence": seen})
+    own_test = (own / "status.json").exists() and "test" in json.loads((own / "status.json").read_text())
+    block = fr.last_block(own / "test-report.md") if (own / "test-report.md").exists() else \
+        {} if own_test else fr.last_block(shared_task(kind) / "test-report.md")
+    told = {str(s.get("id")): s for s in block.get("scenarios") or [] if isinstance(s, dict)}
+    views = [s for s in (status.get("test") or {}).get("scenarios") or [] if isinstance(s, dict)]
+    scenarios = [dict({k: v for k, v in s.items() if k not in VIEW_ONLY}, **told.get(str(s.get("id")), {}))
+                 for s in views]
+    scenarios += [s for sid, s in told.items() if sid not in {str(v.get("id")) for v in views}]
+    (d / "test-report.md").write_text("# Tests\n\n## Findings\n\n```json\n%s\n```\n"
+                                      % json.dumps(dict(block, scenarios=scenarios), ensure_ascii=False))
+
+
+def page_media(page):
+    """Every file the page names (frames and recordings), task-relative."""
+    found = []
+    for o in (page.get("observations") or {}).values():
+        found += [f["src"] for f in o.get("frames") or [] if f.get("src")] + ([o["video"]] if o.get("video") else [])
+    act = page.get("action") or {}
+    found += [f["src"] for f in act.get("frames") or [] if f.get("src")] + ([act["video"]] if act.get("video") else [])
+    return list(dict.fromkeys(found))
+
+
+def served(card, kind, path):
+    """Whether the demo serves this task-relative file for the card: its own folder first, then the shared one."""
+    return any((root / path).is_file() for root in (FIXTURES / "behaviour" / card, shared_task(kind)))
+
+
+def main():
+    shop_orders()
+    other_cards()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

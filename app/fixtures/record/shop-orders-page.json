@@ -1,8 +1,8 @@
 {
  "v": 1,
  "headline": {
-  "text": "Search your orders, ten at a time",
-  "from": "pr"
+  "text": "Lets a shopper search their own orders by a word, ten at a time, newest first",
+  "from": "caption"
  },
  "counts": {
   "working": 8,
@@ -22,11 +22,11 @@
    {
     "kind": "shot",
     "src": "test-shots/T1-2-results.png",
-    "caption": "Searching for lamp listed orders 42, 38 and 31, each with lamp in its note",
+    "caption": "Searching for lamp listed the ten newest lamp orders, 42 down to 24, each with lamp in its note",
     "obs": "T1/c2"
    }
   ],
-  "video": "test-videos/T1.mp4",
+  "video": "test-videos/T1.webm",
   "from": "main"
  },
  "working": [
@@ -51,7 +51,7 @@
     {
      "kind": "shot",
      "src": "test-shots/T1-2-results.png",
-     "caption": "Searching for lamp listed orders 42, 38 and 31, each with lamp in its note",
+     "caption": "Searching for lamp listed the ten newest lamp orders, 42 down to 24, each with lamp in its note",
      "obs": "T1/c2"
     },
     {
@@ -64,6 +64,7 @@
    "items": [
     "J1",
     "S1",
+    "S3",
     "FW1",
     "FW2",
     "FW4",
@@ -74,7 +75,13 @@
     "FC6"
    ],
    "findings": [],
-   "decisions": [],
+   "decisions": [
+    "walkthrough:DC1",
+    "walkthrough:DC2",
+    "walkthrough:DC4",
+    "walkthrough:DC5",
+    "walkthrough:DC6"
+   ],
    "fresh": true,
    "parts": [
     "src/orders/search.js::searchOrders",
@@ -107,6 +114,8 @@
    ],
    "items": [
     "J1",
+    "S2",
+    "C2",
     "R5",
     "R6",
     "FW3",
@@ -115,7 +124,13 @@
     "FC5"
    ],
    "findings": [],
-   "decisions": [],
+   "decisions": [
+    "walkthrough:DC1",
+    "walkthrough:DC2",
+    "walkthrough:DC4",
+    "walkthrough:DC5",
+    "walkthrough:DC6"
+   ],
    "fresh": true,
    "parts": [
     "src/orders/search.js::searchOrders",
@@ -187,7 +202,7 @@
    "key": "scenario:T5",
    "group": "working",
    "title": "A search for a percent sign matches only orders with one",
-   "seen": "Searching for % returned only orders 42 and 7",
+   "seen": "Searching for % returned only orders 17 and 7",
    "expected": null,
    "obs": [
     "T5/c1",
@@ -199,10 +214,10 @@
      "exchange": {
       "kind": "http",
       "request": "GET /orders/search?q=%25",
-      "response": "{\"orders\": [{\"id\": 42, \"note\": \"50% off\"}, {\"id\": 7, \"note\": \"100% wool\"}]}",
+      "response": "{\"orders\": [{\"id\": 17, \"note\": \"50% off\"}, {\"id\": 7, \"note\": \"100% wool\"}]}",
       "status": 200
      },
-     "caption": "Searching for % returned only orders 42 and 7",
+     "caption": "Searching for % returned only orders 17 and 7",
      "obs": "T5/c1"
     },
     {
@@ -218,11 +233,14 @@
     }
    ],
    "items": [
+    "J2",
     "R3",
     "R4"
    ],
    "findings": [],
-   "decisions": [],
+   "decisions": [
+    "walkthrough:DC3"
+   ],
    "fresh": true,
    "parts": [
     "src/orders/search.js::escapeLike",
@@ -306,7 +324,13 @@
     "J1"
    ],
    "findings": [],
-   "decisions": [],
+   "decisions": [
+    "walkthrough:DC1",
+    "walkthrough:DC2",
+    "walkthrough:DC4",
+    "walkthrough:DC5",
+    "walkthrough:DC6"
+   ],
    "fresh": true,
    "parts": []
   }
@@ -367,8 +391,10 @@
     "key": "scenario:H1",
     "title": "Search works signed in with a real shopper's account",
     "why": "waits_on_you",
-    "finding": null,
-    "items": [],
+    "scenario": "H1",
+    "items": [
+     "J2"
+    ],
     "refs": [],
     "action": "step"
    },
@@ -376,7 +402,7 @@
     "key": "item:R2",
     "title": "The results heading shows typed markup as text",
     "why": "read_in_code",
-    "finding": null,
+    "scenario": null,
     "items": [
      "R2"
     ],
@@ -389,7 +415,7 @@
     "key": "item:R7",
     "title": "Only a signed-in shopper can search, and only their own orders",
     "why": "read_in_code",
-    "finding": null,
+    "scenario": null,
     "items": [
      "R7"
     ],
@@ -402,7 +428,7 @@
     "key": "item:R8",
     "title": "A search of only spaces lists every order",
     "why": "read_in_code",
-    "finding": null,
+    "scenario": null,
     "items": [
      "R8"
     ],
@@ -413,9 +439,9 @@
    },
    {
     "key": "part:src/orders/OrdersPage.jsx::EmptyResults",
-    "title": "EmptyResults in src/orders/OrdersPage.jsx",
+    "title": "What a search that matches nothing shows",
     "why": "code_not_run",
-    "finding": null,
+    "scenario": null,
     "items": [],
     "refs": [
      "src/orders/OrdersPage.jsx:91"
@@ -445,8 +471,13 @@
     "key": "src/orders/search.js::searchOrders",
     "file": "src/orders/search.js",
     "function": "searchOrders",
-    "lines": "80-110",
-    "name": "searchOrders in src/orders/search.js",
+    "lines": [
+     [
+      80,
+      110
+     ]
+    ],
+    "name": "Finding the orders that match, a page at a time",
     "by": [
      "T1/c1",
      "T1/c2",
@@ -466,8 +497,13 @@
     "key": "src/orders/search.js::escapeLike",
     "file": "src/orders/search.js",
     "function": "escapeLike",
-    "lines": "40-52",
-    "name": "escapeLike in src/orders/search.js",
+    "lines": [
+     [
+      40,
+      52
+     ]
+    ],
+    "name": "Matching % and _ as themselves",
     "by": [
      "T5/c1",
      "T5/c2"
@@ -477,8 +513,13 @@
     "key": "src/orders/OrdersPage.jsx::OrdersPage",
     "file": "src/orders/OrdersPage.jsx",
     "function": "OrdersPage",
-    "lines": "20-60",
-    "name": "OrdersPage in src/orders/OrdersPage.jsx",
+    "lines": [
+     [
+      20,
+      60
+     ]
+    ],
+    "name": "The search box on the orders page",
     "by": [
      "T1/c1",
      "T1/c2",
@@ -489,8 +530,13 @@
     "key": "src/orders/OrdersPage.jsx::Pager",
     "file": "src/orders/OrdersPage.jsx",
     "function": "Pager",
-    "lines": "61-90",
-    "name": "Pager in src/orders/OrdersPage.jsx",
+    "lines": [
+     [
+      61,
+      90
+     ]
+    ],
+    "name": "Older and Newer under the results",
     "by": [
      "T2/c1",
      "T2/c2",
@@ -502,16 +548,26 @@
     "key": "src/orders/OrdersPage.jsx::EmptyResults",
     "file": "src/orders/OrdersPage.jsx",
     "function": "EmptyResults",
-    "lines": "91-99",
-    "name": "EmptyResults in src/orders/OrdersPage.jsx",
+    "lines": [
+     [
+      91,
+      99
+     ]
+    ],
+    "name": "What a search that matches nothing shows",
     "by": []
    },
    {
     "key": "src/orders/Heading.jsx::ResultsHeading",
     "file": "src/orders/Heading.jsx",
     "function": "ResultsHeading",
-    "lines": "8-20",
-    "name": "ResultsHeading in src/orders/Heading.jsx",
+    "lines": [
+     [
+      8,
+      20
+     ]
+    ],
+    "name": "The heading over the results",
     "by": [
      "T3/c1",
      "T3/c2"
@@ -521,8 +577,13 @@
     "key": "src/api/orders.js::searchRoute",
     "file": "src/api/orders.js",
     "function": "searchRoute",
-    "lines": "25-45",
-    "name": "searchRoute in src/api/orders.js",
+    "lines": [
+     [
+      25,
+      45
+     ]
+    ],
+    "name": "The search route",
     "by": [
      "T5/c1",
      "T5/c2",
@@ -551,7 +612,7 @@
      "obs": "T1/c1"
     }
    ],
-   "video": "test-videos/T1.mp4",
+   "video": "test-videos/T1.webm",
    "step": {
     "name": "Open the orders page",
     "ms": 640
@@ -560,6 +621,7 @@
    "items": [
     "J1",
     "S1",
+    "S3",
     "FW1",
     "FW2",
     "FW4",
@@ -587,17 +649,17 @@
    "kind": "change",
    "result": "works",
    "what": "only orders whose note says lamp are listed",
-   "caption": "Searching for lamp listed orders 42, 38 and 31, each with lamp in its note",
+   "caption": "Searching for lamp listed the ten newest lamp orders, 42 down to 24, each with lamp in its note",
    "expected": null,
    "frames": [
     {
      "kind": "shot",
      "src": "test-shots/T1-2-results.png",
-     "caption": "Searching for lamp listed orders 42, 38 and 31, each with lamp in its note",
+     "caption": "Searching for lamp listed the ten newest lamp orders, 42 down to 24, each with lamp in its note",
      "obs": "T1/c2"
     }
    ],
-   "video": "test-videos/T1.mp4",
+   "video": "test-videos/T1.webm",
    "step": {
     "name": "Run the search",
     "ms": 3400
@@ -606,6 +668,7 @@
    "items": [
     "J1",
     "S1",
+    "S3",
     "FW1",
     "FW2",
     "FW4",
@@ -652,6 +715,7 @@
    "items": [
     "J1",
     "S1",
+    "S3",
     "FW1",
     "FW2",
     "FW4",
@@ -698,6 +762,8 @@
    "input": "mug",
    "items": [
     "J1",
+    "S2",
+    "C2",
     "R5",
     "R6",
     "FW3",
@@ -741,6 +807,8 @@
    "input": null,
    "items": [
     "J1",
+    "S2",
+    "C2",
     "R5",
     "R6",
     "FW3",
@@ -902,7 +970,7 @@
    "kind": "change",
    "result": "works",
    "what": "a percent sign matches only orders with one",
-   "caption": "Searching for % returned only orders 42 and 7",
+   "caption": "Searching for % returned only orders 17 and 7",
    "expected": null,
    "frames": [
     {
@@ -910,10 +978,10 @@
      "exchange": {
       "kind": "http",
       "request": "GET /orders/search?q=%25",
-      "response": "{\"orders\": [{\"id\": 42, \"note\": \"50% off\"}, {\"id\": 7, \"note\": \"100% wool\"}]}",
+      "response": "{\"orders\": [{\"id\": 17, \"note\": \"50% off\"}, {\"id\": 7, \"note\": \"100% wool\"}]}",
       "status": 200
      },
-     "caption": "Searching for % returned only orders 42 and 7",
+     "caption": "Searching for % returned only orders 17 and 7",
      "obs": "T5/c1"
     }
    ],
@@ -921,6 +989,7 @@
    "step": null,
    "input": "%",
    "items": [
+    "J2",
     "R3",
     "R4"
    ],
@@ -961,6 +1030,7 @@
    "step": null,
    "input": "_",
    "items": [
+    "J2",
     "R3",
     "R4"
    ],
@@ -1264,7 +1334,9 @@
    "video": null,
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "J2"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -1344,11 +1416,26 @@
    "after": "ten matches a page, newest first",
    "why": null,
    "refs": [],
-   "decisions": []
+   "decisions": [
+    "walkthrough:DC1",
+    "walkthrough:DC2",
+    "walkthrough:DC4",
+    "walkthrough:DC5",
+    "walkthrough:DC6"
+   ]
   },
   "S1": {
    "kind": "screens",
    "title": "The orders page has a search box over the list",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "S3": {
+   "kind": "screens",
+   "title": "A heading over the results names the search",
    "before": null,
    "after": null,
    "why": null,
@@ -1423,6 +1510,24 @@
    "title": "Shows \"Your orders\"",
    "before": null,
    "after": "Your orders",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "S2": {
+   "kind": "screens",
+   "title": "Older and Newer under the results page through them ten at a time",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "C2": {
+   "kind": "contracts",
+   "title": "shop orders search",
+   "before": "usage: shop orders search <words> [--shop <id>] [--status open|shipped|cancelled] [--since <date>] [--json]\n\n#42  2026-12-08  open\n#41  2026-12-07  shipped\n... all 20 matches in one list",
+   "after": "usage: shop orders search <words> [--shop <id>] [--status open|shipped|cancelled] [--since <date>] [--json] --page <n>  # only when there are more than ten results\n\n#42  2026-12-08  open\n#41  2026-12-07  shipped\n... eight more\nPage 1 of 2. Next: shop orders search lamp --page 2",
    "why": null,
    "refs": [],
    "decisions": []
@@ -1502,6 +1607,17 @@
    "why": null,
    "refs": [],
    "decisions": []
+  },
+  "J2": {
+   "kind": "journeys",
+   "title": "A shopper who searches for a percent sign or an underscore gets only the orders whose note has that sign",
+   "before": null,
+   "after": "the sign matches itself, not any text",
+   "why": null,
+   "refs": [],
+   "decisions": [
+    "walkthrough:DC3"
+   ]
   },
   "R3": {
    "kind": "rules",
@@ -1595,7 +1711,7 @@
  ],
  "sections": [],
  "from": {
-  "report": "16ff99a84fe8e4a2",
+  "report": "50db321b4a1a3ad1",
   "walkthrough": "2026-12-10T11:10:00",
   "built": "2026-12-10T12:00:00"
  }

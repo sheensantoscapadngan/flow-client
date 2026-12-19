@@ -75,8 +75,6 @@ export interface PageUnseen {
   key: string
   title: string
   why: UnseenWhy
-  /** What the change's own description says of it is a defect, and no failure shows it: listed first. */
-  fault: boolean
   items: string[]
   refs: string[]
   action: 'show' | 'retest' | 'step' | null
@@ -202,18 +200,17 @@ function toRow(v: unknown, group: 'working' | 'broken'): PageRow | null {
   }
 }
 
-/** A line of "Never seen running". One that is a finding read only in the code is not: it is Findings' (or Decisions'),
- * and the page leaves it out even if an engine sends it (the person's decision, 2026-12-19). A walkthrough item whose
- * own words state a defect (`fault`) is, listed first. */
+/** A line of "Never seen running": the change's own items and parts no test went through, and the tests that waited on
+ * the person, could not run or were skipped. Never a fault or a finding: what was only read in the code is on Findings
+ * (or Decisions), the person's decision of 2026-12-19, and the engine never sends one here (shapes-page.md). */
 function toUnseen(v: unknown): PageUnseen | null {
   const o = obj(v)
   const key = str(o.key)
   const title = str(o.title)
-  if (!key || !title || str(o.finding)) return null
+  if (!key || !title) return null
   return {
     key, title,
     why: oneOf(o.why, WHYS, 'not_tested'),
-    fault: o.fault === true,
     items: strs(o.items),
     refs: strs(o.refs),
     action: oneOf(o.action, ['show', 'retest', 'step'] as const, null as never) ?? null,
@@ -256,7 +253,6 @@ export function toPage(raw: unknown): Page | null {
   const working = unique(arr(o.working).map((x) => toRow(x, 'working')).filter(seenRow))
   const broken = unique(arr(o.broken).map((x) => toRow(x, 'broken')).filter(seenRow))
   const unseen = unique(arr(obj(o.unseen).items).map(toUnseen).filter((x): x is PageUnseen => x !== null))
-    .sort((a, b) => Number(b.fault) - Number(a.fault))
   const un = obj(o.unchanged)
   const unchangedItems = strs(un.items).filter((id) => observations[id])
   const act = obj(o.action)
@@ -388,11 +384,8 @@ export const UNSEEN_TAG: Record<UnseenWhy, string> = {
   code_not_run: 'Changed code no test ran'
 }
 
-/** The tag of a never-seen line whose own description states a defect, in place of why it was not seen. */
-export const FAULT_TAG = 'Described as broken'
-
-/** A never-seen line's tag. */
-export const unseenTag = (u: Pick<PageUnseen, 'why' | 'fault'>): string => (u.fault ? FAULT_TAG : UNSEEN_TAG[u.why])
+/** A never-seen line's tag: why it was not seen. */
+export const unseenTag = (u: Pick<PageUnseen, 'why'>): string => UNSEEN_TAG[u.why]
 
 // ------------------------------------------------------------------------------------------------ changed since you looked
 
