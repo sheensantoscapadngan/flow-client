@@ -1,9 +1,9 @@
 // The Behaviour view's slide-overs, over the card's right edge so the page stays in view: a conversation about a
 // part of the change (the card's own chat, with the part quoted), and the code behind a `</>` reference.
 import { ExternalLink, FileCode, MessageSquarePlus, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { anchorWords, fileDiff, plain, type CodeRef, type CommentAbout, type CommentDraft, type FileAt } from '../../../../shared/behaviour'
-import { defaultSheetWidth, readSheetRatio, SHEET_MIN, SHEET_STEP, sheetWidth } from '../../../../shared/sheet'
+import { defaultSheetWidth, readSheetRatio, sheetArea, SHEET_MIN, SHEET_STEP, sheetWidth } from '../../../../shared/sheet'
 import type { PatchEntry } from '../../../../shared/diff'
 import { codeChoices } from '../../../../shared/attention'
 import type { CardRecord, RecDecision } from '../../../../shared/record'
@@ -41,17 +41,41 @@ function rememberRatio(testid: string, ratio: number | null) {
 }
 
 /**
- * A sheet's width (shared/sheet.ts) and its left edge, which drags it wider or narrower, moves it SHEET_STEP px per
- * arrow key and goes back to the default on a double-click. The width the person chose is kept per kind of sheet.
+ * The card's column the sheet sits on (shared/sheet.ts sheetArea): with the browser pane open beside the card, the
+ * sheet keeps to the card's side of it, followed as the pane is resized. The column is BrowserPane.tsx's
+ * `.browser-left`; without one the card has the window.
  */
-function useSheetWidth(testid: string, wide: boolean) {
+function useSheetArea(self: RefObject<HTMLElement | null>) {
   const win = useSyncExternalStore(onResize, windowWidth)
+  const [column, setColumn] = useState<{ left: number; right: number } | null>(null)
+  useLayoutEffect(() => {
+    const host = self.current?.parentElement?.closest<HTMLElement>('.browser-left') ?? null
+    if (!host) return setColumn(null)
+    const read = () => {
+      const r = host.getBoundingClientRect()
+      setColumn((c) => (c && c.left === r.left && c.right === r.right ? c : { left: r.left, right: r.right }))
+    }
+    read()
+    const ro = new ResizeObserver(read)
+    ro.observe(host)
+    window.addEventListener('resize', read)
+    return () => (ro.disconnect(), window.removeEventListener('resize', read))
+  }, [self])
+  return sheetArea(column, win)
+}
+
+/**
+ * A sheet's width (shared/sheet.ts) in the room it has (`span`, the card's column), and its left edge, which drags it
+ * wider or narrower, moves it SHEET_STEP px per arrow key and goes back to the default on a double-click. The width the
+ * person chose is kept per kind of sheet, as a share of that room.
+ */
+function useSheetWidth(testid: string, wide: boolean, area: { right: number; span: number }) {
+  const win = area.span
   const [ratio, setRatio] = useState(() => recallRatio(testid))
   const [dragging, setDragging] = useState(false)
   const width = sheetWidth(ratio != null ? ratio * win : defaultSheetWidth(win, wide), win)
   const to = (px: number, keep = true) => {
-    const w = window.innerWidth
-    const next = sheetWidth(px, w) / w
+    const next = sheetWidth(px, win) / win
     setRatio(next)
     if (keep) rememberRatio(testid, next)
   }
@@ -62,13 +86,13 @@ function useSheetWidth(testid: string, wide: boolean) {
     let moved = false
     const move = (ev: PointerEvent) => {
       if (!moved) (moved = true, setDragging(true))
-      to(window.innerWidth - ev.clientX, false)
+      to(window.innerWidth - area.right - ev.clientX, false)
     }
     const up = (ev: PointerEvent) => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
       setDragging(false)
-      if (moved) to(window.innerWidth - ev.clientX)
+      if (moved) to(window.innerWidth - area.right - ev.clientX)
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
@@ -98,16 +122,21 @@ function useSheetWidth(testid: string, wide: boolean) {
  * one that sits beside the page it is about (a quoted part) opens narrow, so the part stays in view. Either resizes by
  * its left edge, and keeps the width chosen. `dismiss`: a layer the person opened only to read (a behaviour's history)
  * also closes on a click on the page outside it, takes focus when it opens and gives it back when it closes; Esc
- * closes every sheet (an overlay the person opens is fine when one step dismisses it). `onWidth`: told the sheet's
- * width as it opens and resizes, for a page that keeps itself beside the sheet rather than under it.
+ * closes every sheet (an overlay the person opens is fine when one step dismisses it), but Esc in one of its fields
+ * only leaves the field. It sits on the card's column, beside the browser pane when that is open, never over it.
+ * `onWidth`: told how far in from the window's right edge the sheet reaches as it opens and resizes, for a page that
+ * keeps itself beside the sheet rather than under it.
  */
 export function Sheet({ title, sub, onClose, actions, children, testid, dismiss, wide = false, onWidth }: { title: ReactNode; sub?: ReactNode; onClose: () => void; actions?: ReactNode; children: ReactNode; testid: string; dismiss?: boolean; wide?: boolean; onWidth?: (px: number) => void }) {
-  useEscape(onClose)
-  const { width, edge } = useSheetWidth(testid, wide)
+  // Esc in one of its fields (a login being pasted, a check being written, a question) leaves the field; the next closes.
+  useEscape(onClose, true, { fields: 'leave' })
+  const self = useRef<HTMLElement>(null)
+  const area = useSheetArea(self)
+  const { width, edge } = useSheetWidth(testid, wide, area)
   const told = useRef(onWidth)
   told.current = onWidth
-  useEffect(() => told.current?.(width), [width])
-  const self = useRef<HTMLElement>(null)
+  // How far in from the window's right edge the sheet reaches: the page beside it keeps clear of that.
+  useEffect(() => told.current?.(width + area.right), [width, area.right])
   const close = useRef(onClose)
   close.current = onClose
   useEffect(() => {
@@ -128,7 +157,7 @@ export function Sheet({ title, sub, onClose, actions, children, testid, dismiss,
   }, [dismiss])
   return (
     <aside ref={self} tabIndex={dismiss ? -1 : undefined} role="dialog" aria-label={typeof title === 'string' ? title : undefined} data-testid={testid}
-      style={{ width }}
+      style={{ width, right: area.right }}
       className="sheet outline-none fixed top-10 right-0 bottom-0 z-30 flex min-w-0 flex-col border-l border-border-strong bg-surface-raised shadow-[var(--shadow-raised)]">
       {edge}
       <div className="flex h-11 flex-none items-center gap-2 border-b border-border px-4">

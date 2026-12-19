@@ -28,7 +28,13 @@ import { AddressField, IconButton } from './PaneTabs'
  * spinner), opens the replay's tab once Flow has it, or says in plain words why it can't now (a test pass is using
  * Flow's browser). While a replay of it plays, it shows that replay instead of starting another.
  */
-export function Replay({ task, scenario, className }: { task: string; scenario: string | null | undefined; className?: string }) {
+export function Replay({ task, scenario, label, className }: {
+  task: string
+  scenario: string | null | undefined
+  /** The press's words, from the test's name ("Replay it" in a row's pane); "Replay" by default. */
+  label?: (name: string) => string
+  className?: string
+}) {
   const view = useReplays(task)
   const offer = replayOffer(view, scenario)
   const [loading, setLoading] = useState(false)
@@ -68,7 +74,7 @@ export function Replay({ task, scenario, className }: { task: string; scenario: 
     <span className={cn('inline-flex max-w-[260px] flex-col items-start gap-1 self-center', className)}>
       <Button variant="outline" size="sm" loading={busy} onClick={() => !busy && void press()} data-testid="replay" data-intent="replay.start"
         title="Plays this test again in Flow’s browser, step by step. Pause and take over at any point to use it yourself.">
-        {busy ? <Loader2 className="animate-spin" /> : <MonitorPlay />}{offer.playing ? 'Show the replay' : 'Replay'}
+        {busy ? <Loader2 className="animate-spin" /> : <MonitorPlay />}{offer.playing ? 'Show the replay' : label ? label(offer.name) : 'Replay'}
       </Button>
       {/* Taken back (Cancel): nothing opens once the browser is free. */}
       <IntentLine views={mine.map((v) => (v.phase === 'saved' ? { ...v, cancel: () => (waitingToOpen.delete(v.id), v.cancel()) } : v))} testid="replay-refused" />

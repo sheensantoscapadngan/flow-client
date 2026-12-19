@@ -7,12 +7,13 @@
 // (markup, URLs, test accounts) under Details.
 import { Loader2, Video } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { NO_APP, showQueue, showRun, showWhy, type ShowRun, type ShowWhy } from '../../../../shared/showit'
+import { NO_APP, showQueue, showRun, showSlot, showWhy, type ShowRun, type ShowWhy } from '../../../../shared/showit'
 import { runs } from '../../../../shared/logic'
 import { reasonLine } from '../../../../shared/reasons'
 import type { TaskStatus } from '../../../../shared/types'
 import { useIntent } from '../../intent'
 import { cn } from '../../ui/cn'
+import { openStackSetup } from '../StackSetup'
 
 export interface ShowIt {
   run: ShowRun | null
@@ -46,8 +47,12 @@ export function useShowIt(task: string, s: TaskStatus | null | undefined, scenar
         setFailed({ row: local.clicked, why: showWhy(stage.error) })
       return
     }
-    // Never seen: refused, or over between two looks.
+    // Never seen: refused, or over between two looks. One that failed says why, as one seen running does.
     if (!local.seen) {
+      if (stage?.status === 'failed' && stage.error && stage.finished && Date.parse(stage.finished) >= local.at) {
+        setLocal(null)
+        return setFailed({ row: local.clicked, why: showWhy(stage.error) })
+      }
       const t = setTimeout(() => setLocal(null), Math.max(0, local.at + 20_000 - Date.now()))
       return () => clearTimeout(t)
     }
@@ -96,26 +101,38 @@ export function useShowIt(task: string, s: TaskStatus | null | undefined, scenar
 
 const link = 'cursor-pointer font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:underline disabled:cursor-default disabled:text-faint disabled:no-underline'
 
-/** A row's Show it working, in the slot where Prove it is: "Testing…" while its own run goes on. */
-export function ShowItSlot({ id, fails, show }: { id: string; fails: boolean; show: ShowIt }) {
-  const run = show.run
-  if (run?.clicked === id)
-    return <span role="status" className="inline-flex h-7 flex-none items-center gap-1.5 text-[12px] text-muted" data-testid="showing"><Loader2 className="size-3.5 animate-spin" aria-hidden />Testing…</span>
-  if (run?.behaviours.includes(id))
-    return <span className="inline-flex h-7 flex-none items-center text-[12px] text-faint" data-testid="showing-also" title="Part of the evidence Flow is gathering">In this run</span>
-  if (show.queued.includes(id))
-    return <span className="inline-flex h-7 flex-none items-center text-[12px] text-faint" data-testid="show-queued-row" title="Flow shows it once what is running on this card ends">Up next</span>
-  if (show.blocked) return null
-  const wait = run || show.busy ? 'Flow shows it once what is running on this card ends' : undefined
+/** Why Flow could not, in one line, with the fix as a link when there is one. */
+function WhyLine({ why, task }: { why: ShowWhy; task: string }) {
   return (
-    // Quiet, as a row's links are: a list of thirty behaviours is not thirty buttons. Never held back by another run:
-    // clicked meanwhile, it waits its turn.
-    <button type="button" title={wait ?? 'Flow writes a test for it and runs it in the app, with video'}
-      onClick={() => void show.start([id], id)} data-testid="show-it" data-intent="test.show"
-      className={cn(link, 'inline-flex h-7 flex-none items-center gap-1 text-[12px] font-normal text-muted hover:text-text')}>
-      <Video className="size-3.5" aria-hidden />{fails ? 'Show it in the app' : 'Show it working'}
-    </button>
+    <span className="text-[12px] text-muted" role="status" data-testid="show-why">
+      {why.text}
+      {why.fix === 'setup' && <> <button type="button" className={link} data-testid="show-why-fix" onClick={() => openStackSetup(task)}>Set up how it runs</button></>}
+    </span>
   )
 }
 
-// ------------------------------------------------------------------------------------------------ what was seen
+/** A row's Show it working, in the slot where Prove it is: "Testing…" while its own run goes on, and why its last try
+ * did not work under the button (shared/showit.ts showSlot), wherever the slot is placed. */
+export function ShowItSlot({ task, id, fails, show }: { task: string; id: string; fails: boolean; show: ShowIt }) {
+  const slot = showSlot(show, id)
+  if (slot.kind === 'testing')
+    return <span role="status" className="inline-flex h-7 flex-none items-center gap-1.5 text-[12px] text-muted" data-testid="showing"><Loader2 className="size-3.5 animate-spin" aria-hidden />Testing…</span>
+  if (slot.kind === 'also')
+    return <span className="inline-flex h-7 flex-none items-center text-[12px] text-faint" data-testid="showing-also" title="Part of the evidence Flow is gathering">In this run</span>
+  if (slot.kind === 'queued')
+    return <span className="inline-flex h-7 flex-none items-center text-[12px] text-faint" data-testid="show-queued-row" title="Flow shows it once what is running on this card ends">Up next</span>
+  if (slot.kind === 'none') return null
+  const wait = show.run || show.busy ? 'Flow shows it once what is running on this card ends' : undefined
+  return (
+    <span className="inline-flex min-w-0 flex-col items-start" data-testid="show-it-slot">
+      {/* Quiet, as a row's links are: a list of thirty behaviours is not thirty buttons. Never held back by another
+          run: clicked meanwhile, it waits its turn. */}
+      <button type="button" title={wait ?? 'Flow writes a test for it and runs it in the app, with video'}
+        onClick={() => void show.start([id], id)} data-testid="show-it" data-intent="test.show"
+        className={cn(link, 'inline-flex h-7 flex-none items-center gap-1 text-[12px] font-normal text-muted hover:text-text')}>
+        <Video className="size-3.5" aria-hidden />{fails ? 'Show it in the app' : 'Show it working'}
+      </button>
+      {slot.why && <WhyLine why={slot.why} task={task} />}
+    </span>
+  )
+}

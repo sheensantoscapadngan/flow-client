@@ -508,6 +508,16 @@ export function pageItems(p: Page): PageItem[] {
 }
 
 /** The item `step` places from `key` (-1 previous, 1 next), staying put at either end. */
+/** The page's item that holds the person's step on one of these tests (its "never seen running" line, whose pane has
+ * Your step), the first of `ids` that has one: where See what it needs opens. */
+export function stepPageKey(p: Page | null, ids: string[]): string | null {
+  for (const id of ids) {
+    const u = p?.unseen.find((x) => x.scenario === id)
+    if (u) return u.key
+  }
+  return null
+}
+
 export function stepItem(items: PageItem[], key: string, step: -1 | 1): string {
   const i = items.findIndex((x) => x.key === key)
   if (i < 0) return items[0]?.key ?? key

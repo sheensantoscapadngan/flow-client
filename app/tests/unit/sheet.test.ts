@@ -1,7 +1,7 @@
 // A slide-over sheet's width (shared/sheet.ts): half the window for a sheet one reads, kept between its own minimum
 // and what the card beside it needs, and the width the person dragged it to read back safely.
 import { describe, expect, it } from 'vitest'
-import { defaultSheetWidth, PAGE_MIN, readSheetRatio, SHEET_MIN, SHEET_NARROW, sheetWidth } from '../../src/shared/sheet'
+import { defaultSheetWidth, PAGE_MIN, readSheetRatio, sheetArea, SHEET_MIN, SHEET_NARROW, sheetWidth } from '../../src/shared/sheet'
 
 describe('defaultSheetWidth', () => {
   it('opens a sheet one reads (the plan) at half the window, and one beside the page narrow', () => {
@@ -44,5 +44,27 @@ describe('readSheetRatio', () => {
 
   it('has nothing for no value, or one that is not a share of the window', () => {
     for (const raw of [null, undefined, '', 'wide', '0', '1', '1.5', '-0.2', 'NaN']) expect(readSheetRatio(raw)).toBeNull()
+  })
+})
+
+describe('where a sheet sits', () => {
+  it('takes the window when the card has it to itself', () => {
+    expect(sheetArea(null, 1400)).toEqual({ right: 0, span: 1400 })
+  })
+
+  // The guard for a row's pane covering the browser pane: the sheet sits on the card's column, its right edge where the
+  // column ends, and sizes itself in the column, so it never reaches over what is beside the card.
+  it('keeps to the card column beside the browser pane, never over it', () => {
+    const column = { left: 220, right: 815 }
+    const area = sheetArea(column, 1440)
+    expect(area).toEqual({ right: 625, span: 595 })
+    const width = sheetWidth(SHEET_NARROW, area.span)
+    const left = 1440 - area.right - width
+    expect(left).toBeGreaterThanOrEqual(column.left)
+    expect(1440 - area.right).toBe(column.right)
+  })
+
+  it('treats a hidden column (the pane filling the window) as no column', () => {
+    expect(sheetArea({ left: 0, right: 0 }, 1440)).toEqual({ right: 0, span: 1440 })
   })
 })
