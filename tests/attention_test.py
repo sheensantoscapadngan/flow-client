@@ -147,11 +147,78 @@ def weightless_test():
           "a record stored before roles: a decision about the work is a note")
 
 
+def keep_answers(d, status, variant):
+    """Builds the card once to gather what the passes are asked, answers them from the fixture's answer files as the
+    passes would, and keeps the answers (lib/flowattention.py keep)."""
+    import flowattention as fa
+    asks = {}
+    build(d, status, asks)
+    path = FIXTURE / variant / "same-decisions-answer.json"
+    if asks.get("same_decisions") and path.exists():
+        fa.keep(d, fa.SAME_FILE, fa.parse_same(json.loads(path.read_text()), asks["same_decisions"]))
+    return asks
+
+
+def fold_test():
+    print("== one decision, one entry: links, then words, then the same-decisions pass")
+    import flowattention as fa
+    d, status = card("build")
+    asks = {}
+    ds = by_id(build(d, status, asks))
+    check("walkthrough:DC1" not in ds and [a["id"] for a in ds["plan:Q1"]["also"]] == ["walkthrough:DC1"]
+          and ds["plan:Q1"]["also"][0]["role"] == "same_as" and ds["plan:Q1"]["also"][0]["same_as"] == "plan:Q1",
+          "a walkthrough row that names the plan answer it restates is folded into it, with no model (%s)"
+          % ds["plan:Q1"].get("also"))
+    asked = [a["given"]["id"] for a in asks.get("same_decisions") or []]
+    check("plan:Q1|rec:1" in asked and ds["rec:1"]["status"] == "current" and ds["plan:Q1"]["status"] == "current",
+          "a chat decision in other words about the same behaviour is asked of the pass, and stays apart until it "
+          "answers (%s)" % asked)
+    check(not [a for a in asked if a.split("|")[0].startswith("walkthrough:") and a.split("|")[1].startswith(
+        "walkthrough:")], "two of the walkthrough's own rows are never asked about each other")
+    fa.keep(d, fa.SAME_FILE, fa.parse_same(json.loads((FIXTURE / "build" / "same-decisions-answer.json").read_text()),
+                                           asks["same_decisions"]))
+    asks = {}
+    ds = by_id(build(d, status, asks))
+    rec1 = ds["rec:1"]
+    check(rec1["status"] == "current" and ds["plan:Q1"]["superseded_by"] == "rec:1"
+          and [a["id"] for a in rec1["also"]] == ["walkthrough:DC1"] and not asks.get("same_decisions"),
+          "once the pass says they are one, the person's newest answer leads, the plan answer is its earlier answer, "
+          "and the walkthrough's restatement is in its also; nothing is asked again (%s)"
+          % {k: ds[k].get("superseded_by") for k in ("plan:Q1", "rec:1")})
+    # A pair the pass says disagrees is a conflict on the newer one.
+    d, status = card("build")
+    asks = {}
+    build(d, status, asks)
+    given = next(a for a in asks["same_decisions"] if a["given"]["id"] == "plan:Q1|rec:1")
+    fa.keep(d, fa.SAME_FILE, fa.parse_same({"pairs": [{"id": "plan:Q1|rec:1", "same": "disagree",
+                                                       "why": "One runs it on the server, the other avoids it."}]},
+                                           [given]))
+    rec = build(d, status)
+    ds = by_id(rec)
+    check(ds["rec:1"]["conflicts"] == ["plan:Q1"] and fr.conflict_groups(rec)
+          and "server" in ds["rec:1"]["conflict_details"][0]["why"],
+          "a pair the pass says disagrees is a conflict to settle (%s)" % ds["rec:1"]["conflicts"])
+    # A walkthrough row that says it goes against the person's answer is a conflict too, with no model.
+    walk = json.loads((d / "walkthrough.json").read_text())
+    rows = next(s for s in walk["sections"] if s["id"] == "flows")["data"]["decisions"]
+    rows[3]["against"] = "plan:Q3"
+    (d / "walkthrough.json").write_text(json.dumps(walk))
+    ds = by_id(build(d, status))
+    check("plan:Q3" in ds["walkthrough:DC4"]["conflicts"], "a row that goes against an answer conflicts with it")
+    # The pass's answer counts only for the pairs it was given, each once.
+    got = fa.parse_same({"pairs": [{"id": "plan:Q1|rec:1", "same": "maybe"}, {"id": "x|y", "same": "decision"},
+                                   {"id": "plan:Q1|rec:1", "same": "different", "extra": 1},
+                                   {"id": "plan:Q1|rec:1", "same": "decision"}], "row": "nope"}, [given])
+    check(list(got.values()) == [{"same": "different", "why": ""}],
+          "an unknown id, a made-up answer, an extra field or a second answer for a pair changes nothing (%s)" % got)
+
+
 def main():
     try:
         roles_test()
         basis_test()
         weightless_test()
+        fold_test()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
     print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED" % len(failures)))

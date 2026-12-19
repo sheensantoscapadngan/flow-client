@@ -386,10 +386,6 @@ def match_findings(findings, earlier, read, untouched=None):
 # answers to them ({id, kind, title, chosen, subject, at}).
 
 CHOICE_REF = re.compile(r"^(?:[\w.-]+:)?([^:\s`]+):(\d+)")
-# How alike a choice's title and a finding's title (or its problem) must be for the choice to restate it when it names
-# neither the finding's key nor code near it: the registry's similarity, at the loose bar (no anchor in common but the
-# change), for the best finding only, and only one finding scoring that best.
-CHOICE_SIMILAR = SIMILAR_LOOSE
 # How far from a finding's line a choice's code reference may point and still be about it.
 CHOICE_LINES = 3
 
@@ -407,11 +403,10 @@ def same_path(a, b):
 
 
 def choice_finding(c, findings, **kw):
-    """The finding a walkthrough choice (a risk to decide, a point worth raising) restates, among `findings` ({key,
-    title, problem, file, line}), or None. The anchors first: the finding whose key the choice names, else the one at
-    the code it names (the same line, else the nearest within CHOICE_LINES of the same file). Otherwise by its words:
-    the choice's title against each finding's title and its problem (the registry's `similarity`, the better of the
-    two), the best finding only, at CHOICE_SIMILAR or more, and only when no other finding scores as well."""
+    """The finding a walkthrough choice (a risk to decide, a point worth raising) is linked to, among `findings` ({key,
+    title, problem, file, line}), or None: the finding whose key the choice names, else the one at the code it names
+    (the same line, else the nearest within CHOICE_LINES of the same file). Words alone never place a choice under a
+    finding: two that only read alike are asked of the same-decisions pass (lib/flowattention.py place_choices)."""
     said = " ".join(str(c.get(k) or "") for k in ("title", "detail", "body"))
     named = cited(said, [f.get("key") for f in findings])
     if named:
@@ -422,14 +417,7 @@ def choice_finding(c, findings, **kw):
                        and abs(f["line"] - ref[1]) <= CHOICE_LINES], key=lambda f: abs(f["line"] - ref[1]))
         if near:
             return near[0]
-    title = str(c.get("title") or "")
-    if not words(title):
-        return None
-    scored = sorted(((max(similarity(title, f.get("title")), similarity(title, f.get("problem"))), i)
-                     for i, f in enumerate(findings)), key=lambda x: -x[0])
-    if not scored or scored[0][0] < CHOICE_SIMILAR or (len(scored) > 1 and scored[1][0] == scored[0][0]):
-        return None
-    return findings[scored[0][1]]
+    return None
 
 
 # A risk's key is risk:RK1 and a point worth raising's raise:RP1 (the walkthrough-doc skill keeps them); an answer
@@ -452,24 +440,6 @@ def choice_anchor(e, x, ctx):
 # The walkthrough's risks and points worth raising as one list, to fold a point that restates a risk under it.
 register("choice", text=lambda x: [x.get("title") or "", "%s %s" % (x.get("title") or "", x.get("detail") or "")],
          key=lambda x: None, anchor=choice_anchor)
-
-
-def choices_under(cards, findings=()):
-    """Where each walkthrough choice that restates something else goes, by card id: {"finding": key} for one that
-    restates a finding (choice_finding: the person decides the finding, and the choice shows under it), {"choice":
-    id} for a point worth raising that restates a risk (fold("choice")), the risk leading."""
-    out = {}
-    for c in cards:
-        f = answer_of(c.get("kind") or "risk", c, list(findings)) if findings else None
-        if f and f.get("key"):
-            out[c["id"]] = {"finding": f["key"]}
-    rest = [c for c in cards if c["id"] not in out]
-    risks = [c for c in rest if c.get("kind") == "risk"]
-    for c in [c for c in rest if c.get("kind") == "raise"]:
-        lead = next((r for r in risks if (pair("choice", r, c) or {}).get("tier") == CARRIED), None)
-        if lead:
-            out[c["id"]] = {"choice": lead["id"]}
-    return out
 
 
 CHOICE_ANSWER = re.compile(r"^(Risk|Raise): ")
@@ -518,8 +488,8 @@ def choice_standing(cards, decisions, meaning=None):
     """Each walkthrough choice against the answers the record holds: {"cards": {id: {"carried": answer, "by":
     key|words|meaning} | {"earlier": answer, "change"?: phrase, "meaning"?: ask, "isNew"?} | {"isNew": True} | {}},
     "orphans": [answers nothing matches]}. New: the page first asked it after the person first answered its choices, and
-    no answer is about it. The status adds `under` to a card that restates a finding or a risk (choices_under, bin/flow
-    fold_choices).
+    no answer is about it. The status adds `under` to a card that restates a finding or a risk (lib/flowattention.py
+    place_choices, bin/flow fold_choices).
 
     A pair that does not carry by key or words (tier c: other words, or a key reused for other words) goes to the
     meaning check, whose verdicts are `meaning` ({key: verdict}, lib/flowmeaning.py cache): the same meaning carries

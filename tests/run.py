@@ -11243,12 +11243,13 @@ def engine_review_test():
     ab = lambda i, chosen: {"id": "rec:%d" % i, "question": q, "chosen": chosen, "source": "recorded",  # noqa: E731
                             "after_build": "asked", "at": "2026-12-1%dT10:00:00" % i, "superseded_by": None,
                             "supersedes": None}
+    import flowattention as fa
     ds = [ab(1, "Exports list archived members too"), ab(2, "Exports are kept for 30 days")]
-    fr.answered_again(ds, {x["id"]: x for x in ds})
+    fa.answered_again(ds, {x["id"]: x for x in ds})
     check(not ds[0]["superseded_by"] and not ds[1]["supersedes"],
           "2. a second change after the build never supersedes the first on the shared question (%s)" % ds)
     ds = [ab(1, "Exports list archived members too"), ab(2, "Exports list archived members too")]
-    fr.answered_again(ds, {x["id"]: x for x in ds})
+    fa.answered_again(ds, {x["id"]: x for x in ds})
     check(ds[0]["superseded_by"] == "rec:2", "2. the same change said again is one (%s)" % ds[0])
 
     # 3. A plan review finding goes under an open question only when it asks the same: never on alike words.
@@ -11382,10 +11383,15 @@ def engine_review_test():
             "chosen": "In a background job", "about": []}
     said = {"id": "rec:1", "source": "recorded", "question": "Where do exports run?",
             "chosen": "In the request, not a background job", "about": []}
-    out = fr.fold_said_choices([dict(walk), dict(said)])
-    check(len(out) == 2, "10. the opposite answer to the walkthrough's question is not folded into it (%d)" % len(out))
-    out = fr.fold_said_choices([dict(walk), dict(said, chosen="In a background job")])
-    check(len(out) == 1 and out[0]["id"] == "rec:1", "10. the same answer is (%s)" % [x["id"] for x in out])
+    import flowattention as fa
+    one = lambda d: dict(d, role="choice", who="claude" if d["source"] == "walkthrough" else "user",  # noqa: E731
+                         superseded_by=None, supersedes=None, conflicts=[], conflict_details=[], at=None)
+    out = fa.fold_same([one(walk), one(said)], {})
+    check(len(out) == 2 and out[0]["superseded_by"] == "rec:1",
+          "10. the opposite answer to the walkthrough's question is not folded into it: it replaces it (%s)" % out)
+    out = fa.fold_same([one(walk), one(dict(said, chosen="In a background job"))], {})
+    check(len(out) == 1 and out[0]["id"] == "rec:1" and out[0]["also"][0]["id"] == "walkthrough:C1",
+          "10. the same answer is (%s)" % [x["id"] for x in out])
 
     # 11. The same review's rewording carries before another review's identical words take the earlier answer.
     lines = SHOP_TOTAL.splitlines()
@@ -11492,13 +11498,22 @@ def fold_sources_test():
              {"id": "raise:RP2", "kind": "raise", "title": "Slow imports on large shops lock the order table",
               "detail": "The import holds a lock while it runs."},
              {"id": "raise:RP3", "kind": "raise", "title": "Coupons apply twice at checkout"}]
-    under = fc.choices_under(cards, [cur, other])
-    check(under == {"risk:RK1": {"finding": "BUG-1@aaaaaa"}, "raise:RP1": {"finding": "BUG-1@aaaaaa"},
-                    "raise:RP2": {"choice": "risk:RK2"}},
-          "a risk in a finding's words and a point at its code go under it; a point restating a risk goes with the "
-          "risk; the rest stand alone (%s)" % under)
+    import flowattention as fa
+    asks = {}
+    under = fa.place_choices(cards, [cur, other], {}, asks)
+    check(under == {"raise:RP1": {"finding": "BUG-1@aaaaaa"}, "raise:RP2": {"choice": "risk:RK2"}},
+          "a point at a finding's code goes under it; a point restating a risk goes with the risk; a risk only in a "
+          "finding's words waits for the same-decisions pass (%s)" % under)
+    asked = [a["given"]["id"] for a in asks.get("same_decisions") or []]
+    check(asked == ["risk:RK1|BUG-1@aaaaaa"], "the pass is asked only about the risk alike in words (%s)" % asked)
+    said = {fa.input_key(asks["same_decisions"][0]["given"]): {"same": "decision", "why": ""}}
+    check(fa.place_choices(cards, [cur, other], said)["risk:RK1"] == {"finding": "BUG-1@aaaaaa"},
+          "once the pass says it is the finding, it goes under it")
+    said = {fa.input_key(asks["same_decisions"][0]["given"]): {"same": "different", "why": ""}}
+    check("risk:RK1" not in fa.place_choices(cards, [cur, other], said),
+          "a risk the pass says is something else stays its own, however alike its words")
     check(fc.answer_of("risk", {"title": "Archived orders and the total", "ref": None}, [cur, dict(cur, key="X@1")])
-          is None, "words shared as much with two findings place it under neither")
+          is None, "words alone place it under no finding")
 
 
 def open_parity_test():
@@ -11668,8 +11683,8 @@ def open_parity_test():
     said = flow.plan_review_refusal(t)
     check("1 of its findings still needs your answer: PLAN-2 (No step covers refunds)" in said and "PLAN-1" not in said,
           "and names the same plan review finding (%s)" % said)
-    # The walkthrough's choices and the conflicts, which the record knows: a risk restating the finding goes under it,
-    # one answered carries, one with no stake asks nothing, one still asks; a conflict once.
+    # The walkthrough's choices and the conflicts, which the record knows: a risk the same-decisions pass said restates
+    # the finding goes under it, one answered carries, one with no stake asks nothing, one still asks; a conflict once.
     plan.update(approved=True, unanswered=[], open_decisions=plan["open_decisions"][:1],
                 review={"verdict": "approve", "findings": [], "needed": []})
     rows = [{"id": "RK1", "risk": "Archived orders are left out of the shop total", "level": "Needs attention",
@@ -11683,7 +11698,13 @@ def open_parity_test():
                   "subject": "risk:RK4", "at": "2026-12-17T10:00:00", "status": "current"}]
     view, stops, found = status_like()
     choices = fr.choice_standing(walk, decisions)
-    for cid, where in fc.choices_under(fr.walk_choices(walk), found).items():
+    import flowattention as fa
+    asks = {}
+    fa.place_choices(fr.walk_choices(walk), found, {}, asks)
+    fa.keep(t.dir, fa.SAME_FILE, {fa.input_key(a["given"]): {"same": "decision" if "archived" in (
+        a["given"]["b"]["title"] + a["given"]["b"]["problem"]).lower() else "different", "why": ""}
+        for a in asks.get("same_decisions") or [] if a["given"]["a"]["id"] == "risk:RK1"})
+    for cid, where in fa.place_choices(fr.walk_choices(walk), found, fa.kept(t.dir, fa.SAME_FILE)).items():
         choices["cards"][cid] = dict(choices["cards"].get(cid) or {}, under=where)
     out = {"open": view, "record": {"choices": choices}, "needs_you": stops + [
         {"code": "decision_conflict", "items": [{"key": "dec:3", "label": "Totals round down"}]}]}

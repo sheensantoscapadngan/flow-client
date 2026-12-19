@@ -24293,6 +24293,12 @@ def record_lib():
     return flowrecord
 
 
+def attention_lib():
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowattention
+    return flowattention
+
+
 def repo_record_dir(worktree):
     """The repository's record store: beside its repo.json in the private folder."""
     slug = github_repo(str(worktree)) or Path(worktree).name
@@ -24330,25 +24336,24 @@ def with_record(t, out, targets=None):
 
 
 def fold_choices(t, rec, out, targets=None):
-    """Marks each walkthrough choice that restates something already asked (lib/flowcarry.py choices_under, design.md
-    "Answered once"): a risk or a point worth raising that restates one of the card's findings goes under that finding
-    (`under: {finding: key}`), on both cards, so the person decides it once there; a point that restates a risk goes
-    under the risk (`under: {choice: id}`). The findings are `targets` (a build card's, decided ones too, and the
-    findings decided under a key no longer listed), else the status's own (a review's, with its rounds'). Local files
-    only; a choice it cannot place stays a card of its own."""
+    """Marks each walkthrough choice that restates something already asked (lib/flowattention.py place_choices,
+    design.md "Answered once"): a risk or a point worth raising linked to one of the card's findings, or one the
+    same-decisions pass said is that finding, goes under it (`under: {finding: key}`), on both cards, so the person
+    decides it once there; a point that restates a risk goes under the risk (`under: {choice: id}`). The findings are
+    `targets` (a build card's, decided ones too, and the findings decided under a key no longer listed), else the
+    status's own (a review's, with its rounds'). Local files only; a choice it cannot place stays a card of its own."""
     cards = ((rec.get("choices") or {}).get("cards")) if isinstance(rec.get("choices"), dict) else None
     if not isinstance(cards, dict) or not cards:
         return
     try:
-        fr, fc = record_lib(), carry_lib()
+        fr, fa = record_lib(), attention_lib()
         listed = fr.walk_choices(fr.walkthrough_data(t.dir)) or []
         if targets is None:
-            targets = list((out.get("findings") or {}).get("open") or []) + list(
-                ((out.get("followup") or {}).get("findings")) or [])
+            targets = choice_findings(out)
         found = [f for f in targets if isinstance(f, dict) and f.get("key")]
         shown = {c["id"]: c for c in listed if c["id"] in cards}
         on = {}
-        for cid, where in fc.choices_under(list(shown.values()), found).items():
+        for cid, where in fa.place_choices(list(shown.values()), found, fa.kept(t.dir, fa.SAME_FILE)).items():
             cards[cid] = dict(cards.get(cid) or {}, under=where)
             if where.get("finding"):
                 on.setdefault(where["finding"], []).append({"id": cid, "kind": shown[cid]["kind"],
@@ -24359,6 +24364,12 @@ def fold_choices(t, rec, out, targets=None):
                 f["choices"] = on[f["key"]]
     except Exception as e:  # noqa: BLE001 - placing a choice is worth having, never worth a broken status
         print("note: the walkthrough's choices were not placed under the findings: %s" % e, file=sys.stderr)
+
+
+def choice_findings(out):
+    """The findings a review's walkthrough choices may restate: the status's own, with its rounds'."""
+    return list((out.get("findings") or {}).get("open") or []) + list(((out.get("followup") or {}).get("findings"))
+                                                                      or [])
 
 
 def choice_targets(t, every):
@@ -24529,7 +24540,7 @@ def check_decision(t, decision_id):
             verdict = agent_json(out)
             conflicts, details = fr.parse_verdict(verdict, given)
             # An earlier decision this one answers again is replaced, not contradicted: the record supersedes it,
-            # which settles a conflict it stood in (lib/flowrecord.py answered_again).
+            # which settles a conflict it stood in (lib/flowattention.py answered_again).
             replaces = fr.parse_replaces(verdict, given)
             details = [x for x in details if x["id"] not in replaces]
             conflicts = [x for x in conflicts if x not in replaces]

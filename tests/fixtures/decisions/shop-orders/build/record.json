@@ -2,10 +2,10 @@
  "decisions": [
   {
    "id": "rec:1",
-   "question": "Where the order search runs",
+   "question": "Where the search runs",
    "options": [],
-   "chosen": "Search on the server",
-   "why": "the browser can't hold a big shop's orders",
+   "chosen": "Keep it off the shopper's browser",
+   "why": "the browser is too slow for it",
    "about": [
     "J1"
    ],

@@ -689,7 +689,8 @@ def settled_unit_test():
              "at": None}
     out = decisions + [newer]
     by = {d["id"]: d for d in out}
-    fr.answered_again(out, by)
+    import flowattention
+    flowattention.answered_again(out, by)
     for d in out:
         d["status"] = "superseded" if d["superseded_by"] else "current"
     fr.settled_conflicts(out, by)
