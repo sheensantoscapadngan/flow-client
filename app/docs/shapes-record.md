@@ -30,6 +30,10 @@ walkthrough gave none), and its `statement` is its title: the walkthrough row's 
 <after>". Records from before 2026-12-17 have no `situation` and only who in the statement; the app reads those as
 `situation` and titles them "<who>: <after>" (`app/src/shared/record.ts existingTitle`), never rewriting the store.
 
+A contract (`kind: contracts`) has its response as `after`. One the walkthrough marks as changed, with its `before`
+(`{request, response, errors}`), has its request and response from before the change as `before` and from after it as
+`after`, so the two can be shown side by side; records from before 0.5.0 have only the new response.
+
 `where` is the label of a row Flow names from a label and words: a screen (`S*`, its screen), a line of copy (`FC*`,
 where it shows; a criterion's `A*.C*`, when it shows), a JSON key or another change underneath (its key or name). The
 statement then reads as a sentence on its own ("An Invite button opens a dialog", `Shows "No invites yet"`), and the

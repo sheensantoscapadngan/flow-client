@@ -792,7 +792,10 @@ def bundled(root):
 # .../threads/<key>/warm and .../chats/<id>/warm start a conversation's next turn ahead of its message; a turn's stream
 # says `waiting` with `terminal` and `behind` (the entry to stop, confirmed, to take the conversation over) when a
 # terminal session holds it, and a transcript's `summarised` line marks where its agent carried on from a summary.
-API_LEVEL = 23
+# 24: the evidence page (`record.page`, app/docs/shapes-page.md, and `flow record --page`), built over the card's
+# scenario registry (scenarios.json: a test id keeps one meaning, and links to an earlier one stop counting), and the
+# `p:` read marks of its rows (POST /api/tasks/<task>/read).
+API_LEVEL = 24
 
 
 def version(root):

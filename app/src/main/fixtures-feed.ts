@@ -38,7 +38,7 @@ export class DemoFeed {
   feed(cards: string[], board: boolean, onLine: (l: FeedLine) => void, signal: AbortSignal): Promise<void> {
     const s: Stream = { cards, board, onLine }
     this.streams.add(s)
-    onLine({ type: 'hello', revs: {}, api: 23 })
+    onLine({ type: 'hello', revs: {}, api: 24 })
     const beat = setInterval(() => onLine({ type: 'beat' }), BEAT_MS)
     return new Promise<void>((done) => {
       const end = () => {
