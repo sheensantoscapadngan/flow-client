@@ -12,9 +12,11 @@ import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-# Only what a task's pages read; the rest of a task folder (state, logs, prompts) stays private.
-PAGE_SUFFIXES = {".html", ".md", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm"}
+# Only what a task's pages read; the rest of a task folder (state, logs, prompts) stays private. A terminal recording
+# (`flow rec`, test-casts/*.cast) had its credentials hidden as it was written.
+PAGE_SUFFIXES = {".html", ".md", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".cast"}
 PAGE_NAMES = ("walkthrough.html", "test-report.html")
+BASE_CHECKOUT = "base-checkout"
 
 
 def task_entries(work_dir, alive):
@@ -169,6 +171,9 @@ def task_file(work_dir, url_path, logs=False):
     target = (task / m.group(2)).resolve()
     log = logs and target.suffix.lower() == ".log" and target.parent == task / "logs"
     if task not in target.parents or (target.suffix.lower() not in PAGE_SUFFIXES and not log) or not target.is_file():
+        return None
+    # The base branch's checkout `flow rec --base` runs in (lib/flowcast.py) is the repository's code, not a page's.
+    if target.relative_to(task).parts[0] == BASE_CHECKOUT:
         return None
     return target
 
@@ -439,7 +444,7 @@ def make_handler(work_dir, page_data, health, password_for=None, api=None, token
             self.serve_file(target)
 
         def serve_file(self, target):
-            ctype = ("text/plain; charset=utf-8" if target.suffix in (".md", ".log")
+            ctype = ("text/plain; charset=utf-8" if target.suffix in (".md", ".log", ".cast")
                      else mimetypes.guess_type(target.name)[0] or "application/octet-stream")
             size = target.stat().st_size
             span = byte_range(self.headers.get("Range"), size)

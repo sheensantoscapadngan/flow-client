@@ -573,6 +573,10 @@ class Cleanup:
 
     # -- 4: the worktrees and their branches
     def step_worktrees(self, state):
+        # The base branch's checkouts `flow rec --base` ran in (lib/flowcast.py): Flow's own, with nothing of the
+        # person's in them, so they always go, from their repository's worktree list too.
+        import flowcast
+        flowcast.drop_base_checkouts(self.d)
         force = self.rec.get("force")
         for r in self.rec["repos"]:
             if r.get("worktree_state") in ("removed", "gone") and not (r.get("branch") and not r.get("branch_deleted")

@@ -9488,7 +9488,7 @@ def assemble_doc(t):
             if before:
                 sc["before_screenshots"] = before
             # What an API or command-line test sent and got back, credentials hidden, as the app shows it.
-            shown = scenarios_lib().exchanges(sc)
+            shown = shown_exchanges(t, sc)
             sc.pop("exchanges", None)
             if shown:
                 sc["exchanges"] = shown
@@ -19846,8 +19846,9 @@ def render_test_page(t):
         sc["video"] = scenario_video(t, sc.get("id"), registry)
         # Each thing it checked with the picture that shows it (lib/flowscenarios.py cases), and what it is about.
         poster = str(Path(sc["video"]).with_suffix(".jpg")) if sc["video"] else None
-        sc["cases"] = fs.cases(sc, poster if poster and (t.dir / poster).is_file() else None)
-        sc["shown_exchanges"] = fs.exchanges(sc)
+        casts = cast_lib().reader(t.dir)
+        sc["cases"] = fs.cases(sc, poster if poster and (t.dir / poster).is_file() else None, casts)
+        sc["shown_exchanges"] = fs.exchanges(sc, casts)
         sc.update(fs.scenario_facts(sc))
     pr = t.state.get("review", {}).get("pr") if t.kind == "review" else None
     data = {"title": "Test pass: %s" % ((pr and pr.get("title")) or t.state.get("ticket") or t.branch),
@@ -20036,7 +20037,9 @@ def explain_failures(t):
             folder = t.p("test-failures")
             folder.mkdir(exist_ok=True)
             added = {s["id"]: s for s in scenarios_lib().kept(t.dir)[0]}
-            given = fe.explain_input(todo, added, failure_change(t, folder))
+            # What a recorded command printed, from its recording, not what the tester typed.
+            given = fe.explain_input([dict(sc, exchanges=shown_exchanges(t, sc)) for sc in todo], added,
+                                     failure_change(t, folder))
             source, out = folder / "failures.json", folder / "explained.md"
             source.write_text(json.dumps(given, indent=1) + "\n")
             if out.exists():
@@ -22545,6 +22548,19 @@ def scenarios_lib():
     return flowscenarios
 
 
+def cast_lib():
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowcast
+    return flowcast
+
+
+def shown_exchanges(t, sc):
+    """A scenario's exchanges as the app shows them (lib/flowscenarios.py exchanges): one the test recorded with `flow
+    rec` is what its recording in the card folder says, never what the tester typed beside it."""
+    return scenarios_lib().exchanges(sc, cast_lib().reader(t.dir))
+
+
 def added_cases_cmd(t, args):
     """`flow test --add WORDS [--check-of ID | --correct ID]`, `--keep ID`, `--remove ID`: the cases the person adds
     in plain words (lib/flowscenarios.py). Drafting runs a cheap read-only pass; none of these holds anything a test
@@ -23654,8 +23670,9 @@ def test_view(t):
         item.update({k: v for k, v in scenario_links(sc, links).items() if v is not None})
         item.update({k: sc[k] for k in ("steps", "states_seen", "apps", "checks", "mocks", "decisions")
                      if isinstance(sc.get(k), list)})
-        if fs.exchanges(sc):
-            item["exchanges"] = fs.exchanges(sc)
+        shown = shown_exchanges(t, sc)
+        if shown:
+            item["exchanges"] = shown
         if str(sc.get("id")) in added:
             item["added_by"] = added[str(sc.get("id"))]
         if your_step(sc):
@@ -27818,7 +27835,7 @@ to get the latest. <host> defaults to the machine you sync with, when there is o
 task's name, and without it flow lists the tasks on that machine that have a page."""
 
 # What a task's pages read: they link the screenshots, videos and findings by relative path.
-PAGE_FILES = ["/*.html", "/*.md", "/test-shots/***", "/test-videos/***", "/screens/***"]
+PAGE_FILES = ["/*.html", "/*.md", "/test-shots/***", "/test-videos/***", "/test-casts/***", "/screens/***"]
 PAGE_NAMES = ("walkthrough.html", "test-report.html")
 
 
@@ -30534,13 +30551,130 @@ def cmd_support_bundle(argv):
     return 0
 
 
+REC_USAGE = """Usage: flow rec [--base] [--as NAME] [--max-seconds N] -- COMMAND [ARG ...]
+       flow rec --base-dir
+
+Runs COMMAND in a terminal of its own, in this folder, shows its output as it comes, and keeps a recording of it in
+the card's folder (test-casts/NAME.cast) for the card's evidence. Credentials in the output are hidden in the
+recording. Output past 256 KB, or a run past 10 minutes, is cut, and the recording says so. It ends with COMMAND's
+exit code.
+
+  --as NAME          the recording's name, such as T3-export (default: rec-1, rec-2, ...); the same name again
+                     replaces it
+  --base             run it on the base branch instead: in a checkout of the commit this change starts from, which
+                     Flow makes in the card's folder and reuses, in the same folder of the repository. Saved as
+                     NAME.base.cast, beside the change's NAME.cast, and shown with it as Before and After
+  --base-dir         make (or reuse) that checkout and print the folder COMMAND would run in there, to build it first
+  --max-seconds N    stop COMMAND after N seconds (default 600)"""
+
+
+def rec_card():
+    """(the card, the checkout this runs in) for `flow rec`: the card the agent works on (FLOW_TASK_DIR), else the
+    card of this worktree, or of the card this worktree is linked into."""
+    top = toplevel()
+    if not top:
+        raise FlowError("flow rec runs in a card's worktree")
+    given = os.environ.get("FLOW_TASK_DIR")
+    if given and (Path(given) / "state.json").is_file():
+        return Task.at(Path(given)), top
+    parent = parent_task_for(top)
+    here = os.getcwd()
+    try:
+        if parent:
+            os.chdir(parent[0])
+        t = Task()
+    finally:
+        os.chdir(here)
+    if not t.state:
+        raise FlowError("this worktree has no card, and flow rec keeps its recordings in a card's folder")
+    return t, top
+
+
+def rec_base(t, top):
+    """The commit the change starts from in the repository of `top`: the card's own worktree or one linked into it."""
+    same = lambda a, b: os.path.realpath(str(a)) == os.path.realpath(str(b))  # noqa: E731
+    if same(top, t.worktree):
+        return t.pr_base()
+    for link in linked(t):
+        if same(link.get("worktree"), top):
+            return linked_base(link)
+    raise FlowError("--base runs in one of the card's worktrees, and %s is not one" % top)
+
+
+def cmd_rec(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(REC_USAGE)
+        return 0 if argv else 2
+    opts, command = (argv[:argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
+    base, base_dir, name, max_s = False, False, None, None
+    i = 0
+    while i < len(opts):
+        a = opts[i]
+        if a == "--base":
+            base = True
+        elif a == "--base-dir":
+            base_dir = True
+        elif a in ("--as", "--max-seconds") and i + 1 < len(opts):
+            if a == "--as":
+                name = re.sub(r"\.cast$", "", opts[i + 1])
+            else:
+                try:
+                    max_s = float(opts[i + 1])
+                except ValueError:
+                    raise FlowError("--max-seconds takes a number of seconds")
+            i += 1
+        else:
+            print("flow rec: %s is not an option (the command goes after --)\n\n%s" % (a, REC_USAGE), file=sys.stderr)
+            return 2
+        i += 1
+    if not command and not base_dir:
+        print("flow rec: nothing to run; put the command after --\n\n%s" % REC_USAGE, file=sys.stderr)
+        return 2
+    fc = cast_lib()
+    if name is not None and (not fc.NAME.match(name) or name.endswith(".base")):
+        raise FlowError("--as takes a name of letters, digits and . _ -, such as T3-export")
+    t, top = rec_card()
+    here = os.path.realpath(os.getcwd())
+    run_in, commit = Path(here), None
+    if base or base_dir:
+        commit = rec_base(t, top)
+        common = sh(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=top, check=False).strip()
+        repo_name = Path(common).parent.name if common.endswith("/.git") else Path(top).name
+        try:
+            checkout, made = fc.base_checkout(t.dir, top, commit, repo_name)
+        except fc.CastError as e:
+            raise FlowError("could not check out the base branch: %s" % e)
+        if made:
+            print("flow rec: checked out the base branch's commit %s in %s" % (commit[:12], checkout), file=sys.stderr)
+        rel = os.path.relpath(here, os.path.realpath(top))
+        run_in = checkout / rel if rel != "." else checkout
+        if not run_in.is_dir():
+            raise FlowError("%s is not on the base branch (commit %s), so there is nowhere to run it there"
+                            % (rel, commit[:12]))
+        if base_dir:
+            print(run_in)
+            return 0
+    name = name or fc.next_name(t.dir)
+    out = t.p(fc.CASTS) / (name + (fc.BASE_SUFFIX if base else fc.SUFFIX))
+    try:
+        r = fc.record(command, str(run_in), out, max_seconds=max_s or fc.MAX_SECONDS, base=commit if base else None)
+    except fc.CastError as e:
+        raise FlowError(str(e))
+    rel_out = "%s/%s" % (fc.CASTS, out.name)
+    print("\nflow rec: kept %s%s (exit %d, %s%s)" % (
+        rel_out, " from the base branch" if base else "", r["exit"], fc.say(r["duration"]),
+        {"size": ", cut: too much output", "time": ", stopped: it ran too long",
+         "stopped": ", stopped"}.get(r["cut"], "")), file=sys.stderr)
+    return r["exit"]
+
+
 UPKEEP = {"browser": cmd_browser, "doctor": cmd_doctor, "support-bundle": cmd_support_bundle, "models": cmd_models, "lanes": cmd_lanes, "update": cmd_update, "autoupdate": cmd_autoupdate,
           "machine": cmd_machine, "sync": cmd_sync, "pages": cmd_pages, "home": cmd_home, "connect": cmd_connect,
           "fix": cmd_fix, "ticket": cmd_ticket, "connections": cmd_connections, "capacity": cmd_capacity,
           "tickets": cmd_tickets, "repos": cmd_repos, "record": cmd_record, "machines": cmd_machines,
           "title": cmd_title, "dismiss": cmd_dismiss, "done": cmd_done, "merge": cmd_merge, "reopen": cmd_reopen,
           "delete": cmd_delete, "repo-chat": cmd_repo_chat, "replay": cmd_replay,
-          "session-rollover": cmd_session_rollover}
+          "session-rollover": cmd_session_rollover, "rec": cmd_rec}
 
 
 def cmd_version(argv):

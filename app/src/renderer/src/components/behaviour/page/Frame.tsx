@@ -1,14 +1,17 @@
 // One picture of what was seen on the Behaviour page (shared/page.ts PageFrame): a screenshot, a request and its
-// answer, a command's output, or a recording's poster. Key frames by default; the recording plays only in the pane.
+// answer, a command's output, a terminal recording (CastPlayer.tsx), or a video's poster. Key frames by default; a
+// recording plays only in the pane.
 import type { PageFrame } from '../../../../../shared/page'
 import { fileUrl } from '../../../api'
 import { cn } from '../../../ui/cn'
+import { CastFrame } from './CastPlayer'
 
 /** How many lines of a response a small frame shows: its status and the first lines, the rest in the pane. */
 const SMALL_LINES = 4
 
 /** The frame's picture, filling its box: a fixed size from the caller, so the page's layout never waits on an image. */
 export function FrameView({ task, f, size = 'cell', className }: { task: string; f: PageFrame; size?: 'cell' | 'full'; className?: string }) {
+  if (f.kind === 'cast' && f.cast) return <CastFrame task={task} f={f} size={size} className={className} />
   if (f.kind === 'exchange' && f.exchange) {
     const x = f.exchange
     const lines = x.response.split('\n')

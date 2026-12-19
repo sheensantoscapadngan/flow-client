@@ -181,6 +181,16 @@ by itself when that ends. A decision, a mark or an answer is written at once, wh
   and Flow's own test runs wait until you `--stop` again; with nothing playing, `[<ID>] --stop --take-over` hands
   you the page the last replay (of that test) ended on. `--status [--json]` lists the card's recorded tests and how
   each one's last replay ended. It needs Flow's browser: not on a machine that uses Claude in Chrome without it.
+- `flow rec [--base] [--as NAME] [--max-seconds N] -- COMMAND [ARG ...]`: runs a command-line test's command in a
+  terminal of its own, shows its output as it comes, and keeps a recording of it in the card's folder
+  (`test-casts/NAME.cast`, asciicast v2 with its exit code and how long it ran), with credentials hidden. Output past
+  256 KB or a run past 10 minutes is cut, and the recording says so. It ends with the command's exit code. A test
+  report's exchange that names the recording (`"cast": "test-casts/NAME.cast"`) shows what it recorded, never what
+  the tester typed; the evidence page plays it. `--base` runs the same command on the base branch: in a checkout of
+  the commit the change starts from, which Flow makes in the card's folder (`base-checkout/`), reuses while the base
+  stays that commit, and removes with the card's worktrees; in the same folder of the repository; saved as
+  `NAME.base.cast` and shown beside the change's as Before and After. `--base-dir` prints that folder, to build the
+  command there first. The test pass runs every command-line check through it (skills/implement-plan).
 - `flow reopen [task] [--later] [--json]`: takes a card that isn't merged out of Done and remakes its worktrees.
   With `--later`, they are remade when work starts on it.
 - `flow delete [task] [--check] [--force] [--yes] [--json]`: deletes a card from this machine at any stage. It tears

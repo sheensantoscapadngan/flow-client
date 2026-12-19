@@ -383,6 +383,10 @@ export class FixtureSource implements DataSource {
     // a problem seen failing twice with a review finding at its place, a code-only finding, a slow step.
     if (process.env.FLOW_APP_DEMO_SHOP === '1')
       this.cards.set('review-shop-orders', this.reviewCard('review-shop-orders', 'Search your orders', 24, 'teammate', RAT['3-triage']))
+    // A change to the shop's command line, tested with real terminal recordings and a before on the base branch
+    // (FLOW_APP_DEMO_CLI=1): fixtures/behaviour/shop-cli-export/, recorded by `flow rec` (scripts/make-demo-casts.py).
+    if (process.env.FLOW_APP_DEMO_CLI === '1')
+      this.cards.set('shop-cli-export', { kind: 'build', name: 'shop-cli-export', title: 'Export orders as JSON from the command line', at: AT['6-ready-to-test'], transcript: {}, decided: [] })
     // A built "Export orders as CSV" for the shop acme, to change what it does after the build (FLOW_APP_DEMO_CHANGE=1,
     // fixtures-change.ts).
     if (changeCardOn())
@@ -1889,7 +1893,8 @@ export class FixtureSource implements DataSource {
     const root = join(this.dir, 'record', 'media', card)
     const target = normalize(join(root, path))
     if (!target.startsWith(root + '/') || !existsSync(target)) return new Response('Not found', { status: 404 })
-    const type = target.endsWith('.png') ? 'image/png' : target.endsWith('.webm') ? 'video/webm' : 'application/octet-stream'
+    const type = target.endsWith('.png') ? 'image/png' : target.endsWith('.webm') ? 'video/webm'
+      : target.endsWith('.cast') ? 'text/plain; charset=utf-8' : 'application/octet-stream'
     return new Response(readFileSync(target), { headers: { 'Content-Type': type } })
   }
 
@@ -1904,7 +1909,7 @@ export class FixtureSource implements DataSource {
     const target = normalize(join(root, path))
     if (!target.startsWith(root + '/') || !existsSync(target)) return new Response('Not found', { status: 404 })
     const type = target.endsWith('.png') ? 'image/png' : target.endsWith('.webm') ? 'video/webm'
-      : target.endsWith('.mp4') ? 'video/mp4' : target.endsWith('.md') ? 'text/plain; charset=utf-8' : target.endsWith('.html') ? 'text/html; charset=utf-8'
+      : target.endsWith('.mp4') ? 'video/mp4' : target.endsWith('.md') || target.endsWith('.cast') ? 'text/plain; charset=utf-8' : target.endsWith('.html') ? 'text/html; charset=utf-8'
       : target.endsWith('.json') ? 'application/json' : 'application/octet-stream'
     if (path === 'walkthrough.json') return new Response(this.multi.walkthrough(name, readFileSync(target, 'utf8')), { headers: { 'Content-Type': type } })
     return new Response(readFileSync(target), { headers: { 'Content-Type': type } })

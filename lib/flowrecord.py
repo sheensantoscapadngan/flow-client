@@ -49,6 +49,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import flowcast
 import flowscenarios
 
 QUESTIONS = ("behaves", "looks", "feels", "rules")
@@ -1111,6 +1112,7 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests=No
     # the task folder, never asked for here.
     import flowplain
     plain_kept = flowplain.kept(task_dir)
+    casts = flowcast.reader(task_dir)
     for sc in test_scenarios(task_dir) or list(shown.values()):
         sid = str(sc["id"])
         view = shown.get(sid, {})
@@ -1143,7 +1145,7 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests=No
                     "steps": steps, "states_seen": [s for s in sc.get("states_seen") or [] if isinstance(s, str)],
                     "apps": [a for a in sc.get("apps") or [] if isinstance(a, str)],
                     # What an API or command-line test sent and got back: its proof to look at, as a screenshot is.
-                    "exchanges": flowscenarios.exchanges(sc),
+                    "exchanges": flowscenarios.exchanges(sc, casts),
                     "decisions": ids(sc.get("decisions")),
                     # Current while what it rests on stands (bin/flow test_rests); `older`: it ran on other code that
                     # does not reach it, which the app counts in its one line over the list.
@@ -2414,8 +2416,11 @@ def card_media(task_dir, record):
     page = record.get("page") if isinstance(record.get("page"), dict) else {}
     for o in (page.get("observations") or {}).values():
         video = o.get("video") if isinstance(o.get("video"), str) else None
-        for p in [f.get("src") for f in o.get("frames") or []] + ([video, str(Path(video).with_suffix(".jpg"))]
-                                                                   if video else []):
+        # A recording's base-branch twin plays beside it (a frame of kind `cast`).
+        frames = o.get("frames") or []
+        for p in [f.get("src") for f in frames] + [(f.get("base") or {}).get("src") for f in frames
+                                                    if isinstance(f.get("base"), dict)] + (
+                [video, str(Path(video).with_suffix(".jpg"))] if video else []):
             if isinstance(p, str) and p not in found and not Path(p).is_absolute() and ".." not in Path(p).parts \
                     and (Path(task_dir) / p).is_file():
                 found.append(p)
@@ -2435,6 +2440,8 @@ def thumbnail(src, dst):
 IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 VIDEOS = (".mp4", ".webm")
 VIDEO_MAX = 50 * 1024 * 1024
+# Terminal recordings (lib/flowcast.py): small text files, kept as they are.
+CASTS = (flowcast.SUFFIX,)
 
 
 def save_card(store, task_dir, card):
@@ -2453,7 +2460,7 @@ def save_card(store, task_dir, card):
         suffix = src.suffix.lower()
         dst = store / MEDIA / name / rel.replace("/", "_")
         try:
-            if suffix not in IMAGES and (suffix not in VIDEOS or src.stat().st_size > VIDEO_MAX):
+            if suffix not in IMAGES + CASTS and (suffix not in VIDEOS or src.stat().st_size > VIDEO_MAX):
                 continue
             if not dst.exists() or dst.stat().st_mtime < src.stat().st_mtime:
                 if suffix in IMAGES:

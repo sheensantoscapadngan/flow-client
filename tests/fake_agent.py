@@ -52,6 +52,9 @@ same few actions first (stream_preamble), then the work as in text mode, its wor
 (fake_claude_stream). FAKE_CODEX_SAYS=1 makes a Codex review (`codex exec` without --json) say what it does on stderr
 as Codex does. A prompt with "- Mode: echo" prints a known message (ECHO; FAKE_ECHO_ERR on stderr first, FAKE_ECHO_EXIT
 its exit), so a test can compare a run's output with what text mode printed.
+FAKE_REC=<command> makes the test pass record that command with `flow rec` (FAKE_REC_BASE=1: on the base branch too)
+and give T2 an exchange that names the recording, with typed text beside it that Flow must not show, and one that
+names a recording outside the card folder.
 """
 import glob
 import json
@@ -1086,6 +1089,30 @@ def added_scenarios():
     return out
 
 
+def record_cli(scenarios):
+    """FAKE_REC: T2 runs a command through `flow rec` (and on the base branch, with FAKE_REC_BASE), as the skill asks,
+    and names the recording in its exchange; the typed text beside it is a reenactment Flow ignores."""
+    import shlex
+    flow = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "flow")
+    command = shlex.split(os.environ["FAKE_REC"])
+    runs = [["--as", "T2-run"]] + ([["--base", "--as", "T2-run"]] if os.environ.get("FAKE_REC_BASE") else [])
+    for extra in runs:
+        r = subprocess.run([flow, "rec"] + extra + ["--"] + command, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL)
+        with open(os.path.join(C, "rec-runs"), "a") as f:
+            f.write(json.dumps({"args": extra, "code": r.returncode, "out": r.stdout, "err": r.stderr}) + "\n")
+    for sc in scenarios:
+        if sc["id"] == "T2":
+            sc["via"] = "cli"
+            sc["exchanges"] = [{"kind": "cli", "cast": "test-casts/T2-run.cast", "request": "typed by hand",
+                                "response": "A REENACTMENT", "status": 0},
+                               {"kind": "cli", "cast": "../elsewhere/T2-run.cast", "request": "typed by hand"}]
+            sc["checks"] = [{"id": "c1", "what": "the export says the orders' total", "result": "pass",
+                             "seen": "The export said how many orders there were and their total", "exchange": 0},
+                            {"id": "c2", "what": "nothing from outside the card is shown", "result": "pass",
+                             "seen": "Only the card's own recording was shown", "exchange": 1}]
+
+
 def add_checks(scenarios):
     """The checks the person added to scenarios, each passing, in its scenario's `checks`."""
     found = re.search(r"^- Checks the person added to scenarios [^\n]*\n((?:  - \S+: .*\n?)+)", prompt, re.M)
@@ -1555,6 +1582,8 @@ def fake_claude():
             if sc["id"] == "T2":
                 sc.update(json.loads(os.environ.get("FAKE_T2_FIELDS") or "{}"))
         scenarios += keep(added_scenarios())
+        if os.environ.get("FAKE_REC"):
+            record_cli(scenarios)
         add_checks(scenarios)
         if os.environ.get("FAKE_BEFORE_SHOTS") and scenarios and scenarios[0]["id"] == "T1":
             # The same state on the base commit, and one that was never taken.

@@ -800,7 +800,9 @@ def bundled(root):
 # (POST /api/decisions/keep).
 # 26: the change on the evidence page (`record.page.change`: the shifts someone who knew the product before would
 # notice, each a Was and a Now with `was_from` and the rows that show it, and each row's `shifts`;
-# app/docs/shapes-page.md).
+# app/docs/shapes-page.md),
+# and terminal recordings (`flow rec`, lib/flowcast.py): an exchange that names a recording carries `cast`, the
+# evidence page has frames of kind `cast` and each observation `base_cast`, and test-casts/*.cast are served.
 API_LEVEL = 26
 
 

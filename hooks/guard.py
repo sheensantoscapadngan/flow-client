@@ -415,6 +415,10 @@ def check_args(args, cwd):
         return check_docker(rest, cwd)
     if cmd == "flow" and rest[:1] == ["stack"]:
         return check_stack(rest[1:], cwd=cwd)
+    if cmd == "flow" and rest[:1] == ["rec"]:
+        # `flow rec [options] -- COMMAND` runs COMMAND (on the base branch too, with --base), and nothing without the
+        # `--`: it is checked as COMMAND is.
+        return check_args(rest[rest.index("--") + 1:], cwd) if "--" in rest else None
     if cmd in ("rm", "rmdir", "unlink", "shred", "find"):
         return check_rm(cmd, rest, cwd)
     if cmd in ("npm", "pnpm", "yarn") and rest[:1] and rest[0] in ("publish", "unpublish", "deprecate"):

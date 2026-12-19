@@ -97,31 +97,47 @@ def hide_secrets(text):
     return SECRET_PARAM.sub(lambda m: m.group(1) + "<hidden>", text)
 
 
-def exchanges(sc):
+def _exchange(x, casts):
+    """One exchange as the app shows it, or None. One that names a recording (`cast`, written by `flow rec`) is what
+    the recording says (lib/flowcast.py reader): the command, what it printed, its exit code, and the recording itself;
+    what the tester typed beside it is never shown. Without `casts` (the reader of the card's recordings), or when the
+    recording is not one Flow reads, it is left out."""
+    if not isinstance(x, dict):
+        return None
+    if "cast" in x:
+        got = casts(x["cast"]) if casts is not None and isinstance(x.get("cast"), str) else None
+        return dict(got) if isinstance(got, dict) and isinstance(got.get("request"), str) else None
+    if not isinstance(x.get("request"), str) or not x["request"].strip():
+        return None
+    item = {"kind": "cli" if x.get("kind") == "cli" else "http", "request": hide_secrets(x["request"].strip("\n")),
+            "response": hide_secrets(x["response"].strip("\n")) if isinstance(x.get("response"), str) else ""}
+    if isinstance(x.get("status"), int) and not isinstance(x.get("status"), bool):
+        item["status"] = x["status"]
+    return item
+
+
+def exchanges(sc, casts=None):
     """A scenario's `exchanges` as the app shows them: what an API or command-line test sent and what came back, as
-    {kind, request, response, status?}, at most four, each part cut to a few kilobytes, credentials hidden. A test
-    no one can watch in a browser still shows what it did."""
+    {kind, request, response, status?, cast?}, at most four, each part cut to a few kilobytes, credentials hidden. A test
+    no one can watch in a browser still shows what it did. `casts` reads the card's recordings (_exchange)."""
     out = []
-    for x in (sc.get("exchanges") if isinstance(sc, dict) else None) or []:
-        if not isinstance(x, dict) or not isinstance(x.get("request"), str) or not x["request"].strip():
+    raw = (sc.get("exchanges") if isinstance(sc, dict) else None) or []
+    for x in raw if isinstance(raw, list) else []:
+        item = _exchange(x, casts)
+        if item is None:
             continue
-        cut = lambda v: v if len(v) <= EXCHANGE_TEXT_MAX else v[:EXCHANGE_TEXT_MAX - 1].rstrip() + "\n…"
-        item = {"kind": "cli" if x.get("kind") == "cli" else "http",
-                "request": cut(hide_secrets(x["request"].strip("\n"))),
-                "response": cut(hide_secrets(x["response"].strip("\n"))) if isinstance(x.get("response"), str) else ""}
-        if isinstance(x.get("status"), int) and not isinstance(x.get("status"), bool):
-            item["status"] = x["status"]
+        cut = lambda v: v if len(v) <= EXCHANGE_TEXT_MAX else v[:EXCHANGE_TEXT_MAX - 1].rstrip() + "\n…"  # noqa: E731
+        item["request"], item["response"] = cut(item["request"].strip("\n")), cut(item["response"].strip("\n"))
         out.append(item)
         if len(out) == EXCHANGES_MAX:
             break
     return out
 
 
-def _kept_exchanges(sc):
+def _kept_exchanges(sc, casts=None):
     """The indexes in a scenario's own `exchanges` list of the ones exchanges() keeps, in its order."""
     raw = (sc.get("exchanges") if isinstance(sc, dict) else None) or []
-    kept = [i for i, x in enumerate(raw) if isinstance(x, dict) and isinstance(x.get("request"), str)
-            and x["request"].strip()] if isinstance(raw, list) else []
+    kept = [i for i, x in enumerate(raw) if _exchange(x, casts) is not None] if isinstance(raw, list) else []
     return kept[:EXCHANGES_MAX]
 
 
@@ -135,7 +151,7 @@ def _index(value, size):
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < size else None
 
 
-def cases(sc, poster=None):
+def cases(sc, poster=None, casts=None):
     """A test scenario's cases, each one thing it checked and the picture that shows it: [{id, what, result?, seen,
     actual, input, shot, exchange, step}]. From its `checks`, as the test pass wrote them (implement-plan's
     test-report.md): `shot` only when it is one of the scenario's own screenshots, `exchange` an index into
@@ -143,12 +159,12 @@ def cases(sc, poster=None):
     with no id, or one another check already took, gets the first free one. `result` is left out while a check is
     open for the person's step. A scenario that lists no checks (an older report, a suite) is one case, `c0`, from
     its expected and seen outcomes and its result, with its first screenshot as its frame, else `poster` (the
-    video's first frame, task-relative)."""
+    video's first frame, task-relative). `casts` reads the card's recordings, as exchanges() does."""
     if not isinstance(sc, dict):
         return []
     shots = [p for p in sc.get("screenshots") or [] if isinstance(p, str)] \
         if isinstance(sc.get("screenshots"), list) else []
-    kept = _kept_exchanges(sc)
+    kept = _kept_exchanges(sc, casts)
     steps = sc.get("steps") if isinstance(sc.get("steps"), list) else []
     checks = [c for c in sc.get("checks") or [] if isinstance(c, dict) and _text(c.get("what"))] \
         if isinstance(sc.get("checks"), list) else []

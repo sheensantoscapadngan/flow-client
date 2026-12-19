@@ -6381,12 +6381,19 @@ Never seen running is never a fault or a finding: what was only read in the code
 - **Your step in the pane.** A never-seen line for a test waiting on the person's step shows that step in the pane
   (`YourStepPanel`), with what they can do: give Flow what it lacks, let Flow set it up, walk through it, or check it
   themselves and say whether it worked.
+- **A command shows its own recording.** A test that ran a command through `flow rec` shows the terminal as it was
+  (`CastPlayer`, xterm, read-only), never retyped text: the tile shows the final screen at once; the pane plays it, its
+  long pauses shortened, with Play, Pause and Replay. A run of the same command on the base branch stands beside it as
+  Before and After, each with its exit code and how long it took; a recording Flow cut says so under it. The page's
+  observation says whether it has a before (`base_cast`).
 
 Demo: every demo card with a test pass shows the page the real engine builds from that card's own fixture data
 (`scripts/make-demo-pages.py`, run on purpose, writes `fixtures/record/pages/<card>.json`); `FLOW_APP_DEMO_OLD_VIEW=1`
 leaves the pages out, as a record from an engine before 0.5.0, for the old view's specs. `FLOW_APP_DEMO_SHOP=1` adds
 the review "Search your orders", the engine's own page fixture (`tests/fixtures/page/shop-orders/`, its page
-`fixtures/record/shop-orders-page.json` from `python3 tests/page_test.py --write-app-fixture`). Tests:
+`fixtures/record/shop-orders-page.json` from `python3 tests/page_test.py --write-app-fixture`). `FLOW_APP_DEMO_CLI=1` adds
+"Export orders as JSON from the command line", whose tests are real terminal recordings with a before on the base
+branch, made by `flow rec` (`scripts/make-demo-casts.py`). Tests:
 `tests/unit/page.test.ts`, `tests/unit/worddiff.test.ts`, `tests/e2e/evidence-page.spec.mts` (three items in one pane,
 replaced each time, the page's height unchanged, the pane under 100 ms from the click; the finding decided in the pane
 and absent from Findings; before and after wrapped and marked; ⌘F on the page's and the pane's words; Ask in the
