@@ -49,8 +49,11 @@ You get one JSON file (its path is in your prompt):
 
 Propose only what the conversation settles about this change or this review. Some remarks are
 about flow itself: the app, its diff view, the walkthrough page, the review agents. Such a remark
-is feedback on the tool, not on the change. Propose nothing for it, not even a decision to note
-it. When the newest turns hold only such remarks, return none.
+is feedback on the tool, not on the change, and never a decision about the product. Mostly propose
+nothing for it. When the person settles how they want the work on this change to go, about Flow or
+otherwise ("check the import with real data before the export"), it is a note about the work: a
+`process` decision, kept apart from the change's decisions. When the newest turns hold only remarks
+about the tool, return none.
 
 **A decision** is a choice the person made or agreed to about how the system behaves or how the
 change is built: "links expire after 7 days", "keep the old endpoint until v3". Propose one only
@@ -69,15 +72,19 @@ when the person settled it:
 - `about` lists the ids of the behaviours it is about, from `behaviours` only; empty when none
   fits. `settles` is the question it answers (behaves, looks, feels or rules), or null.
 - `decision_kind` is `behaviour` (it changes what people see or can do), `build` (only how the code
-  does it) or `process` (about the work, not the product: which change a run builds, what to try
-  first). A `process` decision has null `settles` and no `expect`.
+  does it) or `process` (about the work or about Flow itself, not the change: which change a run
+  builds, what to try first, how Flow should go about it). A `process` decision is kept as a note:
+  nothing checks the change against it. It has null `settles` and no `expect`.
 - `expect` is what someone would see in the running app if the decision is followed:
   `[{"what": "<one plain sentence>", "via": "test|screen|timing|mock|output"}]`. For example, "The page
   answers at once, and the file arrives by email a few seconds later" (mock). The test pass shows
   each one. Use `[]` for a choice nobody could see.
 - `supersedes` is the id of a current decision in `decisions` that this one replaces (the person
-  changed their mind about the same thing), else null. Never propose a decision that only repeats a
-  current one.
+  changed their mind about the same thing), else null.
+- **A decision the change already holds, said again in other words, is that decision.** When the
+  conversation settles what one of `decisions` already says ("search on the server" when the plan
+  chose to run the order search on the server), propose nothing. When it settles the same question
+  with a different answer, propose it with `supersedes` naming that decision.
 
 **A finding** (reviews only) is something the person says is wrong with the PR: a bug, a
 missing case, a risk. `title` in a line, `detail` saying what goes wrong and when, `where` (a file,

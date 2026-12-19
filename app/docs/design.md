@@ -2386,8 +2386,20 @@ evidence, not from code, which is hard to judge from a behaviour point of view.
   each is the other's clear best match; when two choices match a question about equally well, neither folds, so the
   question never shows the other choice's reason (2026-12-14: "only spaces" showed the pipe choice's why).
 - **Feedback on Flow is not a decision.** A remark in a card's chat about Flow itself (its diff view, the
-  walkthrough) gets a plain reply; discuss-change records no point for it, and draft-record proposes nothing.
+  walkthrough) gets a plain reply; discuss-change records no point for it, and draft-record proposes nothing, or,
+  when the person settles how the work should go, a `kind: process` note, never a decision about the product.
   discuss-change records a point only after the person agrees to it.
+- **What a decision is, said by concept in the skills that write them (0.5.1).** A choice is between two answers that
+  would both work: code that is simply wrong is a fault, which the walkthrough marks on the journey it breaks and
+  raises as a point, never a Decisions row (skills/walkthrough-doc). A plan question is answerable either way, and a
+  question about the work is a note (plan-task). A deviation says what someone using the product would see
+  (`expect`, or `[]`), and a bug found while building is a finding under Found, not fixed (implement-plan). A decision
+  the change already holds, said again, is that decision (draft-record); the conflict check never reports a conflict
+  with a note or a fault (check-decision). How it works' writer is given the person's answered decisions with their
+  ids (`answered_decisions` in bin/flow), so a row that restates one links it (`settles`, or `against` when the code
+  goes the other way) instead of standing as a decision of its own. The judgement of a choice made without the person
+  is skills/second-look's one question, "Would a reviewer overturn this, and would it matter if they did?"; whether
+  two decisions are one is same-finding's decisions mode.
 - A quote shows only its own answer when one message answered several of the plan's questions ("Q1: … Q2: …").
 
 **Tests you can see, add to and run.** On build and review cards alike, the person sees every test scenario, adds

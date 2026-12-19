@@ -8394,7 +8394,8 @@ class DocBuilder:
             groups = walk_outline_groups(self.outline)
             todo = [("overview", "doc-overview", "Part: the overview, following the skill's Overview section. The "
                      "chapters are planned in the outline %s; refer to them by number." % self.outline)]
-            todo += [(key, "doc-" + key, section_prompt(key, self.outline) + earlier_ids(self.t, key))
+            todo += [(key, "doc-" + key, section_prompt(key, self.outline) + earlier_ids(self.t, key)
+                      + answered_decisions(self.t, key))
                      for key, _ in DOC_SECTIONS if key not in DOC_AFTER_TEST]
             for k, g in enumerate(groups, 1):
                 todo.append((g["id"], "doc-chapter-%d" % k, "Part: chapter %d of %d, %s (%s), as planned in the "
@@ -9058,6 +9059,47 @@ def earlier_ids(t, key=None):
             "of every item that is still the same item, as the skill says." % path) + (
                 earlier_risks(path, answers) if key == "risk" else earlier_raises(path, answers) if key == "raise"
                 else "")
+
+
+def answered_decisions(t, key):
+    """For How it works' writer (`key` "flows"; "" for any other part): what the person already decided on the card,
+    each under the id its record gives it, so a Decisions row that says one again links it (`settles`), or names it
+    when the code goes the other way (`against`), instead of standing as a decision of its own (skills/walkthrough-doc,
+    How it works; one decision, one entry). The plan's answered questions (plan:Q1), the discussion's decided changes
+    (discuss:D1) and the decisions recorded on the card (rec:2), less what a later decision replaced, notes about the
+    work (`process`), and answers to the walkthrough's own risks and points. Local files only."""
+    if key != "flows":
+        return ""
+    words = lambda s: " ".join(str(s or "").split())[:240]
+    try:
+        own = [d for d in record_lib().own(t.dir)["decisions"] if isinstance(d, dict)]
+    except Exception:  # noqa: BLE001 - an unreadable record leaves the plan's and the discussion's answers
+        own = []
+    gone = {d.get("supersedes") for d in own} | {r.get("id") for d in own for r in d.get("replaces") or []
+                                                 if isinstance(r, dict)}
+    try:
+        plan = last_json(t.p("plan.md")) if t.p("plan.md").exists() else {}
+    except FlowError:
+        plan = {}
+    try:
+        points = notes_json(t.p("discuss-notes.md"), "points")
+    except FlowError:
+        points = []
+    out = [("plan:%s" % q["id"], q.get("question"), q["answer"]) for q in plan.get("open_decisions") or []
+           if isinstance(q, dict) and q.get("id") and q.get("answer") not in (None, "") and q.get("kind") != "process"]
+    # As decisions_view lists them: a point decided as a change, not one on a finding, a risk or a change after the build.
+    out += [("discuss:%s" % p["id"], p.get("note") or p.get("summary"), p.get("summary") or p.get("note"))
+            for p in points if isinstance(p, dict) and p.get("id") and p.get("decision") == "change"
+            and not (p.get("finding") or p.get("risk") or p.get("change_of"))]
+    out += [(d["id"], d.get("question"), d["chosen"]) for d in own if d.get("id") and d.get("chosen")
+            and d.get("kind") != "process" and not str(d.get("subject") or "").startswith(("risk:", "raise:"))
+            and not str(d.get("question") or "").startswith(("Risk: ", "Raise: "))]
+    out = [x for x in out if x[0] not in gone]
+    if not out:
+        return ""
+    return (" The person already decided these on this change, each under its id: %s. A Decisions row that says one "
+            "of them again names its id in `settles`; a row whose code goes the other way names it in `against`, as "
+            "the skill's How it works says." % "; ".join('%s "%s": %s' % (i, words(q), words(a)) for i, q, a in out))
 
 
 def answered_as(kind, key, words, answers):
@@ -10368,7 +10410,8 @@ def prepare_refresh(t, builder, n, rdir, old_outline, old_dir, new_outline, new_
     added = add_uncovered_chapter(new_outline, re.findall(r"^\+\+\+ b/(.+)$", diff, re.M),
                                   "New in follow-up round %d" % n, "all of the round's changes to these files")
     # A walkthrough written before these sections existed gets them written in full, for the code as it is now.
-    jobs = [("doc-" + key, builder.prompt(section_prompt(key, new_outline) + PART_OUTPUT), new_dir / brief_name(key), False)
+    jobs = [("doc-" + key, builder.prompt(section_prompt(key, new_outline) + answered_decisions(t, key) + PART_OUTPUT),
+             new_dir / brief_name(key), False)
             for key, _ in DOC_SECTIONS if key not in keys and key not in DOC_AFTER_TEST
             and not (new_dir / brief_name(key)).exists()]
     if added and not (new_dir / brief_name(added["id"])).exists():
@@ -10381,8 +10424,8 @@ def prepare_refresh(t, builder, n, rdir, old_outline, old_dir, new_outline, new_
     edits.mkdir(exist_ok=True)
     update = lambda key, assessment: ("doc-update-%s" % key, builder.prompt(
         "Part: update %s, following the skill's Follow-up update section. The part as it is: %s. The follow-up "
-        "assessment for this round: %s. %s Your final message is the edits JSON block."
-        % (key, before / brief_name(key), assessment, common)), edits / (key + ".md"), False)
+        "assessment for this round: %s. %s%s Your final message is the edits JSON block."
+        % (key, before / brief_name(key), assessment, common, answered_decisions(t, key))), edits / (key + ".md"), False)
     return {"keys": keys, "affected": affected, "todo": [], "jobs": jobs, "update": update, "new_dir": new_dir,
             "new_outline": new_outline, "rdir": rdir, "added": added["id"] if added else None}
 
