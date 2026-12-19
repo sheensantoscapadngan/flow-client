@@ -57,8 +57,7 @@ Only admins can invite.
 
 </details>
 """
-DATA = {"overview": "### At a glance\n\n**Stakes:** low.\n", "testing": "1. Do it.\n",
-        "sections": [{"id": "rules", "title": "Rules", "md": RULES, "data": {"part": "rules", "rules": [
+DATA = {"sections": [{"id": "rules", "title": "Rules", "md": RULES, "data": {"part": "rules", "rules": [
             {"id": "R1", "kind": "permission", "statement": "Only admins can invite members.",
              "evidence": {"scenarios": ["T3"], "refs": ["api/invites/router.ts:42"]}},
             {"id": "R2", "kind": "limit", "statement": "An invite expires after 7 days.", "evidence": {"refs": []}}]}},
@@ -102,12 +101,15 @@ def listing_test():
           and items[0]["quote"].startswith("- **Breaks existing clients:**")
           and items[2]["quote"].startswith("> **Disputed:** Codex says") and items[2]["claim"] == "Only admins can invite.",
           "each listed key resolves to the same item, and carries its text on the page")
-    check(flowitems.listing({"overview": "x"}) == [], "a page with nothing to raise lists nothing")
+    check(flowitems.listing({"sections": []}) == [], "a page with nothing to raise lists nothing")
+    older = dict(DATA, overview="> **Disputed:** Codex says x. Claude: y.\n", testing="1. Do it.\n")
+    check(flowitems.listing(older) == items,
+          "an older walkthrough's overview and manual tests, which Flow no longer writes, list nothing")
 
 
 def adjacent_disputes_test():
     print("== Disputed notes back to back each dispute the claim before them, not each other")
-    data = {"overview": "", "sections": [{"id": "rules", "title": "Rules", "data": None, "md":
+    data = {"sections": [{"id": "rules", "title": "Rules", "data": None, "md":
             "Only admins can invite.\n\n> **Disputed:** Codex says members can invite. Claude: the role is checked.\n\n"
             "> **Disputed:** Codex says owners cannot. Claude: they can, `api/invites/router.ts:40`.\n\n"
             "Invites expire after 7 days.\n\n> **Disputed:** Codex says 30. Claude: 7.\n"}]}
@@ -119,8 +121,9 @@ def adjacent_disputes_test():
           == ["Only admins can invite.", "Only admins can invite.", "Invites expire after 7 days."]
           and flowitems.resolve(data, "disputed:rules:3")["title"] == "Invites expire after 7 days.",
           "the listing names the same claims, and a later note takes the claim nearest before it")
-    lone = {"overview": "> **Disputed:** Codex says nothing. Claude: fine.\n", "sections": []}
-    check(flowitems.resolve(lone, "disputed:overview:1")["title"] == "", "a note with no claim before it has none")
+    lone = {"sections": [{"id": "risk", "title": "Risks", "data": None,
+                          "md": "> **Disputed:** Codex says nothing. Claude: fine.\n"}]}
+    check(flowitems.resolve(lone, "disputed:risk:1")["title"] == "", "a note with no claim before it has none")
 
 
 PATCH = """@@ -38,6 +38,8 @@ export function router() {

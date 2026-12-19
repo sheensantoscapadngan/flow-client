@@ -610,7 +610,7 @@ from what the scenarios observed.
 - `states`: `scenario` is null for a state the test pass did not meet. A state is one a person or
   caller meets on a screen, a command or a response. `shows` says what they see in words ("The Orders
   page shows no list and no message"), never a bare "No output" or "Nothing".
-- `background`: `true` on a state row about something no person sees (a worker between runs). Flow
+- `"background": true` on a state row about something no person sees (a worker between runs). Flow
   leaves such a row out of the change's behaviours. Say what changed about the job as a rule instead.
 - `result` on a state row whose scenario did not pass: that scenario's `result` (`fail`, `needs-you`
   or `untestable`). Leave it out for a passing scenario. `stands_in` on a row from a staged scenario:
