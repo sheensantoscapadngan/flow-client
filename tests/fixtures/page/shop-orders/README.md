@@ -15,5 +15,13 @@ What it holds, for tests/page_test.py (the guard checks of the evidence page):
 - A failure on untouched code (X1 c3, Print) that is not about the change.
 - One code-only security finding (SEC-1).
 - 9 rules, 4 Feel waits (three of 0 ms, one of 3400 ms), 6 copy rows (FC6 rewrites known text), 12 states.
+- A full walkthrough, as bin/flow's DocBuilder writes it, for the demo card's How it's built tab: the overview,
+  story, testing steps and four chapters by area, and every part (surface, flows with their diagrams and six
+  choices, rules, underneath, feel, risk, raise). Its items added beside the ones above (J2, S2, S3, C2) are all
+  linked to tests that ran, so none adds a never-seen line; C2 is the `shop orders search` command, with its usage
+  before and after (`--page <n>`), linked to T2.
 
-Regenerate tests/../app/fixtures/record/shop-orders-page.json with `python3 tests/page_test.py --write-app-fixture`.
+- captions-answer.json: what a caption pass answered for the headline and the changed parts' names. The page the
+  app reads is built after it, as a card shows its page once the pass ran.
+
+Regenerate app/fixtures/record/shop-orders-page.json with `python3 tests/page_test.py --write-app-fixture`.

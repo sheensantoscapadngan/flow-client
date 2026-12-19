@@ -188,7 +188,7 @@ Invented: acme's shop, search your orders ten at a time.
      "kind": "http",
      "request": "GET /orders/search?q=%25",
      "status": 200,
-     "response": "{\"orders\": [{\"id\": 42, \"note\": \"50% off\"}, {\"id\": 7, \"note\": \"100% wool\"}]}"
+     "response": "{\"orders\": [{\"id\": 17, \"note\": \"50% off\"}, {\"id\": 7, \"note\": \"100% wool\"}]}"
     },
     {
      "kind": "http",
@@ -202,7 +202,7 @@ Invented: acme's shop, search your orders ten at a time.
      "id": "c1",
      "what": "a percent sign matches only orders with one",
      "result": "pass",
-     "seen": "Searching for % returned only orders 42 and 7",
+     "seen": "Searching for % returned only orders 17 and 7",
      "exchange": 0,
      "input": "%"
     },

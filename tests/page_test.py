@@ -208,6 +208,12 @@ def guards_test():
           "what the person saw is a cell with their screenshot")
     check(all(i in page["detail"] for r in rows(page) for i in r["items"]),
           "every item a row names has its detail for the pane, so a click needs no fetch")
+    c2 = page["detail"].get("C2") or {}
+    check("C2" in by_key["scenario:T2"]["items"] and c2.get("kind") == "contracts"
+          and c2["before"].startswith("usage: shop orders search <words>") and "--page" not in c2["before"]
+          and c2["after"].startswith("usage: shop orders search <words>")
+          and "--page <n>  # only when there are more than ten results" in c2["after"],
+          "a changed contract's detail is how it was called and answered, then and now (%r)" % c2)
     # 9. Reading cost (D12 proxy): the opened page costs at most half of reading the diff.
     diff_s = DIFF_LINES * 1.5
     page_s = words(page) / 200.0 * 60 + 3 * frames_shown(page)
@@ -341,14 +347,35 @@ def no_report_test():
           "no rows, no change in action, and the items and parts are never seen running (%r)" % page["counts"])
 
 
+def app_page_test():
+    """The page the app's tests and its demo card read: the fixture once its caption pass ran (captions-answer.json, the
+    plain names the pass gave the headline and the changed parts), as a card shows it."""
+    print("== after the caption pass: the page the app reads")
+    d, status = task("app")
+    asks = {}
+    build(d, status, asks)
+    answer = json.loads((FIXTURE / "captions-answer.json").read_text())
+    found = flowplain.parse_captions(answer, asks)
+    flowplain.keep_captions(d, found, {s: [flowplain.slot_key(s, a["given"]) for a in v] for s, v in asks.items()})
+    _, page = build(d, status)
+    shown = [page["headline"]["text"]] + [u["title"] for u in page["unseen"]["items"]] + [
+        p["name"] for p in page["parts"]["items"]]
+    path = re.compile(r"\w/\w|\.jsx?\b")
+    check(page["headline"]["from"] == "caption" and not any(path.search(t) for t in shown),
+          "once its caption pass ran, the page names the change and every part in plain words, never by a path (%r)"
+          % [t for t in shown if path.search(t)])
+    return page
+
+
 def main():
     try:
-        page = guards_test()
+        guards_test()
         captions_test()
         fold_pass_test()
         on_base_test()
         older_report_test()
         no_report_test()
+        page = app_page_test()
         if "--write-app-fixture" in sys.argv[1:]:
             page = dict(page, **{"from": dict(page["from"], built="2026-12-10T12:00:00")})
             APP_FIXTURE.write_text(json.dumps(page, indent=1, ensure_ascii=False) + "\n")

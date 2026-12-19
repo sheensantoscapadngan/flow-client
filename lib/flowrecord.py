@@ -61,7 +61,8 @@ THUMB_SIZE = 480
 QUOTE_MAX = 600
 CONVERSATIONS = "conversations"
 
-# The walkthrough's built behaviours: (section, list in its JSON block, question, statement, before, after).
+# The walkthrough's built behaviours: (section, list in its JSON block, question, statement, before, after); before
+# and after each name the item's field, or make it from the item (a changed contract: request and response, then and now).
 BUILT = [
     ("flows", "journeys", "behaves", lambda i: i.get("statement") or i.get("title"), "before", "after"),
     ("surface", "existing_users", "behaves", lambda i: i.get("statement") or existing_title(i.get("situation"),
@@ -70,7 +71,9 @@ BUILT = [
     ("surface", "screens", "looks", lambda i: i.get("what") or i.get("screen"), None, None),
     ("surface", "outputs", "looks", lambda i: " ".join(x for x in (i.get("kind"), i.get("name")) if x), None, "sample"),
     ("surface", "contracts", "rules",
-     lambda i: " ".join(str(x) for x in (i.get("method"), i.get("path")) if x) or i.get("kind"), None, "response"),
+     lambda i: " ".join(str(x) for x in (i.get("method"), i.get("path")) if x) or i.get("kind"),
+     lambda i: contract_text(i["before"]) if isinstance(i.get("before"), dict) else None,
+     lambda i: contract_text(i) if isinstance(i.get("before"), dict) else i.get("response")),
     ("rules", "rules", "rules", lambda i: i.get("statement"), "before", "after"),
     ("rules", "states", "rules", lambda i: "The states %s moves through" % (i.get("thing") or "it"), None, None),
     ("feel", "waits", "feels",
@@ -89,6 +92,18 @@ BUILT = [
         str(x) for x in (i.get("method"), i.get("path")) if x)), None, "what"),
     ("underneath", "also", "rules", lambda i: i.get("what") or i.get("name"), None, None),
 ]
+
+
+def contract_text(c):
+    """A contract as it is called and answers: its request, then its response (a changed contract's before has both)."""
+    return "\n\n".join(str(c[k]).strip() for k in ("request", "response") if c.get(k)) or None
+
+
+def side(item, how):
+    """A row's before or after: the item's field of that name, or what the function makes of the item."""
+    return how(item) if callable(how) else item.get(how) if how else None
+
+
 # The label a row's sentence is under (the screen, where its words show, the key or thing it is about), kept apart
 # from the sentence as the row's `where`, so the sentence reads on its own and the app shows the label as a tag. Rows
 # recorded before this say both as "<label>: <sentence>" in their statement; the app splits those when it shows them.
@@ -1041,7 +1056,7 @@ def build_behaviours(task_dir, status, walk):
             # without it is from before, whose statement is only who (the app's record.ts toBehaviour).
             who = " ".join(str(item.get("situation") or "").split()) if field == "existing_users" else ""
             add(dict({"id": str(item["id"]), "question": question, "statement": text,
-                      "before": item.get(before) if before else None, "after": item.get(after) if after else None,
+                      "before": side(item, before), "after": side(item, after),
                       "change": item.get("change"), "source": "walkthrough", "section": key, "origin": "built",
                       "anchor": next((str(item[k]) for k in ("path", "screen", "thing", "where") if item.get(k)), None),
                       "kind": field, "criteria": ids(item.get("criteria")), "_scenarios": linked, "_section": key,

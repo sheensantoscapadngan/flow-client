@@ -1,5 +1,28 @@
 {
+ "title": "Search your orders, ten at a time",
+ "subtitle": "PR #24 by teammate",
+ "url": "https://example.com/acme/shop/pull/24",
  "generated": "2026-12-10T11:10:00",
+ "kind": "review",
+ "diff": "abc",
+ "story": "Shoppers with many orders could only page back through them by date to find one. This change adds a search box to the orders page: it finds orders by a word in their note and shows the matches ten at a time, newest first, with Older and Newer to page. The page's title now reads \"Your orders\".",
+ "overview": "### At a glance\n\n**Stakes:** medium, a new public route and a changed command are hard to take back.\n\n**Client surface:** 1 new route, 1 changed command, the orders page and its title.\n\n**Platform risk:** needs attention, each search reads every note of the shop's orders, and took 3.4 s in the test shop.\n\n**Database:** no change.\n\n### What this change does\n\n- **Search your orders:** a box over the orders list finds orders by a word in their note.\n- **Ten at a time:** matches come newest first, ten a page, with Older and Newer.\n- **Signs match as typed:** a search for % or _ finds only the orders whose note has that sign.\n- **What doesn't work yet:** the last full page of results still offers Older, which opens an empty page.\n- **Renamed:** the page's title reads \"Your orders\", where it read \"Order history\".\n",
+ "overviewRaw": "### At a glance\n\n**Stakes:** medium, a new public route and a changed command are hard to take back.\n\n**Client surface:** 1 new route, 1 changed command, the orders page and its title.\n\n**Platform risk:** needs attention, each search reads every note of the shop's orders, and took 3.4 s in the test shop.\n\n**Database:** no change.\n\n### What this change does\n\n- **Search your orders:** a box over the orders list finds orders by a word in their note.\n- **Ten at a time:** matches come newest first, ten a page, with Older and Newer.\n- **Signs match as typed:** a search for % or _ finds only the orders whose note has that sign.\n- **What doesn't work yet:** the last full page of results still offers Older, which opens an empty page.\n- **Renamed:** the page's title reads \"Your orders\", where it read \"Order history\".\n",
+ "overviewCheck": {
+  "claims": 9,
+  "flagged": 0,
+  "unconfirmed": 0,
+  "disputed": 0,
+  "doubts": []
+ },
+ "testing": "1. Sign in as a shopper with more than ten orders whose note says lamp, open the orders page, search for lamp. You should see ten orders, newest first, under \"Results for lamp\".\n2. Press Older until it is gone. On the last page Older should be hidden; today it still shows on a last full page.\n3. Search for `%`. Only orders whose note has a percent sign should be listed.\n4. Run `shop orders search lamp` against a shop with more than ten lamp orders. The output should end with the command for the next page.\n",
+ "testingCheck": {
+  "claims": 4,
+  "flagged": 0,
+  "unconfirmed": 0,
+  "disputed": 0,
+  "doubts": []
+ },
  "sections": [
   {
    "id": "surface",
@@ -12,11 +35,11 @@
     "disputed": 0,
     "doubts": []
    },
-   "md": "",
-   "raw": "",
+   "md": "A search box on the orders page, one new route under it, and the command line's search now pages.\n\n### Inventory\n\n| Surface | Change | Why | Who's affected |\n|---|---|---|---|\n| Orders page, search box | New: a box over the list | find an order without paging by date | shoppers |\n| `GET /orders/search` | New: matches ten at a time, with a cursor to the next page | the page asks it for each page | the orders page and API clients |\n| `shop orders search` | Changed: takes `--page`, prints ten matches a page | the same ten-a-page as the page | scripts and support staff |\n| Orders page title | Changed: reads \"Your orders\" | matches the search box's words | shoppers, help pages that name it |\n\n### Screens\n\n**Search and page**\n\nThe orders page has a search box over the list; Enter lists the matches.\n\n![Results for lamp, newest first](test-shots/T1-2-results.png)\n\nUnder the results, Older opens the next ten and Newer comes back.\n\n![Page 1 of the mug results](test-shots/T2-1-page1.png) ![After Older: page 2 of the mug results](test-shots/T2-2-page2.png)\n\nA heading over the results names the search.\n\n![The heading reads Results for lamp](test-shots/T1-2-results.png)\n\n### API and other contracts\n\n**New: `GET /orders/search`**\n\n```http\nGET /orders/search?q=lamp\n\n# Response 200\n{\"orders\": [{\"id\": 42, \"placed\": \"2026-12-08\"}, \"...nine more...\"], \"next\": \"c2\"}\n```\n\nWho can call it: a signed-in shopper, for their own shop's orders.\n\n| | New: search | Sibling: the orders list |\n|---|---|---|\n| Route | `GET /orders/search` | `GET /orders` |\n| Answer | `{orders, next}` | `{orders, next}` |\n| Takes | `q` and `cursor` | `cursor` |\n\n**Changed: `shop orders search`**\n\n**Before:**\n\n```text\nusage: shop orders search <words> [--shop <id>] [--status open|shipped|cancelled] [--since <date>] [--json]\n```\n\n**After:**\n\n```text\nusage: shop orders search <words> [--shop <id>] [--status open|shipped|cancelled] [--since <date>] [--json] --page <n>  # only when there are more than ten results\n```\n\n### What changes for existing users\n\n| Situation | Before | After |\n|---|---|---|\n| A shopper who pages without searching | orders by date | orders by date |\n",
+   "raw": "A search box on the orders page, one new route under it, and the command line's search now pages.\n\n### Inventory\n\n| Surface | Change | Why | Who's affected |\n|---|---|---|---|\n| Orders page, search box | New: a box over the list | find an order without paging by date | shoppers |\n| `GET /orders/search` | New: matches ten at a time, with a cursor to the next page | the page asks it for each page | the orders page and API clients |\n| `shop orders search` | Changed: takes `--page`, prints ten matches a page | the same ten-a-page as the page | scripts and support staff |\n| Orders page title | Changed: reads \"Your orders\" | matches the search box's words | shoppers, help pages that name it |\n\n### Screens\n\n**Search and page**\n\nThe orders page has a search box over the list; Enter lists the matches.\n\n![Results for lamp, newest first](test-shots/T1-2-results.png)\n\nUnder the results, Older opens the next ten and Newer comes back.\n\n![Page 1 of the mug results](test-shots/T2-1-page1.png) ![After Older: page 2 of the mug results](test-shots/T2-2-page2.png)\n\nA heading over the results names the search.\n\n![The heading reads Results for lamp](test-shots/T1-2-results.png)\n\n### API and other contracts\n\n**New: `GET /orders/search`**\n\n```http\nGET /orders/search?q=lamp\n\n# Response 200\n{\"orders\": [{\"id\": 42, \"placed\": \"2026-12-08\"}, \"...nine more...\"], \"next\": \"c2\"}\n```\n\nWho can call it: a signed-in shopper, for their own shop's orders.\n\n| | New: search | Sibling: the orders list |\n|---|---|---|\n| Route | `GET /orders/search` | `GET /orders` |\n| Answer | `{orders, next}` | `{orders, next}` |\n| Takes | `q` and `cursor` | `cursor` |\n\n**Changed: `shop orders search`**\n\n**Before:**\n\n```text\nusage: shop orders search <words> [--shop <id>] [--status open|shipped|cancelled] [--since <date>] [--json]\n```\n\n**After:**\n\n```text\nusage: shop orders search <words> [--shop <id>] [--status open|shipped|cancelled] [--since <date>] [--json] --page <n>  # only when there are more than ten results\n```\n\n### What changes for existing users\n\n| Situation | Before | After |\n|---|---|---|\n| A shopper who pages without searching | orders by date | orders by date |\n\n```json\n{\"part\": \"surface\", \"summary\": \"A search box on the orders page, 1 new route and 1 changed command\", \"screens\": [{\"id\": \"S1\", \"journey\": \"J1\", \"screen\": \"Orders page\", \"change\": \"changed\", \"what\": \"The orders page has a search box over the list\", \"states\": [\"default\", \"empty\"], \"criteria\": [], \"shots\": [{\"shot\": \"test-shots/T1-2-results.png\", \"caption\": \"Results for lamp\", \"state\": \"after\"}]}, {\"id\": \"S2\", \"journey\": \"J1\", \"screen\": \"Pager\", \"change\": \"new\", \"what\": \"Older and Newer under the results page through them ten at a time\", \"states\": [\"default\", \"after\"], \"criteria\": [], \"scenarios\": [\"T2\"], \"shots\": [{\"shot\": \"test-shots/T2-1-page1.png\", \"caption\": \"Page 1 of the mug results\", \"state\": \"default\"}, {\"shot\": \"test-shots/T2-2-page2.png\", \"caption\": \"After Older: page 2 of the mug results\", \"state\": \"after\"}]}, {\"id\": \"S3\", \"journey\": \"J1\", \"screen\": \"Results heading\", \"change\": \"new\", \"what\": \"A heading over the results names the search\", \"states\": [\"default\"], \"criteria\": [], \"scenarios\": [\"T1\"], \"shots\": [{\"shot\": \"test-shots/T1-2-results.png\", \"caption\": \"The heading reads Results for lamp\", \"state\": \"default\"}]}], \"contracts\": [{\"id\": \"C1\", \"kind\": \"http\", \"change\": \"new\", \"method\": \"GET\", \"path\": \"/orders/search\", \"request\": \"q, cursor\", \"response\": \"{orders, next}\", \"errors\": [], \"who\": \"a shopper\", \"fields_by_role\": [], \"sibling\": {\"name\": \"GET /orders\", \"shape\": \"{orders, next}\", \"differences\": [\"takes q\"]}, \"scenarios\": [\"T6\"]}, {\"id\": \"C2\", \"kind\": \"cli\", \"change\": \"changed\", \"method\": null, \"path\": \"shop orders search\", \"request\": \"usage: shop orders search <words> [--shop <id>] [--status open|shipped|cancelled] [--since <date>] [--json] --page <n>  # only when there are more than ten results\", \"response\": \"#42  2026-12-08  open\\n#41  2026-12-07  shipped\\n... eight more\\nPage 1 of 2. Next: shop orders search lamp --page 2\", \"errors\": [{\"status\": \"exit 1\", \"when\": \"the shop id names no shop\"}], \"who\": \"anyone with the shop's command-line token\", \"fields_by_role\": [], \"sibling\": {\"name\": \"shop orders list\", \"shape\": \"shop orders list [--shop <id>] [--json] --page <n>\", \"differences\": [\"takes the words to search for\", \"takes --page only when there are more than ten results; the list always pages\"]}, \"criteria\": [], \"scenarios\": [\"T2\"], \"before\": {\"request\": \"usage: shop orders search <words> [--shop <id>] [--status open|shipped|cancelled] [--since <date>] [--json]\", \"response\": \"#42  2026-12-08  open\\n#41  2026-12-07  shipped\\n... all 20 matches in one list\", \"errors\": [{\"status\": \"exit 1\", \"when\": \"the shop id names no shop\"}]}}], \"existing_users\": [{\"id\": \"U1\", \"situation\": \"A shopper who pages without searching\", \"statement\": \"A shopper who pages without searching: still sees orders by date\", \"before\": \"orders by date\", \"after\": \"orders by date\", \"criteria\": [], \"scenarios\": [\"X2\"]}], \"outputs\": [], \"inventory\": [{\"id\": \"I1\", \"surface\": \"Orders page, search box\", \"kind\": \"screen\", \"change\": \"new\", \"what\": \"A box over the list\", \"why\": \"find an order without paging by date\", \"who\": \"shoppers\", \"public\": false}, {\"id\": \"I2\", \"surface\": \"GET /orders/search\", \"kind\": \"endpoint\", \"change\": \"new\", \"what\": \"Matches ten at a time, with a cursor to the next page\", \"why\": \"the page asks it for each page\", \"who\": \"the orders page and API clients\", \"public\": true}, {\"id\": \"I3\", \"surface\": \"shop orders search\", \"kind\": \"cli\", \"change\": \"changed\", \"what\": \"Takes --page and prints ten matches a page\", \"why\": \"the same ten-a-page as the page\", \"who\": \"scripts and support staff\", \"public\": true}, {\"id\": \"I4\", \"surface\": \"Orders page title\", \"kind\": \"screen\", \"change\": \"changed\", \"what\": \"Reads \\\"Your orders\\\"\", \"why\": \"matches the search box's words\", \"who\": \"shoppers, help pages that name it\", \"public\": false}]}\n```\n",
    "data": {
     "part": "surface",
-    "summary": "A search box on the orders page",
+    "summary": "A search box on the orders page, 1 new route and 1 changed command",
     "screens": [
      {
       "id": "S1",
@@ -34,6 +57,54 @@
         "shot": "test-shots/T1-2-results.png",
         "caption": "Results for lamp",
         "state": "after"
+       }
+      ]
+     },
+     {
+      "id": "S2",
+      "journey": "J1",
+      "screen": "Pager",
+      "change": "new",
+      "what": "Older and Newer under the results page through them ten at a time",
+      "states": [
+       "default",
+       "after"
+      ],
+      "criteria": [],
+      "scenarios": [
+       "T2"
+      ],
+      "shots": [
+       {
+        "shot": "test-shots/T2-1-page1.png",
+        "caption": "Page 1 of the mug results",
+        "state": "default"
+       },
+       {
+        "shot": "test-shots/T2-2-page2.png",
+        "caption": "After Older: page 2 of the mug results",
+        "state": "after"
+       }
+      ]
+     },
+     {
+      "id": "S3",
+      "journey": "J1",
+      "screen": "Results heading",
+      "change": "new",
+      "what": "A heading over the results names the search",
+      "states": [
+       "default"
+      ],
+      "criteria": [],
+      "scenarios": [
+       "T1"
+      ],
+      "shots": [
+       {
+        "shot": "test-shots/T1-2-results.png",
+        "caption": "The heading reads Results for lamp",
+        "state": "default"
        }
       ]
      }
@@ -60,6 +131,45 @@
       "scenarios": [
        "T6"
       ]
+     },
+     {
+      "id": "C2",
+      "kind": "cli",
+      "change": "changed",
+      "method": null,
+      "path": "shop orders search",
+      "request": "usage: shop orders search <words> [--shop <id>] [--status open|shipped|cancelled] [--since <date>] [--json] --page <n>  # only when there are more than ten results",
+      "response": "#42  2026-12-08  open\n#41  2026-12-07  shipped\n... eight more\nPage 1 of 2. Next: shop orders search lamp --page 2",
+      "errors": [
+       {
+        "status": "exit 1",
+        "when": "the shop id names no shop"
+       }
+      ],
+      "who": "anyone with the shop's command-line token",
+      "fields_by_role": [],
+      "sibling": {
+       "name": "shop orders list",
+       "shape": "shop orders list [--shop <id>] [--json] --page <n>",
+       "differences": [
+        "takes the words to search for",
+        "takes --page only when there are more than ten results; the list always pages"
+       ]
+      },
+      "criteria": [],
+      "scenarios": [
+       "T2"
+      ],
+      "before": {
+       "request": "usage: shop orders search <words> [--shop <id>] [--status open|shipped|cancelled] [--since <date>] [--json]",
+       "response": "#42  2026-12-08  open\n#41  2026-12-07  shipped\n... all 20 matches in one list",
+       "errors": [
+        {
+         "status": "exit 1",
+         "when": "the shop id names no shop"
+        }
+       ]
+      }
      }
     ],
     "existing_users": [
@@ -75,7 +185,49 @@
       ]
      }
     ],
-    "outputs": []
+    "outputs": [],
+    "inventory": [
+     {
+      "id": "I1",
+      "surface": "Orders page, search box",
+      "kind": "screen",
+      "change": "new",
+      "what": "A box over the list",
+      "why": "find an order without paging by date",
+      "who": "shoppers",
+      "public": false
+     },
+     {
+      "id": "I2",
+      "surface": "GET /orders/search",
+      "kind": "endpoint",
+      "change": "new",
+      "what": "Matches ten at a time, with a cursor to the next page",
+      "why": "the page asks it for each page",
+      "who": "the orders page and API clients",
+      "public": true
+     },
+     {
+      "id": "I3",
+      "surface": "shop orders search",
+      "kind": "cli",
+      "change": "changed",
+      "what": "Takes --page and prints ten matches a page",
+      "why": "the same ten-a-page as the page",
+      "who": "scripts and support staff",
+      "public": true
+     },
+     {
+      "id": "I4",
+      "surface": "Orders page title",
+      "kind": "screen",
+      "change": "changed",
+      "what": "Reads \"Your orders\"",
+      "why": "matches the search box's words",
+      "who": "shoppers, help pages that name it",
+      "public": false
+     }
+    ]
    }
   },
   {
@@ -89,8 +241,8 @@
     "disputed": 0,
     "doubts": []
    },
-   "md": "",
-   "raw": "",
+   "md": "### 1. Search and page\n\n```mermaid\nsequenceDiagram\n  autonumber\n  actor Shopper\n  participant Page as Orders page\n  participant API as Search route (new)\n  participant Query as Order search (new)\n  participant DB as Orders table\n  Shopper->>Page: types lamp and presses Enter\n  Page->>API: asks for the first page of matches\n  API->>API: checks the shopper is signed in and takes the shop id\n  API->>Query: searches the notes for lamp\n  Query->>DB: reads the ten newest matches after the cursor\n  Query-->>API: ten orders, and a cursor whenever the page is full\n  API-->>Page: the orders and the cursor\n  Page-->>Shopper: Results for lamp, ten orders, and Older\n```\n\n- The page asks again for each page, sending the cursor it was given: nothing is kept between pages.\n- **Fault:** a full page always gets a cursor, so the last full page still offers Older, which opens an empty page (`src/orders/search.js:88-92`). The paging tests saw it fail.\n\n### 2. Paging with a cursor\n\n```mermaid\nflowchart LR\n  P1[Page 1: ten newest] -->|1. Older sends the cursor| Q[Order search]:::new\n  Q -->|2. ten orders placed before the cursor| P2[Page 2]\n  P2 -->|3. Newer goes back| P1\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\n- The cursor is the last order's date and id, so an order placed while someone pages does not push the next page along by one.\n\n### 3. A search for a sign\n\n```mermaid\nflowchart LR\n  T[Typed words] -->|1. % and _ escaped| E[Escaped pattern]:::new\n  E -->|2. contains-match on the note| DB[(Orders table)]\n  DB -->|3. only notes with that sign| R[Results]\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\n### 4. What the results say\n\n```mermaid\nflowchart TD\n  S[Search answered] --> M{Any match?}\n  M -->|yes| H[Heading: Results for the search, shown as typed]:::new\n  M -->|no| N[Empty state: No orders match]:::new\n  H --> L[Ten orders and the pager]:::new\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\n- No test reached the empty state: it is read in the code only (`src/orders/OrdersPage.jsx:91-99`).\n\n### Decisions\n\n| Choice | Instead of | Why | Precedent |\n|---|---|---|---|\n| Page with a cursor: the last order's date and id | page numbers with an offset | a new order arriving while someone pages would show an order twice | the orders list without a search |\n| Ten a page, fixed | a page size the caller chooses | keeps each search one small query, and the list already shows ten | the orders list without a search |\n| Escape % and _, then a contains-match on the note | full-text search | a note search needs only \"contains\"; no new index or service | **new pattern** |\n| Show the search in the heading as text | putting it into the page as markup | typed markup would run on the page | the order details page's note |\n| Fetch the next page only when Older is pressed | load more as the list scrolls | the page stays as quick as the list it replaces | the orders list without a search |\n| Take the shop from the request's shop id | from the signed-in shopper's session | the orders list route reads it the same way | **exception to the pattern**: the order details route uses the session |\n",
+   "raw": "### 1. Search and page\n\n```mermaid\nsequenceDiagram\n  autonumber\n  actor Shopper\n  participant Page as Orders page\n  participant API as Search route (new)\n  participant Query as Order search (new)\n  participant DB as Orders table\n  Shopper->>Page: types lamp and presses Enter\n  Page->>API: asks for the first page of matches\n  API->>API: checks the shopper is signed in and takes the shop id\n  API->>Query: searches the notes for lamp\n  Query->>DB: reads the ten newest matches after the cursor\n  Query-->>API: ten orders, and a cursor whenever the page is full\n  API-->>Page: the orders and the cursor\n  Page-->>Shopper: Results for lamp, ten orders, and Older\n```\n\n- The page asks again for each page, sending the cursor it was given: nothing is kept between pages.\n- **Fault:** a full page always gets a cursor, so the last full page still offers Older, which opens an empty page (`src/orders/search.js:88-92`). The paging tests saw it fail.\n\n### 2. Paging with a cursor\n\n```mermaid\nflowchart LR\n  P1[Page 1: ten newest] -->|1. Older sends the cursor| Q[Order search]:::new\n  Q -->|2. ten orders placed before the cursor| P2[Page 2]\n  P2 -->|3. Newer goes back| P1\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\n- The cursor is the last order's date and id, so an order placed while someone pages does not push the next page along by one.\n\n### 3. A search for a sign\n\n```mermaid\nflowchart LR\n  T[Typed words] -->|1. % and _ escaped| E[Escaped pattern]:::new\n  E -->|2. contains-match on the note| DB[(Orders table)]\n  DB -->|3. only notes with that sign| R[Results]\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\n### 4. What the results say\n\n```mermaid\nflowchart TD\n  S[Search answered] --> M{Any match?}\n  M -->|yes| H[Heading: Results for the search, shown as typed]:::new\n  M -->|no| N[Empty state: No orders match]:::new\n  H --> L[Ten orders and the pager]:::new\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\n- No test reached the empty state: it is read in the code only (`src/orders/OrdersPage.jsx:91-99`).\n\n### Decisions\n\n| Choice | Instead of | Why | Precedent |\n|---|---|---|---|\n| Page with a cursor: the last order's date and id | page numbers with an offset | a new order arriving while someone pages would show an order twice | the orders list without a search |\n| Ten a page, fixed | a page size the caller chooses | keeps each search one small query, and the list already shows ten | the orders list without a search |\n| Escape % and _, then a contains-match on the note | full-text search | a note search needs only \"contains\"; no new index or service | **new pattern** |\n| Show the search in the heading as text | putting it into the page as markup | typed markup would run on the page | the order details page's note |\n| Fetch the next page only when Older is pressed | load more as the list scrolls | the page stays as quick as the list it replaces | the orders list without a search |\n| Take the shop from the request's shop id | from the signed-in shopper's session | the orders list route reads it the same way | **exception to the pattern**: the order details route uses the session |\n\n```json\n{\"part\": \"flows\", \"journeys\": [{\"id\": \"J1\", \"title\": \"Search and page\", \"statement\": \"A shopper searches their orders and pages through the results\", \"before\": null, \"after\": \"ten matches a page, newest first\", \"criteria\": [], \"scenarios\": [\"T1\", \"T2\"]}, {\"id\": \"J2\", \"title\": \"A search for a sign\", \"statement\": \"A shopper who searches for a percent sign or an underscore gets only the orders whose note has that sign\", \"before\": null, \"after\": \"the sign matches itself, not any text\", \"criteria\": [], \"scenarios\": [\"T5\"]}], \"decisions\": [{\"id\": \"DC1\", \"choice\": \"Page with a cursor: the last order's date and id\", \"instead_of\": \"page numbers with an offset\", \"why\": \"a new order arriving while someone pages would show an order twice\", \"precedent\": \"the orders list without a search\", \"about\": [\"J1\"], \"code\": [\"src/orders/search.js:86-96\"], \"precedent_code\": []}, {\"id\": \"DC2\", \"choice\": \"Ten a page, fixed\", \"instead_of\": \"a page size the caller chooses\", \"why\": \"keeps each search one small query, and the list already shows ten\", \"precedent\": \"the orders list without a search\", \"about\": [\"J1\"], \"code\": [\"src/orders/search.js:84\"], \"precedent_code\": []}, {\"id\": \"DC3\", \"choice\": \"Escape % and _, then a contains-match on the note\", \"instead_of\": \"full-text search\", \"why\": \"a note search needs only \\\"contains\\\"; no new index or service\", \"precedent\": \"**new pattern**\", \"about\": [\"J2\"], \"code\": [\"src/orders/search.js:40-52\"], \"precedent_code\": []}, {\"id\": \"DC4\", \"choice\": \"Show the search in the heading as text\", \"instead_of\": \"putting it into the page as markup\", \"why\": \"typed markup would run on the page\", \"precedent\": \"the order details page's note\", \"about\": [\"J1\"], \"code\": [\"src/orders/Heading.jsx:12\"], \"precedent_code\": []}, {\"id\": \"DC5\", \"choice\": \"Fetch the next page only when Older is pressed\", \"instead_of\": \"load more as the list scrolls\", \"why\": \"the page stays as quick as the list it replaces\", \"precedent\": \"the orders list without a search\", \"about\": [\"J1\"], \"code\": [\"src/orders/OrdersPage.jsx:61-90\"], \"precedent_code\": []}, {\"id\": \"DC6\", \"choice\": \"Take the shop from the request's shop id\", \"instead_of\": \"from the signed-in shopper's session\", \"why\": \"the orders list route reads it the same way\", \"precedent\": \"**exception to the pattern**: the order details route uses the session\", \"about\": [\"J1\"], \"code\": [\"src/api/orders.js:28-31\"], \"precedent_code\": []}]}\n```\n",
    "data": {
     "part": "flows",
     "journeys": [
@@ -105,9 +257,105 @@
        "T1",
        "T2"
       ]
+     },
+     {
+      "id": "J2",
+      "title": "A search for a sign",
+      "statement": "A shopper who searches for a percent sign or an underscore gets only the orders whose note has that sign",
+      "before": null,
+      "after": "the sign matches itself, not any text",
+      "criteria": [],
+      "scenarios": [
+       "T5"
+      ]
      }
     ],
-    "decisions": []
+    "decisions": [
+     {
+      "id": "DC1",
+      "choice": "Page with a cursor: the last order's date and id",
+      "instead_of": "page numbers with an offset",
+      "why": "a new order arriving while someone pages would show an order twice",
+      "precedent": "the orders list without a search",
+      "about": [
+       "J1"
+      ],
+      "code": [
+       "src/orders/search.js:86-96"
+      ],
+      "precedent_code": []
+     },
+     {
+      "id": "DC2",
+      "choice": "Ten a page, fixed",
+      "instead_of": "a page size the caller chooses",
+      "why": "keeps each search one small query, and the list already shows ten",
+      "precedent": "the orders list without a search",
+      "about": [
+       "J1"
+      ],
+      "code": [
+       "src/orders/search.js:84"
+      ],
+      "precedent_code": []
+     },
+     {
+      "id": "DC3",
+      "choice": "Escape % and _, then a contains-match on the note",
+      "instead_of": "full-text search",
+      "why": "a note search needs only \"contains\"; no new index or service",
+      "precedent": "**new pattern**",
+      "about": [
+       "J2"
+      ],
+      "code": [
+       "src/orders/search.js:40-52"
+      ],
+      "precedent_code": []
+     },
+     {
+      "id": "DC4",
+      "choice": "Show the search in the heading as text",
+      "instead_of": "putting it into the page as markup",
+      "why": "typed markup would run on the page",
+      "precedent": "the order details page's note",
+      "about": [
+       "J1"
+      ],
+      "code": [
+       "src/orders/Heading.jsx:12"
+      ],
+      "precedent_code": []
+     },
+     {
+      "id": "DC5",
+      "choice": "Fetch the next page only when Older is pressed",
+      "instead_of": "load more as the list scrolls",
+      "why": "the page stays as quick as the list it replaces",
+      "precedent": "the orders list without a search",
+      "about": [
+       "J1"
+      ],
+      "code": [
+       "src/orders/OrdersPage.jsx:61-90"
+      ],
+      "precedent_code": []
+     },
+     {
+      "id": "DC6",
+      "choice": "Take the shop from the request's shop id",
+      "instead_of": "from the signed-in shopper's session",
+      "why": "the orders list route reads it the same way",
+      "precedent": "**exception to the pattern**: the order details route uses the session",
+      "about": [
+       "J1"
+      ],
+      "code": [
+       "src/api/orders.js:28-31"
+      ],
+      "precedent_code": []
+     }
+    ]
    }
   },
   {
@@ -121,8 +369,8 @@
     "disputed": 0,
     "doubts": []
    },
-   "md": "",
-   "raw": "",
+   "md": "### Who can do what\n\n| Action | Signed-in shopper | Signed out |\n|---|---|---|\n| Search orders | Their own shop's | No: asked to sign in |\n\n### Limits\n\n- A page of results holds at most ten orders, newest first.\n- **Fault:** someone on the last full page of results still sees Older, which opens an empty page (`src/orders/search.js:90`).\n- **Fault:** a search of one letter loads every order before it shows any (`src/orders/OrdersPage.jsx:30`).\n\n### Validation\n\n- A search for % or _ matches only orders whose note has that sign.\n- The results heading shows typed markup as text.\n- A search of only spaces lists every order.\n",
+   "raw": "### Who can do what\n\n| Action | Signed-in shopper | Signed out |\n|---|---|---|\n| Search orders | Their own shop's | No: asked to sign in |\n\n### Limits\n\n- A page of results holds at most ten orders, newest first.\n- **Fault:** someone on the last full page of results still sees Older, which opens an empty page (`src/orders/search.js:90`).\n- **Fault:** a search of one letter loads every order before it shows any (`src/orders/OrdersPage.jsx:30`).\n\n### Validation\n\n- A search for % or _ matches only orders whose note has that sign.\n- The results heading shows typed markup as text.\n- A search of only spaces lists every order.\n\n```json\n{\"part\": \"rules\", \"summary\": \"9 rules\", \"rules\": [{\"id\": \"R1\", \"kind\": \"limit\", \"change\": \"new\", \"statement\": \"Someone on the last full page of results still sees Older\", \"before\": null, \"after\": \"Older shows on the last full page\", \"evidence\": {\"scenarios\": [\"T3\"], \"refs\": [\"src/orders/search.js:90\"]}, \"fault\": true}, {\"id\": \"R2\", \"kind\": \"validation\", \"change\": \"changed\", \"statement\": \"The results heading shows typed markup as text\", \"before\": \"markup ran\", \"after\": \"shown as typed\", \"evidence\": {\"scenarios\": [\"T4\"], \"refs\": [\"src/orders/Heading.jsx:12\"]}}, {\"id\": \"R3\", \"kind\": \"validation\", \"change\": \"new\", \"statement\": \"A search for a percent sign matches only orders with one\", \"before\": null, \"after\": \"only those orders\", \"evidence\": {\"scenarios\": [\"T5\"], \"refs\": [\"src/orders/search.js:44\"]}}, {\"id\": \"R4\", \"kind\": \"validation\", \"change\": \"new\", \"statement\": \"A search for an underscore matches only orders with one\", \"before\": null, \"after\": \"only those orders\", \"evidence\": {\"scenarios\": [\"T5\"], \"refs\": [\"src/orders/search.js:45\"]}}, {\"id\": \"R5\", \"kind\": \"default\", \"change\": \"new\", \"statement\": \"Results come newest first\", \"before\": null, \"after\": \"newest first\", \"evidence\": {\"scenarios\": [\"T2\"], \"refs\": [\"src/orders/search.js:96\"]}}, {\"id\": \"R6\", \"kind\": \"limit\", \"change\": \"new\", \"statement\": \"A page of results holds at most ten orders\", \"before\": null, \"after\": \"ten a page\", \"evidence\": {\"scenarios\": [\"T2\"], \"refs\": [\"src/orders/search.js:84\"]}}, {\"id\": \"R7\", \"kind\": \"permission\", \"change\": \"new\", \"statement\": \"Only a signed-in shopper can search, and only their own orders\", \"before\": null, \"after\": \"their own orders\", \"evidence\": {\"scenarios\": [], \"refs\": [\"src/api/orders.js:28\"]}}, {\"id\": \"R8\", \"kind\": \"validation\", \"change\": \"new\", \"statement\": \"A search of only spaces lists every order\", \"before\": null, \"after\": \"every order\", \"evidence\": {\"scenarios\": [], \"refs\": [\"src/orders/search.js:81\"]}}, {\"id\": \"R9\", \"kind\": \"limit\", \"change\": \"new\", \"statement\": \"A search of one letter loads every order before it shows any\", \"before\": null, \"after\": \"every order loads first\", \"evidence\": {\"scenarios\": [], \"refs\": [\"src/orders/OrdersPage.jsx:30\"]}, \"fault\": true}], \"permissions\": {\"roles\": [\"Signed-in shopper\", \"Signed out\"], \"rows\": [{\"action\": \"Search orders\", \"cells\": {\"Signed-in shopper\": \"their own shop's\", \"Signed out\": \"no\"}}]}, \"states\": []}\n```\n",
    "data": {
     "part": "rules",
     "summary": "9 rules",
@@ -268,8 +516,57 @@
       "fault": true
      }
     ],
-    "permissions": null,
+    "permissions": {
+     "roles": [
+      "Signed-in shopper",
+      "Signed out"
+     ],
+     "rows": [
+      {
+       "action": "Search orders",
+       "cells": {
+        "Signed-in shopper": "their own shop's",
+        "Signed out": "no"
+       }
+      }
+     ]
+    },
     "states": []
+   }
+  },
+  {
+   "id": "underneath",
+   "title": "What changed underneath",
+   "written": "2026-12-10T09:30:00",
+   "check": {
+    "claims": 3,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0,
+    "doubts": []
+   },
+   "md": "### Database\n\nNo database change.\n\n### API routes\n\n| Change | Route | What changes | Nearest route |\n|---|---|---|---|\n| New | `GET /orders/search` | matches for `q`, ten at a time, with `next`; the shape is in the contract above | `GET /orders` |\n\n### Also underneath\n\nNo config, permission, job, outside service or dependency change.\n",
+   "raw": "### Database\n\nNo database change.\n\n### API routes\n\n| Change | Route | What changes | Nearest route |\n|---|---|---|---|\n| New | `GET /orders/search` | matches for `q`, ten at a time, with `next`; the shape is in the contract above | `GET /orders` |\n\n### Also underneath\n\nNo config, permission, job, outside service or dependency change.\n\n```json\n{\"part\": \"underneath\", \"summary\": \"No database change; 1 new route\", \"schema\": [], \"migrations\": [], \"backfills\": [], \"json_keys\": [], \"routes\": [{\"id\": \"P1\", \"method\": \"GET\", \"path\": \"/orders/search\", \"change\": \"new\", \"what\": \"matches for q, ten at a time, with a cursor to the next page\", \"contract\": \"C1\", \"sibling\": \"GET /orders\", \"criteria\": []}], \"also\": []}\n```\n",
+   "data": {
+    "part": "underneath",
+    "summary": "No database change; 1 new route",
+    "schema": [],
+    "migrations": [],
+    "backfills": [],
+    "json_keys": [],
+    "routes": [
+     {
+      "id": "P1",
+      "method": "GET",
+      "path": "/orders/search",
+      "change": "new",
+      "what": "matches for q, ten at a time, with a cursor to the next page",
+      "contract": "C1",
+      "sibling": "GET /orders",
+      "criteria": []
+     }
+    ],
+    "also": []
    }
   },
   {
@@ -283,8 +580,8 @@
     "disputed": 0,
     "doubts": []
    },
-   "md": "",
-   "raw": "",
+   "md": "The page answers at once, except the search itself: 3.4 s with a spinner over the list, in a test shop of a few hundred orders. Paging to the next ten is quick.\n\n| Step | Time | What it shows |\n|---|---|---|\n| Run the search | 3.4 s | a spinner, then the results |\n| Open page 2 | under a second | the next ten |\n\nThe page's title now reads \"Your orders\", where it read \"Order history\".\n",
+   "raw": "The page answers at once, except the search itself: 3.4 s with a spinner over the list, in a test shop of a few hundred orders. Paging to the next ten is quick.\n\n| Step | Time | What it shows |\n|---|---|---|\n| Run the search | 3.4 s | a spinner, then the results |\n| Open page 2 | under a second | the next ten |\n\nThe page's title now reads \"Your orders\", where it read \"Order history\".\n\n```json\n{\"part\": \"feel\", \"summary\": \"Quick, except the search itself\", \"waits\": [{\"id\": \"FW1\", \"step\": \"Open the orders page\", \"ms\": 0, \"shows\": \"the list\", \"scenario\": \"T1\", \"slow\": false}, {\"id\": \"FW2\", \"step\": \"Type a search\", \"ms\": 0, \"shows\": \"the typed word\", \"scenario\": \"T1\", \"slow\": false}, {\"id\": \"FW3\", \"step\": \"Open page 2\", \"ms\": 0, \"shows\": \"the next ten\", \"scenario\": \"T2\", \"slow\": false}, {\"id\": \"FW4\", \"step\": \"Run the search\", \"ms\": 3400, \"shows\": \"a spinner, then the results\", \"scenario\": \"T1\", \"slow\": true}], \"states\": [{\"id\": \"FS1\", \"state\": \"default\", \"where\": \"Orders page\", \"shows\": \"the latest orders\", \"scenario\": \"T1\", \"criteria\": []}, {\"id\": \"FS2\", \"state\": \"loading\", \"where\": \"Orders page\", \"shows\": \"a spinner over the list\", \"scenario\": \"T1\", \"criteria\": []}, {\"id\": \"FS3\", \"state\": \"after\", \"where\": \"Orders page\", \"shows\": \"the matching orders\", \"scenario\": \"T1\", \"criteria\": []}, {\"id\": \"FS4\", \"state\": \"empty\", \"where\": \"Orders page\", \"shows\": \"No orders match\", \"scenario\": null, \"criteria\": []}, {\"id\": \"FS5\", \"state\": \"error\", \"where\": \"Orders page\", \"shows\": \"Search failed, try again\", \"scenario\": null, \"criteria\": []}, {\"id\": \"FS6\", \"state\": \"default\", \"where\": \"Results heading\", \"shows\": \"Results for lamp\", \"scenario\": \"T3\", \"criteria\": []}, {\"id\": \"FS7\", \"state\": \"after\", \"where\": \"Page 2\", \"shows\": \"the next ten\", \"scenario\": \"T2\", \"criteria\": []}, {\"id\": \"FS8\", \"state\": \"empty\", \"where\": \"Page 3\", \"shows\": \"No orders\", \"scenario\": \"T4\", \"criteria\": []}, {\"id\": \"FS9\", \"state\": \"default\", \"where\": \"Order details\", \"shows\": \"items and total\", \"scenario\": \"X1\", \"criteria\": []}, {\"id\": \"FS10\", \"state\": \"loading\", \"where\": \"Order details\", \"shows\": \"a spinner\", \"scenario\": \"X1\", \"criteria\": []}, {\"id\": \"FS11\", \"state\": \"no permission\", \"where\": \"Orders page\", \"shows\": \"Sign in to search\", \"scenario\": null, \"criteria\": []}, {\"id\": \"FS12\", \"state\": \"after\", \"where\": \"Orders list without a search\", \"shows\": \"orders by date\", \"scenario\": \"X2\", \"criteria\": []}], \"copy\": [{\"id\": \"FC1\", \"where\": \"Search box\", \"text\": \"Search your orders\", \"scenarios\": [\"T1\"]}, {\"id\": \"FC2\", \"where\": \"Results heading\", \"text\": \"Results for lamp\", \"scenarios\": [\"T3\"]}, {\"id\": \"FC3\", \"where\": \"No matches\", \"text\": \"No orders match\"}, {\"id\": \"FC4\", \"where\": \"Pager\", \"text\": \"Older\", \"scenarios\": [\"T2\"]}, {\"id\": \"FC5\", \"where\": \"Pager\", \"text\": \"Newer\", \"scenarios\": [\"T2\"]}, {\"id\": \"FC6\", \"where\": \"Orders page title\", \"text\": \"Your orders\", \"before\": \"Order history\", \"scenarios\": [\"T1\"]}]}\n```\n",
    "data": {
     "part": "feel",
     "summary": "Quick, except the search itself",
@@ -469,6 +766,158 @@
      }
     ]
    }
+  },
+  {
+   "id": "risk",
+   "title": "Risks",
+   "written": "2026-12-10T11:10:00",
+   "check": {
+    "claims": 4,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0,
+    "doubts": []
+   },
+   "md": "### Needs a decision\n\n| Risk | Level | What happens |\n|---|---|---|\n| Search slows down as a shop's order count grows: no index covers the notes | Needs attention | A contains-match uses no index: the search took 3.4 s in a test shop of a few hundred orders, and grows with the shop. |\n\n<details>\n<summary>Details: everything else checked</summary>\n\n### Breaking other parts\n\n| Risk | Answer | Evidence | If it goes wrong |\n|---|---|---|---|\n| The orders list without a search | None: it keeps its own route | `src/api/orders.js:25` | roll back |\n| Scripts that run the search command | Low: they now get ten matches and the command for the next page | `src/api/orders.js:40` | add `--page` to the script |\n\n</details>\n\n### What nothing checks\n\n- The empty state: no test searched for a word no order has.\n",
+   "raw": "### Needs a decision\n\n| Risk | Level | What happens |\n|---|---|---|\n| Search slows down as a shop's order count grows: no index covers the notes | Needs attention | A contains-match uses no index: the search took 3.4 s in a test shop of a few hundred orders, and grows with the shop. |\n\n<details>\n<summary>Details: everything else checked</summary>\n\n### Breaking other parts\n\n| Risk | Answer | Evidence | If it goes wrong |\n|---|---|---|---|\n| The orders list without a search | None: it keeps its own route | `src/api/orders.js:25` | roll back |\n| Scripts that run the search command | Low: they now get ten matches and the command for the next page | `src/api/orders.js:40` | add `--page` to the script |\n\n</details>\n\n### What nothing checks\n\n- The empty state: no test searched for a word no order has.\n\n```json\n{\"part\": \"risk\", \"decide\": [{\"id\": \"RK1\", \"risk\": \"Search slows down as a shop's order count grows: no index covers the notes\", \"level\": \"Needs attention\", \"what\": \"A contains-match uses no index: the search took 3.4 s in a test shop of a few hundred orders, and grows with the shop.\", \"since\": \"2026-12-10T11:10:00\"}]}\n```\n",
+   "data": {
+    "part": "risk",
+    "decide": [
+     {
+      "id": "RK1",
+      "risk": "Search slows down as a shop's order count grows: no index covers the notes",
+      "level": "Needs attention",
+      "what": "A contains-match uses no index: the search took 3.4 s in a test shop of a few hundred orders, and grows with the shop.",
+      "since": "2026-12-10T11:10:00"
+     }
+    ]
+   }
+  },
+  {
+   "id": "raise",
+   "title": "Worth raising",
+   "written": "2026-12-10T11:10:00",
+   "check": {
+    "claims": 4,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0,
+    "doubts": []
+   },
+   "md": "- **The last full page of results still offers Older, which opens an empty page.** The query gives a cursor whenever a page is full, and the paging tests saw it fail. Ask: stop giving a cursor on the last page? `src/orders/search.js:88-92`\n- **Reaches outside the feature:** a search that leaves out the shop id reads every shop's orders. The route takes the shop from the request, not from the signed-in session. Ask: take it from the session, as the order details route does? `src/api/orders.js:31`\n- **A search of one letter loads every order before it shows any.** It is read in the code; no test typed one letter. Ask: wait for two letters, or page that search too? `src/orders/OrdersPage.jsx:30`\n- **Changes what people rely on:** the page's title reads \"Your orders\", where it read \"Order history\". Help pages and links that name the old title no longer match. Ask: is the rename meant to ship with the search? `src/orders/OrdersPage.jsx:22`\n",
+   "raw": "- **The last full page of results still offers Older, which opens an empty page.** The query gives a cursor whenever a page is full, and the paging tests saw it fail. Ask: stop giving a cursor on the last page? `src/orders/search.js:88-92`\n- **Reaches outside the feature:** a search that leaves out the shop id reads every shop's orders. The route takes the shop from the request, not from the signed-in session. Ask: take it from the session, as the order details route does? `src/api/orders.js:31`\n- **A search of one letter loads every order before it shows any.** It is read in the code; no test typed one letter. Ask: wait for two letters, or page that search too? `src/orders/OrdersPage.jsx:30`\n- **Changes what people rely on:** the page's title reads \"Your orders\", where it read \"Order history\". Help pages and links that name the old title no longer match. Ask: is the rename meant to ship with the search? `src/orders/OrdersPage.jsx:22`\n\n```json\n{\"part\": \"raise\", \"points\": [{\"id\": \"RP1\", \"point\": \"The last full page of results still offers Older, which opens an empty page\", \"since\": \"2026-12-10T11:10:00\"}, {\"id\": \"RP2\", \"point\": \"A search that leaves out the shop id reads every shop's orders\", \"since\": \"2026-12-10T11:10:00\"}, {\"id\": \"RP3\", \"point\": \"A search of one letter loads every order before it shows any\", \"since\": \"2026-12-10T11:10:00\"}, {\"id\": \"RP4\", \"point\": \"The page's title reads \\\"Your orders\\\", where it read \\\"Order history\\\"\", \"since\": \"2026-12-10T11:10:00\"}]}\n```\n",
+   "data": {
+    "part": "raise",
+    "points": [
+     {
+      "id": "RP1",
+      "point": "The last full page of results still offers Older, which opens an empty page",
+      "since": "2026-12-10T11:10:00"
+     },
+     {
+      "id": "RP2",
+      "point": "A search that leaves out the shop id reads every shop's orders",
+      "since": "2026-12-10T11:10:00"
+     },
+     {
+      "id": "RP3",
+      "point": "A search of one letter loads every order before it shows any",
+      "since": "2026-12-10T11:10:00"
+     },
+     {
+      "id": "RP4",
+      "point": "The page's title reads \"Your orders\", where it read \"Order history\"",
+      "since": "2026-12-10T11:10:00"
+     }
+    ]
+   }
   }
- ]
+ ],
+ "reviews": {
+  "summary": "8 reviews; 5 findings open",
+  "href": "findings.md"
+ },
+ "versions": [],
+ "followupPages": [],
+ "verify": true,
+ "stopped": null,
+ "chapters": [
+  {
+   "id": "G1",
+   "title": "The search route",
+   "files": [
+    "src/api/orders.js"
+   ],
+   "md": "The route answers `GET /orders/search`: it checks the shopper is signed in, takes the shop id from the request, and hands the words and the cursor to the order search. It answers `{orders, next}`, the same shape as the orders list.\n\n```mermaid\nflowchart LR\n  R[Request: q, cursor, shop id] -->|1. signed in?| A[Search route]:::new\n  A -->|2. q, cursor, shop| Q[Order search]\n  Q -->|3. orders, next| A\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\nA request that leaves out the shop id is not scoped to one shop (`src/api/orders.js:31`): see Worth raising.\n\n<details>\n<summary>Where this is in the code</summary>\n\n- The sign-in check: `src/api/orders.js:28`\n- The shop id: `src/api/orders.js:31`\n- The answer: `src/api/orders.js:40`\n\n</details>\n",
+   "raw": "The route answers `GET /orders/search`: it checks the shopper is signed in, takes the shop id from the request, and hands the words and the cursor to the order search. It answers `{orders, next}`, the same shape as the orders list.\n\n```mermaid\nflowchart LR\n  R[Request: q, cursor, shop id] -->|1. signed in?| A[Search route]:::new\n  A -->|2. q, cursor, shop| Q[Order search]\n  Q -->|3. orders, next| A\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\nA request that leaves out the shop id is not scoped to one shop (`src/api/orders.js:31`): see Worth raising.\n\n<details>\n<summary>Where this is in the code</summary>\n\n- The sign-in check: `src/api/orders.js:28`\n- The shop id: `src/api/orders.js:31`\n- The answer: `src/api/orders.js:40`\n\n</details>\n",
+   "check": {
+    "claims": 5,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0,
+    "doubts": []
+   },
+   "missing": false
+  },
+  {
+   "id": "G2",
+   "title": "The query and its paging",
+   "files": [
+    "src/orders/search.js"
+   ],
+   "md": "The order search escapes % and _ in the typed words, matches them anywhere in the note, and reads ten orders newest first, after the cursor when there is one.\n\n```mermaid\nflowchart LR\n  W[Words] -->|1. escape % and _| P[Pattern]:::new\n  P -->|2. ten newest after the cursor| DB[(Orders)]\n  DB -->|3. a full page| C[Cursor to the next page]:::new\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\n**Fault:** the cursor is given whenever the page is full, so the last full page leads to an empty one (`src/orders/search.js:88-92`).\n\n<details>\n<summary>Where this is in the code</summary>\n\n- Escaping % and _: `src/orders/search.js:44`, `src/orders/search.js:45`\n- A search of only spaces: `src/orders/search.js:81`\n- Ten a page: `src/orders/search.js:84`\n- The cursor: `src/orders/search.js:88-92`\n- Newest first: `src/orders/search.js:96`\n\n</details>\n",
+   "raw": "The order search escapes % and _ in the typed words, matches them anywhere in the note, and reads ten orders newest first, after the cursor when there is one.\n\n```mermaid\nflowchart LR\n  W[Words] -->|1. escape % and _| P[Pattern]:::new\n  P -->|2. ten newest after the cursor| DB[(Orders)]\n  DB -->|3. a full page| C[Cursor to the next page]:::new\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\n**Fault:** the cursor is given whenever the page is full, so the last full page leads to an empty one (`src/orders/search.js:88-92`).\n\n<details>\n<summary>Where this is in the code</summary>\n\n- Escaping % and _: `src/orders/search.js:44`, `src/orders/search.js:45`\n- A search of only spaces: `src/orders/search.js:81`\n- Ten a page: `src/orders/search.js:84`\n- The cursor: `src/orders/search.js:88-92`\n- Newest first: `src/orders/search.js:96`\n\n</details>\n",
+   "check": {
+    "claims": 5,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0,
+    "doubts": []
+   },
+   "missing": false
+  },
+  {
+   "id": "G3",
+   "title": "The orders page, its pager and the empty state",
+   "files": [
+    "src/orders/OrdersPage.jsx"
+   ],
+   "md": "The orders page holds the search box and the title, asks for a page on Enter, and shows the pager under the results. Older shows whenever the last answer gave a cursor; Newer whenever there is a page before. With no match it shows the empty state.\n\n<details>\n<summary>Where this is in the code</summary>\n\n- The title, \"Your orders\": `src/orders/OrdersPage.jsx:22`\n- A one-letter search: `src/orders/OrdersPage.jsx:30`\n- Older and Newer: `src/orders/OrdersPage.jsx:68`, `src/orders/OrdersPage.jsx:72`\n- The empty state: `src/orders/OrdersPage.jsx:94`\n\n</details>\n",
+   "raw": "The orders page holds the search box and the title, asks for a page on Enter, and shows the pager under the results. Older shows whenever the last answer gave a cursor; Newer whenever there is a page before. With no match it shows the empty state.\n\n<details>\n<summary>Where this is in the code</summary>\n\n- The title, \"Your orders\": `src/orders/OrdersPage.jsx:22`\n- A one-letter search: `src/orders/OrdersPage.jsx:30`\n- Older and Newer: `src/orders/OrdersPage.jsx:68`, `src/orders/OrdersPage.jsx:72`\n- The empty state: `src/orders/OrdersPage.jsx:94`\n\n</details>\n",
+   "check": {
+    "claims": 5,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0,
+    "doubts": []
+   },
+   "missing": false
+  },
+  {
+   "id": "G4",
+   "title": "The results heading",
+   "files": [
+    "src/orders/Heading.jsx"
+   ],
+   "md": "The heading reads \"Results for\" and the search as typed, as text: tags show as typed and nothing in it runs.\n\n<details>\n<summary>Where this is in the code</summary>\n\n- The heading's text: `src/orders/Heading.jsx:12`\n\n</details>\n",
+   "raw": "The heading reads \"Results for\" and the search as typed, as text: tags show as typed and nothing in it runs.\n\n<details>\n<summary>Where this is in the code</summary>\n\n- The heading's text: `src/orders/Heading.jsx:12`\n\n</details>\n",
+   "check": {
+    "claims": 5,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0,
+    "doubts": []
+   },
+   "missing": false
+  }
+ ],
+ "files": [
+  "src/api/orders.js",
+  "src/orders/Heading.jsx",
+  "src/orders/OrdersPage.jsx",
+  "src/orders/search.js"
+ ],
+ "linkBase": null,
+ "localBase": "file:///Users/tester/shop/",
+ "linkBases": {}
 }
