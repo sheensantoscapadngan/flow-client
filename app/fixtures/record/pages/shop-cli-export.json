@@ -4,6 +4,60 @@
   "text": "Export orders as JSON from the command line",
   "from": "plan"
  },
+ "change": {
+  "shifts": [
+   {
+    "id": "SH1",
+    "was": "Asking the order export for JSON was refused: it only knew CSV.",
+    "now": "The export prints every order as JSON, each with its total as a number.",
+    "was_from": "seen",
+    "seen": {
+     "kind": "cast",
+     "src": "test-casts/T1-json.cast",
+     "exit": 0,
+     "duration": 0.99,
+     "cut": null,
+     "command": "./bin/shop orders export --format json",
+     "base": {
+      "src": "test-casts/T1-json.base.cast",
+      "exit": 2,
+      "duration": 0.3,
+      "cut": null
+     },
+     "caption": "The export printed the three orders as JSON, each with its total as a number",
+     "obs": "T1/c1"
+    },
+    "rows": [
+     "scenario:T1"
+    ]
+   },
+   {
+    "id": "SH2",
+    "was": "An unknown format named CSV as the only choice.",
+    "now": "An unknown format names both choices, CSV and JSON.",
+    "was_from": "seen",
+    "seen": {
+     "kind": "cast",
+     "src": "test-casts/T3-unknown.cast",
+     "exit": 2,
+     "duration": 0.14,
+     "cut": null,
+     "command": "./bin/shop orders export --format xml",
+     "base": {
+      "src": "test-casts/T3-unknown.base.cast",
+      "exit": 2,
+      "duration": 0.02,
+      "cut": null
+     },
+     "caption": "Asking for xml was refused with a message that names csv and json; before it named csv only",
+     "obs": "T3/c1"
+    },
+    "rows": [
+     "scenario:T3"
+    ]
+   }
+  ]
+ },
  "counts": {
   "working": 2,
   "broken": 0,
@@ -67,7 +121,10 @@
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   },
   {
    "key": "scenario:T3",
@@ -102,7 +159,10 @@
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH2"
+   ]
   }
  ],
  "broken": [],

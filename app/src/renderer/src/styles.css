@@ -345,3 +345,6 @@ input[type='email'], input[type='password'] { border: 1px solid var(--border-str
 [data-built-read='choice'][data-read-collapsed] [data-testid='choice-made'] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 400; color: var(--muted); }
 /* Next unread's row, for a moment. */
 [data-read-key][data-focused='true'] { background: var(--hover); }
+
+/* A recorded terminal (behaviour/page/CastPlayer.tsx) never scrolls: no scrollbar or its shadows. */
+.cast-screen .xterm-scrollable-element > .scrollbar, .cast-screen .xterm-scrollable-element > .shadow { display: none; }

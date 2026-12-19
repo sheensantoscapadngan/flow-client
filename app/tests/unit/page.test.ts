@@ -98,10 +98,23 @@ describe('the change', () => {
     expect(rows().length).toBe([...none.working, ...none.broken].length)
     const p = toPage({ ...raw, change: { shifts: [{ id: 'SH1', was: '', now: 'Shoppers search their orders', was_from: 'seen', rows: ['scenario:T1', 'gone'] },
       { id: 'SH2', was: 'Before', now: '  ' }, { id: 'SH1', now: 'Twice' }, { now: 'No id' }] } })!
-    expect(p.change).toEqual([{ id: 'SH1', was: null, now: 'Shoppers search their orders', wasFrom: 'seen', rows: ['scenario:T1'] }])
+    // "Seen" needs the recording that saw it: without one the Was is read in the code.
+    expect(p.change).toEqual([{ id: 'SH1', was: null, now: 'Shoppers search their orders', wasFrom: 'code', rows: ['scenario:T1'], seen: null }])
     // A row keeps only the shifts the page shows.
     expect(p.working.find((r) => r.key === 'scenario:T2')!.shifts).toEqual(['SH1'])
     expect(p.broken[0].shifts).toEqual(['SH1'])
+  })
+
+  it('takes a Was as seen only with the command recorded on the base branch beside the change', () => {
+    const cast = { kind: 'cast', src: 'test-casts/T1-run.cast', exit: 0, duration: 1, command: 'shop orders export',
+      base: { src: 'test-casts/T1-run.base.cast', exit: 2, duration: 0.3 } }
+    const shift = (seen: unknown) => toPage({ ...raw, change: { shifts: [{ id: 'SH1', was: 'Refused', now: 'Exports JSON', was_from: 'seen', seen, rows: ['scenario:T1'] }] } })!.change[0]
+    const both = shift(cast)
+    expect(both.wasFrom).toBe('seen')
+    expect(both.seen?.cast?.base?.src).toBe('test-casts/T1-run.base.cast')
+    for (const bad of [{ ...cast, base: null }, { ...cast, kind: 'shot' }, { ...cast, base: { src: '../elsewhere.cast' } }, null]) {
+      expect(shift(bad)).toMatchObject({ wasFrom: 'code', seen: null })
+    }
   })
 
   it('marks a row quietly, by place when there are several, and says where the Was comes from', () => {

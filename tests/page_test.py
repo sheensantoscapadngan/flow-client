@@ -329,6 +329,44 @@ def change_test():
     nothing_raw(page, "with shifts in raw words")
 
 
+def change_seen_test():
+    print("== a Was is seen when a row that shows its shift ran a command also recorded on the base branch")
+    import flowcast  # noqa: E402
+    d, status = task("seen")
+    _, page = build(d, status)
+    sh = next(s for s in shifts(page) if s["rows"])
+    row = next(r for r in rows(page) if r["key"] == sh["rows"][0])
+    sid = page["observations"][row["obs"][0]]["scenario"]
+    # The row's test ran a command through `flow rec`, on the change and on the base branch (lib/flowcast.py).
+    (d / "test-casts").mkdir(exist_ok=True)
+    for name, said in (("%s-run.cast" % sid, "Exported 3 orders"), ("%s-run.base.cast" % sid, "unknown format")):
+        flowcast.record(["echo", said], str(d), d / "test-casts" / name, live=None, stdin=None)
+    text = (d / "test-report.md").read_text()
+    head, body = text.split("```json\n", 1)
+    block, tail = body.split("\n```", 1)
+    report = json.loads(block)
+    for sc in report["scenarios"]:
+        if sc["id"] == sid:
+            sc["exchanges"] = [{"kind": "cli", "request": "shop orders export", "cast": "test-casts/%s-run.cast" % sid}]
+            for c in sc.get("checks") or []:
+                c.pop("shot", None)
+                c["exchange"] = 0
+    (d / "test-report.md").write_text(head + "```json\n" + json.dumps(report, indent=1) + "\n```" + tail)
+    _, page = build(d, status)
+    by = {s["id"]: s for s in shifts(page)}
+    seen = by[sh["id"]]
+    check(seen["was_from"] == "seen" and (seen.get("seen") or {}).get("kind") == "cast"
+          and (seen["seen"].get("base") or {}).get("src") == "test-casts/%s-run.base.cast" % sid,
+          "the shift's Was is seen, and its evidence is the recording with its base branch's beside it (%r)"
+          % {k: seen.get(k) for k in ("was_from", "seen")})
+    check(all(s["was_from"] == "code" and s.get("seen") is None for s in by.values()
+              if not ({sid} & {page["observations"][o]["scenario"] for r in rows(page) if r["key"] in s["rows"]
+                               for o in r["obs"]})),
+          "a shift none of whose rows recorded its command on the base branch is still read in the code")
+    check("(from the code)" not in [ln for ln in flowpage.text(page).splitlines() if seen["was"] and seen["was"] in ln][0]
+          if seen["was"] else True, "the text form no longer says a seen Was came from the code")
+
+
 def change_links_test():
     print("== a shift that proves a criterion shows on the rows of its facets")
     d = Path(TMP) / "links"
@@ -543,6 +581,7 @@ def main():
     try:
         guards_test()
         change_test()
+        change_seen_test()
         change_links_test()
         captions_test()
         fold_pass_test()

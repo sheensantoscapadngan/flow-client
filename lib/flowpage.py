@@ -729,11 +729,15 @@ class Builder:
             proves = [p for p in dict.fromkeys(str(p) for p in s.get("proves") or [] if isinstance(p, (str, int)))
                       if p in self.behaviours]
             shown = set(proves) | {f for p in proves for f in self.behaviours[p].get("facets") or []}
+            mine = [r for r in rows if shown & set(r["items"])]
+            # Where the Was comes from: read in the base branch's code, unless a row that shows the shift ran a
+            # command that was also recorded on the base branch (lib/flowcast.py): then the Was was seen running, and
+            # that recording's frame (Before and After) is the shift's own evidence.
+            seen = next((f for r in mine for o in r.get("obs") or [] if (self.obs.get(o) or {}).get("base_cast")
+                         for f in self.obs[o]["frames"] if f.get("kind") == "cast" and f.get("base")), None)
             shifts.append({"id": sid, "was": said(s.get("was")), "now": now,
-                           # Where the Was comes from: read in the base branch's code, unless a recording on the base
-                           # branch showed it ("seen").
-                           "was_from": "code",
-                           "rows": [r["key"] for r in rows if shown & set(r["items"])], "_shown": shown})
+                           "was_from": "seen" if seen else "code", "seen": seen,
+                           "rows": [r["key"] for r in mine], "_shown": shown})
         for r in rows:
             r["shifts"] = [s["id"] for s in shifts if s["_shown"] & set(r["items"])]
         for s in shifts:

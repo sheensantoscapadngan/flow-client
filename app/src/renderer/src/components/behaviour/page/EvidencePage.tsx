@@ -90,7 +90,7 @@ export function EvidencePage({ task, page, record, ended }: { task: string; page
     <div ref={self} className="flex flex-col gap-5 pt-4" style={clear ? { paddingRight: clear } : undefined} data-testid="evidence-page">
       <div className="flex flex-col gap-2">
         {page.change.length > 0
-          ? <TheChange shifts={page.change} shown={shown} onShow={showShift} />
+          ? <TheChange task={task} shifts={page.change} shown={shown} onShow={showShift} />
           : page.headline && <p className="m-0 text-[15px] font-medium leading-snug" data-testid="page-headline">{displayText(page.headline)}</p>}
         <nav className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-muted" aria-label="What was seen" data-testid="count-strip">
           {parts.map((p, i) => (
@@ -205,9 +205,9 @@ function Marks({ row, changed, shows }: { row: PageRow; changed: boolean; shows:
 /**
  * The change, where the headline was: each shift's Was, quietly, and its Now. A Was read in the code says so, so it is
  * never taken for something seen. Each shift points at the rows that show it ("Seen in 2"), which choosing marks on the
- * page; one no row shows says it was not seen running yet.
+ * page; one no row shows says it was not seen running yet. A Was seen running shows that recording, Before and After.
  */
-function TheChange({ shifts, shown, onShow }: { shifts: PageShift[]; shown: string | null; onShow: (s: PageShift) => void }) {
+function TheChange({ task, shifts, shown, onShow }: { task: string; shifts: PageShift[]; shown: string | null; onShow: (s: PageShift) => void }) {
   const many = shifts.length > 1
   return (
     <section className="flex flex-col gap-2" aria-label="The change" data-testid="the-change">
@@ -227,6 +227,15 @@ function TheChange({ shifts, shown, onShow }: { shifts: PageShift[]; shown: stri
               )}
               <span className="text-[12px] font-medium">Now</span>
               <span className="text-[15px] font-medium leading-snug" data-testid="shift-now">{displayText(s.now)}</span>
+              {/* A Was seen running: the command on the base branch beside the change's, as recorded. */}
+              {s.seen && (
+                <>
+                  <span />
+                  <span className="mt-1 block aspect-[16/7] w-full max-w-[640px] overflow-hidden rounded-md border border-border" data-testid="shift-seen">
+                    <FrameView task={task} f={s.seen} />
+                  </span>
+                </>
+              )}
               <span />
               {s.rows.length ? (
                 <button type="button" onClick={() => onShow(s)} aria-pressed={shown === s.id} data-testid="shift-rows" data-count={s.rows.length}

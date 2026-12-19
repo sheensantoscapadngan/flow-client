@@ -37,9 +37,12 @@ function useCast(task: string, file: PageCastFile): Cast | null | undefined {
 }
 
 /** The look of the page's own frames: their background, light or dark as the window is now. */
+// The terminal's background is its column's, and it has no scrollbar: a recording has nothing to scroll, and the
+// slider's faint lines would draw a box around the text.
 function theme() {
   const bg = getComputedStyle(document.documentElement).getPropertyValue('--surface-2').trim()
-  return { ...themeNow(), ...(bg ? { background: bg, cursorAccent: bg } : {}) }
+  return { ...themeNow(), ...(bg ? { background: bg, cursorAccent: bg } : {}), scrollbarSliderBackground: 'transparent',
+    scrollbarSliderHoverBackground: 'transparent', scrollbarSliderActiveBackground: 'transparent' }
 }
 
 const fontsReady = () => {
@@ -75,10 +78,14 @@ function Screen({ cast, size, run, onEnd }: { cast: Cast; size: 'cell' | 'full';
     const measure = () => {
       const screen = el.querySelector<HTMLElement>('.xterm-screen')
       const room = outer.current?.clientWidth ?? 0
+      // The scaled box holds the screen and its padding (border-box: its width includes the padding), so both are
+      // fitted together and the end of the longest line is never cut at the column's edge.
+      const padded = el.parentElement
+      const pad = padded ? parseFloat(getComputedStyle(padded).paddingLeft) + parseFloat(getComputedStyle(padded).paddingRight) : 0
       if (!alive || !screen || !screen.offsetWidth || !room) return
-      const scale = Math.min(1, room / screen.offsetWidth)
+      const scale = Math.min(1, room / (screen.offsetWidth + pad))
       // A tile keeps its words legible and shows the start of each line; the pane shows the whole width.
-      setFit({ w: screen.offsetWidth, h: screen.offsetHeight, scale: size === 'cell' ? Math.max(0.6, scale) : scale })
+      setFit({ w: screen.offsetWidth + pad, h: screen.offsetHeight, scale: size === 'cell' ? Math.max(0.6, scale) : scale })
     }
     const ro = new ResizeObserver(measure)
     void fontsReady().then(() => {
@@ -133,14 +140,15 @@ function Screen({ cast, size, run, onEnd }: { cast: Cast; size: 'cell' | 'full';
   }, [run.run, run.playing, timeline])
   return (
     <div ref={outer} className={cn('min-w-0 overflow-hidden', size === 'cell' && 'min-h-0 flex-1')} style={size === 'full' && fit ? { height: Math.ceil(fit.h * fit.scale) + 12 } : undefined}>
-      <div className="px-2 py-1.5" style={fit ? { width: fit.w, transform: `scale(${fit.scale})`, transformOrigin: 'top left' } : undefined}>
-        <div ref={box} className="cast-screen" data-testid="cast-screen" />
+      {/* Hidden until it is fitted to its column, so an unscaled screen never flashes past its edge. */}
+      <div className="px-2 py-1.5" style={fit ? { width: fit.w, transform: `scale(${fit.scale})`, transformOrigin: 'top left' } : { visibility: 'hidden' }}>
+        <div ref={box} className="cast-screen" data-testid="cast-screen" data-fitted={fit ? 'true' : undefined} />
       </div>
     </div>
   )
 }
 
-/** One side of a frame: its words over its terminal (Before or After, the exit code, the command), then the terminal. */
+/** One side of a frame: its words over its terminal (Before or After, how it ended, the command), then the terminal. */
 function Side({ task, file, command, label, size, run, onEnd }: {
   task: string; file: PageCastFile; command: string; label: string | null; size: 'cell' | 'full'; run: Run; onEnd: () => void
 }) {
@@ -151,12 +159,21 @@ function Side({ task, file, command, label, size, run, onEnd }: {
     if (run.run && run.playing && cast === null) onEnd()
   }, [run.run, run.playing, cast]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <div className="flex min-w-0 flex-col bg-surface-2/60" data-testid="cast-side" data-side={label ? label.toLowerCase() : 'after'} data-exit={file.exit ?? undefined}>
-      <div className="flex min-w-0 items-center gap-1.5 border-b border-border px-2 py-1 font-mono text-[11px] leading-[16px]">
-        {label && <span className="flex-none font-sans font-medium text-muted" data-testid="cast-label">{label}</span>}
-        {file.exit !== null && <span className={cn('flex-none font-medium', failed ? 'text-failed' : 'text-ready')} title={`Exit code ${file.exit}`} data-testid="cast-exit">{file.exit}</span>}
-        {(!label || size === 'full') && <span className={cn('min-w-0 flex-1', size === 'cell' ? 'truncate' : 'whitespace-pre-wrap [overflow-wrap:anywhere]')} data-testid="cast-command">$ {command || cast?.command}</span>}
-        {size === 'full' && file.duration !== null && <span className="ml-auto flex-none font-sans text-muted">{castTime(file.duration)}</span>}
+    <div className="flex min-w-0 flex-col bg-surface-2" data-testid="cast-side" data-side={label ? label.toLowerCase() : 'after'} data-exit={file.exit ?? undefined}>
+      {/* One line for which run it is, how it ended and how long it took; the command under it, on its own line, in
+          the pane (a tile has room for the label and the mark alone). The background is the terminal's own, solid, so
+          no box shows around the text. */}
+      <div className="flex min-w-0 flex-col border-b border-border px-2 py-1 text-[11px] leading-[16px]">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {label && <span className="flex-none font-medium text-muted" data-testid="cast-label">{label}</span>}
+          {/* How the command ended, in words (the exit code only in the tooltip): a tile has room for its mark alone. */}
+          {file.exit !== null && (size === 'full'
+            ? <span className={cn('flex-none', failed ? 'text-failed' : 'text-ready')} title={`Exit code ${file.exit}`} data-testid="cast-exit">{failed ? 'ended with an error' : 'ended normally'}</span>
+            : <span className={cn('size-1.5 flex-none rounded-full', failed ? 'bg-failed' : 'bg-ready')} role="img" aria-label={failed ? 'Ended with an error' : 'Ended normally'} title={`${failed ? 'Ended with an error' : 'Ended normally'} (exit code ${file.exit})`} data-testid="cast-exit" />)}
+          {!label && size === 'cell' && <span className="min-w-0 flex-1 truncate font-mono" data-testid="cast-command">$ {command || cast?.command}</span>}
+          {size === 'full' && file.duration !== null && <span className="ml-auto flex-none text-muted">{castTime(file.duration)}</span>}
+        </div>
+        {size === 'full' && <span className="min-w-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere]" data-testid="cast-command">$ {command || cast?.command}</span>}
       </div>
       {cast ? <Screen cast={cast} size={size} run={run} onEnd={onEnd} />
         : <div className={cn('px-2 py-1.5 font-sans text-[12px] text-muted', size === 'cell' ? 'min-h-0 flex-1' : 'min-h-16')}>{cast === null ? 'Flow couldn’t read this recording.' : ''}</div>}

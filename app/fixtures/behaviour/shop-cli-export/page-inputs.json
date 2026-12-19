@@ -1,0 +1,26 @@
+{
+ "walkthrough": {
+  "sections": [
+   {
+    "id": "surface",
+    "data": {
+     "part": "surface",
+     "change": [
+      {
+       "id": "SH1",
+       "was": "Asking the order export for JSON was refused: it only knew CSV.",
+       "now": "The export prints every order as JSON, each with its total as a number.",
+       "proves": ["A1"]
+      },
+      {
+       "id": "SH2",
+       "was": "An unknown format named CSV as the only choice.",
+       "now": "An unknown format names both choices, CSV and JSON.",
+       "proves": ["A3"]
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

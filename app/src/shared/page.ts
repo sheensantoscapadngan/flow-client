@@ -105,6 +105,9 @@ export interface PageShift {
   wasFrom: 'code' | 'seen'
   /** The rows that show it, in the page's order. */
   rows: string[]
+  /** When the Was was seen: the command's recording on the base branch beside the change's (a cast frame with its
+   * `base`), shown under the shift. */
+  seen: PageFrame | null
 }
 
 export type UnseenWhy = 'read_in_code' | 'not_tested' | 'waits_on_you' | 'couldnt_run' | 'skipped' | 'code_not_run'
@@ -261,11 +264,17 @@ function toRow(v: unknown, group: 'working' | 'broken'): PageRow | null {
 }
 
 /** The change's shifts that say what is now; each keeps only the rows the page has, and each row only the shifts kept. */
+/** A shift's seen Was: only a recording with its base-branch recording beside it counts. */
+const seen = (v: unknown): PageFrame | null => {
+  const f = v ? toFrame(v) : null
+  return f?.kind === 'cast' && f.cast?.base ? f : null
+}
+
 function toShifts(v: unknown, rows: PageRow[]): PageShift[] {
   const keys = new Set(rows.map((r) => r.key))
   const out = unique(arr(obj(v).shifts).map(obj).map((s) => ({ key: str(s.id), s }))).flatMap(({ key, s }) => {
     const now = str(s.now)
-    return key && now ? [{ id: key, was: strOrNull(s.was), now, wasFrom: s.was_from === 'seen' ? 'seen' as const : 'code' as const, rows: strs(s.rows).filter((k) => keys.has(k)) }] : []
+    return key && now ? [{ id: key, was: strOrNull(s.was), now, wasFrom: s.was_from === 'seen' && seen(s.seen) ? 'seen' as const : 'code' as const, rows: strs(s.rows).filter((k) => keys.has(k)), seen: seen(s.seen) }] : []
   })
   const ids = new Set(out.map((s) => s.id))
   for (const r of rows) r.shifts = r.shifts.filter((id) => ids.has(id))

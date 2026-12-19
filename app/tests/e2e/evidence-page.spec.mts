@@ -432,6 +432,15 @@ for (const theme of ['light', 'dark'] as const) {
     await openCard('build', 'Export orders as JSON from the command line')
     await page.getByTestId('tab-behaviour').click()
     await expect(view()).toBeVisible()
+    // The change: each shift's Was was seen on the base branch, so it shows that recording beside the change's, and
+    // never says "from the code".
+    const change = page.getByTestId('the-change')
+    await expect(change.getByTestId('shift')).toHaveCount(2)
+    await expect(change.getByTestId('shift-seen')).toHaveCount(2)
+    await expect(change.getByTestId('shift-from')).toHaveCount(0)
+    await expect(change.getByTestId('shift-seen').first().locator('[data-side="before"] .xterm-rows')).toContainText(/unknown\sformat\s'json'/)
+    await settled()
+    await page.screenshot({ path: join(shots, `evidence-cast-change-${theme}.png`) })
     // The tile: both terminals, their last screen at once, nothing to press.
     const tile = item('scenario:T1').locator('[data-testid="frame"][data-kind="cast"]')
     await expect(tile).toHaveAttribute('data-pair', 'true')
@@ -447,7 +456,15 @@ for (const theme of ['light', 'dark'] as const) {
     await item('scenario:T1').click()
     const frame = pane().locator('[data-testid="frame"][data-kind="cast"]').first()
     await expect(frame.getByTestId('cast-label')).toHaveText(['Before', 'After'])
-    await expect(frame.getByTestId('cast-exit')).toHaveText(['2', '0'])
+    // How each ended, in words: the exit code is only in the tooltip.
+    await expect(frame.getByTestId('cast-exit')).toHaveText(['ended with an error', 'ended normally'])
+    await expect(frame.getByTestId('cast-exit').first()).toHaveAttribute('title', 'Exit code 2')
+    // Each terminal fits its side: no line is cut at the column's edge.
+    for (const side of await frame.getByTestId('cast-side').all()) {
+      await expect(side.getByTestId('cast-screen')).toHaveAttribute('data-fitted', 'true')
+      const [box, screen] = [await side.boundingBox(), await side.locator('.xterm-screen').boundingBox()]
+      expect(screen!.x + screen!.width).toBeLessThanOrEqual(box!.x + box!.width + 1)
+    }
     await expect(frame.getByTestId('cast-command').first()).toContainText('$ ./bin/shop orders export --format json')
     await expect(frame.getByTestId('cast-screen').first()).toHaveAttribute('data-ready', 'true')
     await expect(frame.getByTestId('cast-replay')).toHaveCount(0)
