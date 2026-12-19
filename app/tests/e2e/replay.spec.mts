@@ -101,9 +101,19 @@ test('Replay beside a recorded test’s video; Can’t replay this test, with wh
   const row = page.getByTestId('behaviour-item').filter({ has: page.locator('[data-behaviour-id="A1"]') }).first()
   if ((await row.getAttribute('data-open')) === null) await row.getByTestId('behaviour-open').click()
   const proof = row.getByTestId('behaviour-proof')
+  // The test shows in full under the first row it proves, as the tab lists them (rows that need the person first), and
+  // by name under the others: on A1 it is either.
   const also = proof.getByTestId('evidence-also-name').filter({ hasText: NAME })
-  if ((await also.getAttribute('aria-expanded')) === 'false') await also.click()
-  const t1 = proof.getByTestId('evidence-also-peek')
+  const own = proof.getByTestId('evidence-item').filter({ has: page.getByTestId('evidence-item-toggle').filter({ hasText: NAME }) })
+  await expect(also.or(own).first()).toBeVisible()
+  let t1 = proof.getByTestId('evidence-also-peek')
+  if (await also.count()) {
+    if ((await also.getAttribute('aria-expanded')) === 'false') await also.click()
+  } else {
+    const toggle = own.getByTestId('evidence-item-toggle')
+    if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
+    t1 = own
+  }
   await expect(t1.getByTestId('evidence-video').first()).toBeVisible()
   await expect(t1.getByTestId('replay')).toHaveText('Replay')
   // In the list of tests: the recorded one, the refused one (why on hover), and one with no recording.
