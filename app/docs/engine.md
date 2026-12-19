@@ -211,6 +211,30 @@ notification).
   .webm`) with byte ranges, and `/health` with version and pid. `flow home start` replaces a server left
   running by an older flow (version = hash of bin/flow, flowhome.py, flowstack.py).
 
+## Reads inside flow home (0.4.3)
+
+`flow home` reads a card's status and the comments on its PR inside its own process (`EngineReads` in bin/flow,
+passed to `flowapi.Api` as `engine`), not as one `flow status --json` per read. What makes that safe:
+
+- **`Task.at(folder)`** builds a task from its folder alone: no `git` in the working directory, no environment, no
+  writes. It reads who runs on the card (the registry, `task_locks_at`) before it reads any file, so a status never
+  judges a command's files from before it ended by who runs after it did. `flow status --json` reads the same way.
+- **A read never writes or moves the process.** `reading()` raises if one tries to save state (`Task.save`), runs
+  `git` with no folder (`ReadOutsideCard`), or leaves the working directory or stdout changed; git calls get
+  `READ_GIT_TIMEOUT_S`. Settings are read fresh when their files change (`fresh_settings`). The only files a read may
+  write are the status's own caches (`flowapi.STATUS_CACHES`).
+- **Any failure is a fallback, not an error**: the service logs it and reads through the command
+  (`Api.engine_read`). Three reads of one card over 8 s in a row read it through the command for 10 minutes.
+- **Commands report to the service** (`lib/flowclient.py`): `emit` sends each event to `POST /api/report` from a
+  sender thread (300 ms at most, never failing the command), so the app hears of it at once (design.md section 45).
+- **A terminal's record goes through the card's owner** while `flow home` runs (`bin/flow owner_write`, flowclient
+  `call`): title, dismiss, PR additions, thread decisions and Undo, decisions, marks, recorded decisions and evidence.
+  The owner runs the same command for it and the terminal prints its answer; with no service the command writes
+  alone (design.md section 43).
+- **A refusal's reason code** (lib/flowreasons.json) is the answer's `reason` (`ApiError(..., refusal=code)`, or
+  `bin/flow Refusal(code, message)` through its `flow-reason:` line), except where the app still reads an older word
+  there (replay's `no_browser`, `not_replayable`): an intent that fails on it records the code either way.
+
 ## What is fragile for an app (to fix in the engine)
 
 These are the places where today's behavior is printed text or Markdown scraping, which an app cannot

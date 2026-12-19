@@ -24,6 +24,7 @@ os.environ.update(HOME=str(HOME), XDG_CONFIG_HOME=str(HOME / ".config"), XDG_CAC
 import json  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
+import threading  # noqa: E402
 import time  # noqa: E402
 
 sys.dont_write_bytecode = True
@@ -660,6 +661,39 @@ def unit_test():
     check(sorted(asked) == ["acme/app", "me/sandbox"], "GitHub is asked once per PR that has such a thread (%r)" % asked)
     check([m["threads"] for m in flowinbox.yours(data).values()] == [["PRRT_5-50"]],
           "without a way to ask, only others' comments count")
+
+    print("== a read of the comments newer than the inbox's settles its count at once; it never adds")
+    url = "https://github.com/acme/app/pull/9"
+    mine_now = {"viewer": {"login": "me"}, "requested": {"nodes": []}, "assigned": {"nodes": []},
+                "reviewed": {"nodes": []}, "mine": {"nodes": [
+                    {"number": 9, "url": url, "repository": {"nameWithOwner": "acme/app"}, "reviewThreads": {
+                        "nodes": [thread(5, "lead", 1), thread(6, "lead", 1), thread(7, "lead", 1)]}}]}}
+    box = flowinbox.Inbox(TMP / "settle.json", lambda: {}, ask=lambda: (mine_now, [], None))
+    box.refresh()
+    box.at = 1000.0
+    seq = box.seq
+    woke = []
+
+    def wait_for_news():
+        # As Inbox.get(after=seq, wait=...) waits, without its refresh.
+        with box.lock:
+            deadline = time.time() + 5
+            while box.seq <= seq and time.time() < deadline:
+                box.changed.wait(0.5)
+            woke.append(box.seq)
+    waiter = threading.Thread(target=wait_for_news)
+    waiter.start()
+    check(box.settle(url, ["PRRT_5-50", "PRRT_8-80"], at=2000.0) == 2 and box.mine[url]["threads"] == ["PRRT_5-50"]
+          and box.mine[url]["waiting"] == 1 and box.seq == seq + 1,
+          "the keys the read no longer finds waiting go, and seq moves; one only the read has is not added")
+    waiter.join(5)
+    check(woke == [seq + 1], "and whoever waits on the inbox hears of it at once (%r)" % woke)
+    check(box.settle(url, [], at=500.0) == 0 and box.mine[url]["threads"] == ["PRRT_5-50"] and box.seq == seq + 1,
+          "a read older than the inbox's own refresh changes nothing")
+    check(box.settle(url.upper(), None, at=2000.0, gone=["PRRT_5-50"]) == 1 and box.mine[url]["threads"] == []
+          and box.mine[url]["waiting"] == 0,
+          "a reply just posted goes by its key, whatever case the PR's address is in")
+    check(box.settle("https://github.com/acme/other/pull/1", [], at=2000.0) == 0, "a PR the inbox has not is left be")
 
     print("== the list only empties when GitHub says so")
     good = {"viewer": {"login": "me"}, "requested": {"nodes": [pr("acme/shop", 42, "Cart total", requested=("me",))]},

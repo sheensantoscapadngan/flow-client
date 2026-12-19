@@ -3303,6 +3303,29 @@ note for the reviewers. Both `flow address` (pending_threads) and the inbox's `m
 (`waits_on_author`); comments.md tells Claude the comment is the author's own review. Tests: `tests/run.py`
 address_own_review_test, `tests/inbox_test.py` unit_test, `tests/github_test.py` own_pr_test.
 
+**Flow works through them alone, in sight (0.4.3).** A round (`flow address --auto`) is an entry on the build card's
+registry with its own progress (app/docs/shapes-progress.md `address-auto`): Read the new comments, Decide each one and
+draft its reply ("3 of 4 comments"), Make the fixes, Check the fixes, and a later round for comments that came in
+meanwhile as a `comments` round inside the step it is at. The check of its fixes is an entry of its own beside it,
+with its reviews one by one (`fix-check`). While it runs, every thread stays listed with what Flow decided and its
+draft; only Post waits ("Waiting for Flow to finish working through the comments"). You can decide any thread
+meanwhile: right before each of its own decisions the round reads the decisions again under the notes' lock, and a
+thread you decided or took back is yours (bin/flow `address_decide_flow`), never decided, fixed or counted by Flow.
+- **A reply that is missing.** A thread decided as a fix or a reply with no reply text (a terminal session that left
+  none, a draft lost) gets `reply_missing` and `needs_you` "The reply is missing", and is not among the replies to
+  post (bin/flow `address_missing_replies`, local files only, which the card's open list can share).
+- **Answered on GitHub.** A thread you decided and then answered on GitHub yourself (its last comment yours, newer
+  than the one you decided on) leaves the threads and is listed in `answered` with `by: "github"` (Flow's own posts
+  carry `by: "flow"`), from the same read (bin/flow `address_answered_elsewhere`).
+- **Held only for a check.** When the replies wait only because edits are owed their check and nothing runs it, the
+  view's `held` says "Your edits haven't been checked yet" and `check_offer` is true, so the person can start it.
+- **The inbox agrees.** Each fresh read of the threads, and each Post, settles the inbox's count of that PR's comments
+  at once (lib/flowinbox.py `Inbox.settle`: it drops what the read no longer finds waiting, never adds, and changes
+  nothing when the inbox read GitHub after the read began).
+
+Tests: `tests/run.py` address_progress_test, `tests/progress_test.py` address_auto_steps_test and
+fix_check_steps_test, `tests/inbox_test.py` unit_test.
+
 ## 22. What the terminal does, the app does too (2026-12-13)
 
 **Check the merge (`flow merge-check`).** The git hook runs it after a merge from the base branch; the app also
@@ -4261,7 +4284,8 @@ page does not say how or when.
   browser call still open past its limit (90 s for a navigation, 3 min to stop a video, 2 min for anything else; the
   MCP's own 60 s navigation timeout does not cover opening the browser's first page) ends with an error the tester
   sees and retries, the browser is stopped with everything under it and started again, and the card says "The test
-  browser didn't answer for 90 s; Flow restarted it" (the pass's activity, and `test-browser.json`). Seen live: a
+  browser stopped answering, so Flow restarted it" (the pass's activity, written through lib/flowactivity.py `say`,
+  plain words only; how long it waited stays in `test-browser.json`). Seen live: a
   headless Chrome whose main thread sat blocked in macOS RunningBoard at launch, never opening the page the first
   `browser_navigate` asked for.
 - A step that stops on the person says so at once (2026-12-18, after a card said "Building. Nothing needed from you"
@@ -5021,6 +5045,18 @@ What one may do follows where the card is, worked out on each turn (`chat_powers
   meanwhile, answers reading only, as below (section 43). Before it runs, the check of the fixes
   begins (or carries on), so **Done discussing** checks its edits with the discussion's. Done discussing works when
   only a chat edited (no main discussion yet), and a chat can run the same check itself (`POST .../chats/<id>/done`).
+  A check is owed only when the code changed (0.4.3): when a turn that could edit ends (a chat's, the main
+  discussion's, the turn that makes Flow's fixes for review comments) with the code as it found it, the check it began
+  goes, and so does an earlier one whose edits are gone (bin/flow `settle_fix_check`: the code and its linked
+  repositories compared with the check's snapshot; kept while another edit or a check runs, or when carried over).
+  `flow status --json` says `fix_check: {owed, since, files, running}` (the files only while owed, from git's own
+  index). The check, once started, keeps its own progress on the card (app/docs/shapes-progress.md `fix-check`).
+- **The app's buttons, as the chat shows them.** What an agent in the app is told to click comes from one flat table,
+  `lib/flowbuttons.json` (bin/flow `APP_BUTTONS`, with `app_button`, `app_session_line(kind, where)`,
+  `app_buttons_line(t, where)` and `chat_rules`), and `tests/buttons_test.py` checks each label against the app's
+  rendered button text, so the two cannot drift. Every chat that may edit checks its edits with **Done discussing**,
+  "just above" its own message box (a side chat's opening, `chat_opening`, `where="side"`, says "this chat's message
+  box").
 - **Busy, on a build card**: while other work holds the code (the build's implementing or fixing steps, the main
   discussion, another chat's editing turn, a check of fixes, Open the PR now; section 43), a chat that could edit
   answers at once and reads only, as on a review. It is told something else is changing the code (the build named first) and that the
@@ -5637,6 +5673,18 @@ once (`not_needed.*`) and dropped, and one that fails stays failed until the per
 owner per card that carries out its intents one at a time and keeps the card's `rev`; `POST
 /api/tasks/<card>/intents`, `GET` the same (`{entries, intents, applied, rev}`), `DELETE .../intents/<id>`. An app
 that sends `X-Flow-Intents: 1` gets the older routes answered as the intent they stand for, never a 409 for busy.
+A request merged into one already saved answers with that one (`merged: true`) and the reason `not_needed.saved`
+(`{what}`: what it waits for). Why a saved one is no longer needed: `not_needed.test_ran` (a test pass since ran the
+step it was for, `{scenario}`), `not_needed.not_waiting` (the person marked it), `not_needed.posted_already` (every
+reply a Post would post is up), `not_needed.running`, `not_needed.pr_open`.
+
+The same records from a terminal go through the owner too while `flow home` runs: `flow title`, `flow dismiss`,
+`flow pr --add/--drop`, `flow address --decide/--undo`, `flow decide`, `flow test --mark` and `flow record
+--add-decision/--add-evidence` ask it (`bin/flow owner_write`, the intent's `from` is `terminal`), and it runs the
+same command for them (its route, with `FLOW_OWNER_CALL` set, so that one never asks back); the terminal prints what
+that answered, the same words or JSON either way. With no `flow home` the command writes the files itself; the files
+are the same either way (`tests/run.py cli_parity_test`). A refusal from the owner is the command's own; a call that
+times out is not written a second time.
 
 ### Notes a turn and the person both write
 
@@ -5739,3 +5787,96 @@ then about 3 ms; 42 cards in the engine test, 120 ms cold and 13 ms warm.
 
 Tests: `app/tests/unit/search.test.ts`, `tests/search_test.py`, `app/tests/e2e/search.spec.mts` (screenshots
 `docs/ux/search-card-*.png`, `docs/ux/search-palette-*.png`).
+
+## 45. Changes reach you at once; reads never wait on a command (0.4.3)
+
+"When I click on a button it can load, of course, but we don't have to wait for it to be processed to do something.
+It should feel native. It should feel quick." Every view polled: a change on a card reached the screen at the next
+poll of whatever showed it (1.5 to 5 s), and each poll of a card's status ran `flow status --json`, a new process that
+took one to three seconds, more under load. A status read the moment an automatic walkthrough run ended could say it
+"failed" for one poll: the status was built from files read before the run ended and judged by who ran after.
+
+The rule: **a change on a card is pushed to the app as it happens; a read answers from what the card's owner last
+built, at once, and says when that is being built again; nothing Flow decides by itself is decided from an old
+status.**
+
+### Reads inside the service
+
+`flow home` reads a card's status and the comments on its PR inside its own process (`EngineReads`, app/docs/engine.md
+"Reads inside flow home"): no process per read. A read builds its task from the folder alone (`Task.at`), reads who
+runs before any file, writes nothing but the status's own caches, and falls back to the command when it cannot (a
+card read slowly three times in a row is read through the command for 10 minutes).
+
+### The owner keeps each card's status
+
+`lib/flowowner.py` `Owner.status`: the status built last is the answer, at once, while what it is built from is the
+same (`Api.stamp`: the card's files, its registry, its worktrees) and it is under 30 s old. Otherwise the last one is
+still the answer, marked `stale: true`, while it is built again in the background, once however many ask, and pushed
+once built. Only a card's first read, or `max_age=0`, waits for a build, and never the board's: a card with no status
+built yet (just made, or the service just started) is listed with `building: true` and what its folder says, and its
+build goes on in the background and is pushed once done (a `board` line); the app keeps the card's last tile meanwhile
+and reads nothing more for it. As the service starts it builds every card's status ahead, newest first
+(`Api.prewarm`). Every status says `stale` and the card's `rev`.
+
+### Whether something still runs
+
+One check, `lib/flowpid.py` `alive`, used by every place that asks (the registry, the service, progress, cleanups,
+replays, previews, the browser): a process that has exited but whose parent has not reaped it yet (a zombie) is gone.
+Counted as running, it kept a card showing work that had ended, and kept what Flow does by itself from starting.
+`tests/pid_test.py` makes a real zombie and asks every check, and finds no other `kill(pid, 0)` in the engine.
+
+What Flow starts by itself (the walkthrough written again, a review's new commits checked) is decided only from a
+status that is not stale; while one is rebuilt the card shows what was decided from the last current one, and nothing
+starts. A stale status may be from before a command started and ended, so judged by who runs now that command's work
+would read as left undone.
+
+### Pushed, not polled: GET /api/feed
+
+One long-lived NDJSON stream per machine (`Api.feed`; the contract is `app/src/shared/feed.ts`):
+
+```
+GET /api/feed?cards=ABC-123,ABC-124&board=1
+{"type":"hello","revs":{"ABC-123":412},"api":22,"board":88}
+{"type":"card","card":"ABC-123","rev":413,"sections":{"entries":[…],"intents":[…],"applied":[…],"working":{…},"drafting":null,"open":{…}}}
+{"type":"stale","card":"ABC-123","rev":414,"what":["status","walkthrough"]}
+{"type":"board","rev":89}
+{"type":"beat"}
+```
+
+- `card`: what runs, the intents, progress, and `open` when a status was just built; each key present replaces the
+  card's own.
+- `stale`: read that again (`status`, `walkthrough`, `address`, `chats`, `events`).
+- `board`: a tile may have changed, or the cards did.
+- `beat` every 10 s. A card that is not there is left out of `hello`, never a 404: a 404 means an older Flow.
+
+The owner learns of a change two ways. A command reports it (`lib/flowclient.py`: `emit` posts each event to `POST
+/api/report {card, lines}` from a sender thread, at most 300 ms, never failing the command). The watcher looks at the
+followed cards' folders every 0.15 s (`files_sig`: one scandir per folder, no read), their worktrees every 2 s, and
+every card's folders once a second while a board listens. Lock, temporary and intents files and the status's own
+caches are left out, so the owner's own writes never echo back.
+
+The main process keeps one stream per machine (`main/feed.ts`) and hands each card's lines to the windows
+(`card-push`); `feed-state` says whether a machine's feed is healthy. A stream with no beat for 25 s is opened again;
+three deaths in 30 s, or a 404, mark it unhealthy, and the views poll at their usual cadences while it is. API level
+22 (`shared/fleet.ts` `NEEDS_API.feed`).
+
+### One list of what needs you, on review cards and for comments
+
+A review card's status has `open` too (bin/flow `review_open`): each finding checked and not decided (triage's and
+the latest follow-up round's), the tests waiting on your step, the replays that broke, and the walkthrough's choices
+and conflicts. A build card's list has a `comment` item per review comment on its PR (`address_open`, from the last
+read of GitHub and the decisions since; threads asking the same thing are one): it needs you while not decided, or
+decided to fix or answer with no reply written.
+
+Timings, on the real `flow home` with an invented card (ABC-123 "Shop export", stand-in agents): a warm status read
+over HTTP 2 to 11 ms (median), 4 to 24 ms at the 95th percentile; the first read after the service started 0.3 to
+2.5 s. A file written on the card reaches the feed in 46 to 151 ms; a walkthrough written, 44 to 159 ms; `flow
+title` (written by the owner) on the feed before the command has even exited. While a review, a test pass and a chat
+turn ran, status reads took 3 to 23 ms (median), 8 to 94 ms at the 95th percentile, and board reads 7 ms (median),
+48 ms at the 95th percentile, 61 ms at most (3.1 s at most before the board stopped waiting on a card's first build).
+
+Tests: `tests/run.py in_process_status_test` (the in-process read is the command's, writes nothing, leaves the
+process as it was), `owner_status_speed_test` (warm reads, stale then pushed, and no read saying "failed" after an
+automatic walkthrough run ends), `feed_latency_test`, `board_never_waits_test` (the board answers under 500 ms while
+a card's first status build is held, then pushes the tile), `open_review_test`, `cli_parity_test` (a record written
+through the owner is the record a terminal command writes alone), `tests/pid_test.py`, `app/tests/unit/feed.test.ts`.

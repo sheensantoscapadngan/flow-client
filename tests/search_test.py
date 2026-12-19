@@ -185,14 +185,16 @@ def route_test():
     check([h["place"].get("chat") for h in later["hits"]] == ["c1"], "a chat that changed is read again")
 
     # The status flow home already built is used for the record, the findings and the tests.
-    a._cache[("status", "shop-export")] = ("stamp", time.time(), {
+    # (The card's owner keeps it: lib/flowowner.py, as (stamp, status, when built).)
+    a.owner.card("shop-export").status = ("stamp", {
         "task": {"title": "Export shop orders"},
         "record": {"behaviours": [{"id": "A1", "statement": "An owner downloads every order", "after":
                                    "A file named orders-42.csv", "origin": "intended", "status": "built"}],
                    "decisions": [], "evidence": []},
         "findings": {"open": [{"key": "BUG-1", "title": "A refund row is counted twice",
                                "failure_scenario": "An owner with a refunded order sees it twice in the file"}]},
-        "test": {"scenarios": [{"id": "T1", "name": "Download with three orders", "expected": "three rows"}]}})
+        "test": {"scenarios": [{"id": "T1", "name": "Download with three orders", "expected": "three rows"}]}},
+        time.time())
     status = a.route("GET", "/api/search", {"q": ["refunded order"]}, None)[1]
     f = next((h for h in status["hits"] if h["card"] == "shop-export"), None)
     check(f is not None and f["place"] == {"tab": "decisions", "entity": "BUG-1"},

@@ -163,8 +163,10 @@ def ran(name, count=0):
 
 
 def wait_gone(d, seconds=10):
+    """Until the stand-in let go of the card and its process ended (it lets go a moment before it exits, and a
+    process just started counts as running: lib/flowautoreview.py is_running)."""
     for _ in range(int(seconds / 0.05)):
-        if not API.lock_holders(d):
+        if not API.lock_holders(d) and not any(flowapi.pid_alive(p) for p in list(API._procs)):
             return True
         time.sleep(0.05)
     return False
@@ -270,7 +272,7 @@ def review_later_test():
         check(wait_gone(a), "the stand-in review ends")
         v = API.review_later(a.name, a, status(a.name, pushed=OLD))
         check(v["state"] == "tried" and ran(a.name) == ["review --yes --no-triage --no-test"],
-              "it ended with the push still unread: not tried again for that push")
+              "it ended with the push still unread: not tried again for that push (%r)" % v)
         v = API.review_later(b.name, b, status(b.name, posted=True, pushed=OLD))
         check(v["state"] == "reviewing" and v["command"] == "followup" and ran(b.name, 1) == ["followup --no-test"],
               "the waiting card's turn comes: comments were posted, so a follow-up round, nothing posted, no test pass")
@@ -316,7 +318,8 @@ def status_test():
               "status says Flow waits for the push to settle, then reviews (followup.auto)")
         check((s["walkthrough"].get("auto") or {}).get("state") == "held" and not ran(d.name),
               "the stale walkthrough, quiet long enough, waits for the review that will rewrite it")
-        cache = json.loads((d / ".pr.json").read_text())
+        # The read started the PR's lookup in the background (lookups_later): this one joins it, or reads what it wrote.
+        cache = API.pr_lookup(d.name)
         dates = [c.get("date") for c in (cache.get("rounds") or {}).get("commits") or []]
         check(dates[-1:] == [json.loads(GH_DATA.read_text())["date"]],
               "the PR moved past what was reviewed, so its commits are looked up, with when each was made")

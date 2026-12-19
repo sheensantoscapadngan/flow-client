@@ -248,6 +248,12 @@ def cli_test():
     check(sc["result"] == "pass" and not waiting(e)
           and json.load(open(os.path.join(task, "unblocked.json")))["T2"]["kind"] == "setup",
           "the result lands on Evidence as any rerun's, and the person's step is gone")
+    again = e.run("thread", "step:T2", "--turn", "--message", "Go ahead.").stdout
+    named = 'The test "%s"' % sc["name"] if sc.get("name") else "This test"
+    check(notes(again) == [("refused", "%s isn't waiting on you any more, so there is nothing to set up." % named)]
+          and e.n("test") == tests + 1,
+          "a go ahead once it no longer waits is refused, naming the test as the person knows it, never its id: %s"
+          % notes(again))
     check(result(out).get("remember") == {"summary": "Run payments-worker in every slot", "files": ["stack.json"]},
           "a setup the repository needs every time is proposed for the profile, not written there")
     profile = os.path.join(rt.CONFIG, "repos", "repo", "stack", "stack.json")

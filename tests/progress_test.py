@@ -1004,6 +1004,76 @@ def busy_beside_test():
           "every call back and silence past STALL_S: stalled")
 
 
+def fix_check_steps_test():
+    print("== the check of edits keeps its own progress: its reviews, what they found checked, its fixes and re-reviews")
+    fp.TICK_S = 3600
+    history()
+    d = card("fix-check")
+    (d / fp.ENTRY_DIR).mkdir()
+    clock, events, procs = Clock(), [], []
+    at = lambda s: fp.stamp(clock.t + s)  # noqa: E731
+    stages = {"gate": {"status": "pending"}, "review-bugs": {"status": "pending"}}
+    mine = d / fp.entry_file(999993)
+    t = fp.Ticker("fix-check", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append,
+                  clock=clock, name=None, also=[mine], lanes=lambda: ["gate", "review-bugs"])
+    clock.t += 5
+    stages.update({"gate": {"status": "running", "started": at(0)}, "review-bugs": {"status": "running",
+                                                                                   "started": at(0)}})
+    t.poke()
+    check(events[-1]["command"] == "fix-check" and events[-1]["phase"] == "reviews"
+          and events[-1]["steps"] == ["Review the edits", "Check what they found against the code", "Fix what they found"]
+          and [i["state"] for i in events[-1]["detail"]["items"]] == ["running", "running"],
+          "first its reviews, each listed as it runs (%r)" % events[-1].get("detail"))
+    check(mine.exists() and not (d / fp.FILE).exists() and json.loads(mine.read_text())["command"] == "fix-check",
+          "kept in its own entry's file only: the card's progress.json stays whoever leads it")
+    clock.t += 60
+    stages.update({"gate": {"status": "done", "started": at(-60), "finished": at(0)},
+                   "review-bugs": {"status": "done", "started": at(-60), "finished": at(0)}})
+    procs.append(agent(d, "confirm-findings", clock.t))
+    t.poke()
+    check(events[-1]["phase"] == "confirm", "then what they found, checked against the code")
+    clock.t += 30
+    stages["autofix"] = {"status": "running", "started": at(0)}
+    t.poke()
+    check(events[-1]["phase"] == "autofix", "then the fixes of what holds")
+    clock.t += 100
+    stages["autofix"] = {"status": "done", "started": at(-100), "finished": at(0)}
+    stages["review-bugs"] = {"status": "running", "started": at(0)}
+    t.progress.set_round("fix", 2, "autofix", "reviewing", of=3, count=2)
+    t.poke()
+    r, items = events[-1]["round"], (events[-1]["detail"] or {}).get("items") or []
+    check(events[-1]["phase"] == "autofix" and r["kind"] == "fix" and r["doing"] == "reviewing"
+          and events[-1]["detail"]["unit"] == "reviews" and ("review-bugs", "running") in [(i["id"], i["state"])
+                                                                                       for i in items],
+          "a round reviewing the fixes lists its reviews as the reviews step does (%r)" % items)
+    t.end("done")
+    check(json.loads(mine.read_text())["state"] == "done", "and ends done in its own file")
+
+
+def address_auto_steps_test():
+    print("== Flow working through review comments: read, draft, fix, check; later rounds inside the step")
+    history()
+    clock, events = Clock(), []
+    p = fp.Progress("address-auto", fp.STEPS["address-auto"], emit=events.append, clock=clock)
+    check(events[-1]["steps"] == ["Read the new comments", "Decide each one and draft its reply", "Make the fixes",
+                                  "Check the fixes"] and events[-1]["phase"] == "reading", "four steps, from reading")
+    p.reach("drafting")
+    p.count(1, 4, "comments")
+    check(events[-1]["phase"] == "drafting" and events[-1]["count"] == {"done": 1, "of": 4, "unit": "comments"},
+          "drafting says how many comments are drafted")
+    clock.t += 200
+    p.reach("fixing")
+    p.reach("checking")
+    clock.t += 300
+    p.reach("drafting")
+    p.set_round("comments", 2, None, "drafting", of=3, why="new_comments")
+    r = events[-1]["round"]
+    check(events[-1]["phase"] == "checking" and r["kind"] == "comments" and r["n"] == 2 and r["why"] == "new_comments"
+          and r["doing"] == "drafting" and r["estimate_s"] == fp.ROUND_DEFAULTS["round-comments-drafting"],
+          "round 2 for new comments stays in the step it is at, its doing and estimate its own (%r)" % r)
+    p.end("done")
+
+
 def entries_test():
     print("== each command keeps its own progress file beside progress.json: two side by side never hide each other")
     history()
@@ -1028,7 +1098,8 @@ def entries_test():
 try:
     for suite in (entries_test, estimate_test, progress_test, judge_test, zone_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test, round_test,
                   activity_test, stall_test, detail_activity_test, newest_action_test, lanes_detail_test,
-                  resumed_run_test, command_steps_test, light_read_test, latest_shown_test, busy_beside_test):
+                  resumed_run_test, command_steps_test, light_read_test, latest_shown_test, busy_beside_test,
+                  fix_check_steps_test, address_auto_steps_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

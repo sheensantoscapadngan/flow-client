@@ -784,7 +784,11 @@ def bundled(root):
 # (`settle_conflict` on POST /api/decisions); and `reached` on /api/tasks items, the furthest stage a card reached.
 # 20: a review's drafted comments posted one at a time (POST /api/tasks/<task>/comments/post, `flow comments
 # --only-draft`); an older flow posts every draft together, so the app's Post on one comment says it posts them all.
-API_LEVEL = 20
+# 21: the person's requests as intents (POST /api/tasks/<task>/intents, X-Flow-Intents), what runs on a card as its
+# registry (`entries`), reason codes on refusals, and search inside the cards (GET /api/search).
+# 22: push (GET /api/feed, POST /api/report: design.md section 45), a status answered from the card's owner at once
+# (`stale`, `rev`), `open` on review cards, and the `comment` kind in a build card's `open`.
+API_LEVEL = 22
 
 
 def version(root):

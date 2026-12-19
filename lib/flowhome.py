@@ -391,6 +391,10 @@ def make_handler(work_dir, page_data, health, password_for=None, api=None, token
                         self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError):
                     pass
+                finally:
+                    # A stream that never ends by itself (GET /api/feed) lets go of what it listened to now.
+                    if hasattr(obj, "close"):
+                        obj.close()
                 self.close_connection = True
                 return True
             self.send_json(code, obj)

@@ -26,6 +26,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import flowpid
+
 VERSION = 1
 # The outcome of each test's last replay, in the task folder: replays/<ID>.json.
 FOLDER = "replays"
@@ -66,14 +68,8 @@ REFERENCE = re.compile(r"\{\{\s*([^{}]*?)\s*\}\}")
 ORIGIN = re.compile(r"^(https?://[^/?#\s]+)", re.I)
 
 
-def _alive(pid):
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except PermissionError:
-        return True
-    except (OSError, ValueError, TypeError, OverflowError):
-        return False
+# Whether a process runs (a zombie counts as gone): lib/flowpid.py, Flow's one check.
+_alive = flowpid.alive
 
 
 def _write(path, data):

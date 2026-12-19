@@ -953,7 +953,7 @@ def add_checks(scenarios):
                 sc.setdefault("checks", []).append({"what": what, "result": "pass"})
 
 
-ECHO = ("Done: orders.ts now adds the tax.\n\nCaf\u00e9 \u2713 \u2014 every order on /orders/42 is counted.\n"
+ECHO = ("Done: the total now adds the tax.\n\nCaf\u00e9 \u2713 \u2014 every order on /orders/42 is counted.\n"
         "```json\n{\"ok\": true}\n```")
 
 
@@ -1122,6 +1122,13 @@ def fake_claude():
     if "-p" in args and "address-comments/SKILL.md" in prompt and "Brief mode" in prompt:
         bump("address-brief")
         open(os.path.join(C, "address-brief-prompts"), "a").write(re.search(r"(?:thread|finding) (\d+/\d+)", prompt).group(1) + "\n")
+        if os.environ.get("FAKE_SLOW") == "address-brief" and os.environ.get("FAKE_SLOW_UNTIL"):
+            # Held until the test says so (the file exists), FAKE_SLOW_SECS at most: a round still drafting. Says it
+            # started (<until>.started), so the test acts while it runs.
+            open(os.environ["FAKE_SLOW_UNTIL"] + ".started", "a").write("%d\n" % os.getpid())
+            deadline = time.time() + float(os.environ.get("FAKE_SLOW_SECS", "120"))
+            while not os.path.exists(os.environ["FAKE_SLOW_UNTIL"]) and time.time() < deadline:
+                time.sleep(0.1)
         # Ends with the proposal the app reads: a fix for an odd thread, a reply for an even one, and a reply that
         # keeps the code when the person's correction says so.
         key = re.search(r"\(key `([^`]+)`", prompt).group(1)

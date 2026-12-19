@@ -1757,6 +1757,153 @@ def address_auto_test():
     check(len(open(ran).read().splitlines()) == 2, "comments a round already started on do not start another")
 
 
+def address_progress_test():
+    print("== address --auto: progress on the build card, every thread listed while it runs, and your word stands")
+    e = Env("address-progress")
+    e.env.update(FAKE_PR_BRANCH="feature", FAKE_PR_AUTHOR="me", FAKE_THREADS=os.path.join(TMP, "progress-threads.json"))
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("a\nb\nc\nd\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("a\nB\nc\nd\n")
+    e.commit("change")
+    e.flow("plan", "feature", env={"FAKE_PLAN_ANSWER": "yes"})
+
+    def thread(n, comments):
+        return {"id": "PRRT_%d" % n, "isResolved": False, "isOutdated": False, "path": "calc.js", "line": n,
+                "originalLine": n, "comments": {"nodes": [
+                    {"databaseId": n * 100 + i, "author": {"login": who}, "body": body,
+                     "url": "https://github.com/acme/app/pull/7#discussion_r%d" % (n * 100 + i),
+                     "createdAt": "2026-10-01T00:00:00Z", "diffHunk": "@@ -1 +1 @@\n-b\n+B"}
+                    for i, (who, body) in enumerate(comments)]}}
+
+    # Odd threads are fixes, even ones replies (the stand-in's briefs).
+    nodes = [thread(1, [("lead", "an empty list breaks this")]), thread(3, [("lead", "and a negative total")]),
+             thread(4, [("lead", "why not keep the old export?")])]
+    json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
+    build = os.path.join(e.work, "feature")
+    until = os.path.join(TMP, "progress-drafts-go")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowres
+    import flowowner
+
+    def js(*a, expect=0):
+        return json.loads(e.flow(*a, expect=expect).strip().splitlines()[-1])
+    seen = len(events(e, "feature"))
+    proc = subprocess.Popen([FLOW, "address", "--auto", "--json"], cwd=e.repo, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True,
+                            env=dict(e.env, FAKE_SLOW="address-brief", FAKE_SLOW_UNTIL=until, FAKE_SLOW_SECS="120"))
+    try:
+        deadline = time.time() + 120
+        while time.time() < deadline and not os.path.exists(until + ".started"):
+            time.sleep(0.1)
+        view = js("address", "--threads", "--saved", "--json")
+        entries = [flowowner.with_progress(build, flowowner.public_entry(h)) for h in flowres.holders(build)]
+        rounds = [x for x in entries if (x.get("working") or {}).get("command") == "address-auto"]
+        w = rounds[0]["working"] if rounds else {}
+        check([th["key"] for th in view["threads"]] == ["PRRT_1-100", "PRRT_3-300", "PRRT_4-400"]
+              and view["auto"]["running"] and view["auto"]["started"],
+              "while Flow's round drafts, every thread is listed, and the round says it runs and since when")
+        check(w.get("phase") == "drafting" and w.get("step") == 2 and w.get("of") == 4
+              and (w.get("count") or {}).get("unit") == "comments" and rounds[0]["folder"] == "address-feature",
+              "the round is an entry on the build card with its own progress: drafting, so many comments (%r)"
+              % {k: w.get(k) for k in ("phase", "step", "count")})
+        reply = os.path.join(TMP, "progress-reply.txt")
+        open(reply, "w").write("My own words: the old export stays.")
+        e.flow("address", "--decide", "PRRT_3-300", "--action", "skip", "--saved", "--json")
+        e.flow("address", "--decide", "PRRT_4-400", "--action", "reply", "--reply-file", reply, "--saved", "--json")
+    finally:
+        open(until, "w").write("go")
+        out = proc.communicate(timeout=600)[0]
+    result = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
+    view = js("address", "--threads", "--json")
+    by = {th["key"]: th for th in view["threads"]}
+    check(proc.returncode == 0 and result.get("handled") == ["PRRT_1-100"]
+          and by["PRRT_3-300"]["decision"] == {"decision": "skip", "note": "decided in the app"}
+          and by["PRRT_4-400"]["decision"]["decision"] == "reply" and "by" not in by["PRRT_4-400"]["decision"]
+          and by["PRRT_4-400"]["reply"] == "My own words: the old export stays."
+          and by["PRRT_1-100"]["decision"]["by"] == "flow" and by["PRRT_1-100"]["decision"]["status"] == "applied",
+          "what you decided while the round ran stands; Flow decides and fixes only the rest (%s)" % out[-300:])
+    shown = [x for x in events(e, "feature")[seen:] if x["type"] == "progress"]
+    mine = [x for x in shown if x.get("command") == "address-auto"]
+    phases = []
+    for x in mine:
+        if not phases or phases[-1] != x["phase"]:
+            phases.append(x["phase"])
+    check(phases == ["reading", "drafting", "fixing", "checking"] and mine[-1]["state"] == "done"
+          and len({x["pid"] for x in mine}) == 1,
+          "on the build card the round goes reading, drafting, fixing, checking, then done; the app's reads and "
+          "decisions keep no progress (%r)" % phases)
+    checks = [x for x in shown if x.get("command") == "fix-check"]
+    check(checks and checks[0]["phase"] == "reviews" and checks[-1]["state"] == "done"
+          and any((x.get("detail") or {}).get("unit") == "reviews" for x in checks),
+          "the check of the round's fixes reports its own progress on the build card, review by review")
+
+    # A decided thread whose reply text is gone: it needs you, and the reply is not counted as ready to post.
+    replies = os.path.join(e.work, "address-feature", "replies.md")
+    data = json.loads(re.findall(r"```json\n(.*?)\n```", open(replies).read(), re.S)[-1])
+    data["replies"] = [r for r in data["replies"] if r["key"] != "PRRT_4-400"]
+    open(replies, "w").write("# Replies\n\n```json\n%s\n```\n" % json.dumps(data))
+    view = js("address", "--threads", "--saved", "--json")
+    four = next(th for th in view["threads"] if th["key"] == "PRRT_4-400")
+    check(four["reply_missing"] and four["needs_you"] == "The reply is missing" and "PRRT_4-400" not in view["waiting"]
+          and not next(th for th in view["threads"] if th["key"] == "PRRT_1-100")["reply_missing"],
+          "a thread decided with no reply text says the reply is missing, and is not among the replies to post")
+    # You answer it on GitHub yourself: the thread no longer waits on you, and shows as answered there.
+    nodes[2]["comments"]["nodes"].append({"databaseId": 401, "author": {"login": "me"}, "body": "Answered by hand.",
+                                          "url": "https://github.com/acme/app/pull/7#discussion_r401",
+                                          "createdAt": "2026-10-02T00:00:00Z", "diffHunk": ""})
+    json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
+    view = js("address", "--threads", "--json")
+    check("PRRT_4-400" not in [th["key"] for th in view["threads"]]
+          and {"key": "PRRT_4-400", "by": "github", "text": "Answered by hand."}.items()
+          <= next((a for a in view["answered"] if a["key"] == "PRRT_4-400"), {}).items(),
+          "a reply you posted on GitHub yourself shows as answered there (%r)" % view["answered"])
+
+
+def fix_check_owed_test():
+    print("== a turn that changes no code owes no check; the app's buttons are named as the chat shows them")
+    e = Env("check-owed")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("a\nb\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    e.flow("plan", "feature", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve", "--no-run")
+    status = lambda: json.loads(e.flow("status", "--json"))
+    r = subprocess.run([FLOW, "chat", "--new", "--turn", "--message", "what does the total do?"], cwd=e.repo,
+                       env=e.env, capture_output=True, text=True)
+    result = flow_events(ndjson(r.stdout), "result")
+    first = (turn_prompts(e, "chat") or [{"prompt": ""}])[0]["prompt"]
+    check(r.returncode == 0 and result and result[-1]["can_edit"] and not result[-1]["edited"]
+          and result[-1]["check_due"] is False and not e.state("feature").get("fix_check")
+          and status()["fix_check"] == {"owed": False, "since": None, "files": [], "running": False},
+          "a chat's turn that may edit but only talked owes no check (%s)" % r.stderr[-300:])
+    check("click Done discussing, just above this chat's message box" in first and "Check the edits" not in first,
+          "a side chat is told the Done discussing button above its own message box, as the app shows it")
+    r = subprocess.run([FLOW, "chat", "--new", "--turn", "--message", "rename the total"], cwd=e.repo,
+                       env=dict(e.env, FAKE_CHAT_EDIT="1"), capture_output=True, text=True)
+    result = flow_events(ndjson(r.stdout), "result")
+    owed = status()["fix_check"]
+    check(r.returncode == 0 and result and result[-1]["edited"] and result[-1]["check_due"] is True
+          and owed["owed"] and owed["files"] == ["calc.js"] and owed["since"] and not owed["running"],
+          "an editing turn leaves the check owed, with the files it changed (%r)" % owed)
+    r = subprocess.run([FLOW, "discuss", "--turn", "--message", "what is left?"], cwd=e.repo, env=e.env,
+                       capture_output=True, text=True)
+    main = (turn_prompts(e, "discuss") or [{"prompt": ""}])[0]["prompt"]
+    check(r.returncode == 0 and status()["fix_check"]["owed"],
+          "a turn that changes nothing leaves edits made before it owed (%s)" % r.stderr[-300:])
+    check("click Done discussing, just above the message box" in main and "Check the edits" not in main,
+          "Main is told its Done discussing button")
+    e.git("checkout", "--", "calc.js")
+    r = subprocess.run([FLOW, "chat", "--new", "--turn", "--message", "anything else?"], cwd=e.repo,
+                       env=e.env, capture_output=True, text=True)
+    check(r.returncode == 0 and not status()["fix_check"]["owed"],
+          "once the edits are gone, the next turn that changes nothing settles the check (%s)" % r.stderr[-300:])
+
+
 def address_own_review_test():
     print("== address: your own review on a repository only you can push to")
     e = Env("address-own")
@@ -2193,6 +2340,16 @@ def fix_check_test():
     check("checks the changes from this session itself" in session,
           "the check's session is told flow reviews its changes too")
     check(not e.state("address-feature").get("fix_check"), "a finished check clears its snapshot")
+    shown = [x for x in events(e, "address-feature") if x["type"] == "progress" and x.get("command") == "fix-check"]
+    phases = [x["phase"] for x in shown]
+    entries = glob.glob(e.work + "/address-feature/progress/p*.json")
+    kept = [json.load(open(f)) for f in entries]
+    check(phases and phases[0] == "reviews" and "autofix" in phases and shown[-1]["state"] == "done"
+          and any((x.get("detail") or {}).get("unit") == "reviews" for x in shown)
+          and any(x.get("round") and x["round"]["doing"] == "reviewing" for x in shown)
+          and [w["command"] for w in kept if w.get("command") == "fix-check"] == ["fix-check"],
+          "the check keeps its own progress in its entry's file: its reviews one by one, its fixes, the round "
+          "re-reviewing them, then done (%s)" % sorted(set(phases)))
     bugs = e.n("review-bugs")
     out = e.flow("address", "--findings")
     check("Checking the fixes" not in out and e.n("review-bugs") == bugs, "a checked session is not checked again")
@@ -2385,7 +2542,7 @@ def untestable_step_test():
         check(e.n("test") == before + 1 and d["test"]["status"] == "done"
               and {x["id"]: x["result"] for x in d["test"]["scenarios"]}.get("T2") == "untestable"
               and not [x for x in d["needs_you"] if x["code"] == "test_needs_you"]
-              and "T2 is not waiting on a step from you" in refused
+              and "isn't waiting on a step from you: it couldn't be tested" in refused
               and (name == "no behaviour") != ("you said to skip it" in refused),
               "an untestable scenario %s raises nothing and can't be marked" % (
                   "proving no behaviour" if name == "no behaviour" else "you skipped (%s)" % name))
@@ -2402,7 +2559,7 @@ def untestable_step_test():
           and marked.get("note") == "You said this can't be proven right now: the page is not reachable until launch"
           and t2.get("result") == "untestable" and not t2.get("your_step")
           and not [x for x in d["needs_you"] if x["code"] == "test_needs_you"]
-          and "T2 is not waiting on a step from you" in e.flow("test", "--mark", "T2", "pass", expect=1),
+          and "isn't waiting on a step from you" in e.flow("test", "--mark", "T2", "pass", expect=1),
           "--mark skip leaves it untested as yours, with your reason; the stop clears and it is not asked again")
 
 
@@ -5549,7 +5706,7 @@ def activity_stream_test():
         acts = activity_lines(log)
         texts = [x["text"] for x in acts if "text" in x]
         check(texts == ["I'll look at the code first.", "Checking the change", "Reading calc.js", "Editing calc.js",
-                        "Checking what changed", "Done: orders.ts now adds the tax.", "Finished"]
+                        "Checking what changed", "Done: the total now adds the tax.", "Finished"]
               and activity_sound(acts),
               "its activity file says each action in plain words, as it happened: %s" % texts)
         check([x["kind"] for x in acts if "text" in x] == ["say", "plan", "read", "edit", "run", "say", "done"]
@@ -5565,7 +5722,7 @@ def activity_stream_test():
         check(proc.returncode == 0 == code and open(out).read() == old_out and body(log) == old,
               "a result run's final message is exactly what text mode printed, and its log its stderr (%r)"
               % open(out).read()[:80])
-        check([x["text"] for x in activity_lines(log) if "text" in x][-2:] == ["Done: orders.ts now adds the tax.",
+        check([x["text"] for x in activity_lines(log) if "text" in x][-2:] == ["Done: the total now adds the tax.",
                                                                               "Finished"],
               "and its activity file ends on the agent's own words and Finished")
 
@@ -5616,7 +5773,7 @@ def activity_stream_test():
         check("--json" in seen["argv"] and proc.returncode == 0 == rc and uuidish(body(log)) == uuidish(old)
               and '"thread.started"' in body(log),
               "a Codex --json run's log is its own events, as before")
-        check([x["text"] for x in acts if "text" in x] == ["Done: orders.ts now adds the tax.", "Finished"]
+        check([x["text"] for x in acts if "text" in x] == ["Done: the total now adds the tax.", "Finished"]
               and activity_sound(acts), "and its actions are Flow's plain words: %s" % acts)
 
         # A Codex review (no --json): its final message saved with -o and its words in the log as before; its actions
@@ -5629,15 +5786,16 @@ def activity_stream_test():
         check(proc.returncode == 0 == rc and open(out).read() == open(out + ".old").read()
               and sorted(body(log).splitlines()) == sorted(old.splitlines()) and "tokens used" in body(log),
               "a Codex review's final message and log are what they were (its stderr and stdout, in the log)")
-        check([x["text"] for x in acts if "text" in x] == ["I'll read calc.js first.", "Reading calc.js",
-                                                           "Running the tests", "The review is written.", "Finished"]
-              and activity_sound(acts), "and its actions come from its own words: %s" % [x.get("text") for x in acts])
+        check([x["text"] for x in acts if "text" in x] == ["Reading calc.js", "Running the tests",
+                                                           "The review is written.", "Finished"]
+              and activity_sound(acts), "and its actions come from its own words, those naming a file left out (the "
+              "plain-words gate): %s" % [x.get("text") for x in acts])
 
         # Gemini (its stand-in; the CLI itself is not on this Mac): its stream is kept and read the same way.
         proc, log = new_run("log", force="gemini")
         acts = activity_lines(log)
         check(proc.returncode == 0 and '"type": "init"' in body(log)
-              and [x["text"] for x in acts if "text" in x] == ["Done: orders.ts now adds the tax.", "Finished"],
+              and [x["text"] for x in acts if "text" in x] == ["Done: the total now adds the tax.", "Finished"],
               "a Gemini run's log is its own events, and its actions are the same plain words")
     finally:
         os.environ.clear()
@@ -6015,6 +6173,16 @@ def free_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+def settled_api(base, token, name, limit=60):
+    """GET /api/tasks/<name> until its status is no longer stale (rebuilt in the background), within `limit` s."""
+    deadline = time.time() + limit
+    code, s = api_call(base, token, "/api/tasks/" + name)
+    while isinstance(s, dict) and s.get("stale") and time.time() < deadline:
+        time.sleep(0.05)
+        code, s = api_call(base, token, "/api/tasks/" + name)
+    return s
 
 
 def api_call(base, token, path, method="GET", body=None, host=None):
@@ -6877,12 +7045,22 @@ def review_status_test():
         started = json.loads(e.flow("home", "start", "--json").strip().splitlines()[-1])
         try:
             base, token = "http://127.0.0.1:%d" % port, started["token"]
-            code, data = api_call(base, token, "/api/tasks")
-            card = next((x for x in data.get("tasks", []) if x["name"] == "review-feature"), {})
+            # The board never waits on a card's first status: it lists the card as building, and has the tile
+            # once the status is built (pushed to the app; read again here).
+            deadline = time.time() + 30
+            while True:
+                code, data = api_call(base, token, "/api/tasks")
+                card = next((x for x in data.get("tasks", []) if x["name"] == "review-feature"), {})
+                if not card.get("building") or time.time() > deadline:
+                    break
+                time.sleep(0.1)
             check(card.get("kind") == "review" and card.get("phase") == "waiting_on_author"
                   and card["pr"]["number"] == 7 and card["title"] == "Fix average",
                   "the board lists the review with its phase, PR and title")
-            cache = json.load(open(os.path.join(e.work, "review-feature", ".pr.json")))
+            pr_cache = os.path.join(e.work, "review-feature", ".pr.json")
+            while not os.path.exists(pr_cache) and time.time() < deadline:
+                time.sleep(0.1)
+            cache = json.load(open(pr_cache))
             check(cache["pr"]["number"] == 7 and cache["at"], "the service caches its PR lookup in the task folder")
             calls = open(e.count + "/gh-calls").read().count("pr view https://github.com/acme/app/pull/7 --json number")
             api_call(base, token, "/api/tasks")
@@ -6918,6 +7096,9 @@ def review_status_test():
             cached.update(at=time.time(), pr=dict(cached["pr"], headRefOid="f" * 40),
                           details=dict(cached["details"], head_sha="f" * 40))
             json.dump(cached, open(pr_file, "w"))
+            # The read that follows answers at once with the status it had, marked stale, while it is built again
+            # (lib/flowowner.py): the board then reads the new one.
+            settled_api(base, token, "review-feature")
             code, data = api_call(base, token, "/api/tasks")
             card = next((x for x in data.get("tasks", []) if x["name"] == "review-feature"), {})
             d = json.loads(e.flow("status", "--json"))
@@ -10882,6 +11063,10 @@ def stand_in_task(name, kind="build", files=None):
 
         def p(self, n):
             return self.dir / n
+
+        def sibling(self, kind):
+            """No task of another kind on this branch (an address task, a review)."""
+            return type("NoTask", (), {"state": None})()
     T.kind = kind
     return T()
 
@@ -13526,6 +13711,635 @@ def doc_yield_test():
         holder.wait()
 
 
+# ------------------------------------------------------------------------- push and reads inside the service
+
+@contextlib.contextmanager
+def flow_in_process(e, name):
+    """bin/flow loaded into this process with the Env's settings, as `flow home` runs it (its EngineReads), and that
+    environment kept for as long as the block runs (the service's commands and reads see the service's own)."""
+    import importlib.machinery
+    import importlib.util
+    saved = dict(os.environ)
+    os.environ.update(e.env)
+    try:
+        loader = importlib.machinery.SourceFileLoader(name, FLOW)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+        loader.exec_module(mod)
+        yield mod
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+def status_diff(a, b, path=""):
+    """Where two statuses differ, as paths (the first 12)."""
+    out = []
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in sorted(set(a) | set(b)):
+            out += status_diff(a.get(k, "<absent>"), b.get(k, "<absent>"), "%s.%s" % (path, k))
+    elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+        for i, (x, y) in enumerate(zip(a, b)):
+            out += status_diff(x, y, "%s[%d]" % (path, i))
+    elif a != b:
+        out.append("%s: %r != %r" % (path, str(a)[:120], str(b)[:120]))
+    return out[:12]
+
+
+# Moves on its own between two reads a moment apart: a running command's progress, read live.
+LIVE_KEYS = ("working", "drafting")
+
+
+def comparable(s):
+    return {k: v for k, v in s.items() if k not in LIVE_KEYS}
+
+
+def tree_mtimes(*roots):
+    """{path: mtime_ns} of every file under the roots, outside .git and the status's own cache (.cache)."""
+    out = {}
+    for root in roots:
+        for dirpath, dirnames, files in os.walk(root):
+            dirnames[:] = [x for x in dirnames if x not in (".git", ".cache")]
+            for f in files:
+                p = os.path.join(dirpath, f)
+                try:
+                    out[p] = os.stat(p).st_mtime_ns
+                except OSError:
+                    pass
+    return out
+
+
+def flowapi_mod():
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    return flowapi
+
+
+def in_process_status_test():
+    print("== a card's status read inside flow home (EngineReads) is what `flow status --json` prints, and the read "
+          "leaves the process and the card as they were")
+    e = Env("in-process")
+    e.env["FAKE_PR_BRANCH"] = "review-me"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("".join("line %d\n" % i for i in range(1, 21)))
+    e.git("add", ".")
+    e.commit("init")
+    # A review card: someone else's PR, reviewed.
+    e.git("checkout", "-qb", "review-me")
+    open(e.repo + "/orders.js", "a").write("export total\n")
+    e.commit("their change")
+    e.flow("review", "--no-triage", "--no-test")
+    review = os.path.join(e.work, "review-review-me")
+    elsewhere = os.path.realpath(TMP)
+    with flow_in_process(e, "flow_in_process_status") as flow:
+        reads = flow.EngineReads()
+
+        def compare(label, folder, cwd):
+            name = os.path.basename(folder)
+            first = tree_mtimes(folder, cwd)
+            here, out = os.getcwd(), sys.stdout
+            os.chdir(elsewhere)
+            try:
+                reads.status(folder)
+                before_files = tree_mtimes(folder, cwd)
+                filled = sorted(p for p in set(first) | set(before_files) if first.get(p) != before_files.get(p))
+                # state.json can be written meanwhile by what the last command left running (its plan review); a read
+                # itself never saves it (checked below).
+                check(all(os.path.basename(p) in flowapi_mod().STATUS_CACHES + ("state.json", ".state.lock")
+                          for p in filled), "%s: a first read writes only the status's own caches (%s)"
+                      % (label, filled[:5]))
+                mine = reads.status(folder)
+            finally:
+                moved = os.getcwd() != elsewhere
+                os.chdir(here)
+            after = tree_mtimes(folder, cwd)
+            theirs = json.loads(subprocess.run([FLOW, "status", "--json"], cwd=cwd, capture_output=True, text=True,
+                                               env=dict(e.env, FLOW_APP_TASK=name, FLOW_RUN_DOC="1",
+                                                        FLOW_OWNER_CALL="1")).stdout)
+            diff = status_diff(comparable(mine), comparable(theirs))
+            check(not diff, "%s: the status read in-process is the command's (%s)" % (label, "; ".join(diff)))
+            check(not moved and sys.stdout is out, "%s: the read left the working directory and stdout as they were"
+                  % label)
+            changed = sorted(p for p in set(before_files) | set(after) if before_files.get(p) != after.get(p))
+            check(not [p for p in changed if not os.path.realpath(p).startswith(os.path.realpath(folder))],
+                  "%s: the read wrote nothing in the worktree (%s)" % (label, changed[:5]))
+            return mine, changed
+
+        mine, changed = compare("a review card", review, e.repo)
+        check(mine["task"]["kind"] == "review" and not changed,
+              "the review card reads as a review, and its second read wrote nothing (%s)" % changed[:5])
+        # A build card, planned with an open question first (planning), then built.
+        e.git("checkout", "-q", "main")
+        e.git("checkout", "-qb", "ABC-123")
+        e.flow("plan", "ABC-123")
+        planning = os.path.join(e.work, "ABC-123")
+        mine, changed = compare("a card being planned", planning, e.repo)
+        check(mine["phase"] == "planning" and not changed,
+              "a card being planned: read as planning, and its second read wrote nothing (%s)" % changed[:5])
+        e.flow("plan", env={"FAKE_PLAN_ANSWER": "yes"})
+        e.flow("approve", "--no-run")
+        e.flow("run", env={"FAKE_AUTOFIX": "none"})
+        mine, changed = compare("a built card", planning, e.repo)
+        check(mine["stages"] and not changed, "a built card: its second read wrote nothing (%s)" % changed[:5])
+        # Four threads at once read the same status: reads inside the service run side by side.
+        results = [None] * 4
+
+        def one(i):
+            results[i] = comparable(reads.status(planning))
+        threads = [threading.Thread(target=one, args=(i,)) for i in range(4)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        check(all(r == results[0] for r in results) and results[0] == comparable(mine),
+              "four reads at once in four threads give the same status")
+        # A read whose git hangs gives up (its git calls have a time limit) rather than holding the service; one that
+        # would save the card's state, or run git in the service's own folder, fails (the service then reads through
+        # the command) rather than write or read the wrong place.
+        check(flow.READ_GIT_TIMEOUT_S <= 20, "git calls in a read have a time limit")
+        refused = []
+        for attempt in (lambda: flow.Task.at(planning).save(), lambda: flow.sh(["git", "status"])):
+            try:
+                with flow.reading():
+                    attempt()
+            except flow.ReadOutsideCard:
+                refused.append(True)
+        check(refused == [True, True], "inside a read, saving a card's state or running git outside a card fails")
+
+
+def built_card(name, ticket):
+    """An Env with a build card planned, approved and built by the stand-in agents."""
+    e = Env(name)
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("".join("line %d\n" % i for i in range(1, 21)))
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", ticket)
+    e.flow("plan", ticket, env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve", "--no-run")
+    e.flow("run", env={"FAKE_AUTOFIX": "none"})
+    return e
+
+
+# A command on the card holding what writing the walkthrough holds, under the old name `doc`, until its stdin says
+# "done": then, as `flow doc` does, it writes what it made (here: the card's title) and only then lets go.
+DOC_HOLDER = r"""
+import json, sys
+sys.path.insert(0, %r)
+import flowres
+folder = sys.argv[1]
+with flowres.phase(folder, {"walkthrough": "x"}, {"code": "running.doc"}, label="doc", command="doc"):
+    print("held", flush=True)
+    sys.stdin.readline()
+    state = json.load(open(folder + "/state.json"))
+    state["title"] = "Written"
+    open(folder + "/state.json", "w").write(json.dumps(state))
+"""
+
+
+def settled(api, name, limit=60):
+    """The card's status once a read of it is no longer stale (its background rebuilds done), within `limit` s."""
+    deadline = time.time() + limit
+    s = api.status(name)
+    while s.get("stale") and time.time() < deadline:
+        time.sleep(0.05)
+        s = api.status(name)
+    return s
+
+
+def owner_status_speed_test():
+    print("== a card's status comes from its owner at once: warm reads are fast, a change is read as stale and "
+          "rebuilt in the background, and a status built before a command ended never reads as it having failed")
+    import queue
+    e = built_card("owner-speed", "ABC-123")
+    flowapi = flowapi_mod()
+    import flowautodoc
+    folder = os.path.join(e.work, "ABC-123")
+    with flow_in_process(e, "flow_owner_speed") as flow:
+        api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", engine=flow.EngineReads())
+        try:
+            began = time.time()
+            first = api.status("ABC-123")
+            cold = time.time() - began
+            # What the first read starts in the background (the PR lookup, the caches it writes) settles first.
+            first = settled(api, "ABC-123")
+            took = []
+            for _ in range(20):
+                began = time.time()
+                s = api.status("ABC-123")
+                took.append(time.time() - began)
+            took.sort()
+            print("  cold read %.0f ms; warm reads: median %.1f ms, slowest %.1f ms"
+                  % (cold * 1000, took[10] * 1000, took[-1] * 1000))
+            check(first.get("task") and s["stale"] is False and took[10] < 0.05,
+                  "a warm read answers from the owner's cache in under 50 ms (median %.1f ms)" % (took[10] * 1000))
+            check(comparable(dict(s, stale=None, rev=None)) == comparable(dict(first, stale=None, rev=None)),
+                  "the warm read is the status built cold")
+            q = api.owner.subscribe(["ABC-123"])
+            open(folder + "/scratch.txt", "w").write("a change the status is built from\n")
+            began = time.time()
+            s = api.status("ABC-123")
+            quick = time.time() - began
+            check(s["stale"] is True and quick < 0.05,
+                  "a read after a change answers at once with the status it had, marked stale (%.1f ms)"
+                  % (quick * 1000))
+            seen, deadline = [], time.time() + 60
+            while time.time() < deadline and not any(l.get("type") == "stale" and "status" in l.get("what", [])
+                                                      for l in seen):
+                try:
+                    seen.append(q.get(timeout=1))
+                except queue.Empty:
+                    pass
+            check(any(l.get("type") == "stale" and "status" in l["what"] for l in seen)
+                  and any(l.get("type") == "card" and "open" in l["sections"] for l in seen),
+                  "once built again, the status is pushed: a stale line and the card's open list")
+            check(settled(api, "ABC-123", 10).get("stale") is False, "the reads after that are the new one, not stale")
+            api.owner.unsubscribe(["ABC-123"], q)
+
+            # The walkthrough Flow writes by itself: a status built while it was being written, read after it ended.
+            saved = (flowautodoc.eligible, flowautodoc.last_change, flowautodoc.load_tried, flowautodoc.settle_seconds,
+                     api.start)
+            flowautodoc.eligible = lambda st: (st.get("task") or {}).get("title") != "Written"
+            flowautodoc.last_change = lambda st, trees, **kw: 1000.0
+            flowautodoc.load_tried = lambda d: {"change": 1000.0, "at": 1000.0, "pid": 1}
+            flowautodoc.settle_seconds = lambda *a, **kw: 0
+            started = []
+            api.start = lambda *a, **kw: started.append(a) or {"pid": 0}
+            doc = subprocess.Popen([sys.executable, "-c", DOC_HOLDER % os.path.join(os.path.dirname(HERE), "lib"),
+                                    folder], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            try:
+                check(doc.stdout.readline().strip() == "held", "the walkthrough is being written")
+                s = api.status("ABC-123", max_age=0)
+                check(isinstance(s.get("walkthrough"), dict) and s["walkthrough"].get("auto", {}).get("state")
+                      == "writing", "while it is written, the card says so (%r)"
+                      % (s.get("walkthrough") or {}).get("auto"))
+                doc.stdin.write("done\n")
+                doc.stdin.flush()
+                doc.wait(timeout=30)
+                states, deadline = [], time.time() + 60
+                while time.time() < deadline:
+                    s = api.status("ABC-123")
+                    states.append(((s.get("walkthrough") or {}).get("auto") or {}).get("state"))
+                    if not s["stale"] and s["task"]["title"] == "Written":
+                        break
+                check(states and "failed" not in states and states[-1] is None and not started,
+                      "once it ended, no read in between says it failed, and the walkthrough is then current (%r)"
+                      % sorted(set(map(str, states))))
+            finally:
+                if doc.poll() is None:
+                    doc.kill()
+                (flowautodoc.eligible, flowautodoc.last_change, flowautodoc.load_tried, flowautodoc.settle_seconds,
+                 api.start) = saved
+        finally:
+            api.owner.close()
+
+
+def board_never_waits_test():
+    print("== the board never waits on a card's first status: it answers at once, and the card comes in a push once "
+          "built")
+    import queue
+    e = Env("board-waits")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("line\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-123")
+    e.flow("plan", "ABC-123")
+    flowapi = flowapi_mod()
+    release, building = threading.Event(), threading.Event()
+
+    with flow_in_process(e, "flow_board_waits") as flow:
+        real = flow.EngineReads()
+
+        class Slow:
+            """The engine's reads, with the card's first build held until the test lets it go (a card just made
+            while the machine is busy: its first build takes seconds)."""
+            def status(self, folder):
+                building.set()
+                release.wait(60)
+                return real.status(folder)
+
+            def address(self, folder):
+                return real.address(folder)
+        api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", engine=Slow())
+        try:
+            q = api.owner.subscribe([], board=True)
+            began = time.time()
+            tiles = api.tasks()
+            took = time.time() - began
+            tile = next((x for x in tiles if x["name"] == "ABC-123"), {})
+            check(tile.get("building") is True and building.wait(5) and took < 0.5,
+                  "the board answers in %.0f ms while the card's first status is still being built (at most 500)"
+                  % (took * 1000))
+            check(tile.get("kind") == "build" and tile.get("title") and "phase" not in tile,
+                  "the tile says what the listing knows, and no phase it does not know yet")
+            release.set()
+            pushed, deadline = False, time.time() + 60
+            while not pushed and time.time() < deadline:
+                try:
+                    pushed = q.get(timeout=1).get("type") == "board"
+                except queue.Empty:
+                    pass
+            tile = next((x for x in api.tasks() if x["name"] == "ABC-123"), {})
+            check(pushed and not tile.get("building") and tile.get("phase"),
+                  "once built, the board hears of it, and the tile has its phase (%r)" % tile.get("phase"))
+            api.owner.unsubscribe([], q, board=True)
+        finally:
+            release.set()
+            api.owner.close()
+
+
+def open_review_test():
+    print("== one list of what needs you: a review card's open list counts its findings to decide; a build card's "
+          "counts the review comments on its PR that wait on you")
+    e = Env("open-review")
+    e.env.update(FAKE_PR_BRANCH="feature", FAKE_PR_AUTHOR="me", FAKE_THREADS=os.path.join(TMP, "open-threads.json"))
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("".join("%d\n" % i for i in range(1, 31)))
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    lines = open(e.repo + "/orders.js").read().splitlines()
+    lines[1], lines[24] = "two", "twenty-five"
+    open(e.repo + "/orders.js", "w").write("\n".join(lines) + "\n")
+    e.commit("change")
+
+    # A review card: every finding checked and not decided needs the person, on Findings (`decisions`), and nothing else.
+    e.flow("review", "--no-triage", "--no-test")
+    d = json.loads(e.flow("status", "--json"))
+    o = d.get("open") or {}
+    found = [i for i in o.get("items") or [] if i["kind"] == "finding"]
+    check(d["task"]["kind"] == "review" and found and sorted(i["key"] for i in found) == sorted(d["triage"]["undecided"])
+          and all(i["needs"] and i["tab"] == "decisions" and not i["blocks"] and i["title"] for i in found),
+          "a review card has an open list: each finding to decide, on Findings, holding nothing")
+    check(o["counts"]["needs"] == len(d["triage"]["undecided"]) == o["counts"]["tabs"]["decisions"]
+          and o["counts"]["kinds"]["finding"]["needs"] == len(found),
+          "its counts are the findings left to decide, every place the same number")
+    e.flow("triage", env={"FAKE_TRIAGE_RAISE": "2,12,0"})
+    d = json.loads(e.flow("status", "--json"))
+    left = [i for i in d["open"]["items"] if i["kind"] == "finding"]
+    check(sorted(i["key"] for i in left) == sorted(d["triage"]["undecided"]) and len(left) < len(found),
+          "a finding decided in triage leaves the list (%d of %d left)" % (len(left), len(found)))
+
+    # The person's own PR on a build card, with three review comments from the last read of GitHub.
+    e.git("checkout", "-q", "feature")
+    e.flow("plan", "feature", env={"FAKE_PLAN_ANSWER": "yes"})
+
+    def thread(n, body):
+        return {"id": "PRRT_%d" % n, "isResolved": False, "isOutdated": False, "path": "orders.js", "line": n,
+                "originalLine": n, "comments": {"nodes": [
+                    {"databaseId": n * 100, "author": {"login": "lead"}, "body": body,
+                     "url": "https://github.com/acme/shop/pull/7#discussion_r%d" % (n * 100),
+                     "createdAt": "2026-12-01T00:00:00Z", "diffHunk": "@@ -1 +1 @@\n-b\n+B"}]}}
+    json.dump([thread(1, "an empty order list breaks this"), thread(4, "why not keep the old export?"),
+               thread(6, "same here")], open(e.env["FAKE_THREADS"], "w"))
+    e.flow("address", "--threads", "--json")
+    comments = lambda d: [i for i in d["open"]["items"] if i["kind"] == "comment"]  # noqa: E731
+    d = json.loads(e.flow("status", "--json"))
+    check(d["task"]["kind"] == "build" and [i["key"] for i in comments(d)] == ["PRRT_1-100", "PRRT_4-400", "PRRT_6-600"]
+          and all(i["needs"] and i["tab"] == "decisions" and not i["blocks"] for i in comments(d))
+          and comments(d)[0]["title"] == "an empty order list breaks this"
+          and d["open"]["counts"]["kinds"]["comment"]["needs"] == 3,
+          "a build card lists each review comment on its PR not decided yet: 3 need you, on Decisions")
+    e.flow("address", "--prepare")
+    d = json.loads(e.flow("status", "--json"))
+    check([(i["key"], i.get("threads")) for i in comments(d)] == [("PRRT_1-100", ["PRRT_1-100", "PRRT_6-600"]),
+                                                                ("PRRT_4-400", None)],
+          "threads asking the same thing are one item, as the comments view groups them")
+    # One decided with its reply written (Flow's to post), one decided to fix with no reply written (still yours).
+    reply = os.path.join(TMP, "open-reply.txt")
+    open(reply, "w").write("Kept it as is: the old export stays for the API's clients.")
+    e.flow("address", "--decide", "PRRT_4-400", "--action", "reply", "--reply-file", reply, "--saved", "--json")
+    notes = os.path.join(e.work, "address-feature", "address-notes.md")
+    data = json.loads(re.findall(r"```json\n(.*?)\n```", open(notes).read(), re.S)[-1])
+    data["decisions"].append({"key": "PRRT_1-100", "decision": "fix", "note": "decided in the app"})
+    data["decisions"].append({"key": "PRRT_6-600", "decision": "fix", "note": "decided in the app"})
+    open(notes, "w").write("# Address notes\n\n```json\n%s\n```\n" % json.dumps(data))
+    d = json.loads(e.flow("status", "--json"))
+    by = {i["key"]: i for i in comments(d)}
+    view = json.loads(e.flow("address", "--threads", "--saved", "--json").splitlines()[0])
+    shown = {th["key"]: th for th in view["threads"]}
+    check(by["PRRT_4-400"]["needs"] is False and by["PRRT_1-100"]["needs"] is True
+          and by["PRRT_1-100"].get("reply_missing") is True and d["open"]["counts"]["kinds"]["comment"]["needs"] == 1,
+          "a reply written waits to be posted and needs nothing; a fix with no reply written still needs you")
+    check(shown["PRRT_1-100"]["reply_missing"] and not shown["PRRT_4-400"]["needs_you"]
+          and d["open"]["counts"]["kinds"]["comment"]["needs"]
+          == len({k for k in shown if (shown[k]["needs_you"] or not shown[k]["decision"])} - {"PRRT_6-600"}),
+          "the open list and the comments view agree on what needs you")
+
+
+# What two writes of the same record may differ in and still be the same: when, and which process.
+PARITY_MASKS = [(re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:?\d\d)?"), "<time>"),
+                (re.compile(r"\b1[6-9]\d{8}(\.\d+)?\b"), "<epoch>"), (re.compile(r'"pid": \d+'), '"pid": <pid>')]
+# What only the service keeps (its queue, its registry, its logs) or rebuilds by itself (status caches).
+PARITY_SKIP = ("intents.json", ".intents.lock", ".res", ".app-logs", ".cache", "progress", ".answers.json",
+               ".base.json", ".rests-on.json", ".pr.json", ".pr-rounds.json")
+
+
+def parity_files(*folders):
+    """{relative path: text with PARITY_MASKS applied} of every file in `folders` but PARITY_SKIP and lock files."""
+    out = {}
+    for folder in folders:
+        for root, dirs, files in os.walk(folder):
+            dirs[:] = [x for x in dirs if x not in PARITY_SKIP]
+            for f in files:
+                if f in PARITY_SKIP or f.endswith(".lock") or f.endswith(".tmp"):
+                    continue
+                path = os.path.join(root, f)
+                try:
+                    text = open(path, encoding="utf-8").read()
+                except (OSError, UnicodeDecodeError):
+                    text = "<binary %d>" % os.path.getsize(path)
+                for pattern, mask in PARITY_MASKS:
+                    text = pattern.sub(mask, text)
+                out[os.path.relpath(path, os.path.dirname(folder)) if folder else path] = text
+    return out
+
+
+def cli_parity_test():
+    print("== a record written through the card's owner (flow home) is the record a terminal command writes alone")
+    import difflib
+    e = Env("cli-parity")
+    e.env.update(FAKE_PR_BRANCH="feature", FAKE_PR_AUTHOR="me", FAKE_THREADS=os.path.join(TMP, "parity-threads.json"))
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("a\nb\nc\nd\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/orders.js", "w").write("a\nB\nc\nd\n")
+    e.commit("change")
+    e.flow("plan", "feature", env={"FAKE_PLAN_ANSWER": "yes"})
+    json.dump([{"id": "PRRT_%d" % n, "isResolved": False, "isOutdated": False, "path": "orders.js", "line": n,
+                "originalLine": n, "comments": {"nodes": [
+                    {"databaseId": n * 100, "author": {"login": "lead"}, "body": body,
+                     "url": "https://github.com/acme/shop/pull/7#discussion_r%d" % (n * 100),
+                     "createdAt": "2026-12-01T00:00:00Z", "diffHunk": "@@ -1 +1 @@\n-b\n+B"}]}}
+               for n, body in ((1, "an empty order list breaks this"), (2, "why not keep the old export?"))],
+              open(e.env["FAKE_THREADS"], "w"))
+    e.flow("address", "--threads", "--json")
+    card, address = os.path.join(e.work, "feature"), os.path.join(e.work, "address-feature")
+    kept = os.path.join(TMP, "parity-kept")
+    for f in (card, address):
+        shutil.copytree(f, os.path.join(kept, os.path.basename(f)), symlinks=True)
+
+    def restore():
+        for f in (card, address):
+            shutil.rmtree(f)
+            shutil.copytree(os.path.join(kept, os.path.basename(f)), f, symlinks=True)
+    reply = os.path.join(TMP, "parity-reply.txt")
+    open(reply, "w").write("Kept it as is: the old export stays for the API's clients.")
+    addition = os.path.join(TMP, "parity-addition.md")
+    open(addition, "w").write("Tested with an empty order list.")
+    empty = os.path.join(TMP, "parity-empty.txt")
+    open(empty, "w").write("")
+    evidence = os.path.join(TMP, "parity-evidence.json")
+    json.dump({"proves": ["A1"], "observed": "An empty order list exports an empty file.", "result": "holds"},
+              open(evidence, "w"))
+    # Each terminal command that writes a record of the person's, and the records-only kind it is (lib/flowintent.py):
+    # run once with no flow home (the command writes alone), once with it (the card's owner writes it).
+    steps = [("card.title", ["title", "feature", "Shop export"]),
+             ("stop.dismiss", ["dismiss", "feature", "no_stack"]),
+             ("pr.addition", ["pr", "--add-file", addition, "--as", "comment", "--json"]),
+             ("pr.addition", ["pr", "--add-file", addition, "--as", "description"]),
+             ("pr.addition.drop", ["pr", "--drop", "N1"]),
+             ("address.decide",
+              ["address", "--decide", "PRRT_1-100", "--action", "skip", "--reply-file", empty, "--saved", "--json"]),
+             ("address.decide",
+              ["address", "--decide", "PRRT_2-200", "--action", "reply", "--reply-file", reply, "--saved"]),
+             ("record.evidence", ["record", "--add-evidence", evidence, "--json"])]
+    # A write the owner refuses is refused the same way, in the same words.
+    refused = ("pr.addition.drop", ["pr", "--drop", "N9"])
+
+    def said(out):
+        for pattern, mask in PARITY_MASKS:
+            out = pattern.sub(mask, out)
+        return out.replace(e.work, "<work>")
+
+    def run_all():
+        out = [said(e.flow(*argv)) for _, argv in steps]
+        return out + [said(e.flow(*refused[1], expect=1))]
+    said_alone = run_all()
+    alone = parity_files(card, address)
+    restore()
+    port = free_port()
+    with machine_settings({"home_port": port}):
+        e.flow("home", "start", "--json")
+        try:
+            said_owner = run_all()
+            through = parity_files(card, address)
+        finally:
+            e.flow("home", "stop")
+    try:
+        asked = json.load(open(os.path.join(card, "intents.json")))["intents"]
+    except (OSError, ValueError, KeyError):
+        asked = []
+    check([(i.get("kind"), i.get("from"), i.get("state")) for i in asked]
+          == [(kind, "terminal", "done") for kind, _ in steps] + [(refused[0], "terminal", "failed")],
+          "with flow home running, the card's owner wrote each command's record, asked from the terminal (%r)"
+          % [(i.get("kind"), i.get("from"), i.get("state")) for i in asked])
+    check(said_alone == said_owner and "Renamed: Shop export" in said_owner[0] and "Dropped N1." in said_owner[4]
+          and "there is no addition N9" in said_owner[-1],
+          "each command prints the same either way, its JSON or its words, and a refusal in the same words (%s)"
+          % [(a[:160], b[:160]) for a, b in zip(said_alone, said_owner) if a != b][:2])
+    differ = sorted(k for k in set(alone) | set(through) if alone.get(k) != through.get(k))
+    for k in differ[:3]:
+        print("".join(difflib.unified_diff((alone.get(k) or "").splitlines(True), (through.get(k) or "").splitlines(True),
+                                           "alone/" + k, "owner/" + k, n=1))[:1500])
+    check(not differ and len(alone) > 5,
+          "every file is the same either way, but for when and which process (%s)" % (differ or "none differ"))
+
+
+def feed_events(resp, into, stop):
+    """Reads GET /api/feed's lines into `into` as (time it came, line), until `stop` is set or the stream ends."""
+    for raw in iter(resp.readline, b""):
+        into.append((time.time(), json.loads(raw)))
+        if stop.is_set():
+            return
+
+
+def feed_latency_test():
+    print("== GET /api/feed: a change on a card reaches the app at once, reported or not, and the stream beats")
+    import http.client
+    e = Env("feed-latency")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("line\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-123")
+    e.flow("plan", "ABC-123")
+    folder = os.path.join(e.work, "ABC-123")
+    port = free_port()
+    with machine_settings({"home_port": port}):
+        started = json.loads(e.flow("home", "start", "--json").strip().splitlines()[-1])
+        conn = None
+        try:
+            token = started["token"]
+            base = "http://127.0.0.1:%d" % port
+            code, s = api_call(base, token, "/api/tasks/ABC-123")
+            check(code == 200 and s.get("rev") is not None and s.get("stale") is False,
+                  "a status says its rev and whether it is stale (%r)" % [s.get("rev"), s.get("stale")])
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            conn.request("GET", "/api/feed?cards=ABC-123,no-such-card&board=1",
+                         headers={"Authorization": "Bearer " + token, "Host": "127.0.0.1:%d" % port})
+            resp = conn.getresponse()
+            lines, stop = [], threading.Event()
+            reader = threading.Thread(target=feed_events, args=(resp, lines, stop), daemon=True)
+            reader.start()
+
+            def wait_for(pred, after, limit):
+                deadline = time.time() + limit
+                while time.time() < deadline:
+                    for at, line in list(lines):
+                        if at >= after and pred(line):
+                            return at
+                    time.sleep(0.005)
+                return None
+            hello = wait_for(lambda l: l["type"] == "hello", 0, 10)
+            check(resp.status == 200 and hello and lines[0][1]["api"] >= 22 and "ABC-123" in lines[0][1]["revs"]
+                  and "no-such-card" not in lines[0][1]["revs"] and "board" in lines[0][1],
+                  "the feed starts with hello: each card's rev (a card that is not there left out) and the API level")
+            # A command's report (lib/flowclient.py, as emit sends it): the card line comes within 150 ms.
+            sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+            import flowclient
+            client = flowclient.Client(port, token)
+            with open(folder + "/events.jsonl", "a") as f:
+                f.write(json.dumps({"seq": 99, "at": "2026-12-19T09:00:00", "type": "notice", "message": "x"}) + "\n")
+            sent = time.time()
+            client.report("ABC-123", {"type": "event", "seq": 99})
+            got = wait_for(lambda l: l["type"] == "card" and l["card"] == "ABC-123", sent, 5)
+            check(got is not None and got - sent <= 0.15 and wait_for(
+                lambda l: l["type"] == "stale" and "events" in l["what"], sent, 5),
+                "a command's report reaches the feed in %s ms (at most 150), with the events named stale"
+                % ("%.0f" % ((got - sent) * 1000) if got else "never"))
+            # A file written with no report (an older flow, an agent): the watcher sees it within 300 ms.
+            time.sleep(0.5)
+            wrote = time.time()
+            open(folder + "/walkthrough.json", "w").write("{}")
+            got = wait_for(lambda l: l["type"] == "stale" and "walkthrough" in l["what"], wrote, 5)
+            check(got is not None and got - wrote <= 0.3,
+                  "a file written with no report reaches the feed in %s ms (at most 300)"
+                  % ("%.0f" % ((got - wrote) * 1000) if got else "never"))
+            status = wait_for(lambda l: l["type"] == "stale" and "status" in l["what"], wrote, 60)
+            check(status is not None, "the status built again is announced once built (%s ms)"
+                  % ("%.0f" % ((status - wrote) * 1000) if status else "never"))
+            check(wait_for(lambda l: l["type"] == "board", wrote, 5) is not None,
+                  "the board hears that a tile may have changed")
+            # A real command that writes an event (renaming the card) is heard while it runs, not after a poll.
+            before = time.time()
+            e.flow("title", "ABC-123", "Shop export")
+            ended = time.time()
+            got = wait_for(lambda l: l["type"] == "stale" and "events" in l["what"], before, 5)
+            check(got is not None and got <= ended + 0.15,
+                  "`flow title` reports its event: the feed has it %s ms after the command ended"
+                  % ("%.0f" % ((got - ended) * 1000) if got else "never"))
+            beat = wait_for(lambda l: l["type"] == "beat", 0, 12)
+            check(beat is not None and beat - lines[0][0] <= 11, "a beat comes within 11 s of nothing to say")
+            stop.set()
+        finally:
+            if conn is not None:
+                conn.close()
+            e.flow("home", "stop")
+
+
 def latest(folder, suffix=""):
     """The newest entry of a folder (ending in `suffix`), by when it was written."""
     found = [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(suffix)]
@@ -13540,9 +14354,9 @@ def pid_alive(pid):
         return False
 
 
-suites = (day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (in_process_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
+          address_app_test, address_auto_test, address_progress_test, fix_check_owed_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

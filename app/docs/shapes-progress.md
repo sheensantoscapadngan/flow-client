@@ -18,7 +18,8 @@ its end. A streamed route (`flow machine add|update --json`) sends the same obje
  round: {kind, n, of, why, doing, count, started, estimate_s, estimate_known}|null, rework: "edits"|"plan"|null}
 ```
 
-- `round` is a round of rework inside the current step (`flow run` only, lib/flowprogress.py `set_round`), or null:
+- `round` is a round of rework inside the current step (`flow run`, the check of edits and Flow's round over review
+  comments, lib/flowprogress.py `set_round`; for the last, kind `comments`, see below), or null:
   another build attempt after the simplicity check sent it back (`kind: "build"`, `n` the attempt, 2 or more; `doing`
   "building" or "checking"; `why: "simplicity"`), or a round of the review-fix loop (`kind: "fix"`, `n` the round;
   `doing` "fixing" `count` findings, or "reviewing" `count` fixes). `of` is the most there can be. It belongs to its
@@ -98,6 +99,22 @@ The steps, by command:
 | comments (Post, `flow comments`) | Write a comment for each finding raised (passed at once when the drafts are current), Post the comments |
 | replies (posting replies to reviewers, `flow replies`) | Check each reply still waits, Post the replies |
 | replies-push (Post and push, `flow replies --push`) | Push your fixes, Check each reply still waits, Post the replies |
+| address-auto (Flow working through review comments alone, `flow address --auto` only) | Read the new comments, Decide each one and draft its reply (count: comments), Make the fixes, Check the fixes |
+| fix-check (the check of edits: Done discussing on any chat that may edit, a session's or Fix it's edits) | Review the edits (count: reviews), Check what they found against the code, Fix what they found |
+
+**address-auto** is moved by the round itself (bin/flow `address_auto_progress`). It runs in the address task but
+keeps its progress on the build card, as posting replies does; a later round of the same command, for comments that
+came in while the first ran, is a round of kind `comments` (`why: "new_comments"`, `doing` the step it does: reading,
+drafting, fixing, checking) inside the step it is at, as steps never go back. The app's reads and clicks on the comments
+(`--threads`, `--saved`, `--prepare`, `--decide`, `--redraft`, `--undo`) keep no progress. **fix-check** is kept by
+the check itself (bin/flow `FixCheckProgress`), in its own entry's file only (below): its rounds re-reviewing the
+loop's fixes are `fix` rounds doing `reviewing`, with the reviews listed in `detail` as the reviews step lists them.
+
+Every command keeps its own progress file, `progress/p<pid>.json` in the folder its registry entry names (the address
+task's folder for a round over comments or posting replies), and the entry says where (`progress.file`;
+lib/flowowner.py `with_progress` reads it into the entry's `working`). `progress.json` stays the card's lead command's
+for older apps, so two pieces of work on a card, such as Flow's round over the comments and the check of its fixes,
+each show their own.
 
 The last five move their own steps (bin/flow `progress_to`). Post keeps the file beside the card's own
 (`progress-drafting.json`, status's `drafting`), as drafting does: it runs beside a test pass. Open the PR now and
@@ -161,7 +178,7 @@ detail.items[i].activity           a running review's (by its stage's agent) or 
   run ends):
 
   ```
-  {"t": 1766052000.512, "text": "I'll look at orders.ts first.", "kind": "say", "open": null}
+  {"t": 1766052000.512, "text": "I'll look at the order total first.", "kind": "say", "open": null}
   {"t": 1766052001.034, "text": "Reading orders.ts", "kind": "read", "open": "toolu_1"}
   {"t": 1766052001.210, "close": "toolu_1"}
   {"t": 1766052002.800, "text": "Running the tests", "kind": "run", "open": "toolu_2"}
@@ -170,13 +187,23 @@ detail.items[i].activity           a running review's (by its stage's agent) or 
   ```
 
   Every agent run but a chat turn writes one (Claude, Codex and Gemini; app/docs/engine.md, How flow runs agents).
-  The words never carry a path (file base names only), a command, a tool's name or JSON: Read is "Reading x.ts",
-  an edit "Editing x.ts", a command its own description when Claude gave one, else what it runs ("Running the tests",
-  "Installing packages", "Building the app", "Committing", "Checking the history", "Running a command"), search
-  "Searching the code", the web "Searching the web" or "Reading a web page", the browser "Using the app in the
-  browser", a helper agent "Handing part of it to a helper", a to-do list its item in progress, the agent's own
-  words their first sentence (at most 100 characters), the end "Finished" or why it stopped ("Stopped: the usage
-  limit is reached", "Stopped: the sign-in has ended", "Stopped on an error").
+  The words never carry a path, a command, a tool's name, an id or JSON. Read is "Reading x.ts" and an edit
+  "Editing x.ts" only for a file in the card's worktrees (its own and its linked repositories', from the card;
+  `flowactivity.file_words`); Flow's own files are what they are ("Reading the plan", "Writing the findings"), a
+  scratch file (`/tmp`, `.pending`) "its notes", any other file "a file". A command is its own description when
+  Claude gave one, else what it runs ("Running the tests", "Installing packages", "Building the app", "Committing",
+  "Checking the history", "Running a command"); a command on Flow's own files or a path outside the change is always
+  what it runs ("Writing its notes"). Search is "Searching the code", the web "Searching the web" or "Reading a web
+  page", the browser "Using the app in the browser", a helper agent "Handing part of it to a helper", a to-do list
+  its item in progress, the agent's own words their first sentence, the end "Finished" or why it stopped ("Stopped:
+  the usage limit is reached", "Stopped: the sign-in has ended", "Stopped on an error").
+  The plain-words gate (`flowactivity.is_plain`): the agent's own words (what it says, a description, a to-do) are
+  shown only when they are plain, 1 to 14 words, at most 100 characters, starting with a capital, each word letters
+  with an apostrophe or hyphen inside and one stop after it (no digit, underscore, dot or slash inside a word, no
+  camelCase, no capitals after the first letter but API, UI and PR), none of json, yaml, toml, temp, tmp, stdout,
+  stderr, regex, argv, env, payload, jsonl or md, and naming no tool, skill or Flow's machinery; else the line is the
+  action's own reading, or none for words alone. Every fixed phrase of Flow's own passes the same gate
+  (tests/activity_test.py).
 - `activity` and `actions` are the current step's agents' (running, or started in this step). Until one of them has
   done something, `activity` is null and `actions` empty: the app shows the step starting, never the last step's
   "Finished". `activity` is the newest action; an older tool call still going says itself (`open` true, `since` when

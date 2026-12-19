@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowmocks  # noqa: E402
+import flowpid  # noqa: E402
 
 LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
@@ -1789,9 +1790,7 @@ class Stack:
             pid = int((self.machine_state / "ngrok.pid").read_text())
         except (FileNotFoundError, ValueError):
             return None
-        try:
-            os.kill(pid, 0)
-        except OSError:
+        if not flowpid.alive(pid):
             return None
         return pid if "ngrok" in out(["ps", "-p", str(pid), "-o", "comm="]) else None
 

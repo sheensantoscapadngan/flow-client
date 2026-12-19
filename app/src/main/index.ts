@@ -23,6 +23,7 @@ import { findPython, pythonProblem } from './python'
 import { spawn } from 'node:child_process'
 import { appCursorStore, Homes, machineSource, mergedSource } from './homes'
 import { CatchUp } from './catchup'
+import { Feed, FeedHolds } from './feed'
 import { IMAGE_TYPES, MAX_IMAGE, offlineSource, type ChatOp, type DataSource, type SessionKind, type Upload } from './datasource'
 import { FixtureSource } from './fixtures'
 import { withNet } from './fixtures-net'
@@ -1076,6 +1077,36 @@ app.whenReady().then(() => {
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('catching-up', on)
   })
   powerMonitor.on('resume', () => void catchUp.resume())
+  // Push (shared/feed.ts, feed.ts): one stream per machine for the cards the windows watch and, while a board is open,
+  // the boards. Each window's watches are its own, let go when it reloads or closes.
+  const feed = new Feed({ source: (m) => homes.sourceOf(m), machines: () => homes.machines() })
+  const holds = new FeedHolds(feed)
+  homes.onMachines(() => feed.machinesChanged())
+  const toWindows = (channel: string, v: unknown) => {
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, v)
+  }
+  feed.onPush((p) => toWindows('card-push', p))
+  feed.onState((st) => toWindows('feed-state', st))
+  const holders = new Set<number>()
+  ipcMain.handle('feed-watch', (e, key: unknown) => {
+    if (typeof key !== 'string' || !key) throw new Error('No card to watch.')
+    const wc = e.sender
+    const owner = wc.id
+    if (!holders.has(owner)) {
+      holders.add(owner)
+      wc.on('did-start-navigation', (d) => {
+        if (d.isMainFrame && !d.isSameDocument) holds.release(owner)
+      })
+      wc.once('destroyed', () => {
+        holders.delete(owner)
+        holds.release(owner)
+      })
+    }
+    return holds.watch(owner, key)
+  })
+  ipcMain.handle('feed-unwatch', (e, key: unknown) => {
+    if (typeof key === 'string') holds.unwatch(e.sender.id, key)
+  })
   // Terminals (design.md, "Terminals"): lib/flowpty.py per terminal, run by the Python flow runs on; a card's opens in
   // its folder, on its machine over that machine's connection. They outlive the window and end when the app quits.
   const terminals = new Terminals({
@@ -1100,6 +1131,7 @@ app.whenReady().then(() => {
   registerTerminalIpc(ipcMain, terminals)
   app.on('before-quit', () => terminals.dispose())
   app.on('before-quit', () => {
+    feed.dispose()
     homes.flush()
     previews.dispose()
     ssh.dispose()

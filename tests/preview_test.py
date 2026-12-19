@@ -532,9 +532,15 @@ def api_test():
     code, lines = api.route("POST", "/api/tasks/theta/app", {}, {"action": "start"})
     check(code == 200 and list(lines)[-1]["slot"]["state"] == "running", "POST /api/tasks/<id>/app streams")
     # These cards are bare state.json files; a minimal status keeps the check on the slot alone.
-    api.status = lambda name, max_age=0: {"task": {"title": name}, "stages": []}
-    code, listed = api.route("GET", "/api/tasks", {}, None)
-    theta = [t for t in listed["tasks"] if t["name"] == "theta"]
+    api.status = lambda name, max_age=0, wait=True: {"task": {"title": name}, "stages": []}
+    # The board never waits for `flow stack ls`: a card's slot shows once its stack was listed, in the background.
+    deadline = time.time() + 30
+    while True:
+        code, listed = api.route("GET", "/api/tasks", {}, None)
+        theta = [t for t in listed["tasks"] if t["name"] == "theta"]
+        if (theta and theta[0].get("slot")) or time.time() > deadline:
+            break
+        time.sleep(0.05)
     check(code == 200 and theta and (theta[0].get("slot") or {}).get("state") == "running",
           "GET /api/tasks gives each card's slot")
     try:

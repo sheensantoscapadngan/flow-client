@@ -16,6 +16,10 @@ describe('errors as one sentence', () => {
     expect(apiError(400, '{"error": "the draft was not saved", "reason": "comment 3 is already posted."}')).toBe('The draft was not saved: comment 3 is already posted.')
     expect(apiError(400, '{"reason": "no plan yet"}')).toBe('No plan yet.')
   })
+  it('never shows a reason code, only the words', () => {
+    expect(apiError(409, '{"error": "this chat is closed; reopen it to carry on", "reason": "failed.closed_chat"}')).toBe('This chat is closed; reopen it to carry on.')
+    expect(apiError(422, '{"reason": "failed.too_many", "fields": {"of": 100}}')).toBe("Flow couldn't do that. Try again.")
+  })
   it('says an old engine is too old, not "no such endpoint"', () => {
     expect(apiError(404, '{"error": "no such endpoint"}')).toBe('This copy of Flow is too old for that. Update Flow, then try again.')
     expect(apiError(404, '')).toBe('This copy of Flow is too old for that. Update Flow, then try again.')

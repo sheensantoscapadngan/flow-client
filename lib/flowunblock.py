@@ -41,6 +41,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import flowpid
+
 KEY = re.compile(r"^step:([A-Z]+\d+)$")
 FOLDER = "unblock"
 LABEL = "flow.unblock"
@@ -311,14 +313,8 @@ def candidates(scenarios, task_dir, pass_key, waiting, most=AUTO_MOST):
     return out[:most]
 
 
-def alive(pid):
-    try:
-        os.kill(int(pid), 0)
-    except (TypeError, ValueError, ProcessLookupError):
-        return False
-    except PermissionError:
-        pass
-    return True
+# Whether a process runs (a zombie counts as gone): lib/flowpid.py, Flow's one check.
+alive = flowpid.alive
 
 
 def auto_view(task_dir, sid, pass_key, working):

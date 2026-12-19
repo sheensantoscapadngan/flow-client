@@ -562,6 +562,30 @@ class Inbox:
         # Nothing is read ahead: a PR costs nothing until the person asks what it changes or starts its review.
         return self.answer
 
+    def settle(self, url, live_keys, at=None, gone=()):
+        """What a read of one of your PRs' threads newer than the inbox's own (`at`, epoch seconds, now by default)
+        found: of the keys the inbox counts for that PR (`mine`), those not in `live_keys` (None: every key the inbox
+        has) or in `gone` are no longer waiting on you (answered here or on GitHub, resolved), and go now rather than at
+        the next refresh, so the banner agrees with the comments tab. It only ever drops: a key the read has and the
+        inbox does not is left to the inbox's own refresh, and a read older than the inbox's last refresh changes
+        nothing (that refresh may have seen a newer comment). Moves `seq` and wakes the waiters when it dropped any.
+        Returns how many it dropped."""
+        at = time.time() if at is None else at
+        u = (url or "").lower()
+        with self.lock:
+            m = self.mine.get(u)
+            if not m or at <= self.at:
+                return 0
+            live = None if live_keys is None else set(live_keys)
+            keep = [k for k in m.get("threads") or [] if (live is None or k in live) and k not in set(gone)]
+            dropped = len(m.get("threads") or []) - len(keep)
+            if not dropped:
+                return 0
+            self.mine = dict(self.mine, **{u: dict(m, threads=keep, waiting=len(keep))})
+            self.seq += 1
+            self.changed.notify_all()
+            return dropped
+
     def get(self, fresh=False, after=None, wait=0):
         """The inbox as GET /api/reviews/inbox answers it. `after` and `wait`: wait up to `wait` seconds (WAIT_MAX at
         most) for `seq` to move past `after` before answering."""

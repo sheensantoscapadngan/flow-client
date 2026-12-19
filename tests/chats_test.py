@@ -322,11 +322,13 @@ def card_test():
     check(listed[out["id"]]["edits"] is True and listed["c1"]["edits"] is False,
           "the list says which chats have edited, so the app offers their Done discussing")
     edit_prompt = prompts(e, "chat")[-1]["prompt"]
-    check("discuss-change/SKILL.md" in edit_prompt and "Done discussing" in edit_prompt
+    check("discuss-change/SKILL.md" in edit_prompt and "click Done discussing, just above this chat's message box"
+          in edit_prompt and "Check the edits" not in edit_prompt
           and re.search(re.escape(os.path.join(task, ".pending", "discuss-notes.")) + r"p\d+-\d+\.md", edit_prompt)
           and "several chats on this change" in edit_prompt
           and "main chat" not in edit_prompt and "main discussion" not in edit_prompt,
-          "its first turn is the discussion's opening, with Done discussing and the discussion's notes, as this "
+          "its first turn is the discussion's opening, with the Done discussing above this chat's own box "
+          "and the discussion's notes, as this "
           "turn's own copy (merged into the same notes file when it ends)")
     state = json.load(open(os.path.join(task, "state.json")))
     check(state.get("fix_check"), "the check of the fixes is owed")

@@ -37,11 +37,43 @@ import { drop, httpFetch, type HttpInit } from './http'
 import { toAddress, toPosted, type AddressDecision, type AddressView, type FixOptions } from '../shared/address'
 import { toSavedLogins, type SavedLogin } from '../shared/test-logins'
 import { inboxPath, toGlance, toInbox, toInboxPreview, type Glance, type Inbox, type InboxPreview } from '../shared/inbox'
+import { feedPath, toFeedLine, type FeedLine } from '../shared/feed'
 
 export interface Endpoint {
   port: number
   token: string
   version?: string
+}
+
+/** A Flow older than push: GET /api/feed answered 404, so its views poll (feed.ts marks the machine `old`). */
+export class FeedMissing extends Error {}
+
+/** Each line of an NDJSON body, parsed, to `onValue`; a line that is not JSON is not part of the protocol and is
+ * skipped, and so is a line `onValue` fails on. Resolves when the body ends (a last line without its newline too). */
+export async function readLines(body: ReadableStream<Uint8Array>, onValue: (v: unknown) => void): Promise<void> {
+  const reader = body.getReader()
+  const dec = new TextDecoder()
+  let buf = ''
+  const one = (raw: string) => {
+    const line = raw.trim()
+    if (!line) return
+    try {
+      onValue(JSON.parse(line))
+    } catch {
+      // not part of the protocol
+    }
+  }
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buf += dec.decode(value, { stream: true })
+    let i: number
+    while ((i = buf.indexOf('\n')) >= 0) {
+      one(buf.slice(0, i))
+      buf = buf.slice(i + 1)
+    }
+  }
+  one(buf + dec.decode())
 }
 
 /** The wait before the next try after `failures` failed connects in a row: 2 s, doubling, at most 30 s. */
@@ -167,26 +199,23 @@ export class ServiceSource implements DataSource {
   private async stream(path: string, body: unknown, onLine: (l: StreamLine) => void): Promise<void> {
     const r = await this.request(path, { method: 'POST', body: JSON.stringify(body ?? {}) })
     if (!r.ok || !r.body) throw new Error(apiError(r.status, await r.text()))
-    const reader = r.body.getReader()
-    const dec = new TextDecoder()
-    let buf = ''
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buf += dec.decode(value, { stream: true })
-      let i: number
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).trim()
-        buf = buf.slice(i + 1)
-        if (line) {
-          try {
-            onLine(JSON.parse(line))
-          } catch {
-            // a non-JSON line is not part of the protocol
-          }
-        }
-      }
+    await readLines(r.body, (v) => onLine(v as StreamLine))
+  }
+
+  /** Flow home's push (GET /api/feed, shared/feed.ts): each line of the contract to `onLine` until the stream ends or
+   * `signal` aborts it; a line of another shape is skipped. A Flow without the route (404) throws FeedMissing. A
+   * failed connection is tried again once, as every call is (request); trying after that is the caller's (feed.ts). */
+  async feed(cards: string[], board: boolean, onLine: (l: FeedLine) => void, signal: AbortSignal): Promise<void> {
+    const r = await this.request(feedPath(cards, board), { signal })
+    if (!r.ok || !r.body) {
+      const why = await r.text()
+      if (r.status === 404) throw new FeedMissing(apiError(r.status, why))
+      throw new Error(apiError(r.status, why))
     }
+    await readLines(r.body, (v) => {
+      const l = toFeedLine(v)
+      if (l) onLine(l)
+    })
   }
 
   private t(name: string) {
@@ -211,6 +240,9 @@ export class ServiceSource implements DataSource {
           // A card whose status could not be read this time keeps its last tile (shared/steady.ts): it never leaves
           // the board for a poll.
           if (x.error) return tileUnread(mem, String(x.name), now)
+          // A card whose first status is still being built (the service just started, or the card was just made):
+          // its last tile, else what the listing says. Never a wait here: Flow pushes the card once it is built.
+          if (x.building) return mem.last.get(String(x.name)) ?? boardItem(x)
           if ('task' in x) return tileRead(mem, summarize(x as unknown as TaskStatus))
           // A review's column needs more than its summary says (flow reads stale reviews as "reviewing" after the
           // author pushes); its full status is cached by the service, so ask for it. Unread, its last tile.

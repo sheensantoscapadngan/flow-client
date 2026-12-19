@@ -46,6 +46,7 @@ import type { Glance, Inbox, InboxPreview } from '../shared/inbox'
 import type { DeleteCheck, MergeMethod, MergeReadiness } from '../shared/done'
 import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '../shared/address'
 import type { SavedLogin, SavedLogins } from '../shared/test-logins'
+import type { FeedLine } from '../shared/feed'
 
 /** A card's conversations, the machine's repair, and the chats (shared/chats.ts): `chat:<id>` is a card's extra chat,
  * and `repo` a repository chat, named by its id where a card's name goes. */
@@ -65,6 +66,10 @@ export interface DataSource {
   /** A card's progress alone, cheap enough to ask every second while it runs (`GET /api/tasks/<name>/progress`, 0.4.1
    * on): status's `working` and `drafting`. Null from an engine without the route; the card then polls its status. */
   progress?(name: string): Promise<LiveProgress | null>
+  /** Flow home's push for these cards (and the board's, with `board`): its lines until the stream ends or `signal`
+   * aborts it (GET /api/feed, shared/feed.ts; main/feed.ts keeps one per machine). A Flow without the route throws
+   * FeedMissing (service.ts); a source without it (the demo data) is taken as an older Flow, whose views poll. */
+  feed?(cards: string[], board: boolean, onLine: (l: FeedLine) => void, signal: AbortSignal): Promise<void>
   events(name: string, after: number): Promise<FlowEvent[]>
   transcript(name: string, session: SessionKind | `thread:${string}`): Promise<StreamLine[]>
   /**
