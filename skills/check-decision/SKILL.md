@@ -47,7 +47,12 @@ Not conflicts:
 - a decision that changes this change's own intended behaviour on purpose and says so in its `why` (that is a
   change of mind; when a decision in `card_decisions` settled that behaviour, list it in `replaces`),
   unless another current decision still depends on the old behaviour;
-- a choice between implementation details that changes no behaviour.
+- a choice between implementation details that changes no behaviour;
+- a note about the work or about Flow itself ("try the import first"): it says nothing about how the
+  product behaves, so nothing can contradict it;
+- a decision that describes a fault: code that is simply wrong, put as a choice ("compare dates before
+  the end date" where orders on the last day go missing). That is a defect, not a decision anyone
+  made: never report a conflict with it.
 
 Against the plan's behaviours, a conflict is a decision that makes an intended behaviour impossible
 while that behaviour stands. Report it with the id of the decision in `card_decisions` that settled that

@@ -276,7 +276,8 @@ def own(task_dir):
     """The decisions and observations people recorded on this card, and the conflict checks of decisions made
     elsewhere (`flow decide`, plan answers): {decisions, evidence, checks: {decision id: {check, conflicts,
     conflict_details, key}}, stale: {evidence id: {basis, at}}, conflicts_kept: [the conflicts the person settled
-    without a new decision: {pair, keys, how: both|wins, winner?, at}] (settle_conflict)}."""
+    without a new decision: {pair, keys, how: both|wins, winner?, at}] (settle_conflict), accepted: [the choices made
+    without the person that they kept as they are: {id, key, at}] (keep_choice)}."""
     data = read_json(Path(task_dir) / RECORD_FILE)
     data = data if isinstance(data, dict) else {}
     checks = data.get("checks") if isinstance(data.get("checks"), dict) else {}
@@ -286,7 +287,9 @@ def own(task_dir):
             "checks": {k: v for k, v in checks.items() if isinstance(v, dict)},
             "stale": {k: v for k, v in stale.items() if isinstance(v, dict)},
             "conflicts_kept": [c for c in data.get("conflicts_kept") or [] if isinstance(c, dict)
-                               and isinstance(c.get("pair"), list) and len(c["pair"]) == 2]}
+                               and isinstance(c.get("pair"), list) and len(c["pair"]) == 2],
+            "accepted": [a for a in data.get("accepted") or [] if isinstance(a, dict) and isinstance(a.get("id"), str)
+                         and isinstance(a.get("key"), str)]}
 
 
 def _next_id(items, prefix):
@@ -879,62 +882,6 @@ def decides(text, about, known):
     return rare_matches(text, rows, {b["id"]: b["statement"] for b in facts}) or about
 
 
-def fold_restated(out):
-    """Folds each walkthrough decision that restates a plan decision into it, so a choice is listed once: the plan's
-    decision keeps both sources (`sources`, and the walkthrough's in `also`) and their behaviours, and takes the
-    walkthrough's reason when it has none. A pair matches when each is the other's clear best by rare shared words:
-    when two come close, the pairs of words they share tell them apart, and when that does not, nothing is folded, so
-    a decision never shows another choice's reason."""
-    last = {}
-    for d in out:
-        if d["source"] == "plan":
-            last[d["subject"]] = d
-    plans, walks = list(last.values()), [d for d in out if d["source"] == "walkthrough"]
-    if not plans or not walks:
-        return out
-    n = len(plans) + len(walks)
-
-    def table(pairs):
-        text = {id(d): fact_stems(" ".join(str(x) for x in [d.get("question"), d.get("chosen"), d.get("recommended"),
-                                                              d.get("why")] + list(d.get("options") or []) if x), pairs)
-                for d in plans + walks}
-        df = {}
-        for stems in text.values():
-            for w in stems:
-                df[w] = df.get(w, 0) + 1
-        return text, df
-    tables = {False: table(False), True: table(True)}
-
-    def score(a, b, pairs=False):
-        """Rare words shared; with `pairs`, only the pairs of neighbouring words shared ("only spac")."""
-        text, df = tables[pairs]
-        return sum(math.log(float(n) / df[w]) for w in text[id(a)] & text[id(b)] if not pairs or " " in w)
-
-    def best(a, among, ratio=0.8):
-        """The one of `among` that `a` restates, or None when none shares enough rare words or two stay close."""
-        top = max(score(a, x) for x in among)
-        if top < 1.5:
-            return None
-        close = [x for x in among if score(a, x) >= top * ratio]
-        if len(close) > 1:
-            by_pair = {id(x): score(a, x, True) for x in close}
-            top = max(by_pair.values())
-            close = [x for x in close if top > 0 and by_pair[id(x)] >= top * ratio]
-        return close[0] if len(close) == 1 else None
-    gone = set()
-    for w in walks:
-        p = best(w, plans)
-        if p is None or best(p, walks) is not w:
-            continue
-        p["sources"] = list(dict.fromkeys((p.get("sources") or [p["source"]]) + ["walkthrough"]))
-        p.setdefault("also", []).append({k: w.get(k) for k in ("id", "source", "ref", "question", "options", "chosen",
-                                                               "why", "precedent")})
-        p["about"] = list(dict.fromkeys((p.get("about") or []) + (w.get("about") or [])))
-        p["why"] = p.get("why") or w.get("why") or ""
-        gone.add(id(w))
-    return [d for d in out if id(d) not in gone]
-
-
 # ---------------------------------------------------------------------------------------------- building
 
 def stage_status(status, name):
@@ -1260,10 +1207,11 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests=No
     return out
 
 
-def build_decisions(task_dir, status, walk, behaviours):
+def build_decisions(task_dir, status, walk, behaviours, asks=None):
     """Every decision on the card, oldest first: the status snapshot's (plan, plan review, deviations, the fix loop,
     discuss, triage, follow-up), the walkthrough's design choices, and the ones people recorded; the plan's and
-    triage's unanswered questions come first as open decisions."""
+    triage's unanswered questions come first as open decisions. The same decision from several sources is one
+    (lib/flowattention.py fold_same); `asks`, when a dict, gathers the pairs only the same-decisions pass can tell."""
     known = {b["id"]: b for b in behaviours}
     pdata = plan_data(task_dir)
     pq = {str(q.get("id")): q for q in pdata.get("open_decisions") or [] if isinstance(q, dict)}
@@ -1336,8 +1284,13 @@ def build_decisions(task_dir, status, walk, behaviours):
                     "recommended": None, "why": c.get("why") or "", "who": "claude", "at": walk.get("generated"),
                     "source": "walkthrough", "ref": {"file": "walkthrough.json", "anchor": c["id"]}, "from": None,
                     "about": decides("%s %s" % (c["choice"], c.get("instead_of") or ""), about, known),
-                    "precedent": c.get("precedent"), "expect_given": expect_list(c.get("expect"))})
-    out = fold_restated(out)
+                    "precedent": c.get("precedent"), "expect_given": expect_list(c.get("expect")),
+                    # Where the code makes the choice, and what the row says of itself: a fault, or a restatement of
+                    # (`settles`) or a turn from (`against`) one of the person's decisions (lib/flowattention.py).
+                    "code": [r for r in ids(c.get("code")) if CODE_REF.match(r)][:5],
+                    "_fault": c.get("fault") is True,
+                    "_settles": c.get("settles") if isinstance(c.get("settles"), str) else None,
+                    "_against": c.get("against") if isinstance(c.get("against"), str) else None})
 
     for r in own(task_dir)["decisions"]:
         out.append({"id": r.get("id"), "subject": r.get("subject") or r.get("id"), "question": r.get("question"),
@@ -1348,9 +1301,8 @@ def build_decisions(task_dir, status, walk, behaviours):
                     r.get("supersedes"), "conflicts": r.get("conflicts") or [],
                     "conflict_details": r.get("conflict_details") or [], "check": r.get("check"),
                     "replaces": r.get("replaces") or [],
-                    "kind": r.get("kind"), "expect_given": expect_list(r.get("expect")),
+                    "kind": r.get("kind"), "_given_kind": r.get("kind"), "expect_given": expect_list(r.get("expect")),
                     **({"after_build": r["after_build"]} if r.get("after_build") else {})})
-    out = fold_said_choices(out)
 
     # Newest wins: a later decision on the same subject, or one that names an earlier one, supersedes it.
     by_id = {d["id"]: d for d in out}
@@ -1374,9 +1326,14 @@ def build_decisions(task_dir, status, walk, behaviours):
         if d["source"] != "recorded" and c and c.get("key") == decision_key(d):
             d.update(check=c.get("check"), conflicts=list(c.get("conflicts") or []),
                      conflict_details=list(c.get("conflict_details") or []), replaces=list(c.get("replaces") or []))
-    answered_again(out, by_id)
     for d in out:
         d["kind"] = decision_kind(d, pq)
+    # What each one is (a call on a finding, an answer to a risk or point, a note, or a choice), then one entry for
+    # each decision, however many sources said it.
+    fa = attention()
+    out = fa.fold_same(fa.roles(out, status), known, fa.kept(task_dir, fa.SAME_FILE), asks)
+    by_id = {d["id"]: d for d in out}
+    for d in out:
         d["status"] = "superseded" if d["superseded_by"] else "current"
     settled_conflicts(out, by_id)
     kept_conflicts(out, own(task_dir)["conflicts_kept"])
@@ -1413,31 +1370,12 @@ def build_decisions(task_dir, status, walk, behaviours):
                        "from": None, "about": [key] if key in known else [], "settles": f.get("question"),
                        "supersedes": None, "superseded_by": None, "conflicts": [], "conflict_details": [],
                        "status": "open", "kind": "behaviour"})
-    return opened + out
+    return attention().roles(opened, status) + out
 
 
-def fold_said_choices(out):
-    """Folds each walkthrough choice a decision the person recorded (in a chat, with no link to it) restates into that
-    decision, so How it's built lists the choice once (lib/flowcarry.py build_choice kind: the same words, or alike
-    words about the same behaviour; never a weak match), and only when both chose the same (build_choice_agrees: the
-    same question with another answer stays two decisions, so the conflict shows). The recorded decision keeps the
-    walkthrough's in `also`, as fold_restated does for the plan's."""
-    walks = [d for d in out if d["source"] == "walkthrough"]
-    said = [d for d in out if d["source"] == "recorded" and d.get("chosen")]
-    if not walks or not said:
-        return out
-    m = carry().match("build_choice", said, walks)
-    gone = set()
-    for i, p in m["of"].items():
-        if p["tier"] != carry().CARRIED:
-            continue
-        d, w = said[i], walks[p["earlier"]]
-        d["sources"] = list(dict.fromkeys((d.get("sources") or [d["source"]]) + ["walkthrough"]))
-        d.setdefault("also", []).append({k: w.get(k) for k in ("id", "source", "ref", "question", "options", "chosen",
-                                                               "why", "precedent")})
-        d["about"] = list(dict.fromkeys((d.get("about") or []) + (w.get("about") or [])))
-        gone.add(id(w))
-    return [d for d in out if id(d) not in gone]
+def attention():
+    import flowattention
+    return flowattention
 
 
 def carry():
@@ -1448,37 +1386,6 @@ def carry():
 def same_words(text):
     """A question as compared for "asked again": case, apostrophes, spaces and punctuation aside."""
     return carry().same_words(text)
-
-
-def answered_again(decisions, by_id):
-    """Newest wins beyond one subject: a decision takes the place of an earlier one of this card when a person records
-    it on the question that one asked, in the same words (lib/flowcarry.py's decision kind: tier b on the question,
-    design.md "Answered once"; a risk answered again), or when its conflict check found it answers that one again
-    (`replaces`, skills/check-decision: the explicit link). Each earlier one is marked superseded by it, so a conflict
-    the earlier one stood in no longer stands (settled_conflicts). Never a later decision, nor one already
-    superseded. The same subject is the record's own newest-wins (tier a), before this."""
-    fc = carry()
-    asked = {}
-    for d in decisions:
-        q = same_words(d.get("question"))
-        earlier = [by_id[r] for r in d.get("replaces") or [] if r in by_id]
-        e = asked.get(q)
-        # Every change made after the build is asked on one shared question ("What should it do differently?"), each
-        # its own fix (bin/flow sync_change_fixes): one replaces another only by its subject, `supersedes` or
-        # `replaces`, or when it says the same (chosen in the same words), never by the shared question alone.
-        shared = e is not None and (e.get("after_build") or d.get("after_build")) \
-            and same_words(e.get("chosen")) != same_words(d.get("chosen"))
-        if d["source"] == "recorded" and e is not None and not shared \
-                and (fc.pair("decision", e, d) or {}).get("tier") == fc.CARRIED:
-            earlier.append(e)
-        for e in earlier:
-            if e is d or e["superseded_by"] or d["superseded_by"] == e["id"] \
-                    or (e.get("at") and d.get("at") and str(e["at"]) > str(d["at"])):
-                continue
-            e["superseded_by"] = d["id"]
-            d["supersedes"] = d["supersedes"] or e["id"]
-        if q:
-            asked[q] = d
 
 
 def settled_conflicts(decisions, by_id):
@@ -1576,6 +1483,27 @@ def settle_conflict(task_dir, decisions, decision, other, how, winner=None, said
         if said:
             entry["said"] = clip(said, 300)
         data["conflicts_kept"].append(entry)
+        return entry
+    return _with_lock(task_dir, change)
+
+
+def keep_choice(task_dir, decisions, decision, key=None):
+    """The person kept a choice made without them as it is (Keep it on a build, Fine as is on a review): an answer, so
+    it leaves Worth a second look (lib/flowattention.py). Kept with what it says now (decision_key): a rewritten choice
+    is judged and shown again. `decisions`: the card's record decisions now; `key`, when given, is the key the person
+    saw, and a choice that changed since is refused. Returns {id, key, at}."""
+    d = next((x for x in decisions if isinstance(x, dict) and x.get("id") == decision), None)
+    if d is None or d.get("status") != "current":
+        raise RecordError("no current decision %s on this card" % decision)
+    if d.get("role") not in (None, "choice"):
+        raise RecordError("only a choice is kept as it is; %s is decided where it is shown" % decision)
+    now_key = decision_key(d)
+    if key is not None and key != now_key:
+        raise RecordError("this choice changed since you saw it; look at it again")
+
+    def change(data):
+        entry = {"id": decision, "key": now_key, "at": now()}
+        data["accepted"] = [a for a in data["accepted"] if a["id"] != decision] + [entry]
         return entry
     return _with_lock(task_dir, change)
 
@@ -1798,6 +1726,15 @@ FOLLOW_ORDER = ("not_followed", "unchecked", "stale", "followed")
 # Calls on a review's findings (comment on it, fix it now or later, how the author answered), not on the product:
 # nothing running shows them, so they have no `followed`.
 REVIEW_CALLS = ("triage", "review_fix_loop", "followup")
+# The person's own answers, which may take what to look for from the behaviours they are about (follow_decisions).
+DERIVES = ("plan", "recorded", "discuss")
+
+
+def reliably_not_followed(d):
+    """Whether the running app was seen going against a decision, judged by what it was meant to show: its stated
+    expectations, or the behaviours the person's own answer is about (`followed.basis`)."""
+    f = d.get("followed") or {}
+    return d.get("status") == "current" and f.get("state") == "not_followed" and f.get("basis") in ("stated", "derived")
 
 
 def follow_decisions(decisions, behaviours, evidence, task):
@@ -1805,7 +1742,13 @@ def follow_decisions(decisions, behaviours, evidence, task):
     person, else derived from the behaviours it is about) and `followed` {state, why, refs, checked_at, instead?}:
     followed when every expectation was seen holding on the current code, not_followed when one was seen failing,
     stale when the code changed since, unchecked when nothing seen running shows one. Null for an open, superseded or
-    process decision; state null when nothing can be seen (`expect: []`)."""
+    process decision, and for a call on a finding; state null when nothing can be seen (`expect: []`).
+
+    `followed.basis` says what it is judged by: `stated` (the expectations were given), `derived` (taken from the
+    behaviours it is about), or null (nothing). Only the person's own behaviour decisions derive (a plan answer, one
+    recorded or discussed), and never from a behaviour that states a fault: a choice Flow or a PR's author made is
+    about the journey it shapes, so that journey's tests passing or failing says nothing about the choice. Such a
+    choice with no expectation of its own is state null when it is about the code (`build`), else unchecked."""
     by_id = {e["id"]: e for e in evidence}
     rows = {b["id"]: b for b in behaviours}
     linked = {}
@@ -1814,27 +1757,32 @@ def follow_decisions(decisions, behaviours, evidence, task):
             linked.setdefault(decision_ref(r, task), []).append(e)
     for d in decisions:
         given = d.pop("expect_given", None)
-        if d.get("kind") == "process" or d.get("source") in REVIEW_CALLS:
+        if d.get("kind") == "process" or d.get("source") in REVIEW_CALLS or d.get("role") in ("finding", "note"):
             d["expect"], d["followed"] = [], None
             continue
         stated = given is not None
         if given is None:
             given = []
-            for a in d.get("about") or []:
-                b = rows.get(a)
-                if b and not b.get("context") and b.get("status") != "dropped" and b.get("statement"):
-                    given.append({"id": "E%d" % (len(given) + 1), "what": b["statement"],
-                                  "via": "screen" if b.get("question") == "looks" else "test", "from": a})
+            if d.get("kind") == "behaviour" and d.get("source") in DERIVES:
+                for a in d.get("about") or []:
+                    b = rows.get(a)
+                    if b and not b.get("context") and not b.get("fault") and b.get("status") != "dropped" \
+                            and b.get("statement"):
+                        given.append({"id": "E%d" % (len(given) + 1), "what": b["statement"],
+                                      "via": "screen" if b.get("question") == "looks" else "test", "from": a})
         d["expect"] = given
         if d.get("status") != "current":
             d["followed"] = None
             continue
+        basis = "stated" if stated else "derived" if given else None
         if not given:
-            # Said to be unseeable (`expect: []`): no state, not a made-up one. Else nobody has said what to look for.
-            d["followed"] = {"state": None, "refs": [], "checked_at": None,
+            # Said to be unseeable (`expect: []`), or a choice about the code with nothing said: no state, not a
+            # made-up one. Else nobody has said what to look for.
+            unseeable = stated or (d.get("kind") == "build" and d.get("source") not in DERIVES)
+            d["followed"] = {"state": None, "refs": [], "checked_at": None, "basis": basis,
                              "why": "Nothing you could see shows whether this is followed: it is about how the code "
-                                    "is built."} if stated else {
-                "state": "unchecked", "refs": [], "checked_at": None,
+                                    "is built."} if unseeable else {
+                "state": "unchecked", "refs": [], "checked_at": None, "basis": basis,
                 "why": "Nothing says yet what you would see if this is followed."}
             continue
         for x in given:
@@ -1857,7 +1805,7 @@ def follow_decisions(decisions, behaviours, evidence, task):
                             for x in these)
         f = {"state": state, "why": why[:1].upper() + why[1:] + ("" if why.endswith(".") else "."),
              "refs": list(dict.fromkeys(i for x in these for i in x["refs"])),
-             "checked_at": max((x["_at"] for x in given if x["_at"]), default=None)}
+             "checked_at": max((x["_at"] for x in given if x["_at"]), default=None), "basis": basis}
         if state == "not_followed":
             f["instead"] = "; ".join(clip(" ".join(str(by_id[i].get("observed") or "").split()), 200)
                                      for i in f["refs"] if by_id.get(i, {}).get("observed")) or None
@@ -1984,7 +1932,7 @@ def build(task_dir, status, diff_hash=None, head=None, rests=None, asks=None):
     walk = walkthrough_data(task_dir)
     behaviours = build_behaviours(task_dir, status, walk)
     evidence = build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests)
-    decisions = build_decisions(task_dir, status, walk, behaviours)
+    decisions = build_decisions(task_dir, status, walk, behaviours, asks)
     # What a later plan changed (flow plan --reopen, then approve) is kept, marked out of date (lib/flowreplan.py).
     import flowreplan
     flowreplan.mark_outdated(task_dir, behaviours, decisions, evidence)
@@ -2048,6 +1996,16 @@ def build(task_dir, status, diff_hash=None, head=None, rests=None, asks=None):
         import sys
         print("note: the evidence page was not built: %r" % e, file=sys.stderr)
         record["page"] = None
+    # Every decision in one place, by what needs the person (app/docs/shapes-decisions.md). Without it the app places
+    # them from the same fields.
+    fa = attention()
+    try:
+        record["attention"] = fa.build(task_dir, record, status, walk, behaviours, asks)
+    except Exception as e:  # noqa: BLE001 - a view over the record, never a reason to lose it
+        import sys
+        print("note: the decisions were not placed: %r" % e, file=sys.stderr)
+        record["attention"] = None
+    fa.strip(decisions)
     return record
 
 
@@ -2091,9 +2049,12 @@ def conflict_stop(record):
 def check_input(record, decision, plan_file=None, repo_cards=(), card=None):
     """What the conflict check reads: the new decision, the card's other current decisions, the plan's intended
     behaviour, the current decisions other cards made about the same behaviours' lineage (`lineage_decisions`), and
-    the current decisions of the repository's other cards (newest first)."""
+    the current decisions of the repository's other cards (newest first). Notes and faults are never in it: a remark
+    about the work or a fault phrased as a choice is nothing to contradict (lib/flowattention.py weightless)."""
+    light = attention().weightless
     mine = [{k: d.get(k) for k in ("id", "question", "chosen", "why", "about", "at", "source")}
-            for d in record.get("decisions") or [] if d.get("status") == "current" and d.get("id") != decision["id"]]
+            for d in record.get("decisions") or [] if d.get("status") == "current" and d.get("id") != decision["id"]
+            and not light(d)]
     behaviours = [{k: b.get(k) for k in ("id", "question", "statement", "before", "after", "status")}
                   for b in record.get("behaviours") or [] if b.get("origin") != "threatened"]
     others = []
@@ -2101,7 +2062,7 @@ def check_input(record, decision, plan_file=None, repo_cards=(), card=None):
         if c.get("card") == card:
             continue
         for d in (c.get("record") or {}).get("decisions") or []:
-            if d.get("status") == "current" and d.get("chosen"):
+            if d.get("status") == "current" and d.get("chosen") and not light(d):
                 others.append({"id": "%s/%s" % (c.get("card"), d.get("id")), "card": c.get("card"),
                                "card_title": c.get("title"), "question": d.get("question"), "chosen": d.get("chosen"),
                                "why": d.get("why"), "at": d.get("at")})
@@ -2280,7 +2241,7 @@ def index_cards(cards):
                           "lineage": [x for x in b.get("lineage") or [] if isinstance(x, dict) and x.get("uid")],
                           "decisions": [{k: decisions[i].get(k) for k in (
                               "id", "uid", "question", "chosen", "why", "who", "at", "status", "supersedes",
-                              "conflicts")} for i in b.get("decisions") or [] if i in decisions],
+                              "conflicts", "role", "kind")} for i in b.get("decisions") or [] if i in decisions],
                           "evidence": [{k: evidence[i].get(k) for k in (
                               "id", "uid", "kind", "name", "result", "fresh", "at", "observed", "media")}
                               for i in b.get("evidence") or [] if i in evidence]})
@@ -2392,7 +2353,8 @@ def lineage_decisions(record, decision, repo_cards, card):
                              if x["uid"] in (mine, u)), None)
             for d in e["decisions"]:
                 key = "%s/%s" % (e["card"], d.get("id"))
-                if d.get("status") != "current" or not d.get("chosen") or key in seen or e["card"] == card:
+                if d.get("status") != "current" or not d.get("chosen") or key in seen or e["card"] == card \
+                        or attention().weightless(d):
                     continue
                 seen.add(key)
                 out.append({"id": key, "card": e["card"], "card_title": e.get("card_title"), "behaviour": u,
@@ -2629,7 +2591,7 @@ def decided_before(cards, about, card, limit=DECIDED_BEFORE_MAX):
         e, uid = h["entity"], "%s/%s" % (h["card"], h["id"])
         when = (h.get("at") or "")[:10] or "undated"
         if h["kind"] == "decision":
-            if e.get("status") != "current" or not e.get("chosen") or uid in replaced:
+            if e.get("status") != "current" or not e.get("chosen") or uid in replaced or attention().weightless(e):
                 continue
             why = " because %s" % e["why"] if e.get("why") else ""
             text = "Decided on %s (%s): %s → %s%s" % (h["card"], when, e.get("question"), e.get("chosen"), why)
@@ -2719,7 +2681,9 @@ def recent(cards, entries, since=None, limit=RECENT_LIMIT):
         behaviours = [b for b in rec.get("behaviours") or [] if isinstance(b, dict)]
         standing = live_conflicts([d for d in rec.get("decisions") or [] if isinstance(d, dict)])
         for d in rec.get("decisions") or []:
-            if not isinstance(d, dict) or d.get("status") != "current" or not d.get("chosen"):
+            # A note or a fault is no change in the team's thinking (lib/flowattention.py weightless).
+            if not isinstance(d, dict) or d.get("status") != "current" or not d.get("chosen") \
+                    or attention().weightless(d):
                 continue
             uid = uid_of(name, d["id"])
             about = list(dict.fromkeys([uid_of(name, a) for a in d.get("about") or []] +

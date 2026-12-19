@@ -18,7 +18,7 @@ them into place.
   alternative that does.
 - Make the smallest correct change. No abstractions, options, or parameters the plan does not need,
   and no handling for inputs no real caller sends. No refactors, renames, or reformatting of code the
-  change does not require. No drive-by fixes: note them in `deviations.md` instead.
+  change does not require. No drive-by fixes: note them under Found, not fixed in `deviations.md` instead.
 - Before writing a new helper, type, constant, or component, search for an existing one.
 - **Fix the family, not the instance.** When you apply a rule or a fix at one place, apply it to
   every sibling in behavior the change adds or alters. A finding or comment names the site its
@@ -528,10 +528,24 @@ could start and try (a library, an SDK, a collection of tools), so flow stops of
 ### deviations.md
 
 A list of every place you left the plan's approach or reuse list: what, and why. Write `None.` if
-there are none. End with:
+there are none.
+
+**A deviation is a choice you made without the person, so it says what they would see differently.**
+Give each an `expect`: what someone using the product would see because the build went this way,
+written as the plan's expectations are (`{"what": "<what they would see>", "via":
+"test|screen|timing|mock|output"}`), or `[]` when nobody using it could tell. That is how Flow tells a
+deviation that changes the product, which it shows the person, from one only the code shows.
+
+**A bug is a finding, not a deviation.** A problem you find while building was not a choice: nobody
+would pick it. When the change causes it, fix it as part of the change. When it was there before and the
+plan leaves it out, list it under a `## Found, not fixed` heading (what goes wrong, for whom, and where),
+never in the JSON's `deviations`: the reviews read it there and raise it as a finding. The same goes for
+a drive-by fix you left alone.
+
+End with:
 
 ```json
-{"report": "deviations", "deviations": [{"summary": "...", "reason": "..."}], "blocked": false, "blocked_reason": ""}
+{"report": "deviations", "deviations": [{"summary": "Sorted search results by date, not by best match", "reason": "the orders index has no text ranking", "expect": [{"what": "A search lists the newest matching order first", "via": "test"}]}], "blocked": false, "blocked_reason": ""}
 ```
 
 Set `blocked` to `true` only when the plan cannot be implemented as approved and the user has to

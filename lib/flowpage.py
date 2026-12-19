@@ -735,8 +735,19 @@ class Builder:
             r["decisions"] = list(dict.fromkeys(d for k in r["items"] + r["findings"] for d in decided.get(k, [])))
         order = {str(s["id"]): i for i, s in enumerate(self.report)}
         broken.sort(key=lambda r: (order.get(self.obs[r["obs"][0]]["scenario"], len(order)), r["obs"][0]))
+        # A decision the running app goes against is on the first row whose failures show it, and only there
+        # (app/docs/shapes-decisions.md, row.against): its failing evidence is that row's observations.
+        placed = set()
         for r in broken:
-            r.pop("_cause", None)
+            seen = {("test:%s" % self.obs[o]["scenario"]) if self.obs[o]["source"] == "test" else o for o in r["obs"]}
+            r["against"] = [d["id"] for d in self.decisions if d["id"] not in placed and fr.reliably_not_followed(d)
+                            and set(d["followed"].get("refs") or []) and set(d["followed"]["refs"]) <= seen]
+            placed.update(r["against"])
+            r["decisions"] = list(dict.fromkeys(r["decisions"] + r["against"]))
+        for r in broken:
+            # Where its failures and findings are, for telling a fault phrased as a choice (lib/flowattention.py).
+            r["cause"] = [dict(c) for c in {(c.get("file"), c.get("line")): c for c in r.pop("_cause")
+                                            if c.get("file")}.values()]
         action = self.action(broken + working)
         action_rows = [r for r in broken + working if action and r["key"] == action["row"]]
         reached = {p for o in self.obs.values() for p in o["parts"] if o["result"] in ("works", "broken")}

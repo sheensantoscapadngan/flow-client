@@ -20,11 +20,11 @@ failures = []
 READ_BY_PEOPLE = ("plan-task", "confirm-findings", "triage-findings", "draft-record", "glance-pr", "address-comments",
                   "raise-pr", "walk-review", "discuss-change", "link-behaviours", "draft-build",
                   "same-meaning", "explain-failure", "walkthrough-doc", "implement-plan", "draft-scenario", "plain-words",
-                  "summarise-chat")
+                  "summarise-chat", "second-look", "same-finding")
 # Every skill that writes a line the app shows a reviewer on its own (a behaviour, its before and after, a test's name,
 # check or what it saw, a link's why), which must name the rules' "Lines that stand alone" (issue 46).
 STANDS_ALONE = ("walkthrough-doc", "implement-plan", "plan-task", "draft-record", "draft-scenario", "link-behaviours",
-                "plain-words", "confirm-findings", "explain-failure")
+                "plain-words", "confirm-findings", "explain-failure", "second-look")
 # Every skill that talks with the person, which must name the rules' "Ids stay in Flow's files": no A23, Q3 or SEC-1
 # in a reply (issue 51).
 TALKS_WITH_PEOPLE = ("plan-task", "discuss-change", "triage-findings", "walk-review", "address-comments",
@@ -296,7 +296,7 @@ def skills_test():
     # Every skill that writes text the person reads names things by their plain titles, never by id (2026-12-18:
     # "T2 means nothing to me as a user").
     for name in ("walkthrough-doc", "raise-pr", "triage-findings", "draft-record", "plain-words", "explain-failure",
-                 "glance-pr", "address-comments", "check-decision"):
+                 "glance-pr", "address-comments", "check-decision", "second-look", "same-finding"):
         text = (ROOT / "skills" / name / "SKILL.md").read_text()
         check(re.search(r"Ids stay in Flow's files|\*\*No ids\.\*\*|No ids\.|internal names", text) is not None,
               "%s tells its agent to name findings, tests and decisions by their titles, never by id" % name)

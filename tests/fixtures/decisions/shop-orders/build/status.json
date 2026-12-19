@@ -1,0 +1,235 @@
+{
+ "kind": "build",
+ "task": {
+  "name": "ABC-123",
+  "kind": "build",
+  "title": "Search your orders, ten at a time",
+  "branch": "acme/order-search"
+ },
+ "stages": [
+  {
+   "name": "implement",
+   "status": "done",
+   "finished": "2026-12-10T10:00:00"
+  },
+  {
+   "name": "test",
+   "status": "done",
+   "finished": "2026-12-10T11:00:00"
+  },
+  {
+   "name": "walkthrough",
+   "status": "done"
+  }
+ ],
+ "findings": {
+  "open": [
+   {
+    "id": "BUG-1",
+    "key": "BUG-1@a1b2c3",
+    "review": "bugs",
+    "title": "The last full page of results offers Older, which opens an empty page",
+    "file": "src/orders/search.js",
+    "line": 90,
+    "severity": "high",
+    "question": "behaves",
+    "verified": "confirmed",
+    "confirmation_verdict": "valid",
+    "failure_scenario": "A shopper on the last full page presses Older and gets an empty page.",
+    "fix": "Stop paging when the page is the last one.",
+    "kind": "defect",
+    "likelihood": "everyday",
+    "who": "Every shopper whose results end on a full page",
+    "context": "The orders page lists a shopper's orders ten at a time, newest first, with Older and Newer to page through a search.",
+    "problem": "searchOrders asks for one more page whenever the last page it read was full, so a search whose matches fill the last page exactly still offers Older."
+   },
+   {
+    "id": "TEST-1",
+    "key": "TEST-1@0d1e2f",
+    "review": "test",
+    "title": "Older stays on the last full page",
+    "file": "src/orders/search.js",
+    "line": 92,
+    "severity": "high",
+    "question": "behaves",
+    "scenario": "T4",
+    "verified": "observed",
+    "confirmation_verdict": "observed",
+    "explained": true,
+    "failure_scenario": "Older shows on the last full page and opens an empty page 3.",
+    "kind": "defect",
+    "likelihood": "everyday",
+    "who": "Every shopper whose results end on a full page",
+    "problem": "Older stayed on page 2 of a search with twenty matches and opened an empty page 3."
+   },
+   {
+    "id": "TEST-2",
+    "key": "TEST-2@3a4b5c",
+    "review": "test",
+    "title": "The last page still gives a next cursor",
+    "file": "src/orders/search.js",
+    "line": 88,
+    "severity": "high",
+    "question": "behaves",
+    "scenario": "T6",
+    "verified": "observed",
+    "confirmation_verdict": "observed",
+    "explained": true,
+    "failure_scenario": "The API gives a cursor on the last full page, and it leads to an empty page.",
+    "kind": "defect",
+    "likelihood": "everyday",
+    "who": "Every client of the orders API that pages to the end",
+    "problem": "The last full page of the orders API still gave a next cursor, which led to an empty page."
+   },
+   {
+    "id": "SEC-1",
+    "key": "SEC-1@9f8e7d",
+    "review": "security",
+    "title": "A search without a shop id reads every shop's orders",
+    "file": "src/api/orders.js",
+    "line": 31,
+    "severity": "high",
+    "question": "behaves",
+    "verified": "confirmed",
+    "confirmation_verdict": "valid",
+    "failure_scenario": "A request that leaves out the shop id gets other shops' orders.",
+    "kind": "defect",
+    "likelihood": "rare",
+    "who": "Any signed-in shopper who calls the API by hand",
+    "context": "The orders API answers the orders page's search; each request names the shop it is for.",
+    "problem": "searchRoute takes the shop id from the query and falls back to every shop when it is missing, so a hand-made request reads other shops' orders."
+   }
+  ]
+ },
+ "run": {
+  "deviations": [
+   {
+    "summary": "Sorted results by date, not by best match",
+    "reason": "Best match needs an index the shop does not have.",
+    "verified": "unchecked"
+   }
+  ],
+  "loop": {
+   "rounds": 1,
+   "max": 2,
+   "history": [],
+   "ledger": [
+    {
+     "key": "SEC-1@9f8e7d",
+     "round": 1,
+     "decision": "deferred",
+     "reason": "Needs the session's shop, a larger change.",
+     "id": "SEC-1",
+     "title": "A search without a shop id reads every shop's orders",
+     "severity": "high",
+     "review": "security"
+    },
+    {
+     "key": "UX-2@4c5d6e",
+     "round": 1,
+     "decision": "deferred",
+     "reason": "Wording only.",
+     "id": "UX-2",
+     "title": "The empty results say nothing about the search",
+     "severity": "low",
+     "review": "usability"
+    }
+   ]
+  }
+ },
+ "plan": {
+  "open_decisions": [
+   {
+    "id": "Q1",
+    "question": "Should the order search run on the server or in the browser?",
+    "recommended": "On the server",
+    "answer": "On the server"
+   },
+   {
+    "id": "Q2",
+    "question": "When the results end on a full page, should the list still offer Older?",
+    "recommended": "No: offer Older only when more orders follow",
+    "answer": "No: offer Older only when more orders follow"
+   },
+   {
+    "id": "Q3",
+    "question": "Should a search match the order's notes too?",
+    "recommended": "Titles only",
+    "answer": "Yes, notes and titles"
+   }
+  ]
+ },
+ "decisions": [
+  {
+   "subject": "plan:Q1",
+   "source": "plan",
+   "question": "Should the order search run on the server or in the browser?",
+   "answer": "On the server",
+   "reason": "",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q1"
+   },
+   "at": "2026-12-09T09:00:00"
+  },
+  {
+   "subject": "plan:Q2",
+   "source": "plan",
+   "question": "When the results end on a full page, should the list still offer Older?",
+   "answer": "No: offer Older only when more orders follow",
+   "reason": "",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q2"
+   },
+   "at": "2026-12-09T09:00:00"
+  },
+  {
+   "subject": "plan:Q3",
+   "source": "plan",
+   "question": "Should a search match the order's notes too?",
+   "answer": "Yes, notes and titles",
+   "reason": "Shoppers write what they bought in the note.",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q3"
+   },
+   "at": "2026-12-09T09:00:00"
+  },
+  {
+   "subject": "deviation:1",
+   "source": "deviation",
+   "question": "Sorted results by date, not by best match",
+   "answer": "deviated",
+   "reason": "Best match needs an index the shop does not have.",
+   "ref": {
+    "file": "deviations.md"
+   },
+   "at": "2026-12-10T10:00:00"
+  },
+  {
+   "subject": "SEC-1@9f8e7d",
+   "source": "review_fix_loop",
+   "question": "A search without a shop id reads every shop's orders",
+   "answer": "deferred",
+   "reason": "Needs the session's shop, a larger change.",
+   "ref": {
+    "file": "autofix/round-1/report.md",
+    "anchor": "SEC-1"
+   },
+   "at": null
+  },
+  {
+   "subject": "UX-2@4c5d6e",
+   "source": "review_fix_loop",
+   "question": "The empty results say nothing about the search",
+   "answer": "deferred",
+   "reason": "Wording only.",
+   "ref": {
+    "file": "autofix/round-1/report.md",
+    "anchor": "UX-2"
+   },
+   "at": null
+  }
+ ]
+}

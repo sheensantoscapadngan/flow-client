@@ -1026,7 +1026,7 @@ def doc_part_failure_test():
     print("== walkthrough: one part flow cannot save never stops the others, and nothing is left as .tmp")
     flow = load_flow()
     groups = [{"id": "G1", "title": "Checkout"}, {"id": "G2", "title": "Orders"}]
-    real = flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig, flow.test_code
+    real = flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig, flow.test_code, flow.answered_decisions
 
     def builder(name):
         folder, outline = TMP / name / "parts", TMP / name / "outline.md"
@@ -1062,7 +1062,7 @@ def doc_part_failure_test():
         return "sig-" + key
     try:
         flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig = (lambda p: groups), (lambda t, key=None: ""), sig
-        flow.test_code = lambda t: None
+        flow.test_code, flow.answered_decisions = (lambda t: None), (lambda t, key: "")
         b = builder("doc-collect")
         b.build()
         written = sorted(p.stem for p in b.dir.glob("*.md"))
@@ -1116,7 +1116,7 @@ def doc_part_failure_test():
         b.build()
         check(b.error is None and flow.doc_outcome(b.dir) is None, "a later build that writes everything clears it")
     finally:
-        flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig, flow.test_code = real
+        flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig, flow.test_code, flow.answered_decisions = real
 
 
 def python_version_test():
@@ -1666,6 +1666,111 @@ def reader_words_test():
           "chats answer in plain words by default, without being asked to simplify")
 
 
+def decision_skills_test():
+    print("== the skills that make decisions say what a decision is by concept: faults, notes and restatements are not "
+          "new decisions (0.5.1)")
+    import re
+    ROOT = Path(HERE).parent
+    read = lambda name: (ROOT / "skills" / name / "SKILL.md").read_text()
+    section = lambda text, head: text.split("\n## %s\n" % head, 1)[-1].split("\n## ", 1)[0]
+    flows = section(read("walkthrough-doc"), "How it works")
+    check("A row is a choice between two answers that would both work" in flows and "it is a fault" in flows
+          and "`fault: true`" in flows and "never as a choice" in flows,
+          "the walkthrough's Decisions rows are choices between two working answers; wrong code is a fault on its "
+          "journey, never a row")
+    check('"settles": "<id>"' in flows and '"against": "<id>"' in flows and "never by its id" in flows
+          and "`expect`" in flows and "could tell which answer was taken" in flows
+          and '"settles": "plan:Q1"' in flows,
+          "a row that restates the person's answer links it (settles, or against when the code goes the other way), "
+          "and gets expect only when someone could see which answer was taken")
+    check("a fault, not a choice" in section(read("walkthrough-doc"), "Check"),
+          "Codex's check flags a Decisions row that is a fault")
+    plan = section(read("plan-task"), "5. Open decisions")
+    check("both answers would work" in plan and "kept as a note about the work" in plan,
+          "a plan question is answerable either way; a process question's answer is a note")
+    impl = read("implement-plan")
+    check("A bug is a finding, not a deviation" in impl and "## Found, not fixed" in impl
+          and '"expect": [{"what": "A search lists the newest matching order first"' in impl
+          and "or `[]` when nobody using it could tell" in impl,
+          "a deviation says what users would see (expect, or [] for nothing); a bug found while building is a "
+          "finding, kept out of the deviations")
+    draft = read("draft-record")
+    check("about the work or about Flow itself" in draft and "kept as a note" in draft
+          and "said again in other words, is that decision" in draft,
+          "draft-record keeps a remark about the work or Flow as a note, and proposes nothing for a decision the "
+          "change already holds")
+    check("describes a fault" in read("check-decision") and "a note about the work or about Flow itself"
+          in read("check-decision"), "the conflict check never reports a conflict with a fault or a note")
+    same = read("same-finding")
+    mode = section(same, "Decisions mode")
+    check("if one answer settles both, they are one decision; if they answer the same question differently, they "
+          "disagree" in " ".join(mode.split()) and all('"same": "%s"' % x in mode for x in ("decision", "disagree", "different"))
+          and "decisions mode" in same.split("---")[1],
+          "same-finding has a Decisions mode with one concept and three answers, named in its description")
+    second = read("second-look")
+    check("**Would a reviewer overturn this, and would it matter if they did?**" in second
+          and all("`%s`" % x in second for x in ("sees", "costly", "contested", "effect"))
+          and "When in doubt about `sees`, say yes" in second and "Unattended, cheap, and read-only" in second
+          and '{"choices": [{"id": "walkthrough:DC2", "sees": true, "costly": false, "contested": true, "effect":'
+          in second and "an id it did not give you, or any other field, is dropped" in second,
+          "second-look asks its one question and answers with three flags and one sentence per choice")
+    # The person's rule: conciseness comes from concept and structure, never a length or count limit.
+    limit = re.compile(r"\b(?:under|at most|no more than|fewer than|up to) \d+ (?:words|characters|sentences|lines)"
+                       r"|\bBudget\b", re.I)
+    for name, text in (("second-look", second), ("same-finding's Decisions mode", mode)):
+        check(not limit.search(text), "%s gives no length or count limit" % name)
+
+
+def answered_decisions_test():
+    print("== How it works' writer is given what the person already decided, each by its id (0.5.1)")
+    import inspect
+    import re
+    flow = load_flow()
+    d = TMP / "answered"
+    shutil.rmtree(str(d), ignore_errors=True)
+    d.mkdir()
+
+    class T:
+        dir = d
+
+        def p(self, name):
+            return d / name
+    t = T()
+    check(flow.answered_decisions(t, "flows") == "", "nothing decided yet: the prompt says nothing")
+    plan = {"plan": "plan", "open_decisions": [
+        {"id": "Q1", "question": "Should the order search run on the server or in the browser?", "answer": "On the server",
+         "kind": "behaviour"},
+        {"id": "Q2", "question": "Which change does this run build first?", "answer": "The search", "kind": "process"},
+        {"id": "Q3", "question": "Show cancelled orders?", "answer": None, "kind": "behaviour"},
+        {"id": "Q4", "question": "How many orders per page?", "answer": "25", "kind": "behaviour"}]}
+    (d / "plan.md").write_text("# Plan\n\n```json\n%s\n```\n" % json.dumps(plan))
+    (d / "discuss-notes.md").write_text("# Discussion\n\n```json\n%s\n```\n" % json.dumps({"points": [
+        {"id": "D1", "decision": "change", "note": "Name the button Search", "summary": "The button says Search"},
+        {"id": "D2", "decision": "note", "note": "The diff view is slow"},
+        {"id": "D3", "decision": "change", "finding": "BUG-1@a1b2c3", "note": "fix the empty search"}]}))
+    (d / "record.json").write_text(json.dumps({"decisions": [
+        {"id": "rec:1", "question": "How many orders per page", "chosen": "50 orders a page", "supersedes": "plan:Q4"},
+        {"id": "rec:2", "question": "Risk: an empty search lists every order", "chosen": "Accept it", "subject": "risk:RK1",
+         "kind": "process"},
+        {"id": "rec:3", "question": "How Flow lists a test's recordings", "chosen": "Newest first", "kind": "process"},
+        {"id": "rec:4", "question": "Search by customer email too", "chosen": "Yes, by email"},
+        {"id": "rec:5", "question": "Search by customer email too", "chosen": "No, names only",
+         "replaces": [{"id": "rec:4", "why": "Both decide whether email is searched."}]}]}))
+    said = flow.answered_decisions(t, "flows")
+    ids = re.findall(r"\b(plan:Q\d|discuss:D\d|rec:\d)\b", said)
+    check(ids == ["plan:Q1", "discuss:D1", "rec:1", "rec:5"],
+          "the plan's answers, the discussion's decided changes and the recorded decisions, each by its id; not the "
+          "unanswered, the replaced, notes about the work, a finding's call or a risk's answer (%r)" % ids)
+    check('plan:Q1 "Should the order search run on the server or in the browser?": On the server' in said
+          and "`settles`" in said and "`against`" in said,
+          "each is said with its question and answer, and the writer is told to link it")
+    check(all(flow.answered_decisions(t, k) == "" for k in ("overview", "rules", "risk", "raise", "G1")),
+          "only How it works is given them")
+    check("answered_decisions(self.t, key)" in inspect.getsource(flow.DocBuilder.build)
+          and "answered_decisions(t, key)" in inspect.getsource(flow.prepare_refresh),
+          "the first write, a follow-up round's new section and its update are all given them")
+
+
 def stop_labels_test():
     print("== a stop's label names its items by their titles, never by key (2026-12-18)")
     flow = load_flow()
@@ -1933,7 +2038,7 @@ def run_out(fn):
 
 try:
     for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, no_ids_test, stop_labels_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
-              doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test, finding_thread_buttons_test):
+              doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test, finding_thread_buttons_test, decision_skills_test, answered_decisions_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 import flowpage  # noqa: E402
 import flowplain  # noqa: E402
 import flowrecord as fr  # noqa: E402
+import flowattention as fa  # noqa: E402
 
 FIXTURE = ROOT / "tests" / "fixtures" / "page" / "shop-orders"
 APP_FIXTURE = ROOT / "app" / "fixtures" / "record" / "shop-orders-page.json"
@@ -288,6 +289,8 @@ def captions_test():
                         {"key": "src/nowhere.js::x", "name": "Not asked"}]}
     found = flowplain.parse_captions(answer, asks)
     flowplain.keep_captions(d, found, {s: [flowplain.slot_key(s, a["given"]) for a in v] for s, v in asks.items()})
+    for slot, name in (("second_look", fa.LOOK_FILE), ("same_decisions", fa.SAME_FILE)):
+        fa.keep(d, name, {}, [fa.input_key(a["given"]) for a in asks.get(slot) or []])
     asks2 = {}
     rec, page2 = build(d, status, asks2)
     check(page2["observations"]["T4/c2"]["caption"] == "Older stayed on page 2 and opened an empty page 3"

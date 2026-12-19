@@ -1,0 +1,51 @@
+[
+ {
+  "id": "DC1",
+  "choice": "Filter orders in the database query",
+  "instead_of": "filtering them in the page",
+  "why": "a shop's orders are too many to send to the page",
+  "precedent": "the orders list",
+  "about": [
+   "J1"
+  ],
+  "code": [
+   "src/orders/query.js:14"
+  ],
+  "settles": "plan:Q1"
+ },
+ {
+  "id": "DC2",
+  "choice": "Put the search in its own module",
+  "instead_of": "adding it to the orders module",
+  "why": "the orders module is already long",
+  "precedent": "the order details page",
+  "about": [],
+  "code": [
+   "src/orders/index.js:3"
+  ]
+ },
+ {
+  "id": "DC3",
+  "choice": "Escape % and _, then a contains-match on the note",
+  "instead_of": "full-text search",
+  "why": "a note search needs only contains; no new index or service",
+  "precedent": "**new pattern**",
+  "about": [
+   "J2"
+  ],
+  "code": [
+   "src/orders/search.js:44"
+  ]
+ },
+ {
+  "id": "DC4",
+  "choice": "Reuse the shared paging helper",
+  "instead_of": "a new paging helper",
+  "why": "the orders list pages the same way",
+  "precedent": "the orders list",
+  "about": [],
+  "code": [
+   "src/shared/paging.js:9"
+  ]
+ }
+]

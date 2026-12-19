@@ -3937,6 +3937,42 @@ def rounds_checks(e, task):
     e.flow("diff", "--json", "--since", "0" * 40, expect=1)
 
 
+def doc_answered_test():
+    print("== doc: How it works is given what the person already decided, by id, so its Decisions rows link them")
+    e = Env("docanswered")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("".join("%d\n" % i for i in range(1, 11)))
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "a").write("search orders\n")
+    e.commit("change")
+    task = e.work + "/review-feature"
+    e.flow("review", "--no-triage", "--no-test")
+    check("already decided" not in open(e.count + "/doc-flows-prompt").read(),
+          "before anything is decided, How it works' writer is given no decisions")
+    body = lambda q, chosen, **kw: json.dumps(dict({"question": q, "options": [], "chosen": chosen}, **kw))
+    last = lambda out: json.loads(([x for x in out.splitlines() if x.startswith("{")] or ["{}"])[-1])
+    where = last(e.flow("record", "--add-decision", "-", "--json", "--no-check", stdin=body(
+        "Where the order search runs", "On the server", kind="behaviour")))
+    e.flow("record", "--add-decision", "-", "--json", "--no-check", stdin=body(
+        "How Flow lists a test's recordings", "Newest first", kind="process"))
+    e.flow("record", "--add-decision", "-", "--json", "--no-check", stdin=body(
+        "Risk: an empty search lists every order", "Accept it", kind="process", subject="risk:RK1"))
+    e.flow("doc", "--force", env={"FAKE_DOC_SETTLES": "settles"})
+    prompt = open(e.count + "/doc-flows-prompt").read()
+    check(where.get("id") and '%s "Where the order search runs": On the server' % where["id"] in prompt
+          and "`settles`" in prompt and "`against`" in prompt and "recordings" not in prompt
+          and "empty search" not in prompt,
+          "the writer is given the person's decision by its id and told to link it; a note about the work and a "
+          "risk's answer are left out")
+    walk = json.load(open(task + "/walkthrough.json"))
+    rows = (next(s for s in walk["sections"] if s["id"] == "flows").get("data") or {}).get("decisions") or []
+    check(rows and rows[0].get("settles") == where["id"],
+          "the row that restates it carries the link into the walkthrough's data, for the record to fold (%r)" % rows)
+
+
 def risk_keys_test():
     print("== doc: each risk to decide keeps its key across rewrites, and its answer is recorded under that key")
     e = Env("riskkeys")
@@ -11243,12 +11279,13 @@ def engine_review_test():
     ab = lambda i, chosen: {"id": "rec:%d" % i, "question": q, "chosen": chosen, "source": "recorded",  # noqa: E731
                             "after_build": "asked", "at": "2026-12-1%dT10:00:00" % i, "superseded_by": None,
                             "supersedes": None}
+    import flowattention as fa
     ds = [ab(1, "Exports list archived members too"), ab(2, "Exports are kept for 30 days")]
-    fr.answered_again(ds, {x["id"]: x for x in ds})
+    fa.answered_again(ds, {x["id"]: x for x in ds})
     check(not ds[0]["superseded_by"] and not ds[1]["supersedes"],
           "2. a second change after the build never supersedes the first on the shared question (%s)" % ds)
     ds = [ab(1, "Exports list archived members too"), ab(2, "Exports list archived members too")]
-    fr.answered_again(ds, {x["id"]: x for x in ds})
+    fa.answered_again(ds, {x["id"]: x for x in ds})
     check(ds[0]["superseded_by"] == "rec:2", "2. the same change said again is one (%s)" % ds[0])
 
     # 3. A plan review finding goes under an open question only when it asks the same: never on alike words.
@@ -11382,10 +11419,15 @@ def engine_review_test():
             "chosen": "In a background job", "about": []}
     said = {"id": "rec:1", "source": "recorded", "question": "Where do exports run?",
             "chosen": "In the request, not a background job", "about": []}
-    out = fr.fold_said_choices([dict(walk), dict(said)])
-    check(len(out) == 2, "10. the opposite answer to the walkthrough's question is not folded into it (%d)" % len(out))
-    out = fr.fold_said_choices([dict(walk), dict(said, chosen="In a background job")])
-    check(len(out) == 1 and out[0]["id"] == "rec:1", "10. the same answer is (%s)" % [x["id"] for x in out])
+    import flowattention as fa
+    one = lambda d: dict(d, role="choice", who="claude" if d["source"] == "walkthrough" else "user",  # noqa: E731
+                         superseded_by=None, supersedes=None, conflicts=[], conflict_details=[], at=None)
+    out = fa.fold_same([one(walk), one(said)], {})
+    check(len(out) == 2 and out[0]["superseded_by"] == "rec:1",
+          "10. the opposite answer to the walkthrough's question is not folded into it: it replaces it (%s)" % out)
+    out = fa.fold_same([one(walk), one(dict(said, chosen="In a background job"))], {})
+    check(len(out) == 1 and out[0]["id"] == "rec:1" and out[0]["also"][0]["id"] == "walkthrough:C1",
+          "10. the same answer is (%s)" % [x["id"] for x in out])
 
     # 11. The same review's rewording carries before another review's identical words take the earlier answer.
     lines = SHOP_TOTAL.splitlines()
@@ -11492,13 +11534,22 @@ def fold_sources_test():
              {"id": "raise:RP2", "kind": "raise", "title": "Slow imports on large shops lock the order table",
               "detail": "The import holds a lock while it runs."},
              {"id": "raise:RP3", "kind": "raise", "title": "Coupons apply twice at checkout"}]
-    under = fc.choices_under(cards, [cur, other])
-    check(under == {"risk:RK1": {"finding": "BUG-1@aaaaaa"}, "raise:RP1": {"finding": "BUG-1@aaaaaa"},
-                    "raise:RP2": {"choice": "risk:RK2"}},
-          "a risk in a finding's words and a point at its code go under it; a point restating a risk goes with the "
-          "risk; the rest stand alone (%s)" % under)
+    import flowattention as fa
+    asks = {}
+    under = fa.place_choices(cards, [cur, other], {}, asks)
+    check(under == {"raise:RP1": {"finding": "BUG-1@aaaaaa"}, "raise:RP2": {"choice": "risk:RK2"}},
+          "a point at a finding's code goes under it; a point restating a risk goes with the risk; a risk only in a "
+          "finding's words waits for the same-decisions pass (%s)" % under)
+    asked = [a["given"]["id"] for a in asks.get("same_decisions") or []]
+    check(asked == ["risk:RK1|BUG-1@aaaaaa"], "the pass is asked only about the risk alike in words (%s)" % asked)
+    said = {fa.input_key(asks["same_decisions"][0]["given"]): {"same": "decision", "why": ""}}
+    check(fa.place_choices(cards, [cur, other], said)["risk:RK1"] == {"finding": "BUG-1@aaaaaa"},
+          "once the pass says it is the finding, it goes under it")
+    said = {fa.input_key(asks["same_decisions"][0]["given"]): {"same": "different", "why": ""}}
+    check("risk:RK1" not in fa.place_choices(cards, [cur, other], said),
+          "a risk the pass says is something else stays its own, however alike its words")
     check(fc.answer_of("risk", {"title": "Archived orders and the total", "ref": None}, [cur, dict(cur, key="X@1")])
-          is None, "words shared as much with two findings place it under neither")
+          is None, "words alone place it under no finding")
 
 
 def open_parity_test():
@@ -11668,8 +11719,8 @@ def open_parity_test():
     said = flow.plan_review_refusal(t)
     check("1 of its findings still needs your answer: PLAN-2 (No step covers refunds)" in said and "PLAN-1" not in said,
           "and names the same plan review finding (%s)" % said)
-    # The walkthrough's choices and the conflicts, which the record knows: a risk restating the finding goes under it,
-    # one answered carries, one with no stake asks nothing, one still asks; a conflict once.
+    # The walkthrough's choices and the conflicts, which the record knows: a risk the same-decisions pass said restates
+    # the finding goes under it, one answered carries, one with no stake asks nothing, one still asks; a conflict once.
     plan.update(approved=True, unanswered=[], open_decisions=plan["open_decisions"][:1],
                 review={"verdict": "approve", "findings": [], "needed": []})
     rows = [{"id": "RK1", "risk": "Archived orders are left out of the shop total", "level": "Needs attention",
@@ -11683,7 +11734,13 @@ def open_parity_test():
                   "subject": "risk:RK4", "at": "2026-12-17T10:00:00", "status": "current"}]
     view, stops, found = status_like()
     choices = fr.choice_standing(walk, decisions)
-    for cid, where in fc.choices_under(fr.walk_choices(walk), found).items():
+    import flowattention as fa
+    asks = {}
+    fa.place_choices(fr.walk_choices(walk), found, {}, asks)
+    fa.keep(t.dir, fa.SAME_FILE, {fa.input_key(a["given"]): {"same": "decision" if "archived" in (
+        a["given"]["b"]["title"] + a["given"]["b"]["problem"]).lower() else "different", "why": ""}
+        for a in asks.get("same_decisions") or [] if a["given"]["a"]["id"] == "risk:RK1"})
+    for cid, where in fa.place_choices(fr.walk_choices(walk), found, fa.kept(t.dir, fa.SAME_FILE)).items():
         choices["cards"][cid] = dict(choices["cards"].get(cid) or {}, under=where)
     out = {"open": view, "record": {"choices": choices}, "needs_you": stops + [
         {"code": "decision_conflict", "items": [{"key": "dec:3", "label": "Totals round down"}]}]}
@@ -14720,7 +14777,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, address_auto_test, address_progress_test, fix_check_owed_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])

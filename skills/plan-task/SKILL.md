@@ -117,7 +117,8 @@ item keeps its id; a new one takes the next number never used; a dropped one's i
 
 ## 5. Open decisions
 
-Questions only the user can answer (product behavior, scope, defaults), each with your recommended
+Questions only the user can answer (product behavior, scope, defaults). **A question is something
+the person could answer either way, and both answers would work.** Each comes with your recommended
 answer and its `options`: the two to four real answers worth choosing between, each a few words, with
 your recommended one among them, word for word the same as `recommended`. For "Should the export email
 carry the file?", that is `["Only a link", "Attach files under 5 MB", "Always attach the file"]`, not
@@ -125,7 +126,9 @@ the recommendation alone and not padding such as "Other". The app shows each as 
 can always answer in their own words instead. Give each a `kind`:
 - `behaviour` when the answer changes what people see or can do.
 - `build` when it only changes how the code does it (which library, where a check lives).
-- `process` when it is about the work, not the product (which change a run builds, what to try first).
+- `process` when it is about the work, not the product: which change a run builds, what to try first,
+  how the work goes. Its answer is kept as a note about the work, never as a decision about the
+  product, so nothing later checks the change against it.
 
 Give each `behaviour` or `build` question an `expect`: what someone would see, if the recommended answer
 is followed, in the running app, its timings, a mock's inbox or calls, or the output. Each item is
