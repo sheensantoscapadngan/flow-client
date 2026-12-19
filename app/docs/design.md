@@ -2048,27 +2048,54 @@ screen. Where it conflicts with an earlier section, it wins.
 - **Per card: how the thinking moved.**
   - The Decisions view shows current decisions first, each with its why quoted from the conversation and a
     link back to that turn.
-  - **Grouped by who decided** (2026-12-18), in this order: **Open**, then **Flow decided**, **You decided**,
-    **Reviewers**, then **About the work** (folded). Decisions says why the system does what it does, and the choices
-    Flow made on its own, with nobody asking, are where agents make product calls, so they come first and are never
-    mixed in with the person's own.
-    - **Who**, from the record's `who` (shared/record.ts `toWho`): `claude` is Flow's; `user` is the person's;
-      `claude-recommended` on a decided entry means the person picked Flow's recommendation in the plan
-      (lib/flowrecord.py), so it is under You decided, its line saying "You, as Flow recommended"; `reviewer` is
-      Reviewers. The person's own answers on findings (triage) and on the plan's review are theirs, not a reviewer's,
-      though the engine stamps the latter `reviewer`. A decision without a
-      `who` goes by where it came from, as the engine's `WHO` does; when neither says, it is **unknown**, in a last
-      group, "Who decided isn’t recorded", and never shown as "You".
-    - **No Keep button** on each of Flow's decisions: the review-fix loop makes several a round, so Keep would become
-      a rubber stamp. They count as accepted when the person approves. Each group's heading says how many of it are
-      read, from the existing read marks (section 28): "Flow decided · 6, 4 read", "all read" once every one is.
-    - A decision not followed is counted in its own group's heading ("· 1 not followed", amber, jumping to it); one
-      about the code, on the line pointing to How it's built.
-    - **Review cards keep one "Decided" group**: a review's decisions are its triage, all the person's, and its
-      findings are on the Findings rows.
-    - The tab's amber count is unchanged: what needs the person (the engine's `open`, with the walkthrough's choices
-      left), never the decided ones, whoever made them.
-    - View: docs/ux/decisions-by-who-*.png.
+  - **Shown by what needs attention** (0.5.1, 2026-12-19; replaces the grouping by who decided). Every decision is
+    stored, but only what needs the person is listed, each decision in one place. Which goes where is
+    shared/attention.ts's: the engine's `record.attention` (lib/flowattention.py, app/docs/shapes-decisions.md), or,
+    for a record without it (an older engine, a stored card, the app's derived record), the same rules on the record
+    alone, without faults, folding or the second look's verdicts (`derived`: a little noisier, never wrong-placed).
+    Three parts, in this order:
+    1. **Needs your answer**: the open list as before (open decisions, the walkthrough's risks and points, the
+       findings to decide, the comments on the PR). The tab's amber count is the open list's, unchanged.
+    2. **Worth a second look · N**: a made choice, shown again for exactly one reason, said on its one chip:
+       **Not followed** (W1: a test showed something else, resting on what the decision itself said would show),
+       **Conflicts with another decision** (W2, settled in place as before), **Flow chose this** / **The author chose
+       this** (W3: made without the person, and a different answer would change what someone sees, or be costly to
+       undo and contested; "Not judged yet" while the second look has not run), **Flow set this aside** (W3': the fix
+       rounds deferred or rejected a serious finding). Under it, what a different answer would change, in the
+       person's words, and **Applies to:** the Behaviour row it is about (its pane opens), else its code (beside the
+       view, with "Why it's like this"), else How it's built.
+       - **Keep it / Change it** on a build; **Comment on it / Fine as is** on a review. Keep it and Fine as is show
+         their result at the click: the shared click mechanism (renderer/src/intent.ts) lays `accepted` on the
+         decision, the row moves into the record in the same frame, and POST /api/decisions/keep keeps it in the
+         background (`NEEDS_API.keepChoice`, API level 25; an older Flow's rows offer only Change it or Comment on
+         it). A failure puts it back, saying why, with Try again. A choice rewritten since it was kept is judged and
+         shown again. Change it records what holds now in its place; Comment on it raises it as a finding about the
+         walkthrough's item.
+       - The person's own answers are never here unless the change does not follow them or they conflict.
+       - A row keeps "Changed since you looked" (`d:<id>`, as page rows keep `p:<key>`): looking is opening its
+         thread, its comment or where it applies; there is no Mark read and no counter.
+    3. **One line for the rest**: "9 choices on record · 4 not seen running yet", so a choice nothing has shown never
+       counts as fine. It opens in place to the record: a search box (every word, in what was asked, chosen, why, who
+       chose it, and what was folded into it; searchRecord's matching) and filters **All**, **Flow's**, **Yours**,
+       **Not seen yet**, **Notes**; compact rows, newest first, each with who chose it and its status.
+    - **Not here at all**: a finding's own call (triage, the fix rounds, a follow-up, the plan's review: it is on its
+      finding's row), a fault phrased as a choice (it is its finding or broken row), a decision the running app breaks
+      (its Doesn't work row says "Goes against: …", W1's one place), and notes (about the work, or about Flow itself:
+      only under Notes, never counted). An answer to a walkthrough risk or point stays answered in place and is on the
+      record.
+    - Removed: the groups by who decided and their read counters, Decisions' read progress (decisions are answered,
+      not read: the tab's and the Next panel's "not read yet" count Behaviour only), the line pointing to How it's
+      built (the record line counts every choice), and About the work (Notes).
+    - **Who**, from the record's `who` (shared/record.ts `toWho`): `claude` is Flow's, or on a review the PR author's
+      as the walkthrough inferred it (`chosen_by: "author"`, said "The author"); `user` is the person's;
+      `claude-recommended` is the person picking Flow's recommendation ("You, as Flow recommended"); `reviewer` is a
+      reviewer's. A decision without a `who` goes by where it came from; when neither says, "Who decided isn’t
+      recorded", never "You".
+    - **Review cards**: the same three parts are the Findings tab, the Findings rows being Needs your answer.
+    - **Where a choice applies**: a Behaviour row's pane lists the choices about it (record/ChoiceWhy.tsx), who chose
+      each, what and why, with its status and Ask, one the row goes against first; the code opened beside any view
+      says "Why it's like this" for the choices whose code is there.
+    - View: docs/ux/decisions-attention-*.png.
   - Superseded decisions fold under the one that replaced them ("was X, changed because Y").
   - A decision on a finding or a review point says what happens to it, as a small chip under its title, never the
     engine's one word ("Drop", "Change"): **Won’t fix**, **Changed in the code** (**Not changed yet** until it is
@@ -4065,7 +4092,7 @@ through the behaviours and decisions, confirms each, and marks it read: their ow
 that stands before raising the PR or posting a review (2026-12-18: "it shouldn't be a complete blocker").
 
 **On each row.** Every behaviour row (Behaviour, What it does: one mark for the row and all its proof), each item of
-Not tied to a behaviour (on Behaviour), every decided decision (Decisions, in every group: by who decided, and About the work) and every row of How it's built (below) has a small checkbox, "Mark read", beside its status chip; checked, it says "Read". A read row folds to its one
+Not tied to a behaviour (on Behaviour), every row of How it's built (below) has a small checkbox, "Mark read", beside its status chip; checked, it says "Read". A read row folds to its one
 line, dimmed, its status chip and mark still in view; a click opens it again (still read), and closing it folds it
 back. Opened at from anywhere else (a chip on Behaviour, a link to a piece of proof inside it), a folded read row
 opens too, still read (`useReadRow`'s `inside`). A row never asks to be unmarked to see proof it holds: "Also shown
@@ -4073,8 +4100,8 @@ by" opens that proof in place (section 19). "All N tests Flow ran" and "Everythi
 they are other views of proof already read on the rows, and marking them would mean reading everything twice again. Open decisions are not read but answered, so they have none: the tab's amber count stays theirs.
 
 **On each tab.** Beside the heading: "4 of 9 read", Next unread (also `n` anywhere on the tab but a text field), which
-opens what +N more, the proven rows' fold, Not tied to a behaviour or a folded group hides, and Show unread only. On Decisions, each group by who decided also says
-how many of it are read in its heading ("Flow decided · 6, 4 read"; section 19). The tab itself carries a quiet grey count of what is
+opens what +N more, the proven rows' fold, Not tied to a behaviour or a folded group hides, and Show unread only. Decisions has no read marks since 0.5.1: decisions are
+answered, not read, and what needs a look is listed by why (section 19). The tab itself carries a quiet grey count of what is
 not read yet, only where no amber count is already there (what needs a decision wins). Counts show once there is
 something built to read (Discussion and In review on a change; on a review once Flow has read the PR), never on a done
 card.

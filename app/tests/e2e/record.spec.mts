@@ -203,8 +203,9 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(open).toContainText('Flow recommends Only a link')
     await expect(open.getByTestId('decision-options').getByRole('button')).toHaveText([/Only a link\s*Flow recommends/, 'Attach the file under 5 MB', /^Attach the file when it is under 5 MB, and for anything larger/])
     await expect(open.getByTestId('decision-own')).toHaveText('Your own answer')
-    // Decided ones are grouped by who decided (Flow decided, You decided, ...): the person's newest leads theirs.
-    const first = view.locator('[data-testid=decisions-group][data-by=user] [data-testid=decision]').first()
+    // Then what is worth a second look (0.5.1): the person's newest choice, in conflict with another card's.
+    const first = view.getByTestId('decisions-look').locator('[data-testid=decision][data-entity="plan:Q2#2"]')
+    await expect(first.getByTestId('decision-reason')).toHaveText('Conflicts with another decision')
     await expect(first.getByTestId('decision-chosen')).toHaveText('24 hours')
     await expect(first.getByTestId('decision-quote')).toContainText('Member lists are personal data')
     await expect(first.getByTestId('decision-from')).toHaveText('While planning')
@@ -559,6 +560,14 @@ test('a finding’s thread opens from Ask; Comment on it records its one decisio
   await expect(row).toHaveAttribute('data-state', 'drop')
 })
 
+/** The Decisions view's record, opened from its one line (already open when the view was sent to one of its rows). */
+async function openRecord() {
+  const line = page.getByTestId('decisions-record-line')
+  await expect(line).toBeVisible()
+  if ((await line.getAttribute('aria-expanded')) !== 'true') await line.click()
+  await expect(line).toHaveAttribute('aria-expanded', 'true')
+}
+
 test('Record a decision closes the chat and keeps the quote; it shows in Decisions', async () => {
   await setTheme('light')
   await openCard('build', 'Export members as CSV')
@@ -577,6 +586,8 @@ test('Record a decision closes the chat and keeps the quote; it shows in Decisio
   await expect(proposal.getByTestId('decision-checking')).toHaveText('Checking it against earlier decisions…')
   await expect(page.getByTestId('record-decision-done')).toHaveText('Recorded: Only the admin who asked gets the export email')
   await tab('decisions').click()
+  // Nothing wrong with it, it is on the record, its one line opened (0.5.1).
+  await openRecord()
   await expect(page.getByTestId('decision').filter({ hasText: 'Only the admin who asked' })).toBeVisible()
 })
 

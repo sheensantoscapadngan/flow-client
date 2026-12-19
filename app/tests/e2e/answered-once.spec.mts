@@ -126,6 +126,10 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(row.getByTestId('conflict-wins')).toBeVisible()
     await row.getByTestId('conflict-keep-both').click()
     await expect(row.getByTestId('decision-conflict')).toHaveCount(0)
+    // Settled, it leaves what needs attention for the record, where it says what was kept (0.5.1).
+    await expect(page.getByTestId('decisions-look').locator('[data-entity="rec:21"]')).toHaveCount(0)
+    await page.getByTestId('decisions-record-line').click()
+    await row.getByTestId('decision-fold').click()
     await expect(row.getByTestId('decision-kept')).toHaveText('You kept both: this and ‘Kept an empty export as a file with only the header row’ stand together.')
     expect(await app.evaluate(() => (globalThis as unknown as { __k: K }).__k.settled)).toEqual([{ decision: 'rec:21', with: 'deviation:1', how: 'both' }])
     await expect(page.getByTestId('next')).not.toContainText('goes against')

@@ -67,6 +67,9 @@ export interface PageRow {
   items: string[]
   findings: string[]
   decisions: string[]
+  /** On a broken row, the decisions what it saw goes against (0.5.1, lib/flowpage.py): said here, "Goes against: …",
+   * and nowhere else. */
+  against: string[]
   fresh: boolean
   older: boolean
   parts: string[]
@@ -200,6 +203,7 @@ function toRow(v: unknown, group: 'working' | 'broken'): PageRow | null {
     items: strs(o.items),
     findings: strs(o.findings),
     decisions: strs(o.decisions),
+    against: group === 'broken' ? strs(o.against) : [],
     fresh: o.fresh !== false,
     older: o.older === true || o.fresh === false,
     parts: strs(o.parts)

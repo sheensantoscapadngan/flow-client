@@ -6,8 +6,7 @@
 // only a little slower, or a passing test swapped for another passing one leave it read. Raising the PR (or posting a
 // review) with items unread asks once first. How it's built's rows are read the same way (shared/builtread.ts), for
 // progress only: they never hold anything up.
-import { aboutCode } from './built'
-import { behaviourFor, decisionsModel, followedOf, isProcess, proofFor, type CardRecord, type RecDecision, type RecEvidence, type RowRef } from './record'
+import { behaviourFor, followedOf, proofFor, type CardRecord, type RecDecision, type RecEvidence, type RowRef } from './record'
 import type { Criterion } from './behaviour'
 import { outcomeOf } from './decided'
 
@@ -153,13 +152,6 @@ export function decisionReadItem(d: RecDecision, record: Pick<CardRecord, 'evide
     key: `d:${d.id}`, tab: 'decisions', id: d.id, title: outcomeOf(d) ? d.title : d.chosen ?? d.title, hash: contentHash([d.title, d.chosen, d.why, f?.state]),
     seen: { words: cut(d.title)!, answer: cut(d.chosen), why: cut(d.why), followed: f?.state ?? null }
   }
-}
-
-/** The decided decisions the Decisions tab lists, as read items; `hide` leaves out what the page shows elsewhere (a
- * review's triaged findings). Open ones are not read but answered: their count is the tab's own. Decisions about the
- * code are How it's built's (its choices made while building), read there for progress only, so they are not here. */
-export function decisionReadItems(record: CardRecord, hide?: (d: RecDecision) => boolean): ReadItem[] {
-  return decisionsModel(record).current.filter((e) => !hide?.(e.d) && (isProcess(e.d) || !aboutCode(e.d))).map((e) => decisionReadItem(e.d, record))
 }
 
 /** The marks' words, by item key (GET /api/tasks/<id>/read's `seen`); a mark made before they were kept has none. */

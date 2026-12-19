@@ -272,7 +272,7 @@ export class Homes {
 
 /** The calls that name a card first: each goes to the card's own home, with its name there. */
 const PER_CARD = new Set<keyof DataSource>([
-  'task', 'progress', 'transcript', 'turn', 'upload', 'stopTurn', 'done', 'action', 'intent', 'cancelIntent', 'stopEntry', 'fix', 'decide', 'decideBatch', 'rename', 'dismissStop', 'readMarks', 'markRead', 'readMeaning', 'editDraft', 'refreshPr',
+  'task', 'progress', 'transcript', 'turn', 'upload', 'stopTurn', 'done', 'action', 'intent', 'cancelIntent', 'stopEntry', 'fix', 'decide', 'decideBatch', 'rename', 'dismissStop', 'readMarks', 'markRead', 'keepChoice', 'readMeaning', 'editDraft', 'refreshPr',
   'mergeCheck', 'merge', 'markDone', 'reopen', 'doneBrowser', 'deleteCheck', 'deleteCard',
   'relatedPr', 'file', 'chatFile', 'diff', 'appAction', 'appLog', 'appMocks', 'doc', 'commentDraft', 'ownFinding', 'keepPoint', 'fileAt', 'repairUndo',
   'address', 'addressDecide', 'addressRedraft', 'addressUndo', 'logins', 'saveLogins', 'addressPost', 'tryRun', 'tryStop', 'prAdd', 'prDrop', 'postReplies', 'postComments', 'raiseFinding',

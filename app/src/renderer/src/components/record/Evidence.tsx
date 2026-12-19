@@ -357,7 +357,7 @@ export function ProofProvider({ task, setup, children }: { task: string; setup: 
         {children}
       </div>
       {zoom && <MediaViewer zoom={zoom} onClose={() => setZoom(null)} />}
-      {code && <CodeSheet key={code.repo + ':' + code.path} task={task} at={code} onClose={() => setCode(null)} />}
+      {code && <CodeSheet key={code.repo + ':' + code.path} task={task} at={code} decisions={record?.decisions} record={record} onClose={() => setCode(null)} />}
       {asking.sheet}
     </RunCtx.Provider>
     </ScenariosCtx.Provider>

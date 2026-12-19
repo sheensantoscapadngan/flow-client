@@ -1,9 +1,7 @@
 // Who decided (design.md section 19): the record's `who` read as the person, a reviewer, Flow, the person picking
-// Flow's recommendation, or not known, never a guess that it was the person; and the Decisions tab's decided list
-// grouped by it, Flow's own first.
+// Flow's recommendation, or not known, never a guess that it was the person.
 import { describe, expect, it } from 'vitest'
-import { codeChoicesLine } from '../../src/shared/built'
-import { decidedBy, decidedGroups, deriveRecord, toDecision, toWho, WHO_LABEL, type Who } from '../../src/shared/record'
+import { deriveRecord, toDecision, toWho, whoLabel, WHO_LABEL } from '../../src/shared/record'
 import type { TaskStatus } from '../../src/shared/types'
 
 describe('who decided', () => {
@@ -68,36 +66,10 @@ describe('who decided', () => {
   })
 })
 
-describe('the decided list, grouped by who decided', () => {
-  const e = (id: string, who: Who) => ({ d: { id, who } })
-
-  it('puts Flow’s first, then yours (picking its recommendation included), then reviewers’, then any not known', () => {
-    const groups = decidedGroups([e('a', 'user'), e('b', 'unknown'), e('c', 'reviewer'), e('d', 'claude'), e('f', 'claude-recommended'), e('g', 'claude')])
-    expect(groups.map((g) => [g.label, g.entries.map((x) => x.d.id)])).toEqual([
-      ['Flow decided', ['d', 'g']],
-      ['You decided', ['a', 'f']],
-      ['Reviewers', ['c']],
-      ['Who decided isn’t recorded', ['b']]
-    ])
-  })
-
-  it('leaves out an empty group, and keeps the order given within each', () => {
-    expect(decidedGroups([e('b', 'user'), e('a', 'claude-recommended')]).map((g) => [g.by, g.entries.map((x) => x.d.id)])).toEqual([['user', ['b', 'a']]])
-    expect(decidedGroups([])).toEqual([])
-  })
-
-  it('files each who in one group', () => {
-    expect((['user', 'claude-recommended', 'claude', 'reviewer', 'unknown'] as Who[]).map(decidedBy)).toEqual(['user', 'user', 'claude', 'reviewer', 'unknown'])
-  })
-})
-
-describe('the line pointing to How it’s built', () => {
-  it('says how many of the choices about the code Flow made', () => {
-    expect(codeChoicesLine(4, 3)).toBe('Flow made 3 of the 4 choices about the code, which change nothing people see. They are on')
-    expect(codeChoicesLine(4, 4)).toBe('Flow made all 4 choices about the code, which change nothing people see. They are on')
-    expect(codeChoicesLine(2, 2)).toBe('Flow made both choices about the code, which change nothing people see. They are on')
-    expect(codeChoicesLine(1, 1)).toBe('Flow made the one choice about the code, which changes nothing people see. It is on')
-    expect(codeChoicesLine(3, 0)).toBe('Flow made none of the 3 choices about the code, which change nothing people see. They are on')
-    expect(codeChoicesLine(1, 0)).toBe('Flow didn’t make the one choice about the code, which changes nothing people see. It is on')
+describe('who chose it, as a row says it', () => {
+  it('says the PR author for a choice a review’s walkthrough inferred, Flow’s own words otherwise', () => {
+    expect(whoLabel({ who: 'claude', chosenBy: 'author' })).toBe('The author')
+    expect(whoLabel({ who: 'claude' })).toBe('Flow')
+    expect(whoLabel({ who: 'claude-recommended' })).toBe('You, as Flow recommended')
   })
 })

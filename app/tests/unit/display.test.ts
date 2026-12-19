@@ -18,6 +18,9 @@ describe('display text without engine IDs', () => {
       ['stage key: plan_review', "Flow's own file: findings.md", "Flow's own file: autofix/round-2/report.md"])
     expect(names('walkthrough-doc on claude-fable-5-2; run flow followup with FLOW_APP_DATA set')).toEqual(
       ['skill name: walkthrough-doc', 'model name: claude-fable-5-2', 'flow command: flow followup', 'environment variable: FLOW_APP_DATA'])
+    // The second look on a decision (0.5.1) is a skill's name too; "a second look" in words is not.
+    expect(names('second-look judged it')).toEqual(['skill name: second-look'])
+    expect(engineWords('Worth a second look')).toEqual([])
     // Plain words, and real names that only look like an ID, stay.
     expect(engineWords('Uploads go to S3; the plan holds; Flow reviews it; the data flow is clear; review the findings; a 4K screen')).toEqual([])
   })

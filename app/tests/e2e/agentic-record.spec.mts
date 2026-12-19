@@ -74,6 +74,10 @@ test('after a turn that settles something, a quiet suggestion records the decisi
   await expect(page.getByTestId('record-decision-done')).toHaveText('Recorded: Links expire after 7 days', { timeout: 10_000 })
   await expect(proposal()).toHaveCount(0)
   await page.getByTestId('tab-decisions').click()
+  // The person's own answer, nothing wrong with it: on the record, opened from its one line (0.5.1).
+  const line = page.getByTestId('decisions-record-line')
+  await expect(line).toBeVisible()
+  if ((await line.getAttribute('aria-expanded')) !== 'true') await line.click()
   await expect(page.getByTestId('decision').filter({ hasText: 'Links expire after 7 days' })).toBeVisible()
   await page.getByTestId('tab-conversation').click()
 })

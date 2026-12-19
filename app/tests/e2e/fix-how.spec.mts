@@ -58,6 +58,12 @@ async function finding() {
 /** The decided row for the finding once the fix is made. */
 const decided = () => page.getByTestId('decision').filter({ has: page.locator('[data-outcome=change]') })
 
+/** The person's call, on the record once the finding is settled (0.5.1): its one line opened, and the row. */
+async function openDecided() {
+  await page.getByTestId('decisions-record-line').click()
+  await decided().getByTestId('decision-fold').click()
+}
+
 test('Say how takes a line on how to fix it, Enter starts the fix with it, and the decided row shows it', async () => {
   const row = await finding()
   // Fix it stays one click; Say how sits beside it.
@@ -80,6 +86,7 @@ test('Say how takes a line on how to fix it, Enter starts the fix with it, and t
   await row.getByLabel('How to fix it').press('Enter')
   // The fix is made and checked; the finding is settled, and its decision says how the person wanted it fixed.
   await expect(page.getByTestId('finding').filter({ hasText: 'Off by one in average()' })).toHaveCount(0, { timeout: 10_000 })
+  await openDecided()
   await expect(decided()).toContainText(NOTE)
   await expect(decided().getByTestId('decision-chosen')).toHaveText('Changed in the code')
   await decided().scrollIntoViewIfNeeded()
@@ -90,6 +97,7 @@ test('Fix it with no line is the one click it was, and the decided row says the 
   const row = await finding()
   await row.getByTestId('decide-fix').click()
   await expect(page.getByTestId('finding').filter({ hasText: 'Off by one in average()' })).toHaveCount(0, { timeout: 10_000 })
+  await openDecided()
   await expect(decided()).toContainText('Off by one in average()')
   await expect(decided()).not.toContainText(NOTE)
 })

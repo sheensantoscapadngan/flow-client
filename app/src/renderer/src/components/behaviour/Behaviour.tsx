@@ -35,7 +35,7 @@ import { behaviourRows } from '../../../../shared/fold'
 import { countsAsBehaviour } from '../../../../shared/record'
 import { pageOf } from '../../../../shared/page'
 import { docWriting } from '../../../../shared/built'
-import { cardRecord, contextOf, passageKey, passagePreface } from '../../../../shared/record'
+import { cardRecord, contextOf, passageKey, passagePreface, type CardRecord } from '../../../../shared/record'
 import { descriptionGist, toPrDetails } from '../../../../shared/github'
 import type { TaskStatus } from '../../../../shared/types'
 import { flow } from '../../api'
@@ -114,7 +114,7 @@ export function Behaviour({ task, kind, s, session, proof = null }: BehaviourPro
   const withProof = (n: ReactNode) => (proof ? <ProofProvider task={task} setup={proof}>{n}</ProofProvider> : n)
   if (page)
     return withProof(
-      <Shell task={task} kind={kind} session={session} w={null} ended={cardEnded(s)}>
+      <Shell task={task} kind={kind} session={session} w={null} ended={cardEnded(s)} record={record}>
         <EvidencePage task={task} page={page} record={record} ended={Boolean(cardEnded(s))} />
       </Shell>
     )
@@ -133,7 +133,7 @@ export function Behaviour({ task, kind, s, session, proof = null }: BehaviourPro
   const rows = proof && record.behaviours.some(countsAsBehaviour) && (record.evidence.length > 0 || (kind === 'build' && plan.proven))
     ? <Rows s={s} plan={plan} record={record} /> : null
   return withProof(
-    <Shell task={task} kind={kind} session={session} w={null} ended={cardEnded(s)}>
+    <Shell task={task} kind={kind} session={session} w={null} ended={cardEnded(s)} record={record}>
       {kind === 'review' ? <><ReviewReading s={s} />{rows}</> : plan.proven ? <Unwritten task={task} s={s} plan={plan} rows={rows} /> : rows ?? <IntendedView plan={plan} />}
     </Shell>
   )
@@ -180,11 +180,13 @@ function Unwritten({ task, s, plan, rows }: { task: string; s: TaskStatus; plan:
  * What every part can reach: the slide-overs, the media viewer, chapters, and asking about a selection. Exported for
  * the walkthrough's parts on the Decisions tab (`testid` names that frame).
  */
-export function Shell({ task, kind, session, w, openChapter, ended = false, testid = 'behaviour', children }: {
+export function Shell({ task, kind, session, w, openChapter, ended = false, testid = 'behaviour', record = null, children }: {
   task: string
   kind: 'build' | 'review'
   session: 'plan' | 'discuss'
   w: Walkthrough | null
+  /** The card's record: the code opened beside the view says why it is like this, from its choices. */
+  record?: CardRecord | null
   openChapter?: (id: string) => void
   ended?: boolean
   testid?: string
@@ -232,7 +234,7 @@ export function Shell({ task, kind, session, w, openChapter, ended = false, test
         ? <CommentSheet key={asking.q.text} task={task} quote={asking.q} onClose={() => setAsking(null)} />
         : <AskSheet task={task} session={session} quote={asking.q} kind={asking.kind} onClose={() => setAsking(null)} />)}
       {/* One sheet per file: another file's chip clicked with the sheet open reads that file, not the last one's. */}
-      {code && <CodeSheet key={code.repo + ':' + code.path} task={task} at={code} onClose={() => setCode(null)} />}
+      {code && <CodeSheet key={code.repo + ':' + code.path} task={task} at={code} decisions={record?.decisions} record={record} onClose={() => setCode(null)} />}
       {zoomed && <MediaViewer zoom={zoomed} onClose={() => setZoomed(null)} />}
     </BehaviourProvider>
   )
@@ -297,7 +299,7 @@ function Reading({ task, kind, s, session, w, plan }: BehaviourProps & { w: Walk
     ? <StaleMark s={s} written={fresh.written ?? null} ended={Boolean(ended)} writing={update.writing} onUpdate={() => update.run(true)} />
     : null
   return (
-    <Shell task={task} kind={kind} session={session} w={w} ended={ended}>
+    <Shell task={task} kind={kind} session={session} w={w} ended={ended} record={record}>
       {update.error && <Banner className="mb-3" testid="update-error">{update.error}</Banner>}
       {/* The last build left parts unwritten: why, with Rerun (Stopped.tsx). */}
       <Stopped w={w} writing={update.writing} ended={Boolean(ended)} onRerun={() => update.run()} className="mt-3" />

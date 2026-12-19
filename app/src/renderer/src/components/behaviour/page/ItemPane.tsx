@@ -10,7 +10,9 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
 import { itemAsk, itemGroup, itemTitle, pageEntity, RESULT_WORD, rowObservations, rowVideo, seconds, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
-import type { CardRecord } from '../../../../../shared/record'
+import type { CardRecord, RecDecision } from '../../../../../shared/record'
+import { rowChoices } from '../../../../../shared/attention'
+import { ChoiceWhy } from '../../record/ChoiceWhy'
 import { fileUrl } from '../../../api'
 import { Badge, type Tone } from '../../../ui/badge'
 import { Button } from '../../../ui/button'
@@ -93,11 +95,10 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
   const [playing, setPlaying] = useState(watch && Boolean(video))
   const scenarios = [...new Set(obs.filter((o) => o.source === 'test' && o.scenario).map((o) => o.scenario!))]
   const retest = !ended ? proof?.setup.retest ?? null : null
-  const decisions = useMemo(() => {
-    const items = new Set(row.items)
-    const findings = new Set(row.findings)
-    return (record?.decisions ?? []).filter((d) => !d.superseded_by && (d.about.some((a) => items.has(a)) || (d.subject && findings.has(d.subject)) || row.decisions.includes(d.id)))
-  }, [record, row])
+  // The choices about the row, who made them and why; one the row goes against leads (W1's one place, 0.5.1).
+  const choices = useMemo(() => (record ? rowChoices(record, row) : []), [record, row])
+  const c = useBehaviour()
+  const askChoice = (d: RecDecision) => c.ask({ text: [d.title, d.chosen].filter(Boolean).join(': ') + (d.why ? `\n\nWhy: ${d.why}` : ''), where: 'Behaviour' }, 'ask')
   return (
     <div className="flex flex-col" data-testid="pane-row" data-group={row.group}>
       {row.group === 'broken' && (
@@ -126,12 +127,12 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
       <Label>What was checked</Label>
       <ObservationList task={task} obs={obs} pictures={false} />
       <Detail ids={row.items} page={page} />
-      {decisions.length > 0 && (
+      {choices.length > 0 && record && (
         <>
           <Label>Decided</Label>
-          <ul className="m-0 flex list-none flex-col gap-1 p-0 text-[13px]" data-testid="pane-decisions">
-            {decisions.map((d) => <li key={d.id}>{displayText(d.title)}{d.chosen ? <span className="text-muted">: {displayText(d.chosen)}</span> : null}</li>)}
-          </ul>
+          <div className="flex flex-col gap-3" data-testid="pane-decisions">
+            {choices.map(({ d, against }) => <ChoiceWhy key={d.id} d={d} record={record} against={against} onAsk={() => askChoice(d)} />)}
+          </div>
         </>
       )}
     </div>

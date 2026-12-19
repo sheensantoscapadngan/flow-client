@@ -5,6 +5,9 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactN
 import { anchorWords, fileDiff, plain, type CodeRef, type CommentAbout, type CommentDraft, type FileAt } from '../../../../shared/behaviour'
 import { defaultSheetWidth, readSheetRatio, SHEET_MIN, SHEET_STEP, sheetWidth } from '../../../../shared/sheet'
 import type { PatchEntry } from '../../../../shared/diff'
+import { codeChoices } from '../../../../shared/attention'
+import type { CardRecord, RecDecision } from '../../../../shared/record'
+import { ChoiceWhy } from '../record/ChoiceWhy'
 import { couldnt, plainError } from '../../../../shared/errors'
 import { flow } from '../../api'
 import { Button } from '../../ui/button'
@@ -306,7 +309,15 @@ function Lines({ rows, at, testid }: { rows: { n: number | null; text: string; k
  * The code at a reference: that file's diff with the line marked and in view; the whole file at the branch's head
  * (GET …/file) when the diff leaves the line out or the file is unchanged. GitHub is the secondary way out.
  */
-export function CodeSheet({ task, at, onClose }: { task: string; at: CodeRef; onClose: () => void }) {
+export function CodeSheet({ task, at, onClose, decisions, record }: {
+  task: string
+  at: CodeRef
+  onClose: () => void
+  /** The card's decisions: "Why it's like this" shows the choices whose code is here (0.5.1). */
+  decisions?: RecDecision[]
+  /** For each choice's status (whether it is followed). */
+  record?: Pick<CardRecord, 'evidence'> | null
+}) {
   const [diff, setDiff] = useState<PatchEntry[] | null>(null)
   const [file, setFile] = useState<FileAt | null>(null)
   const [whole, setWhole] = useState(false)
@@ -324,6 +335,7 @@ export function CodeSheet({ task, at, onClose }: { task: string; at: CodeRef; on
     flow().fileAt(task, at.path, at.repo ?? '', 'HEAD').then(setFile, (e) => setError(couldnt('read the file', e)))
   }, [showFile, file, task, at.path, at.repo])
   const github = at.github ? <Button variant="ghost" size="sm" onClick={() => void flow().openGithub(at.github!)}><ExternalLink />GitHub</Button> : null
+  const why = useMemo(() => codeChoices(decisions ?? [], at.path, at.line, at.end), [decisions, at.path, at.line, at.end])
   return (
     <Sheet title={at.path.split('/').pop()} sub={(at.repo ? at.repo + ': ' : '') + at.path + (at.line ? `:${at.line}` + (at.end ? `-${at.end}` : '') : '')} onClose={onClose} testid="code-sheet" wide
       actions={<>
@@ -333,6 +345,13 @@ export function CodeSheet({ task, at, onClose }: { task: string; at: CodeRef; on
       {showFile && file && (
         <div className="flex-none border-b border-border px-4 py-1.5 text-[11px] text-muted" data-testid="file-note">
           {lines ? 'The whole file' : 'Unchanged on this branch'}, at {file.commit.slice(0, 7)}{file.truncated ? '; only its first megabyte' : ''}
+        </div>
+      )}
+      {/* The choices that made this code what it is: who chose, what and why. */}
+      {why.length > 0 && (
+        <div className="flex max-h-[40%] flex-none flex-col gap-2 overflow-y-auto border-b border-border px-4 py-3" data-testid="code-why">
+          <h4 className="m-0 text-[11px] font-medium text-muted">Why it’s like this</h4>
+          {why.map((d) => <ChoiceWhy key={d.id} d={d} record={record ?? { evidence: [] }} />)}
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-auto">

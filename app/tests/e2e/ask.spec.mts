@@ -196,7 +196,9 @@ test('a reply that lands while the thread is minimized marks its chip', async ()
   await setTheme('light')
   await openCard('Export members as CSV')
   await page.getByTestId('tab-decisions').click()
-  const row = page.getByTestId('decision').nth(2)
+  // A row no other test has asked about: the first on the record.
+  await page.getByTestId('decisions-record-line').click()
+  const row = page.getByTestId('decisions-record-rows').getByTestId('decision').first()
   await row.focus()
   await page.keyboard.press('a')
   // The stand-in answers slowly for this one, so the answer lands after the panel is minimized.
@@ -247,7 +249,8 @@ for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await openCard('Export members as CSV')
     await page.getByTestId('tab-decisions').click()
-    const row = page.getByTestId('decision').first()
+    // The decision asked about in the first test: the one with a reply.
+    const row = page.locator('[data-testid=decision]:has([data-testid=ask-replies])').first()
     await row.focus()
     await page.keyboard.press('a')
     await expect(thread()).toContainText('Why CSV and not XLSX?')

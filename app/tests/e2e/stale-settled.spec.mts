@@ -138,7 +138,10 @@ for (const theme of ['light', 'dark'] as const) {
     // The demo card's other conflict, with an earlier card, stays; this one is gone, and its first answer is no row.
     await expect(page.getByTestId('decision-conflict').filter({ hasText: 'Kept an empty export' })).toHaveCount(0)
     await expect(page.locator('[data-testid="decision"][data-entity="rec:21"]')).toHaveCount(0)
-    const newer = page.locator('[data-entity="rec:22"]')
+    // Settled, it is on the record (0.5.1): its one line opened, then the row.
+    await page.getByTestId('decisions-record-line').click()
+    const newer = page.locator('[data-testid="decision"][data-entity="rec:22"]')
+    await newer.getByTestId('decision-fold').click()
     await expect(newer.getByTestId('decision-settles')).toHaveText('Settles a conflict: it replaces ‘Yes, an error that says there is nobody to export’, which went against ‘Kept an empty export as a file with only the header row’.')
     // What it replaced folds under it.
     await expect(newer.getByTestId('decision-was')).toBeVisible()

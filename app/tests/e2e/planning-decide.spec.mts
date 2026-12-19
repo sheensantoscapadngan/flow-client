@@ -99,7 +99,7 @@ test('Fix it first says what it does, shows at once that it took, and the card s
   await expect(page.getByTestId('next').getByTestId('primary')).toHaveText('Make the fixes')
   await choice.scrollIntoViewIfNeeded()
   await shot('decide-planning-fix')
-  // Recorded: under About the work, with the decided ones.
-  await page.getByTestId('decisions-work-toggle').click()
-  await expect(page.getByTestId('decisions-work').getByTestId('decision').filter({ hasText: 'Fix it first' })).toBeVisible()
+  // Recorded: on the record, with the decided ones.
+  await page.getByTestId('decisions-record-line').click()
+  await expect(page.getByTestId('decisions-record-rows').getByTestId('decision').filter({ hasText: 'Fix it first' })).toBeVisible()
 })

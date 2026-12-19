@@ -98,6 +98,9 @@ test('each decision says whether it is followed, from what was seen running', as
     // No summary line: the header and the groups count them (QA 2026-12-13); nothing is not followed here.
     await expect(view.getByTestId('decisions-summary')).toHaveCount(0)
     await expect(view.getByTestId('followed-not')).toHaveCount(0)
+    // Made choices nothing is wrong with are on the record (0.5.1): its one line opened, and their rows.
+    await view.getByTestId('decisions-record-line').click()
+    for (const id of ['plan:Q4', 'discuss:D1', 'plan:Q1']) await row(id).getByTestId('decision-fold').click()
 
     // Followed: the chip beside the answer, why in a quiet line, and What you'd see with what showed it.
     const q4 = row('plan:Q4')
@@ -133,7 +136,9 @@ test('Show it reruns the tests that would show a decision, and it reads followed
   await setTheme('light')
   await openCard('Export members as CSV')
   await page.getByTestId('tab-decisions').click()
+  await page.getByTestId('decisions-record-line').click()
   const d1 = row('discuss:D1')
+  await d1.getByTestId('decision-fold').click()
   await expect(d1.getByTestId('decision-followed')).toHaveText('Out of date')
   await d1.getByTestId('decision-show').click()
   await expect(d1.getByTestId('decision-show')).toHaveText('Showing it…')
@@ -149,7 +154,7 @@ test('a decision not followed is a Needs-you item: what you would see, what was 
     f.task = async (n: string) => {
       const s = await task(n)
       if (n !== 'members-csv') return s
-      const rec = s.record as { decisions: Record<string, unknown>[]; evidence: Record<string, unknown>[] }
+      const rec = s.record as { decisions: Record<string, unknown>[]; evidence: Record<string, unknown>[]; attention: { look: unknown[]; rest: { ids: string[] } } }
       const instead = 'A second export started too; two emails arrived.'
       return {
         ...s,
@@ -160,7 +165,10 @@ test('a decision not followed is a Needs-you item: what you would see, what was 
             ...d,
             expect: [{ id: 'E1', what: 'A second export while one runs is refused, saying one is on its way', via: 'test', state: 'not_followed', refs: ['test:T5'] }],
             followed: { state: 'not_followed', why: 'The test started a second export while one ran.', refs: ['test:T5'], checked_at: '2026-12-12T12:00:00', instead }
-          } : d))
+          } : d)),
+          // Not followed, it is worth a second look (lib/flowattention.py's W1).
+          attention: { ...rec.attention, look: [...rec.attention.look, { id: 'discuss:D1', why: 'not_followed', with: [], judged: true }],
+            rest: { ...rec.attention.rest, ids: rec.attention.rest.ids.filter((id) => id !== 'discuss:D1') } }
         },
         needs_you: [...((s.needs_you as unknown[]) ?? []), { code: 'decision_not_followed', title: 'A decision is not followed', detail: null, action: 'decisions',
           items: [{ key: 'discuss:D1', label: 'Refuse it, saying one is already on its way', instead }], decisions: ['discuss:D1'] }]
@@ -184,9 +192,9 @@ test('a decision not followed is a Needs-you item: what you would see, what was 
   // The note opens Decisions at that decision, with the test that saw it.
   await page.getByTestId('next').getByTestId('next-note').first().click()
   await expect(row('discuss:D1')).toBeFocused()
-  await expect(row('discuss:D1').getByTestId('decision-followed')).toHaveText('Not followed')
-  // The one state that needs the person, said once, in the Decided group's heading.
-  await expect(page.getByTestId('decisions-current').getByTestId('followed-not')).toHaveText('1 not followed')
+  await expect(row('discuss:D1').getByTestId('decision-followed')).toHaveCount(0)
+  // The one state that needs the person, said once, as why it is worth a second look.
+  await expect(row('discuss:D1').getByTestId('decision-reason')).toHaveText('Not followed')
 
   // Change the decision: what holds now, recorded to replace it, from its row (the Next panel takes it back to
   // Decisions from another tab).

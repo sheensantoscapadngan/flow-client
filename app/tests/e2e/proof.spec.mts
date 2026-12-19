@@ -252,31 +252,36 @@ test('Behaviour: "Also shown by" opens the proof right there, and read rows open
   await expect(home).toHaveAttribute('data-read', 'unread')
 })
 
-test('Decisions: the choice about behaviour leads, the code choices are a line pointing to How it’s built, the run’s own under About the work, and chips never collide', async () => {
+test('Decisions: no choice needs a second look on a finished card, so they are one line on record, opened in place, and chips never collide', async () => {
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await page.getByTestId('tab-decisions').click()
     const view = page.getByTestId('decisions-view')
-    await expect(view.getByTestId('decisions-current').getByTestId('decision')).toHaveCount(1)
-    // Which change the proof run builds is about the work, not the product: folded apart, with no status.
-    await expect(view.getByTestId('decisions-work-toggle')).toHaveText('About the work · 1')
-    // No summary line: the header and the groups already count them (QA 2026-12-13).
-    await expect(view.getByTestId('decisions-summary')).toHaveCount(0)
-    await expect(view.getByTestId('decisions-current').getByTestId('decision-followed')).toHaveText('Followed')
-    // The choices about code are not listed here again: one line says where they are (2026-12-14), and how many of
-    // them Flow made (2026-12-18).
-    await expect(view.getByTestId('decisions-build')).toHaveText('Flow made 3 of the 4 choices about the code, which change nothing people see. They are on How it’s built.')
-    await expect(view.getByTestId('decision')).toHaveCount(1)
-    // On each decision, every chip names a different behaviour, and none ends on a dangling word.
+    // Every choice followed or not yet checked, none in conflict: no question open, nothing worth a second look
+    // (0.5.1). What needs an answer is the walkthrough's risks and points to raise, above.
+    await expect(view.getByTestId('decision-open')).toHaveCount(0)
+    await expect(view.getByTestId('decisions-look')).toHaveCount(0)
+    const line = view.getByTestId('decisions-record-line')
+    await expect(line).toHaveText('5 choices on record · 2 not seen running yet')
+    await expect(view.getByTestId('decision')).toHaveCount(0)
+    await line.click()
+    await expect(view.getByTestId('decisions-record-rows').getByTestId('decision')).toHaveCount(5)
+    // Opened, a row says it all, and every chip names a different behaviour, none ending on a dangling word.
     for (const d of await view.getByTestId('decision').all()) {
+      await d.getByTestId('decision-fold').click()
       const chips = await d.getByTestId('decision-about').allTextContents()
       expect(new Set(chips).size, chips.join(' | ')).toBe(chips.length)
       for (const c of chips) expect(c).not.toMatch(/\b(a|an|the|of|to|with|and|or|longer)$/i)
     }
     expect(engineWords(await words('[data-testid="decisions-view"]')).map((f) => `${f.name}: ${f.match}`)).toEqual([])
+    await view.getByTestId('decisions-record-rows').getByTestId('decision').first().scrollIntoViewIfNeeded()
     await shoot(`record-proof-decisions-${theme}`)
-    await view.getByTestId('decisions-build-link').click()
-    await expect(page.locator('.tabs .tab.active')).toHaveText(/^How it’s built/)
+    for (const d of await view.getByTestId('decision').all()) await d.getByTestId('decision-fold').click()
+    // Which change the proof run builds is about the work, not the product: under Notes only.
+    await view.locator('[data-testid=decisions-record-filter][data-filter=notes]').click()
+    await expect(view.getByTestId('decisions-record-rows').getByTestId('decision')).toHaveCount(1)
+    await view.locator('[data-testid=decisions-record-filter][data-filter=all]').click()
+    await line.click()
   }
 })
 

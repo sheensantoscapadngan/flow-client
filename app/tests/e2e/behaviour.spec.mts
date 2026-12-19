@@ -728,8 +728,8 @@ test('a point worth raising and a disputed claim each have their own thread', as
   // Raised, it is recorded, and says so in place.
   await expect(choice).toHaveAttribute('data-chosen', 'Raise it')
   await expect(choice.getByTestId('choice-made')).toHaveText('Recorded: Raise it')
-  // Decided, it is about the work: under About the work, as the point itself, with nothing to see running.
-  await page.getByTestId('decisions-work-toggle').click()
+  // Decided, it is on the record, as the point itself, with nothing to see running.
+  await page.getByTestId('decisions-record-line').click()
   const raised = page.getByTestId('decision').filter({ has: page.getByTestId('decision-chosen').getByText('Raise it', { exact: true }) })
   await expect(raised).toBeVisible()
   await expect(raised).not.toContainText('Raise:')

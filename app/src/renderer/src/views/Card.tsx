@@ -777,8 +777,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         tabs={TABS.filter((t) => visible.has(t.id)).map((t) => ({ ...t, testid: `tab-${t.id}`, count: ended ? 0 : (t.id === 'decisions' && commentsOpen(opened) == null ? commentsLeft : 0)
           + (opened ? tabCount(opened, t.id, choicesLeft) : t.id === 'decisions' ? blocking + (record?.summary.open ?? 0) + choicesLeft + planReviewLeft : 0),
           // What is not read yet, quietly (design.md section 28).
-          unread: t.id === 'behaviour' ? reading?.behaviours.unread.length : t.id === 'decisions' ? reading?.decisions.unread.length
-            : t.id === 'built' ? reading?.built.unread.length : 0 }))}
+          unread: t.id === 'behaviour' ? reading?.behaviours.unread.length : t.id === 'built' ? reading?.built.unread.length : 0 }))}
         current={tab}
         onPick={pick}
         className={chat ? 'mb-0' : undefined}
