@@ -2347,6 +2347,36 @@ def cmd_ls(stack, path, opt_slot, args):
         print("%-5s %-34s %-10s %s" % (r["number"], r["url"], status, holder or "-"))
 
 
+def held_slot(profile, state_root, root, timeout=10):
+    """{number, url, running} of the slot the worktree `root` holds, as `flow stack ls` lists it (the lowest slot it
+    holds), or None when it holds none: read in the asking process, writing nothing (no slot or folder is made), with
+    one `docker ps` for that slot. A card's status asks it (bin/flow slot_view), so no status build starts flow."""
+    try:
+        lines = (profile.state / "slots").read_text().splitlines()
+    except OSError:
+        return None
+    held = sorted(int(s) for s, _, r in (l.partition("\t") for l in lines) if s.isdigit() and r == str(root))
+    slot = next((s for s in held if 1 <= s <= profile.slots), None)
+    if slot is None:
+        return None
+    try:
+        https = json.loads((Path(state_root) / "https.json").read_text())
+    except (OSError, ValueError):
+        https = None
+    if isinstance(https, dict) and https.get("stack") == profile.name and https.get("slot") == slot:
+        url = "https://%s" % profile.https_domain
+    else:
+        url = profile.raw["url"].format(slot=slot, web_port=int(profile.raw["web_port_base"]) + slot, stack=profile.name)
+    try:
+        r = subprocess.run(["docker", "ps", "-q", "--filter", "label=com.docker.compose.project=flow-%s-slot%d"
+                            % (profile.name, slot)], capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL)
+        running = r.returncode == 0 and bool(r.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        running = False
+    return {"number": slot, "url": url, "running": running}
+
+
 def cmd_url(stack, path, opt_slot, args):
     """The slot's URL; `--api` its API URL; `--app NAME` one of the profile's web_apps; `--home` the page the browser
     pane opens (the profile's `home`, else the URL)."""

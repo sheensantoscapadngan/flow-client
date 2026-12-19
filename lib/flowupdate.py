@@ -126,7 +126,13 @@ def compare(worktree, base_ref, known=None):
 
 def work_tree(worktree):
     """The tree of the worktree as it is now, uncommitted work included, written through a copy of the index so the
-    real one is never touched. None when git cannot say."""
+    real one is never touched. None when git cannot say. Within a status build, kept across builds while the worktree
+    is as it was (flowrepos.remembered)."""
+    import flowrepos
+    return flowrepos.remembered([str(worktree)], ("work-tree",), lambda: _work_tree(worktree))
+
+
+def _work_tree(worktree):
     index = out(["rev-parse", "--git-path", "index"], worktree)
     if not index:
         return None

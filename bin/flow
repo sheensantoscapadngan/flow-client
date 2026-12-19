@@ -890,8 +890,8 @@ class Task:
                        or (self.state or {}).get("fixes", {}).get("base_ref"))
         branches = repo_settings(self.worktree)["base_branches"]
         for cand in ([review_base] if review_base else []) + branches:
-            ok = subprocess.run(["git", "rev-parse", "--verify", "-q", cand], cwd=self.worktree,
-                                capture_output=True).returncode == 0
+            ok = repos_lib().looked_up(["git", "rev-parse", "--verify", "-q", cand], cwd=str(self.worktree),
+                                       capture_output=True).returncode == 0
             if ok:
                 return sh(["git", "merge-base", "HEAD", cand], cwd=self.worktree).strip()
         raise FlowError("none of %s exist; set base_branches in the repo's settings" % branches)
@@ -924,6 +924,25 @@ class Task:
 
     def _code_hash(self):
         self._fix_head = None
+        if self.kind == "fixes" or not repos_lib().looking():
+            code = self._hash_code()
+        else:
+            # Inside the service's status build, kept across builds while every worktree it hashes, and what each is
+            # compared against, is as it was (flowrepos.remembered): a rebuild with the code unchanged asks no git.
+            links = linked(self)
+            what = ("code-hash", self.kind, tuple(self.diff_range()), tuple(self.pathspec()),
+                    tuple((l["name"], str(l["worktree"]), linked_base(l), tuple(self.pathspec(l["worktree"])),
+                           l.get("since")) for l in links))
+            code = repos_lib().remembered([str(self.worktree)] + [str(l["worktree"]) for l in links], what,
+                                          self._hash_code)
+        if self.state is not None and self.state.get("diff_hash_v") != 2:
+            if getattr(READING, "on", False):
+                # A read never writes (EngineReads): the service reads this card through the command, once.
+                raise ReadOutsideCard("%s's state still has the old fingerprint of its code" % self.dir.name)
+            self._migrate_diff_hash(code)
+        return code
+
+    def _hash_code(self):
         h = hashlib.sha256()
         if self.since or self.kind == "fixes":
             h.update(self.base().encode())
@@ -932,13 +951,7 @@ class Task:
             h.update(link["name"].encode())
             h.update(worktree_diff(link["worktree"], [linked_base(link)], self.pathspec(link["worktree"]),
                                    linked_untracked(self, link)))
-        code = h.hexdigest()[:16]
-        if self.state is not None and self.state.get("diff_hash_v") != 2:
-            if getattr(READING, "on", False):
-                # A read never writes (EngineReads): the service reads this card through the command, once.
-                raise ReadOutsideCard("%s's state still has the old fingerprint of its code" % self.dir.name)
-            self._migrate_diff_hash(code)
-        return code
+        return h.hexdigest()[:16]
 
     def _legacy_diff_hash(self):
         """The fingerprint before untracked files counted as added: `git add` changed it."""
@@ -2269,6 +2282,19 @@ def slot_view(t):
     worktree = slot_worktree(t)
     if not worktree:
         return None
+    if not os.environ.get("FLOW_STACK_BIN"):
+        # Read in this process (lib/flowstack.py held_slot), never by starting `flow stack ls`: a status build starts
+        # no flow of its own.
+        flowstack = stack_lib()
+        stack_dir, name = stack_location(worktree)
+        state, cache = stack_dirs()
+        try:
+            held = flowstack.held_slot(flowstack.Profile(stack_dir, name, state, cache,
+                                                         CONFIG.get("stack_port_offset", 0)), state, worktree)
+        except flowstack.StackError as e:
+            return {"number": None, "url": None, "running": False, "error": ("flow stack: %s" % e)[-300:]}
+        held = held or {"number": None, "url": None, "running": False}
+        return dict(held, number=None if held["number"] is None else str(held["number"]))
     r = subprocess.run(stack_cmd("ls"), cwd=str(worktree), capture_output=True, text=True)
     if r.returncode != 0:
         return {"number": None, "url": None, "running": False, "error": (r.stderr or r.stdout).strip()[-300:]}
@@ -16058,13 +16084,12 @@ MERGE_SCOPE_DIFF_LINES = 3000
 
 def base_refs(t):
     return [c for c in repo_settings(t.worktree)["base_branches"]
-            if subprocess.run(["git", "rev-parse", "--verify", "-q", c], cwd=t.worktree,
-                              capture_output=True).returncode == 0]
+            if repos_lib().looked_up(["git", "rev-parse", "--verify", "-q", c], cwd=str(t.worktree),
+                                     capture_output=True).returncode == 0]
 
 
 def is_ancestor(t, a, b):
-    return subprocess.run(["git", "merge-base", "--is-ancestor", a, b], cwd=t.worktree,
-                          capture_output=True).returncode == 0
+    return is_ancestor_in(t.worktree, a, b)
 
 
 def base_merges(t):
@@ -16290,8 +16315,8 @@ def confirm_merge_findings(t, merges):
 
 
 def is_ancestor_in(worktree, a, b):
-    return bool(worktree) and Path(worktree).is_dir() and subprocess.run(
-        ["git", "merge-base", "--is-ancestor", a, b], cwd=worktree, capture_output=True).returncode == 0
+    return bool(worktree) and Path(worktree).is_dir() and repos_lib().looked_up(
+        ["git", "merge-base", "--is-ancestor", a, b], cwd=str(worktree), capture_output=True).returncode == 0
 
 
 def _signed_lines(patch):
@@ -22832,7 +22857,8 @@ def walkthrough_heads(t):
 def commits_since(worktree, commit):
     """How many commits the worktree's HEAD has that `commit` does not; None when that commit is gone (a rebase that
     was garbage-collected) or the worktree is."""
-    r = subprocess.run(["git", "rev-list", "--count", "%s..HEAD" % commit], cwd=worktree, capture_output=True, text=True)
+    r = repos_lib().looked_up(["git", "rev-list", "--count", "%s..HEAD" % commit], cwd=str(worktree),
+                              capture_output=True, text=True)
     return int(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip().isdigit() else None
 
 
@@ -23076,7 +23102,8 @@ def files_changed_since(t, rev):
     if rev in since:
         return since[rev]
     wt = str(t.worktree)
-    r = subprocess.run(["git", "diff", "--name-only", rev] + t.pathspec(), cwd=wt, capture_output=True, text=True)
+    ask = repos_lib().looked_up
+    r = ask(["git", "diff", "--name-only", rev] + t.pathspec(), cwd=wt, capture_output=True, text=True)
     if r.returncode:
         return None
     files = {line for line in r.stdout.splitlines() if line}
@@ -23085,12 +23112,12 @@ def files_changed_since(t, rev):
     except FlowError:
         return None
     if new:
-        listed = subprocess.run(["git", "ls-tree", "-r", rev, "--"] + new, cwd=wt, capture_output=True, text=True)
+        listed = ask(["git", "ls-tree", "-r", rev, "--"] + new, cwd=wt, capture_output=True, text=True)
         blobs = {}
         for line in listed.stdout.splitlines():
             meta, _, name = line.partition("\t")
             blobs[name] = meta.split()[-1] if meta.split() else None
-        hashed = subprocess.run(["git", "hash-object", "--"] + new, cwd=wt, capture_output=True, text=True)
+        hashed = ask(["git", "hash-object", "--"] + new, cwd=wt, capture_output=True, text=True)
         now = hashed.stdout.split() if hashed.returncode == 0 else [None] * len(new)
         # git diff lists a file `rev` has and the index does not (a tree taken with the untracked files, test_code) as
         # deleted, though it is still there: an untracked file is changed only when its content differs.
@@ -28260,7 +28287,8 @@ def cmd_stack_setup(t, args):
 
 
 def stack_lib():
-    sys.path.insert(0, str(ROOT / "lib"))
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
     import flowstack
     return flowstack
 

@@ -459,11 +459,13 @@ class Owner:
 
     # ------------------------------------------------------------------------------------------- the status
 
-    def status(self, name, stamp, build, force=False, wait=True):
+    def status(self, name, stamp, build, force=False, wait=True, kept=None):
         """(the card's status, stale): the one built last, at once, while what it is built from (`stamp()`) is the
         same, it was not forgotten (forget_status) and it is under STATUS_TRUST old; otherwise that one still, marked
-        stale, while it is built again in the background (once, however many ask), and pushed once built. Only a
-        card with none built yet, or `force`, waits for `build()`; with `wait` False (the board) it does not: (None,
+        stale, while it is built again in the background (once, however many ask), and pushed once built. A card with
+        none built yet in this process answers with `kept()` when it gives one (the status saved by an earlier
+        service, lib/flowapi.py kept_status), stale, and is built in the background as any stale one. Otherwise only
+        a card with none built yet, or `force`, waits for `build()`; with `wait` False (the board) it does not: (None,
         True), the build started in the background and pushed once done. Every status a card shows comes from here,
         built in one piece: what ran and what its files said, read together (bin/flow Task.at), never one laid over
         the other from another moment."""
@@ -471,6 +473,16 @@ class Owner:
         with c.lock:
             c.status_fns = (stamp, build)
             have = c.status
+        if have is None and not force and kept is not None:
+            saved = kept()
+            if saved is not None:
+                with c.lock:
+                    if c.status is None:
+                        # No stamp: never current, so built again; until then this is the answer, marked stale.
+                        c.status = (None, saved[0], saved[1], c.marks)
+                    value = c.status[1]
+                self.rebuild(c)
+                return value, True
         if have is None and not wait and not force:
             self.rebuild(c)
             return None, True

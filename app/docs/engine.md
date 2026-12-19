@@ -241,10 +241,15 @@ passed to `flowapi.Api` as `engine`), not as one `flow status --json` per read. 
 - **Commands report to the service** (`lib/flowclient.py`): `emit` sends each event, and the progress Ticker each
   write of progress.json (`Progress(wrote=...)`), to `POST /api/report` from a sender thread (300 ms at most, never
   failing the command), so the app hears of it at once (design.md section 46).
-- **A status build asks git once per question** (`flowrepos.one_look`, around `Api.status_now`): `git rev-parse`,
-  `git remote [get-url]` and `git config --get` about the same folder are answered from the first time within one
-  build (`flowrepos.looked_up`, used by bin/flow `sh` inside a read, `repo_settings`, `repo_of`, and the git helpers
-  of flowupdate, flowmulti and flowrepos).
+- **A status build asks git each fact once per input** (`flowrepos.one_look`, around `Api.status_now`): every git
+  question goes through `flowrepos.looked_up` (bin/flow `sh` inside a read, `repo_settings`, `repo_of`, the base and
+  merge helpers, and the git helpers of flowupdate, flowmulti and flowrepos), which answers it once per build and keeps
+  the answer across builds while what it depends on is unchanged: the repository's refs, HEAD and config
+  (`refs_stamp`, from file stats) and, for a question about the working tree, the worktree as one `git status` lists
+  it (`tree_stamp`). The code's hash and the worktree's tree are kept the same way (`flowrepos.remembered`). A build
+  starts no flow: the slot is read in process (`lib/flowstack.py` `held_slot`). Each build's status is saved in the
+  card's folder with the answers it used (`Api.keep_status`), for the first read after a restart (design.md section
+  46, "Each git fact once" and "The first read after a restart").
 - **A terminal's record goes through the card's owner** while `flow home` runs (`bin/flow owner_write`, flowclient
   `call`): title, dismiss, PR additions, thread decisions and Undo, decisions, marks, recorded decisions and evidence.
   The owner runs the same command for it and the terminal prints its answer; with no service the command writes
