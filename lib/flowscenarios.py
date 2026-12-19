@@ -1097,13 +1097,15 @@ def trusted_link(text, sid, about):
 def link_holds(scenario, made_at, text=None, about=None):
     """Whether a link to `scenario` (its registry entry, registry()["items"][id]) made at `made_at` (a time when()
     reads; None when not known) still names the scenario it was made against: the card owns the id outright
-    (`fixed`), or the link was made at or after the scenario's current `since`. A link from before a seeded entry's
-    `since` (a card from before the registry) holds only when the item's words (`text`) are about that scenario
-    (trusted_link, over `about`, corpus()). Anything else is a link to an earlier scenario under the same id: drop it,
-    and the item shows no test rather than another test's picture."""
+    (`fixed`), the id has had this one meaning all along (epoch 1: a walkthrough written while the first pass ran links
+    its tests before they are accepted), or the link was made at or after the scenario's current `since`. A link from
+    before a seeded entry's `since` (a card from before the registry, whose earlier meanings are not known) holds only
+    when the item's words (`text`) are about that scenario (trusted_link, over `about`, corpus()). Anything else is a
+    link to an earlier scenario under the same id: drop it, and the item shows no test rather than another test's
+    picture."""
     if not isinstance(scenario, dict):
         return False
-    if scenario.get("fixed"):
+    if scenario.get("fixed") or (not scenario.get("seeded") and int(scenario.get("epoch") or 1) <= 1):
         return True
     since, made = when(scenario.get("since")), when(made_at)
     if since is None or (made is not None and made >= since):

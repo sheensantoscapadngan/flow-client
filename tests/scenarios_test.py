@@ -791,6 +791,9 @@ def registry_test():
     rules = {r["id"]: r for r in parts["rules"]["rules"]}
     check(fs.record(d, pass1, at="2026-12-19T09:00:00") == [] and fs.registry(d)["next"] == {"T": 3, "X": 2},
           "the first accepted report names each scenario, and the next free ids follow")
+    first = fs.registry(d)
+    check(fs.holding(first, ["T1", "T2", "X1"], "2026-12-19T08:30:00") == ["T1", "T2", "X1"],
+          "a walkthrough written while the first pass ran keeps its links: each id has had one meaning")
     # The rules part was written against pass 1's numbering; pass 2 ran every scenario again and swapped T1 and T2.
     written = "2026-12-19T09:30:00"
     changed = fs.record(d, pass2, at="2026-12-19T10:00:00", full=True)
