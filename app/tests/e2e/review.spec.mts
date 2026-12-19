@@ -674,7 +674,9 @@ test("a review's Behaviour is what was seen running, and How it's built starts w
   const view = page.getByTestId('read').getByTestId('evidence-page')
   // Its two tests, each a cell with its picture; what no test went through is one line.
   await expect(view.getByTestId('seen-grid').getByTestId('page-item')).toHaveCount(2, { timeout: 15_000 })
-  await expect(view.getByTestId('seen-grid')).toContainText('Three emails with their days, and the note.')
+  await expect(view.getByTestId('seen-grid')).toContainText('Settings listed three emails')
+  // The settings screen as it was, seen on the old app before the change, beside it.
+  await expect(view.locator('[data-testid="page-item"][data-key="scenario:T1"] [data-testid="frame"][data-pair="true"]')).toHaveCount(1)
   await expect(view.getByTestId('never-seen')).toContainText('1 never seen running')
   for (const gone of ['reference', 'ref-works', 'rule-folds', 'underneath-fold', 'what-it-touches', 'contracts', 'existing'])
     await expect(page.getByTestId('read').getByTestId(gone), gone).toHaveCount(0)

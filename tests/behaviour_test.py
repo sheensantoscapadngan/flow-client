@@ -373,8 +373,8 @@ def before_shots_test():
     e.flow("review", "--no-triage")
     prompt = open(e.count + "/test-last-prompt").read() if os.path.exists(e.count + "/test-last-prompt") else ""
     base = e.git("merge-base", "HEAD", "main")
-    check(("- Before shots: the task folder is %s and the base commit is %s" % (task, base)) in prompt,
-          "the test pass is told where it may add a throwaway worktree of the base commit")
+    check(base and "Before shots" not in prompt and "worktree add --detach" not in prompt,
+          "the test pass never starts the base commit's app beside the change's: one app of a card at a time")
     record = json.load(open(task + "/walkthrough.json")) if os.path.exists(task + "/walkthrough.json") else {}
     tests = {s["id"]: s for s in record.get("tests", [])}
     check(tests.get("T1", {}).get("before_screenshots") == ["test-shots/T1-1-before-default.png"]

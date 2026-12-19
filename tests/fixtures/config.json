@@ -47,6 +47,7 @@
     "~/\\.[\\w.-]+(/[\\w./-]+)?\\.(toml|json|ya?ml)\\b"
   ],
   "doc_verify": true,
+  "before_pass": false,
   "test_interactive": true,
   "auto_setup": false,
   "doc_shell_fences": [

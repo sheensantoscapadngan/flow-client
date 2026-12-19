@@ -11,6 +11,7 @@
     "was": "Admins could not get the member list out of Acme; they asked support for a file.",
     "now": "An owner or admin exports every member as a CSV from the Members page, and is emailed a link when it is ready.",
     "was_from": "code",
+    "seen": null,
     "rows": [
      "scenario:T1",
      "you:obs:1",
@@ -22,6 +23,7 @@
     "was": "Nobody saw an export on the Members page.",
     "now": "Members without the admin role see Export CSV disabled, with why.",
     "was_from": "code",
+    "seen": null,
     "rows": [
      "scenario:T4",
      "you:obs:2"
@@ -445,7 +447,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -482,7 +484,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -519,7 +521,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -549,7 +551,7 @@
    "expected": null,
    "frames": [],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": {
     "name": "Wait for the file",
     "ms": 3600
@@ -590,7 +592,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -624,7 +626,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -658,7 +660,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -692,7 +694,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -726,7 +728,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -765,7 +767,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -799,7 +801,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -831,7 +833,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [

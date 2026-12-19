@@ -100,12 +100,18 @@ def hide_secrets(text):
 def _exchange(x, casts):
     """One exchange as the app shows it, or None. One that names a recording (`cast`, written by `flow rec`) is what
     the recording says (lib/flowcast.py reader): the command, what it printed, its exit code, and the recording itself;
-    what the tester typed beside it is never shown. Without `casts` (the reader of the card's recordings), or when the
+    one that names a saved request (`http`, written by `flow http`) is the request and the answer as they went and came
+    back (lib/flowhttp.py); what the tester typed beside either is never shown. Without `casts` (the reader of the card's recordings), or when the
     recording is not one Flow reads, it is left out."""
     if not isinstance(x, dict):
         return None
-    if "cast" in x:
-        got = casts(x["cast"]) if casts is not None and isinstance(x.get("cast"), str) else None
+    if "cast" in x or "http" in x:
+        # A recording (`cast`) or a request Flow made and saved (`http`, `flow http`, lib/flowhttp.py): its file is the
+        # truth. A `cast` key that names a saved request (or the other way round) is not read.
+        ref = x.get("cast") if "cast" in x else x.get("http")
+        if not isinstance(ref, str) or ref.endswith(".http") != ("http" in x and "cast" not in x):
+            return None
+        got = casts(ref) if casts is not None else None
         return dict(got) if isinstance(got, dict) and isinstance(got.get("request"), str) else None
     if not isinstance(x.get("request"), str) or not x["request"].strip():
         return None
@@ -153,7 +159,8 @@ def _index(value, size):
 
 def cases(sc, poster=None, casts=None):
     """A test scenario's cases, each one thing it checked and the picture that shows it: [{id, what, result?, seen,
-    actual, input, shot, exchange, step}]. From its `checks`, as the test pass wrote them (implement-plan's
+    actual, input, shot, exchange, step, before?}]. `before`: the Before pass's check this one repeats on the new code,
+    as the check names it (`before: "B1"`; a scenario with no checks names it on itself). From its `checks`, as the test pass wrote them (implement-plan's
     test-report.md): `shot` only when it is one of the scenario's own screenshots, `exchange` an index into
     exchanges() and `step` into its `steps` only when in range; anything else is dropped, never guessed. A check
     with no id, or one another check already took, gets the first free one. `result` is left out while a check is
@@ -174,6 +181,7 @@ def cases(sc, poster=None, casts=None):
         case = {"id": "c0", "what": text(sc.get("expected")) or text(sc.get("name")) or "",
                 "seen": text(sc.get("seen")) or text(sc.get("actual")), "actual": text(sc.get("actual")),
                 "input": None, "shot": shots[0] if shots else poster, "exchange": 0 if kept else None, "step": None}
+        case.update(_before_of(sc))
         return [dict(case, result=result) if result else case]
     taken = {c["id"] for c in checks if isinstance(c.get("id"), str) and CASE_ID.match(c["id"])}
     used, out = set(), []
@@ -192,8 +200,19 @@ def cases(sc, poster=None, casts=None):
                 "shot": c["shot"] if isinstance(c.get("shot"), str) and c["shot"] in shots else None,
                 "exchange": kept.index(exchange) if exchange in kept else None,
                 "step": _index(c.get("step"), len(steps))}
+        case.update(_before_of(c))
         out.append(dict(case, result=c["result"]) if c.get("result") in CASE_RESULTS else case)
     return out
+
+
+BEFORE_ID = re.compile(r"^B\d{1,4}$")
+
+
+def _before_of(x):
+    """{"before": id} when a check (or a scenario with no checks) names the before it repeats (the Before pass's id,
+    lib/flowbefore.py), else {}: the link is the tester's, written on the check, never guessed from words."""
+    b = x.get("before") if isinstance(x, dict) else None
+    return {"before": b} if isinstance(b, str) and BEFORE_ID.match(b) else {}
 
 
 def scenario_facts(sc):

@@ -11,6 +11,7 @@
     "was": "Someone looking for an old note scrolled through all of their notes.",
     "now": "They search their own notes by a word in the title or the text, ten results a page.",
     "was_from": "code",
+    "seen": null,
     "rows": [
      "problem:BUG-2@5e1a0b",
      "problem:T4/c1"
@@ -225,7 +226,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -262,7 +263,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -299,7 +300,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -336,7 +337,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -373,7 +374,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [

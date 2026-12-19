@@ -20,6 +20,11 @@ Naming cards builds only theirs.
   snapshot's plan. Those are read here only; the app's other tabs show the card as before.
 - "Export orders as JSON from the command line" (shop-cli-export, FLOW_APP_DEMO_CLI=1): its tests are real terminal
   recordings, made by `flow rec` in scripts/make-demo-casts.py, which writes its fixtures/behaviour/ folder.
+- Befores (0.5.3): a card's before-report.md (fixtures/behaviour/<card>/) is what its Before pass saw on the old app,
+  and a test's check that names one shows the two side by side. "Rewrite the onboarding emails" pairs a screen (its
+  before-shots/ from scripts/make-behaviour-shots.mjs); "Retry failed card payments" pairs an API answer, both of its
+  exchanges made here by lib/flowhttp.py, as `flow http` makes them, against a stand-in of the shop's API before and
+  after the change (`exchanges()`).
 
 The app reads them in src/main/fixtures.ts (demoPage).
 """
@@ -35,6 +40,8 @@ APP = Path(__file__).resolve().parent.parent
 ROOT = APP.parent
 sys.path.insert(0, str(ROOT / "lib"))
 import flowattention as fa  # noqa: E402
+import flowbefore  # noqa: E402
+import flowhttp  # noqa: E402
 import flowitems  # noqa: E402
 import flowrecord as fr  # noqa: E402
 
@@ -252,10 +259,12 @@ def demo_task(card, kind, status, d, code, over=None):
     report is the card's only while the card shows the shared snapshot's test pass."""
     own = FIXTURES / "behaviour" / card
     d.mkdir(parents=True)
-    for folder in ("test-shots", "test-videos", "test-casts"):
+    for folder in ("test-shots", "test-videos", "test-casts", "before-shots", "test-http"):
         for root in (shared_task(kind), own):
             if (root / folder).is_dir():
                 shutil.copytree(str(root / folder), str(d / folder), dirs_exist_ok=True, copy_function=shutil.copy)
+    if (own / flowbefore.REPORT).exists():
+        shutil.copyfile(str(own / flowbefore.REPORT), str(d / flowbefore.REPORT))
     walk = json.loads((own / "walkthrough.json").read_text()) if (own / "walkthrough.json").exists() else None
     if over:
         walk = laid_over(walk or {}, over)
@@ -302,9 +311,61 @@ def served(card, kind, path):
     return any((root / path).is_file() for root in (FIXTURES / "behaviour" / card, shared_task(kind)))
 
 
+# ------------------------------------------------------------------------------------------------ API befores
+
+BILLING = "review-billing-retries"
+# The shop's invoice after a declined card, before the change (left unpaid) and after it (tried again on 23 Dec).
+INVOICE = {"before": {"id": "inv-1203", "shop": "shop.example.com", "status": "unpaid", "retry_at": None},
+           "after": {"id": "inv-1203", "shop": "shop.example.com", "status": "retrying", "retry_at": "2026-12-23",
+                     "tries_left": 2}}
+
+
+def exchanges():
+    """The billing card's two API exchanges, made by lib/flowhttp.py as `flow http` makes them, against a stand-in of
+    the shop's API: B1 on the app before the change, T3 on the change. What varies from run to run (the stand-in's
+    port, how long it took, its date) is fixed, so the fixture is the same on every run."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    side = {"now": "before"}
+
+    class Shop(BaseHTTPRequestHandler):
+        server_version, sys_version = "acme", ""
+
+        def date_time_string(self, timestamp=None):
+            return "Fri, 18 Dec 2026 09:00:00 GMT"
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            body = json.dumps(INVOICE[side["now"]]).encode()
+            self.send_response(200 if self.headers.get("Authorization") == "Bearer flow-demo-token" else 401)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Shop)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    folder = FIXTURES / "behaviour" / BILLING / flowhttp.FOLDER
+    try:
+        for name, now in (("B1-invoice", "before"), ("T3-invoice", "after")):
+            side["now"] = now
+            ticks = iter([0.0, 0.14])
+            got = flowhttp.send("GET", "http://127.0.0.1:%d/api/invoices/inv-1203" % server.server_address[1],
+                                [("Authorization", "Bearer flow-demo-token")], clock=lambda: next(ticks))
+            got["url"] = "http://localhost:8101/api/invoices/inv-1203"
+            flowhttp.save(folder / ("%s%s" % (name, flowhttp.SUFFIX)), flowhttp.hidden(got, ["flow-demo-token"]))
+    finally:
+        server.shutdown()
+    print("%s: wrote its API exchanges, before and after" % BILLING)
+
+
 def main(only=()):
     if not only or SHOP_CARD in only:
         shop_orders()
+    if not only or BILLING in only:
+        exchanges()
     other_cards(only)
     return 0
 

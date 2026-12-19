@@ -81,8 +81,9 @@ row: {key, group: "working" | "broken", title, seen, expected: text | null,
 
 ```
 shift: {id: "SH1", was: text | null, now: text,
-        was_from: "code" | "seen",                       // read in the base branch's code, or seen in a recording there
-        rows: [row keys]}                                // working and broken rows that show it, in the page's order
+        was_from: "code" | "seen",                       // read in the base branch's code, or seen running before
+        rows: [row keys],                                // working and broken rows that show it, in the page's order
+        seen: frame | null}                              // when seen: a frame of one of its rows with its Before
 ```
 
 The change is what someone who knew the product before would notice is different, said once at the top: one shift
@@ -96,8 +97,11 @@ base branch's code and each Now against the change's, and the page takes them as
   already has to the behaviours its observations' scenarios show. An id the record does not have is dropped.
 - `now` and `was` are said plainly or not at all (`said()`): a shift whose Now is no person's words is left out; a
   Was that is not becomes `null`.
-- `was_from` is `"code"` for every shift today; a recording of the command on the base branch makes it `"seen"`
-  (0.5.3, part B). The app says "from the code" beside a Was read in the code, so it never reads as evidence.
+- `was_from` is `"seen"` when a row that shows the shift has a frame with a current Before (`frame.base`, not
+  `stale`): the Before pass's check it repeats, or the command recorded on the base branch. `seen` is that frame,
+  which the app shows under the shift, Before and After. Otherwise it is `"code"`, and the app says "from the code"
+  beside the Was, so it never reads as evidence. A Before seen on a base the change has since moved on from never
+  makes a Was seen.
 - `rows: []`: no test went through what it proves; the app says it was not seen running yet.
 - `change` is null when the walkthrough names no shift (one written before 0.5.3, or a Client surface part that was
   not written): the app shows the headline in its place. A card gets its shifts when its walkthrough's Client surface
@@ -125,14 +129,23 @@ observation: {id: "T3/c2" | "obs:4" | "T1/slow1" | "T1/wait-FW2" | "copy:FC6",
   finding: key | null,                       // the failing test's own finding (TEST-n), once folded
   related: bool,                             // false: a failure that is not the change's (below)
   slow?: true, words?: true,                 // a slow step or wait; changed words people already knew
-  base_cast: path | null,                    // the base branch's recording of the command this case ran (its frame's
-                                             // base.src): what it did before the change, seen running
+  before: {before: "B1" | null,              // the same check seen before the change (its first frame's `base`): the
+           stale: bool,                      // Before pass's check it names, or null for the command recorded on the
+           steps: "same" | "changed" | null} // base branch; out of date; whether the test took the before's steps
+          | null,
   at, fresh, older?, kept?, accepted?}
 
 frame: {kind: "shot" | "exchange" | "cast" | "poster", src?: task-relative path,
-        exchange?: {kind, request, status?, response},                     // an exchange the tester wrote down
-        exit?, duration?, cut?, command?, base?: {src, exit, duration, cut} | null,   // a cast: a terminal recording
+        exchange?: {kind, request, status?, response, http?},             // written down, or made by `flow http`
+        exit?, duration?, cut?, command?,                                  // a cast: a terminal recording
+        base?: twin | null,                                                // the same check seen before the change
         caption, obs: observation id}
+
+twin: {kind: "shot" | "exchange" | "cast", src, caption,                   // a frame of its own kind: what was seen
+       exchange?, exit?, duration?, cut?,                                  // there is its caption
+       stale: bool,                                                        // seen on a base the change moved on from
+       steps: "same" | "changed" | null,                                   // the test took the before's browser steps
+       before: "B1" | null}                                                // the Before pass's check, or null
 ```
 
 - A case's frame is its own screenshot (`shot`), exchange (`exchange`) or recording (`cast`). A scenario that names
@@ -144,6 +157,21 @@ frame: {kind: "shot" | "exchange" | "cast" | "poster", src?: task-relative path,
   command recorded on the base branch (`flow rec --base`, test-casts/T3-export.base.cast), shown beside it as Before and
   After. The app plays it in its own terminal (read-only, play, pause, replay, long pauses shortened); the tile shows its
   last screen at once.
+- **Before and After** (0.5.3). Any frame can carry its Before (`base`), whatever kind each side is, and the app
+  shows the two side by side, Before and After. A twin comes from the Before pass (lib/flowbefore.py, `flow before`):
+  the test's check names the before it repeats (`before: "B1"`), and the before report's evidence for it (a
+  screenshot in before-shots/, a request saved by `flow http`, a command recorded by `flow rec --base`) is the twin.
+  Pairing is explicit, never guessed: a check naming a before the report doesn't have, or whose file Flow doesn't
+  read (outside the card, another kind of file, missing), has no twin, and a before no check names is shown nowhere.
+  A cast with its base-branch recording (`flow rec --base`) is a twin too, with `before: null`. `stale` is true when
+  the before was seen on a base the change has since moved on from (status `before.bases`, after `flow
+  update-base`): the app labels it "Before, on an older base", and it never makes a shift's Was seen. `steps` is
+  `"changed"` when the test could not take the before's recorded browser steps in the same order (the change altered
+  them on purpose), which the app says under the pair.
+- **The exchange is what Flow sent.** An exchange that names a file `flow http` saved (`{"kind": "http", "http":
+  "test-http/T3-list.http"}`, lib/flowhttp.py) is what the file holds: the request as sent and the answer as it came,
+  credentials hidden, transport headers left out; its `http` is `{src, status, ms, cut}`. What the tester typed beside
+  it is never shown, and a file outside the card or of another kind is not read.
 - **The recording is the truth.** An exchange in the report that names a recording (`{"kind": "cli", "cast":
   "test-casts/T3-export.cast"}`) is what the recording says: its command, what it printed and its exit code. What the
   tester typed beside it is never shown. A recording outside the card folder (an absolute path, `..`, a link out of
@@ -248,15 +276,35 @@ scenario: {id, name, did, expected, actual, seen, result, note, file, line, scre
             seen?,                    // the caption: what a person watching saw
             actual?, input?,          // the terse detail; the case's input when it differs
             shot?,                    // one of the scenario's own screenshots, that shows this check
-            exchange?, step?}],       // an index into its exchanges, and into its steps
+            exchange?, step?,         // an index into its exchanges, and into its steps
+            before?}],                // the Before pass's check it repeats ("B1"), so the page pairs them
+  before?,                            // the same, on a scenario with no checks (its c0)
   exchanges: [{kind, request, status?, response}   // typed by the tester (an older report)
-              | {kind: "cli", cast: "test-casts/T3-export.cast"}]}   // recorded with `flow rec`: read from the file
+              | {kind: "cli", cast: "test-casts/T3-export.cast"}    // recorded with `flow rec`: read from the file
+              | {kind: "http", http: "test-http/T3-list.http"}]}   // sent with `flow http`: read from the file
 ```
 
 - The page reads the cases through `flowscenarios.cases(sc, poster)` and `kind`, `main`, `parts` and `on_base`
   through `flowscenarios.scenario_facts(sc)`: a `shot` that is not one of the scenario's screenshots, an `exchange` or
   `step` out of range, or a malformed value is dropped, never guessed. A scenario with no checks is one case, `c0`,
   from its `expected`, `seen` and `actual`, with its first screenshot (else the recording's poster) as its frame.
+
+`before-report.md`, the Before pass's report (skills/implement-plan, Mode: before; read with `flowbefore.read`): its
+last JSON block, whose `base` Flow writes (the commit the old app ran); a report without one is not read.
+
+```
+{report: "before", base: "<commit>",
+ befores: [{id: "B1", name, what, seen, via: "ui" | "api" | "cli",
+            shot?: "before-shots/B1-1-total.png",
+            exchange?: {kind: "http", http: "test-http/B2-order.http"} | {kind: "cli", cast: "test-casts/B3.base.cast"},
+            about: [plan criterion ids]}],
+ none?: text}                         // why nothing existing changes, when there are no befores
+```
+
+The pass's last run is in `before-status.json` ({status: running | done | none | skipped | failed, why, count, base, slot}),
+apart from state.json, and status carries both as `before` ({bases, status, why, count, base, stale}, null on a card
+with no before of any kind). Each browser check's recorded steps are in before-replays/<id>.json, in the shape of a
+test's recording (app/docs/shapes-replay.md).
 
 `changed-parts.json`, the changed parts the last test pass was aimed at (bin/flow `test_parts_lines`, read with
 `flowscenarios.parts_of`):

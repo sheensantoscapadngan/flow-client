@@ -5,7 +5,7 @@ pseudo-terminal of its own, its output passed through as it comes, and kept in t
     record(argv, cwd, out, ...)        runs the command and writes its recording; {exit, duration, cut, bytes}
     read(path)                         a recording read back, tolerantly: {header, events}
     plain(cast)                        what it printed, as plain text (no colours, no cursor moves)
-    reader(task_dir, holds=None)       rel path -> the exchange a recording says (lib/flowscenarios.py exchanges)
+    reader(task_dir, holds=None)       rel path -> the exchange a recording (or a saved request, lib/flowhttp.py) says
     base_checkout(task_dir, repo, commit, name)   the base commit's checkout `flow rec --base` runs in, made or reused
     drop_base_checkouts(task_dir)      removes them, as a card's cleanup removes its other worktrees (lib/flowdone.py)
 
@@ -383,7 +383,8 @@ def plain(cast):
 
 
 def facts(cast, src):
-    """What the page says of a recording without opening it: {src, exit, duration, cut}."""
+    """What the page says of a recording without opening it: {src, exit, duration, cut}, and for one on the base
+    branch `commit`, the commit it ran on (a base the change has moved on from makes it out of date)."""
     h = cast["header"]
     flow = h.get("flow") if isinstance(h.get("flow"), dict) else {}
     exit_ = flow.get("exit")
@@ -391,7 +392,8 @@ def facts(cast, src):
     return {"src": src, "exit": exit_ if isinstance(exit_, int) and not isinstance(exit_, bool) else None,
             "duration": round(float(duration), 2) if isinstance(duration, (int, float))
             and not isinstance(duration, bool) else None,
-            "cut": flow.get("cut") if flow.get("cut") in CUTS else None}
+            "cut": flow.get("cut") if flow.get("cut") in CUTS else None,
+            **({"commit": flow["base"]} if isinstance(flow.get("base"), str) and flow["base"] else {})}
 
 
 def inside(task_dir, rel):
@@ -416,7 +418,8 @@ def base_of(rel):
 
 
 def reader(task_dir, holds=None):
-    """rel path -> the exchange a recording says, for lib/flowscenarios.py exchanges(): {kind: "cli", request (the
+    """rel path -> the exchange a recording says (or a request `flow http` saved, test-http/<name>.http: lib/flowhttp.py
+    exchange), for lib/flowscenarios.py exchanges(): {kind: "cli", request (the
     command), response (what it printed), status (its exit code), cast: {src, exit, duration, cut, base: {...} | null}},
     or None when Flow does not read it (inside()) or `holds(rel)` says it is not this scenario's. The recording beside it
     from the base branch (base_of) is its `base`, when there is one."""
@@ -430,6 +433,10 @@ def reader(task_dir, holds=None):
         return kept[rel]
 
     def exchange(rel):
+        if isinstance(rel, str) and rel.endswith(".http"):
+            # A request `flow http` made and saved (lib/flowhttp.py): read from its file the same way.
+            import flowhttp
+            return flowhttp.exchange(task_dir, rel) if holds is None or holds(rel) else None
         cast = one(rel)
         if not cast:
             return None
@@ -454,25 +461,30 @@ def _git(args, cwd, timeout=60):
 
 
 def base_checkout(task_dir, repo, commit, name):
-    """The checkout of `commit` (the base the change starts from) that `flow rec --base` runs in: a detached worktree of
-    the repository `repo` (any checkout of it) in the card folder, base-checkout/<name>-<commit>. Made once and reused
-    while the base is that commit; a checkout of an earlier base of the same repository goes. Returns (path, made)."""
+    """The checkout of `commit` (the base the change starts from) that `flow rec --base` and the Before pass run in: a
+    detached worktree of the repository `repo` (any checkout of it) in the card folder,
+    base-checkout/<commit>/<name>. Its folder has the repository's own name, so what knows the repository by its
+    folder (its settings, its stack profile) knows the checkout too. Made once and reused while the base is that
+    commit; a checkout of an earlier base of the same repository goes. Returns (path, made)."""
     import flowbranches
     root = Path(task_dir) / BASE_DIR
     root.mkdir(parents=True, exist_ok=True)
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", name or "repo").strip("-") or "repo"
-    path = root / ("%s-%s" % (safe, commit[:12]))
+    path = root / commit[:12] / safe
     with open(str(root / ".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         made = not (path / ".git").exists() or _git(["rev-parse", "HEAD"], path).stdout.strip() != commit
         if made:
+            path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 flowbranches.worktree(repo, commit, path)
             except flowbranches.BranchError as e:
                 raise CastError(str(e))
-        for old in root.glob("%s-*" % safe):
-            if old != path and old.is_dir() and re.fullmatch(r"[0-9a-f]{12}", old.name[len(safe) + 1:]):
+        for old in root.glob("*/%s" % safe):
+            if old != path and old.is_dir() and re.fullmatch(r"[0-9a-f]{12}", old.parent.name):
                 flowbranches.drop(repo, old)
+                if not any(old.parent.iterdir()):
+                    old.parent.rmdir()
     return path, made
 
 
@@ -484,7 +496,7 @@ def drop_base_checkouts(task_dir):
     if not root.is_dir():
         return 0
     n = 0
-    for path in sorted(root.iterdir()):
+    for path in sorted(root.glob("*/*")):
         if not path.is_dir():
             continue
         common = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path).stdout.strip() \

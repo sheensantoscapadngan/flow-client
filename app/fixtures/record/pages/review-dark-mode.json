@@ -11,6 +11,7 @@
     "was": "The dashboard was always light.",
     "now": "It is dark when the computer is, or always, when someone picks Dark in Settings.",
     "was_from": "code",
+    "seen": null,
     "rows": [
      "scenario:T1",
      "scenario:T2"
@@ -141,7 +142,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -174,7 +175,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -207,7 +208,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [

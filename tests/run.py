@@ -2551,8 +2551,10 @@ def rec_test():
     f = (c1.get("frames") or [{}])[0]
     check(f.get("kind") == "cast" and f.get("src") == "test-casts/T2-run.cast" and f.get("exit") == 4
           and (f.get("base") or {}).get("src") == "test-casts/T2-run.base.cast"
-          and c1.get("base_cast") == "test-casts/T2-run.base.cast",
-          "the page plays the recording with its before beside it, and the case says it has a base recording (%r)" % f)
+          and (f.get("base") or {}).get("stale") is False
+          and c1.get("before") == {"before": None, "stale": False, "steps": None},
+          "the page plays the recording with its before beside it, and the case says it has a current before that no "
+          "Before pass's check stands for (%r)" % f)
     check(c2 and "elsewhere" not in json.dumps(page) and "typed by hand" not in json.dumps(page),
           "a case pointing at a recording outside the card never shows it, nor the typed text beside it")
     # Run again on the same base, the checkout is reused; then the card's cleanup removes it, from git's list too.
@@ -13129,6 +13131,312 @@ def test_reporting_test():
         run.communicate(timeout=300)
 
 
+def before_env(name, port):
+    """A review whose app runs in a stateful `flow stack` (tests/fake_stack.py: a real little app per slot, whose
+    /api/orders/42 names the branch it runs, and events.jsonl of every app it starts and stops), with the Before pass
+    on. The stack's marker file is committed, so the base branch's checkout can run too."""
+    e = Env(name)
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    stack_dir = e.count + "/stack"
+    os.makedirs(stack_dir)
+    open(stack_dir + "/delay", "w").write("0")
+    wrapper = e.count + "/flow-stack"
+    open(wrapper, "w").write('#!/bin/sh\nexec %s %s "$@"\n' % (sys.executable, os.path.join(HERE, "fake_stack.py")))
+    os.chmod(wrapper, 0o755)
+    e.env.update(FLOW_STACK_BIN=wrapper, FAKE_STACK_DIR=stack_dir, FAKE_STACK_PORT=str(port))
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("total\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("total with tax\n")
+    e.commit("change")
+    return e
+
+
+def stack_events(e):
+    path = e.count + "/stack/events.jsonl"
+    return [json.loads(l) for l in open(path)] if os.path.exists(path) else []
+
+
+def one_app_at_a_time(e, task):
+    """The principle, from the stack's own log: no app of the card (its worktree, or a checkout in its folder) ever
+    starts while another of the card's apps runs."""
+    real = lambda p: os.path.realpath(p) if p else ""  # noqa: E731
+    mine = lambda p: real(p) == real(e.repo) or real(p).startswith(real(os.path.join(e.work, task)) + "/")  # noqa: E731
+    ups = [x for x in stack_events(e) if x["ev"] == "up" and mine(x["worktree"])]
+    return ups, [x for x in ups if any(mine(r) for r in x["running"])]
+
+
+def stop_stack(e):
+    for row in json.load(open(e.count + "/stack/slots.json")).values() if os.path.exists(e.count + "/stack/slots.json") \
+            else []:
+        try:
+            os.killpg(row["pid"], signal.SIGTERM)
+        except OSError:
+            pass
+
+
+def before_pass_test():
+    print("== the Before pass: what the change alters, seen on the old app in the card's one slot before the change runs")
+    e = before_env("before-pass", 18610)
+    task = e.work + "/review-feature"
+    chosen = [{"id": "B1", "name": "the order's page shows its total", "what": "the total shows without tax",
+               "via": "ui", "how": "open /orders/42"},
+              {"id": "B2", "name": "the order answers", "what": "the order answers its total", "via": "api",
+               "how": "GET /api/orders/42"}]
+    try:
+        with machine_settings({"before_pass": True}):
+            e.flow("review", "--no-triage", env={"FAKE_BEFORE": json.dumps(chosen), "FAKE_TEST_HTTP": "1",
+                                                 "FAKE_TEST_BEFORE": json.dumps({"T1": "B1", "T2": "B2"})})
+        base = e.git("merge-base", "HEAD", "main")
+        ups, overlapping = one_app_at_a_time(e, "review-feature")
+        check(len(ups) == 2 and "base-checkout" in ups[0]["worktree"] and os.path.realpath(ups[1]["worktree"])
+              == os.path.realpath(e.repo) and ups[0]["slot"] == ups[1]["slot"] and not overlapping,
+              "the old app runs first, from the base checkout, in the card's one slot; the change's starts there only "
+              "once it stopped (%r)" % ups)
+        check([x["data"] for x in ups] == ["baseline", "baseline"],
+              "each app starts on the slot's baseline data: the old one before any of the change's migrations, the "
+              "change's after the old app's data is gone")
+        choose = open(e.count + "/before-choose-prompt").read() if os.path.exists(e.count + "/before-choose-prompt") \
+            else ""
+        check("git diff %s" % base in choose and "Mode: before, choosing" in choose and e.n("before-choose") == 1,
+              "the checks are chosen from the PR and its diff, once")
+        report = open(task + "/before-report.md").read() if os.path.exists(task + "/before-report.md") else ""
+        check('"base": "%s"' % base in report and '"report": "before"' in report,
+              "the before report is stamped with the base commit the old app ran, by Flow")
+        old = open(task + "/test-http/B2-order.http").read() if os.path.exists(task + "/test-http/B2-order.http") else ""
+        new = open(task + "/test-http/T2-order.http").read() if os.path.exists(task + "/test-http/T2-order.http") else ""
+        check('\\"app\\": \\"HEAD\\"' in old and '\\"app\\": \\"feature\\"' in new,
+              "the before's request reached the old app, and the test's the change's (%r, %r)" % (old[-200:], new[-200:]))
+        prompt = open(e.count + "/test-last-prompt").read() if os.path.exists(e.count + "/test-last-prompt") else ""
+        check("- Befores:" in prompt and "B1 the order's page shows its total" in prompt
+              and "B2 the order answers" in prompt and "older base" not in prompt,
+              "the test pass is told which befores to repeat and name")
+        d = json.loads(e.flow("status", "--json"))
+        check((d.get("before") or {}).get("status") == "done" and d["before"]["count"] == 2
+              and d["before"]["stale"] is False and d["before"]["base"] == base,
+              "status says the Before pass ran on the base it starts from (%r)" % d.get("before"))
+        page = json.loads(e.flow("record", "--page", "--json")) or {}
+        obs = page.get("observations") or {}
+        t1, t2, t2b = (obs.get(k) or {} for k in ("T1/c1", "T2/c1", "T2/c2"))
+        f1, f2 = ((o.get("frames") or [{}])[0] for o in (t1, t2))
+        check((f1.get("base") or {}).get("kind") == "shot" and f1["base"].get("src") == "before-shots/B1-1-total.png"
+              and f1["base"].get("before") == "B1" and f1["base"].get("stale") is False
+              and t1.get("before") == {"before": "B1", "stale": False, "steps": None},
+              "a screen's check shows its Before, the old app's screenshot of the before it names (%r)" % f1)
+        check(f2.get("kind") == "exchange" and "feature" in (f2.get("exchange") or {}).get("response", "")
+              and "REENACTMENT" not in json.dumps(f2) and (f2.get("base") or {}).get("kind") == "exchange"
+              and '"HEAD"' in f2["base"]["exchange"]["response"],
+              "an API check shows what Flow sent and got back, with the old app's answer as its Before (%r)" % f2)
+        check(t2b and not ((t2b.get("frames") or [{}])[0].get("base")) and t2b.get("before") is None,
+              "a check naming a before the report doesn't have is no pair")
+        # The base moves on (the PR brings in the base branch): the befores are out of date, said so, never reused.
+        e.git("checkout", "-q", "main")
+        open(e.repo + "/other.txt", "w").write("new on main\n")
+        e.git("add", ".")
+        e.commit("main moves")
+        e.git("checkout", "-q", "feature")
+        e.git("-c", "user.email=t@t", "-c", "user.name=t", "merge", "-q", "--no-edit", "main")
+        d = json.loads(e.flow("status", "--json"))
+        page = json.loads(e.flow("record", "--page", "--json")) or {}
+        f1 = ((page.get("observations") or {}).get("T1/c1") or {}).get("frames") or [{}]
+        check(d["before"]["stale"] is True and (f1[0].get("base") or {}).get("stale") is True
+              and not [s for s in (page.get("change") or {}).get("shifts") or [] if s.get("was_from") == "seen"],
+              "once the base moved on, the befores show as seen on an older base and no Was counts as seen")
+        # Reviewed again after the author's next commit, with the change's app up (the person may be trying it): no
+        # pass replaces its data by itself; the card says why, and the befores stay out of date rather than current.
+        open(e.repo + "/calc.js", "w").write("total with tax, rounded\n")
+        e.commit("round")
+        with machine_settings({"before_pass": True}):
+            e.flow("review", "--no-triage", env={"FAKE_BEFORE": json.dumps(chosen)})
+        d = json.loads(e.flow("status", "--json"))
+        again, overlapping = one_app_at_a_time(e, "review-feature")
+        check(len(again) == len(ups) and not overlapping and e.n("before-pass") == 1
+              and d["before"]["status"] == "skipped" and "flow before" in d["before"]["why"] and d["before"]["stale"],
+              "with the change's app running, a later review starts no old app, says so, and keeps the befores out of "
+              "date (%r)" % d.get("before"))
+    finally:
+        stop_stack(e)
+
+
+def before_build_test():
+    print("== a build's Before pass runs beside the code being written, on the base checkout, before the test pass")
+    e = before_env("before-build", 18640)
+    e.git("checkout", "-q", "main")
+    e.git("checkout", "-qb", "TEST-7")
+    chosen = [{"id": "B1", "name": "the order's page shows its total", "what": "the total shows without tax",
+               "via": "ui"}]
+    try:
+        with machine_settings({"before_pass": True}):
+            e.flow("plan", "TEST-7", env={"FAKE_PLAN_ANSWER": "yes"})
+            e.flow("approve", "--no-run")
+            e.flow("run", env={"FAKE_BEFORE": json.dumps(chosen), "FAKE_IMPLEMENT_SEES_BEFORE": "1",
+                               "FAKE_TEST_BEFORE": json.dumps({"T1": "B1"})})
+        task = e.work + "/TEST-7"
+        saw = open(e.count + "/implement-saw-before").read() if os.path.exists(e.count + "/implement-saw-before") else ""
+        choose = open(e.count + "/before-choose-prompt").read() if os.path.exists(e.count + "/before-choose-prompt") \
+            else ""
+        check(saw == "True" and "plan.md" in choose and e.n("before-pass") == 1,
+              "the old app is seen while the agent writes the code, its checks chosen from the approved plan")
+        ups, overlapping = one_app_at_a_time(e, "TEST-7")
+        check([("base-checkout" in x["worktree"]) for x in ups] == [True, False] and not overlapping,
+              "the build's app starts only after the old one stopped, never beside it (%r)" % ups)
+        checkout = ups[0]["worktree"] if ups else ""
+        check(checkout and open(os.path.join(checkout, "calc.js")).read() == "total\n"
+              and "implement attempt" in open(e.repo + "/calc.js").read(),
+              "the old app runs the base commit's code, never the worktree the build writes")
+        logs = sorted(os.listdir(task + "/logs")) if os.path.isdir(task + "/logs") else []
+        check([f for f in logs if f.startswith("before-pass-")] and [f for f in logs if f.startswith("before-choose-")],
+              "its agent runs are labelled before-, under the Testing role")
+        page = json.loads(e.flow("record", "--page", "--json")) or {}
+        f1 = (((page.get("observations") or {}).get("T1/c1") or {}).get("frames") or [{}])[0]
+        check((f1.get("base") or {}).get("before") == "B1", "and the test's check shows the old app beside it")
+    finally:
+        stop_stack(e)
+
+
+def before_none_test():
+    print("== no Before pass when the change only adds: no app starts for it")
+    e = before_env("before-none", 18620)
+    try:
+        with machine_settings({"before_pass": True}):
+            e.flow("review", "--no-triage")
+        ups, _ = one_app_at_a_time(e, "review-feature")
+        d = json.loads(e.flow("status", "--json"))
+        check(e.n("before-choose") == 1 and e.n("before-pass") == 0 and not [x for x in ups if "base-checkout" in
+                                                                            x["worktree"]]
+              and (d.get("before") or {}).get("status") == "none"
+              and not os.path.exists(e.work + "/review-feature/before-report.md"),
+              "a change that alters nothing existing gets no pass and no old app (%r)" % d.get("before"))
+        prompt = open(e.count + "/test-last-prompt").read() if os.path.exists(e.count + "/test-last-prompt") else ""
+        check("- Befores:" not in prompt, "and its test pass is told of no befores")
+    finally:
+        stop_stack(e)
+
+
+def before_waits_test():
+    print("== one app of a card at a time: a test pass started while the Before pass runs waits for the old app to stop")
+    e = before_env("before-waits", 18630)
+    task = e.work + "/review-feature"
+    until = e.count + "/before-go"
+    chosen = [{"id": "B1", "name": "the order's page shows its total", "what": "the total", "via": "ui"}]
+    try:
+        e.flow("review", "--no-triage", "--no-test")
+        # The change's app is up (the person tried it): asked for, the pass stops it first.
+        subprocess.run([e.env["FLOW_STACK_BIN"], "up"], cwd=e.repo, env=e.env, capture_output=True)
+        env = dict(e.env, FAKE_BEFORE=json.dumps(chosen), FAKE_BEFORE_SLOW=until)
+        before = subprocess.Popen([FLOW, "before"], cwd=e.repo, env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True)
+        deadline = time.time() + 60
+        while e.n("before-pass") == 0 and time.time() < deadline:
+            time.sleep(0.1)
+        test = subprocess.Popen([FLOW, "test"], cwd=e.repo, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        time.sleep(3)
+        waited = e.n("test") == 0
+        open(until, "w").close()
+        out_before = before.communicate(timeout=120)[0]
+        out_test = test.communicate(timeout=300)[0]
+        ups, overlapping = one_app_at_a_time(e, "review-feature")
+        check(waited and e.n("test") == 1 and before.returncode == 0 and test.returncode == 0,
+              "the test pass waits while the old app runs, then runs (%s / %s)" % (out_before[-300:], out_test[-300:]))
+        check([("base-checkout" in x["worktree"]) for x in ups] == [False, True, False] and not overlapping
+              and len({x["slot"] for x in ups}) == 1,
+              "the change's app stops before the old one starts, and starts again in the same slot only after the old "
+              "one stopped (%r)" % ups)
+        check(os.path.exists(task + "/before-report.md") and "Waiting for the look at the old app" in out_test,
+              "the test pass says what it waits for, in plain words")
+    finally:
+        stop_stack(e)
+
+
+def http_cmd_test():
+    print("== flow http: Flow makes an API test's request and keeps exactly what went and came back")
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Shop(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def answer(self, code, body, headers=()):
+            data = body.encode() if isinstance(body, str) else body
+            self.send_response(code)
+            for k, v in headers:
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            if self.path == "/api/sessions" and body.get("password") == "flow-test-pass-Kd82":
+                self.answer(200, json.dumps({"data": {"token": "flow-test-token-7q3"}}),
+                            [("Content-Type", "application/json")])
+            else:
+                self.answer(401, '{"error": "no"}', [("Content-Type", "application/json")])
+
+        def do_GET(self):
+            if self.path == "/api/orders/42" and self.headers.get("Authorization") == "Bearer flow-test-token-7q3":
+                self.answer(200, '{"id": 42, "total": "40.00"}', [("Content-Type", "application/json")])
+            elif self.path == "/api/orders":
+                self.answer(200, json.dumps([{"id": i, "note": "x" * 100} for i in range(2000)]),
+                            [("Content-Type", "application/json")])
+            else:
+                self.answer(404, "not found")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Shop)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = "http://127.0.0.1:%d" % server.server_address[1]
+    e = Env("http-cmd")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("a\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("b\n")
+    e.commit("change")
+    e.flow("review", "--no-triage", "--no-test")
+    task = e.work + "/review-feature"
+    env = dict(e.env, FLOW_TASK_DIR=task, FLOW_API_URL=url)
+
+    def http(*a):
+        return subprocess.run([FLOW, "http"] + list(a), cwd=e.repo, env=env, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+    try:
+        r1 = http("--as", "T1-signin", "--data", '{"email": "tester@example.com", "password": "flow-test-pass-Kd82"}',
+                  "--save", "token=data.token", "POST", "/api/sessions")
+        r2 = http("--as", "T1-order", "-H", "Authorization: Bearer {{token}}", "GET", "/api/orders/42")
+        signin = open(task + "/test-http/T1-signin.http").read() if os.path.exists(task + "/test-http/T1-signin.http") \
+            else ""
+        order = open(task + "/test-http/T1-order.http").read() if os.path.exists(task + "/test-http/T1-order.http") \
+            else ""
+        check(r1.returncode == 0 and r2.returncode == 0 and '"total": "40.00"' in r2.stdout
+              and "40.00" in order and "GET" in order,
+              "a request sent with a token saved from an earlier answer works, and its answer is printed and kept")
+        every = signin + order + r1.stdout + r1.stderr + r2.stdout + r2.stderr
+        check("flow-test-token-7q3" not in every and "flow-test-pass-Kd82" not in signin and "<hidden>" in order,
+              "the saved token and the password never reach a file of the evidence or the terminal")
+        big = http("--as", "T2-list", "GET", "/api/orders")
+        kept = json.load(open(task + "/test-http/T2-list.http")) if os.path.exists(task + "/test-http/T2-list.http") \
+            else {}
+        check(big.returncode == 0 and (kept.get("response") or {}).get("cut") is True
+              and len(json.dumps(kept)) < 200000,
+              "an answer past the cap is cut, and the file says so")
+        open(e.work + "/outside.json", "w").write('{"x": 1}')
+        bad = [http("--as", "../escape", "GET", "/api/orders/42"),
+               http("--as", "T3", "--data", "@" + e.work + "/outside.json", "POST", "/api/sessions"),
+               http("--as", "T4", "GET", "file:///etc/passwd")]
+        check(all(r.returncode != 0 for r in bad) and not os.path.exists(e.work + "/escape.http")
+              and not os.path.exists(task + "/test-http/T3.http") and not os.path.exists(task + "/test-http/T4.http"),
+              "a name or a body file outside the card and the worktree, and an address that is not http, are refused "
+              "(%r)" % [r.stderr[-160:] for r in bad])
+    finally:
+        server.shutdown()
+
+
 def test_replay_record_test():
     print("== a test pass records each browser test as steps a replay can play; a rerun replaces only its own")
     e = Env("test-replay")
@@ -14989,7 +15297,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (before_pass_test, before_build_test, before_none_test, before_waits_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, address_auto_test, address_progress_test, fix_check_owed_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])

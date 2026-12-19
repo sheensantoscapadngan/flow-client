@@ -69,25 +69,26 @@ describe('a recording on the evidence page', () => {
 
   it('reads a cast frame with its facts and its base branch twin', () => {
     const p = page({ kind: 'cast', src: 'test-casts/T3-export.cast', exit: 0, duration: 1.24, cut: null, command: './bin/shop orders export',
-      base: { src: 'test-casts/T3-export.base.cast', exit: 2, duration: 0.3, cut: 'time' }, caption: 'x', obs: 'T3/c1' }, { base_cast: 'test-casts/T3-export.base.cast' })
+      base: { src: 'test-casts/T3-export.base.cast', exit: 2, duration: 0.3, cut: 'time' }, caption: 'x', obs: 'T3/c1' }, { before: { before: null, stale: false, steps: null } })
     expect(p.working[0].frames[0]).toMatchObject({ kind: 'cast', src: 'test-casts/T3-export.cast', exchange: null,
       cast: { src: 'test-casts/T3-export.cast', exit: 0, duration: 1.24, cut: null, command: './bin/shop orders export',
         base: { src: 'test-casts/T3-export.base.cast', exit: 2, duration: 0.3, cut: 'time' } } })
-    expect(p.observations['T3/c1'].baseCast).toBe('test-casts/T3-export.base.cast')
+    expect(p.working[0].frames[0].base).toMatchObject({ frame: { kind: 'cast', src: 'test-casts/T3-export.base.cast' }, stale: false, before: null })
+    expect(p.observations['T3/c1'].before).toEqual({ before: null, stale: false, steps: null })
   })
 
   it('never reads a recording outside the card folder', () => {
     expect(page({ kind: 'cast', src: '../other-card/test-casts/T1.cast' }).working[0].frames).toEqual([])
     expect(page({ kind: 'cast', src: '/etc/x.cast' }).working[0].frames).toEqual([])
-    const twin = page({ kind: 'cast', src: 'test-casts/T3.cast', base: { src: '../x.base.cast' } }, { base_cast: '/x.cast' })
+    const twin = page({ kind: 'cast', src: 'test-casts/T3.cast', base: { src: '../x.base.cast' } })
     expect(twin.working[0].frames[0].cast?.base).toBeNull()
-    expect(twin.observations['T3/c1'].baseCast).toBeNull()
+    expect(twin.working[0].frames[0].base).toBeNull()
   })
 
   it('still reads a typed exchange as before, with no recording', () => {
     const p = page({ kind: 'exchange', exchange: { kind: 'cli', request: 'shop orders export', response: '3 orders', status: 0 } })
     expect(p.working[0].frames[0]).toMatchObject({ kind: 'exchange', cast: null, exchange: { request: 'shop orders export', status: 0 } })
-    expect(p.observations['T3/c1'].baseCast).toBeNull()
+    expect(p.observations['T3/c1'].before).toBeNull()
   })
 })
 
@@ -100,8 +101,8 @@ describe('the demo’s real recordings', () => {
   it('pairs each changed command with its run on the base branch, and reads both', () => {
     const frame = demo.observations['T1/c1'].frames[0]
     expect(frame.cast).toMatchObject({ src: 'test-casts/T1-json.cast', exit: 0, base: { src: 'test-casts/T1-json.base.cast', exit: 2 } })
-    expect(demo.observations['T1/c1'].baseCast).toBe('test-casts/T1-json.base.cast')
-    expect(demo.observations['T2/c1'].baseCast).toBeNull()
+    expect(demo.observations['T1/c1'].before).toEqual({ before: null, stale: false, steps: null })
+    expect(demo.observations['T2/c1'].before).toBeNull()
     expect(castOutput(read(frame.cast!.src))).toContain('"total": ')
     expect(castOutput(read(frame.cast!.base!.src))).toContain("unknown format 'json'")
   })

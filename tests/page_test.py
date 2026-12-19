@@ -418,7 +418,7 @@ def captions_test():
           "the answers asked for fill their slots")
     check(len(rows(page2)) == len(rows(page)) and "A row the model made up" not in json.dumps(page2)
           and "A case nobody asked about" not in json.dumps(page2) and "Not asked" not in json.dumps(page2)
-          and "before" not in page2["observations"]["T4/c2"],
+          and page2["observations"]["T4/c2"].get("before") is None,
           "an unknown id, an extra field or a row in the answer changes nothing")
     named = {p["key"]: p["name"] for p in page2["parts"]["items"]}
     check(named["src/orders/Heading.jsx::ResultsHeading"] == "The results heading"

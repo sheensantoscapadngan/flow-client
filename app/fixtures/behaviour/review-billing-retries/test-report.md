@@ -69,6 +69,36 @@
      "exchange": 0
     }
    ]
+  },
+  {
+   "note": "",
+   "file": null,
+   "line": null,
+   "id": "T3",
+   "name": "A declined card's invoice says when it is tried next, through the API",
+   "via": "api",
+   "result": "pass",
+   "kind": "change",
+   "did": "Read the December invoice of shop.example.com through the API after its card was declined.",
+   "expected": "The invoice answers that it is being retried, and when.",
+   "actual": "retrying, next try 2026-12-23, 2 tries left",
+   "screenshots": [],
+   "exchanges": [
+    {
+     "kind": "http",
+     "http": "test-http/T3-invoice.http"
+    }
+   ],
+   "checks": [
+    {
+     "id": "c1",
+     "what": "The invoice's answer says the card is tried again, and when",
+     "result": "pass",
+     "seen": "The invoice answered that it is being retried on 23 Dec, with two tries left",
+     "exchange": 0,
+     "before": "B1"
+    }
+   ]
   }
  ]
 }

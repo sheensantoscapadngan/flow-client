@@ -1,6 +1,6 @@
 ---
 name: implement-plan
-description: Implement an approved flow plan with the smallest correct change and record deviations. In review-fix mode, decides and applies the confirmed review findings before the walk; in test mode, sets up the running app and tests a change end to end once its code has settled; in verify mode, retests the settled change and runs final verification without editing its code; in resolve-conflicts mode, resolves the conflicts a merge or rebase of the base branch stopped on, keeping both sides' intent. Used by `flow run`, `flow review`, `flow test`, `flow finish`, and `flow update-base`.
+description: Implement an approved flow plan with the smallest correct change and record deviations. In review-fix mode, decides and applies the confirmed review findings before the walk; in test mode, sets up the running app and tests a change end to end once its code has settled; in before mode, sees on the app as it was the existing behaviour the change alters, before the change runs; in verify mode, retests the settled change and runs final verification without editing its code; in resolve-conflicts mode, resolves the conflicts a merge or rebase of the base branch stopped on, keeping both sides' intent. Used by `flow run`, `flow review`, `flow test`, `flow before`, `flow finish`, and `flow update-base`.
 ---
 
 # Implement plan
@@ -277,16 +277,17 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
   The walkthrough page reuses these to show the reader each changed screen, so capture every state
   the change adds or alters once, after the page has finished loading, with the changed part in view
   (scroll or open the dialog so it is not cut off), and skip states that look the same as one already taken.
-- **Before shots** (test mode, only when the change alters what a screen shows: its words, a message, a
-  layout). For each changed state, take one screenshot of the same state on the base commit, so the
-  reader sees before and after side by side instead of reading what it used to say. Never check out the
-  base in the change's worktree or run it in the change's slot. Add a throwaway worktree of the base commit
-  inside the task folder (`git worktree add --detach <task folder>/before <base commit>`), start it with
-  `flow stack up --path <task folder>/before --slot N` only when `flow stack ls` shows slot N free, take
-  the shots, then `flow stack down --slot N` and `git worktree remove --force <task folder>/before`. With
-  no free slot, skip them and say so in the scenario's `note`. Save them as
-  `<scenario ID>-<n>-before-<state>.<ext>` (`T2-1-before-error.png`) and list them in the scenario's
-  `before_screenshots`.
+- **Befores** (test mode, when your prompt lists them). Before the change's app started, Flow's Before pass saw on
+  the old app the checks of existing behaviour this change alters (Mode: before), each with an id `B1`, `B2`, ...
+  Repeat each on the change, as the scenario or check that shows the same thing, and name it there: `"before":
+  "B1"` on the check (or on the scenario, when the whole scenario repeats it). Flow shows the two side by side as
+  Before and After, and pairs them only by that name. Where your prompt gives a before's recorded browser steps,
+  take the same steps in the same order, so both sides show the same thing done the same way; where the change
+  altered a step on purpose (a button renamed, a screen added), do it the way the change now needs, and Flow says
+  the steps changed. Repeat an API before with the same request through `flow http`, and a command-line one with
+  the same command through `flow rec`. Name a before only on a check that really repeats it. Never start the base
+  commit's app, and never check the base out in the change's worktree: there is one app of a card at a time, and
+  the Before pass has already run it.
 - **Videos** (test mode; your prompt names the videos folder). Record each UI scenario as one video, so
   the reviewer watches the app being used. Get the browser signed in and to the scenario's starting page
   first (when opening an address is what the scenario tests, such as a redirect or a shared link, open
@@ -300,6 +301,14 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
   into the videos folder as `<scenario ID>.webm` (`T3.webm`). Rerunning a scenario replaces its video.
   Record only the scenario: setup through the API or a sign-in stays out of it. If the video tools fail,
   note it in the progress file and keep testing; a missing video never blocks a scenario.
+- **API checks: send them through Flow** (test, verify and before modes). Send each request a scenario checks with
+  `flow http --as <scenario ID>-<what> METHOD PATH` (`flow http --as T3-list GET /api/v1/orders?page=2`), with `-H`
+  for a header and `--data` for a body. A path goes to the slot's API URL. Flow makes the request itself, prints the
+  answer, and keeps exactly what went and came back, credentials hidden. Sign in the same way: `--data` with
+  `{{login_email}}` and `{{login_password}}` for the login file's, and `--save token=data.token` to keep the token for
+  later requests, which send it as `{{token}}` (`-H "Authorization: Bearer {{token}}"`); never copy a token or a
+  password into a command. Name the file in the exchange (`exchanges` below). Use curl only for what `flow http` can't
+  send (a file upload, a stream), and say so in the scenario's `note`.
 - **Command-line checks: record, don't retype** (test and verify modes). Run each command a scenario checks through
   Flow's recorder, `flow rec --as <scenario ID>-<what> -- <command>` (`flow rec --as T3-export -- ./bin/shop orders
   export`), from the folder you would run it in. It shows the output as usual and ends with the command's exit code.
@@ -405,7 +414,7 @@ code, response excerpt, log line), and the result. In test mode, add `## Input c
 per input, alternative, and mode from step 1, with the IDs of the scenarios that cover it. End with:
 
 ```json
-{"report": "test-report", "scenarios": [{"id": "T1", "name": "member reads an invoice", "via": "api", "did": "GET /api/v1/invoices/inv-1 as a member of the team", "expected": "200 with the invoice", "actual": "500 Internal Server Error", "result": "fail", "note": "GET /api/v1/... returned 500: ...", "file": "api/services/invoices/invoice-service.ts", "line": 120, "screenshots": [], "exchanges": [{"kind": "http", "request": "GET /api/v1/invoices/inv-1\nAuthorization: Bearer <token>", "status": 500, "response": "HTTP/1.1 500 Internal Server Error\nContent-Type: application/json\n\n{\"error\": \"internal\"}"}], "steps": [{"name": "read the invoice", "ms": 140}], "states_seen": ["error"], "checks": [{"id": "c1", "what": "a member can read their team's invoice", "result": "fail", "seen": "Reading the invoice as a member failed with a server error", "exchange": 0, "step": 0}], "kind": "change", "parts": ["api/services/invoices/invoice-service.ts::getInvoice"], "question": "rules", "proves": ["A2"]}, {"id": "T2", "name": "admin creates an invoice", "via": "ui", "did": "Invoices page, New invoice, filled customer and amount, Save", "expected": "the new invoice appears in the table", "actual": "it appears, with a success toast", "result": "pass", "screenshots": ["test-shots/T2-1-form.png", "test-shots/T2-2-saved.png"], "steps": [{"name": "open the Invoices page", "ms": 820}, {"name": "save the invoice", "ms": 2410}], "states_seen": ["loading", "success"], "checks": [{"id": "c1", "what": "the new invoice appears in the table", "result": "pass", "seen": "The table showed the new invoice for flow-test-customer at the top", "shot": "test-shots/T2-2-saved.png", "step": 1}, {"id": "c2", "what": "a success toast shows", "result": "pass", "seen": "A toast said Invoice saved", "shot": "test-shots/T2-2-saved.png", "step": 1}], "kind": "change", "main": true, "parts": ["web/invoices/NewInvoice.tsx::save"], "setup": [{"method": "POST", "url": "/api/v1/sessions", "body": {"email": "{{login_email}}", "password": "{{login_password}}"}, "save": {"token": "token"}, "what": "a session"}, {"method": "POST", "url": "/api/v1/customers", "headers": {"Authorization": "Bearer {{token}}"}, "body": {"name": "flow-test-customer"}, "what": "the customer"}], "question": "behaves", "proves": ["A1"]}], "logins": [{"where": "Sign-in, http://slot1.localhost:8101/login", "user": "flow-test-member@example.com", "password": "flow-test-Kd82qx", "role": "member of team flow-test-acme", "made_by": "T1"}, {"where": "Sign-in, http://slot1.localhost:8101/login", "user": "admin@example.com", "password": "admin", "role": "admin", "made_by": "seeded"}], "values": [{"label": "Team name", "value": "flow-test-acme", "used_in": ["T1", "T2"]}, {"label": "Invoice customer", "value": "flow-test-customer", "used_in": ["T2"], "fresh": true}]}
+{"report": "test-report", "scenarios": [{"id": "T1", "name": "member reads an invoice", "via": "api", "did": "GET /api/v1/invoices/inv-1 as a member of the team", "expected": "200 with the invoice", "actual": "500 Internal Server Error", "result": "fail", "note": "GET /api/v1/... returned 500: ...", "file": "api/services/invoices/invoice-service.ts", "line": 120, "screenshots": [], "exchanges": [{"kind": "http", "http": "test-http/T1-read.http"}], "steps": [{"name": "read the invoice", "ms": 140}], "states_seen": ["error"], "checks": [{"id": "c1", "what": "a member can read their team's invoice", "result": "fail", "seen": "Reading the invoice as a member failed with a server error", "exchange": 0, "step": 0, "before": "B1"}], "kind": "change", "parts": ["api/services/invoices/invoice-service.ts::getInvoice"], "question": "rules", "proves": ["A2"]}, {"id": "T2", "name": "admin creates an invoice", "via": "ui", "did": "Invoices page, New invoice, filled customer and amount, Save", "expected": "the new invoice appears in the table", "actual": "it appears, with a success toast", "result": "pass", "screenshots": ["test-shots/T2-1-form.png", "test-shots/T2-2-saved.png"], "steps": [{"name": "open the Invoices page", "ms": 820}, {"name": "save the invoice", "ms": 2410}], "states_seen": ["loading", "success"], "checks": [{"id": "c1", "what": "the new invoice appears in the table", "result": "pass", "seen": "The table showed the new invoice for flow-test-customer at the top", "shot": "test-shots/T2-2-saved.png", "step": 1}, {"id": "c2", "what": "a success toast shows", "result": "pass", "seen": "A toast said Invoice saved", "shot": "test-shots/T2-2-saved.png", "step": 1}], "kind": "change", "main": true, "parts": ["web/invoices/NewInvoice.tsx::save"], "setup": [{"method": "POST", "url": "/api/v1/sessions", "body": {"email": "{{login_email}}", "password": "{{login_password}}"}, "save": {"token": "token"}, "what": "a session"}, {"method": "POST", "url": "/api/v1/customers", "headers": {"Authorization": "Bearer {{token}}"}, "body": {"name": "flow-test-customer"}, "what": "the customer"}], "question": "behaves", "proves": ["A1"]}], "logins": [{"where": "Sign-in, http://slot1.localhost:8101/login", "user": "flow-test-member@example.com", "password": "flow-test-Kd82qx", "role": "member of team flow-test-acme", "made_by": "T1"}, {"where": "Sign-in, http://slot1.localhost:8101/login", "user": "admin@example.com", "password": "admin", "role": "admin", "made_by": "seeded"}], "values": [{"label": "Team name", "value": "flow-test-acme", "used_in": ["T1", "T2"]}, {"label": "Invoice customer", "value": "flow-test-customer", "used_in": ["T2"], "fresh": true}]}
 ```
 
 flow renders this block as `test-report.html`, a page the user skims in a minute, so keep the fields
@@ -437,17 +446,17 @@ short and concrete:
   skips the first ten matches, so a search with 3 matches shows nothing"); leave it out when you can't tell.
 - `screenshots`: paths relative to the task folder, in the order taken; empty when there are none.
 - `exchanges` (a scenario run through an API or a command line): what you sent and what came back, so a person sees
-  the proof the way a screenshot shows a screen, as `{"kind": "http" | "cli", "request", "status", "response"}`. For
-  HTTP, `request` is the method and path with the query, the headers that matter, and the body
-  (`"POST /api/v1/invites\nContent-Type: application/json\n\n{\"email\": \"flow-test@example.com\"}"`), `status` the
-  status code, and `response` the status line, the headers that matter, and the body as it came back, pretty-printed
-  and cut to the part the scenario is about (`…` where you cut). For a command, name its recording instead:
-  `{"kind": "cli", "cast": "test-casts/T3-export.cast"}` (Flow pairs `T3-export.base.cast` with it as its Before);
-  only a command you could not record gets `request` (the command line) and `response` (what it printed). Up to four
-  per scenario: the ones that prove it, a failing one first. Never a real credential: write `<session>`, `<token>` or
-  `<password>` in its place (Flow also hides any it finds).
-- `before_screenshots`: the same states on the base commit (see "Before shots"); leave it out when there
-  are none.
+  the proof the way a screenshot shows a screen. For a request sent with `flow http`, name its file:
+  `{"kind": "http", "http": "test-http/T3-list.http"}`; Flow shows what the file holds. Only a request you could not
+  send that way is written out, as `{"kind": "http", "request", "status", "response"}`: `request` is the method and
+  path with the query, the headers that matter, and the body (`"POST /api/v1/invites\nContent-Type:
+  application/json\n\n{\"email\": \"flow-test@example.com\"}"`), `status` the status code, and `response` the status
+  line, the headers that matter, and the body as it came back, pretty-printed and cut to the part the scenario is
+  about (`…` where you cut). For a command, name its recording: `{"kind": "cli", "cast": "test-casts/T3-export.cast"}`
+  (Flow pairs `T3-export.base.cast` with it as its Before); only a command you could not record gets `request` (the
+  command line) and `response` (what it printed). Up to four per scenario: the ones that prove it, a failing one
+  first. Never a real credential: write `<session>`, `<token>` or `<password>` in its place (Flow also hides any it
+  finds).
 - `question` and `proves`: which of the four questions the scenario answers (`behaves`, `looks`,
   `feels`, `rules`) and the ids of the acceptance criteria it proves. A plan scenario copies both from
   the plan's JSON block, under its own ID; a scenario you add names the criteria it bears on, or none.
@@ -462,7 +471,7 @@ short and concrete:
 - `steps` and `states_seen`: as "Timings and states" above says (test mode; in verify mode, keep the
   test pass's for scenarios you do not rerun). Both are empty lists for a `suite` scenario.
 - `checks`: each thing the scenario checks, a case of its own, as `{"id", "what", "result", "seen", "actual", "input",
-  "shot", "exchange", "step"}`. A reviewer reads each case as a picture with a caption, so:
+  "shot", "exchange", "step", "before"}`. A reviewer reads each case as a picture with a caption, so:
   - `what`: what must hold for the change to be right, one short line that can pass or fail on its own ("the invite
     is saved", "no request is sent to Payments"). Passing shows it works; failing shows it doesn't.
   - `result`: `pass` or `fail`, left out on a check still open for the person's step. The scenario fails when any
@@ -473,6 +482,7 @@ short and concrete:
     command-line check, the index in the scenario's `exchanges` of the one that shows it; `step`: the index in its
     `steps` of the step it happened in. Leave out what does not apply.
   - `input`: the case's input when it differs from the scenario's ("a term with exactly ten matches").
+  - `before`: the id of the before this check repeats (see "Befores"); leave it out on every other check.
   - `actual`: the terse detail, when `seen` does not already say it.
   - `id`: `c1`, `c2`, ... within the scenario. A check keeps its id on every pass, as scenarios do, and an id is
     never given to another check.
@@ -482,9 +492,9 @@ short and concrete:
 - `main`: `true` on the one scenario that is the change's main path end to end, the first of step 1; leave it out on
   the others.
 - `parts`: the keys of the changed parts (your prompt lists them) whose code this scenario's path goes through.
-- `on_base`: for an `existing` scenario that fails, run it once on the base commit when a free slot allows (the
-  throwaway worktree of "Before shots"), and say how it went there, `pass` or `fail`: a failure the base branch
-  does not have is the change's. Leave it out when you did not run it there.
+- `on_base`: for an `existing` scenario that fails, how the same thing went on the base commit, `pass` or `fail`,
+  when a before of the Before pass or a command recorded with `flow rec --base` shows it: a failure the base branch
+  does not have is the change's. Leave it out otherwise; never start the base commit's app for it.
 - `mocks`: the requests the scenario made to the slot's mocks (`flow stack mocks --json` after it), as
   `{"service", "method", "path", "status"}`; leave it out when it made none or the stack has no mocks.
 - `added_by`: `"you"` on a scenario the person added; copy it, with its `proves` and `decisions`.
@@ -789,6 +799,49 @@ gives way. There is no browser, and no screenshots or videos.
    Its note names the change's failures and those that predate it. When no scenario maps to a test, this one is
    the pass's evidence.
 7. Give `has_app` in the report (see test-report.md). `steps` and `states_seen` are empty lists.
+
+## Mode: before
+
+Flow's Before pass: the existing behaviour this change alters, seen on the app as it was before the change, so a
+reviewer sees Before beside After instead of reading in the code what it used to do. It comes in two prompts.
+
+**Choosing** (your prompt says "before, choosing"). No app runs, and you only read. From the approved plan (for a PR
+under review, its context and its diff) and the base branch's code, list the checks of existing behaviour the change
+alters: what a person or a client could already do or see that looks or answers differently once the change is in (a
+screen's words or layout, a response's fields or status, a command's output). Leave out what the change only adds (a
+new screen, a new endpoint has no Before) and what it leaves as it was. Each check is one thing that changes, said
+the way the test pass will show it, so the two can be paired. Your final message is only the JSON block:
+
+```json
+{"befores": [{"id": "B1", "name": "an order's page shows its total", "what": "the total shows without tax", "via": "ui", "how": "open /orders/42 as the seeded admin", "about": ["A2"]}, {"id": "B2", "name": "listing orders answers a page", "what": "page 2 answers twenty orders", "via": "api", "how": "GET /api/orders?page=2, signed in", "about": ["A3"]}], "none": null}
+```
+
+`via` is `ui`, `api` or `cli`; `about` holds the plan's criteria the check bears on (none for a PR). When nothing
+existing changes, give `{"befores": [], "none": "<why, in one line: the change only adds an export screen>"}`, and
+Flow starts no app.
+
+**Seeing** (your prompt says "before"). The old app runs in the card's slot, from a checkout of the base commit; your
+prompt gives its URLs and the checks to see. See each one as test mode would, on the old app:
+
+- `ui`: in the browser, recorded as test mode's "Videos" and "Replayable steps" say, with the before's id where they
+  take a scenario's (`B1.webm`, `step_started` with `B1`, `scenario_started` and `scenario_result` with `B1` when
+  Flow's tools are there). Take the one screenshot that shows the check, into the screenshots folder from your prompt
+  as `<id>-<n>-<state>.<ext>` (`B1-1-total.png`). Flow gives these steps to the test pass to repeat on the change.
+- `api`: `flow http --as <id>-<what>` ("API checks" above), named in the before's `exchange` as `{"kind": "http",
+  "http": "test-http/<id>-<what>.http"}`.
+- `cli`: `flow rec --base --as <id>-<what> -- <command>`, from the change's worktree ("Before on the base branch"),
+  named as `{"kind": "cli", "cast": "test-casts/<id>-<what>.base.cast"}`.
+- A before has no result: say what was seen, not whether it is right. Create the data a check needs as test mode
+  does. Never edit the checkout, never run the change's code, and never run `flow stack down` or `flow stack reset`.
+- A check you could not see stays out of the JSON; say why in the report's text.
+
+Write `before-report.md` to the path in your prompt: one short line per before, then:
+
+```json
+{"report": "before", "befores": [{"id": "B1", "name": "an order's page shows its total", "what": "the total shows without tax", "seen": "The order's page showed a total of $40.00 and no tax line", "via": "ui", "shot": "before-shots/B1-1-total.png", "about": ["A2"]}, {"id": "B2", "name": "listing orders answers a page", "what": "page 2 answers twenty orders", "seen": "Page 2 answered twenty orders, from order 21 to order 40", "via": "api", "exchange": {"kind": "http", "http": "test-http/B2-page2.http"}, "about": ["A3"]}]}
+```
+
+`seen` is the caption under the Before, by "Every line stands alone". Keep each check's id from your prompt.
 
 ## Mode: verify
 

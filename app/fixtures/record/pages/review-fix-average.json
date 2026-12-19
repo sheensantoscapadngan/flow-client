@@ -11,6 +11,7 @@
     "was": "Averaging an empty list stopped with an error.",
     "now": "It returns 0.",
     "was_from": "code",
+    "seen": null,
     "rows": [
      "scenario:T2"
     ]
@@ -129,7 +130,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -166,7 +167,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [

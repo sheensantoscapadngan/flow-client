@@ -105,14 +105,21 @@ describe('the change', () => {
     expect(p.broken[0].shifts).toEqual(['SH1'])
   })
 
-  it('takes a Was as seen only with the command recorded on the base branch beside the change', () => {
+  it('takes a Was as seen only with a current Before beside the change, of any kind', () => {
     const cast = { kind: 'cast', src: 'test-casts/T1-run.cast', exit: 0, duration: 1, command: 'shop orders export',
       base: { src: 'test-casts/T1-run.base.cast', exit: 2, duration: 0.3 } }
+    const shot = { kind: 'shot', src: 'test-shots/T1-1-total.png', base: { kind: 'shot', src: 'before-shots/B1-1-total.png', caption: 'The total had no tax line', stale: false, before: 'B1', steps: 'same' } }
+    const api = { kind: 'exchange', exchange: { kind: 'http', request: 'GET /api/orders?page=2', response: 'HTTP/1.1 200 OK', status: 200 },
+      base: { kind: 'exchange', src: 'test-http/B2-page2.http', exchange: { kind: 'http', request: 'GET /api/orders?page=2', response: 'HTTP/1.1 200 OK', status: 200 }, stale: false, before: 'B2', steps: null } }
     const shift = (seen: unknown) => toPage({ ...raw, change: { shifts: [{ id: 'SH1', was: 'Refused', now: 'Exports JSON', was_from: 'seen', seen, rows: ['scenario:T1'] }] } })!.change[0]
     const both = shift(cast)
     expect(both.wasFrom).toBe('seen')
     expect(both.seen?.cast?.base?.src).toBe('test-casts/T1-run.base.cast')
-    for (const bad of [{ ...cast, base: null }, { ...cast, kind: 'shot' }, { ...cast, base: { src: '../elsewhere.cast' } }, null]) {
+    expect(shift(shot)).toMatchObject({ wasFrom: 'seen', seen: { kind: 'shot', base: { frame: { kind: 'shot', src: 'before-shots/B1-1-total.png' }, before: 'B1', steps: 'same' } } })
+    expect(shift(api)).toMatchObject({ wasFrom: 'seen', seen: { kind: 'exchange', base: { frame: { kind: 'exchange', src: null }, before: 'B2' } } })
+    // Seen on a base the change has moved on from, or a Before Flow can't draw, is never a seen Was.
+    for (const bad of [{ ...cast, base: null }, { ...shot, base: { ...shot.base, stale: true } }, { ...shot, base: { ...shot.base, src: '../x.png' } },
+      { ...cast, base: { src: '../elsewhere.cast' } }, null]) {
       expect(shift(bad)).toMatchObject({ wasFrom: 'code', seen: null })
     }
   })
@@ -265,5 +272,29 @@ describe('the Behaviour tab without a page', () => {
   it('before anything is built: the plan on a build card, the reading on a review', () => {
     expect(behaviourShows({}, { walkthrough: false, proven: false, kind: 'build' })).toBe('intended')
     expect(behaviourShows({}, { walkthrough: false, proven: false, kind: 'review' })).toBe('reading')
+  })
+})
+
+describe('the demo’s befores, as the engine paired them', () => {
+  // Built by scripts/make-demo-pages.py from each card's before-report.md: a screen, and an API answer.
+  const demo = (card: string) => toPage(JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'record', 'pages', `${card}.json`), 'utf8')))!
+
+  it('pairs a screen with the old app’s screenshot of it, and takes the shift as seen', () => {
+    const p = demo('review-onboarding-copy')
+    const f = p.observations['T1/c1'].frames[0]
+    expect(f).toMatchObject({ kind: 'shot', src: 'test-shots/T1-2-after.png', base: { frame: { kind: 'shot', src: 'before-shots/B1-1-emails.png' }, stale: false, before: 'B1' } })
+    expect(f.base!.frame.caption).toMatch(/two emails/)
+    expect(p.change.find((s) => s.id === 'SH1')).toMatchObject({ wasFrom: 'seen', seen: { base: { before: 'B1' } } })
+    // A shift no row shows with a Before stays read in the code.
+    expect(p.change.find((s) => s.id === 'SH2')).toMatchObject({ wasFrom: 'code', seen: null })
+  })
+
+  it('pairs an API answer with the old app’s, both as Flow sent and got them', () => {
+    const f = demo('review-billing-retries').observations['T3/c1'].frames[0]
+    expect(f.kind).toBe('exchange')
+    expect(f.exchange!.response).toContain('"retrying"')
+    expect(f.base!.frame).toMatchObject({ kind: 'exchange', exchange: { request: 'GET /api/invoices/inv-1203\nAuthorization: <hidden>' } })
+    expect(f.base!.frame.exchange!.response).toContain('"unpaid"')
+    expect(JSON.stringify(f)).not.toContain('flow-demo-token')
   })
 })
