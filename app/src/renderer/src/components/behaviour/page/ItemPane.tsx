@@ -143,14 +143,16 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
 function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
   const [zoom, setZoom] = useState<Zoomed | null>(null)
   if (!frames.length) return null
-  const media = frames.filter((f) => f.src).map((f) => ({ src: fileUrl(task, f.src!), caption: f.caption }))
+  // Pictures open full size; a recording plays where it is.
+  const picture = (f: PageFrame) => Boolean(f.src) && f.kind !== 'cast'
+  const media = frames.filter(picture).map((f) => ({ src: fileUrl(task, f.src!), caption: f.caption }))
   return (
     <>
       <Label>What it showed</Label>
       <div className="flex flex-col gap-3" data-testid="pane-frames">
         {frames.map((f, i) => (
           <figure key={i} className="m-0 flex flex-col gap-1" data-testid="pane-frame">
-            {f.src ? (
+            {picture(f) ? (
               <button type="button" className="cursor-zoom-in rounded-md p-0 outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                 onClick={() => setZoom({ src: fileUrl(task, f.src!), caption: f.caption, items: media })} aria-label="Open full size">
                 <FrameView task={task} f={f} size="full" />

@@ -175,7 +175,7 @@ export function useCloseTerminal(onClosed?: (id: string) => void) {
 // ------------------------------------------------------------------------------------------------ the look
 
 /** The app's tokens as xterm's theme: the page's background and text, in light or dark as the window is now. */
-function themeNow(): ITheme {
+export function themeNow(): ITheme {
   const css = getComputedStyle(document.documentElement)
   const v = (name: string, dflt: string) => css.getPropertyValue(name).trim() || dflt
   const dark = matchMedia('(prefers-color-scheme: dark)').matches
@@ -188,7 +188,7 @@ function themeNow(): ITheme {
   })
 }
 
-const monoFont = () => getComputedStyle(document.documentElement).getPropertyValue('--mono').trim() || 'ui-monospace, Menlo, monospace'
+export const monoFont = () => getComputedStyle(document.documentElement).getPropertyValue('--mono').trim() || 'ui-monospace, Menlo, monospace'
 
 // ------------------------------------------------------------------------------------------------ one terminal
 

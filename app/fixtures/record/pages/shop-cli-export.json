@@ -1,0 +1,280 @@
+{
+ "v": 1,
+ "headline": {
+  "text": "Export orders as JSON from the command line",
+  "from": "plan"
+ },
+ "counts": {
+  "working": 2,
+  "broken": 0,
+  "unseen": 0,
+  "unchanged": 1
+ },
+ "action": {
+  "row": "scenario:T1",
+  "frames": [
+   {
+    "kind": "cast",
+    "src": "test-casts/T1-json.cast",
+    "exit": 0,
+    "duration": 0.99,
+    "cut": null,
+    "command": "./bin/shop orders export --format json",
+    "base": {
+     "src": "test-casts/T1-json.base.cast",
+     "exit": 2,
+     "duration": 0.3,
+     "cut": null
+    },
+    "caption": "The export printed the three orders as JSON, each with its total as a number",
+    "obs": "T1/c1"
+   }
+  ],
+  "video": null,
+  "from": "main"
+ },
+ "working": [
+  {
+   "key": "scenario:T1",
+   "group": "working",
+   "title": "The export printed the three orders as JSON, each with its total as a number",
+   "seen": "The export printed the three orders as JSON, each with its total as a number",
+   "expected": null,
+   "obs": [
+    "T1/c1"
+   ],
+   "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T1-json.cast",
+     "exit": 0,
+     "duration": 0.99,
+     "cut": null,
+     "command": "./bin/shop orders export --format json",
+     "base": {
+      "src": "test-casts/T1-json.base.cast",
+      "exit": 2,
+      "duration": 0.3,
+      "cut": null
+     },
+     "caption": "The export printed the three orders as JSON, each with its total as a number",
+     "obs": "T1/c1"
+    }
+   ],
+   "items": [
+    "A1"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  },
+  {
+   "key": "scenario:T3",
+   "group": "working",
+   "title": "Asking for xml was refused with a message that names csv and json; before it named csv only",
+   "seen": "Asking for xml was refused with a message that names csv and json; before it named csv only",
+   "expected": null,
+   "obs": [
+    "T3/c1"
+   ],
+   "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T3-unknown.cast",
+     "exit": 2,
+     "duration": 0.14,
+     "cut": null,
+     "command": "./bin/shop orders export --format xml",
+     "base": {
+      "src": "test-casts/T3-unknown.base.cast",
+      "exit": 2,
+      "duration": 0.02,
+      "cut": null
+     },
+     "caption": "Asking for xml was refused with a message that names csv and json; before it named csv only",
+     "obs": "T3/c1"
+    }
+   ],
+   "items": [
+    "A3"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": []
+  }
+ ],
+ "broken": [],
+ "unseen": {
+  "count": 0,
+  "items": []
+ },
+ "unchanged": {
+  "count": 1,
+  "works": 1,
+  "broken": 0,
+  "items": [
+   "T2/c1"
+  ]
+ },
+ "parts": null,
+ "observations": {
+  "T1/c1": {
+   "id": "T1/c1",
+   "scenario": "T1",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "Every order is printed as JSON with its total",
+   "caption": "The export printed the three orders as JSON, each with its total as a number",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T1-json.cast",
+     "exit": 0,
+     "duration": 0.99,
+     "cut": null,
+     "command": "./bin/shop orders export --format json",
+     "base": {
+      "src": "test-casts/T1-json.base.cast",
+      "exit": 2,
+      "duration": 0.3,
+      "cut": null
+     },
+     "caption": "The export printed the three orders as JSON, each with its total as a number",
+     "obs": "T1/c1"
+    }
+   ],
+   "video": null,
+   "base_cast": "test-casts/T1-json.base.cast",
+   "step": {
+    "name": "Run the export",
+    "ms": 990.0
+   },
+   "input": null,
+   "items": [
+    "A1"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T2/c1": {
+   "id": "T2/c1",
+   "scenario": "T2",
+   "case": "c1",
+   "source": "test",
+   "kind": "existing",
+   "result": "works",
+   "what": "The export without a format is still CSV",
+   "caption": "Without a format the export printed the same CSV, a header and one line per order",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T2-csv.cast",
+     "exit": 0,
+     "duration": 0.81,
+     "cut": null,
+     "command": "./bin/shop orders export",
+     "base": null,
+     "caption": "Without a format the export printed the same CSV, a header and one line per order",
+     "obs": "T2/c1"
+    }
+   ],
+   "video": null,
+   "base_cast": null,
+   "step": {
+    "name": "Run the export",
+    "ms": 810.0
+   },
+   "input": null,
+   "items": [
+    "A2"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T3/c1": {
+   "id": "T3/c1",
+   "scenario": "T3",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "An unknown format is refused, naming csv and json",
+   "caption": "Asking for xml was refused with a message that names csv and json; before it named csv only",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T3-unknown.cast",
+     "exit": 2,
+     "duration": 0.14,
+     "cut": null,
+     "command": "./bin/shop orders export --format xml",
+     "base": {
+      "src": "test-casts/T3-unknown.base.cast",
+      "exit": 2,
+      "duration": 0.02,
+      "cut": null
+     },
+     "caption": "Asking for xml was refused with a message that names csv and json; before it named csv only",
+     "obs": "T3/c1"
+    }
+   ],
+   "video": null,
+   "base_cast": "test-casts/T3-unknown.base.cast",
+   "step": {
+    "name": "Run the export",
+    "ms": 140.0
+   },
+   "input": null,
+   "items": [
+    "A3"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  }
+ },
+ "detail": {
+  "A1": {
+   "kind": "criterion",
+   "title": "shop orders export --format json prints every order as JSON with its total.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A3": {
+   "kind": "criterion",
+   "title": "An unknown format is refused with a message naming csv and json.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  }
+ },
+ "claimed_findings": [],
+ "sections": [],
+ "from": {
+  "report": "6e5c3a6f90dd34ad",
+  "walkthrough": null
+ }
+}

@@ -5,7 +5,9 @@
 // shows one item at a time: opening another replaces it, the page never grows, the arrow keys move through the items.
 // A finding a seen failure shows is decided in that pane and is not on Findings. Before and after boxes wrap their
 // long lines, mark the words that differ, and put a condition comment on its own line, in the pane and in the old
-// view alike. Saved in light and dark to docs/ux/evidence-page-*.png.
+// view alike. Saved in light and dark to docs/ux/evidence-page-*.png. A command-line test (FLOW_APP_DEMO_CLI, "Export
+// orders as JSON from the command line", recorded by `flow rec`) shows its real terminal, Before and After: the last
+// screen at once on its tile, played in the pane (docs/ux/evidence-cast-*.png).
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,7 +26,7 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20', FLOW_APP_DEMO_SHOP: '1' } as Record<string, string>
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20', FLOW_APP_DEMO_SHOP: '1', FLOW_APP_DEMO_CLI: '1' } as Record<string, string>
   })
   await app.evaluate(({ shell }) => {
     shell.openExternal = async () => {}
@@ -385,3 +387,47 @@ test('a test waiting on your step: its never-seen line opens your step in the pa
   await expect(pane()).toHaveCount(0)
   await page.getByTestId('never-seen-toggle').click()
 })
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`${theme}: a command-line test shows its real terminal, the base branch's run as Before beside it`, async () => {
+    await setTheme(theme)
+    await openCard('build', 'Export orders as JSON from the command line')
+    await page.getByTestId('tab-behaviour').click()
+    await expect(view()).toBeVisible()
+    // The tile: both terminals, their last screen at once, nothing to press.
+    const tile = item('scenario:T1').locator('[data-testid="frame"][data-kind="cast"]')
+    await expect(tile).toHaveAttribute('data-pair', 'true')
+    const [before, after] = [tile.locator('[data-side="before"]'), tile.locator('[data-side="after"]')]
+    await expect(before.getByTestId('cast-screen')).toHaveAttribute('data-ready', 'true')
+    await expect(after.getByTestId('cast-screen')).toHaveAttribute('data-ready', 'true')
+    await expect(before.locator('.xterm-rows')).toContainText(/unknown\sformat\s'json'/)
+    await expect(after.locator('.xterm-rows')).toContainText(/Exported\s3\sorders\sas\sJSON/)
+    await expect(tile.getByTestId('cast-controls')).toHaveCount(0)
+    // An unknown format: the base branch's message beside the new one.
+    await expect(item('scenario:T3').locator('[data-kind="cast"]')).toHaveAttribute('data-pair', 'true')
+    // The pane: Before and After with their exit codes and the command, played together, paused, replayed.
+    await item('scenario:T1').click()
+    const frame = pane().locator('[data-testid="frame"][data-kind="cast"]').first()
+    await expect(frame.getByTestId('cast-label')).toHaveText(['Before', 'After'])
+    await expect(frame.getByTestId('cast-exit')).toHaveText(['2', '0'])
+    await expect(frame.getByTestId('cast-command').first()).toContainText('$ ./bin/shop orders export --format json')
+    await expect(frame.getByTestId('cast-screen').first()).toHaveAttribute('data-ready', 'true')
+    await expect(frame.getByTestId('cast-replay')).toHaveCount(0)
+    await settled()
+    await page.screenshot({ path: join(shots, `evidence-cast-${theme}.png`) })
+    expect(await sideways('[data-testid="item-pane"]')).toEqual([])
+    await frame.getByTestId('cast-play').click()
+    await expect(frame.getByTestId('cast-play')).toHaveAttribute('data-playing', 'true')
+    await frame.getByTestId('cast-play').click()
+    await expect(frame.getByTestId('cast-controls')).toContainText(/Paused|Played to the end/)
+    if ((await frame.getByTestId('cast-play').textContent())?.includes('Resume')) await frame.getByTestId('cast-play').click()
+    await expect(frame.getByTestId('cast-controls')).toContainText('Played to the end')
+    for (const screen of await frame.getByTestId('cast-screen').all()) await expect(screen).toHaveAttribute('data-ended', 'true')
+    await expect(frame.locator('[data-side="after"] .xterm-rows')).toContainText(/Exported\s3\sorders\sas\sJSON/)
+    await frame.getByTestId('cast-replay').click()
+    await expect(frame.getByTestId('cast-play')).toHaveAttribute('data-playing', 'true')
+    await expect(frame.getByTestId('cast-controls')).toContainText('Played to the end')
+    await page.keyboard.press('Escape')
+    await expect(pane()).toHaveCount(0)
+  })
+}

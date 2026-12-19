@@ -3,7 +3,9 @@
 build, which ends in lib/flowpage.py) from the card's own fixture data, so the demo shows what the engine makes. Run it
 on purpose after the engine or a card's data changes, never at runtime:
 
-    python3 scripts/make-demo-pages.py
+    python3 scripts/make-demo-pages.py [card ...]
+
+Naming cards builds only theirs.
 
 - "Search your orders" (review-shop-orders, FLOW_APP_DEMO_SHOP=1) is the engine's own page fixture,
   tests/fixtures/page/shop-orders: its test pass, findings, walkthrough and record are copied to
@@ -11,6 +13,8 @@ on purpose after the engine or a card's data changes, never at runtime:
   `python3 tests/page_test.py --write-app-fixture` writes (fixtures/record/shop-orders-page.json), which the app's tests
   read too. Its screenshots come from scripts/make-behaviour-shots.mjs, under the names its test report gives them.
 - Every other demo card that has test evidence: fixtures/record/pages/<card>.json.
+- "Export orders as JSON from the command line" (shop-cli-export, FLOW_APP_DEMO_CLI=1): its tests are real terminal
+  recordings, made by `flow rec` in scripts/make-demo-casts.py, which writes its fixtures/behaviour/ folder.
 
 The app reads them in src/main/fixtures.ts (demoPage); FLOW_APP_DEMO_OLD_VIEW=1 leaves them out, as a record an engine
 before 0.5.0 made.
@@ -127,13 +131,15 @@ def shop_orders():
 
 # ------------------------------------------------------------------------------------------------ the other demo cards
 
-def other_cards():
+def other_cards(only=()):
     """Every other demo card that has something seen running gets the page the engine builds from its own fixture data:
     a task folder assembled as src/main/fixtures.ts serves the card (its own files in fixtures/behaviour/<card>/ over
     the shared task folder's) and its status as the app shows it (the stage snapshot with the card's own status.json
     laid over), through flowrecord.build. Written to fixtures/record/pages/<card>.json."""
     out = FIXTURES / "record" / "pages"
     for card, kind, stage, title, number in DEMO_CARDS:
+        if only and card not in only:
+            continue
         status = demo_status(card, kind, stage, title, number)
         with tempfile.TemporaryDirectory(prefix="flow-demo-pages-") as tmp:
             d = Path(tmp) / card
@@ -169,6 +175,8 @@ DEMO_CARDS = [
     ("review-csv-import", "review", "6-waiting", "Import members from CSV", 9),
     ("review-dark-mode", "review", "7-author-pushed", "Dark mode for the dashboard", 21),
     ("review-search-notes", "review", "3-triage", "Search your notes", 1),  # FLOW_APP_DEMO_SEARCH=1
+    # FLOW_APP_DEMO_CLI=1: a change to the shop's command line, its tests real recordings (scripts/make-demo-casts.py).
+    ("shop-cli-export", "build", "6-ready-to-test", "Export orders as JSON from the command line", None),
 ]
 # What only the app's status says of a scenario (bin/flow test_view), never the report.
 VIEW_ONLY = ("fresh", "older", "kept", "accepted", "replay_broke", "your_step")
@@ -207,7 +215,7 @@ def demo_task(card, kind, status, d, code):
     report is the card's only while the card shows the shared snapshot's test pass."""
     own = FIXTURES / "behaviour" / card
     d.mkdir(parents=True)
-    for folder in ("test-shots", "test-videos"):
+    for folder in ("test-shots", "test-videos", "test-casts"):
         for root in (shared_task(kind), own):
             if (root / folder).is_dir():
                 shutil.copytree(str(root / folder), str(d / folder), dirs_exist_ok=True, copy_function=shutil.copy)
@@ -232,12 +240,16 @@ def demo_task(card, kind, status, d, code):
 
 
 def page_media(page):
-    """Every file the page names (frames and recordings), task-relative."""
+    """Every file the page names (frames, a terminal recording's base branch twin, and videos), task-relative."""
     found = []
+
+    def of(frames):
+        return [f["src"] for f in frames or [] if f.get("src")] + [
+            f["base"]["src"] for f in frames or [] if isinstance(f.get("base"), dict) and f["base"].get("src")]
     for o in (page.get("observations") or {}).values():
-        found += [f["src"] for f in o.get("frames") or [] if f.get("src")] + ([o["video"]] if o.get("video") else [])
+        found += of(o.get("frames")) + ([o["video"]] if o.get("video") else [])
     act = page.get("action") or {}
-    found += [f["src"] for f in act.get("frames") or [] if f.get("src")] + ([act["video"]] if act.get("video") else [])
+    found += of(act.get("frames")) + ([act["video"]] if act.get("video") else [])
     return list(dict.fromkeys(found))
 
 
@@ -246,11 +258,12 @@ def served(card, kind, path):
     return any((root / path).is_file() for root in (FIXTURES / "behaviour" / card, shared_task(kind)))
 
 
-def main():
-    shop_orders()
-    other_cards()
+def main(only=()):
+    if not only or SHOP_CARD in only:
+        shop_orders()
+    other_cards(only)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

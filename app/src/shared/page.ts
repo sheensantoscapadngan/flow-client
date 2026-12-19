@@ -10,6 +10,7 @@
 // finding that a seen failure also shows is decided on its broken row here, and those tabs leave it out
 // (`claimed_findings`), so no item is in two places.
 import type { BehaviourRef, RowKind } from './behaviour'
+import type { CastCut } from './cast'
 import { displayText } from './display'
 import { contentHash } from './readmarks'
 import { passageKey } from './record'
@@ -20,12 +21,25 @@ export const PAGE_V = 1
 
 export type ObsResult = 'works' | 'broken' | 'waits' | 'skipped' | 'couldnt'
 
-/** One picture of what was seen: a screenshot, a request and its answer, a command's output, or a video's poster. */
+/** A terminal recording (lib/flowcast.py, `flow rec`): its file, the command's exit code, how long it ran (seconds),
+ * and why it stops early when Flow cut it. */
+export interface PageCastFile {
+  src: string
+  exit: number | null
+  duration: number | null
+  cut: CastCut | null
+}
+
+/** One picture of what was seen: a screenshot, a request and its answer, a command's output, a terminal recording, or
+ * a video's poster. */
 export interface PageFrame {
-  kind: 'shot' | 'exchange' | 'output' | 'poster'
-  /** Task-relative path (test-shots/T1-2-page1.png), for a shot, an output or a poster. */
+  kind: 'shot' | 'exchange' | 'output' | 'poster' | 'cast'
+  /** Task-relative path (test-shots/T1-2-page1.png), for a shot, an output, a poster or a recording. */
   src: string | null
   exchange: Exchange | null
+  /** A recording (kind `cast`): its command, and the same command recorded on the base branch, shown beside it as
+   * Before and After. */
+  cast: (PageCastFile & { command: string; base: PageCastFile | null }) | null
   caption: string
   /** The observation it belongs to. */
   obs: string
@@ -46,6 +60,8 @@ export interface PageObservation {
   expected: string | null
   frames: PageFrame[]
   video: string | null
+  /** The base branch's recording of the command this case ran: what it did before the change, seen running. */
+  baseCast: string | null
   step: { name: string; ms: number | null } | null
   input: string | null
   items: string[]
@@ -144,14 +160,28 @@ function toExchange(v: unknown): Exchange | null {
     ...(typeof o.status === 'number' && Number.isInteger(o.status) ? { status: o.status } : {}) }
 }
 
-/** A frame the page can draw: a picture with a path, or an exchange with its request. Anything else is dropped. */
+const CUTS = ['size', 'time', 'stopped'] as const
+
+/** A recording's file and facts, or null without a path the page may read. */
+function toCastFile(v: unknown): PageCastFile | null {
+  const o = obj(v)
+  const src = safePath(o.src)
+  const exit = num(o.exit)
+  return src ? { src, exit: exit !== null && Number.isInteger(exit) ? exit : null, duration: num(o.duration),
+    cut: CUTS.includes(o.cut as CastCut) ? (o.cut as CastCut) : null } : null
+}
+
+/** A frame the page can draw: a picture or a recording with a path, or an exchange with its request. Anything else is
+ * dropped. */
 function toFrame(v: unknown, obs = ''): PageFrame | null {
   const o = obj(v)
-  const kind = oneOf(o.kind, ['shot', 'exchange', 'output', 'poster'] as const, 'shot')
+  const kind = oneOf(o.kind, ['shot', 'exchange', 'output', 'poster', 'cast'] as const, 'shot')
   const exchange = kind === 'exchange' ? toExchange(o.exchange) : null
   const src = kind === 'exchange' ? null : safePath(o.src)
   if (kind === 'exchange' ? !exchange : !src) return null
-  return { kind, src, exchange, caption: str(o.caption), obs: str(o.obs) || obs }
+  const file = kind === 'cast' ? toCastFile(o) : null
+  const cast = file ? { ...file, command: str(o.command), base: toCastFile(o.base) } : null
+  return { kind, src, exchange, cast, caption: str(o.caption), obs: str(o.obs) || obs }
 }
 
 /** A task-relative path, never one that climbs out of the task folder or is absolute. */
@@ -178,6 +208,7 @@ function toObservation(id: string, v: unknown): PageObservation | null {
     expected: strOrNull(o.expected),
     frames: arr(o.frames).map((f) => toFrame(f, id)).filter((f): f is PageFrame => f !== null),
     video: safePath(o.video),
+    baseCast: safePath(o.base_cast),
     step: str(step.name) ? { name: str(step.name), ms: num(step.ms) } : null,
     input: strOrNull(o.input),
     items: strs(o.items),

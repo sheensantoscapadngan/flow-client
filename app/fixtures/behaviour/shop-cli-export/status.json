@@ -1,0 +1,270 @@
+{
+ "plan": {
+  "title": "Export orders as JSON from the command line",
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "Orders export as JSON from the command line",
+    "expected": "Every order is printed as JSON with its total, and the command ends without an error",
+    "question": "behaves",
+    "proves": [
+     "A1"
+    ]
+   },
+   {
+    "id": "T2",
+    "name": "The CSV export is as it was",
+    "expected": "The same CSV as before: a header and one line per order",
+    "question": "behaves",
+    "proves": [
+     "A2"
+    ]
+   },
+   {
+    "id": "T3",
+    "name": "An unknown format names the ones there are",
+    "expected": "It is refused with a message naming csv and json, and exit code 2",
+    "question": "feels",
+    "proves": [
+     "A3"
+    ]
+   }
+  ],
+  "open_decisions": [
+   {
+    "id": "Q1",
+    "question": "Totals as numbers or as text in the JSON?",
+    "recommended": "Numbers",
+    "answer": "Numbers",
+    "settles": "rules"
+   }
+  ],
+  "questions": {
+   "behaves": {
+    "intended": "shop orders export can print the orders as JSON, for scripts that read them.",
+    "criteria": [
+     "A1",
+     "A2"
+    ],
+    "scenarios": [
+     "T1",
+     "T2"
+    ]
+   },
+   "looks": {
+    "intended": "The same command, one more value for --format.",
+    "criteria": [],
+    "scenarios": []
+   },
+   "feels": {
+    "intended": "An unknown format says which ones there are.",
+    "criteria": [
+     "A3"
+    ],
+    "scenarios": [
+     "T3"
+    ]
+   },
+   "rules": {
+    "intended": "Totals are numbers in JSON; CSV is unchanged.",
+    "criteria": [],
+    "scenarios": []
+   }
+  },
+  "acceptance_criteria": [
+   "shop orders export --format json prints every order as JSON with its total (T1).",
+   "Without --format the export is the same CSV as before (T2).",
+   "An unknown format is refused with a message naming csv and json (T3)."
+  ],
+  "criteria": [
+   {
+    "id": "A1",
+    "text": "shop orders export --format json prints every order as JSON with its total (T1).",
+    "question": "behaves"
+   },
+   {
+    "id": "A2",
+    "text": "Without --format the export is the same CSV as before (T2).",
+    "question": "behaves"
+   },
+   {
+    "id": "A3",
+    "text": "An unknown format is refused with a message naming csv and json (T3).",
+    "question": "feels"
+   }
+  ]
+ },
+ "run": {
+  "deviations": []
+ },
+ "decisions": [],
+ "test": {
+  "status": "done",
+  "skipped": null,
+  "failed": [],
+  "report": "test-report.html",
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "Orders export as JSON from the command line",
+    "via": "cli",
+    "did": "Ran shop orders export --format json in the repository, and on the base branch before it",
+    "expected": "Every order is printed as JSON with its total, and the command ends without an error",
+    "actual": "3 orders as a JSON list; exit 0. On the base branch: unknown format 'json', exit 2",
+    "seen": "The export printed the three orders as JSON, each with its total; before the change it refused the format",
+    "result": "pass",
+    "question": "behaves",
+    "proves": [
+     "A1"
+    ],
+    "checks": [
+     {
+      "id": "c1",
+      "what": "Every order is printed as JSON with its total",
+      "result": "pass",
+      "seen": "The export printed the three orders as JSON, each with its total as a number",
+      "exchange": 0,
+      "step": 0
+     }
+    ],
+    "steps": [
+     {
+      "name": "Run the export",
+      "ms": 990.0
+     }
+    ],
+    "states_seen": [
+     "success"
+    ],
+    "screenshots": [],
+    "video": null,
+    "exchanges": [
+     {
+      "kind": "cli",
+      "request": "./bin/shop orders export --format json",
+      "response": "[\n  {\n    \"order\": \"ABC-101\",\n    \"email\": \"tester@example.com\",\n    \"total\": 42.0\n  },\n  {\n    \"order\": \"ABC-102\",\n    \"email\": \"ada@example.com\",\n    \"total\": 18.5\n  },\n  {\n    \"order\": \"ABC-103\",\n    \"email\": \"lin@example.com\",\n    \"total\": 7.25\n  }\n]\nExported 3 orders as JSON",
+      "cast": {
+       "src": "test-casts/T1-json.cast",
+       "exit": 0,
+       "duration": 0.99,
+       "cut": null,
+       "base": {
+        "src": "test-casts/T1-json.base.cast",
+        "exit": 2,
+        "duration": 0.3,
+        "cut": null
+       }
+      },
+      "status": 0
+     }
+    ],
+    "ran_at": "2026-12-20T10:10:00"
+   },
+   {
+    "id": "T2",
+    "name": "The CSV export is as it was",
+    "via": "cli",
+    "did": "Ran shop orders export with no format",
+    "expected": "The same CSV as before: a header and one line per order",
+    "actual": "order,email,total and 3 lines; exit 0",
+    "result": "pass",
+    "question": "behaves",
+    "proves": [
+     "A2"
+    ],
+    "checks": [
+     {
+      "id": "c1",
+      "what": "The export without a format is still CSV",
+      "result": "pass",
+      "seen": "Without a format the export printed the same CSV, a header and one line per order",
+      "exchange": 0,
+      "step": 0
+     }
+    ],
+    "steps": [
+     {
+      "name": "Run the export",
+      "ms": 810.0
+     }
+    ],
+    "states_seen": [
+     "success"
+    ],
+    "screenshots": [],
+    "video": null,
+    "exchanges": [
+     {
+      "kind": "cli",
+      "request": "./bin/shop orders export",
+      "response": "order,email,total\nABC-101,tester@example.com,42.00\nABC-102,ada@example.com,18.50\nABC-103,lin@example.com,7.25\nExported 3 orders",
+      "cast": {
+       "src": "test-casts/T2-csv.cast",
+       "exit": 0,
+       "duration": 0.81,
+       "cut": null,
+       "base": null
+      },
+      "status": 0
+     }
+    ],
+    "ran_at": "2026-12-20T10:11:00"
+   },
+   {
+    "id": "T3",
+    "name": "An unknown format names the ones there are",
+    "via": "cli",
+    "did": "Ran shop orders export --format xml, and on the base branch before it",
+    "expected": "It is refused with a message naming csv and json, and exit code 2",
+    "actual": "unknown format 'xml' (use csv or json); exit 2. On the base branch: (use csv)",
+    "result": "pass",
+    "question": "feels",
+    "proves": [
+     "A3"
+    ],
+    "checks": [
+     {
+      "id": "c1",
+      "what": "An unknown format is refused, naming csv and json",
+      "result": "pass",
+      "seen": "Asking for xml was refused with a message that names csv and json; before it named csv only",
+      "exchange": 0,
+      "step": 0
+     }
+    ],
+    "steps": [
+     {
+      "name": "Run the export",
+      "ms": 140.0
+     }
+    ],
+    "states_seen": [
+     "error"
+    ],
+    "screenshots": [],
+    "video": null,
+    "exchanges": [
+     {
+      "kind": "cli",
+      "request": "./bin/shop orders export --format xml",
+      "response": "shop: unknown format 'xml' (use csv or json)",
+      "cast": {
+       "src": "test-casts/T3-unknown.cast",
+       "exit": 2,
+       "duration": 0.14,
+       "cut": null,
+       "base": {
+        "src": "test-casts/T3-unknown.base.cast",
+        "exit": 2,
+        "duration": 0.02,
+        "cut": null
+       }
+      },
+      "status": 2
+     }
+    ],
+    "ran_at": "2026-12-20T10:12:00"
+   }
+  ]
+ }
+}
