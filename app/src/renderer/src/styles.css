@@ -199,6 +199,9 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--r
 @keyframes close-up { from { height: var(--radix-collapsible-content-height); opacity: 1; } to { height: 0; opacity: 0; } }
 .diff-add { background: color-mix(in srgb, var(--ready) 10%, transparent); }
 .diff-del { background: color-mix(in srgb, var(--failed) 10%, transparent); }
+/* The words that differ inside a changed line of a before and after (shared/worddiff.ts): stronger than the line. */
+.diff-add-word { background: color-mix(in srgb, var(--ready) 32%, transparent); color: inherit; border-radius: 3px; }
+.diff-del-word { background: color-mix(in srgb, var(--failed) 28%, transparent); color: inherit; border-radius: 3px; text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--failed) 60%, transparent); }
 .flow-ref { font-family: var(--mono); font-size: 0.92em; text-decoration: none; border-bottom: 1px dotted var(--faint); }
 .flow-ref:hover { border-bottom-color: var(--text); }
 /* A named id (shared/chatrefs.ts) reads as words in the sentence: the reply's own font, the same quiet underline. */
