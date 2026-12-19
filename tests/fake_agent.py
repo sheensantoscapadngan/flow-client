@@ -1148,7 +1148,9 @@ def fake_claude():
             sys.exit(1)
         out = [{"id": s["id"], "seen": "The sync fetched new orders twice and set its next run for an hour later."}
                for s in given["scenarios"]] if os.environ.get("FAKE_PLAIN") == "1" else []
-        print("Said plainly.\n\n```json\n%s\n```" % json.dumps({"seen": out}))
+        # FAKE_CAPTIONS: the evidence page's captions to answer with, as JSON ({"captions": [...], "headline": ...}).
+        print("Said plainly.\n\n```json\n%s\n```" % json.dumps(dict(json.loads(os.environ.get("FAKE_CAPTIONS") or "{}"),
+                                                                     seen=out)))
         return
     if "-p" in args and "skills/explain-failure/SKILL.md" in prompt:
         # The write-up of failing tests (flow findings --explain-tests): nothing unless FAKE_EXPLAIN=1, which explains
@@ -1165,6 +1167,15 @@ def fake_claude():
                 "impact": "moderate", "impact_why": "the page shows an error", "kind": "defect"}
                for f in given["failures"]] if os.environ.get("FAKE_EXPLAIN") == "1" else []
         print("Explained.\n\n```json\n%s\n```" % json.dumps({"explanations": out}))
+        return
+    if "-p" in args and "skills/same-finding/SKILL.md" in prompt and "The failures: " in prompt:
+        # The fold pass's problems mode (flow record --plain): FAKE_SAME_PROBLEM is a JSON list of groups of member
+        # keys; nothing is folded without it.
+        bump("same-problem")
+        given = json.load(open(re.search(r"The failures: (\S+?)\. ", prompt).group(1)))
+        open(os.path.join(C, "same-problem-given.json"), "w").write(json.dumps(given))
+        groups = json.loads(os.environ.get("FAKE_SAME_PROBLEM") or "[]")
+        print("Grouped.\n\n```json\n%s\n```" % json.dumps({"groups": groups}))
         return
     if "-p" in args and "skills/same-finding/SKILL.md" in prompt:
         # The check of later findings against earlier ones (flow findings --same-as): FAKE_SAME_AS is a JSON map of a

@@ -80,6 +80,17 @@ item's evidence, so on someone else's PR, whose test pass ran before any of thes
 this is what links a test to what it showed, and Flow never writes a new test to show again what a
 test already showed.
 
+**Mark an item that states a fault.** The page describes the change as it is built, and on someone
+else's PR that includes what it gets wrong ("Someone on the last full page still sees Older", "A
+search for % returns every order"). Give `"fault": true` to each journey, screen, contract,
+existing-users row, output or rule whose words describe something a user would call broken, rather
+than what the change sets out to do. Flow never shows such an item as working, whatever test passed:
+when a test saw that failure, the item goes with it; otherwise it is something read in the code, which
+the person decides with the findings and the points worth raising, never as behaviour. So every item
+you mark is also one of Worth raising's points (or a risk the Risks part asks the person to decide):
+that point is how it reaches them. The flag says only that the words describe a defect: the item
+still says plainly what happens.
+
 **Every part has a word budget** (given in its section below), counting only what is visible: not
 diagrams, code blocks, or folded `<details>` blocks. A part that runs over is wrong even when every
 sentence in it is true: cut the restatement, move edge cases into a Details block, or turn prose into
@@ -668,7 +679,7 @@ in one line and write the part from what the scenarios observed. Never guess a d
 End the part with its JSON block:
 
 ```json
-{"part": "feel", "summary": "Quick everywhere except sending an invite, which waits about 2.4 s on a spinner", "waits": [{"id": "FW1", "step": "Send the invite", "ms": 2400, "shows": "a spinner on the Send button", "scenario": "T1", "slow": true, "criteria": []}], "states": [{"id": "FS1", "state": "error", "where": "Invite dialog", "shows": "This email already belongs to a member.", "scenario": "T2", "criteria": ["A3"]}, {"id": "FS2", "state": "empty", "where": "Invites list", "shows": "No invites yet", "scenario": null, "criteria": []}], "copy": [{"id": "FC1", "where": "Invite dialog, error", "text": "This email already belongs to a member.", "criteria": ["A3"], "on": "S2", "ref": "api/invites/errors.ts:14", "scenarios": ["T2"]}, {"id": "FC2", "where": "Invite page, expired invite", "text": "This invite has expired", "criteria": ["R2"], "on": "S3", "ref": "web/invites/Accept.tsx:31"}]}
+{"part": "feel", "summary": "Quick everywhere except sending an invite, which waits about 2.4 s on a spinner", "waits": [{"id": "FW1", "step": "Send the invite", "ms": 2400, "shows": "a spinner on the Send button", "scenario": "T1", "slow": true, "criteria": []}], "states": [{"id": "FS1", "state": "error", "where": "Invite dialog", "shows": "This email already belongs to a member.", "scenario": "T2", "criteria": ["A3"]}, {"id": "FS2", "state": "empty", "where": "Invites list", "shows": "No invites yet", "scenario": null, "criteria": []}], "copy": [{"id": "FC1", "where": "Invite dialog, error", "text": "This email already belongs to a member.", "before": "Something went wrong.", "criteria": ["A3"], "on": "S2", "ref": "api/invites/errors.ts:14", "scenarios": ["T2"]}, {"id": "FC2", "where": "Invite page, expired invite", "text": "This invite has expired", "criteria": ["R2"], "on": "S3", "ref": "web/invites/Accept.tsx:31"}]}
 ```
 
 - `waits`: the rows of How long things take, `ms` as observed; `slow` is true for a wait a user would
@@ -685,7 +696,10 @@ End the part with its JSON block:
   database"). Flow also fills both from the test report. Flow also puts what the test saw in
   the `shows` of each wait whose test did not pass. The app marks these rows, so they never look like
   steps that worked.
-- `copy`: the rows of Words as shown, `text` exactly as shown.
+- `copy`: the rows of Words as shown, `text` exactly as shown. `before` on a row whose text replaces
+  words people already knew (a renamed button, a reworded message or title): those words exactly as
+  they read before the change. Leave it out for text that is new. Flow shows known words that changed
+  as something seen working, with the screen they are on; new words are already in the pictures.
 - `ref` on a copy or state row: the `path:line` of the code that says that text (the line with the literal
   string, the template, or the message's definition), checked against the code like any reference; leave it out
   only when no line of the change says it (a message passed through from another system). `on` on a copy, state

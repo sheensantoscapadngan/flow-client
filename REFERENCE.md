@@ -233,7 +233,14 @@ by itself when that ends. A decision, a mark or an answer is written at once, wh
 - `flow record --plain`: says again in one plain sentence what each test of the last pass saw, where the test wrote
   it only in shorthand ("6 ticks, next run now+1h") and gave no `seen` (skills/plain-words). Kept in the task
   folder's `plain-seen.json` per test as reported; the record shows it as what the test saw, the test's own words
-  under Details. Flow runs it in the background after a test pass and after `flow doc`, only when such a test exists.
+  under Details. The same cheap pass writes the evidence page's captions (each failing check's caption, a problem's
+  title, a plain name for each changed part, the headline), each by the id it was given and kept per input in the task
+  folder's `captions.json`; then, when failures the links leave apart may be one problem, the fold pass
+  (skills/same-finding, problems mode) says which are. Flow runs it in the background after a test pass and after
+  `flow doc`, only when something is left to say.
+- `flow record --page [--json]`: the evidence page of the Behaviour tab (app/docs/shapes-page.md): what was seen
+  working, what doesn't work (with the findings folded into each problem), what was never seen running, and the
+  checks on existing behaviour. Built from the card's files on every status read, no model.
 - A review that did not finish: `flow status` shows why beside it, in plain words, and where its log is; `flow
   status --json` lists each on the `review_failed` stop as `{lane, name, line, cause, says, log}` (on a review card
   with action `review`, on a build with action `run`). Running `flow review` or `flow run` again reruns only the

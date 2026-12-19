@@ -2635,9 +2635,11 @@ def show_test():
 def show_plan_test():
     print("== show it working: one pass plans a run's tests, reusing what ran, reading what is text, never repeating")
     def read_only(d):
-        # The behaviours whose only proof is a reading of the code (the app's shared/showit.ts proofKind 'code').
+        # The behaviours whose only proof is a reading of the code (the app's shared/showit.ts proofKind 'code'): only
+        # built, as nothing seen running shows them (lib/flowrecord.py evidence_state).
         ev = {x["id"]: x for x in d["record"]["evidence"]}
-        return [b["id"] for b in d["record"]["behaviours"] if b.get("status") == "proven" and not b.get("shows")
+        return [b["id"] for b in d["record"]["behaviours"] if b.get("status") in ("proven", "built")
+                and not b.get("shows")
                 and not b.get("context") and b.get("origin") != "threatened" and b.get("evidence")
                 and not any(ev[i]["kind"] in ("test", "observation", "read") and ev[i].get("fresh") is not False
                             and ev[i].get("result") == "holds" for i in b["evidence"] if i in ev)]

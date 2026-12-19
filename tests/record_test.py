@@ -152,11 +152,13 @@ def unit_test():
           "a criterion is proven by the passing scenario that proves it")
     check(b["A2"]["status"] == "threatened" and b["R1"]["status"] == "threatened",
           "a failing scenario threatens the criterion and the rule it is evidence for")
-    check(b["J1"]["status"] == "proven" and "codex:flows" in b["J1"]["evidence"],
-          "a journey Codex checked without doubts is proven")
+    check(b["J1"]["status"] == "built" and "codex:flows" in b["J1"]["evidence"]
+          and b["J1"]["why_not"] == "Only read in the code, never seen running.",
+          "a journey Codex checked without doubts is only built: only what was seen running proves (%r)"
+          % b["J1"]["why_not"])
     check(b["S1"]["status"] == "built" and b["S1"]["evidence"] == [], "a screen nothing proves is only built")
-    check(b["C1"]["status"] == "proven" and "contract:C1" in b["C1"]["evidence"],
-          "a contract beside its sibling has that comparison as evidence")
+    check(b["C1"]["status"] == "built" and "contract:C1" in b["C1"]["evidence"],
+          "a contract beside its sibling has that comparison as evidence, which never proves it")
     check(b["BUG-1@aa"]["status"] == "threatened" and b["BUG-1@aa"]["statement"] == "A long list averages one too low",
           "an open finding is a threatened behaviour, stated as what goes wrong")
     check(b["SEC-1@bb"]["status"] == "dropped", "a finding the current decision drops is dropped")
@@ -193,7 +195,7 @@ def unit_test():
         "Guard in average(), or guard in callers?", "the walkthrough's design choices are decisions about the "
         "criteria their journeys show")
     s = rec["summary"]
-    check(s["open"] == 1 and s["decisions"] == 3 and s["behaviours"] == 3 and s["proven"] == 2 and s["threatened"] == 2,
+    check(s["open"] == 1 and s["decisions"] == 3 and s["behaviours"] == 3 and s["proven"] == 1 and s["threatened"] == 2,
           "summary counts current and open decisions, and the standalone behaviours proven (%r)" % s)
     check(b["J1"]["shows"] == ["A2"] and b["S2"]["shows"] == ["A1"] and b["FW1"]["shows"] == ["A1"]
           and b["C1"]["shows"] == [] and set(b["A2"]["facets"]) == {"J1", "S1", "R1"},
@@ -717,6 +719,33 @@ def older_code_unit_test():
               "fresh": True} for i in (1, 2)]
     why, _ = fr.why_not({"id": "A1", "origin": "built"}, "threatened", fails)
     check(why == "The test \u201cExport\u201d fails: No file.", "two runs failing the same way say it once (%r)" % why)
+
+
+def seen_only_unit_test():
+    print("== record: only what was seen running proves; a code check, a contract or a reading never does")
+    state = fr.evidence_state
+    t1 = {"id": "test:T1", "kind": "test", "name": "Export members", "result": "holds", "fresh": True}
+    obs = {"id": "obs:1", "kind": "observation", "result": "holds", "fresh": True}
+    code = {"id": "codex:rules", "kind": "codex", "name": "Rules", "result": "holds", "fresh": True}
+    contract = {"id": "contract:C1", "kind": "contract", "result": "holds", "fresh": True}
+    reading = {"id": "read:1", "kind": "read", "result": "holds", "fresh": True, "file": "src/orders.js"}
+    for pieces in ([code], [contract], [reading], [code, contract, reading], [dict(code, fresh=False)]):
+        check(state(pieces) == "unproven", "read in the code only is never proven (%r)" % [e["id"] for e in pieces])
+        check(fr.behaviour_status({"id": "R1", "origin": "built"}, pieces, set(), True) == "built",
+              "such a row is only built")
+    check(state([t1]) == "proven" and state([obs]) == "proven", "a passing test or the person's observation proves")
+    check(state([t1, code, contract]) == "proven", "a code check beside a passing test neither adds nor takes away")
+    check(state([t1, dict(code, fresh=False)]) == "proven",
+          "a code check the code has outrun does not make a row seen running out of date")
+    check(state([t1, dict(code, result="unsure")]) == "unproven", "a code check's doubt still leaves it not proven")
+    check(state([dict(t1, fresh=False), code]) == "stale", "a test on older code with a code check: out of date")
+    why, refs = fr.why_not({"id": "R1", "origin": "built"}, "built", [code, contract])
+    check(why == "Only read in the code, never seen running." and refs == ["codex:rules", "contract:C1"],
+          "a row only read in the code says so, never that the code check holds (%r)" % why)
+    why, _ = fr.why_not({"id": "R1", "origin": "built"}, "built", [code, dict(code, id="codex:rules:doubt",
+                                                                             result="unsure", observed="Not found")])
+    check(why == "Only read in the code, never seen running. The code check of \u201cRules\u201d doesn\u2019t "
+          "confirm it: Not found.", "and a doubt the code check raised follows (%r)" % why)
 
 
 def replay_broke_unit_test():
@@ -1971,6 +2000,7 @@ def main():
             proven_rule_unit_test()
             older_code_unit_test()
             replay_broke_unit_test()
+            seen_only_unit_test()
             settled_unit_test()
             code_refs_unit_test()
             dispute_unit_test()

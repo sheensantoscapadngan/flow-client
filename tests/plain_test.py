@@ -105,6 +105,44 @@ def cli_test():
           "running it again asks nothing: the words are kept")
 
 
+def captions_cli_test():
+    print("== cli: the evidence page's captions come from the same pass, only for what it asked, once")
+    e = rt.Env("captions-cli")
+    rt.new_card(e, "ACME-10")
+    e.run("approve")
+    task = os.path.join(e.work, "ACME-10")
+    fields = json.dumps({"result": "fail", "actual": "no retry", "checks": [
+        {"id": "c1", "what": "the sync tries an overdue order again", "result": "fail", "actual": "0 retries / 6 ticks"}]})
+    answer = {"captions": [{"id": "T2/c1", "caption": "The sync never tried the overdue order again in six runs"},
+                           {"id": "T7/c1", "caption": "Not asked"}],
+              "rows": [{"title": "A row the pass made up"}], "headline": "Overdue orders are retried by the sync"}
+    e.run("test", env={"FAKE_T2_FIELDS": fields, "FAKE_CAPTIONS": json.dumps(answer)})
+    kept = os.path.join(task, fp.CAPTIONS)
+    ok = rt.wait_for(lambda: os.path.exists(kept), 60)
+    given = json.load(open(e.count + "/plain-words-given.json")) if ok else {}
+    check(ok and e.n("plain-words") == 1 and [c["id"] for c in given.get("cases") or []] == ["T2/c1"]
+          and given.get("headline"),
+          "after the test pass, one pass is asked for the failing check's caption and the headline (%r)"
+          % [c["id"] for c in given.get("cases") or []])
+    page = json.loads(e.run("record", "--page", "--json").stdout)
+    check(page["observations"]["T2/c1"]["caption"] == "The sync never tried the overdue order again in six runs"
+          and page["headline"] == {"text": "Overdue orders are retried by the sync", "from": "caption"}
+          and "Not asked" not in json.dumps(page) and "made up" not in json.dumps(page),
+          "the page shows the captions it asked for, and nothing else from the answer")
+    status = json.loads(e.run("status", "--json").stdout)
+    claimed = status["record"]["page"]["claimed_findings"]
+    items = [i for i in status["open"]["items"] if i["kind"] == "finding"]
+    check(len(claimed) == 1 and [i["key"] for i in items] == claimed and items[0]["tab"] == "evidence"
+          and status["open"]["counts"]["tabs"]["decisions"] == 0 and "pr" in items[0]["blocks"],
+          "the failing test's finding is the broken row's: counted on Behaviour, not Decisions, and still holds the "
+          "PR (%r)" % [(i["key"], i["tab"], i["blocks"]) for i in items])
+    text = e.run("record", "--page").stdout
+    check("Doesn't work:" in text and "The sync never tried the overdue order again in six runs" in text
+          and "T2" not in text, "`flow record --page` says the page in plain lines, without ids:\n%s" % text)
+    e.run("record", "--plain", env={"FAKE_CAPTIONS": json.dumps(answer)})
+    check(e.n("plain-words") == 1, "running it again asks nothing: the captions are kept")
+
+
 def main():
     try:
         unit_test()
@@ -112,6 +150,7 @@ def main():
         if "unit" not in sys.argv[1:]:
             rt.setup_home()
             cli_test()
+            captions_cli_test()
     finally:
         import shutil
         shutil.rmtree(rt.TMP, ignore_errors=True)

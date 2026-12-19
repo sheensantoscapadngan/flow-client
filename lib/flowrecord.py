@@ -992,6 +992,8 @@ def build_behaviours(task_dir, status, walk):
                       "kind": field, "criteria": ids(item.get("criteria")), "_scenarios": linked, "_section": key,
                       "_criteria_given": isinstance(item.get("criteria"), list)},
                      **({"code": code} if code else {}), **({"screen": screen} if screen else {}),
+                     # Its words state a defect (skills/walkthrough-doc): nothing that passes can show it working.
+                     **({"fault": True} if item.get("fault") is True else {}),
                      **({"where": where} if where else {}),
                      **({"situation": who} if field == "existing_users" else {})))
     attach_facets(out, proven_by)
@@ -1532,32 +1534,41 @@ def replay_broke(e):
     return bool(e.get("replay_broke")) and e.get("result") == "holds"
 
 
+def seen_running(e):
+    """Whether a piece of evidence saw the behaviour running (a test, the person's observation), rather than read it
+    in the code (a code check, a contract comparison, Flow's reading of a file)."""
+    return e.get("kind") in SEEN
+
+
 def evidence_state(evidence):
     """How well a behaviour's evidence shows it, as the app's evidenceState says: fails (a current piece fails),
-    unproven (none, or a current piece not confirmed), stale (some piece the code has since outrun, or a test whose
-    replay broke, and one held), else proven: every piece holds and is current. So a broken replay beats fresh and sits
-    with stale; a current failure beats both."""
+    unproven (nothing seen running, or a current piece not confirmed), stale (some piece seen running the code has
+    since outrun, or a test whose replay broke, and one held), else proven: something was seen running and every piece
+    seen running holds and is current. Only what was seen can show that something works: a code check, a contract
+    comparison or a file reading can raise a doubt (unsure), never prove a row, and their age does not matter. So a
+    broken replay beats fresh and sits with stale; a current failure beats both."""
     fresh = [e for e in evidence if e.get("fresh") and not replay_broke(e)]
     if any(e.get("result") == "fails" for e in fresh):
         return "fails"
-    if not evidence or any(e.get("result") == "unsure" for e in fresh):
+    seen = [e for e in evidence if seen_running(e)]
+    if not seen or any(e.get("result") == "unsure" for e in fresh):
         return "unproven"
-    if any(not e.get("fresh") or replay_broke(e) for e in evidence):
-        return "stale" if any(e.get("result") == "holds" for e in evidence) else "unproven"
+    if any(not e.get("fresh") or replay_broke(e) for e in seen):
+        return "stale" if any(e.get("result") == "holds" for e in seen) else "unproven"
     return "proven"
 
 
 def behaviour_status(b, evidence, dropped, built):
     """dropped (a current decision dropped it), threatened (a finding, or current evidence that fails), proven
-    (evidence_state: every piece of its evidence holds and is current, so a current check not confirmed or one the
-    code has outrun leaves it unproven), built (the walkthrough describes it, or the plan's work is implemented),
-    else intended."""
+    (evidence_state: seen running, and every piece seen running holds and is current, so a current check not
+    confirmed, one the code has outrun, or a row only read in the code leaves it unproven), built (the walkthrough
+    describes it, or the plan's work is implemented), else intended."""
     if b["id"] in dropped:
         return "dropped"
     state = evidence_state(evidence)
     if b["origin"] == "threatened" or state == "fails":
         return "threatened"
-    if state == "proven":
+    if state == "proven" and not b.get("fault"):
         return "proven"
     return "built" if b["origin"] == "built" or built else "intended"
 
@@ -1592,9 +1603,9 @@ def older_code(stale):
 
 def why_not(b, status, evidence):
     """Why a behaviour is not proven, in the user's words and without ids, and the evidence ids it speaks of:
-    (text, refs), or (None, []) for a proven or dropped one. What holds comes first, then what fails, could not be
-    tested (with the test report's reason), or did not confirm it, then, in one line, what ran on older code
-    (older_code). Each is its own short sentence, by skills/writing-rules.md: one fact per sentence, in the active
+    (text, refs), or (None, []) for a proven or dropped one. What holds comes first (or, when nothing was seen running,
+    that it was only read in the code), then what fails, could not be tested (with the test report's reason), or did
+    not confirm it, then, in one line, what ran on older code (older_code). Each is its own short sentence, by skills/writing-rules.md: one fact per sentence, in the active
     voice."""
     if status in ("proven", "dropped"):
         return None, []
@@ -1604,7 +1615,11 @@ def why_not(b, status, evidence):
     fresh = [e for e in evidence if e.get("fresh")]
     holds = [e for e in fresh if e.get("result") == "holds"]
     parts, refs = [], []
-    if holds:
+    if evidence and not any(seen_running(e) for e in evidence + broke):
+        # Read in the code only: what the code check says is not what anyone saw, so it is said as that.
+        parts.append("only read in the code, never seen running")
+        refs += [e["id"] for e in holds]
+    elif holds:
         named = sorted(holds, key=lambda e: e.get("kind") != "test")[:1]
         more = len(holds) - len(named)
         parts.append("%s holds" % evidence_words(named[0]) + (
@@ -1642,6 +1657,8 @@ def why_not(b, status, evidence):
         refs += [e["id"] for e in stale]
     if b.get("origin") == "threatened":
         parts.insert(0, "a review finding says this can break")
+    elif b.get("fault"):
+        parts.insert(0, "the walkthrough says this is a fault in the change")
     if not evidence and not broke and b.get("origin") != "threatened":
         parts.append("no test or check shows it yet")
     # Two runs of one test that fail the same way say it once.
@@ -1886,11 +1903,12 @@ def choice_standing(walk, decisions, meaning=None):
     return carry().choice_standing(cards, decisions, meaning) if cards is not None else None
 
 
-def build(task_dir, status, diff_hash=None, head=None, rests=None):
+def build(task_dir, status, diff_hash=None, head=None, rests=None, asks=None):
     """The card's record:{behaviours, decisions, evidence, summary: {decisions, open, behaviours, proven, stale,
-    threatened, conflicts}}. `status` is what `flow status --json` computes for the task; `diff_hash` and `head` are
-    the code's fingerprint and HEAD commit now, for freshness; `rests` what lib/flowcarry.py `holds` reads to say
-    whether what a piece of evidence rests on changed (bin/flow rests_ctx), for a person's own observation."""
+    threatened, conflicts}, page}. `status` is what `flow status --json` computes for the task; `diff_hash` and `head`
+    are the code's fingerprint and HEAD commit now, for freshness; `rests` what lib/flowcarry.py `holds` reads to say
+    whether what a piece of evidence rests on changed (bin/flow rests_ctx), for a person's own observation. `page` is
+    the evidence page (lib/flowpage.py); `asks`, when a dict, gathers the words it still lacks for the caption pass."""
     task_dir = Path(task_dir)
     status = status or {}
     walk = walkthrough_data(task_dir)
@@ -1951,6 +1969,15 @@ def build(task_dir, status, diff_hash=None, head=None, rests=None):
     choices = choice_standing(walk, decisions, flowmeaning.cache(task_dir / "marks"))
     if choices is not None:
         record["choices"] = choices
+    # The evidence page, from what was seen running (app/docs/shapes-page.md). A page that cannot be built leaves the
+    # rest of the record standing: the app shows the old view without it.
+    import flowpage
+    try:
+        record["page"] = flowpage.build(task_dir, status, walk, behaviours, evidence, decisions, asks)
+    except Exception as e:  # noqa: BLE001 - the page is a view over the record, never a reason to lose it
+        import sys
+        print("note: the evidence page was not built: %r" % e, file=sys.stderr)
+        record["page"] = None
     return record
 
 
@@ -2321,6 +2348,15 @@ def card_media(task_dir, record):
         poster = [str(Path(video).with_suffix(".jpg"))] if video else []
         for p in (media.get("screenshots") or []) + ([video] if video else []) + poster:
             if isinstance(p, str) and p not in found and (Path(task_dir) / p).is_file():
+                found.append(p)
+    # The evidence page's pictures and recordings, so a finished card's page keeps them.
+    page = record.get("page") if isinstance(record.get("page"), dict) else {}
+    for o in (page.get("observations") or {}).values():
+        video = o.get("video") if isinstance(o.get("video"), str) else None
+        for p in [f.get("src") for f in o.get("frames") or []] + ([video, str(Path(video).with_suffix(".jpg"))]
+                                                                   if video else []):
+            if isinstance(p, str) and p not in found and not Path(p).is_absolute() and ".." not in Path(p).parts \
+                    and (Path(task_dir) / p).is_file():
                 found.append(p)
     return found
 
