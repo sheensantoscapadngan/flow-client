@@ -244,7 +244,10 @@ by itself when that ends. A decision, a mark or an answer is written at once, wh
 - `flow record --attention [--json]`: the card's decisions by what needs you (app/docs/shapes-decisions.md): what
   needs you, what is worth a second look and why, the rest in one line, the notes about the work, and the faults the
   Behaviour page does not show. Built from the card's files on every status read, no model. `flow record --keep ID`
-  keeps a choice made without you as it is (Keep it, Fine as is): it leaves Worth a second look until it changes.
+  keeps a choice made without you as it is (Keep it, Fine as is): it leaves Worth a second look until it changes. A
+  fault the walkthrough read in the code that no test showed is its own item to answer (`fault:<id>`), on the
+  Decisions tab: Raise it or Drop it on a build (Raise it makes a pending fix), Comment on it or Drop it on a review
+  (Comment on it drafts a comment). The answer is a recorded decision on the subject `fault:<id>`.
 - `flow record --page [--json]`: the evidence page of the Behaviour tab (app/docs/shapes-page.md): what was seen
   working, what doesn't work (with the findings folded into each problem), what was never seen running, and the
   checks on existing behaviour. Built from the card's files on every status read, no model.

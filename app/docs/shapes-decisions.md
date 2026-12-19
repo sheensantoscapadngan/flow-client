@@ -64,7 +64,8 @@ record.attention = {v: 1,
   rest: {count, unseen, ids: [decision ids]},   // R: one line for every other current choice and answer
   notes: [decision ids],
   faults: [{id, fault_of: finding key | broken row key | "raise:RP1" | null}],
-  off_page: [{key: "fault:<item id>", item, title, refs: ["path:line"], fault_of: finding key | "raise:RP1" | null}],
+  off_page: [{key: "fault:<item id>", item, title, detail: text | null, refs: ["path:line"],
+              fault_of: finding key | "raise:RP1" | null}],
   from: {verdicts: hash | null, pairs: hash | null}}
 
 look: {id: decision id,
@@ -90,6 +91,12 @@ sets `needs` from the open list and drops from `look` every key in it (a conflic
 finding the fix loop set aside that the person must still decide, or a conflict with its stop, is never also W. A
 record read without a status (`flow record --attention` reads the status) keeps W2 and W3' as below.
 
+The app keeps the same rule. A conflict the open list holds (kind `conflict`, `decision` its lead) is shown once, as a
+conflict row under Needs your answer, never also under Worth a second look; with no open list (the demo, an older
+engine) a `look` conflict goes there too. Each answer row (an open decision, a conflict, a fault, a stake choice) is
+one in the tab's count, so the count is the rows shown (`app/src/shared/open.ts` `tabCount`: conflict items count once
+per decision).
+
 ### W, Worth a second look, in this order (one reason each)
 
 | `why` | Rule |
@@ -105,13 +112,13 @@ The person's own answers (`user`, `claude-recommended`, `reviewer`) are never in
 ### R, the one line
 
 `{count, unseen, ids}`: every other current `choice` and `answer` (folded members are in their lead's `also`, not
-here). `unseen` counts those whose `followed.state` is `unchecked` or `stale`, so a decision nothing showed never
+here), except one a Doesn't work row goes against (`row.against`): that one is on its row only. `unseen` counts those whose `followed.state` is `unchecked` or `stale`, so a decision nothing showed never
 counts as fine.
 
 ### Faults left off the Behaviour page
 
 A walkthrough item marked `fault` that no failure showed (`flowpage` leaves it off the page) is in `off_page`
-(`{key: "fault:<item id>", item, title, refs, fault_of}`), with the finding, Doesn't work row or point worth raising
+(`{key: "fault:<item id>", item, title, detail, refs, fault_of}`), with the finding, Doesn't work row or point worth raising
 at its place (`fault_of`), else `null`. A choice is a fault (`role: fault`, listed in `faults: [{id, fault_of}]`) when
 its row says `fault`, when its code is a few lines (`flowcarry.CHOICE_LINES`) from a confirmed finding or a failure's
 cause, or when it is only about faults; its `fault_of` is the nearest of those places. "At its place" is that near
@@ -119,8 +126,11 @@ rule, never a whole changed function, so a real choice beside a fault stays a ch
 - `fault_of` a finding: decided with that finding;
 - `fault_of` a point worth raising: that point is asked (it needs the person, as one with a stake does);
 - `null`: the open list gets an item of its own, kind `fault`, key `fault:<item id>`, on the Decisions tab, with
-  `ask: "decision"` (a build: Raise it or Drop it) or `ask: "finding"` (a review: Comment on it or Drop it). It needs
-  the person and holds no gate.
+  `ask: "decision"` (a build: Raise it or Drop it) or `ask: "finding"` (a review: Comment on it or Drop it), and the
+  entry's `detail` and `refs`. It needs the person and holds no gate. `detail` says what goes wrong: for a choice that
+  is a fault, "The code does this instead of <the answer it set aside>."; `null` for a walkthrough item, which the app
+  shows as read in the code and not shown by a test yet. The app shows it as a fault row under Needs your answer
+  (`FaultRow`), with its place in the code.
 
 The answer is recorded like a walkthrough point's: POST /api/decisions (intent `record.decision`, `flow record
 --add-decision`) with
@@ -132,6 +142,10 @@ subject: "fault:<item id>"}`. Then:
   `sync_fault_comments`), drafted and posted with the review's other comments (`flow comments`);
 - Drop it is answered and nothing more; a later answer under the same subject replaces it (and takes back a fix or
   comment not made or posted yet).
+
+The row leaves at once (the intent's overlay, `withFaultAnswered`): the item is gone from the open list, the count
+drops by one, and the answer is in the rest. `flow`'s answered-once check (`answered_decisions`) skips `Fault: `
+answers, as it does `Risk: ` and `Raise: `: they answer a fault, not a question a later plan asks again.
 
 A point a fault is at, and a `fault:` key with no answer under it, are in `needs`.
 
@@ -146,13 +160,14 @@ observation). They are also in the row's `decisions`. ItemPane leads with them (
 ## Leaving W: Keep it, Fine as is
 
 POST /api/decisions/keep `{task, id, key?}` (API level 25; intent kind `decision.keep`, records only, through the
-card's owner like every other action), `flow record --keep ID [--key KEY]`:
+card's owner like every other action; the row leaves at once through the intent's overlay, `withKept`), `flow record --keep ID [--key KEY]`:
 `flowrecord.keep_choice` stores `{id, key: decision_key(d), at}` in `record.json` `accepted`. The decision then has
 `accepted` and leaves W while what it says is unchanged; a rewritten choice is judged and shown again. `key`, when
 given, must be the decision's current key (a stale click is refused, 400). The answer is `{id, key, at}`.
 
 Change it (a build) is Change what it does (`after_build`, POST /api/decisions). Comment on it (a review) is the
-walkthrough item's draft comment.
+walkthrough item's draft comment; once it is drafted, the choice is kept the same way (`decision.keep`), so it leaves
+W: the comment is the person's answer. Nothing more is stored: the comment itself is in the review's findings.
 
 ## The model's one judgement: the second-look pass
 

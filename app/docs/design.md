@@ -2055,7 +2055,16 @@ screen. Where it conflicts with an earlier section, it wins.
     alone, without faults, folding or the second look's verdicts (`derived`: a little noisier, never wrong-placed).
     Three parts, in this order:
     1. **Needs your answer**: the open list as before (open decisions, the walkthrough's risks and points, the
-       findings to decide, the comments on the PR). The tab's amber count is the open list's, unchanged.
+       findings to decide, the comments on the PR), plus two kinds of row:
+       - **A conflict**, shown only here (its Settle it / Keep both in place), never also under Worth a second look.
+       - **A fault no test showed** (open item `fault:<id>`, record/FaultRow.tsx): its plain title, what goes wrong,
+         that it was read in the code and no test has shown it yet, and its place in the code (opens beside the view).
+         **Raise it / Drop it** on a build, **Comment on it / Drop it** on a review, recorded as a decision
+         (`record.decision`, question "Fault: <title>", subject `fault:<id>`): Raise it makes a pending fix, Comment
+         on it a draft comment. The row leaves at the click (the shared click mechanism), and a failure puts it back
+         with Try again.
+       The tab's amber count is the open list's, and it equals the rows shown: a conflict counts once however many
+       decisions it holds; with no open list (the demo) the count adds the record's faults and conflicts.
     2. **Worth a second look · N**: a made choice, shown again for exactly one reason, said on its one chip:
        **Not followed** (W1: a test showed something else, resting on what the decision itself said would show),
        **Conflicts with another decision** (W2, settled in place as before), **Flow chose this** / **The author chose
@@ -2065,17 +2074,18 @@ screen. Where it conflicts with an earlier section, it wins.
        person's words, and **Applies to:** the Behaviour row it is about (its pane opens), else its code (beside the
        view, with "Why it's like this"), else How it's built.
        - **Keep it / Change it** on a build; **Comment on it / Fine as is** on a review. Keep it and Fine as is show
-         their result at the click: the shared click mechanism (renderer/src/intent.ts) lays `accepted` on the
-         decision, the row moves into the record in the same frame, and POST /api/decisions/keep keeps it in the
-         background (`NEEDS_API.keepChoice`, API level 25; an older Flow's rows offer only Change it or Comment on
-         it). A failure puts it back, saying why, with Try again. A choice rewritten since it was kept is judged and
-         shown again. Change it records what holds now in its place; Comment on it raises it as a finding about the
-         walkthrough's item.
+         their result at the click: the shared click mechanism (renderer/src/intent.ts, intent kind `decision.keep`)
+         lays `accepted` on the decision, the row moves into the record in the same frame, and POST
+         /api/decisions/keep keeps it in the background (`NEEDS_API.keepChoice`, API level 25, which the demo
+         reports; an older Flow's rows offer only Change it or Comment on it). A failure puts it back, saying why,
+         with Try again. A choice rewritten since it was kept is judged and shown again. Change it records what holds
+         now in its place; Comment on it raises it as a finding about the walkthrough's item, and once the comment is
+         drafted the choice is kept the same way: the comment is the answer, so it leaves Worth a second look.
        - The person's own answers are never here unless the change does not follow them or they conflict.
        - A row keeps "Changed since you looked" (`d:<id>`, as page rows keep `p:<key>`): looking is opening its
          thread, its comment or where it applies; there is no Mark read and no counter.
     3. **One line for the rest**: "9 choices on record · 4 not seen running yet", so a choice nothing has shown never
-       counts as fine. It opens in place to the record: a search box (every word, in what was asked, chosen, why, who
+       counts as fine. A choice a Doesn't work row goes against is on that row only, never in this line. It opens in place to the record: a search box (every word, in what was asked, chosen, why, who
        chose it, and what was folded into it; searchRecord's matching) and filters **All**, **Flow's**, **Yours**,
        **Not seen yet**, **Notes**; compact rows, newest first, each with who chose it and its status.
     - **Not here at all**: a finding's own call (triage, the fix rounds, a follow-up, the plan's review: it is on its
