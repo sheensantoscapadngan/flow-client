@@ -1988,10 +1988,11 @@ export class FixtureSource implements DataSource {
     // The one it replaces is superseded, as the engine's newest-wins marks it (lib/flowrecord.py build_decisions).
     for (const e of c.recorded.decisions) if (d.supersedes && e.id === d.supersedes) Object.assign(e, { superseded_by: decision.id, status: 'superseded' })
     c.recorded.decisions.push(decision)
-    // A risk answered Fix it first is a fix to make, and answered otherwise is not (bin/flow sync_risk_fixes).
-    if (c.kind === 'build' && d.question.startsWith('Risk: ')) {
+    // A risk answered Fix it first, or a fault Raise it, is a fix to make, and answered otherwise is not (bin/flow
+    // sync_risk_fixes, FIX_ANSWERS).
+    if (c.kind === 'build' && /^(Risk|Fault): /.test(d.question)) {
       const risk = d.subject ?? d.question
-      const fix = d.chosen === 'Fix it first'
+      const fix = d.chosen === (d.question.startsWith('Fault: ') ? 'Raise it' : 'Fix it first')
       c.riskFixes = [...(c.riskFixes ?? []).filter((r) => r !== risk), ...(fix ? [risk] : [])]
       if (fix) return { recorded: true, decision: { ...decision, fix: 'pending' } }
     }

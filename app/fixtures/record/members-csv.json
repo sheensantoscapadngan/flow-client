@@ -919,12 +919,25 @@
   "notes": [],
   "faults": [],
   "needs": [
-   "plan:Q5"
+   "plan:Q5",
+   "fault:R6"
   ],
   "from": {
    "verdicts": "b7e2d41",
    "built": "2026-12-12T12:05:00"
-  }
+  },
+  "off_page": [
+   {
+    "key": "fault:R6",
+    "item": "R6",
+    "title": "A team with no members gets a file with no header row",
+    "detail": null,
+    "refs": [
+     "app/members/export.js:41"
+    ],
+    "fault_of": null
+   }
+  ]
  },
  "evidence": [
   {
