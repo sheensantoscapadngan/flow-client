@@ -351,27 +351,28 @@ def pages_test():
     finally:
         os.environ.pop("FLOW_WORK_DIR", None)
     for name, files in (("review-old", ["test-report.html"]), ("review-new", ["walkthrough.html", "test-report.html"]),
-                        ("plan-only", ["plan.md"])):
+                        ("plan-only", ["plan.md"]), ("page-only", ["walkthrough.html"])):
         d = TMP / "work" / name
         d.mkdir(parents=True, exist_ok=True)
         for f in files:
             (d / f).write_text("x")
     os.utime(str(TMP / "work" / "review-old" / "test-report.html"), (1, 1))
     tasks = flow.page_tasks()
-    check([x["name"] for x in tasks] == ["review-new", "review-old"] and tasks[0]["pages"][0] == "walkthrough.html",
-          "the tasks with a page are listed newest first, the walkthrough before the test report")
+    check([x["name"] for x in tasks] == ["review-new", "review-old"] and tasks[0]["pages"] == ["test-report.html"],
+          "the tasks with a test report are listed newest first; a walkthrough page an older Flow left is not a page")
     pick = flow.pick_page_task
     check(pick(tasks, "old")[0]["name"] == "review-old" and pick(tasks, "review")[0] is None
           and len(pick(tasks, "review")[1]) == 2 and pick(tasks, None)[0] is None and pick(tasks, "nope")[1] == [],
           "a task is picked by part of its name only when that names one task")
-    listed = [{"name": "review-a", "path": "/w/review-a", "pages": ["walkthrough.html"], "modified": 2},
-              {"name": "../..", "path": "/w", "pages": ["walkthrough.html"], "modified": 1},
+    listed = [{"name": "review-a", "path": "/w/review-a", "pages": ["walkthrough.html", "test-report.html"], "modified": 2},
+              {"name": "../..", "path": "/w", "pages": ["test-report.html"], "modified": 1},
               {"name": "x/../../y", "path": "/w", "pages": ["test-report.html"], "modified": 1},
               {"name": "review-b", "path": "/w/review-b", "pages": ["test-shots/Evil.app", "/Applications/X.app",
                                                                     "test-report.html"], "modified": "soon"},
               {"name": "review-c", "path": "/w/review-c", "pages": ["../../x.html"], "modified": 1}, "junk"]
     kept = flow.remote_page_tasks(listed)
-    check([x["name"] for x in kept] == ["review-a", "review-b"] and kept[1]["pages"] == ["test-report.html"]
+    check([x["name"] for x in kept] == ["review-a", "review-b"] and kept[0]["pages"] == ["test-report.html"]
+          and kept[1]["pages"] == ["test-report.html"]
           and kept[1]["modified"] == 0 and flow.remote_page_tasks({"name": "x"}) == [],
           "another machine's task list keeps only plain task names and flow's own pages, so nothing it answers "
           "points the copy outside the pages folder or opens another file")
@@ -388,6 +389,7 @@ def home_test():
     (task / "state.json").write_text(json.dumps({"kind": "review", "worktree": "/wt/a", "review": {"pr": {"title": "Fix it"}},
                                                  "stages": {"test": {"status": "done", "failed": ["T2"]}}}))
     (task / "walkthrough.html").write_text("<p>page</p>")
+    (task / "test-report.html").write_text("<p>report</p>")
     (task / "test-videos" / "T1.mp4").write_bytes(b"0123456789")
     (task / "logs" / "run.log").write_text("secret")
     (work / "notes.html").write_text("not a task")
@@ -413,7 +415,8 @@ def home_test():
           and groups[1]["tasks"][0]["running"] == "test" and groups[1]["tasks"][0]["videos"] == 1,
           "worktrees list their slot and tasks, the ones with a running app first")
     page = flowhome.render({"host": "box", "generated": "now", "shared": [], "groups": groups})
-    check("http://slot1.localhost:8201" in page and 'href="tasks/review-x/walkthrough.html"' in page
+    check("http://slot1.localhost:8201" in page and 'href="tasks/review-x/test-report.html"' in page
+          and 'href="tasks/review-x/walkthrough.html"' not in page
           and "failing: T2" in page and "running: test" in page,
           "the page links each slot and each task's pages (relative, so a key in the path carries over), with its test "
           "result and session")
@@ -498,7 +501,7 @@ HOSTILE = ('<img src=x onerror="document.body.dataset.pwned=1"><a href="javascri
 
 
 def page_sanitizer_test():
-    print("== pages: what agents and other people wrote cannot run in a walkthrough, follow-up or test report")
+    print("== pages: what agents and other people wrote cannot run in a follow-up or test report")
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
     import re
     import flowapi
@@ -509,13 +512,6 @@ def page_sanitizer_test():
     flow = load_flow()
     bad_link = "javascript:document.body.dataset.pwned=10"
     pages = {
-        "walkthrough.html": {
-            "title": "T", "subtitle": "S", "url": bad_link, "generated": "now", "overview": HOSTILE, "files": [],
-            "chapters": [{"id": "G1", "title": "Area", "md": HOSTILE}], "sections": [{"id": "risks", "title": "Risks",
-                                                                                     "md": HOSTILE}],
-            "tests": [{"id": "T1", "name": "n", "result": "pass", "screenshots": [bad_link, "shots/ok.png"],
-                       "video": bad_link}],
-            "reviews": {"summary": "s", "href": bad_link}},
         "followup.html": {
             "title": "T", "url": bad_link, "generated": "now", "round": 1, "chapters": [], "sections": [], "files": [],
             "pages": [], "reviewSince": "", "other": [{"summary": HOSTILE}],
@@ -563,23 +559,6 @@ def page_sanitizer_test():
                   and '<th align="left">' in main and 'href="https://github.com/o/r"' in main and 'href="#G1"' in main
                   and 'type="checkbox"' in main,
                   "%s keeps the Markdown's details, tables, images, links, anchors and task boxes" % name)
-        if name == "walkthrough.html":
-            check('<div class="mermaid">graph TD' in main, "a diagram block still becomes a diagram")
-    # The walkthrough as Flow writes it, with its own libraries and no network: its Markdown, code and diagram render.
-    page = TMP / "pages" / "real-walkthrough.html"
-    page.write_text(flow.page_template("walkthrough.html", "T", {
-        "title": "T", "subtitle": "S", "generated": "now", "files": [], "sections": [], "chapters": [],
-        "overview": "Some **bold** text.\n\n```js\nconst answer = 42\n```\n\n```mermaid\ngraph TD\n  Ask-->Answer\n```"}))
-    r = subprocess.run([exe, "--headless=new", "--disable-gpu", "--no-first-run", "--use-mock-keychain",
-                        "--user-data-dir=%s" % (TMP / "pages-chrome"), "--host-resolver-rules=MAP * ~NOTFOUND",
-                        "--virtual-time-budget=5000", "--dump-dom", page.as_uri()], capture_output=True, text=True,
-                       timeout=120)
-    main = re.search(r'<main id="main">([\s\S]*)</main>', r.stdout)
-    main = main.group(1) if main else ""
-    check("<strong>bold</strong>" in main and 'class="hljs-keyword"' in main
-          and re.search(r'class="mermaid"[^>]*>\s*<svg', main) and "Answer" in main,
-          "the walkthrough renders its Markdown, code and diagram with no network%s"
-          % ("" if "<svg" in main else ": " + (main or r.stderr)[-300:]))
 
 
 def home_token_test():
@@ -817,7 +796,7 @@ def claude_models_test():
           "a linked repo's @name does not change the entry")
     check(args("review-bugs") == [], "a stage with no entry keeps the default model")
     flow.CONFIG.pop("claude_models")
-    check(args("doc-overview") == [], "no claude_models passes no flags")
+    check(args("doc-flows") == [], "no claude_models passes no flags")
 
 
 def rework_test():
@@ -1017,16 +996,53 @@ def doc_budget_test():
           "diagrams and Details blocks don't count against a part's budget")
     data = "### 1. Waiting\n\nshort.\n\n### 6. Data\n\n" + "column " * 900 + "\n\n### 7. Decisions\n\nshort.\n"
     check(flow.doc_over_budget("flows", data) is None, "Under the hood's Data subsection is exempt from the budget")
-    table = ("### What this change does\n\n- **Problem:** short.\n\n### What each input gets\n\n| Input | Before | Now |\n"
-             "|---|---|---|\n" + "| %s | %s | %s |\n" % ("word " * 40, "word " * 40, "word " * 40) * 8)
-    check(flow.doc_over_budget("overview", table) is None, "the overview's What each input gets table is exempt from the budget")
-    heavy = "### What this change does\n\n" + "".join("- **P%d:** %s\n" % (i, "word " * 60) for i in range(6))
-    why = flow.doc_over_budget("overview", heavy) or ""
-    check("visible words" in why and "6 bullets and the limit is 4" in why,
-          "an overview over its words and bullets is sent back with both numbers")
-    check(flow.doc_over_budget("testing", "word " * 2000) is None and flow.doc_over_budget("G3", "word " * 280) is None
-          and flow.doc_over_budget("G3", "word " * 400),
-          "manual tests have no budget, and chapters get 20 percent of slack over 250 words")
+    why = flow.doc_over_budget("risk", "word " * 400) or ""
+    check("400 visible words" in why and "250" in why, "a part over its budget is sent back with both numbers (%r)" % why)
+    check(all(flow.doc_over_budget(k, "word " * 2000) is None for k in ("surface", "rules", "underneath", "feel"))
+          and flow.doc_over_budget("G3", "word " * 280) is None and flow.doc_over_budget("G3", "word " * 400),
+          "a part that is its JSON block alone has no budget, and chapters get 20 percent of slack over 250 words")
+
+
+def walkthrough_keys_test():
+    """Every field the walkthrough skill asks a part's writer for is read by something in Flow (the engine, its
+    libraries or the app): a field nothing reads costs model tokens and has to be kept true for nothing. The parts
+    and fields Flow stopped reading in 0.5.3 are not asked for."""
+    print("== walkthrough: the skill asks only for what Flow reads")
+    import glob
+    import re
+    root = os.path.dirname(HERE)
+    skill = open(os.path.join(root, "skills", "walkthrough-doc", "SKILL.md")).read()
+    asked = {}
+    for block in re.findall(r"```json\n(.*?)\n```", skill, re.S):
+        try:
+            d = json.loads(block)
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or "part" not in d:
+            continue
+        keys = asked.setdefault(d["part"], set())
+        for k, v in d.items():
+            keys.add(k)
+            for x in v if isinstance(v, list) else [v] if isinstance(v, dict) else []:
+                keys.update(x if isinstance(x, dict) else {})
+    readers = [os.path.join(root, "bin", "flow")] + glob.glob(os.path.join(root, "lib", "*.py")) + [
+        f for f in glob.glob(os.path.join(root, "app", "src", "**", "*.ts*"), recursive=True) if ".test." not in f]
+    text = "\n".join(open(f).read() for f in readers)
+    unread = {part: sorted(k for k in keys if k != "part" and not re.search(
+        r"""["']%s["']|\.%s\b""" % (re.escape(k), re.escape(k)), text)) for part, keys in asked.items()}
+    check({"surface", "flows", "rules", "underneath", "feel", "risk", "raise"} <= set(asked)
+          and not any(unread.values()), "every field a part's block asks for is read (%r)" % unread)
+    gone = {"rules": {"summary", "permissions", "states"}, "feel": {"summary", "waits"}}
+    check(not any(asked.get(part, set()) & keys for part, keys in gone.items())
+          and not re.search(r"^## (Overview|Manual tests|Illustrations)$", skill, re.M)
+          and not {"overview", "testing", "illustrations"} & set(asked),
+          "the parts and fields nothing reads are not asked for: no overview, manual tests or screenshot placements, "
+          "no Rules summary, permissions table or state list, no Feel summary or waits")
+    flow = load_flow()
+    check(set(flow.DOC_PART_SKILL) == set(flow.DOC_SECTION_KEYS)
+          and all(re.search(r"^## %s$" % re.escape(name), skill, re.M) for name in
+                  list(flow.DOC_PART_SKILL.values()) + ["Chapter", "Outline", "Check", "Revision", "Trim", "Refresh"]),
+          "every part Flow writes has its section in the skill, and Flow writes no other part")
 
 
 def doc_part_failure_test():
@@ -1073,7 +1089,7 @@ def doc_part_failure_test():
         b = builder("doc-collect")
         b.build()
         written = sorted(p.stem for p in b.dir.glob("*.md"))
-        expected = sorted(["overview", "testing", "G1", "G2"] + [k for k, _ in flow.DOC_SECTIONS
+        expected = sorted(["G1", "G2"] + [k for k, _ in flow.DOC_SECTIONS
                                                                  if k not in flow.DOC_AFTER_TEST])
         check(written == expected, "every part was collected though saving one of them failed: %s" % written)
         check(not list(b.dir.glob("*.tmp")), "no part is left as <part>.md.<pid>.tmp")
@@ -1312,13 +1328,13 @@ def writing_pointer_test():
     skills = TMP / "skills"
     for name in ("walkthrough-doc", "confirm-findings"):
         (skills / name).mkdir(parents=True, exist_ok=True)
-    body = "# Walkthrough\n\nIntro.\n\n## How to write it\n\nShort.\n\n## Outline\n\nPlan.\n\n## Overview\n\nLead.\n"
+    body = "# Walkthrough\n\nIntro.\n\n## How to write it\n\nShort.\n\n## Outline\n\nPlan.\n\n## Rules\n\nLead.\n"
     pointer = ("**Writing:** write every part by flow's writing rules: `writing-rules.md` in the `skills` folder "
                "above this skill's folder.\n\n")
     real = flow.SKILLS
     flow.SKILLS = skills
     try:
-        sig = lambda text: ((skills / "walkthrough-doc" / "SKILL.md").write_text(text), flow.doc_skill_sig("overview"))[1]
+        sig = lambda text: ((skills / "walkthrough-doc" / "SKILL.md").write_text(text), flow.doc_skill_sig("rules"))[1]
         bare, pointed = sig(body), sig(body.replace("## How to write it\n\n", "## How to write it\n\n" + pointer))
         check(bare == pointed and sig(body.replace("Short.", "Shorter.")) != bare,
               "a walkthrough part's skill signature ignores the pointer, and still sees a real change")
@@ -1681,17 +1697,17 @@ def decision_skills_test():
     read = lambda name: (ROOT / "skills" / name / "SKILL.md").read_text()
     section = lambda text, head: text.split("\n## %s\n" % head, 1)[-1].split("\n## ", 1)[0]
     flows = section(read("walkthrough-doc"), "How it works")
-    check("A row is a choice between two answers that would both work" in flows and "it is a fault" in flows
+    check("A choice is between two answers that would both work" in flows and "it is a fault" in flows
           and "`fault: true`" in flows and "never as a choice" in flows,
-          "the walkthrough's Decisions rows are choices between two working answers; wrong code is a fault on its "
-          "journey, never a row")
-    check('"settles": "<id>"' in flows and '"against": "<id>"' in flows and "never by its id" in flows
+          "the walkthrough's design choices are between two working answers; wrong code is a fault on its "
+          "journey, never a choice")
+    check('"settles": "<id>"' in flows and '"against": "<id>"' in flows and "its words never name the id" in flows
           and "`expect`" in flows and "could tell which answer was taken" in flows
           and '"settles": "plan:Q1"' in flows,
-          "a row that restates the person's answer links it (settles, or against when the code goes the other way), "
+          "a choice that restates the person's answer links it (settles, or against when the code goes the other way), "
           "and gets expect only when someone could see which answer was taken")
     check("a fault, not a choice" in section(read("walkthrough-doc"), "Check"),
-          "Codex's check flags a Decisions row that is a fault")
+          "Codex's check flags a design choice that is a fault")
     plan = section(read("plan-task"), "5. Open decisions")
     check("both answers would work" in plan and "kept as a note about the work" in plan,
           "a plan question is answerable either way; a process question's answer is a note")
@@ -1776,7 +1792,7 @@ def answered_decisions_test():
     check('plan:Q1 "Should the order search run on the server or in the browser?": On the server' in said
           and "`settles`" in said and "`against`" in said,
           "each is said with its question and answer, and the writer is told to link it")
-    check(all(flow.answered_decisions(t, k) == "" for k in ("overview", "rules", "risk", "raise", "G1")),
+    check(all(flow.answered_decisions(t, k) == "" for k in ("surface", "rules", "risk", "raise", "G1")),
           "only How it works is given them")
     check("answered_decisions(self.t, key)" in inspect.getsource(flow.DocBuilder.build)
           and "answered_decisions(t, key)" in inspect.getsource(flow.prepare_refresh),
@@ -2049,7 +2065,7 @@ def run_out(fn):
 
 
 try:
-    for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, no_ids_test, stop_labels_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
+    for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, no_ids_test, stop_labels_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test, walkthrough_keys_test,
               doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test, finding_thread_buttons_test, decision_skills_test, answered_decisions_test):
         t()
 finally:

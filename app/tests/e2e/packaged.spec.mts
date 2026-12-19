@@ -72,7 +72,7 @@ test('the packaged app carries Flow, copies it out on launch, and its doctor run
   // What the engine needs, and nothing it does not: no tests, no app.
   expect(readdirSync(bundle).sort()).toEqual(['.bundled', 'bin', 'browser', 'config.defaults.json', 'config.example.json', 'hooks', 'install.sh', 'lib', 'scripts', 'shared', 'skills'])
   // The libraries its pages carry inside them, so a page fetches nothing (bin/flow page_template).
-  for (const lib of ['marked.min.js', 'highlight.min.js', 'mermaid.min.js']) expect(existsSync(join(bundle, 'shared', 'vendor', lib))).toBe(true)
+  expect(existsSync(join(bundle, 'shared', 'vendor', 'marked.min.js'))).toBe(true)
 
   const dir = mkdtempSync(join(tmpdir(), 'flow-app-packaged-'))
   const home = join(dir, 'home')

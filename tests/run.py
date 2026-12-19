@@ -182,7 +182,8 @@ def build_tests():
           "every review ran, including integration, and the writing review was skipped for a code-only change")
     check("found by pattern; a hint, not a complete list" in open(e.count + "/integration-prompt").read(),
           "the integration review gets the pattern matches as a hint, not as its trigger")
-    check("ready for you" in out and "walkthrough.html" in out, "run ends ready for you, naming the walkthrough page")
+    check("ready for you" in out and "Read it in the Flow app (Behaviour, How it's built)" in out
+          and "walkthrough.html" not in out, "run ends ready for you, saying where to read the walkthrough")
     logs = os.path.join(e.work, "TEST-1", "logs")
     heads = {f.split("-2")[0]: open(os.path.join(logs, f)).readline() for f in os.listdir(logs) if f.endswith(".log")}
     check("--dangerously-skip-permissions" in heads.get("review-bugs", "") and "dontAsk" not in heads["review-bugs"]
@@ -3017,15 +3018,11 @@ def e2e_test():
     findings = open(e.work + "/review-feature/findings.md").read()
     check(e.n("test") == 1 and "TEST-2 (high): T2 empty fails end to end" in findings and "returned NaN" in findings,
           "flow review reuses a current pass, and its failing scenarios are findings")
-    page = open(e.work + "/review-feature/walkthrough.html").read()
-    data = json.loads(re.search(r'id="doc-data">(.*?)</script>', page, re.S).group(1))
-    check(e.n("doc-illustrate") == 1
-          and "Chapter G1 explains `calc.js:1`.\n\n![What to notice.](test-shots/T1-1-end.png)" in data["chapters"][0]["md"]
-          and "escape" not in data["chapters"][0]["md"] and data["tests"][0]["screenshots"] == ["test-shots/T1-1-end.png"],
-          "once the parts are written, one agent places the test pass's screenshots in them, and the test table keeps only shots taken")
+    data = json.load(open(e.work + "/review-feature/walkthrough.json"))
+    check(e.n("doc-gone") == 0 and "![" not in data["chapters"][0]["md"]
+          and data["tests"][0]["screenshots"] == ["test-shots/T1-1-end.png"],
+          "the walkthrough's tests keep only the screenshots taken, and no agent places them in the parts")
     check(data["tests"][0].get("video") == "test-videos/T1.webm", "the walkthrough gets the test pass's videos")
-    e.flow("doc")
-    check(e.n("doc-illustrate") == 1, "flow doc keeps the placements while the parts and screenshots are unchanged")
     open(e.repo + "/calc.js", "a").write("c\n")
     e.flow("review", "--no-triage")
     check(e.n("test") == 2 and os.path.getmtime(e.count + "/test") >= os.path.getmtime(e.count + "/review-bugs")
@@ -4123,37 +4120,38 @@ def doc_test():
     e.commit("change")
     task = e.work + "/review-feature"
     out = e.flow("review", "--no-triage", "--no-test")
-    page = task + "/walkthrough.html"
-    html = open(page).read() if os.path.exists(page) else ""
-    check("Walkthrough: %s" % page in out and (e.n("doc-outline"), e.n("doc-overview"), e.n("doc-chapter")) == (1, 1, 1),
-          "flow review writes the walkthrough beside the reviews: outline, overview, then each chapter")
-    data = json.loads(re.search(r'id="doc-data">(.*?)</script>', html, re.S).group(1)) if html else {}
-    check(data.get("overview", "").startswith("### What this change does")
-          and data["chapters"][0]["md"].startswith("Chapter G1") and "findings" not in data["chapters"][0] and "SEC-1" not in html
-          and data["story"] == "The story of the change." and "Writing" not in data["story"]
-          and data["linkBase"].startswith("https://github.com/acme/app/blob/"),
-          "the page holds the overview and chapters without the review findings, and links lines to the PR")
-    record = json.load(open(task + "/walkthrough.json")) if os.path.exists(task + "/walkthrough.json") else {}
+    page = task + "/walkthrough.json"
+    data = json.load(open(page)) if os.path.exists(page) else {}
+    check("Walkthrough written: 6 sections and 1 chapter." in out and (e.n("doc-outline"), e.n("doc-chapter")) == (1, 1)
+          and e.n("doc-gone") == 0 and not os.path.exists(task + "/walkthrough.html"),
+          "flow review writes the walkthrough beside the reviews: the outline, then each section and chapter, and no "
+          "page of its own (%r)" % out[-300:])
+    check(data.get("chapters") and data["chapters"][0]["md"].startswith("Chapter G1") and "findings" not in data["chapters"][0]
+          and "SEC-1" not in json.dumps(data) and data["linkBase"].startswith("https://github.com/acme/app/blob/")
+          and not {"story", "overview", "overviewRaw", "overviewCheck", "testing", "testingCheck", "reviews", "versions",
+                   "followupPages", "verify"} & set(data),
+          "walkthrough.json holds the sections and chapters without the review findings, links lines to the PR, and "
+          "none of the parts Flow no longer writes")
     walk = json.loads(e.flow("status", "--json")).get("walkthrough") or {}
-    check(record.get("story") == data.get("story") and record.get("chapters") == data.get("chapters")
-          and record["kind"] == "review" and walk.get("fresh") and walk["diff"] == record["diff"]
-          and walk["html"] == "walkthrough.html",
-          "the same data is written as walkthrough.json, and status says it describes the current code")
+    check(data.get("kind") == "review" and walk.get("fresh") and walk["diff"] == data["diff"] and "html" not in walk,
+          "status says the walkthrough describes the current code, and names no page")
     sections = {c["id"]: c for c in data.get("sections", [])}
     check(list(sections) == ["surface", "flows", "rules", "underneath", "feel", "risk", "raise"] and not sections["feel"]["md"]
           and all(e.n("doc-" + k) == 1 and sections[k]["md"] == "### About %s\n\nThe %s section.\n" % (k, k)
                   and sections[k]["check"] == {"claims": 3, "flagged": 0, "unconfirmed": 0, "disputed": 0}
-                  for k in sections if k != "feel")
-          and data["sections"][0]["title"] == "Contract: what users and clients touch"
-          and data.get("reviews", {}).get("href") == "findings.md" and data["reviews"]["summary"],
-          "the page reads overview, what the user sees, how it works, its rules, what changed underneath, platform risk, then "
-          "worth raising, each checked, and links what the agent reviews found; Feel waits for a test pass")
-    check(e.n("doc-check") == 9 and e.n("doc-revise") == 1 and "--search" in open(e.count + "/doc-check-args").read()
+                  for k in sections if k != "feel"),
+          "the walkthrough has what the user sees, how it works, its rules, what changed underneath, platform risk and "
+          "worth raising, each checked; Feel waits for a test pass")
+    check(e.n("doc-check") == 7 and e.n("doc-revise") == 1 and "--search" in open(e.count + "/doc-check-args").read()
           and "(not confirmed in the code)" in data["chapters"][0]["md"]
           and data["chapters"][0]["check"] == {"claims": 3, "flagged": 1, "unconfirmed": 1, "disputed": 0}
-          and data["overviewCheck"] == {"claims": 3, "flagged": 0, "unconfirmed": 0, "disputed": 0}
-          and data["testing"] == "1. Open the average page and check the number.\n" and "Codex" not in data["chapters"][0]["md"],
-          "Codex checks every part against the code with web search, Claude revises only the part it flags, and only the part between the markers reaches the page")
+          and "Codex" not in data["chapters"][0]["md"],
+          "Codex checks every part against the code with web search, Claude revises only the part it flags, and only "
+          "the part between the markers reaches the walkthrough")
+    shown = e.flow("doc")
+    check("Walkthrough written: 6 sections and 1 chapter." in shown and "never seen running" in shown
+          and not os.path.exists(task + "/walkthrough.html") and (e.n("doc-outline"), e.n("doc-chapter")) == (1, 1),
+          "flow doc on a written walkthrough rebuilds nothing and prints the Behaviour page as text (%r)" % shown[-600:])
     # Another flow writing the same walkthrough (design.md section 43): a second one waits for it, saying so once, and
     # then builds the page, never refusing and never racing it. The stand-in writer ends once the wait has been said.
     def writer_meanwhile(command, *a):
@@ -4180,18 +4178,18 @@ def doc_test():
           and "Press Ctrl+C to cancel." in out and e.n("doc-outline") == 1 and os.path.exists(page),
           "flow doc while another flow writes the same walkthrough waits for it, saying so once, then builds the page "
           "(%d, %r)" % (code, out[-400:]))
-    os.remove(task + "/walkthrough.html")
+    os.remove(page)
     code, out, waited = writer_meanwhile("doc", "review", "--no-triage", "--no-test")
     check(code == 0 and waited and "The walkthrough is already being written; this builds the page once that ends." in out
-          and os.path.exists(task + "/walkthrough.html"),
+          and os.path.exists(page),
           "a review that finds another flow writing its walkthrough waits for it, then builds the page itself "
           "(%d, %r)" % (code, out[-400:]))
-    check((e.n("doc-outline"), e.n("doc-overview"), e.n("doc-chapter")) == (1, 1, 1) and e.n("doc-check") == 9,
+    check((e.n("doc-outline"), e.n("doc-chapter")) == (1, 1) and e.n("doc-check") == 7,
           "a rerun on the same code reuses every part and its check, and only rebuilds the page")
     seen = len(events(e, "review-feature"))
     e.flow("doc", "--force")
-    check((e.n("doc-outline"), e.n("doc-overview"), e.n("doc-chapter")) == (1, 2, 2),
-          "flow doc --force rewrites the overview and chapters but keeps the outline the walk shares")
+    check((e.n("doc-outline"), e.n("doc-surface"), e.n("doc-chapter")) == (1, 2, 2) and e.n("doc-gone") == 0,
+          "flow doc --force rewrites the sections and chapters but keeps the outline the walk shares")
     prog = [x for x in events(e, "review-feature")[seen:] if x["type"] == "progress"]
     check(prog and all(x["command"] == "doc" and x["label"] == "Write the walkthrough" for x in prog)
           and any((x.get("count") or {}).get("unit") == "parts" for x in prog) and prog[-1]["state"] == "done"
@@ -4200,14 +4198,15 @@ def doc_test():
           % [(x["step"], x.get("count"), x["state"]) for x in prog])
     open(e.repo + "/calc.js", "a").write("more\n")
     out = e.flow("doc", env={"FAKE_DOC_FAIL": "1"}, expect=1)
-    check("could not be written" in out and "Walkthrough:" in out and "could not be written" in open(page).read(),
-          "a chapter that fails still leaves a page, marking the gap and saying to rerun")
+    check("could not be written" in out and "Walkthrough written:" in out
+          and "could not be written" in json.load(open(page))["chapters"][0]["md"],
+          "a chapter that fails still leaves a walkthrough, marking the gap and saying to rerun")
     check([x for x in events(e, "review-feature") if x["type"] == "progress"][-1]["state"] == "failed",
           "a walkthrough that could not be written ends its progress failed")
     e.flow("doc")
-    check(e.n("doc-outline") == 1 and "Chapter G1" in open(page).read(),
+    check(e.n("doc-outline") == 1 and "Chapter G1" in open(page).read() and e.n("doc-gone") == 0,
           "the next flow doc writes only what is missing (the outline is the last version's, carried)")
-    check(e.n("doc-on-claude") >= 7, "the walkthrough page's parts are written by Claude, not Codex")
+    check(e.n("doc-on-claude") >= 7, "the walkthrough's parts are written by Claude, not Codex")
     e.commit("more")
     chapters = e.n("doc-chapter")
     e.flow("review", "--no-triage", "--no-test", "--no-doc")
@@ -4248,10 +4247,10 @@ def doc_test():
     e.commit("address review")
     out = e.flow("followup")
     ledger = json.load(open(task + "/followup/ledger.json"))
-    data = json.loads(re.search(r'id="doc-data">(.*?)</script>', open(page).read(), re.S).group(1))
+    data = json.load(open(page))
     fu_page = task + "/followup/round-1.html"
     fu_html = open(fu_page).read() if os.path.exists(fu_page) else ""
-    check("Round 1: 1 new commit" in out and "Follow-up: %s" % fu_page in out and "../walkthrough.html" in fu_html
+    check("Round 1: 1 new commit" in out and "Follow-up: %s" % fu_page in out and "walkthrough.html" not in fu_html
           and [p["status"] for p in ledger["points"]] == ["addressed", "open"] and ledger["points"][0]["body"] == "Draft for D1."
           and ledger["points"][1]["id"] == "SEC-9" and ledger["points"][1]["body"] == "Posted on GitHub, draft long gone."
           and e.n("followup-assess") == 1 and e.n("followup-check") == 1 and "Renamed a helper." in fu_html,
@@ -4268,21 +4267,16 @@ def doc_test():
           and json.load(open(scoped + "/state.json"))["review"]["pr"]["number"] == 7
           and "New findings in this round" in fu_html and json.load(open(task + "/followup/round-1/findings.json")),
           "flow followup also reviews the round's changes, and its findings appear on the round's page")
-    vs = data.get("versions") or []
     applied = json.load(open(task + "/followup/round-1/edits/G1.applied.json"))
     g1 = applied["changes"]
-    check([x["v"] for x in vs] == [1, 2] and vs[1]["round"] == 1 and vs[1]["summaries"]["G1"] == ["Now covers the fix."]
-          and "Chapter G1 explains" in vs[0]["parts"]["G1"] and "now with the fix" not in vs[0]["parts"]["G1"]
+    before = open(task + "/followup/round-1/before/G1.md").read() if os.path.exists(task + "/followup/round-1/before/G1.md") else ""
+    check("Chapter G1 explains" in before and "now with the fix" not in before
           and [c["op"] for c in g1][:1] == ["replace"] and g1[0]["points"] == ["D1"]
-          and "now with the fix" in data["chapters"][0]["raw"] and "Updating G1" not in data["chapters"][0]["raw"]
-          and not vs[1]["summaries"].get("overview"),
-          "each round adds a version: v1 as first written, v2 changed only by the agent's edits, with its summary per part")
+          and "now with the fix" in data["chapters"][0]["raw"] and "Updating G1" not in data["chapters"][0]["raw"],
+          "a round changes a part only by the agent's edits, each with its reason and points, and keeps the part as it was")
     applied = json.load(open(task + "/followup/round-1/edits/G1.applied.json"))
     check(len(applied["failed"]) == 1 and "did not match its text" in out,
           "an edit that matches no text is left out and reported, never guessed")
-    check(data["followupPages"] == [{"round": 1, "href": "followup/round-1.html", "needs": 1}]
-          and "followup/round-${ver.round}.html" in open(page).read(),
-          "the walkthrough links each round's follow-up page, and each change links to the point it answers there")
     rounds_checks(e, task)
     out = e.flow("followup")
     check("No new commits since round 1" in out and e.n("followup-assess") == 1,
@@ -4302,12 +4296,10 @@ def doc_test():
           and os.path.exists(task + "/followup/round-1.html") and os.path.exists(task + "/followup/round-2.html")
           and e.state("review-feature")["review"]["followup"]["round"] == 2,
           "the next push starts round 2 from where round 1 ended")
-    data = json.loads(re.search(r'id="doc-data">(.*?)</script>', open(page).read(), re.S).group(1))
+    data = json.load(open(page))
     new = [c for c in data["chapters"] if c["title"] == "New in follow-up round 2"]
-    vs = data["versions"]
-    check(new and new[0]["files"] == ["extra.js"] and vs[-1]["added"] == [new[0]["id"]] and new[0]["id"] not in vs[1]["parts"]
-          and "Chapter %s" % new[0]["id"] in new[0]["raw"] and [x["v"] for x in vs] == [1, 2, 3],
-          "a file the round added that no chapter covers gets a new chapter in the next version, and every version stays on the page")
+    check(new and new[0]["files"] == ["extra.js"] and "Chapter %s" % new[0]["id"] in new[0]["raw"],
+          "a file the round added that no chapter covers gets a new chapter")
     keys_file, checks_file = e.count + "/doc-update-keys", e.count + "/doc-check-keys"
     open(keys_file, "w").close(); open(checks_file, "w").close()
     out = e.flow("followup", "--force", env={"FAKE_FU_ISSUES": "1"})
@@ -4334,9 +4326,10 @@ def doc_test():
     new_id = [c for c in data["chapters"] if c["title"] == "New in follow-up round 2"][0]["id"]
     check(e.n("doc-surface") == surface_writes + 1 and "surface" not in updated and "flows" in updated and "risk" in updated,
           "a round writes a reading section the last version lacks in full, and updates the others as edits")
-    check("Round 3" in out and "G1" not in updated and new_id in updated and "overview" in updated
-          and not any(c.startswith("G1") for c in checked) and "%s scoped" % new_id in checked,
-          "a round updates and checks only the parts whose files it changed, plus the overview and manual tests")
+    check("Round 3" in out and "G1" not in updated and new_id in updated and "overview" not in updated
+          and "testing" not in updated and not any(c.startswith("G1") for c in checked) and "%s scoped" % new_id in checked
+          and e.n("doc-gone") == 0,
+          "a round updates and checks only the parts whose files it changed, and never a part Flow no longer writes")
     e.git("checkout", "-q", "main")
     open(e.repo + "/mainonly.js", "w").write("someone else's work\n")
     e.git("add", "mainonly.js")
@@ -4372,8 +4365,9 @@ def doc_test():
     b.flow("plan", "TEST-1", env={"FAKE_PLAN_ANSWER": "yes"})
     b.flow("approve")
     out = b.flow("run")
-    check("ready for you" in out and os.path.exists(b.work + "/TEST-1/walkthrough.html"),
-          "flow run writes the walkthrough page by default")
+    check("ready for you" in out and os.path.exists(b.work + "/TEST-1/walkthrough.json")
+          and not os.path.exists(b.work + "/TEST-1/walkthrough.html") and b.n("doc-gone") == 0,
+          "flow run writes the walkthrough by default, and no page of its own")
     status = b.flow("status")
     check("test the change in the app" in status and "flow discuss" in status and "flow finish" in status,
           "after the run, the next step is testing it and discussing, then finish")
@@ -5970,7 +5964,7 @@ def activity_stream_test():
                   and open(os.path.join(logs, f)).readline().startswith(("$ %s/claude" % BIN, "$ %s/codex" % BIN)))
     files = {f: activity_lines(os.path.join(logs, f)) for f in runs}
     labels = {f.rsplit("-", 2)[0] for f in runs}
-    check({"implement", "gate", "review-bugs", "review-security", "doc-overview"} <= labels
+    check({"implement", "gate", "review-bugs", "review-security", "doc-flows"} <= labels
           and all(files[f] and files[f][-1]["kind"] == "done" and activity_sound(files[f]) for f in runs),
           "every agent run of a build has its activity file, ending on Finished (%s)"
           % [(f, [x.get("text") for x in files[f]]) for f in runs if not (files[f] and activity_sound(files[f]))])
@@ -6239,7 +6233,7 @@ def autopilot_test():
         check("plan may be wrong" not in out and e.n("review-impact") >= 1, "the reviews run after the gate is let through")
         check(e.n("finish") == 0 and "ready for you to test" in out and "simplicity gate was let through" in out,
               "approve runs up to ready to test, not into finish, and says the gate was let through")
-        check(not os.path.exists(task + "/walkthrough.html"), "the run skips the walkthrough on your own build by default")
+        check(not os.path.exists(task + "/walkthrough.json"), "the run skips the walkthrough on your own build by default")
         commits = e.git("rev-list", "--count", "HEAD")
         out = e.flow("finish")
         title = open(task + "/pr.md").read().split("\n", 1)[0][2:].strip()
@@ -6486,7 +6480,7 @@ def api_test():
             code, out = api_call(base, token, "/api/tasks/TEST-50/walkthrough")
             data, info = out.get("data") or {}, out.get("walkthrough") or {}
             check(code == 200 and info.get("fresh") and info["json"] == "walkthrough.json" and info["diff"] == data["diff"]
-                  and data["story"] and data["overview"] and [x["id"] for x in data["sections"]] == [
+                  and "overview" not in data and [x["id"] for x in data["sections"]] == [
                       "surface", "flows", "rules", "underneath", "feel", "risk", "raise"]
                   and data["chapters"] and isinstance(data["tests"], list) and data["kind"] == "build",
                   "a run the app starts writes the walkthrough, and its data is served for the Behaviour view")
@@ -7207,8 +7201,7 @@ def review_status_test():
               for c in d["comments"]["drafts"]) and d["comments"]["posted"][0]["url"]
           and d["phase"] == "waiting_on_author", "posted comments carry their review's URL, and the card waits on the author")
     check(d["next"]["state"] == "ready", "a review waiting on the author needs nothing from the person: ready")
-    check(any(p["href"] == "walkthrough.html" for p in d["pages"]) or not os.path.exists(
-        os.path.join(e.work, "review-feature", "walkthrough.html")), "the pages that exist are listed")
+    check(not any(p["href"] == "walkthrough.html" for p in d["pages"]), "the pages listed are the ones Flow still writes")
     port = free_port()
     with machine_settings({"home_port": port}):
         started = json.loads(e.flow("home", "start", "--json").strip().splitlines()[-1])
@@ -13875,7 +13868,7 @@ def no_auto_test_test():
 
 
 def doc_incremental_test():
-    print("== a walkthrough update rewrites only the parts whose files changed, refreshes the overview and risks, and "
+    print("== a walkthrough update rewrites only the parts whose files changed, refreshes the risks, and "
           "Update now writes everything")
     e = Env("doc-incremental")
     e.env.update(FAKE_PR_BRANCH="feature", FAKE_DOC_GROUPS="file")
@@ -13898,8 +13891,8 @@ def doc_incremental_test():
                    latest(task + "/walk-outline", ".md")).read(), re.S)[-1])["groups"])}
     check(sorted(chapters()) == ["About cart.js", "About orders.js"] and os.path.exists(first + "/basis.json"),
           "(two chapters, one per file; the version keeps what each part was written on)")
-    n = {k: e.n(k) for k in ("doc-outline", "doc-chapter", "doc-overview", "doc-risk", "doc-surface", "doc-refresh",
-                             "doc-check")}
+    n = {k: e.n(k) for k in ("doc-outline", "doc-chapter", "doc-risk", "doc-surface", "doc-refresh", "doc-check",
+                             "doc-gone")}
     checks = len(open(e.count + "/doc-check-keys").read().splitlines())
     time.sleep(1.1)
     open(e.repo + "/orders.js", "w").write("a\nB\nc\n")
@@ -13908,24 +13901,22 @@ def doc_incremental_test():
     second = latest(task + "/doc-chapters")
     keys = open(e.count + "/doc-check-keys").read().splitlines()[checks:]
     check(second != first and e.n("doc-outline") == n["doc-outline"] and e.n("doc-chapter") == n["doc-chapter"] + 1
-          and e.n("doc-overview") == n["doc-overview"] and e.n("doc-risk") == n["doc-risk"]
-          and e.n("doc-surface") == n["doc-surface"],
+          and e.n("doc-risk") == n["doc-risk"] and e.n("doc-surface") == n["doc-surface"] and e.n("doc-gone") == 0,
           "one file changed: only its chapter is written again; the outline and every other part are kept (%s)"
           % {k: e.n(k) - v for k, v in n.items()})
     cart = by_file["cart.js"]
     check(open("%s/%s.md" % (second, cart)).read() == open("%s/%s.md" % (first, cart)).read()
           and open(second + "/surface.md").read() == open(first + "/surface.md").read(),
           "the other chapter and the sections read word for word as before")
-    check(e.n("doc-refresh") == n["doc-refresh"] + 2
-          and open(e.count + "/doc-refresh-keys").read().split() == ["overview", "risk"]
-          and "Refreshed for the new commit." in open(second + "/overview.md").read()
+    check(e.n("doc-refresh") == n["doc-refresh"] + 1
+          and open(e.count + "/doc-refresh-keys").read().split() == ["risk"]
           and "Refreshed for the new commit." in open(second + "/risk.md").read(),
-          "the overview and risks get a light refresh for what changed")
-    check(sorted(keys) == sorted([by_file["orders.js"], "overview scoped", "risk scoped"]),
+          "the risks get a light refresh for what changed")
+    check(sorted(keys) == sorted([by_file["orders.js"], "risk scoped"]),
           "Codex checks only what was written or refreshed, the refreshed parts only where they changed (%s)" % keys)
     page = json.load(open(task + "/walkthrough.json"))
     check(len(page["chapters"]) == 2 and json.loads(e.flow("status", "--json"))["walkthrough"]["fresh"]
-          and "Walkthrough:" in out, "the page is whole and describes the code as it is")
+          and "Walkthrough written:" in out, "the walkthrough is whole and describes the code as it is")
     time.sleep(1.1)
     open(e.repo + "/payments.js", "w").write("new\n")
     e.git("add", ".")
@@ -13941,7 +13932,7 @@ def doc_incremental_test():
     chap = e.n("doc-chapter")
     e.flow("doc", "--force")
     check(e.n("doc-outline") == n["doc-outline"] + 1 and e.n("doc-chapter") == chap + 3
-          and e.n("doc-overview") == n["doc-overview"] + 1,
+          and e.n("doc-surface") == n["doc-surface"] + 1 and e.n("doc-gone") == 0,
           "Update now (--force) plans the chapters again and writes every part")
     # A build card, whose new files stay untracked until the PR: a file that is still the same is not a change (git
     # diff against the last version's tree lists it as deleted; bin/flow files_changed_since).
@@ -13967,6 +13958,78 @@ def doc_incremental_test():
     check("??" in untracked and b.n("doc-chapter") == chapters + 1,
           "on a build card with untracked new files, one file's edit rewrites only its chapter (%d written)"
           % (b.n("doc-chapter") - chapters))
+
+
+def doc_old_card_test():
+    print("== an older card's walkthrough, with parts and keys Flow no longer writes, still reads, and only what is "
+          "missing is written")
+    e = Env("doc-old-card")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("a\nb\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("a\nB\n")
+    e.commit("change")
+    task = e.work + "/review-feature"
+    e.flow("review", "--no-triage", "--no-test")
+    flow = flow_module("flow_old_card_test")
+    folder = latest(task + "/doc-chapters")
+    # As an older Flow left it: the overview, the manual tests and the screenshots' placements beside the parts, keys
+    # nothing reads in the blocks, a page of its own, every part written under the skill as it read before the cut,
+    # and one part (Worth raising) missing.
+    open(folder + "/overview.md", "w").write("### In one line\n\n**Headline:** an empty list averages to 0.\n")
+    open(folder + "/testing.md", "w").write("1. Open the average page and check the number.\n")
+    open(folder + "/illustrations.md", "w").write('{"illustrations": []}\n')
+    old_rules = {"part": "rules", "summary": "1 changed", "rules": [
+        {"id": "R1", "kind": "default", "change": "changed", "statement": "The average of no numbers is 0.",
+         "before": "NaN", "after": "0", "evidence": {"scenarios": [], "refs": ["calc.js:1"]}, "criteria": []}],
+        "permissions": {"roles": ["Admin"], "rows": []}, "states": [{"id": "ST1", "thing": "average", "moves": []}]}
+    open(folder + "/rules.md", "w").write("### Who can do what\n\nNothing changes.\n\n```json\n%s\n```\n"
+                                          % json.dumps(old_rules))
+    # It was checked as written, as every part of an older card was.
+    open(folder + "/check/rules.done", "w").write(flow.file_hash(flow.Path(folder + "/rules.md")))
+    for name in ("raise.md", "check/raise.md", "check/raise.done"):
+        os.remove(folder + "/" + name)
+    open(task + "/walkthrough.html", "w").write("<p>an older page</p>")
+    sigs_path = folder + "/" + flow.DOC_SKILL_SIGS
+    sigs = json.load(open(sigs_path))
+    stem = lambda k: k if k in flow.DOC_PART_SKILL else "Chapter"  # noqa: E731
+    sigs = {k: flow.DOC_SIGS_BEFORE_CUT[stem(k)][0][0] for k in sigs if k != "raise"}
+    sigs.update(overview="0000000000000000", testing="0000000000000000")
+    json.dump(sigs, open(sigs_path, "w"))
+    labels = ("doc-outline", "doc-chapter", "doc-surface", "doc-flows", "doc-rules", "doc-underneath", "doc-risk",
+              "doc-raise", "doc-gone", "doc-trim")
+    n = {k: e.n(k) for k in labels}
+    checks = len(open(e.count + "/doc-check-keys").read().splitlines())
+    out = e.flow("doc")
+    wrote = {k: e.n(k) - v for k, v in n.items() if e.n(k) != v}
+    checked = open(e.count + "/doc-check-keys").read().splitlines()[checks:]
+    # While the skill reads as the cut left it, a part written before the cut is current; a later change to its
+    # section rewrites it as usual.
+    stale = [k for k in sigs if k not in flow.DOC_GONE
+             and flow.doc_skill_sig(k) != flow.DOC_SIGS_BEFORE_CUT[stem(k)][1]]
+    expected = {"doc-raise": 1}
+    for k in stale:
+        label = "doc-" + k if k in flow.DOC_PART_SKILL else "doc-chapter"
+        expected[label] = expected.get(label, 0) + 1
+    check(wrote == expected and sorted(checked) == sorted(["raise"] + stale),
+          "the next flow doc writes and checks only the missing part, never the ones Flow no longer writes, and not "
+          "every part because the skill got shorter (%r, %r, %r)" % (wrote, checked, out[-1500:]))
+    data = json.load(open(task + "/walkthrough.json"))
+    rules = next(x for x in data["sections"] if x["id"] == "rules")
+    check("Walkthrough written: 6 sections and 1 chapter." in out and not os.path.exists(task + "/walkthrough.html")
+          and not {"overview", "testing", "story", "versions"} & set(data)
+          and "overview" not in json.dumps(data["items"]) and "testing:" not in json.dumps(data["items"])
+          and rules["data"] == old_rules and os.path.exists(folder + "/overview.md"),
+          "the walkthrough is put together from the parts Flow reads: the older parts stay in their folder unread, an "
+          "older block is passed on as written, and the older page is removed")
+    snap = json.loads(e.flow("status", "--json"))
+    page = (snap.get("record") or {}).get("page")
+    check(page and "never seen running" in out and "R1" in json.dumps(snap["record"]["behaviours"])
+          and "ST1" not in json.dumps(snap["record"]["behaviours"]),
+          "the card's Behaviour page is built, `flow doc` prints it, and keys nothing reads make no behaviour")
 
 
 def doc_yield_test():
@@ -14011,7 +14074,7 @@ def doc_yield_test():
               "the card keeps that it gave way, and the page never says it stopped")
         os.remove(slow)
         out = e.flow("doc", env={"FAKE_DOC_SLOW": "chapter", "FAKE_SLOW_SECS": "3"})
-        check("Walkthrough:" in out and os.path.exists(slow) and json.loads(e.flow("status", "--json"))["walkthrough"]
+        check("Walkthrough written:" in out and os.path.exists(slow) and json.loads(e.flow("status", "--json"))["walkthrough"]
               ["fresh"], "the person's own `flow doc` keeps going beside the discussion")
     finally:
         holder.kill()
@@ -14915,7 +14978,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, address_auto_test, address_progress_test, fix_check_owed_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])

@@ -76,10 +76,6 @@ BUILT = [
      lambda i: contract_text(i["before"]) if isinstance(i.get("before"), dict) else None,
      lambda i: contract_text(i) if isinstance(i.get("before"), dict) else i.get("response")),
     ("rules", "rules", "rules", lambda i: i.get("statement"), "before", "after"),
-    ("rules", "states", "rules", lambda i: "The states %s moves through" % (i.get("thing") or "it"), None, None),
-    ("feel", "waits", "feels",
-     lambda i: "%s: %s%s" % (i.get("step"), "%.1f s" % (i["ms"] / 1000.0) if isinstance(i.get("ms"), (int, float))
-                             else "not timed", feel_outcome(i)), None, "shows"),
     ("feel", "states", "feels", lambda i: "%s on %s%s" % (i.get("state"), i.get("where"), feel_outcome(i)), None,
      "shows"),
     ("feel", "copy", "feels", lambda i: shows_words(i.get("text")) or i.get("where"), None, "text"),
@@ -113,17 +109,15 @@ WHERE = {("surface", "screens"): lambda i: i.get("screen"), ("feel", "copy"): la
 
 
 # A timing past this is how often something runs in the background, or how long it waits between runs, never a step
-# a person sits through: "Between checks: 3600.0 s" is not something anyone waits for.
+# a person sits through: "Between checks: 3600.0 s" is not something anyone waits for (lib/flowpage.py slow_steps).
 BACKGROUND_MS = 15 * 60 * 1000
 
 
-def unattended(item, field):
-    """Whether a Feel row is about something no person waits for or sees: the walkthrough marks it `background` (a
-    job's schedule, a worker between runs), or it is a wait longer than anyone sits through. Such a row is not a
-    behaviour: what changed about the job is a rule of it, and the walkthrough's Rules say that in plain words."""
-    ms = item.get("ms")
-    return item.get("background") is True or (field == "waits" and isinstance(ms, (int, float))
-                                               and not isinstance(ms, bool) and ms >= BACKGROUND_MS)
+def unattended(item):
+    """Whether a Feel row is about something no person sees: the walkthrough marks it `background` (a job's schedule,
+    a worker between runs). Such a row is not a behaviour: what changed about the job is a rule of it, and the
+    walkthrough's Rules say that in plain words."""
+    return item.get("background") is True
 
 
 # How a Feel row's scenario went when it did not pass, as bin/flow's `feel_outcomes` marks it in the walkthrough.
@@ -984,7 +978,7 @@ def build_behaviours(task_dir, status, walk):
         if key == "flows" and field == "journeys" and not isinstance(items, list):
             items = flow_headings(section)
         for item in items if isinstance(items, list) else []:
-            if not isinstance(item, dict) or not item.get("id") or (key == "feel" and unattended(item, field)):
+            if not isinstance(item, dict) or not item.get("id") or (key == "feel" and unattended(item)):
                 continue
             evidence = item.get("evidence") if isinstance(item.get("evidence"), dict) else {}
             # The tests that showed it: any row may name them (`scenarios`), a rule under its evidence, a state or wait

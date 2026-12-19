@@ -14,7 +14,7 @@ repository and a run of the build path with the stand-in agents (`tests/fake_age
 | `lib/flowstack.py` | `flow stack`: Docker Compose slots with fixed ports, baseline DB, kept rows, overlays, seeds | ~1,060 |
 | `lib/flowops.py` | `doctor` (has `--json`), `update`, `sync`, fix backups | ~730 |
 | `skills/*/SKILL.md` | 24 skills: the instructions every agent stage follows | |
-| `shared/` | `review-common.md` (rules every review applies), HTML templates for the walkthrough, follow-up and test report | |
+| `shared/` | `review-common.md` (rules every review applies), HTML templates for the follow-up and test report | |
 | `hooks/guard.py` | PreToolUse hook every flow-started Claude runs with: blocks commits, pushes, GitHub writes, edits outside the worktree/task folder | |
 | `tests/run.py` | 37 suites driving real `bin/flow` against throwaway git repos, a throwaway HOME, and stand-ins for claude/codex/gh/flow-stack | |
 | `install.sh` | links `bin/flow` to `~/bin/flow` and each skill into `~/.claude/skills` and `~/.codex/skills`. Nothing else. | |
@@ -51,8 +51,11 @@ flow run   -> implement (headless Claude, implement-plan) -> deviations.md (may 
               the tests are out of date; Test again or flow finish reruns them (design.md section 18)
            -> show_findings() printout; notify("ready for you" | "needs you")
 flow doc   -> the walkthrough's parts (DocBuilder): a new version starts from the last one (carry, basis.json) and
-              writes again only the parts whose files changed, with a light refresh of the overview and risks;
-              --force writes every part; Flow's own run (FLOW_AUTO_DOC, from flow home) gives way to the person
+              writes again only the parts whose files changed, with a light refresh of the risks, then
+              walkthrough.json (no page of its own; it prints the Behaviour page as text); --force writes every
+              part; Flow's own run (FLOW_AUTO_DOC, from flow home) gives way to the person. Parts Flow wrote before
+              0.5.3 and no longer writes (DOC_GONE: overview, testing, illustrations) are left unread, and a part
+              written under the skill as it read before that cut counts as current (DOC_SIGS_BEFORE_CUT)
 flow discuss -> interactive Claude session (discuss-change); open findings shown first
            -> on exit: the fixes check (gate + reviews of what the session changed, confirm, loop)
 flow finish -> refuses while a high finding is undecided; headless verify (implement-plan, verify mode)
@@ -76,7 +79,7 @@ Real listing after a stand-in run: `plan.md plan-review.md plan-review/round-N.m
 review-*.md (11) finding-confirmations/ findings.md autofix/round-N/{findings.json,findings.md,report.md}
 autofix-report.md test-report.md test-report.html test-shots/ test-videos/ test-replays/ test-capture.jsonl replays/ test-progress.md
 scenarios.json changed-parts.json
-walkthrough.html
+walkthrough.json doc-chapters/ walk-outline/
 discuss-notes.md finish-report.md pr.md logs/*.log state.json .pending/ .res/holders/`.
 
 `state.json` (written through `Task.save()`, which merges with disk under a file lock so two flow processes

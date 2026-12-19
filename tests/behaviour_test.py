@@ -120,24 +120,22 @@ def walkthrough_test():
           and "```json" in sections["rules"]["raw"],
           "the JSON block a part ends with never reaches the page's text, and the part's own text keeps it")
     rules, feel, surface = (sections[k].get("data") or {} for k in ("rules", "feel", "surface"))
-    check(rules.get("rules", [{}])[0].get("before") == "NaN" and rules["rules"][0]["evidence"]["scenarios"] == ["T2"]
-          and rules["summary"].startswith("1 changed"),
+    check(rules.get("rules", [{}])[0].get("before") == "NaN" and rules["rules"][0]["evidence"]["scenarios"] == ["T2"],
           "Rules' block is the part's data: each rule with kind, statement, before, after, and evidence")
-    check(feel.get("waits", [{}])[0].get("ms") == 2410 and feel["states"][0]["scenario"] == "T2"
+    check(feel.get("states", [{}])[0].get("scenario") == "T2" and "waits" not in feel
           and surface.get("contracts", [{}])[0].get("before", {}).get("response") == "NaN"
           and surface["inventory"][0]["surface"] == "Average page",
-          "Feel's and the Contract's blocks are data too: waits and states, the inventory, contracts before and after")
-    check(surface.get("screens", [{}])[0].get("shots") == [{"shot": "test-shots/T1-1-end.png", "caption": "The average shown.",
-                                                            "state": "after"}]
-          and "![The average shown.](test-shots/T1-1-end.png)" in sections["surface"]["md"],
-          "a screenshot placed under a screen is on that screen in the data, and in the Contract's text")
+          "Feel's and the Contract's blocks are data too: states and words, the inventory, contracts before and after")
+    check("shots" not in (surface.get("screens") or [{}])[0] and "![" not in sections["surface"]["md"]
+          and e.n("doc-gone") == 0,
+          "no agent places screenshots in the parts: the Behaviour page shows each test's own")
     flows = sections["flows"].get("data") or {}
     check(flows.get("journeys", [{}])[0].get("id") == "J1" and flows["decisions"][0]["about"] == ["J1"]
           and all(sections[k]["data"] is None for k in ("risk", "raise")),
           "Under the hood's block names each journey and design choice, and parts without a block have no data")
     check([x["id"] for x in surface["inventory"] + surface["screens"] + surface["contracts"]] == ["I1", "S1", "C1"]
-          and rules["rules"][0]["id"] == "R1" and [x["id"] for x in feel["waits"] + feel["states"] + feel["copy"]]
-          == ["FW1", "FS1", "FC1"] and rules["rules"][0]["criteria"] == ["A1"],
+          and rules["rules"][0]["id"] == "R1" and [x["id"] for x in feel["states"] + feel["copy"]]
+          == ["FS1", "FC1"] and rules["rules"][0]["criteria"] == ["A1"],
           "every item in the blocks has its stable id, and names the plan criteria it delivers")
     check(sections["rules"]["check"] and sections["feel"]["check"]
           and {"rules", "feel"} <= set(open(e.count + "/doc-check-keys").read().split()),
@@ -151,9 +149,7 @@ def walkthrough_test():
                                                 {"name": "show the average", "ms": 2410}]
           and tests["T1"]["states_seen"] == ["loading", "success"] and tests["T2"]["steps"][0]["ms"] is None,
           "each test scenario's step timings and the states it met reach the walkthrough's data")
-    page = open(task + "/walkthrough.html").read()
-    check("How it behaves" in page and "How it feels" in page and "Its rules" in page and "stripData" in page,
-          "the page is ordered by the four questions")
+    check(not os.path.exists(task + "/walkthrough.html"), "Flow writes no page of its own: the app shows the walkthrough")
     e.flow("doc")
     check(e.n("doc-feel") == 1 and e.n("doc-rules") == 1, "a rerun on the same code and test pass keeps every part")
     tests_before = e.n("test")
@@ -208,7 +204,7 @@ def walkthrough_skill_test():
     e = review_with_test_pass("skill-change")
     e.bin = str(root / "bin" / "flow")
     e.flow("review", "--no-triage")
-    parts = ("outline", "overview", "surface", "rules", "feel", "chapter", "testing")
+    parts = ("outline", "surface", "flows", "rules", "feel", "chapter")
     first = {k: e.n("doc-" + k) for k in parts}
     check(all(n == 1 for n in first.values()), "the review writes every part once: %s" % first)
     e.flow("doc")
@@ -217,46 +213,29 @@ def walkthrough_skill_test():
     e.flow("doc")
     after = {k: e.n("doc-" + k) for k in parts}
     check(after == dict(first, rules=2), "a change to the skill's Rules section rewrites Rules, and only Rules: %s" % after)
-    # Inside the existing-users subsection, deep in the section: still the Contract part's own instructions.
+    # The existing-users guidance, deep in the section: still the Contract part's own instructions.
     text = skill.read_text()
-    row = "existing users\" only after checking each of those."
+    row = "after checking each of those."
     assert text.count(row) == 1
     skill.write_text(text.replace(row, row + " Name who meets each row."))
     e.flow("doc")
     after = {k: e.n("doc-" + k) for k in parts}
     check(after == dict(first, rules=2, surface=2),
           "a change to the Client surface section, existing-users rows included, rewrites the Contract part only: %s" % after)
-    underneath, illustrated = e.n("doc-underneath"), e.n("doc-illustrate")
+    underneath = e.n("doc-underneath")
     edit("What changed underneath", "Name every index.")
     e.flow("doc")
     check({k: e.n("doc-" + k) for k in parts} == after and e.n("doc-underneath") == underneath + 1,
           "a change to the What changed underneath section rewrites that part only")
-    # Parts rewritten in other words: What changed underneath, which holds no screenshot, and the Contract part around
-    # the paragraph its screenshots go after. Neither places them again.
-    folder = next(Path(e.work).glob("review-feature/**/surface.md")).parent
-    for name, old, new in (("underneath.md", "The underneath section.", "Nothing underneath changes, said again."),
-                           ("surface.md", "### About surface", "### About the surface, reworded")):
-        text = (folder / name).read_text()
-        assert old in text
-        (folder / name).write_text(text.replace(old, new))
-    e.flow("doc")
-    check(e.n("doc-illustrate") == illustrated,
-          "rewording a part that holds no screenshot, or one around its screenshots' paragraph, leaves them placed")
-    (folder / "surface.md").write_text((folder / "surface.md").read_text().replace(
-        "The surface section.", "The surface, said another way."))
-    e.flow("doc")
-    check(e.n("doc-illustrate") == illustrated + 1, "a placement that no longer finds its paragraph is placed again")
-    edit("Feel", "Say which waits a person notices.")
+    edit("Feel", "Say which states a person notices.")
     e.flow("doc")
     check({k: e.n("doc-" + k) for k in parts} == dict(after, feel=2),
           "a change to the Feel section rewrites Feel on the same test pass")
-    illustrated = e.n("doc-illustrate")
     edit("How to write it", "Write for someone who has not read the code.")
     e.flow("doc")
     now = {k: e.n("doc-" + k) for k in parts}
-    check(now == {"outline": 1, "overview": 2, "surface": 3, "rules": 3, "feel": 3, "chapter": 2, "testing": 2},
+    check(now == {"outline": 1, "surface": 3, "flows": 2, "rules": 3, "feel": 3, "chapter": 2} and e.n("doc-gone") == 0,
           "a change to the sections every part follows rewrites every part, and keeps the outline: %s" % now)
-    check(e.n("doc-illustrate") == illustrated + 1, "the screenshots are placed again when the skill they follow changes")
     edit("Check", "Check every number.")
     e.flow("doc")
     check({k: e.n("doc-" + k) for k in parts} == now, "a change to a section no part is written from rewrites nothing")
@@ -401,10 +380,6 @@ def before_shots_test():
     check(tests.get("T1", {}).get("before_screenshots") == ["test-shots/T1-1-before-default.png"]
           and "before_screenshots" not in tests.get("T2", {}),
           "a scenario's before shots reach the walkthrough's data, only the ones that exist")
-    surface = next((c.get("data") or {} for c in record.get("sections", []) if c["id"] == "surface"), {})
-    shots = (surface.get("screens") or [{}])[0].get("shots") or []
-    check({"shot": "test-shots/T1-1-before-default.png", "caption": "The average before.", "state": "before"} in shots,
-          "the illustrations step is offered the before shot and places it on its screen as the before state")
 
 
 def items_listing_test():
@@ -641,15 +616,17 @@ def compatibility_test():
     old = "One line.\n\n### Inventory\n\n| a | b |\n|---|---|\n\n### API and other contracts\n\n```json\n{\"email\": \"a\"}\n```\n"
     check(flow.part_data("surface", old) == (old, None),
           "a Contract part from before ends with a contract's own JSON example, which stays on the page")
-    block = {"part": "rules", "summary": "none", "rules": [], "permissions": None, "states": []}
+    block = {"part": "rules", "rules": []}
     text = "No rule changes.\n\n```json\n%s\n```\n" % json.dumps(block)
     check(flow.part_data("rules", text) == ("No rule changes.\n", block), "a part's own block is taken off and read")
     check(flow.part_data("flows", "```json\n{\"rules\": []}\n```\n")[1] is None
           and flow.part_data("rules", "x\n```json\n{not json\n```\n")[1] is None,
           "only Contract, Rules and Feel carry a block, and a broken block leaves the part as written")
-    check(flow.section_data("surface", {"screens": [{"id": "S1"}, "junk"]}, [{"shot": "a.png", "screen": "S1"}])
-          == {"screens": [{"id": "S1", "shots": [{"shot": "a.png", "caption": "", "state": None}]}, "junk"]},
-          "screenshots go on their screen, and a malformed screen is left alone")
+    gone = {"part": "rules", "summary": "1 changed", "rules": [], "permissions": {"roles": ["Admin"], "rows": []},
+            "states": [{"id": "ST1", "thing": "invite", "diagram": None, "moves": []}]}
+    check(flow.section_data("rules", json.loads(json.dumps(gone))) == gone
+          and flow.section_data("surface", {"screens": [{"id": "S1"}, "junk"]}) == {"screens": [{"id": "S1"}, "junk"]},
+          "a block from an older walkthrough, with fields Flow no longer asks for, is passed on as written")
     check(flow.behaviour_fields({"question": "looks", "failure_scenario": " The page is blank. "}, {})
           == {"question": "looks", "failure_scenario": "The page is blank."}
           and flow.behaviour_fields({"question": "looks"}, {"question": "feels", "failure_scenario": "Slow."})
@@ -666,13 +643,13 @@ def compatibility_test():
           and flow.plan_questions({"acceptance_criteria": ["a"]}, [{"id": "T1"}]) is None,
           "older plans read: criteria without ids are numbered by place, and a plan not grouped by question has none")
     check([k for k, _ in flow.DOC_SECTIONS] == ["surface", "flows", "rules", "underneath", "feel", "risk", "raise"]
-          and flow.doc_budget("rules") == 350 and flow.doc_budget("feel") == 250
-          and flow.doc_budget("underneath") == 300,
-          "Rules, What changed underneath and Feel have word budgets like the other parts")
+          and [flow.doc_budget(k) for k in ("surface", "rules", "underneath", "feel")] == [None] * 4
+          and flow.doc_budget("flows") == 500 and flow.doc_budget("risk") == 250 and flow.doc_budget("G1") == 250,
+          "the parts that are a JSON block alone have no word budget; the ones with prose keep theirs")
 
 
 def feel_outcomes_test():
-    """Feel's rows carry how their scenario went: a failing, needs-you or staged test never reads as a step that
+    """Feel's rows carry how their scenario went: a failing, needs-you or staged test never reads as a state that
     worked, and a passing one reads exactly as written."""
     flow = load_flow()
     tests = [
@@ -687,53 +664,46 @@ def feel_outcomes_test():
                  "fake mailer (a stand-in for the provider) took no mail."},
         {"id": "T5", "name": "refund through the fake bank", "result": "pass",
          "note": "A stand-in for the bank answered every request."}]
-    passing = {"id": "FW1", "step": "Refund the order", "ms": 820, "shows": "a spinner on Refund", "scenario": "T1",
-               "slow": False, "criteria": ["A1"]}
-    data = {"part": "feel", "waits": [
+    passing = {"id": "FS1", "state": "after", "where": "Order page", "shows": "Refunded", "scenario": "T1",
+               "criteria": ["A1"]}
+    data = {"part": "feel", "states": [
         dict(passing),
-        {"id": "FW2", "step": "Re-check the order", "ms": 40, "shows": "A plain API answer", "scenario": "T2",
-         "slow": False, "result": "pass"},
-        {"id": "FW3", "step": "Refund over the limit", "ms": None, "shows": "a spinner", "scenario": "T3"},
-        {"id": "FW4", "step": "Refund without mail", "ms": 300, "shows": "the order page", "scenario": "T4"},
-        {"id": "FW5", "step": "Refund through the bank", "ms": 500, "shows": "a spinner", "scenario": "T5",
+        {"id": "FS2", "state": "error", "where": "Order page", "shows": "Refund already issued", "scenario": "T2"},
+        {"id": "FS3", "state": "loading", "where": "Refund over the limit", "shows": "", "scenario": "T3"},
+        {"id": "FS4", "state": "after", "where": "Order page, no mail", "shows": "the order page", "scenario": "T4"},
+        {"id": "FS5", "state": "loading", "where": "Refund through the bank", "shows": "a spinner", "scenario": "T5",
          "stands_in": "a bank that answers slowly"},
-        {"id": "FW6", "step": "Open the orders", "ms": 200, "shows": "the list", "scenario": None}],
-        "states": [{"id": "FS1", "state": "error", "where": "Order page", "shows": "Refund already issued",
-                    "scenario": "T2"},
-                   {"id": "FS2", "state": "empty", "where": "Orders", "shows": "No orders yet", "scenario": "T1"}]}
-    out = flow.section_data("feel", data, [], tests)
-    waits = {w["id"]: w for w in out["waits"]}
-    check(waits["FW1"] == passing and out["states"][1] == {"id": "FS2", "state": "empty", "where": "Orders",
-                                                           "shows": "No orders yet", "scenario": "T1"},
-          "a row of a passing test under real conditions stays exactly as written")
-    check(waits["FW2"]["result"] == "fail" and waits["FW2"]["shows"] == "The refund was issued a second time."
-          and waits["FW2"]["stands_in"] == "a server clock running behind the database",
-          "a failing, staged test's wait says it failed, what the test saw (never a default) and what it stood in for")
-    check(out["states"][0]["result"] == "fail" and out["states"][0]["shows"] == "Refund already issued"
-          and out["states"][0]["stands_in"] == "a server clock running behind the database",
-          "a state met in a staged test names the real-world condition it stands in for, and keeps its words")
-    check(waits["FW3"]["result"] == "needs-you" and waits["FW3"]["shows"] == "" and "stands_in" not in waits["FW3"],
-          "a wait whose test waits on the person says so, and shows nothing it did not see")
-    check("result" not in waits["FW4"] and waits["FW4"]["stands_in"] == "the mail provider being down",
+        {"id": "FS6", "state": "empty", "where": "Orders", "shows": "the list", "scenario": None}],
+        # An older walkthrough's waits, which Flow no longer asks for: passed on as written, never marked.
+        "waits": [{"id": "FW1", "step": "Re-check the order", "ms": 40, "shows": "A plain API answer", "scenario": "T2"}]}
+    out = flow.section_data("feel", data, tests)
+    states = {w["id"]: w for w in out["states"]}
+    check(states["FS1"] == passing, "a row of a passing test under real conditions stays exactly as written")
+    check(states["FS2"]["result"] == "fail" and states["FS2"]["shows"] == "Refund already issued"
+          and states["FS2"]["stands_in"] == "a server clock running behind the database",
+          "a state met in a failing, staged test says it failed, keeps its words, and names the condition it stands in for")
+    check(states["FS3"]["result"] == "needs-you" and states["FS3"]["shows"] == "" and "stands_in" not in states["FS3"],
+          "a state whose test waits on the person says so, and shows nothing it did not see")
+    check("result" not in states["FS4"] and states["FS4"]["stands_in"] == "the mail provider being down",
           "a passing test staged by hand keeps its result, with the condition its setup stood in for")
-    check(waits["FW6"] == {"id": "FW6", "step": "Open the orders", "ms": 200, "shows": "the list", "scenario": None}
-          and waits["FW5"]["stands_in"] == "a bank that answers slowly",
+    check(states["FS6"] == {"id": "FS6", "state": "empty", "where": "Orders", "shows": "the list", "scenario": None}
+          and states["FS5"]["stands_in"] == "a bank that answers slowly",
           "the writer's own trigger wins, and a row tied to no test is left as written")
-    check(flow.section_data("feel", {"part": "feel", "waits": [dict(passing)]}, []) == {"part": "feel", "waits": [passing]}
-          and flow.section_data("feel", {"part": "feel", "waits": "junk"}, [], tests) == {"part": "feel", "waits": "junk"},
+    check(out["waits"] == [{"id": "FW1", "step": "Re-check the order", "ms": 40, "shows": "A plain API answer",
+                            "scenario": "T2"}],
+          "an older walkthrough's waits are left as written: nothing reads them")
+    check(flow.section_data("feel", {"part": "feel", "states": [dict(passing)]}) == {"part": "feel", "states": [passing]}
+          and flow.section_data("feel", {"part": "feel", "states": "junk"}, tests) == {"part": "feel", "states": "junk"},
           "without a test pass, or with a malformed block, Feel is left as written")
     # Feel was written at 09:30 against a pass that numbered the re-check T2; a full pass at 10:00 gave T2 to another
     # test. The row loses its test rather than showing that one's result.
     registry = {"items": {"T1": {"id": "T1", "name": "refund a paid order", "since": "2026-12-19T09:00:00", "epoch": 1},
                           "T2": {"id": "T2", "name": "re-check an old order", "since": "2026-12-19T10:00:00",
                                  "epoch": 2}}}
-    renumbered = {"part": "feel", "waits": [dict(passing), {"id": "FW2", "step": "Re-check the order", "ms": 40,
-                                                            "shows": "A plain API answer", "scenario": "T2"}],
-                  "states": [{"id": "FS1", "state": "error", "where": "Order page", "shows": "Refund already issued",
-                              "scenario": "T2"}]}
-    out = flow.section_data("feel", renumbered, [], tests, links=(registry, "2026-12-19T09:30:00", tests))
-    check(out["waits"][0] == passing and out["waits"][1]["scenario"] is None and "result" not in out["waits"][1]
-          and out["states"][0]["scenario"] is None and "result" not in out["states"][0],
+    renumbered = {"part": "feel", "states": [dict(passing), {"id": "FS2", "state": "error", "where": "Order page",
+                                                             "shows": "Refund already issued", "scenario": "T2"}]}
+    out = flow.section_data("feel", renumbered, tests, links=(registry, "2026-12-19T09:30:00", tests))
+    check(out["states"][0] == passing and out["states"][1]["scenario"] is None and "result" not in out["states"][1],
           "a row linked to a test whose id took another meaning since Feel was written loses the link, and that "
           "test's result")
     check(flow.stands_in_for("Set by hand to stand in for an expired card (a fake). Then refunded.") == "an expired card"

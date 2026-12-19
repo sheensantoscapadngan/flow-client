@@ -100,8 +100,8 @@ def sample_task(name, walkthrough=True, plan_json=True):
                                                   "before": "NaN", "after": "0",
                                                   "evidence": {"scenarios": ["T2"]}, "criteria": ["A2"]}]}},
             {"id": "feel", "title": "Feel", "md": "", "raw": "", "check": None,
-             "data": {"part": "feel", "waits": [{"id": "FW1", "step": "show the average", "ms": 2410,
-                                                 "shows": "a spinner", "scenario": "T1"}]}}]
+             "data": {"part": "feel", "states": [{"id": "FS1", "state": "loading", "where": "Average page",
+                                                  "shows": "a spinner", "scenario": "T1"}]}}]
         json.dump({"generated": "2026-12-12 10:30", "diff": "abc", "sections": sections},
                   open(os.path.join(d, "walkthrough.json"), "w"))
     status = {
@@ -140,14 +140,14 @@ def unit_test():
     d, status = sample_task("unit")
     rec = fr.build(d, status, diff_hash="abc", head="h1")
     b, dec, ev = by_id(rec["behaviours"]), by_id(rec["decisions"]), by_id(rec["evidence"])
-    check(set(["A1", "A2", "J1", "S1", "S2", "C1", "R1", "FW1", "BUG-1@aa", "SEC-1@bb"]) == set(b),
+    check(set(["A1", "A2", "J1", "S1", "S2", "C1", "R1", "FS1", "BUG-1@aa", "SEC-1@bb"]) == set(b),
           "behaviours come from the plan's criteria, the walkthrough's parts and the findings")
     check(b["A1"]["uid"] == "unit/A1" and by_id(rec["evidence"])["test:T1"]["uid"] == "unit/test:T1",
           "every entity has a task-scoped uid for the repository's store")
     check(b["S2"]["status"] == "proven" and "test:T1" in b["S2"]["evidence"],
           "a screen is proven by the scenario whose screenshots show it")
     check(b["A1"]["question"] == "behaves" and b["A2"]["question"] == "rules" and b["S1"]["question"] == "looks"
-          and b["FW1"]["question"] == "feels", "each behaviour has the question it answers")
+          and b["FS1"]["question"] == "feels", "each behaviour has the question it answers")
     check(b["A1"]["status"] == "proven" and "test:T1" in b["A1"]["evidence"],
           "a criterion is proven by the passing scenario that proves it")
     check(b["A2"]["status"] == "threatened" and b["R1"]["status"] == "threatened",
@@ -167,8 +167,8 @@ def unit_test():
     check(t1["media"]["video"] == "test-videos/T1.webm" and t1["media"]["screenshots"] == ["test-shots/T1-1-end.png"]
           and t1["steps"][1]["ms"] == 2410 and t1["states_seen"] == ["loading", "success"] and t1["fresh"],
           "test evidence has its media, steps with timings, the states met, and is fresh")
-    check(set(t1["proves"]) == {"A1", "S2", "FW1"},
-          "test evidence proves its criteria, the screens it shot and Feel's waits (%r)" % t1["proves"])
+    check(set(t1["proves"]) == {"A1", "S2", "FS1"},
+          "test evidence proves its criteria, the screens it shot and the Feel states it met (%r)" % t1["proves"])
     check(ev["codex:rules"]["result"] == "unsure" and ev["codex:flows"]["result"] == "holds",
           "a part with claims not confirmed in the code is unsure; a clean check holds")
     check(not any(k.startswith("ci:") for k in ev) and not any(e["kind"] == "ci" for e in rec["evidence"]),
@@ -197,7 +197,7 @@ def unit_test():
     s = rec["summary"]
     check(s["open"] == 1 and s["decisions"] == 3 and s["behaviours"] == 3 and s["proven"] == 1 and s["threatened"] == 2,
           "summary counts current and open decisions, and the standalone behaviours proven (%r)" % s)
-    check(b["J1"]["shows"] == ["A2"] and b["S2"]["shows"] == ["A1"] and b["FW1"]["shows"] == ["A1"]
+    check(b["J1"]["shows"] == ["A2"] and b["S2"]["shows"] == ["A1"] and b["FS1"]["shows"] == ["A1"]
           and b["C1"]["shows"] == [] and set(b["A2"]["facets"]) == {"J1", "S1", "R1"},
           "walkthrough items are facets of the criteria they show; a contract that names none stands alone")
 
@@ -594,9 +594,7 @@ def proof_task(name="proof"):
              "criteria": ["A2"], "evidence": {"scenarios": ["T2", "T3"]}},
             {"id": "R6", "statement": "POST /api/v1/admin/signup still treats organizationName as optional, and an "
              "empty string gets the server's own \"Name must be at least 1 character\".", "criteria": []}]}},
-        {"id": "feel", "title": "Feel", "md": "", "raw": "", "check": None, "data": {"part": "feel", "waits": [
-            {"id": "FW1", "step": "Submit an empty name (v1)", "scenario": "T2", "criteria": ["A2"]},
-            {"id": "FW2", "step": "Create the organization (v1)", "scenario": "T1", "criteria": ["A1"]}],
+        {"id": "feel", "title": "Feel", "md": "", "raw": "", "check": None, "data": {"part": "feel",
             "states": [state("FS8", "empty", "v1, before submit", "T2", []),
                        state("FS9", "empty", "v2, before submit", "T3", []),
                        state("FS1", "error", "Empty name, v1", "T2", ["A2"]),
@@ -958,7 +956,7 @@ def doc_doubts_test():
     loader.exec_module(flow)
     folder = flow.Path(TMP) / "doc-doubts"
     (folder / "check").mkdir(parents=True)
-    feel = {"part": "feel", "waits": [{"id": "FW3", "step": "Submit an empty name (v2)", "scenario": "T3"}],
+    feel = {"part": "feel",
             "states": [{"id": "FS9", "state": "empty", "where": "v2, before submit", "scenario": "T3"},
                        {"id": "FS10", "state": "error", "where": "Empty name, v2", "scenario": "T3"},
                        {"id": "FS3", "state": "error", "where": "65-character name, v1 and v2", "scenario": "T5"}]}
@@ -984,7 +982,7 @@ def doc_doubts_test():
             '```json\n{"check": "doc", "part": "%s", "claims_checked": 9, "issues": []}\n```\n' % key)
         (folder / "check" / (key + ".done")).write_text(flow.file_hash(folder / flow.brief_name(key)))
     c = flow.doc_check_status(folder, "feel")
-    check(c["disputed"] == 1 and [(x["kind"], x["items"]) for x in c["doubts"]] == [("disputed", ["FW3", "FS9", "FS10"])]
+    check(c["disputed"] == 1 and [(x["kind"], x["items"]) for x in c["doubts"]] == [("disputed", ["FS9", "FS10"])]
           and c["doubts"][0]["text"].startswith("Codex says the T3 loading state"),
           "a dispute that names a test is about that test's rows (%r)" % c["doubts"])
     c = flow.doc_check_status(folder, "rules")
@@ -1070,15 +1068,15 @@ def facts_unit_test():
     rec = fr.build(d, status, diff_hash="abc", head="h1")
     b = by_id(rec["behaviours"])
     standalone = sorted(i for i, x in b.items() if not x["shows"] and not x["context"])
-    check(standalone == ["A1", "A2", "A3", "A4", "A5", "A6", "R6"] and len(b) == 37,
-          "37 walkthrough and plan items make 7 behaviours: the six criteria and the rule that shows none (%r)"
+    check(standalone == ["A1", "A2", "A3", "A4", "A5", "A6", "R6"] and len(b) == 35,
+          "35 walkthrough and plan items make 7 behaviours: the six criteria and the rule that shows none (%r)"
           % standalone)
     s = rec["summary"]
     check(s["behaviours"] == 7 and s["proven"] == 6, "the header counts facts, 6 proven of 7 (%r)" % s)
-    shows = {i: b[i]["shows"] for i in ("U1", "U2", "U3", "U4", "U5", "S1", "J2", "R2", "FW1", "FS8", "FS12", "FC1",
+    shows = {i: b[i]["shows"] for i in ("U1", "U2", "U3", "U4", "U5", "S1", "J2", "R2", "FS8", "FS12", "FC1",
                                         "FS7")}
     check(shows == {"U1": ["A2"], "U2": ["A3"], "U3": ["A4", "A5"], "U4": ["A1"], "U5": ["A6"],
-                    "S1": ["A1", "A2", "A3", "A4", "A5"], "J2": ["A3", "A4", "A5"], "R2": ["A4"], "FW1": ["A2"],
+                    "S1": ["A1", "A2", "A3", "A4", "A5"], "J2": ["A3", "A4", "A5"], "R2": ["A4"],
                     "FS8": ["A2"], "FS12": [], "FC1": ["A2"], "FS7": []},
           "an item shows the criteria it names, those its scenario proves, or those whose rare words it shares (%r)"
           % shows)
@@ -1420,9 +1418,9 @@ def cli_test():
     s = e.json("status", "--json")
     rec = s.get("record") or {}
     b, ev = by_id(rec.get("behaviours") or []), by_id(rec.get("evidence") or [])
-    check(rec.get("summary") and rec.get("repo") is None and {"A1", "A2", "R1", "FW1"} <= set(b)
+    check(rec.get("summary") and rec.get("repo") is None and {"A1", "A2", "R1", "FS1"} <= set(b)
           and not {"T1", "T2"} & set(b), "status has the record: the plan's criteria (its scenarios prove them, so "
-          "they are evidence, not behaviours) and the walkthrough's rules and waits (%r)" % sorted(b))
+          "they are evidence, not behaviours) and the walkthrough's rules and states (%r)" % sorted(b))
     check(b.get("R1", {}).get("status") == "proven" and "test:T2" in b["R1"]["evidence"]
           and ev.get("test:T1", {}).get("fresh") and ev["test:T1"]["steps"],
           "the test pass proves the rule it is evidence for, with its steps, fresh on this code")
@@ -1921,54 +1919,51 @@ def feel_outcome_unit_test():
     path = os.path.join(d, "walkthrough.json")
     walk = json.load(open(path))
     feel = next(s for s in walk["sections"] if s["id"] == "feel")
-    feel["data"]["waits"] += [
-        {"id": "FW2", "step": "Re-check the average", "ms": 40, "shows": "the list shows NaN", "scenario": "T2",
+    feel["data"]["states"] = [
+        {"id": "FS1", "state": "error", "where": "Average page", "shows": "Not a number", "scenario": "T2",
          "result": "fail", "stands_in": "a server clock running behind the database"},
-        {"id": "FW3", "step": "Average a long list", "ms": None, "shows": "", "scenario": "T3", "result": "needs-you"},
-        {"id": "FW4", "step": "Average with the cache off", "ms": 300, "shows": "the average", "scenario": "T1",
-         "stands_in": "the cache being down"}]
-    feel["data"]["states"] = [{"id": "FS1", "state": "error", "where": "Average page", "shows": "Not a number",
-                               "scenario": "T2", "result": "fail",
-                               "stands_in": "a server clock running behind the database"}]
+        {"id": "FS2", "state": "loading", "where": "Long list page", "shows": "", "scenario": "T3", "result": "needs-you"},
+        {"id": "FS3", "state": "empty", "where": "Average page", "shows": "the average", "scenario": "T1",
+         "stands_in": "the cache being down"},
+        {"id": "FS4", "state": "loading", "where": "Average page", "shows": "a spinner", "scenario": "T1"}]
     json.dump(walk, open(path, "w"))
     b = by_id(fr.build(d, status, diff_hash="abc", head="h1")["behaviours"])
-    check(b["FW1"]["statement"] == "show the average: 2.4 s" and b["FW1"]["after"] == "a spinner",
-          "a wait from a passing test reads as it always has")
-    check(b["FW2"]["statement"] == "Re-check the average: 0.0 s (failed in testing; set up to stand in for a server "
-          "clock running behind the database)" and b["FW2"]["after"] == "the list shows NaN",
-          "a wait from a failing, staged test says it failed and what its setup stood in for (%r)" % b["FW2"]["statement"])
-    check(b["FW3"]["statement"] == "Average a long list: not timed (waiting on your step)"
-          and b["FW4"]["statement"] == "Average with the cache off: 0.3 s (set up to stand in for the cache being down)",
-          "a wait that waits on the person says so, and a passing staged one names its condition")
+    check(b["FS4"]["statement"] == "loading on Average page" and b["FS4"]["after"] == "a spinner",
+          "a state from a passing test reads as it always has (%r)" % b["FS4"]["statement"])
     check(b["FS1"]["statement"] == "error on Average page (failed in testing; set up to stand in for a server clock "
-          "running behind the database)", "a state met in a staged test names the condition it stands in for")
+          "running behind the database)", "a state met in a failing, staged test says so and names its condition")
+    check(b["FS2"]["statement"].endswith("(waiting on your step)")
+          and b["FS3"]["statement"] == "empty on Average page (set up to stand in for the cache being down)",
+          "a state that waits on the person says so, and a passing staged one names its condition (%r, %r)"
+          % (b["FS2"]["statement"], b["FS3"]["statement"]))
 
 
 def background_unit_test():
-    """A timing no person waits for (how often a job runs, how long a worker waits between runs) is never a behaviour:
-    not "Between runs takes 3600.0 s", whether the walkthrough marks it or only its length gives it away."""
+    """A row no person sees (how often a job runs, a worker between runs) is never a behaviour, and neither is a wait
+    an older walkthrough wrote: Flow reads how long a step took from the test pass, not from the walkthrough."""
     d, status = sample_task("feel-background")
     path = os.path.join(d, "walkthrough.json")
     walk = json.load(open(path))
     feel = next(s for s in walk["sections"] if s["id"] == "feel")
-    feel["data"]["waits"] += [
+    # An older card's Feel, written before 0.5.3, with the waits Flow no longer asks for.
+    feel["data"]["waits"] = [
+        {"id": "FW1", "step": "show the average", "ms": 2410, "shows": "a spinner", "scenario": "T1"},
         {"id": "FW2", "step": "Between sync runs", "ms": 3600000, "shows": "nothing between runs", "scenario": "T1"},
-        {"id": "FW3", "step": "Wait for the nightly sync", "ms": 1200, "shows": "", "scenario": "T1",
-         "background": True},
         {"id": "FW4", "step": "Export the orders", "ms": 14 * 60 * 1000, "shows": "a progress bar", "scenario": "T1"}]
     feel["data"]["states"] = [{"id": "FS1", "state": "other", "where": "Between sync runs", "shows": "No output",
                                "scenario": "T1", "background": True},
                               {"id": "FS2", "state": "empty", "where": "Orders page", "shows": "No orders yet",
                                "scenario": "T1"}]
     json.dump(walk, open(path, "w"))
-    b = by_id(fr.build(d, status, diff_hash="abc", head="h1")["behaviours"])
-    check("FW2" not in b and "FW3" not in b and "FS1" not in b,
-          "an hour between runs, and a row the walkthrough marks as background, are not behaviours (%r)" % sorted(b))
-    check(b["FW1"]["statement"] == "show the average: 2.4 s" and "FW4" in b and "FS2" in b,
-          "a step a person waits for, even a long one, and a state they see, stay as they were")
-    check(fr.unattended({"ms": fr.BACKGROUND_MS}, "waits") and not fr.unattended({"ms": fr.BACKGROUND_MS}, "states")
-          and not fr.unattended({"ms": None}, "waits") and not fr.unattended({"ms": True}, "waits"),
-          "only a wait's own length, or the walkthrough's word, makes a row background")
+    rec = fr.build(d, status, diff_hash="abc", head="h1")
+    b = by_id(rec["behaviours"])
+    check(not any(k.startswith("FW") for k in b) and "FS1" not in b and "FS2" in b,
+          "an older walkthrough's waits are not behaviours, nor a row it marks background; a state people see stays (%r)"
+          % sorted(b))
+    check(not any(p.startswith("FW") for e in rec["evidence"] for p in e.get("proves") or []),
+          "no test is said to prove an older walkthrough's wait")
+    check(fr.unattended({"background": True}) and not fr.unattended({"ms": fr.BACKGROUND_MS})
+          and not fr.unattended({}), "only the walkthrough's word makes a row background")
 
 
 def plan_options_unit_test():

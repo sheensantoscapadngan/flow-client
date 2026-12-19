@@ -24,7 +24,7 @@ against the code, record it, and act on it. Your prompt says whose change this i
 ## Inputs
 
 Your prompt names the intent (`plan.md` and `deviations.md` for the user's own work, or
-`pr-context.md` for someone else's PR), the manifest, the walkthrough page and its chapter files when
+`pr-context.md` for someone else's PR), the manifest, the walkthrough (`walkthrough.json`) and its part files when
 they exist, `findings.md`, the test report, and the notes file. When the notes file exists, read it
 first: keep its points and continue their numbering.
 

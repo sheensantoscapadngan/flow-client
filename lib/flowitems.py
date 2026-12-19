@@ -5,10 +5,10 @@ Keys name an item the way the app does:
 - `raise:RP1`: a point under Worth raising, by the key its JSON block gives it (the walkthrough-doc skill keeps it
   across versions, so an answer, a thread or a comment draft stays on its point); `raise:N`, the Nth point (from 1),
   on a page from before those keys, and still found by place on any page;
-- `disputed:<part>:N`: the Nth "Disputed" note in a part (`overview`, a reading section such as `rules`, a chapter
-  ID such as `G2`, or `testing`);
-- `<part>:<id>`: an item of a part's JSON block, by its stable id (`rules:R2`, `surface:S1`, `flows:J1`, `feel:FW1`,
+- `disputed:<part>:N`: the Nth "Disputed" note in a part (a section such as `rules`, or a chapter ID such as `G2`);
+- `<part>:<id>`: an item of a part's JSON block, by its stable id (`rules:R2`, `surface:S1`, `flows:J1`, `feel:FC1`,
   `risk:RK2`, a risk to decide, which is also the subject its answer is recorded under).
+The overview and the manual tests an older walkthrough.json still holds are no part of it: nothing shows them.
 An item can also be named by a quote from the page (`{"quote": ..., "part": ...}`).
 
 Stdlib only; flow (bin/flow) and its service (lib/flowapi.py) both use it.
@@ -25,7 +25,7 @@ REF = re.compile(r"`([\w.@/\[\]$-]+(?::[\w.@/\[\]$-]+)?):(\d+)(?:-(\d+))?`")
 ITEM_ID = re.compile(r"^[A-Z]{1,3}\d+$")
 # The parts whose JSON block holds items, and the lists in each block.
 DATA_LISTS = {"surface": ("inventory", "screens", "contracts", "existing_users", "outputs"),
-              "flows": ("journeys", "decisions"), "rules": ("rules", "states"), "feel": ("waits", "states", "copy"),
+              "flows": ("journeys", "decisions"), "rules": ("rules",), "feel": ("states", "copy"),
               "underneath": ("schema", "migrations", "backfills", "json_keys", "routes", "also"),
               "risk": ("decide",)}
 FILE_MAX = 1000000
@@ -49,11 +49,7 @@ def load(task_dir):
 
 
 def part_text(data, part):
-    """A part's Markdown as the page shows it: the overview, a reading section, a chapter, or the manual tests."""
-    if part == "overview":
-        return data.get("overview") or ""
-    if part == "testing":
-        return data.get("testing") or ""
+    """A part's Markdown: a section or a chapter."""
     for group in ("sections", "chapters"):
         for c in data.get(group) or []:
             if isinstance(c, dict) and c.get("id") == part:
@@ -62,8 +58,6 @@ def part_text(data, part):
 
 
 def part_title(data, part):
-    if part in ("overview", "testing"):
-        return {"overview": "Overview", "testing": "Test it yourself"}[part]
     for group in ("sections", "chapters"):
         for c in data.get(group) or []:
             if isinstance(c, dict) and c.get("id") == part:
@@ -266,9 +260,9 @@ def item_title(item):
 
 
 def page_parts(data):
-    """The page's Markdown parts in order: the overview, the reading sections, the chapters, and the manual tests."""
-    return ["overview"] + [c.get("id") for c in data.get("sections") or [] if isinstance(c, dict)] + \
-        [c.get("id") for c in data.get("chapters") or [] if isinstance(c, dict)] + ["testing"]
+    """The walkthrough's Markdown parts in order: the sections, then the chapters."""
+    return [c.get("id") for c in data.get("sections") or [] if isinstance(c, dict)] + \
+        [c.get("id") for c in data.get("chapters") or [] if isinstance(c, dict)]
 
 
 def listing(data):

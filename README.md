@@ -132,66 +132,53 @@ only findings you kept with a reason), and reviews it first if you edited the pl
 approve --skip-plan-review` approves anyway; `"plan_review": false`
 in the settings turns the step off. The model is set by the `plan-review` entry in `claude_models`.
 
-### The walkthrough page
+### The walkthrough
 
 On your own builds `flow run` writes it only with `--doc` (or `"run_doc": true`), since you already
 know the change from its plan; `flow doc` writes it on demand. `flow review` and `flow followup`
 always write it.
 
-`walkthrough.html` in the task folder is written so you can approve the change, and comment on it,
-without reading the code line by line or testing it yourself. It leans on visuals: diagrams,
-screenshots, contracts, and tables first, prose only for the why. It has two layers.
+The walkthrough is what the Flow app shows on a card's Behaviour, How it's built and Decisions tabs,
+so you can approve the change, and comment on it, without reading the code line by line or testing it
+yourself. Flow writes it as `walkthrough.json` in the task folder; it has no page of its own, and
+`flow doc` prints the card's Behaviour page as text. Its parts:
 
-**The reading**, about 5 minutes on any change (about 1,500 to 2,000 visible words; every part has a
-word budget, and diagrams, tables, contracts and folded details carry the rest):
+- **Client surface**: what someone who knew the product would notice is different (each shift as a
+  Was and a Now, which the Behaviour page leads with), every client-facing change with why and who
+  is affected, each API, CLI, or Terraform contract as its real shape beside the closest existing
+  one, what changes for existing users, and sample payloads.
+- **How it works**: diagrams that read top to bottom as one story, each titled as the question it
+  answers, every database change in a Data subsection, and the design choices (choice, instead of,
+  why, precedent or "new pattern") so a wrong pattern stands out.
+- **Rules**: what the system enforces, each rule before and after with its evidence.
+- **What changed underneath**: the database, API routes, config, jobs and dependencies, from the diff.
+- **Feel**: the states the test pass met and the words the change shows (written after the test pass).
+- **Platform risk** and **Worth raising**: the risks and points the Decisions tab asks you about.
+- **Chapters**: one card per area of the change, opened only to check a point.
 
-- **Overview**: a status strip (stakes, client surface, platform risk, database) and at most five
-  one-line bullets on what the change does, in product terms.
-- **Contract: what users and clients touch**: every client-facing change in a table that says what
-  changed, **why**, and who's affected; each API, CLI, or Terraform contract as its real shape beside
-  the closest existing one; a before/after table of behavior changes; sample payloads.
-- **Proof it works**: the end-to-end test pass, each scenario with what was done and what was
-  observed, the UI videos and screenshots (click one to enlarge it).
-- **Under the hood**: diagrams and tables that read top to bottom as one story, each titled as the
-  question it answers and intuitive on its own. Flows are split rather than squeezed into one
-  diagram, repeating processes are drawn as separate runs, and unchanged structure becomes a table of
-  just the changed parts. Every database change gets its own Data subsection that is never folded:
-  each schema change with its type and why, what the migration does to existing rows, and what is
-  stored where. Then a Decisions table (choice, instead of, why, precedent or "new pattern")
-  so a wrong pattern stands out, and a few guarantees.
-- **Risks**: only those that need a decision, open, and always the migration when there is one;
-  every other risk row still answered, folded.
-- **Worth raising**: three to seven points, each a claim, one or two sentences, and an "Ask:".
-- **How this page was checked**: what the agent reviews found, and how each part held up against the
-  code (folded).
+Client surface, Rules, What changed underneath and Feel are structured data alone, since the app draws
+them from it; the other parts keep their prose, each within a word budget.
 
-**The reference**: one closed card per area of the change (a line on what it does, a few bullets,
-edge cases and code links folded), opened only to check a point; then a few manual tests to try
-yourself.
-
-Codex checks every part against the code (and the outside service's docs, with web search). For the
-reading sections it first writes its own list from the diff (client-facing changes, flows, risks,
-points to raise) before reading Claude's, so the part's framing cannot narrow what it looks for.
-Claude revises what it flags, checking each issue itself first. A claim neither can confirm is
-dropped or marked "not confirmed in the code"; when Claude is sure Codex is wrong, the page shows a
-**Disputed** note with both sides where it applies, and How this page was checked counts them per part.
-`doc_verify: false` in the settings turns the check off. Once the test pass is done, one more Claude
-run places its screenshots (and `flow ui`'s, when captured on the same code), mostly in the Contract
-section, with a caption saying what to notice. On a PR, `path:line` references link to the PR's code on
-GitHub.
+Codex checks every part against the code (and the outside service's docs, with web search). For each
+section it first writes its own list from the diff before reading Claude's, so the part's framing
+cannot narrow what it looks for. Claude revises what it flags, checking each issue itself first. A
+claim neither can confirm is dropped or marked "not confirmed in the code"; when Claude is sure Codex
+is wrong, the part keeps a **Disputed** note with both sides, which the app shows on the rows it is
+about. `doc_verify: false` in the settings turns the check off. On a PR, `path:line` references link
+to the PR's code on GitHub.
 
 Claude writes the parts (skill `walkthrough-doc`) in the background while `flow review` runs the
-reviews, or while `flow run` runs the test pass, so it adds little wait; flow then assembles the
-page. `--no-doc` skips it. `flow doc` writes it on demand, rewriting only what is missing for the
-current code; `--force` rewrites every part. The chapter outline is the one the walk
-uses (`walk-outline/`), so the two tell the same story.
+reviews, or while `flow run` runs the test pass, so it adds little wait. `--no-doc` skips it. `flow
+doc` writes it on demand, rewriting only what is missing for the current code; `--force` rewrites
+every part. The chapter outline is the one the walk uses (`walk-outline/`), so the two tell the same
+story.
 
 ### Following up after the author pushes: `flow followup`
 
 After you post comments on someone else's PR and the author pushes changes, run `flow followup`. Run
 it again after every push; it tracks the rounds itself, so you never pass a commit, and a run with
 nothing new says so and does nothing. `--force` runs the latest round again from where it started
-(the page you had stays readable until the new one replaces it).
+(the walkthrough you had stays readable until the new one replaces it).
 
 Each round:
 
@@ -211,22 +198,19 @@ Each round:
    addressed, partly addressed, not addressed, pushed back (with their reason), or reopened. The
    comments come from what `flow comments` recorded when it posted, as posted. Codex checks every
    verdict against the code, alongside the walkthrough edits below.
-4. **Adds the round to the walkthrough** as its next version. Each chapter the round touched (its files
-   changed, or one of your points names it) gets a short list of edits with reasons, applied by flow
-   so nothing else is reworded; chapters the round did not touch carry over unchanged. The overview,
-   the reading sections, and the manual tests are updated the same way every round, since they cover
-   the whole change (a walkthrough written before those sections existed gets them written in full).
+4. **Brings the walkthrough up to date.** Each chapter the round touched (its files changed, or one
+   of your points names it) gets a short list of edits with reasons, applied by flow so nothing else
+   is reworded; chapters the round did not touch carry over unchanged. The sections are updated the
+   same way every round, since they cover the whole change (a section the walkthrough lacks is
+   written in full).
    Files no chapter covers get a new chapter. Codex then checks what the round changed: every edited passage, and any
    claim elsewhere in a touched chapter about code the round changed. If Codex corrects a verdict, the
    chapters tied to that point are updated again.
 
-`walkthrough.html` has a version switcher: v1 as first written, then one version per round, each the
-complete clean text for the code at that point, opening on the latest. Each later version starts with
-"What changed in vN", the changed chapters with a few plain bullets each, and each changed chapter
-repeats its bullets at the top. Each round also gets `followup/round-N.html`: what needs you first,
-then what was addressed, then the round's new review findings and its other changes, with points
-settled earlier folded away. The two link to each other. Your points live in `followup/ledger.json`,
-and each round's inputs in `followup/round-N/`.
+Each round also gets `followup/round-N.html`: what needs you first, then what was addressed, then the
+round's new review findings and its other changes, with points settled earlier folded away. Your
+points live in `followup/ledger.json`, and each round's inputs, with the parts as they were before
+it, in `followup/round-N/`.
 
 Each round also tests the author's new code end to end, the way `flow test` does, once the round's review is
 done, so the round's page and the walkthrough show the test pass on the code as it is now. Failing scenarios are
@@ -235,7 +219,7 @@ one that cannot run (no free slot) leaves a note, and `flow followup --no-test` 
 
 ### Talking it through: `flow discuss`
 
-`flow discuss [your thoughts]` opens a Claude session (skill `discuss-change`) with the page, the
+`flow discuss [your thoughts]` opens a Claude session (skill `discuss-change`) with the walkthrough, the
 findings, and the test report as context. Say what you think; Claude restates each thought as a
 concrete point with its `path:line`, checks it against the code, and once you agree records it in
 `discuss-notes.md` and acts on it: on your own branch it makes the change (narrow unit tests and lint
@@ -1137,7 +1121,7 @@ Over SSH, `flow replies` copies through the terminal (OSC 52).
 | `lib/flowstack.py`, `lib/flowops.py` | `flow stack`; `doctor`, `update`, `sync`, and the fix backups |
 | `skills/` | the stage skills (`plan-task`, `implement-plan`, `simplicity-gate`, the `review-*` lenses, `confirm-findings`, `triage-findings`, `walk-review`, `walkthrough-doc`, `discuss-change`, `review-merge`, `address-comments`, `ui-review`, `raise-pr`, `stack-init`, `flow-repair`) |
 | `shared/review-common.md` | scope, finding rules, and output format shared by the reviews |
-| `shared/*.html` | the walkthrough, follow-up and test report pages |
+| `shared/*.html` | the follow-up and test report pages |
 | `hooks/guard.py` | the guard Claude stages run with |
 | `browser/` | the shared Chrome container |
 | `config.defaults.json` | generic defaults; your own settings go in `~/.config/flow/` |

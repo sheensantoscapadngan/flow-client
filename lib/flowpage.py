@@ -247,7 +247,6 @@ class Builder:
     def observations(self):
         items_of = self.items_of()
         reg = flowscenarios.registry(self.folder)
-        names = {}
         facts = {str(sc["id"]): flowscenarios.scenario_facts(sc) for sc in self.report}
         aimed = any("parts" in f for f in facts.values())
         for sc in self.report:
@@ -271,7 +270,6 @@ class Builder:
             backs = fallback_frames(sc, shots, poster, len(found), casts)
             exchanges = flowscenarios.exchanges(sc, casts)
             steps = [s for s in sc.get("steps") or [] if isinstance(s, dict)]
-            names[sid] = clean(sc.get("name"))
             for case, back in zip(found, backs):
                 raw = case.get("result") or sc.get("result")
                 result = "skipped" if skipped else RESULT.get(raw, "couldnt")
@@ -323,7 +321,6 @@ class Builder:
                     o["on_base"] == "fail" or (aimed and not o["parts"] and o["on_base"] != "pass")):
                 o["related"] = False
         self.observed_by_you()
-        self.slow_waits(names, items_of)
         self.changed_words()
 
     def slow_steps(self, sc, sid, kind, steps, items, parts, how, ev, shots):
@@ -344,31 +341,6 @@ class Builder:
                              "video": None, "base_cast": None, "step": {"name": name, "ms": ms}, "input": None,
                              "items": items, "parts": parts, "parts_how": how, "finding": None, "related": True,
                              "slow": True, "at": ev.get("at"), "fresh": bool(ev.get("fresh", True))}
-
-    def slow_waits(self, names, items_of):
-        """A Feel wait the walkthrough marks slow (over a second with nothing moving), when its scenario's own steps
-        did not already say so."""
-        feel = next((fr.section_block(s) for s in self.walk.get("sections") or [] if isinstance(s, dict)
-                     and s.get("id") == "feel"), None) or {}
-        for w in feel.get("waits") or []:
-            if not isinstance(w, dict) or w.get("slow") is not True or fr.unattended(w, "waits"):
-                continue
-            sid = str(w.get("scenario") or "")
-            if sid not in names or w.get("id") not in self.behaviours:
-                continue
-            step = said(w.get("step")) or "A step"
-            if any(o.get("slow") and o["scenario"] == sid and o["step"]["name"].lower() == step.lower()
-                   for o in self.obs.values()):
-                continue
-            ms = w.get("ms") if isinstance(w.get("ms"), (int, float)) else None
-            oid = "%s/wait-%s" % (sid, w["id"])
-            caption = "%s took %.1f s" % (step, ms / 1000.0) if ms else "%s keeps you waiting" % step
-            kind = next((o["kind"] for o in self.obs.values() if o["scenario"] == sid), "change")
-            self.obs[oid] = {"id": oid, "scenario": sid, "case": None, "source": "test", "kind": kind,
-                             "result": "works", "what": caption, "caption": caption, "expected": None, "frames": [],
-                             "video": None, "base_cast": None, "step": {"name": step, "ms": ms}, "input": None,
-                             "items": items_of.get(sid, []), "parts": [], "parts_how": None, "finding": None,
-                             "related": True, "slow": True, "at": None, "fresh": True}
 
     def changed_words(self):
         """A Feel copy row that rewrites words people already knew (`before`), shown by a scenario that ran."""

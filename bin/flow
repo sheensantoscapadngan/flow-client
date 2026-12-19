@@ -116,8 +116,8 @@ CODEX = os.environ.get("FLOW_CODEX_BIN", "codex")
 MAX_GATE_RETRIES = CONFIG.get("max_gate_retries", 2)
 # `flow approve` runs `flow run`, which goes on into `flow finish`, stopping only for what needs the user.
 AUTOPILOT = CONFIG.get("autopilot", True)
-# Whether `flow run` writes walkthrough.html; the plan already gives the builder the context, so it is opt-in. The
-# desktop app's service turns it on for the runs it starts (FLOW_RUN_DOC=1): its Behaviour view is that walkthrough.
+# Whether `flow run` writes the walkthrough; the plan already gives the builder the context, so it is opt-in. The
+# desktop app's service turns it on for the runs it starts (FLOW_RUN_DOC=1): its tabs read that walkthrough.
 RUN_DOC = {"1": True, "0": False}.get(os.environ.get("FLOW_RUN_DOC", ""), CONFIG.get("run_doc", False))
 REVIEW_FIX_ROUNDS = CONFIG.get("review_fix_rounds", 3)
 # Fable reviews each finished plan before `flow approve` accepts it; the plan is revised until it approves.
@@ -7097,8 +7097,8 @@ def cmd_run(t, args):
             t.state["ticket"], said, "; the review-fix loop ran %d round%s, see autofix/" % (
                 rounds, "" if rounds == 1 else "s") if rounds else "",
             "; the rework alarm stopped it: decide whether to keep patching the fixes or rethink them" if alarm else "",
-            open_part, "Read %s, then `flow discuss` what you'd change." % page if page
-            else "`flow doc` writes the walkthrough; `flow walk` walks it with you.")
+            open_part, "Read it in the Flow app (Behaviour, How it's built), then `flow discuss` what you'd change."
+            if page else "`flow doc` writes the walkthrough; `flow walk` walks it with you.")
     s, verb = ("", "s") if left == 1 else ("s", "")
     # The event log is read later, when those findings may be decided: there it says what was open at the time.
     notify(ready_line("%d finding%s above need%s your decision; `flow discuss` lists them first, and `flow finish` "
@@ -8183,35 +8183,26 @@ def intent_lines(t):
 # How long after a part's writer finishes its revision may continue that session: inside the prompt cache's hour.
 DOC_RESUME_WINDOW = 50 * 60
 # Visible-word budgets per part, as the walkthrough-doc skill states them. The writer treats a budget in prose as a
-# suggestion, so flow measures each part and sends one over by more than DOC_BUDGET_SLACK back to be cut.
-DOC_BUDGETS = {"overview": 200, "surface": 400, "flows": 500, "rules": 350, "underneath": 300, "feel": 250, "risk": 250,
-               "raise": 300}
+# suggestion, so flow measures each part and sends one over by more than DOC_BUDGET_SLACK back to be cut. Only the
+# parts with prose a person reads have one: Client surface, Rules, What changed underneath and Feel are their JSON
+# blocks alone (the skill), so there is nothing in them to cut.
+DOC_BUDGETS = {"flows": 500, "risk": 250, "raise": 300}
 DOC_CHAPTER_BUDGET = 250
 DOC_BUDGET_SLACK = 1.2
-DOC_OVERVIEW_BULLETS = 4
 
 
 def doc_budget(key):
-    return DOC_BUDGETS.get(key, None if key == "testing" else DOC_CHAPTER_BUDGET)
+    return DOC_BUDGETS.get(key) if key in DOC_SECTION_KEYS else DOC_CHAPTER_BUDGET
 
 
 def doc_visible_words(text, key=None):
     """The words a reader sees without opening anything: diagrams, code blocks, and folded Details blocks don't
-    count, and neither do Under the hood's Data subsection and the overview's What each input gets table, which
-    the skill exempts from the budget."""
+    count, and neither does Under the hood's Data subsection, which the skill exempts from the budget."""
     text = re.sub(r"```.*?```", " ", text, flags=re.S)
     text = re.sub(r"<details>.*?</details>", " ", text, flags=re.S)
     if key == "flows":
         text = re.sub(r"^### (?:\d+\.\s*)?Data\b.*?(?=^### |\Z)", " ", text, flags=re.S | re.M)
-    if key == "overview":
-        # The overview's before-and-now table is exempt too: it is the answer, word for word.
-        text = re.sub(r"^### What each input gets\b.*?(?=^### |\Z)", " ", text, flags=re.S | re.M)
     return len(re.findall(r"[A-Za-z0-9][\w'./:-]*", text))
-
-
-def doc_overview_bullets(text):
-    m = re.search(r"^### What this change does\s*$(.*?)(?=^### |\Z)", text, flags=re.S | re.M)
-    return len(re.findall(r"^- ", m.group(1), flags=re.M)) if m else 0
 
 
 def doc_over_budget(key, text):
@@ -8219,14 +8210,10 @@ def doc_over_budget(key, text):
     budget = doc_budget(key)
     if not budget:
         return None
-    problems = []
     words = doc_visible_words(text, key)
     if words > budget * DOC_BUDGET_SLACK:
-        problems.append("it has %d visible words and its budget is %d" % (words, budget))
-    if key == "overview" and doc_overview_bullets(text) > DOC_OVERVIEW_BULLETS:
-        problems.append("What this change does has %d bullets and the limit is %d"
-                        % (doc_overview_bullets(text), DOC_OVERVIEW_BULLETS))
-    return "; ".join(problems) or None
+        return "it has %d visible words and its budget is %d" % (words, budget)
+    return None
 
 
 def autodoc_lib():
@@ -8254,16 +8241,17 @@ DOC_CARRY = "carry.json"
 # The chapter for files changed since the walkthrough was written that no chapter covers (DocBuilder.carry).
 ALSO_CHANGED = "Also changed"
 # The parts that sum up the whole change: carried to the next version with a light refresh (the skill's Refresh).
-DOC_LIGHT = ("overview", "risk")
+DOC_LIGHT = ("risk",)
 
 
 class DocBuilder:
-    """Writes the walkthrough's parts with Claude in a background thread: the outline first, then the overview and
+    """Writes the walkthrough's parts with Claude in a background thread: the outline first, then the sections and
     every chapter in parallel. Parts already written for this version of the code are kept, so it can run beside
     the reviews or the test pass and a rerun only writes what is missing. A new version of the code starts from the
-    last version's parts (carry): only the parts about files that changed are written again, and the overview and
-    risks get a light refresh; `force` (Update now, `flow doc --force`) writes every part again. Flow's own run
-    (flowautodoc.AUTO_ENV) gives way to the person (check_yield). `finish()` waits and builds the page."""
+    last version's parts (carry): only the parts about files that changed are written again, and the risks get a
+    light refresh; `force` (Update now, `flow doc --force`) writes every part again. Flow's own run
+    (flowautodoc.AUTO_ENV) gives way to the person (check_yield). `finish()` waits and writes walkthrough.json, which
+    the app and the record read."""
 
     def __init__(self, t, force=False, verbose=False):
         self.t, self.verbose, self.error, self.warning = t, verbose, None, None
@@ -8337,16 +8325,16 @@ class DocBuilder:
                 return "%s (its writer stopped before it finished; see %s)" % (out.stem, log)
             if not (tmp.exists() and tmp.read_text().strip()):
                 return "%s (its writer gave back nothing; see %s)" % (out.stem, log)
-            if (out.parent == self.dir and out.name != ILLUSTRATIONS) or out == self.outline:
+            if out.parent == self.dir or out == self.outline:
                 tmp.write_text(extract_part(tmp.read_text()))
             os.replace(str(tmp), str(out))
             self.say("  wrote %s" % out.name)
             # A part's writer, or in a follow-up round its updater (whose output is the edits file named after it).
-            if sid and ((out.parent == self.dir and out.name != ILLUSTRATIONS) or label.startswith("doc-update-")):
+            if sid and (out.parent == self.dir or label.startswith("doc-update-")):
                 self.sessions[out.stem] = {"id": sid, "at": time.time()}
                 (self.dir / "sessions.json").write_text(json.dumps(self.sessions, indent=1))
             # A part written whole, not trimmed or revised, was written under the skill as it reads now.
-            if out.parent == self.dir and out.name != ILLUSTRATIONS and not label.startswith(("doc-trim-", "doc-revise-")):
+            if out.parent == self.dir and not label.startswith(("doc-trim-", "doc-revise-")):
                 sigs = self.skill_sigs()
                 sigs[out.stem] = doc_skill_sig(out.stem)
                 (self.dir / DOC_SKILL_SIGS).write_text(json.dumps(sigs, indent=1))
@@ -8374,7 +8362,7 @@ class DocBuilder:
         """Whether a part is written and its skill's instructions for it are unchanged since. A part written before
         flow kept track counts as out of date, so a rerun writes it under the skill as it reads now."""
         stem = Path(brief_name(key)).stem
-        return (self.dir / brief_name(key)).exists() and self.skill_sigs().get(stem) == doc_skill_sig(stem)
+        return (self.dir / brief_name(key)).exists() and doc_sig_current(stem, self.skill_sigs().get(stem))
 
     def build(self):
         try:
@@ -8392,24 +8380,20 @@ class DocBuilder:
                 if failed or not walk_outline_groups(self.outline):
                     raise FlowError("the walkthrough's outline could not be written: %s" % (failed or "no chapters"))
             groups = walk_outline_groups(self.outline)
-            todo = [("overview", "doc-overview", "Part: the overview, following the skill's Overview section. The "
-                     "chapters are planned in the outline %s; refer to them by number." % self.outline)]
-            todo += [(key, "doc-" + key, section_prompt(key, self.outline) + earlier_ids(self.t, key)
-                      + answered_decisions(self.t, key))
-                     for key, _ in DOC_SECTIONS if key not in DOC_AFTER_TEST]
+            todo = [(key, "doc-" + key, section_prompt(key, self.outline) + earlier_ids(self.t, key)
+                     + answered_decisions(self.t, key))
+                    for key, _ in DOC_SECTIONS if key not in DOC_AFTER_TEST]
             for k, g in enumerate(groups, 1):
                 todo.append((g["id"], "doc-chapter-%d" % k, "Part: chapter %d of %d, %s (%s), as planned in the "
                              "outline %s, following the skill's Chapter section." % (k, len(groups), g["id"],
                                                                                      g.get("title", ""), self.outline)))
-            todo.append(("testing", "doc-testing", "Part: the manual tests, following the skill's Manual tests "
-                         "section. The chapters are planned in the outline %s." % self.outline))
             todo = [j for j in todo if not self.current(j[0])]
             if todo:
                 self.say("Writing %d part%s of the walkthrough with Claude..." % (len(todo), "" if len(todo) == 1 else "s"))
             failures = self.run_jobs([(label, self.prompt(body + PART_OUTPUT), self.dir / brief_name(key), False)
                                       for key, label, body in todo])
-            # Carried from the last version: the overview and risks refreshed for what changed, once the parts
-            # written again are there to point to.
+            # Carried from the last version: the risks refreshed for what changed, once the parts written again are
+            # there to point to.
             refreshed = self.refresh([key for key, _, _ in todo])
             for f in failures:
                 stem, _, why = f.partition(" (")
@@ -8418,7 +8402,7 @@ class DocBuilder:
             # costs the others theirs. On a full build every part, not only the ones just written, so `flow doc` also
             # cuts a page written before the budgets; a version carried from the last one only cuts what this build
             # wrote or refreshed, so a carried part reads word for word as before.
-            every = [p.stem for p in sorted(self.dir.glob("*.md")) if p.name != ILLUSTRATIONS]
+            every = doc_parts(self.dir)
             fit = [k for k in every if k in {key for key, _, _ in todo} | set(refreshed)] if self.carried else every
             for doing, step in (("cutting the parts to their budgets", lambda: self.fit_budgets(fit)),
                                 ("checking the parts against the code", self.check)):
@@ -8456,14 +8440,15 @@ class DocBuilder:
         only what it is about. The outline is copied with its chapters as they were, a file no longer in the change
         dropped from its chapter (a chapter left with none goes), and the changed files no chapter covers go in a
         chapter of their own (ALSO_CHANGED). A part is copied word for word, checks and all, when none of the files it
-        describes (the last version's basis.json) changed since; the build writes the others again. The overview and
-        risks, which sum up the whole change, are copied and refreshed for what changed (refresh); Feel is copied, and
-        written again after the next test pass. Returns whether it did: not on a card spanning several repositories,
-        nor from a version written before basis.json, which are written whole."""
+        describes (the last version's basis.json) changed since; the build writes the others again. The risks, which
+        sum up the whole change, are copied and refreshed for what changed (refresh); Feel is copied, and written again
+        after the next test pass. A part Flow no longer writes (DOC_GONE) is left behind. Returns whether it did: not on
+        a card spanning several repositories, nor from a version written before basis.json, which are written whole,
+        nor into a version that already has parts."""
         t = self.t
         old_outline, old_dir = previous_doc(t)
         if old_dir is None or old_dir == self.dir or linked(t) or self.code is None or not old_outline.exists() \
-                or (self.dir / brief_name("overview")).exists():
+                or doc_parts(self.dir):
             return False
         try:
             basis = json.loads((old_dir / DOC_BASIS).read_text())
@@ -8487,22 +8472,19 @@ class DocBuilder:
                               "the files changed since the walkthrough was written that no other chapter covers")
         now = {g["id"]: set(g.get("files") or []) for g in walk_outline_groups(self.outline)}
         light, again = [], []
-        for part in sorted(old_dir.glob("*.md")):
-            key = part.stem
-            if part.name == ILLUSTRATIONS:
-                continue
+        for key in doc_parts(old_dir):
+            part = old_dir / brief_name(key)
             if key in DOC_LIGHT or key == "feel":
                 if key in DOC_LIGHT and changed:
                     light.append(key)
-            elif key not in now and key not in DOC_SECTION_KEYS and key != "testing":
+            elif key not in now and key not in DOC_SECTION_KEYS:
                 continue  # a chapter whose files all left the change
             elif not isinstance(rests.get(key), list) or (set(rests[key]) | now.get(key, set())) & changed:
                 again.append(key)
                 continue
             # With its time: a part carried word for word links to tests as it did when it was written (doc_written).
             shutil.copy2(str(part), str(self.dir / part.name))
-        for extra in (DOC_SKILL_SIGS, DOC_WRITTEN, "sessions.json", ILLUSTRATIONS, ILLUSTRATIONS.replace(".md", ".sig"),
-                      "feel.sig"):
+        for extra in (DOC_SKILL_SIGS, DOC_WRITTEN, "sessions.json", "feel.sig"):
             if (old_dir / extra).exists():
                 shutil.copy(str(old_dir / extra), str(self.dir / extra))
         if (old_dir / "check").exists() and not (self.dir / "check").exists():
@@ -8565,17 +8547,15 @@ class DocBuilder:
 
     def write_basis(self):
         """basis.json: what each part now in the folder was written on, for the next version to start from (carry).
-        A chapter describes its outline files; a reading section or the manual tests, the files of the change it
-        names; the overview, risks and Feel, the whole change."""
+        A chapter describes its outline files; a reading section, the files of the change it names; the risks and
+        Feel, the whole change."""
         if self.code is None or linked(self.t):
             return
         paths = {f["path"] for f in self.t.manifest()}
         groups = {g["id"]: g.get("files") or [] for g in walk_outline_groups(self.outline)}
         parts = {}
-        for part in sorted(self.dir.glob("*.md")):
-            key = part.stem
-            if part.name == ILLUSTRATIONS:
-                continue
+        for key in doc_parts(self.dir):
+            part = self.dir / brief_name(key)
             parts[key] = "*" if key in DOC_LIGHT or key == "feel" else sorted(groups[key]) if key in groups else \
                 sorted(set(carry_lib().named_files(part.read_text())) & paths)
         (self.dir / DOC_BASIS).write_text(json.dumps(dict(self.code, parts=parts), indent=1))
@@ -8707,7 +8687,7 @@ class DocBuilder:
             return
         folder = self.dir / "check"
         folder.mkdir(exist_ok=True)
-        keys = [p.stem for p in sorted(self.dir.glob("*.md")) if p.name != ILLUSTRATIONS and (only is None or p.stem in only)]
+        keys = [k for k in doc_parts(self.dir) if only is None or k in only]
         todo = []
         for key in keys:
             part, done, report = self.dir / brief_name(key), folder / (key + ".done"), folder / (key + ".md")
@@ -8715,11 +8695,9 @@ class DocBuilder:
                 continue
             if report.exists():
                 report.unlink()
-            scope = ("the whole change, since this is the overview" if key == "overview" else
-                     "the whole change and the end-to-end test pass's report %s, since this section covers how all of "
+            scope = ("the whole change and the end-to-end test pass's report %s, since this section covers how all of "
                      "it feels; do the skill's Independent view step before reading the part" % self.t.p("test-report.md")
                      if key == "feel" else
-                     "the whole change, since these are the manual tests" if key == "testing" else
                      "the whole change, since this section covers all of it; do the skill's Independent view step "
                      "before reading the part" if key in DOC_SECTION_KEYS else
                      "chapter %s's files and sections, as planned in the outline %s" % (key, self.outline))
@@ -8842,70 +8820,6 @@ class DocBuilder:
         self.fit_budgets(["feel"])
         self.check(only=["feel"])
 
-    def shots(self):
-        """Screenshots of this version of the code, relative to the task folder: the test pass's and `flow ui`'s."""
-        t, found = self.t, []
-        if t.p("test-report.md").exists() and fresh(t, "test"):
-            try:
-                scenarios = last_json(t.p("test-report.md")).get("scenarios", [])
-            except FlowError:
-                scenarios = []
-            for s in scenarios:
-                found += [p for p in (s.get("screenshots") or []) + (s.get("before_screenshots") or [])
-                          if isinstance(p, str) and (t.dir / p).is_file()]
-        ui = t.state["stages"].get("ui", {})
-        if t.p("screens.md").exists() and ui.get("captured_on") == current_inputs(t, "ui"):
-            found += ["screens/" + p.name for p in sorted(t.p("screens").glob("*"))
-                      if p.suffix.lower() in IMAGE_TYPES.values()]
-        return list(dict.fromkeys(found))
-
-    def illustrate(self):
-        """After the parts are written, one agent places the screenshots in them. It runs again only when the
-        screenshots, the parts there are, the screens they can go on, or its skill change, or when a placement no
-        longer finds its paragraph: a part rewritten around its screenshots keeps them, and one that holds none
-        (What changed underneath, Risks) never moves them."""
-        shots, out = self.shots(), self.dir / ILLUSTRATIONS
-        parts = sorted(p for p in self.dir.glob("*.md") if p.name != ILLUSTRATIONS)
-        if not shots or not parts:
-            return
-        sig_file = out.with_suffix(".sig")
-        surface = self.dir / brief_name("surface")
-        screens = [x.get("id") for x in ((part_data("surface", surface.read_text())[1] or {}).get("screens") or [])
-                   if isinstance(x, dict)] if surface.exists() else []
-        sig = short_hash(json.dumps([shots, [p.name for p in parts], screens, doc_skill_sig(ILLUSTRATIONS)]).encode())
-        if out.exists() and sig_file.exists() and sig_file.read_text().strip() == sig and self.placements_hold(out):
-            return
-        print("Placing %d screenshot%s in the walkthrough..." % (len(shots), "" if len(shots) == 1 else "s"))
-        context = [str(self.t.p("test-report.md"))] + ([str(self.t.p("screens.md"))] if any(
-            s.startswith("screens/") for s in shots) else [])
-        body = ("Part: the illustrations, following the skill's Illustrations section. The written parts are in %s "
-                "(overview.md, surface.md, flows.md, rules.md, feel.md, risk.md, raise.md, and one file per chapter ID). The screenshots, as paths relative to the task folder "
-                "%s:\n- %s\nWhat each one shows is described in: %s. Your final message is the illustrations file; "
-                "flow saves it." % (self.dir, self.t.dir, "\n- ".join(shots), ", ".join(context)))
-        job = self.spawn("doc-illustrate", self.prompt(body), out)
-        self.wait(job)
-        failed = self.collect(job)
-        if failed:
-            print("note: the screenshots were not placed in the walkthrough: %s" % failed)
-            return
-        sig_file.write_text(sig)
-
-    def placements_hold(self, out):
-        """Whether every screenshot placed still finds its part and the paragraph it goes after."""
-        try:
-            items = agent_json(out).get("illustrations", [])
-        except FlowError:
-            return False
-        for it in items if isinstance(items, list) else []:
-            key = it.get("part") if isinstance(it, dict) else None
-            if not isinstance(key, str):
-                continue
-            path = self.dir / brief_name(key)
-            anchor = str(it.get("after") or "").strip()
-            if not path.exists() or (anchor and anchor not in part_data(key, path.read_text())[0]):
-                return False
-        return True
-
     def finish(self):
         try:
             return self.finish_page()
@@ -8917,56 +8831,60 @@ class DocBuilder:
     def finish_page(self):
         self.thread.join()
         try:
-            for step, why in ((self.feel, "the walkthrough's Feel part was not written"),
-                              (self.illustrate, "the screenshots were not placed in the walkthrough")):
-                if self.yielded:
-                    break
+            if not self.yielded:
                 try:
-                    step()
+                    self.feel()
                 except DocYield:
                     raise
-                except Exception as e:  # the page is still worth building without them
-                    print("note: %s: %r" % (why, e))
+                except Exception as e:  # the walkthrough is still worth having without it
+                    print("note: the walkthrough's Feel part was not written: %r" % (e,))
         except DocYield as e:
             self.yielded = e.by
         if self.yielded:
-            # Gave way to the person: the page stays as it was, and flow home tries again once the card is quiet.
+            # Gave way to the person: the walkthrough stays as it was, and flow home tries again once the card is quiet.
             return None
         try:
             path = assemble_doc(self.t)
         except FlowError as e:
-            print("note: the walkthrough page was not built: %s" % e)
+            print("note: the walkthrough was not put together: %s" % e)
             return None
         if self.error:
             print("note: %s. Rerun `%s` to write what is missing." % (self.error, self.t.command("doc")))
         if self.warning:
-            print("note: %s. The page marks them; rerun `%s` to check them." % (self.warning, self.t.command("doc")))
+            print("note: %s. The app marks them; rerun `%s` to check them." % (self.warning, self.t.command("doc")))
         self.t.state.setdefault("doc", {})["dir"] = str(self.dir)
         self.t.save()
-        print("Walkthrough: %s" % path)
+        print("Walkthrough written: %s." % doc_written_line(self.dir))
         # A rebuilt walkthrough is when an older card's words are brought up to date, its tests' too, and when its
         # risks and points are asked whether they restate a finding (record_plain), whichever command built it.
         plain_later(self.t)
         return path
 
 
-def outline_story(outline):
-    # Outlines written before flow cleaned them can still hold the agent's own narration; never show it.
-    text = extract_part(outline.read_text()).split("```json")[0]
-    story = []
-    for line in text.splitlines():
-        if re.match(r"^\s*1\.\s", line):
-            break
-        if not line.startswith("# "):
-            story.append(line)
-    return "\n".join(story).strip()
-
-
-ILLUSTRATIONS = "illustrations.md"
 UNCONFIRMED = "(not confirmed in the code)"
 DISPUTED = "**Disputed:**"
-# The sections every walkthrough reads in, after the overview and before the chapters, which are reference: each
-# covers the whole change and is written, checked, and updated like a chapter. (key, heading on the page)
+# Parts Flow wrote before 0.5.3 and no longer writes, because nothing in Flow showed them: the overview, the manual
+# tests and the screenshots' placements. An older card's folder can still hold them; they are left alone, never
+# written, checked, carried, cut or read.
+DOC_GONE = ("overview", "testing", "illustrations")
+
+
+def doc_parts(folder):
+    """The parts written in a version's folder, by key, in name order, without the ones Flow no longer writes."""
+    return [p.stem for p in sorted(Path(folder).glob("*.md")) if p.stem not in DOC_GONE] if Path(folder).exists() else []
+
+
+def doc_written_line(folder):
+    """What a build left in its folder, for `flow doc`'s terminal: "7 sections and 4 chapters"."""
+    keys = doc_parts(folder)
+    sections = sum(1 for k in keys if k in DOC_SECTION_KEYS)
+    chapters = len(keys) - sections
+    return "%d section%s and %d chapter%s" % (sections, "" if sections == 1 else "s", chapters,
+                                              "" if chapters == 1 else "s")
+
+
+# The sections every walkthrough has before its chapters, which are reference: each covers the whole change and is
+# written, checked, and updated like a chapter. (key, its title)
 DOC_SECTIONS = [("surface", "Contract: what users and clients touch"), ("flows", "Under the hood"), ("rules", "Rules"),
                 ("underneath", "What changed underneath"), ("feel", "Feel"), ("risk", "Risks"),
                 ("raise", "Worth raising")]
@@ -8974,12 +8892,39 @@ DOC_SECTION_KEYS = {key for key, _ in DOC_SECTIONS}
 DOC_SECTION_SKILL = {"surface": "Client surface", "flows": "How it works", "rules": "Rules",
                      "underneath": "What changed underneath", "feel": "Feel",
                      "risk": "Platform risk", "raise": "Worth raising"}
-# Parts written only once the end-to-end test pass has run on the code: Feel is made of its timings and states.
+# Parts written only once the end-to-end test pass has run on the code: Feel is made of the states and words it met.
 DOC_AFTER_TEST = {"feel"}
 # The skill sections each part is written from, beside the shared ones before the Outline; a chapter's is "Chapter".
-DOC_PART_SKILL = dict(DOC_SECTION_SKILL, overview="Overview", testing="Manual tests", illustrations="Illustrations")
+DOC_PART_SKILL = dict(DOC_SECTION_SKILL)
 # The hash of the skill each part was last written under, per part, in its folder (see `doc_skill_sig`).
 DOC_SKILL_SIGS = "skill.json"
+# The 0.5.3 cut of the walkthrough to what Flow shows, per part: (what the skill told its writer before the cut, as
+# 0.5.2 released it and as the 0.5.3 work stood, ...; what it tells it as the cut left it), by doc_skill_sig. The cut
+# only took instructions away, for prose and keys nothing reads, so a part written before it still holds everything
+# Flow reads from it: while the skill reads as the cut left it, that part is current, and an older card writes again
+# only what is missing, not every part because the skill got shorter. A later change to the skill rewrites it as
+# usual. The Client surface part of 0.5.2 is not here: it has no shifts (`change`), which the Behaviour page leads
+# with, so it is written again.
+DOC_SIGS_BEFORE_CUT = {
+    "surface": (("7b67e70fe2717de1",), "4f146ae00192d85e"),
+    "flows": (("3da97b6f74d84266",), "367e3911f94813b2"),
+    "rules": (("511a4aad37d84135",), "6d488f84e8eea56f"),
+    "underneath": (("5ecea4c4b783106f",), "5e1a4b09d20eff8a"),
+    "feel": (("5c2c084b814f0c5d",), "e4c88f8e7a8d0dca"),
+    "risk": (("69d5edd706e541e6",), "dfe6cc02799df921"),
+    "raise": (("763609385bd691b9",), "76ff568b3e9fc6a9"),
+    "Chapter": (("e07bbfd89f889c8b",), "01fecbe6ca71e2ab"),
+}
+
+
+def doc_sig_current(stem, sig):
+    """Whether a part written under the skill hash `sig` is current: written under the skill as it reads now, or
+    before the 0.5.3 cut while the skill still reads as the cut left it (DOC_SIGS_BEFORE_CUT)."""
+    if not sig:
+        return False
+    now = doc_skill_sig(stem)
+    before, cut = DOC_SIGS_BEFORE_CUT[stem if stem in DOC_PART_SKILL else "Chapter"]
+    return sig == now or (sig in before and now == cut)
 # What the last build left unwritten, in the parts' folder: {stopped, parts} (DocBuilder.record_outcome).
 DOC_OUTCOME = "build.json"
 # When each part was last written whole, in its folder: {part: time its writer started}. Its links to test scenarios
@@ -9029,7 +8974,7 @@ def doc_outcome(folder):
     return {"reason": reason, "parts": parts} if reason or parts else None
 # Parts that end with a JSON block for the app (the skill gives each shape), and a key only that shape has.
 DOC_DATA_PARTS = {"surface": "inventory", "flows": "journeys", "rules": "rules", "underneath": "migrations",
-                  "feel": "waits", "risk": "decide", "raise": "points"}
+                  "feel": "copy", "risk": "decide", "raise": "points"}
 
 
 def doc_skill_sig(key):
@@ -9218,20 +9163,15 @@ def part_data(key, text):
     return text[:i].rstrip() + "\n", data
 
 
-def section_data(key, data, shots, tests=(), links=None):
-    """The part's JSON block for the app, with the screenshots placed on each screen of the Contract part, and Feel's
-    rows marked with how their scenario went (`feel_outcomes`). `links` is (the scenario registry, when the part was
-    written, the report's scenarios): a link to a scenario whose id took another meaning since is taken out first
-    (lib/flowscenarios.py checked_block), so no row is marked with another test's result."""
+def section_data(key, data, tests=(), links=None):
+    """The part's JSON block for the app, with Feel's rows marked with how their scenario went (`feel_outcomes`).
+    `links` is (the scenario registry, when the part was written, the report's scenarios): a link to a scenario whose
+    id took another meaning since is taken out first (lib/flowscenarios.py checked_block), so no row is marked with
+    another test's result."""
     if data is None:
         return None
     if links is not None:
         scenarios_lib().checked_block(data, *links)
-    if key == "surface" and isinstance(data.get("screens"), list):
-        for screen in data["screens"]:
-            if isinstance(screen, dict):
-                screen["shots"] = [{"shot": it["shot"], "caption": it.get("caption") or "", "state": it.get("state")}
-                                   for it in shots if it.get("screen") == screen.get("id")]
     if key == "feel":
         feel_outcomes(data, tests)
     return data
@@ -9250,31 +9190,27 @@ def stands_in_for(note):
 
 
 def feel_outcomes(data, tests):
-    """Marks each of Feel's waits and states with how its scenario went, from the test report, so a failing or staged
-    test never reads as a step that worked: `result` when the scenario did not pass (fail, needs-you, untestable), and
-    a wait's `shows` then what the test saw instead of what it would show meanwhile; `stands_in`, the real-world
-    condition a staged setup stood in for, as the writer gave it or the scenario's note says it. A row of a passing,
-    unstaged scenario stays exactly as written."""
+    """Marks each of Feel's states with how its scenario went, from the test report, so a failing or staged test never
+    reads as something that worked: `result` when the scenario did not pass (fail, needs-you, untestable); `stands_in`,
+    the real-world condition a staged setup stood in for, as the writer gave it or the scenario's note says it. A row
+    of a passing, unstaged scenario stays exactly as written. (The waits an older walkthrough has are read by nothing:
+    the page takes every timing from the test report.)"""
     by_id = {str(sc.get("id")): sc for sc in tests if isinstance(sc, dict) and sc.get("id")}
-    for field in ("waits", "states"):
-        for row in data.get(field) or [] if isinstance(data.get(field), list) else []:
-            sc = by_id.get(str(row.get("scenario"))) if isinstance(row, dict) and row.get("scenario") else None
-            if sc is None:
-                continue
-            result = str(sc.get("result") or "").strip()
-            if result and result != "pass":
-                row["result"] = result
-                if field == "waits":
-                    # Never a default such as "a spinner" for a step that did not work: what the test saw, or nothing.
-                    row["shows"] = " ".join(str(sc.get("seen") or sc.get("actual") or "").split())
-            else:
-                row.pop("result", None)
-            given = row.get("stands_in")
-            trigger = given.strip() if isinstance(given, str) and given.strip() else stands_in_for(sc.get("note"))
-            if trigger:
-                row["stands_in"] = trigger
-            else:
-                row.pop("stands_in", None)
+    for row in data.get("states") or [] if isinstance(data.get("states"), list) else []:
+        sc = by_id.get(str(row.get("scenario"))) if isinstance(row, dict) and row.get("scenario") else None
+        if sc is None:
+            continue
+        result = str(sc.get("result") or "").strip()
+        if result and result != "pass":
+            row["result"] = result
+        else:
+            row.pop("result", None)
+        given = row.get("stands_in")
+        trigger = given.strip() if isinstance(given, str) and given.strip() else stands_in_for(sc.get("note"))
+        if trigger:
+            row["stands_in"] = trigger
+        else:
+            row.pop("stands_in", None)
 
 
 def agent_json(path):
@@ -9421,50 +9357,21 @@ def strip_agent_preamble(text):
     return "\n\n".join(paras) + "\n"
 
 
-def doc_illustrations(t, folder):
-    """The illustrate step's placements by part, keeping only screenshots that exist in the task's shot folders."""
-    path = folder / ILLUSTRATIONS
-    if not path.exists():
-        return {}
-    try:
-        items = agent_json(path).get("illustrations", [])
-    except FlowError:
-        return {}
-    by_part = {}
-    for it in items if isinstance(items, list) else []:
-        shot = it.get("shot") if isinstance(it, dict) else None
-        if (isinstance(shot, str) and isinstance(it.get("part"), str) and ".." not in shot
-                and shot.split("/")[0] in ("test-shots", "screens") and (t.dir / shot).is_file()):
-            by_part.setdefault(it["part"], []).append(it)
-    return by_part
-
-
-def place_illustrations(text, items):
-    """Puts each screenshot after the paragraph holding its `after` text, or at the end when that is not found."""
-    spots = []
-    for k, it in enumerate(items):
-        anchor = str(it.get("after") or "").strip()
-        i = text.find(anchor) if anchor else -1
-        end = text.find("\n\n", i + len(anchor)) if i >= 0 else -1
-        caption = re.sub(r"[\s\[\]]+", " ", str(it.get("caption") or "")).strip()
-        spots.append((end if end >= 0 else len(text.rstrip()), k, "\n\n![%s](%s)" % (caption, quote(it["shot"]))))
-    for at, _, image in sorted(spots, reverse=True):
-        text = text[:at] + image + text[at:]
-    return text
-
-
 def assemble_doc(t):
+    """walkthrough.json: the parts of the walkthrough for the current code, as the app (shared/behaviour.ts), the
+    record (lib/flowrecord.py) and the agents that talk about the change read them, with the test pass they link to and
+    every item by its key. Nothing else is written: Flow has no page of its own for it (0.5.3), and one an older Flow
+    wrote is removed, so nothing reads words about older code. Returns its path."""
     outline, folder = doc_paths(t)
     if not outline.exists():
         raise FlowError("there is no outline for the current code")
     groups = walk_outline_groups(outline)
-    shots = doc_illustrations(t, folder)
 
     def part(key):
         path = folder / brief_name(key)
-        return place_illustrations(part_data(key, path.read_text())[0], shots.get(key, [])) if path.exists() else None
+        return part_data(key, path.read_text())[0] if path.exists() else None
     raw = lambda key: (folder / brief_name(key)).read_text() if (folder / brief_name(key)).exists() else ""
-    # What the last build could not write, and why: on the page in place of each missing part, and for the app.
+    # What the last build could not write, and why: in place of each missing part, and for the app.
     stopped = doc_outcome(folder)
 
     def missing(key):
@@ -9505,23 +9412,13 @@ def assemble_doc(t):
                      else "Branch %s" % t.branch) + (", changes after %s" % t.since[:12] if t.since else ""),
         "url": pr["url"] if pr else None,
         "generated": time.strftime("%Y-%m-%d %H:%M"),
-        "story": outline_story(outline),
-        "overview": part("overview") or "",
-        "overviewRaw": raw("overview"),
-        "overviewCheck": doc_check_status(folder, "overview"),
-        "testing": part("testing") or "",
         # Each part says when its writer made its links to tests (`written`), and keeps only the links that still name
         # the scenario they were made against (lib/flowscenarios.py link_holds).
         "sections": [{"id": key, "title": title, "md": part(key) or "", "raw": raw(key),
                       "check": doc_check_status(folder, key), "written": part_written(folder, key),
-                      "data": section_data(key, part_data(key, raw(key))[1], shots.get(key, []), tests,
+                      "data": section_data(key, part_data(key, raw(key))[1], tests,
                                            links=(registry, part_written(folder, key), reported))}
                      for key, title in DOC_SECTIONS],
-        "reviews": doc_reviews_line(t),
-        "versions": doc_versions(t, folder) if t.kind == "review" else None,
-        "followupPages": followup_pages(t) if t.kind == "review" else [],
-        "testingCheck": doc_check_status(folder, "testing"),
-        "verify": CONFIG.get("doc_verify", True),
         "stopped": stopped,
         "chapters": chapters,
         "tests": tests,
@@ -9536,17 +9433,17 @@ def assemble_doc(t):
     # Each risk to decide keeps when it was first asked, from the page written before (read before it is replaced).
     risk_since(t.p("walkthrough.json"), data["sections"])
     raise_since(t.p("walkthrough.json"), data["sections"])
-    out = t.p("walkthrough.html")
-    # The same data for the desktop app's Behaviour view, with the version of the code it describes and every item
-    # by its key (the app takes the keys from here and never numbers the items itself).
+    # With the version of the code it describes and every item by its key (the app takes the keys from here and
+    # never numbers the items itself).
     record = t.p("walkthrough.json")
     tmp = record.with_name(record.name + ".tmp")
     tmp.write_text(json.dumps(dict(data, diff=t.diff_hash(), kind=t.kind, items=items().listing(data),
                                    heads=walkthrough_heads(t))) + "\n")
     os.replace(str(tmp), str(record))
-    out.write_text(page_template("walkthrough.html", data["title"], data))
+    if t.p("walkthrough.html").exists():
+        t.p("walkthrough.html").unlink()
     ask_choice_meaning(t)
-    return out
+    return record
 
 
 def queue_choice_meaning(t):
@@ -9582,14 +9479,6 @@ def ask_choice_meaning(t):
         print("note: the check of earlier answers did not start: %s" % e, file=sys.stderr)
 
 
-def doc_reviews_line(t):
-    """What the agent reviews found for this version of the code, as `show_findings` last summed it up, or None."""
-    rec = t.state.get("findings_summary") or {}
-    if rec.get("diff") != t.diff_hash() or not t.p("findings.md").exists():
-        return None
-    return {"summary": rec.get("text") or "", "href": "findings.md"}
-
-
 PAGE_PARTS = re.compile(r"__TITLE__|__DATA__|/\*__SAFE_HTML__\*/"
                         r'|<script data-flow-vendor="([\w.-]+)"></script>'
                         r'|<link rel="stylesheet" data-flow-vendor="([\w.-]+)"( media="[^"]*")?>')
@@ -9598,9 +9487,8 @@ PAGE_PARTS = re.compile(r"__TITLE__|__DATA__|/\*__SAFE_HTML__\*/"
 def page_template(name, title, data):
     """A page from a template in shared/, with its title, its data (JSON), the sanitizer (shared/safe-html.js) its
     script runs on every piece of Markdown and every link from text agents or other people wrote, and the libraries
-    it uses (shared/vendor: marked 4.3.0, highlight.js 11.9.0 and its GitHub themes, mermaid 10.9.1, as published on
-    npm) all in the page itself, so opening it fetches nothing from anywhere. One pass, so no part's text is read as
-    another's placeholder."""
+    it uses (shared/vendor: marked 4.3.0, as published on npm) all in the page itself, so opening it fetches nothing
+    from anywhere. One pass, so no part's text is read as another's placeholder."""
     vendor = ROOT / "shared" / "vendor"
 
     def part(m):
@@ -9638,7 +9526,7 @@ class DocAfterOther:
             self.error, self.yielded = builder.error, builder.yielded
             return path
         except FlowError as e:
-            print("note: the walkthrough page was not built: %s" % e)
+            print("note: the walkthrough was not written: %s" % e)
             return None
 
 
@@ -9649,7 +9537,7 @@ def start_doc(t):
     try:
         return DocBuilder(t).start()
     except FlowError as e:
-        print("note: skipping the walkthrough page: %s" % e)
+        print("note: skipping the walkthrough: %s" % e)
         return None
 
 
@@ -9672,6 +9560,16 @@ def cmd_doc(t, args):
         print("Stopped writing the walkthrough so it doesn't run beside your work (`flow %s`); Flow tries again once "
               "the card is quiet." % builder.yielded["command"])
         return 0
+    if path:
+        # What the change's Behaviour page now says, as `flow record --page` prints it: the walkthrough is read there
+        # and on the app's other tabs, never as a page of its own.
+        try:
+            page = (status_json(t).get("record") or {}).get("page")
+        except Exception as e:  # noqa: BLE001 - the walkthrough is written; only this summary of it is missing
+            print("note: the Behaviour page could not be read back: %s" % doc_failure_words(e))
+        else:
+            print("")
+            print(page_lib().text(page))
     return 0 if path and not builder.error else 1
 
 
@@ -9835,12 +9733,14 @@ def point_thread_url(point, threads, pr_author):
 
 
 def previous_doc(t):
-    """The walkthrough's outline and parts folder from the last version of the code it was written for."""
+    """The walkthrough's outline and parts folder from the last version of the code it was written for: a folder that
+    holds a section (an older one also holds the overview Flow no longer writes)."""
+    written = lambda d: any((Path(d) / brief_name(k)).exists() for k in DOC_SECTION_KEYS)
     rec = t.state.get("doc") or {}
-    if rec.get("dir") and Path(rec["dir"]).joinpath("overview.md").exists():
+    if rec.get("dir") and written(rec["dir"]):
         folder = Path(rec["dir"])
         return t.p("walk-outline") / (folder.name + ".md"), folder
-    found = sorted((d for d in t.p("doc-chapters").glob("*") if (d / "overview.md").exists()),
+    found = sorted((d for d in t.p("doc-chapters").glob("*") if d.is_dir() and written(d)),
                    key=lambda d: d.stat().st_mtime) if t.p("doc-chapters").exists() else []
     if not found:
         return None, None
@@ -10073,7 +9973,6 @@ def cmd_followup(t, args):
         update_to_pr_head(t, pr)
     sh(["git", "fetch", "origin", pr["baseRefName"]], cwd=str(t.worktree), check=False)
     head = sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip()
-    page = t.p("walkthrough.html")
     link_marks = fu.setdefault("links", {})
     moved = followup_links(t, link_marks)
     if head == checkpoint and not moved:
@@ -10396,17 +10295,16 @@ def prepare_refresh(t, builder, n, rdir, old_outline, old_dir, new_outline, new_
         shutil.copy(str(old_outline), str(new_outline))
     before = rdir / "before"
     before.mkdir(exist_ok=True)
-    keys = [p.stem for p in sorted(old_dir.glob("*.md")) if p.name != ILLUSTRATIONS]
+    keys = doc_parts(old_dir)
     for key in keys:
         shutil.copy(str(old_dir / brief_name(key)), str(before / brief_name(key)))
-    for extra in [ILLUSTRATIONS, ILLUSTRATIONS.replace(".md", ".sig"), DOC_SKILL_SIGS]:
-        if (old_dir / extra).exists() and not (new_dir / extra).exists():
-            shutil.copy(str(old_dir / extra), str(new_dir / extra))
+    if (old_dir / DOC_SKILL_SIGS).exists() and not (new_dir / DOC_SKILL_SIGS).exists():
+        shutil.copy(str(old_dir / DOC_SKILL_SIGS), str(new_dir / DOC_SKILL_SIGS))
     if (old_dir / "check").exists() and not (new_dir / "check").exists():
         shutil.copytree(str(old_dir / "check"), str(new_dir / "check"))
     touched = round_files(rdir)
-    affected = {"overview", "testing"} | DOC_SECTION_KEYS | {g["id"] for g in walk_outline_groups(new_outline)
-                                                            if touched & set(g.get("files") or [])}
+    affected = DOC_SECTION_KEYS | {g["id"] for g in walk_outline_groups(new_outline)
+                                   if touched & set(g.get("files") or [])}
     diff = (rdir / "changes.diff").read_text() if (rdir / "changes.diff").exists() else ""
     added = add_uncovered_chapter(new_outline, re.findall(r"^\+\+\+ b/(.+)$", diff, re.M),
                                   "New in follow-up round %d" % n, "all of the round's changes to these files")
@@ -10433,7 +10331,7 @@ def prepare_refresh(t, builder, n, rdir, old_outline, old_dir, new_outline, new_
 
 def plan_updates(plan, assessment):
     """The update jobs for the final verdicts: a part gets one only when this round changed its chapter's files or one
-    of your points names it (the overview, the reading sections, and the manual tests always do), so chapters the
+    of your points names it (the sections, which cover the whole change, always do), so chapters the
     round did not touch are carried over untouched."""
     named = {k for v in (doc_followup_points(assessment) or {}).get("points", []) for k in v.get("parts") or []}
     plan["todo"] = [k for k in plan["keys"] if k in plan["affected"] | named
@@ -10601,31 +10499,6 @@ def set_outline_groups(outline, change):
     block = blocks[-1]
     outline.write_text(text[:block.start(1)] + json.dumps(data) + text[block.end(1):])
     return result
-
-
-def doc_versions(t, folder):
-    """The walkthrough's versions: v1 as first written, then one more after each follow-up round. Each holds every
-    part's text for the code at that point, the round's one-to-three-bullet summary per changed part, and the parts
-    it added. The latest version's text is the page's own, so it is left out here."""
-    fu = (t.state.get("review") or {}).get("followup") or {}
-    if not fu.get("round") or fu.get("doc_dir") != str(folder):
-        return None
-    texts = lambda d: {p.stem: p.read_text() for p in sorted(d.glob("*.md")) if p.name != ILLUSTRATIONS} if d.exists() else {}
-    rounds = fu.get("rounds", [])
-    versions, prev = [], None
-    for k, r in enumerate(rounds + [None], 1):
-        rdir = t.p("followup") / ("round-%d" % r["round"]) if r else None
-        parts = texts(rdir / "before") if r else texts(folder)
-        summaries = {}
-        if k > 1:
-            edits = t.p("followup") / ("round-%d" % rounds[k - 2]["round"]) / "edits"
-            for rec in sorted(edits.glob("*.applied.json")) if edits.exists() else []:
-                summaries[rec.name[:-len(".applied.json")]] = json.loads(rec.read_text()).get("summary", [])
-        versions.append({"v": k, "round": rounds[k - 2]["round"] if k > 1 else None,
-                         "parts": parts if r else {}, "summaries": summaries,
-                         "added": sorted(set(parts) - set(prev)) if prev is not None else []})
-        prev = parts
-    return versions
 
 
 def followup_pages(t):
@@ -10801,20 +10674,30 @@ def cmd_discuss(t, args):
                          edits_base if review else None)
 
 
+def walkthrough_context(t):
+    """The context line that points an agent talking about the change at its walkthrough, or None before there is one:
+    walkthrough.json, which holds every section (its JSON block as `data`, the words around it as `md`), every chapter
+    and the test pass they link to, and the folder of its parts as written."""
+    path = t.p("walkthrough.json")
+    if not path.exists():
+        return None
+    _, parts = doc_paths(t)
+    return ("- The walkthrough: %s (each section's facts in its `data`, its words in `md`; the chapters; the tests "
+            "they link to)%s" % (path, "; its parts as written in %s" % parts if parts.exists() else ""))
+
+
 def discuss_lines(t, review, left, fixes, notes, earlier=None):
     """The discussion's opening: the discuss-change skill, the mode, and the context (the intent, the walkthrough, the
     findings, what is still open, the notes file: the turn's own copy, staged_notes). A chat on the change that may
     edit opens with the same. `earlier`: whether the notes file itself exists (the copy may not yet)."""
-    _, chapters = doc_paths(t)
-    page = t.p("walkthrough.html")
+    walkthrough = walkthrough_context(t)
     if review:
         mode = ("Mode: someone else's PR. Decisions are comment, ask, or drop; make a `change` only when the user "
                 "explicitly asks you to edit the code (see the skill's \"Someone else's PR\"). %s" % review_pr_line(t))
     else:
         mode = "Mode: the user's own branch. Decisions are change, note, or drop; make agreed changes yourself."
     extra = intent_lines(t) + [
-        "- Walkthrough page: %s%s" % (page, ", its parts as Markdown in %s" % chapters if chapters.exists() else "")
-        if page.exists() else "- No walkthrough page yet (`flow doc` writes one).",
+        walkthrough or "- No walkthrough yet (`flow doc` writes one).",
         "- Findings from the reviews: %s" % t.p("findings.md"),
         "- Test report: %s" % (t.p("test-report.md") if t.p("test-report.md").exists() else "none yet"),
         "- Notes file (create or update it): %s" % notes]
@@ -12187,7 +12070,7 @@ def item_thread_prompt(t, item):
         "It is in the part \"%s\" of the walkthrough (%s):\n\n%s" % (item["part_title"], t.p("walkthrough.json"),
                                                                        item["text"]),
         ("Its code references: %s." % ", ".join(refs)) if refs else "It names no code; find what it is about.",
-        "Context:\n" + context_lines(t, intent_lines(t) + ["- The walkthrough page: %s" % t.p("walkthrough.html")]),
+        "Context:\n" + context_lines(t, intent_lines(t) + [walkthrough_context(t) or "- No walkthrough yet."]),
         "Read the code it is about before you answer, and answer plainly: whether it holds, what a user or "
         "integrator would see, and what the choice is. Do not edit any file. The conversation ends in a decision: "
         "when the user has settled it, state it in one line starting \"Decision:\" (what was chosen, and why, in "
@@ -22534,10 +22417,10 @@ def cmd_review(_t, args):
             entry.set_holds({}, "running.triage")
             return cmd_triage(t, args)
     print("Next: `%s` to go through the findings one by one, %sthen `flow comments` to post the ones you raise. "
-          "To understand the change first, read %s; `%s` turns your own thoughts into comments. On your own "
-          "branch, `%s` fixes the findings with you instead."
+          "To understand the change first, open its card in the Flow app (Behaviour, How it's built)%s; `%s` turns "
+          "your own thoughts into comments. On your own branch, `%s` fixes the findings with you instead."
           % (t.command("triage"), "then `%s` to judge the changed UI, " % t.command("ui") if ui_files(t) else "",
-             t.p("walkthrough.html") if t.p("walkthrough.html").exists() else "the page `%s` writes" % t.command("doc"),
+             "" if t.p("walkthrough.json").exists() else ", once `%s` has written its walkthrough" % t.command("doc"),
              t.command("discuss"), "flow address --findings" + (" --since " + t.since[:12] if t.since else "")))
     return 0
 
@@ -23324,7 +23207,7 @@ def walkthrough_view(t):
     code_fresh = rests([f for f in data.get("files") or [] if isinstance(f, str)])
     parts = {s["id"]: rests(fc.named_files(json.dumps(s.get("data") or s.get("md") or "")), any_code=False)
              for s in data.get("sections") or [] if isinstance(s, dict) and s.get("id")}
-    return {"json": "walkthrough.json", "html": "walkthrough.html" if t.p("walkthrough.html").exists() else None,
+    return {"json": "walkthrough.json",
             "generated": data.get("generated"), "diff": data.get("diff"), "code_fresh": code_fresh,
             "fresh": code_fresh and not tested_since, "parts": parts,
             # The code the choices name, by what stands there (walkthrough_code_keys): what read marks compare.
@@ -26210,7 +26093,7 @@ def review_status(t, out, locks):
     # The board and a refreshed PR show both without a second lookup: new commits since the code you last reviewed,
     # and whether they are the author's answer to comments you posted (a follow-up round is due).
     pr.update(author_pushed=followup["author_pushed"], new_commits=followup["new_commits"])
-    pages = [{"name": "walkthrough", "href": "walkthrough.html"}] if t.p("walkthrough.html").exists() else []
+    pages = []
     if t.p("test-report.html").exists():
         pages.append({"name": "test report", "href": "test-report.html"})
     pages += [{"name": "follow-up round %d" % x["round"], "href": x["href"]} for x in followup_pages(t)]
@@ -26407,8 +26290,8 @@ GUIDE = [
     ("flow plan [TICKET|\"what to build\"]", "you + Claude", "plan.md: problem, approaches, reuse list, test scenarios"),
     ("flow approve", "you", "lock in the plan once every open decision is answered and Fable approves it"),
     ("flow run", "unattended", "implement + test, gate, %d reviews, fix what they confirm, review again, "
-                               "write walkthrough.html" % len(REVIEWS)),
-    ("read the page, flow discuss", "you + Claude", "read walkthrough.html; talk through what you'd change and Claude "
+                               "write the walkthrough" % len(REVIEWS)),
+    ("read it, flow discuss", "you + Claude", "read the card in the Flow app; talk through what you'd change and Claude "
                                                     "makes it (`flow walk` to go chapter by chapter instead); "
                                                     "after a merge from main, `flow merge-check` runs by itself"),
     ("flow finish", "unattended", "retest, final verification, PR draft (never edits code); notifies you"),
@@ -26419,13 +26302,13 @@ GUIDE_STEP = {"plan": 0, "approve": 1, "run": 2, "needs-you": 2, "read": 3, "wal
               "pr": 5, "done": 6}
 REVIEW_GUIDE = [
     ("flow review [PR URL|branch]", "unattended",
-     "check out (none: this branch), gate + %d reviews, walkthrough.html, prints every finding" % len(REVIEWS)),
+     "check out (none: this branch), gate + %d reviews, the walkthrough, prints every finding" % len(REVIEWS)),
     ("flow triage", "you + Claude", "one finding at a time: chat, then comment, drop, or ask"),
     ("flow ui (if UI changed)", "you + Claude", "screenshots of the changed UI; judge each one, get ui-feedback.md"),
     ("flow comments", "you", "read Claude's draft of each raised finding, confirm, and they post as one review"),
     ("flow discuss (optional)", "you + Claude", "turn your own thoughts from the page into comments for flow comments"),
     ("flow followup (after they push)", "unattended", "pull their changes, review just those, judge each comment you "
-                                                      "posted, add the round to walkthrough.html"),
+                                                      "posted, bring the walkthrough up to date"),
 ]
 REVIEW_STEP = {"review": 0, "triage": 1, "ui": 2, "comments": 3, "github": 4}
 ADDRESS_GUIDE = [
@@ -26458,7 +26341,7 @@ def cmd_guide(t, args):
     print("  UI:        flow ui (after flow run or flow review: screenshot the changed UI, judge each shot)")
     print("  Options:   flow review --light (bug review only, no test pass) | --no-test (skip the end-to-end pass) | --full")
     print("  Test:      flow test (Claude sets up the slot and tests the change end to end now, CLI included)")
-    print("  Read:      flow doc (write walkthrough.html now; --force rewrites it) | flow discuss [your thoughts]")
+    print("  Read:      flow doc (write the walkthrough now; --force rewrites it) | flow discuss [your thoughts]")
     print("  One stage: flow run --only writing | flow review --only security,impact (names: %s)"
           % ", ".join(n for n in ONLY_NAMES if n != "simplicity"))
     print("  Since:     flow review [PR] --since COMMIT | flow walk --since COMMIT | flow triage --since COMMIT")
@@ -27829,14 +27712,14 @@ by accident.
 
 PAGES_USAGE = """Usage: flow pages [<host>] [<task>]
 
-Opens a task's walkthrough (or its test report when there is no walkthrough) from another machine flow runs on:
-flow copies the task's pages, screenshots and test videos here and opens the page in your browser. Run it again
-to get the latest. <host> defaults to the machine you sync with, when there is one; <task> is any part of the
-task's name, and without it flow lists the tasks on that machine that have a page."""
+Opens a task's test report from another machine flow runs on: flow copies the task's pages, screenshots and test
+videos here and opens the page in your browser. Run it again to get the latest. <host> defaults to the machine you
+sync with, when there is one; <task> is any part of the task's name, and without it flow lists the tasks on that
+machine that have a page. The walkthrough has no page of its own: the Flow app shows it."""
 
 # What a task's pages read: they link the screenshots, videos and findings by relative path.
 PAGE_FILES = ["/*.html", "/*.md", "/test-shots/***", "/test-videos/***", "/test-casts/***", "/screens/***"]
-PAGE_NAMES = ("walkthrough.html", "test-report.html")
+PAGE_NAMES = ("test-report.html",)
 
 
 def page_tasks():
@@ -30760,11 +30643,12 @@ def main():
     only_help = ("run just these stages on the current change, even if they are current, e.g. --only writing,security "
                  "(choose from %s)" % ", ".join(n for n in ONLY_NAMES if n != "simplicity"))
     p.add_argument("--only", action="append", metavar="STAGES", help=only_help)
-    p.add_argument("--no-doc", action="store_true", help="do not write walkthrough.html, even with run_doc set")
-    p.add_argument("--doc", action="store_true", help="write walkthrough.html beside the test pass (off by default)")
+    p.add_argument("--no-doc", action="store_true", help="do not write the walkthrough, even with run_doc set")
+    p.add_argument("--doc", action="store_true", help="write the walkthrough beside the test pass (off by default)")
     sub.add_parser("walk", help="walk the change chapter by chapter with Codex (interactive)")
-    p = sub.add_parser("doc", help="write walkthrough.html: a technical page explaining the change chapter by chapter, "
-                                   "with its findings and test results (unattended)")
+    p = sub.add_parser("doc", help="write the walkthrough the app's Behaviour and How it's built tabs read: what the "
+                                   "change does, how it works, its rules and risks, chapter by chapter (unattended); "
+                                   "prints the Behaviour page as text")
     p.add_argument("--force", action="store_true", help="write every part again; without it, only the parts whose "
                                                         "files changed since the last walkthrough")
     p = sub.add_parser("link", help="list the other repositories' worktrees linked to this task, or link one (part of "
@@ -30930,7 +30814,7 @@ def main():
                    help="another repository's worktree that is part of the same change (repeatable); it is reviewed with "
                         "this one, and comments on it go to its own PR. A companion PR linked in the description is "
                         "linked on its own when its worktree is under worktree_roots")
-    p.add_argument("--no-doc", action="store_true", help="do not write walkthrough.html beside the reviews")
+    p.add_argument("--no-doc", action="store_true", help="do not write the walkthrough beside the reviews")
     sub.add_parser("triage", help="go through the review findings one at a time with Claude (interactive)")
     p = sub.add_parser("comments", help="draft a review comment for each finding triage raised and, once you confirm, "
                                         "post them on the PR as one review")
