@@ -4,6 +4,20 @@
   "text": "Retry failed card payments",
   "from": "pr"
  },
+ "change": {
+  "shifts": [
+   {
+    "id": "SH1",
+    "was": "A declined card left the invoice unpaid until its owner paid by hand.",
+    "now": "The card is tried twice more over the next week; the invoice says when, and the owner is emailed only if every try fails.",
+    "was_from": "code",
+    "rows": [
+     "scenario:T1",
+     "scenario:T2"
+    ]
+   }
+  ]
+ },
  "counts": {
   "working": 2,
   "broken": 0,
@@ -15,8 +29,8 @@
   "frames": [
    {
     "kind": "shot",
-    "src": "test-shots/T1-1-end.png",
-    "caption": "The average page showed the mean of the numbers entered",
+    "src": "test-shots/T1-1-invoice.png",
+    "caption": "The December invoice read Payment failed, with the next try on 23 Dec",
     "obs": "T1/c1"
    }
   ],
@@ -27,8 +41,8 @@
   {
    "key": "scenario:T1",
    "group": "working",
-   "title": "The average page showed the mean of the numbers entered",
-   "seen": "The average page showed the mean of the numbers entered",
+   "title": "The December invoice read Payment failed, with the next try on 23 Dec",
+   "seen": "The December invoice read Payment failed, with the next try on 23 Dec",
    "expected": null,
    "obs": [
     "T1/c1"
@@ -36,44 +50,66 @@
    "frames": [
     {
      "kind": "shot",
-     "src": "test-shots/T1-1-end.png",
-     "caption": "The average page showed the mean of the numbers entered",
+     "src": "test-shots/T1-1-invoice.png",
+     "caption": "The December invoice read Payment failed, with the next try on 23 Dec",
      "obs": "T1/c1"
     }
    ],
-   "items": [],
+   "items": [
+    "S1"
+   ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   },
   {
    "key": "scenario:T2",
    "group": "working",
-   "title": "average([]) returned 0 and nothing threw",
-   "seen": "average([]) returned 0 and nothing threw",
+   "title": "The retry job pays once the card works, and gives up after three declines",
+   "seen": "The December invoice was paid on its second try",
    "expected": null,
    "obs": [
-    "T2/c1"
+    "T2/c1",
+    "T2/c2"
    ],
    "frames": [
     {
      "kind": "exchange",
      "exchange": {
       "kind": "cli",
-      "request": "node -e \"console.log(require('./calc').average([]))\"",
-      "response": "0",
+      "request": "npm run jobs:run -- billing-retries --date 2026-12-27",
+      "response": "billing-retries: 2 invoices due\n  December, shop.example.com: paid on try 2\n  December, build-box.example.com: declined on try 3, marked unpaid, owner emailed\ndone in 1.2s",
       "status": 0
      },
-     "caption": "average([]) returned 0 and nothing threw",
+     "caption": "The December invoice was paid on its second try",
      "obs": "T2/c1"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "cli",
+      "request": "npm run jobs:run -- billing-retries --date 2026-12-27",
+      "response": "billing-retries: 2 invoices due\n  December, shop.example.com: paid on try 2\n  December, build-box.example.com: declined on try 3, marked unpaid, owner emailed\ndone in 1.2s",
+      "status": 0
+     },
+     "caption": "After a third decline the invoice was marked unpaid and its owner was emailed",
+     "obs": "T2/c2"
     }
    ],
-   "items": [],
+   "items": [
+    "U1"
+   ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   }
  ],
  "broken": [],
@@ -96,21 +132,23 @@
    "source": "test",
    "kind": "change",
    "result": "works",
-   "what": "The average page shows the mean of the numbers entered",
-   "caption": "The average page showed the mean of the numbers entered",
+   "what": "The invoice says the payment failed and when the card is tried next",
+   "caption": "The December invoice read Payment failed, with the next try on 23 Dec",
    "expected": null,
    "frames": [
     {
      "kind": "shot",
-     "src": "test-shots/T1-1-end.png",
-     "caption": "The average page showed the mean of the numbers entered",
+     "src": "test-shots/T1-1-invoice.png",
+     "caption": "The December invoice read Payment failed, with the next try on 23 Dec",
      "obs": "T1/c1"
     }
    ],
    "video": "test-videos/T1.webm",
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "S1"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -125,26 +163,64 @@
    "source": "test",
    "kind": "change",
    "result": "works",
-   "what": "average() of an empty list returns 0 without throwing",
-   "caption": "average([]) returned 0 and nothing threw",
+   "what": "A card that works again pays on the next try",
+   "caption": "The December invoice was paid on its second try",
    "expected": null,
    "frames": [
     {
      "kind": "exchange",
      "exchange": {
       "kind": "cli",
-      "request": "node -e \"console.log(require('./calc').average([]))\"",
-      "response": "0",
+      "request": "npm run jobs:run -- billing-retries --date 2026-12-27",
+      "response": "billing-retries: 2 invoices due\n  December, shop.example.com: paid on try 2\n  December, build-box.example.com: declined on try 3, marked unpaid, owner emailed\ndone in 1.2s",
       "status": 0
      },
-     "caption": "average([]) returned 0 and nothing threw",
+     "caption": "The December invoice was paid on its second try",
      "obs": "T2/c1"
     }
    ],
    "video": null,
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "U1"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:27:34",
+   "fresh": true
+  },
+  "T2/c2": {
+   "id": "T2/c2",
+   "scenario": "T2",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "After a third decline the invoice is marked unpaid and the owner is emailed",
+   "caption": "After a third decline the invoice was marked unpaid and its owner was emailed",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "cli",
+      "request": "npm run jobs:run -- billing-retries --date 2026-12-27",
+      "response": "billing-retries: 2 invoices due\n  December, shop.example.com: paid on try 2\n  December, build-box.example.com: declined on try 3, marked unpaid, owner emailed\ndone in 1.2s",
+      "status": 0
+     },
+     "caption": "After a third decline the invoice was marked unpaid and its owner was emailed",
+     "obs": "T2/c2"
+    }
+   ],
+   "video": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "U1"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -153,11 +229,30 @@
    "fresh": true
   }
  },
- "detail": {},
+ "detail": {
+  "S1": {
+   "kind": "screens",
+   "title": "A failed payment says when the card is tried next",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "U1": {
+   "kind": "existing_users",
+   "title": "An owner whose card is declined now gets two more tries before the invoice is marked unpaid",
+   "before": "saw the invoice marked unpaid at once, and paid by hand",
+   "after": "sees when the next try is, and is emailed only if the last try fails",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  }
+ },
  "claimed_findings": [],
  "sections": [],
  "from": {
-  "report": "a93d764957fe4d01",
+  "report": "a5cd3ceef05ddaa8",
   "walkthrough": null
  }
 }

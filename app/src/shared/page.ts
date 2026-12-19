@@ -73,6 +73,22 @@ export interface PageRow {
   fresh: boolean
   older: boolean
   parts: string[]
+  /** The shifts of The change this row shows (its items hold what a shift proves). */
+  shifts: string[]
+}
+
+/**
+ * One shift of The change (lib/flowpage.py `change`): what someone who knew the product before would notice is
+ * different, as the walkthrough said it. `was` is null when the walkthrough gave none a person can read.
+ */
+export interface PageShift {
+  id: string
+  was: string | null
+  now: string
+  /** Where the Was comes from: read in the base branch's code, or seen in a recording on the base branch. */
+  wasFrom: 'code' | 'seen'
+  /** The rows that show it, in the page's order. */
+  rows: string[]
 }
 
 export type UnseenWhy = 'read_in_code' | 'not_tested' | 'waits_on_you' | 'couldnt_run' | 'skipped' | 'code_not_run'
@@ -112,6 +128,8 @@ export interface PagePart {
 export interface Page {
   v: number
   headline: string | null
+  /** The change: the shifts at the top of the page, in the headline's place; empty until the walkthrough names them. */
+  change: PageShift[]
   action: { row: string; frames: PageFrame[]; video: string | null; broken: boolean } | null
   working: PageRow[]
   broken: PageRow[]
@@ -206,8 +224,21 @@ function toRow(v: unknown, group: 'working' | 'broken'): PageRow | null {
     against: group === 'broken' ? strs(o.against) : [],
     fresh: o.fresh !== false,
     older: o.older === true || o.fresh === false,
-    parts: strs(o.parts)
+    parts: strs(o.parts),
+    shifts: strs(o.shifts)
   }
+}
+
+/** The change's shifts that say what is now; each keeps only the rows the page has, and each row only the shifts kept. */
+function toShifts(v: unknown, rows: PageRow[]): PageShift[] {
+  const keys = new Set(rows.map((r) => r.key))
+  const out = unique(arr(obj(v).shifts).map(obj).map((s) => ({ key: str(s.id), s }))).flatMap(({ key, s }) => {
+    const now = str(s.now)
+    return key && now ? [{ id: key, was: strOrNull(s.was), now, wasFrom: s.was_from === 'seen' ? 'seen' as const : 'code' as const, rows: strs(s.rows).filter((k) => keys.has(k)) }] : []
+  })
+  const ids = new Set(out.map((s) => s.id))
+  for (const r of rows) r.shifts = r.shifts.filter((id) => ids.has(id))
+  return out
 }
 
 /** A line of "Never seen running": the change's own items and parts no test went through, and the tests that waited on
@@ -273,11 +304,13 @@ export function toPage(raw: unknown): Page | null {
         broken: broken.some((r) => r.key === str(act.row)) }
     : null
   const parts = obj(o.parts)
+  const change = toShifts(o.change, [...working, ...broken])
   const detail: Record<string, PageDetail> = {}
   for (const [id, x] of Object.entries(obj(o.detail))) detail[id] = toDetail(x)
   return {
     v,
     headline: strOrNull(obj(o.headline).text),
+    change,
     action,
     working,
     broken,
@@ -343,6 +376,27 @@ export function strip(p: Page): StripPart[] {
     { group: 'unseen', count: p.unseen.length, text: p.unseen.length ? `${p.unseen.length} never seen running` : 'everything seen running' },
     { group: 'unchanged', count: u, text: !u ? 'no checks on existing behaviour' : p.unchanged.broken ? `${p.unchanged.broken} of ${u} existing ${u === 1 ? 'check' : 'checks'} broken` : `nothing else changed (${plural(u, 'check', 'checks')})` }
   ]
+}
+
+// ------------------------------------------------------------------------------------------------ the change
+
+/** Where a shift is in The change, counted from 1: how a row's marker names it when there are several. */
+export const shiftNumber = (p: Pick<Page, 'change'>, id: string): number => p.change.findIndex((s) => s.id === id) + 1
+
+/**
+ * The quiet marker on a row that shows a shift: "Shows the change" when there is one, else which ones by their place
+ * in The change ("Shows change 2", "Shows changes 1 and 3"); null on a row that shows none.
+ */
+export function shiftMark(p: Pick<Page, 'change'>, row: Pick<PageRow, 'shifts'>): string | null {
+  const n = row.shifts.map((id) => shiftNumber(p, id)).filter((i) => i > 0).sort((a, b) => a - b)
+  if (!n.length) return null
+  if (p.change.length === 1) return 'Shows the change'
+  return n.length === 1 ? `Shows change ${n[0]}` : `Shows changes ${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`
+}
+
+/** A shift's lines as the page shows them: its Was (and that it was read in the code) and its Now. */
+export function shiftLines(s: PageShift): string[] {
+  return [...(s.was ? [`Was: ${s.was}${s.wasFrom === 'code' ? ' (from the code)' : ''}`] : []), `Now: ${s.now}`]
 }
 
 // ------------------------------------------------------------------------------------------------ the pane's items

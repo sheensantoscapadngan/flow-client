@@ -4,6 +4,28 @@
   "text": "Rewrite the onboarding emails",
   "from": "pr"
  },
+ "change": {
+  "shifts": [
+   {
+    "id": "SH1",
+    "was": "New sign-ups got two emails: a welcome, then tips on day 2.",
+    "now": "They get three, each about one first step: a welcome, setting up a project on day 1, and inviting their team on day 3.",
+    "was_from": "code",
+    "rows": [
+     "scenario:T1"
+    ]
+   },
+   {
+    "id": "SH2",
+    "was": "Everyone who signed up got every email.",
+    "now": "An email is not sent once someone has done what it asks.",
+    "was_from": "code",
+    "rows": [
+     "scenario:T2"
+    ]
+   }
+  ]
+ },
  "counts": {
   "working": 2,
   "broken": 0,
@@ -41,11 +63,16 @@
      "obs": "T1/c0"
     }
    ],
-   "items": [],
+   "items": [
+    "S1"
+   ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   },
   {
    "key": "scenario:T2",
@@ -69,11 +96,16 @@
      "obs": "T2/c0"
     }
    ],
-   "items": [],
+   "items": [
+    "U1"
+   ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH2"
+   ]
   }
  ],
  "broken": [],
@@ -123,7 +155,9 @@
    "video": "test-videos/T1.webm",
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "S1"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -157,7 +191,9 @@
    "video": null,
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "U1"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -167,6 +203,24 @@
   }
  },
  "detail": {
+  "S1": {
+   "kind": "screens",
+   "title": "Lists the three emails and the day each goes out",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "U1": {
+   "kind": "existing_users",
+   "title": "Someone who already invited their team is no longer sent Invite your team",
+   "before": "got every email in the series",
+   "after": "is not sent Invite your team",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
   "J1": {
    "kind": "journeys",
    "title": "Which email goes out, and when",

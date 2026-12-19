@@ -1,0 +1,57 @@
+{
+ "walkthrough": {
+  "sections": [
+   {
+    "id": "surface",
+    "data": {
+     "part": "surface",
+     "change": [
+      {
+       "id": "SH1",
+       "was": "Admins added members one at a time, by invite.",
+       "now": "They upload a CSV of members, and see which rows were skipped and why.",
+       "proves": [
+        "S1",
+        "C1"
+       ]
+      }
+     ],
+     "screens": [
+      {
+       "id": "S1",
+       "screen": "Members page",
+       "change": "changed",
+       "what": "Import CSV opens a dialog that takes a file and says what was added and skipped",
+       "states": [
+        "default",
+        "after"
+       ],
+       "scenarios": [
+        "T1"
+       ]
+      }
+     ],
+     "contracts": [
+      {
+       "id": "C1",
+       "kind": "http",
+       "change": "new",
+       "method": "POST",
+       "path": "/api/members/import",
+       "request": "a CSV of name, email, role",
+       "response": "200 {added, skipped: [{row, why}]}",
+       "errors": [],
+       "who": "owners and admins",
+       "fields_by_role": [],
+       "sibling": null,
+       "before": null,
+       "scenarios": [
+        "T2"
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

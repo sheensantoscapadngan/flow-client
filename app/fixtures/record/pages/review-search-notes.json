@@ -4,8 +4,22 @@
   "text": "Search your notes",
   "from": "pr"
  },
+ "change": {
+  "shifts": [
+   {
+    "id": "SH1",
+    "was": "Someone looking for an old note scrolled through all of their notes.",
+    "now": "They search their own notes by a word in the title or the text, ten results a page.",
+    "was_from": "code",
+    "rows": [
+     "problem:BUG-2@5e1a0b",
+     "problem:T4/c1"
+    ]
+   }
+  ]
+ },
  "counts": {
-  "working": 3,
+  "working": 2,
   "broken": 2,
   "unseen": 0,
   "unchanged": 0
@@ -24,62 +38,6 @@
   "from": "first"
  },
  "working": [
-  {
-   "key": "scenario:T4",
-   "group": "working",
-   "title": "The search box showed the term as text",
-   "seen": "The search box showed the term as text",
-   "expected": null,
-   "obs": [
-    "T4/c2"
-   ],
-   "frames": [
-    {
-     "kind": "exchange",
-     "exchange": {
-      "kind": "http",
-      "request": "GET /notes/search?q=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E",
-      "response": "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<form><input name=\"q\" value=\"&lt;img src=x onerror=alert(1)&gt;\"></form>\n<h1>Results for \"<img src=x onerror=alert(1)>\"</h1>",
-      "status": 200
-     },
-     "caption": "The search box showed the term as text",
-     "obs": "T4/c2"
-    }
-   ],
-   "items": [],
-   "findings": [],
-   "decisions": [],
-   "fresh": true,
-   "parts": []
-  },
-  {
-   "key": "scenario:X6",
-   "group": "working",
-   "title": "each account sees only its own notes, body and case-insensitive matches included",
-   "seen": "each account sees only its own notes, body and case-insensitive matches included",
-   "expected": null,
-   "obs": [
-    "X6/c0"
-   ],
-   "frames": [
-    {
-     "kind": "exchange",
-     "exchange": {
-      "kind": "cli",
-      "request": "node scripts/search-as.js --account A zebracorn && node scripts/search-as.js --account B list",
-      "response": "A: A06 shared (body match, query ZEBRACORN)\nB: B secret list",
-      "status": 0
-     },
-     "caption": "each account sees only its own notes, body and case-insensitive matches included",
-     "obs": "X6/c0"
-    }
-   ],
-   "items": [],
-   "findings": [],
-   "decisions": [],
-   "fresh": true,
-   "parts": []
-  },
   {
    "key": "scenario:X8",
    "group": "working",
@@ -106,7 +64,49 @@
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": []
+  },
+  {
+   "key": "item:C1",
+   "group": "working",
+   "title": "GET /notes/search",
+   "seen": "The search box showed the term as text",
+   "expected": null,
+   "obs": [
+    "T4/c2",
+    "X6/c0"
+   ],
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /notes/search?q=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E",
+      "response": "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<form><input name=\"q\" value=\"&lt;img src=x onerror=alert(1)&gt;\"></form>\n<h1>Results for \"<img src=x onerror=alert(1)>\"</h1>",
+      "status": 200
+     },
+     "caption": "The search box showed the term as text",
+     "obs": "T4/c2"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "cli",
+      "request": "node scripts/search-as.js --account A zebracorn && node scripts/search-as.js --account B list",
+      "response": "A: A06 shared (body match, query ZEBRACORN)\nB: B secret list",
+      "status": 0
+     },
+     "caption": "each account sees only its own notes, body and case-insensitive matches included",
+     "obs": "X6/c0"
+    }
+   ],
+   "items": [],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": [],
+   "shifts": []
   }
  ],
  "broken": [
@@ -127,7 +127,9 @@
      "obs": "T1/c1"
     }
    ],
-   "items": [],
+   "items": [
+    "S1"
+   ],
    "findings": [
     "BUG-2@5e1a0b"
    ],
@@ -135,7 +137,21 @@
     "BUG-2@5e1a0b"
    ],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "against": [],
+   "cause": [
+    {
+     "file": "src/routes/notes.js",
+     "line": 41
+    },
+    {
+     "file": "src/routes/notes.js",
+     "line": 44
+    }
+   ],
+   "shifts": [
+    "SH1"
+   ]
   },
   {
    "key": "problem:T4/c1",
@@ -159,11 +175,23 @@
      "obs": "T4/c1"
     }
    ],
-   "items": [],
+   "items": [
+    "C1"
+   ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "against": [],
+   "cause": [
+    {
+     "file": "src/views.js",
+     "line": 89
+    }
+   ],
+   "shifts": [
+    "SH1"
+   ]
   }
  ],
  "unseen": {
@@ -199,7 +227,9 @@
    "video": null,
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "S1"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -233,7 +263,9 @@
    "video": null,
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "C1"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -267,7 +299,9 @@
    "video": null,
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "C1"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -301,7 +335,9 @@
    "video": null,
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "C1"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -335,7 +371,9 @@
    "video": null,
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "S1"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -344,7 +382,26 @@
    "fresh": true
   }
  },
- "detail": {},
+ "detail": {
+  "S1": {
+   "kind": "screens",
+   "title": "A search box over the notes lists the matches, ten a page",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "C1": {
+   "kind": "contracts",
+   "title": "GET /notes/search",
+   "before": null,
+   "after": "200 the results page",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  }
+ },
  "claimed_findings": [
   "BUG-2@5e1a0b"
  ],

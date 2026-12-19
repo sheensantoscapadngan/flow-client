@@ -26,6 +26,20 @@
    "data": {
     "part": "surface",
     "summary": "One validation message changes on 2 sign-up screens",
+    "change": [
+     {
+      "id": "SH1",
+      "was": "An empty or blank organization name at sign-up said \"Name must be at least 1 character\".",
+      "now": "It says \"Organization name is required\", on both sign-up pages.",
+      "proves": [
+       "A2",
+       "A3",
+       "R1",
+       "U1",
+       "U2"
+      ]
+     }
+    ],
     "inventory": [
      {
       "id": "I1",

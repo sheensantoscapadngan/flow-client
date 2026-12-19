@@ -8,7 +8,7 @@ import { displayText, nameIds, plainText } from './display'
 import { toPrDetails } from './github'
 import { aboutCode } from './built'
 import { behaviourTitle, isProcess, type CardRecord } from './record'
-import { itemLines, itemTitle, pageEntity, pageItems, pageOf, type Page } from './page'
+import { itemLines, itemTitle, pageEntity, pageItems, pageOf, shiftLines, type Page } from './page'
 import type { StreamLine, TaskStatus } from './types'
 
 /** The tabs a match can be on: a card's own (a review's Behaviour is its `read` tab, its Decisions its Findings). */
@@ -263,12 +263,14 @@ export function cardDocs(input: CardFindInput): FindDoc[] {
 }
 
 /**
- * The Behaviour page's words (0.5.0): its headline, then each item in the page's order (seen working, doesn't work,
+ * The Behaviour page's words (0.5.0): The change (else its headline), then each item in the page's order (seen working, doesn't work,
  * never seen running, the checks on existing behaviour) with everything its pane shows: what was seen and expected,
  * each check, and what the change says of it. Going to one opens it in the pane (`page:<key>`, EvidencePage.tsx).
  */
 export function pageDocs(page: Page, group: string): FindDoc[] {
-  const docs = page.headline ? [findDoc('page:headline', group, { tab: 'behaviour' }, 'What the change does', [displayText(page.headline)])] : []
+  // The change leads where it is; the headline only stands in for it on a page with no shifts.
+  const docs = page.change.length ? [findDoc('page:change', group, { tab: 'behaviour' }, 'The change', page.change.flatMap(shiftLines).map((l) => displayText(l)))]
+    : page.headline ? [findDoc('page:headline', group, { tab: 'behaviour' }, 'What the change does', [displayText(page.headline)])] : []
   for (const it of pageItems(page)) {
     const title = displayText(itemTitle(it))
     docs.push(findDoc(`p:${it.key}`, group, { tab: 'behaviour', entity: pageEntity(it.key) }, title, [title, ...itemLines(page, it)]))

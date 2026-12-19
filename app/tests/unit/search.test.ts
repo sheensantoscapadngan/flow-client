@@ -115,7 +115,10 @@ describe('a card whose Behaviour is the evidence page', () => {
     expect(at('Older is hidden on the last full page')).toContainEqual({ tab: 'behaviour', entity: `page:problem:BUG-1@a1b2c3` })
     expect(at("signed in with a real shopper")).toContainEqual({ tab: 'behaviour', entity: 'page:scenario:H1' })
     expect(at('usage: shop orders search')[0]).toEqual({ tab: 'behaviour', entity: 'page:scenario:T2' })
-    expect(at('Lets a shopper search their own orders')).toContainEqual({ tab: 'behaviour' })
+    // The change, which stands where the headline was; the headline, not shown beside it, is not found.
+    expect(at("a word from the order's note")).toContainEqual({ tab: 'behaviour' })
+    expect(at('ten matches at a time')).toContainEqual({ tab: 'behaviour' })
+    expect(at('Lets a shopper search their own orders')).toEqual([])
     for (const id of page.unchanged.items as string[]) expect(docs.some((d) => d.place.entity === `page:obs:${id}`)).toBe(true)
   })
 

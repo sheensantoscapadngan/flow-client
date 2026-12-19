@@ -61,10 +61,12 @@ def rows(page):
 
 
 def words(page):
-    """Every word the fully opened page shows (every group open, no pane): the headline, the strip, the frames'
-    captions in the change in action, each cell's title, each broken row's title, what was seen and what was expected,
+    """Every word the fully opened page shows (every group open, no pane): the change (else the headline), the strip,
+    the frames' captions in the change in action, each cell's title, each broken row's title, what was seen and what was expected,
     each never-seen line, and the unchanged line."""
-    out = [(page.get("headline") or {}).get("text") or "", "seen working don't work never seen running checks"]
+    sh = (page.get("change") or {}).get("shifts") or []
+    out = ["The change " + " ".join("Was: %s Now: %s" % (s["was"] or "", s["now"]) for s in sh) if sh
+           else (page.get("headline") or {}).get("text") or "", "seen working don't work never seen running checks"]
     out += [f.get("caption") or "" for f in (page.get("action") or {}).get("frames") or []]
     out += [r["title"] for r in page["working"]]
     out += ["%s Saw: %s Expected: %s" % (r["title"], r["seen"], r["expected"] or "") for r in page["broken"]]
@@ -93,6 +95,8 @@ def person_texts(page):
     what was expected; each frame's caption; each never-seen line; each observation's words, step and input; each part's
     name; and each item's detail (a contract's before and after are code, shown as code, and are left out)."""
     out = [("headline", (page.get("headline") or {}).get("text"))]
+    for sh in (page.get("change") or {}).get("shifts") or []:
+        out += [("change", sh["was"]), ("change", sh["now"])]
     for r in rows(page):
         out += [(r["key"], r["title"]), (r["key"], r["seen"]), (r["key"], r["expected"])]
         out += [(r["key"], f.get("caption")) for f in r["frames"]]
@@ -264,6 +268,84 @@ def guards_test():
           % (page_s, diff_s, words(page), frames_shown(page)))
     nothing_raw(page, "before the caption pass")
     return page
+
+
+def shifts(page):
+    return (page.get("change") or {}).get("shifts") or []
+
+
+def change_test():
+    print("== the change: the core shifts once, at the top; the rows stay evidence, each marked with what it shows")
+    d, status = task("change")
+    rec, page = build(d, status)
+    sh = shifts(page)
+    check(sh and all(s["now"] for s in sh), "the walkthrough's shifts lead the page (%r)" % [s["id"] for s in sh])
+    keys = {r["key"] for r in rows(page)}
+    # The links are code, the walkthrough's own: a shift shows on a row exactly when the row's items hold an item it
+    # proves, or a facet of one (as every row links to what it shows).
+    facets = {b["id"]: set(b.get("facets") or []) for b in rec["behaviours"]}
+    given = {s["id"]: s for s in fr.section_block(next(x for x in json.loads((d / "walkthrough.json").read_text())
+                                                        ["sections"] if x["id"] == "surface"))["change"]}
+    want = {s["id"]: {i for p in given[s["id"]]["proves"] if p in facets for i in {p} | facets[p]} for s in sh}
+    check(all(s["rows"] == [r["key"] for r in rows(page) if set(r["items"]) & want[s["id"]]] for s in sh),
+          "a shift's rows are the rows whose items hold what it proves, in the page's order (%r)"
+          % {s["id"]: s["rows"] for s in sh})
+    check(all(set(s["rows"]) <= keys for s in sh)
+          and all(r["shifts"] == [s["id"] for s in sh if r["key"] in s["rows"]] for r in rows(page)),
+          "each row is marked with exactly the shifts that list it, and a shift names only rows on the page")
+    check(any(r["shifts"] for r in page["broken"]),
+          "a shift a failure shows is marked on its Doesn't work row too: the evidence says what it says")
+    # The rows stay evidence: no per-row before and after, and no group for what changed.
+    check(not any(k in r for r in rows(page) for k in ("before", "after", "was", "now"))
+          and set(page) & {"changed", "shifted"} == set(),
+          "no row carries a before or an after of its own, and there is no 'changed' group")
+    # "Was" says where it comes from: read in the code, unless a recording on the base branch showed it.
+    check(all(s["was_from"] == "code" for s in sh) and flowpage.text(page).count("(from the code)") == sum(
+        1 for s in sh if s["was"]), "every Was read in the code says so (%r)" % [s["was_from"] for s in sh])
+    check(page["headline"], "the headline is still built, for a page with no shifts")
+    time.sleep(1.1)
+    check(build(d, status)[1] == page, "the same card builds the same change a second later")
+    # A walkthrough with no shifts (written before them, or its Client surface part failed): the headline leads.
+    walk = json.loads((d / "walkthrough.json").read_text())
+    surface = next(x for x in walk["sections"] if x["id"] == "surface")
+    kept = surface["data"].pop("change")
+    (d / "walkthrough.json").write_text(json.dumps(walk))
+    _, page = build(d, status)
+    check(page["change"] is None and page["headline"] and not any(r["shifts"] for r in rows(page))
+          and flowpage.text(page).splitlines()[0] == page["headline"]["text"],
+          "with no shifts the page has no change and leads with its headline, and no row is marked")
+    # A shift no test showed says so; words no person can read, and ids the walkthrough does not have, are left out.
+    surface["data"]["change"] = kept + [
+        {"id": "SH9", "was": "Nobody could print an order.", "now": "A shopper prints an order from its page.",
+         "proves": ["R7", "NOPE1"]},
+        {"id": "SH8", "was": "src/orders/print.js:12 threw", "now": "T7 passes", "proves": ["S1"]}]
+    (d / "walkthrough.json").write_text(json.dumps(walk))
+    _, page = build(d, status)
+    by = {s["id"]: s for s in shifts(page)}
+    check(by.get("SH9", {}).get("rows") == [] and "A shopper prints an order from its page. (not seen running yet)"
+          in flowpage.text(page),
+          "a shift whose items no test went through has no rows, and says it was not seen running yet")
+    check("SH8" not in by, "a shift whose Now is no person's words is left out, never shown raw")
+    nothing_raw(page, "with shifts in raw words")
+
+
+def change_links_test():
+    print("== a shift that proves a criterion shows on the rows of its facets")
+    d = Path(TMP) / "links"
+    d.mkdir()
+    behaviours = [{"id": "A1", "facets": ["S1"], "statement": "Admins export members"},
+                  {"id": "S1", "facets": [], "statement": "An Export button"},
+                  {"id": "U1", "facets": [], "statement": "Members see it disabled"}]
+    walk = {"sections": [{"id": "surface", "data": {"part": "surface", "change": [
+        {"id": "SH1", "was": "Admins copied members out by hand.", "now": "They download a CSV.", "proves": ["A1"]},
+        {"id": "SH2", "was": "Members saw no button.", "now": "Members see it disabled, with why.",
+         "proves": ["U1", "GONE"]}]}}]}
+    b = flowpage.Builder(d, {}, walk, behaviours, [], [], None)
+    rs = [{"key": "r1", "items": ["S1"]}, {"key": "r2", "items": ["U1", "A1"]}, {"key": "r3", "items": ["X"]}]
+    out = b.change(rs)
+    check([s["rows"] for s in out["shifts"]] == [["r1", "r2"], ["r2"]]
+          and [r["shifts"] for r in rs] == [["SH1"], ["SH1", "SH2"], []],
+          "through the criterion's facets, never by words: %r" % [(s["id"], s["rows"]) for s in out["shifts"]])
 
 
 def captions_test():
@@ -460,6 +542,8 @@ def app_page_test():
 def main():
     try:
         guards_test()
+        change_test()
+        change_links_test()
         captions_test()
         fold_pass_test()
         on_base_test()

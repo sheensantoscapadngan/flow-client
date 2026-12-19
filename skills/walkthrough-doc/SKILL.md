@@ -341,7 +341,36 @@ contracts in code blocks do not count. Cover every way a person or a program mee
 as the real thing. Open with one line saying what kinds of things change ("No endpoint or field is
 added or removed; message text, wait times and one error change"), then:
 
-1. `### Inventory`: a table of every client-facing thing that is new, changed, or removed, with
+1. `### The change`: what someone who knew the product before this change would notice is different,
+   in their terms: what they see, get, or have to do, never how the code does it. Each difference is
+   one **shift**: a **Was** and a **Now**, a short phrase each. The app puts these at the top of the
+   change's Behaviour page, and everything below them is the proof, so this is the core of the change
+   said once, not a summary of the page. Find them by picturing someone who used the product before
+   the change and uses it after: a shift is what they would tell apart. The kinds:
+   - **A fix:** Was is what went wrong, Now is what happens instead. "Was: averaging an empty list
+     stopped with an error. Now: it returns 0."
+   - **A new feature:** Was is what people did without it, the absence or the old workaround, never
+     a bare "Nothing". "Was: admins added members one at a time. Now: they upload a CSV of members."
+   - **A refactor, a migration or an upgrade** meant to change nothing people meet: one shift whose
+     Now says so, and Was names what they rely on that stays. "Was: an export arrives by email
+     when it is ready. Now: nothing you'd notice changes; it still does." The checks on existing
+     behaviour are its proof.
+
+   What is not a shift: how the code is organised, a renamed function, a new table, a helper, a log
+   line, a test. Those have their own sections. Screens, endpoints and rules that together make one
+   difference are one shift, proven by all of them. When a change really makes several differences,
+   list each; never fold two into one to look short, and never add detail to make one look complete.
+   Write each Was from the base branch's code, as it behaved before this change, and each Now from
+   the change's code. On someone else's PR, the description says what its author means to change;
+   the shifts say what the code does.
+
+   Write each shift as one bullet, its Was and Now on lines of their own:
+
+   ```
+   - **Was:** admins added members one at a time.
+     **Now:** they upload a CSV of members, and see which rows were skipped and why.
+   ```
+2. `### Inventory`: a table of every client-facing thing that is new, changed, or removed, with
    columns Surface, Change, Why, and Who's affected. Surface names the endpoint (method and path), field,
    CLI flag, Terraform attribute, screen, payload, or operator note. Change starts with its kind (new,
    changed values, new on this route, removed) and says what is different; when an error or value
@@ -353,18 +382,18 @@ added or removed; message text, wait times and one error change"), then:
    an SDK method, a CRD or Helm value, a webhook, event, or audit payload). Look for all of them in the
    diff, including ones added in passing (a new response field, a new error, a changed default). When
    nothing client-facing changes, say so in one line and end the section there.
-2. `### Screens`: by user journey, in the order a user meets them: the screen, the control, and what
+3. `### Screens`: by user journey, in the order a user meets them: the screen, the control, and what
    changes, in one or two lines per screen, so the screenshots flow places land on them. Cover the
    states a reviewer has to judge (default, empty, error, no permission, the state after the
    action). Say what changed versus before for a changed screen.
-3. `### API and other contracts`: for each public contract, the real shape as a short code block
+4. `### API and other contracts`: for each public contract, the real shape as a short code block
    (method and path, request body, response body, error responses with their status codes; or the
    command and its output; or the Terraform block), then a line on who can call it and which role
    sees which field when that differs. Next to each new contract, show the closest existing one
    (another resource's equivalent endpoint, a similar Terraform resource) in a small table of name,
    shape, and behavior, and call out every difference. For a changed contract, show it before and
    after.
-4. `### What changes for existing users`: a table of situation, before, and after, one short line per
+5. `### What changes for existing users`: a table of situation, before, and after, one short line per
    cell, for anyone who never touches the new feature. Put the behavior changes an integrator would
    trip over here as their own rows: existing API calls, existing data, existing scripts or Terraform
    state, self-hosted upgrades, changed defaults, stricter validation. Write "Nothing changes for
@@ -391,22 +420,29 @@ added or removed; message text, wait times and one error change"), then:
      was seconds late; a 6-hour interval made it hours. A value with no why reads as a detail.
    - **No term only the code uses** ("a stale due entry"): say "an order that is already
      overdue".
-5. `### Outputs`: a sample of each email, notification, audit log event, or webhook payload the change
+6. `### Outputs`: a sample of each email, notification, audit log event, or webhook payload the change
    adds or changes, as it will appear.
 
 Leave out a subsection with nothing in it. Edge cases and long error lists go in Details blocks.
 
-On the page, Screens and Outputs answer "how does it look?" and the rest sits beside Rules, so keep
-these five `###` headings exactly as named: the page files each subsection under its question by its
-heading.
+On the page, The change leads, Screens and Outputs answer "how does it look?" and the rest sits
+beside Rules, so keep these six `###` headings exactly as named: the page files each subsection under
+its question by its heading.
 
 End the part with its JSON block (see "Who reads it"), after the code list:
 
 ```json
-{"part": "surface", "summary": "2 new endpoints, 1 changed screen", "inventory": [{"id": "I1", "surface": "POST /api/v1/invites", "kind": "endpoint", "change": "new", "what": "Sends an invite to an email address", "why": "admins asked to invite by email", "who": "API clients and the Members page", "public": true}], "screens": [{"id": "S1", "journey": "An admin invites a member", "screen": "Members page", "change": "changed", "what": "An Invite button opens a dialog asking for an email", "states": ["default", "error", "no permission"], "criteria": ["A1"], "scenarios": ["T1"]}], "contracts": [{"id": "C1", "kind": "http", "change": "new", "method": "POST", "path": "/api/v1/invites", "request": "{\"email\": \"a@example.com\", \"role\": \"member\"}", "response": "201 {\"invite\": {\"id\": \"inv_1\", \"expiresAt\": \"...\"}}", "errors": [{"status": "409", "when": "the email already belongs to a member"}], "who": "admins; members get 403", "fields_by_role": [], "sibling": {"name": "POST /api/v1/members", "shape": "{\"userId\", \"role\"}, 201 {\"member\"}", "differences": ["takes an email, not a user ID", "answers 409 where members answers 400"]}, "before": null}], "existing_users": [{"id": "U1", "situation": "A member who invited people before", "statement": "A member who invited people before now sees Invite disabled, with a line saying only admins can invite", "before": "could invite", "after": "sees Invite disabled, with why: only admins can invite", "criteria": ["A2"]}, {"id": "U2", "situation": "A script that invites people with a member's API token", "statement": "A script that invites people with a member's API token is now refused, where it used to send the invite", "before": "could invite", "after": "is refused, with why: only admins can invite", "criteria": ["R1"]}], "outputs": [{"id": "O1", "kind": "email", "name": "Invite email", "sample": "Subject: You're invited to Acme\n\nAda invited you..."}]}
+{"part": "surface", "summary": "2 new endpoints, 1 changed screen", "change": [{"id": "SH1", "was": "An admin added each new member to Acme by hand.", "now": "An admin invites someone by email, and they join from the email.", "proves": ["S1", "C1", "O1"]}, {"id": "SH2", "was": "Any member could invite people.", "now": "Only admins can; a member sees Invite disabled, with why.", "proves": ["U1", "U2", "R1"]}], "inventory": [{"id": "I1", "surface": "POST /api/v1/invites", "kind": "endpoint", "change": "new", "what": "Sends an invite to an email address", "why": "admins asked to invite by email", "who": "API clients and the Members page", "public": true}], "screens": [{"id": "S1", "journey": "An admin invites a member", "screen": "Members page", "change": "changed", "what": "An Invite button opens a dialog asking for an email", "states": ["default", "error", "no permission"], "criteria": ["A1"], "scenarios": ["T1"]}], "contracts": [{"id": "C1", "kind": "http", "change": "new", "method": "POST", "path": "/api/v1/invites", "request": "{\"email\": \"a@example.com\", \"role\": \"member\"}", "response": "201 {\"invite\": {\"id\": \"inv_1\", \"expiresAt\": \"...\"}}", "errors": [{"status": "409", "when": "the email already belongs to a member"}], "who": "admins; members get 403", "fields_by_role": [], "sibling": {"name": "POST /api/v1/members", "shape": "{\"userId\", \"role\"}, 201 {\"member\"}", "differences": ["takes an email, not a user ID", "answers 409 where members answers 400"]}, "before": null}], "existing_users": [{"id": "U1", "situation": "A member who invited people before", "statement": "A member who invited people before now sees Invite disabled, with a line saying only admins can invite", "before": "could invite", "after": "sees Invite disabled, with why: only admins can invite", "criteria": ["A2"]}, {"id": "U2", "situation": "A script that invites people with a member's API token", "statement": "A script that invites people with a member's API token is now refused, where it used to send the invite", "before": "could invite", "after": "is refused, with why: only admins can invite", "criteria": ["R1"]}], "outputs": [{"id": "O1", "kind": "email", "name": "Invite email", "sample": "Subject: You're invited to Acme\n\nAda invited you..."}]}
 ```
 
 - `summary`: the one-line answer, as the part's opening line counts it.
+- `change`: one entry per shift under The change, in the same order and words, with ids SH1, SH2, ....
+  `was` and `now` are the shift's two lines without their labels, each standing alone. `proves` names
+  the items whose evidence shows the shift: this part's screens, contracts, existing-users rows and
+  outputs, the plan's criteria (`A1`), and a rule or journey by its id as an existing-users row names
+  one (`R1`). Flow links each shift to what was seen running through these alone: a test that showed
+  one of them shows the shift. A refactor's one shift names the plan criteria or existing-users rows
+  that say what stays the same.
 - `inventory`: one row per Inventory table row, in the same order, with ids I1, I2, .... `kind` is `endpoint`, `field`,
   `cli`, `terraform`, `sdk`, `webhook`, `event`, `audit`, `screen`, `email`, `config`, or `operator`;
   `change` is `new`, `changed`, or `removed`; `public` is true for a contract integrators build on.
@@ -439,7 +475,7 @@ End the part with its JSON block (see "Who reads it"), after the code list:
   rule is shown with that rule. It is empty only when neither covers it (an inherited behaviour the change
   leaves alone), and such a row is shown around the change, not counted.
 - An empty list for a subsection the part leaves out. When nothing client-facing changes, the block is
-  `{"part": "surface", "summary": "No client-facing change", "inventory": [], "screens": [], "contracts": [], "existing_users": [], "outputs": []}`.
+  `{"part": "surface", "summary": "No client-facing change", "change": [{"id": "SH1", "was": "...", "now": "Nothing you'd notice changes; ...", "proves": []}], "inventory": [], "screens": [], "contracts": [], "existing_users": [], "outputs": []}`.
 
 ## How it works
 
@@ -893,6 +929,15 @@ the part left something out until the code shows it did not.
      exactly, and the sibling comparison names the real closest existing contract.
    - **Inventory:** nothing client-facing in the diff is missing, including new response fields,
      errors, and changed defaults.
+   - **The change** (Contract): in your independent view, list what someone who knew the product
+     before would notice is different, then compare. Read each shift's Was in the base branch's code
+     (`git show <base>:<path>` and its callers), never in the PR description or the part, and each
+     Now in the change's code. A Was or a Now the code does not bear out is `wrong`. A shift about
+     the code rather than what a person notices (how it is organised, a new table, a helper) is
+     `wrong`, with the fix saying the difference in that person's terms, or taking it out. A
+     difference a person would notice that no shift names is `missing`; two shifts that are one
+     difference are `wrong`, with the fix joining them. Each `proves` id names an item that shows
+     that shift.
    - **Diagrams:** no step is missing, the order matches the code, and what is marked new is new.
    - **Visuals that do not work:** a diagram or table that does not answer the question in its title,
      a straight chain of steps drawn as a diagram, labels in internal terms a reader would not know,
@@ -936,7 +981,7 @@ the part left something out until the code shows it did not.
      The claim quotes the line. The fix is the line rewritten by the writing rules' "Lines that stand
      alone", one plain sentence.
    - **The JSON block** (Contract, Under the hood, Rules, Feel): it is valid JSON, and it says what the Markdown says:
-     a row, rule, contract, or screen in one and not the other, or with different values, is `wrong`,
+     a row, rule, contract, screen, or shift in one and not the other, or with different values, is `wrong`,
      with the claim naming the item.
 4. Check claims about an outside service (how it behaves, its statuses, its limits) against that
    service's own documentation, using web search. A claim you cannot find support for is

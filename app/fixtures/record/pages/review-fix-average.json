@@ -4,6 +4,19 @@
   "text": "Fix average",
   "from": "pr"
  },
+ "change": {
+  "shifts": [
+   {
+    "id": "SH1",
+    "was": "Averaging an empty list stopped with an error.",
+    "now": "It returns 0.",
+    "was_from": "code",
+    "rows": [
+     "scenario:T2"
+    ]
+   }
+  ]
+ },
  "counts": {
   "working": 2,
   "broken": 0,
@@ -41,11 +54,14 @@
      "obs": "T1/c1"
     }
    ],
-   "items": [],
+   "items": [
+    "S1"
+   ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": []
   },
   {
    "key": "scenario:T2",
@@ -69,11 +85,16 @@
      "obs": "T2/c1"
     }
    ],
-   "items": [],
+   "items": [
+    "U1"
+   ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   }
  ],
  "broken": [],
@@ -110,7 +131,9 @@
    "video": "test-videos/T1.webm",
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "S1"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -144,7 +167,9 @@
    "video": null,
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "U1"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -153,7 +178,26 @@
    "fresh": true
   }
  },
- "detail": {},
+ "detail": {
+  "S1": {
+   "kind": "screens",
+   "title": "Says under the result that an empty list averages to 0",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "U1": {
+   "kind": "existing_users",
+   "title": "Code that averages an empty list now gets 0, where it used to stop with an error",
+   "before": "stopped with an error",
+   "after": "gets 0",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  }
+ },
  "claimed_findings": [],
  "sections": [],
  "from": {

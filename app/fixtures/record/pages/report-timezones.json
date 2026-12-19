@@ -4,6 +4,20 @@
   "text": "Show reports in the viewer’s timezone",
   "from": "plan"
  },
+ "change": {
+  "shifts": [
+   {
+    "id": "SH1",
+    "was": "Every report showed its times in UTC, without saying so.",
+    "now": "Each viewer sees the times in their own timezone, and the report names it.",
+    "was_from": "code",
+    "rows": [
+     "scenario:T1",
+     "scenario:T2"
+    ]
+   }
+  ]
+ },
  "counts": {
   "working": 2,
   "broken": 0,
@@ -49,12 +63,16 @@
     }
    ],
    "items": [
-    "T1"
+    "A1",
+    "S1"
    ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   },
   {
    "key": "scenario:T2",
@@ -81,12 +99,16 @@
     }
    ],
    "items": [
-    "T2"
+    "A2",
+    "U1"
    ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   }
  ],
  "broken": [],
@@ -124,7 +146,8 @@
    "step": null,
    "input": null,
    "items": [
-    "T1"
+    "A1",
+    "S1"
    ],
    "parts": [],
    "parts_how": null,
@@ -155,7 +178,8 @@
    "step": null,
    "input": null,
    "items": [
-    "T1"
+    "A1",
+    "S1"
    ],
    "parts": [],
    "parts_how": null,
@@ -186,7 +210,8 @@
    "step": null,
    "input": null,
    "items": [
-    "T2"
+    "A2",
+    "U1"
    ],
    "parts": [],
    "parts_how": null,
@@ -217,7 +242,8 @@
    "step": null,
    "input": null,
    "items": [
-    "T2"
+    "A2",
+    "U1"
    ],
    "parts": [],
    "parts_how": null,
@@ -228,20 +254,38 @@
   }
  },
  "detail": {
-  "T1": {
-   "kind": "scenario",
-   "title": "average",
+  "A1": {
+   "kind": "criterion",
+   "title": "Each viewer sees a report's times in their own timezone, and the report says which.",
    "before": null,
-   "after": "The report showed each day's average in the viewer's own timezone",
+   "after": null,
    "why": null,
    "refs": [],
    "decisions": []
   },
-  "T2": {
-   "kind": "scenario",
-   "title": "empty",
+  "S1": {
+   "kind": "screens",
+   "title": "Times in the viewer's timezone, named above the table",
    "before": null,
-   "after": "A report with no data said there was nothing to average yet",
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A2": {
+   "kind": "criterion",
+   "title": "A viewer with no timezone set sees UTC, labelled, with a way to set theirs.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "U1": {
+   "kind": "existing_users",
+   "title": "A viewer with no timezone set still sees UTC, now labelled, with a way to set theirs",
+   "before": "saw times in UTC with no label",
+   "after": "sees UTC, labelled, with Set your timezone beside it",
    "why": null,
    "refs": [],
    "decisions": []

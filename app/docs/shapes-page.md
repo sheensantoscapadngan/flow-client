@@ -15,7 +15,7 @@ are captions to the pictures; the model writes captions only, code builds the ro
 - A finding that a test or the person saw failing is folded into that Doesn't work row and decided there. Its key is
   in `claimed_findings`, and the Findings and Decisions tabs leave it out. No key is in both places.
 
-Nothing raw reaches the person: every string the page shows (headline, titles, captions, step names, unseen lines,
+Nothing raw reaches the person: every string the page shows (the change, headline, titles, captions, step names, unseen lines,
 a detail's title and why) is said plainly or not at all. `flowpage.said()` takes the first of a field's sources that
 is plain words, with a bare id in brackets ("(T2)") cut off, and passes over anything that looks like a file path,
 an engine id (T2, BUG-1@…), a page key (`scenario:…`, `file::function`) or a key word; when none is, the field falls
@@ -29,6 +29,7 @@ tests/page_test.py `nothing_raw` checks every demo page and the fixture's, befor
 ```
 record.page = {v: 1,
   headline: {text, from: "caption" | "plan" | "pr"} | null,
+  change: {shifts: [shift]} | null,                      // 0.5.3: shown where the headline is; null: the headline leads
   counts: {working, broken, unseen, unchanged},          // the lengths of the groups below; the strip reads these
   action: {row: row key, frames: [frame], video: path | null, from: "main" | "first"} | null,
   working: [row], broken: [row],
@@ -49,7 +50,8 @@ row: {key, group: "working" | "broken", title, seen, expected: text | null,
       obs: [observation ids], frames: [frame],           // every frame of every observation; the grid shows the first
       items: [behaviour ids], findings: [finding keys], decisions: [decision ids],
       against: [decision ids], cause: [{file, line}],    // broken rows only (app/docs/shapes-decisions.md)
-      fresh: bool, older?: true, parts: [part keys]}
+      fresh: bool, older?: true, parts: [part keys],
+      shifts: [shift ids]}                               // the shifts of the change this row shows
 ```
 
 - `key` is stable across rebuilds:
@@ -72,6 +74,34 @@ row: {key, group: "working" | "broken", title, seen, expected: text | null,
   observations, each on its first such row only; they are in `decisions` too, and nowhere else on Decisions
   (record.attention). The pane leads with them ("Goes against: <chosen>").
 - `cause` (broken rows): where the row's failures and findings are, each place once.
+- `shifts`: the shifts of the change whose `rows` name this row, in the change's order; `[]` when it shows none. A row
+  has no before or after of its own: what changed is said once, in the change.
+
+### shift (the change)
+
+```
+shift: {id: "SH1", was: text | null, now: text,
+        was_from: "code" | "seen",                       // read in the base branch's code, or seen in a recording there
+        rows: [row keys]}                                // working and broken rows that show it, in the page's order
+```
+
+The change is what someone who knew the product before would notice is different, said once at the top: one shift
+per difference (a fix: what went wrong, then what happens; a new feature: the absence or the old workaround, then
+the new way; a refactor: one shift whose Now says nothing you'd notice changes). The walkthrough's Client surface
+part writes them (skills/walkthrough-doc, "The change", its JSON block's `change`), Codex checks each Was against the
+base branch's code and each Now against the change's, and the page takes them as written, in its order:
+
+- The model writes the words; code makes the links. A shift `proves` walkthrough items and plan criteria. Its `rows`
+  are the working and broken rows whose `items` hold one of those, or a facet of one: the same links every row
+  already has to the behaviours its observations' scenarios show. An id the record does not have is dropped.
+- `now` and `was` are said plainly or not at all (`said()`): a shift whose Now is no person's words is left out; a
+  Was that is not becomes `null`.
+- `was_from` is `"code"` for every shift today; a recording of the command on the base branch makes it `"seen"`
+  (0.5.3, part B). The app says "from the code" beside a Was read in the code, so it never reads as evidence.
+- `rows: []`: no test went through what it proves; the app says it was not seen running yet.
+- `change` is null when the walkthrough names no shift (one written before 0.5.3, or a Client surface part that was
+  not written): the app shows the headline in its place. A card gets its shifts when its walkthrough's Client surface
+  part is next written (the next walkthrough build writes it again, as its instructions changed).
 
 ### observation
 
@@ -249,7 +279,7 @@ One cheap pass (skills/plain-words) fills only the slots the page left empty, ea
 | Slot | Input | Answer |
 |---|---|---|
 | a case's caption (a failing check with no `seen`, or one whose `what` is shorthand; a scenario with no checks is said by its plain words, `seen`) | `{id, scenario, what, actual, result, note}` | `{captions: [{id, caption}]}` |
-| the headline | the change's title and the main scenario's captions | `{headline}` |
+| the headline (shown only when there is no change) | the change's title and the main scenario's captions | `{headline}` |
 | a broken row's title, with no finding | the folded cases' captions | `{problems: [{key, title}]}` |
 | a changed part's name | `{key, file, function}` | `{parts: [{key, name}]}` |
 

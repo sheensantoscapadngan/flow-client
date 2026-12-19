@@ -212,7 +212,7 @@ test("a done card's Behaviour reads what it did, with nothing to try, run or dec
   const view = page.getByTestId('behaviour')
   // Behaviour is the evidence page (0.5.0): what was seen running.
   const evidence = view.getByTestId('evidence-page')
-  await expect(evidence.getByTestId('page-headline')).toBeVisible()
+  await expect(evidence.getByTestId('the-change')).toBeVisible()
   await expect(view.getByTestId('try-it')).toHaveCount(0)
   await expect(view.getByTestId('update')).toHaveCount(0)
   // Readable: a test seen working opens in the pane with what it showed and what it checked, with nothing to run again.

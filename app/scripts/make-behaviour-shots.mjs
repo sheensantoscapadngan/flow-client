@@ -75,6 +75,22 @@ const average = shell('Overview', `<div class="head"><h1>Average</h1><button cla
 <div class="card"><div class="grow"><div class="muted">Average of 6 numbers</div><div style="font-size:28px;font-weight:700">18</div></div><span class="pill">Rounded half up</span></div>
 <div class="muted">An empty list averages to 0.</div>`)
 
+// The shop's back office (orders-csv, "Export orders as CSV"): its orders, with Export CSV beside the filters.
+const store = (body) => `<style>${css}</style><div class="app"><div class="side"><div class="logo">Acme Shop admin</div>${['Orders', 'Products', 'Customers', 'Settings']
+  .map((n) => `<div class="nav ${n === 'Orders' ? 'on' : ''}">${n}</div>`).join('')}</div><div class="main">${body}</div></div>`
+const storeOrders = Array.from({ length: 8 }, (_, i) => [312 - i, `${18 - Math.floor(i / 2)} Dec`, ['shipped', 'open', 'shipped', 'cancelled'][i % 4], `$${(12 + (i % 5) * 9).toFixed(2)}`])
+// Billing (review-billing-retries, "Retry failed card payments"): this month's invoice after a declined card.
+const invoices = (extra) => shell('Billing', `<div class="head"><h1>Billing</h1><button class="btn">Update card</button></div>${extra}
+<table><tr><th>Invoice</th><th>Amount</th><th>Status</th><th></th></tr>${[['December', '$49.00', '<span class="pill" style="background:#fef2f2;color:#991b1b">Payment failed</span>', '<span class="muted">Next try 23 Dec</span>'],
+  ['November', '$49.00', '<span class="pill">Paid</span>', ''], ['October', '$49.00', '<span class="pill">Paid</span>', '']].map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`)
+// The dashboard (review-dark-mode, "Dark mode for the dashboard"): light, and dark.
+const dark = `body{background:#0f1115;color:#e6e8eb}.side{background:#151820;border-color:#262a33}.nav{color:#9aa3ae}.nav.on{background:#1f2533;color:#c7d2fe}
+.card{background:#171a21;border-color:#262a33}.muted{color:#9aa3ae}.btn{background:#1b1f27;border-color:#323844;color:#e6e8eb}.pill{background:#232833;color:#c9d1d9}`
+const dashboard = (theme = '') => shell('Overview', `<style>${theme}</style><div class="head"><h1>Overview</h1><button class="btn">This week</button></div>
+${[['Active projects', '24', '+3 this week'], ['Members', '2,400', '+18 this week'], ['Open invoices', '$1,240.00', '2 due']].map(([k, v, d]) => `<div class="card"><div class="grow"><div class="muted">${k}</div><div style="font-size:26px;font-weight:700">${v}</div></div><span class="pill">${d}</span></div>`).join('')}`)
+const appearance = shell('Settings', `<div class="head"><h1>Settings</h1></div><div class="card" style="flex-direction:column;align-items:stretch;gap:10px"><div class="subj">Appearance</div>
+${[['Light', ''], ['Dark', ''], ['Match system', 'checked']].map(([n, c]) => `<label class="check" style="margin-top:0"><input type="radio" name="t" ${c}> ${n}</label>`).join('')}<div class="muted">Match system follows your computer's setting.</div></div>`)
+
 const SHOTS = {
   'shared-build': { 'T1-1-end.png': average },
   'shared-review': { 'T1-1-end.png': average },
@@ -104,6 +120,21 @@ const SHOTS = {
     'T1-1-before.png': emails([['Day 0', 'Welcome to Acme', 'Thanks for signing up! Here is everything Acme can do…'], ['Day 2', 'Tips and tricks', '12 things power users love about Acme']]),
     'T1-2-after.png': emails([['Day 0', 'Welcome, {first_name}', 'Your workspace is ready. One thing to do first: invite your team.'], ['Day 1', 'Set up your first project', 'Projects keep your work in one place. It takes two minutes.'], ['Day 3', 'Invite your team', 'Acme works best with the people you work with.']],
       '<div class="banner" style="background:#eef2ff;border-color:#c7d2fe;color:#3730a3">New: emails stop once someone has done what the email asks.</div>')
+  },
+  'orders-csv': {
+    'T1-1-export.png': store(`<div class="head"><h1>Orders</h1><button class="btn">All dates</button><button class="btn">Any status</button><button class="btn new">Export CSV</button></div>
+<table><tr><th>Order</th><th>Date</th><th>Status</th><th>Total</th></tr>${storeOrders.map((o) => `<tr><td>#${o[0]}</td><td class="muted">${o[1]}</td><td><span class="pill">${o[2]}</span></td><td>${o[3]}</td></tr>`).join('')}</table><div class="toast">The CSV of 312 orders has downloaded</div>`)
+  },
+  'review-billing-retries': {
+    'T1-1-invoice.png': invoices('<div class="banner">The card ending 4242 was declined. We\'ll try it again on 23 Dec, and email you if that fails too.</div>')
+  },
+  'review-csv-import': {
+    'T1-1-imported.png': members('<button class="btn new">Import CSV</button>' + invite, `<div class="overlay"><div class="dialog"><h2>Import members</h2><div class="muted">people.csv · 4 rows</div><div style="margin-top:12px"><b>3 members added.</b></div><div class="muted" style="margin-top:4px">Row 4 was skipped: it has no email.</div><div class="row"><button class="btn primary">Done</button></div></div></div>`)
+  },
+  'review-dark-mode': {
+    'T1-1-appearance.png': appearance,
+    'T1-2-dark.png': dashboard(dark),
+    'T2-1-follows.png': dashboard(dark)
   },
   // "Show reports in the viewer's timezone": the weekly orders report for a viewer in New York, and one with no timezone.
   'report-timezones': {

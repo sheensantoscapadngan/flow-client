@@ -777,6 +777,8 @@ export function parseSurface(md: string): Surface {
   const contracts = read(/^(api|contracts?)/i, (s) => parseContracts(s.md, parseMd(s.md).children, inventory))
   const existing = read(/^what changes for existing/i, (s) => parseExisting(s.md, parseMd(s.md).children))
   const outputs = read(/^outputs?/i, (s) => parseOutputs(s.md, parseMd(s.md).children))
+  // The change leads the Behaviour page (record.page.change), never a part of How it's built too.
+  read(/^the change/i, () => true)
   return { intro, inventory, screens, contracts, existing, outputs, other: subs.filter((s) => !used.has(s)).map((s) => ({ title: s.title, md: s.md })) }
 }
 

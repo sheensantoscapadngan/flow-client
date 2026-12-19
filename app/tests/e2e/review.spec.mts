@@ -89,8 +89,8 @@ test('a review opens on Behaviour under the author\'s words; the size opens the 
   await expect(says.locator('[data-folded]')).toHaveAttribute('data-folded', 'false')
   await expect(says.getByTestId('author-words')).toContainText('Closes ENG-131.')
   await says.getByTestId('author-words-toggle').click()
-  // Under them, the evidence page: what the change does in one sentence, then what was seen running.
-  await expect(page.getByTestId('read').getByTestId('page-headline')).toBeVisible()
+  // Under them, the evidence page: what the change does (The change, Was and Now), then what was seen running.
+  await expect(page.getByTestId('read').getByTestId('the-change')).toBeVisible()
   await expect(page.getByTestId('read').getByTestId('count-strip')).toBeVisible()
   await expect(page.getByTestId('head-row').getByTestId('author')).toBeVisible()
   // The head row's size opens the diff, as View changes in ⋯ does.

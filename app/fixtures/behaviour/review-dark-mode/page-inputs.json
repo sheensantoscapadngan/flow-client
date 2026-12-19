@@ -1,0 +1,50 @@
+{
+ "walkthrough": {
+  "sections": [
+   {
+    "id": "surface",
+    "data": {
+     "part": "surface",
+     "change": [
+      {
+       "id": "SH1",
+       "was": "The dashboard was always light.",
+       "now": "It is dark when the computer is, or always, when someone picks Dark in Settings.",
+       "proves": [
+        "S1",
+        "S2"
+       ]
+      }
+     ],
+     "screens": [
+      {
+       "id": "S1",
+       "screen": "Settings, Appearance",
+       "change": "new",
+       "what": "Light, Dark and Match system to pick from",
+       "states": [
+        "default"
+       ],
+       "scenarios": [
+        "T1"
+       ]
+      },
+      {
+       "id": "S2",
+       "screen": "Overview dashboard",
+       "change": "changed",
+       "what": "A dark version of every card and chart",
+       "states": [
+        "default"
+       ],
+       "scenarios": [
+        "T1",
+        "T2"
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

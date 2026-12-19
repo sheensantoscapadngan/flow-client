@@ -5,7 +5,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { changedSinceLook, claimedFindings, itemAsk, itemLines, lookHash, lookKey, pageItems, pageOf, stepItem, strip, toPage, unchangedLine, unseenTag, type Page } from '../../src/shared/page'
+import { changedSinceLook, claimedFindings, itemAsk, itemLines, lookHash, lookKey, pageItems, pageOf, shiftLines, shiftMark, stepItem, strip, toPage, unchangedLine, unseenTag, type Page } from '../../src/shared/page'
+import { pageDocs } from '../../src/shared/search'
 import { passageKey } from '../../src/shared/record'
 import { findingsModel } from '../../src/shared/findings'
 import { buildFindings } from '../../src/shared/rungate'
@@ -73,6 +74,51 @@ describe('reading the page', () => {
     expect(pageOf({ record: fixture })?.working).toHaveLength(8)
     expect(pageOf({ record: { ...fixture, page: undefined } })).toBeNull()
     expect(pageOf({})).toBeNull()
+  })
+})
+
+describe('the change', () => {
+  const rows = () => [...page.working, ...page.broken]
+
+  it('reads the shifts at the top, each pointing at the rows that show it, and each row marked with the shifts it shows', () => {
+    expect(page.change.map((s) => [s.id, s.wasFrom, s.rows])).toEqual([
+      ['SH1', 'code', ['scenario:T1', 'scenario:T2', `problem:${BUG}`]], ['SH2', 'code', ['scenario:T2']], ['SH3', 'code', ['scenario:T1', 'copy:FC6']]])
+    expect(page.change[0].now).toMatch(/word from the order's note/)
+    // The two directions agree: a row is marked with a shift exactly when the shift points at it.
+    for (const r of rows()) expect(r.shifts).toEqual(page.change.filter((s) => s.rows.includes(r.key)).map((s) => s.id))
+    // The rows stay evidence: nothing of a before or an after on a row.
+    for (const r of rows()) expect(Object.keys(r).filter((k) => /before|after|was|now/i.test(k))).toEqual([])
+  })
+
+  it('falls back to the headline with no shifts, and keeps only what it can show', () => {
+    const none = toPage({ ...raw, change: null })!
+    expect(none.change).toEqual([])
+    expect(none.headline).toBe(page.headline)
+    expect([...none.working, ...none.broken].every((r) => r.shifts.length === 0 || r.shifts.every((id) => !none.change.some((s) => s.id === id)))).toBe(true)
+    expect(rows().length).toBe([...none.working, ...none.broken].length)
+    const p = toPage({ ...raw, change: { shifts: [{ id: 'SH1', was: '', now: 'Shoppers search their orders', was_from: 'seen', rows: ['scenario:T1', 'gone'] },
+      { id: 'SH2', was: 'Before', now: '  ' }, { id: 'SH1', now: 'Twice' }, { now: 'No id' }] } })!
+    expect(p.change).toEqual([{ id: 'SH1', was: null, now: 'Shoppers search their orders', wasFrom: 'seen', rows: ['scenario:T1'] }])
+    // A row keeps only the shifts the page shows.
+    expect(p.working.find((r) => r.key === 'scenario:T2')!.shifts).toEqual(['SH1'])
+    expect(p.broken[0].shifts).toEqual(['SH1'])
+  })
+
+  it('marks a row quietly, by place when there are several, and says where the Was comes from', () => {
+    expect(shiftMark(page, { shifts: [] })).toBeNull()
+    expect(shiftMark(page, { shifts: ['SH2'] })).toBe('Shows change 2')
+    expect(shiftMark(page, { shifts: ['SH3', 'SH1'] })).toBe('Shows changes 1 and 3')
+    expect(shiftMark({ change: [page.change[0]] }, { shifts: ['SH1'] })).toBe('Shows the change')
+    expect(shiftLines(page.change[1])).toEqual(['Was: On the command line, a search printed every match in one list. (from the code)',
+      'Now: It prints ten matches at a time and says how to ask for the next page.'])
+    expect(shiftLines({ ...page.change[1], wasFrom: 'seen' })[0]).not.toMatch(/from the code/)
+  })
+
+  it('is what ⌘F finds at the top, in the headline’s place', () => {
+    const docs = pageDocs(page, 'Behaviour')
+    expect(docs[0]).toMatchObject({ key: 'page:change', label: 'The change' })
+    expect(docs.some((d) => d.key === 'page:headline')).toBe(false)
+    expect(pageDocs(toPage({ ...raw, change: null })!, 'Behaviour')[0]).toMatchObject({ key: 'page:headline' })
   })
 })
 

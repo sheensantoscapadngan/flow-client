@@ -4,6 +4,40 @@
   "text": "Lets a shopper search their own orders by a word, ten at a time, newest first",
   "from": "caption"
  },
+ "change": {
+  "shifts": [
+   {
+    "id": "SH1",
+    "was": "A shopper found an old order by paging back through every order by date.",
+    "now": "They type a word from the order's note and see the orders that match, newest first, ten at a time.",
+    "was_from": "code",
+    "rows": [
+     "scenario:T1",
+     "scenario:T2",
+     "problem:BUG-1@a1b2c3"
+    ]
+   },
+   {
+    "id": "SH2",
+    "was": "On the command line, a search printed every match in one list.",
+    "now": "It prints ten matches at a time and says how to ask for the next page.",
+    "was_from": "code",
+    "rows": [
+     "scenario:T2"
+    ]
+   },
+   {
+    "id": "SH3",
+    "was": "The orders page was titled \"Order history\".",
+    "now": "Its title reads \"Your orders\".",
+    "was_from": "code",
+    "rows": [
+     "scenario:T1",
+     "copy:FC6"
+    ]
+   }
+  ]
+ },
  "counts": {
   "working": 8,
   "broken": 1,
@@ -86,6 +120,10 @@
    "parts": [
     "src/orders/search.js::searchOrders",
     "src/orders/OrdersPage.jsx::OrdersPage"
+   ],
+   "shifts": [
+    "SH1",
+    "SH3"
    ]
   },
   {
@@ -135,6 +173,10 @@
    "parts": [
     "src/orders/search.js::searchOrders",
     "src/orders/OrdersPage.jsx::Pager"
+   ],
+   "shifts": [
+    "SH1",
+    "SH2"
    ]
   },
   {
@@ -170,7 +212,8 @@
    "fresh": true,
    "parts": [
     "src/orders/Heading.jsx::ResultsHeading"
-   ]
+   ],
+   "shifts": []
   },
   {
    "key": "scenario:T4",
@@ -196,7 +239,8 @@
    "parts": [
     "src/orders/search.js::searchOrders",
     "src/orders/OrdersPage.jsx::Pager"
-   ]
+   ],
+   "shifts": []
   },
   {
    "key": "scenario:T5",
@@ -245,7 +289,8 @@
    "parts": [
     "src/orders/search.js::escapeLike",
     "src/api/orders.js::searchRoute"
-   ]
+   ],
+   "shifts": []
   },
   {
    "key": "scenario:T6",
@@ -276,7 +321,8 @@
    "parts": [
     "src/api/orders.js::searchRoute",
     "src/orders/search.js::searchOrders"
-   ]
+   ],
+   "shifts": []
   },
   {
    "key": "copy:FC6",
@@ -301,7 +347,10 @@
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH3"
+   ]
   },
   {
    "key": "you:obs:1",
@@ -332,7 +381,8 @@
     "walkthrough:DC6"
    ],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": []
   }
  ],
  "broken": [
@@ -396,6 +446,9 @@
      "file": "src/orders/search.js",
      "line": 90
     }
+   ],
+   "shifts": [
+    "SH1"
    ]
   }
  ],

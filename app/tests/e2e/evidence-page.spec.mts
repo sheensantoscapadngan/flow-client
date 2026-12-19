@@ -94,7 +94,13 @@ for (const theme of ['light', 'dark'] as const) {
   test(`${theme}: the page shows what was seen, counted once, in its order`, async () => {
     await setTheme(theme)
     await openPage()
-    await expect(page.getByTestId('page-headline')).toHaveText('Lets a shopper search their own orders by a word, ten at a time, newest first')
+    // The change leads (0.5.3): its shifts, each Was and Now, where the headline was.
+    await expect(page.getByTestId('page-headline')).toHaveCount(0)
+    await expect(page.getByTestId('the-change').getByTestId('shift-now')).toHaveText([
+      "They type a word from the order's note and see the orders that match, newest first, ten at a time.",
+      'It prints ten matches at a time and says how to ask for the next page.',
+      'Its title reads "Your orders".'
+    ])
     // The strip is the groups' own lengths, in the page's order.
     await expect(page.getByTestId('strip-count')).toHaveText(['8 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)'])
     expect(await view().locator('section[data-group]').evaluateAll((xs) => xs.map((x) => x.getAttribute('data-group')))).toEqual(['working', 'broken', 'unseen', 'unchanged'])
@@ -119,6 +125,38 @@ for (const theme of ['light', 'dark'] as const) {
     await page.getByTestId('never-seen-toggle').click()
   })
 }
+
+// The change (0.5.3): a few shifts, Was then Now, at the top. The rows stay evidence: each is only marked with the
+// shift it shows, and a shift's "Seen in" marks its rows on the page, without opening anything or growing the page.
+test('The change leads with Was and Now, and each shift marks the rows that show it', async () => {
+  await setTheme('light')
+  await openPage()
+  const change = page.getByTestId('the-change')
+  const shifts = change.getByTestId('shift')
+  await expect(shifts).toHaveCount(3)
+  await expect(shifts.first().getByTestId('shift-was')).toHaveText('A shopper found an old order by paging back through every order by date.from the code')
+  await expect(shifts.first().getByTestId('shift-from')).toHaveText('from the code')
+  // Each row says which shift it shows; a row about none says nothing. A failure shows a shift too: it is evidence.
+  await expect(item('scenario:T1').getByTestId('item-shift')).toHaveText('Shows changes 1 and 3')
+  await expect(item('scenario:T2').getByTestId('item-shift')).toHaveText('Shows changes 1 and 2')
+  await expect(item(`problem:${BUG}`).getByTestId('item-shift')).toHaveText('Shows change 1')
+  await expect(view().locator('[data-testid="page-item"] [data-testid="item-shift"]')).toHaveCount(4)
+  const before = await height()
+  const rowsOf = shifts.first().getByTestId('shift-rows')
+  await expect(rowsOf).toHaveText('Seen in 3 places')
+  await rowsOf.click()
+  await expect(rowsOf).toHaveAttribute('aria-pressed', 'true')
+  await expect(rowsOf).toHaveText('Showing where it was seen')
+  expect(await view().locator('[data-shift="on"]').evaluateAll((xs) => xs.map((x) => x.getAttribute('data-key')))).toEqual(['scenario:T1', 'scenario:T2', `problem:${BUG}`])
+  await expect(view().locator('[data-shift="off"]').first()).toBeVisible()
+  await expect(pane()).toHaveCount(0)
+  expect(await height()).toBe(before)
+  // Another shift moves the marks; the same one again clears them.
+  await shifts.nth(2).getByTestId('shift-rows').click()
+  expect(await view().locator('[data-shift="on"]').evaluateAll((xs) => xs.map((x) => x.getAttribute('data-key')))).toEqual(['scenario:T1', 'copy:FC6'])
+  await shifts.nth(2).getByTestId('shift-rows').click()
+  await expect(view().locator('[data-shift]')).toHaveCount(0)
+})
 
 test('three items open in one pane, replaced each time, and the page never grows', async () => {
   await setTheme('light')

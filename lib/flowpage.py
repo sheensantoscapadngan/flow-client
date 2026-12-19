@@ -19,6 +19,7 @@ What the page holds, and where everything else is:
 - Never seen running: the change's items and parts no test went through, and the tests that waited on the person or
   could not run. A finding only read in the code is never here: it stays on Findings or Decisions.
 - One line for the checks on existing behaviour.
+- The change, at the top: the walkthrough's few shifts (Was and Now), each linked to the rows that show it.
 
 Stdlib only.
 """
@@ -685,6 +686,40 @@ class Builder:
                     else "plan"}
         return None
 
+    def change(self, rows):
+        """The change: the few shifts someone who knew the product before would notice, each a Was and a Now, as the
+        walkthrough's Client surface part names them (`change`, skills/walkthrough-doc), with the rows that show it.
+        The model wrote the words; the links are code: a shift `proves` walkthrough items and plan criteria, and a row
+        shows it when the row's items (the behaviours its observations' scenarios show, as every row links them) hold
+        one of them or one of their facets. Marks each row with the shifts it shows (`shifts`). None when the
+        walkthrough names no shift (an older walkthrough, or a part that was not written): the page then leads with
+        its headline."""
+        surface = next((fr.section_block(s) for s in self.walk.get("sections") or [] if isinstance(s, dict)
+                        and s.get("id") == "surface"), None) or {}
+        given = surface.get("change") if isinstance(surface.get("change"), list) else []
+        shifts, ids = [], set()
+        for n, s in enumerate((s for s in given if isinstance(s, dict)), 1):
+            now = said(s.get("now"))
+            if not now:
+                continue  # a shift is what is different now; one with no words a person can read says nothing
+            sid = clean(s.get("id")) or "SH%d" % n
+            if sid in ids:
+                continue
+            ids.add(sid)
+            proves = [p for p in dict.fromkeys(str(p) for p in s.get("proves") or [] if isinstance(p, (str, int)))
+                      if p in self.behaviours]
+            shown = set(proves) | {f for p in proves for f in self.behaviours[p].get("facets") or []}
+            shifts.append({"id": sid, "was": said(s.get("was")), "now": now,
+                           # Where the Was comes from: read in the base branch's code, unless a recording on the base
+                           # branch showed it ("seen").
+                           "was_from": "code",
+                           "rows": [r["key"] for r in rows if shown & set(r["items"])], "_shown": shown})
+        for r in rows:
+            r["shifts"] = [s["id"] for s in shifts if s["_shown"] & set(r["items"])]
+        for s in shifts:
+            del s["_shown"]
+        return {"shifts": shifts} if shifts else None
+
     def detail(self, ids):
         about = {}
         for d in self.decisions:
@@ -761,7 +796,7 @@ class Builder:
                                  [i for u in unseen for i in u["items"]]))
         observations = {k: {f: v for f, v in o.items() if f not in ("cause", "on_base", "main")}
                         for k, o in self.obs.items()}
-        return {"v": V, "headline": self.headline(action_rows),
+        return {"v": V, "headline": self.headline(action_rows), "change": self.change(working + broken),
                 "counts": {"working": len(working), "broken": len(broken), "unseen": len(unseen),
                            "unchanged": len(existing)},
                 "action": action, "working": working, "broken": broken,
@@ -789,12 +824,21 @@ WHY = {"read_in_code": "read in the code", "not_tested": "no test went through i
 
 
 def text(page):
-    """The page in plain lines, for `flow record --page`: the headline, the strip, then each group by its titles."""
+    """The page in plain lines, for `flow record --page`: the change (else the headline), the strip, then each group by
+    its titles."""
     if not isinstance(page, dict):
         return "No evidence page yet: the record has none."
     c = page["counts"]
     un = page["unchanged"]
-    lines = [page["headline"]["text"]] if page.get("headline") else []
+    shifts = (page.get("change") or {}).get("shifts") or []
+    lines = [page["headline"]["text"]] if page.get("headline") and not shifts else []
+    if shifts:
+        lines.append("The change:")
+        for s in shifts:
+            if s.get("was"):
+                lines.append("  Was: %s%s" % (s["was"], " (from the code)" if s.get("was_from") != "seen" else ""))
+            lines.append("  Now: %s%s" % (s["now"], "" if s["rows"] else " (not seen running yet)"))
+        lines.append("")
     lines.append("%d seen working · %d %s · %d never seen running · %s" % (
         c["working"], c["broken"], "doesn't work" if c["broken"] == 1 else "don't work", c["unseen"], "%d check%s on existing behaviour" % (
             un["count"], "" if un["count"] == 1 else "s") if un["count"] else "no checks on existing behaviour"))

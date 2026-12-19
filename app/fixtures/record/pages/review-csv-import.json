@@ -4,6 +4,20 @@
   "text": "Import members from CSV",
   "from": "pr"
  },
+ "change": {
+  "shifts": [
+   {
+    "id": "SH1",
+    "was": "Admins added members one at a time, by invite.",
+    "now": "They upload a CSV of members, and see which rows were skipped and why.",
+    "was_from": "code",
+    "rows": [
+     "scenario:T1",
+     "scenario:T2"
+    ]
+   }
+  ]
+ },
  "counts": {
   "working": 2,
   "broken": 0,
@@ -15,8 +29,8 @@
   "frames": [
    {
     "kind": "shot",
-    "src": "test-shots/T1-1-end.png",
-    "caption": "The average page showed the mean of the numbers entered",
+    "src": "test-shots/T1-1-imported.png",
+    "caption": "Three people from the file were added to Members",
     "obs": "T1/c1"
    }
   ],
@@ -27,31 +41,43 @@
   {
    "key": "scenario:T1",
    "group": "working",
-   "title": "The average page showed the mean of the numbers entered",
-   "seen": "The average page showed the mean of the numbers entered",
+   "title": "An admin imports members from a CSV and sees what was skipped",
+   "seen": "Three people from the file were added to Members",
    "expected": null,
    "obs": [
-    "T1/c1"
+    "T1/c1",
+    "T1/c2"
    ],
    "frames": [
     {
      "kind": "shot",
-     "src": "test-shots/T1-1-end.png",
-     "caption": "The average page showed the mean of the numbers entered",
+     "src": "test-shots/T1-1-imported.png",
+     "caption": "Three people from the file were added to Members",
      "obs": "T1/c1"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-imported.png",
+     "caption": "The dialog said row 4 was skipped because it has no email",
+     "obs": "T1/c2"
     }
    ],
-   "items": [],
+   "items": [
+    "S1"
+   ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   },
   {
    "key": "scenario:T2",
    "group": "working",
-   "title": "average([]) returned 0 and nothing threw",
-   "seen": "average([]) returned 0 and nothing threw",
+   "title": "The import added two people and skipped the one already a member",
+   "seen": "The import added two people and skipped the one already a member",
    "expected": null,
    "obs": [
     "T2/c1"
@@ -60,20 +86,25 @@
     {
      "kind": "exchange",
      "exchange": {
-      "kind": "cli",
-      "request": "node -e \"console.log(require('./calc').average([]))\"",
-      "response": "0",
-      "status": 0
+      "kind": "http",
+      "request": "POST /api/members/import\nCookie: <hidden>\nContent-Type: text/csv\n\nname,email,role\nTess Tester,tester@example.com,member\nAda Lovelace,ada@acme.dev,admin\nSam Shop,sam@shop.example.com,member",
+      "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"added\": 2,\n  \"skipped\": [{\"row\": 2, \"why\": \"already a member\"}]\n}",
+      "status": 200
      },
-     "caption": "average([]) returned 0 and nothing threw",
+     "caption": "The import added two people and skipped the one already a member",
      "obs": "T2/c1"
     }
    ],
-   "items": [],
+   "items": [
+    "C1"
+   ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   }
  ],
  "broken": [],
@@ -96,21 +127,54 @@
    "source": "test",
    "kind": "change",
    "result": "works",
-   "what": "The average page shows the mean of the numbers entered",
-   "caption": "The average page showed the mean of the numbers entered",
+   "what": "Each row with an email becomes a member",
+   "caption": "Three people from the file were added to Members",
    "expected": null,
    "frames": [
     {
      "kind": "shot",
-     "src": "test-shots/T1-1-end.png",
-     "caption": "The average page showed the mean of the numbers entered",
+     "src": "test-shots/T1-1-imported.png",
+     "caption": "Three people from the file were added to Members",
      "obs": "T1/c1"
     }
    ],
    "video": "test-videos/T1.webm",
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "S1"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:27:34",
+   "fresh": true
+  },
+  "T1/c2": {
+   "id": "T1/c2",
+   "scenario": "T1",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "A row without an email is skipped, and the dialog says which and why",
+   "caption": "The dialog said row 4 was skipped because it has no email",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-imported.png",
+     "caption": "The dialog said row 4 was skipped because it has no email",
+     "obs": "T1/c2"
+    }
+   ],
+   "video": "test-videos/T1.webm",
+   "step": null,
+   "input": null,
+   "items": [
+    "S1"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -125,26 +189,28 @@
    "source": "test",
    "kind": "change",
    "result": "works",
-   "what": "average() of an empty list returns 0 without throwing",
-   "caption": "average([]) returned 0 and nothing threw",
+   "what": "Someone already a member is skipped, not added twice",
+   "caption": "The import added two people and skipped the one already a member",
    "expected": null,
    "frames": [
     {
      "kind": "exchange",
      "exchange": {
-      "kind": "cli",
-      "request": "node -e \"console.log(require('./calc').average([]))\"",
-      "response": "0",
-      "status": 0
+      "kind": "http",
+      "request": "POST /api/members/import\nCookie: <hidden>\nContent-Type: text/csv\n\nname,email,role\nTess Tester,tester@example.com,member\nAda Lovelace,ada@acme.dev,admin\nSam Shop,sam@shop.example.com,member",
+      "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"added\": 2,\n  \"skipped\": [{\"row\": 2, \"why\": \"already a member\"}]\n}",
+      "status": 200
      },
-     "caption": "average([]) returned 0 and nothing threw",
+     "caption": "The import added two people and skipped the one already a member",
      "obs": "T2/c1"
     }
    ],
    "video": null,
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "C1"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -153,11 +219,30 @@
    "fresh": true
   }
  },
- "detail": {},
+ "detail": {
+  "S1": {
+   "kind": "screens",
+   "title": "Import CSV opens a dialog that takes a file and says what was added and skipped",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "C1": {
+   "kind": "contracts",
+   "title": "POST /api/members/import",
+   "before": null,
+   "after": "200 {added, skipped: [{row, why}]}",
+   "why": null,
+   "refs": [],
+   "decisions": []
+  }
+ },
  "claimed_findings": [],
  "sections": [],
  "from": {
-  "report": "a93d764957fe4d01",
+  "report": "8c3f8c1e1c26b925",
   "walkthrough": null
  }
 }

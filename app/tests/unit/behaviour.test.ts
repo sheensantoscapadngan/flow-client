@@ -162,6 +162,9 @@ describe('what users and clients touch', () => {
   })
 
   it('falls back to Markdown for a subsection that does not match its shape', () => {
+    // The change is the Behaviour page's, never repeated as a part of How it's built.
+    const led = parseSurface('### The change\n\n- **Was:** A shopper paged by date.\n  **Now:** They search.\n\n### Outputs\n\nNone.')
+    expect(led.other.map((o) => o.title)).toEqual(['Outputs'])
     const odd = parseSurface('### Inventory\n\nNothing client-facing changes.\n\n### Screens\n\nNone.')
     expect(odd.inventory).toBeNull()
     expect(odd.other.map((o) => o.title)).toEqual(['Inventory'])

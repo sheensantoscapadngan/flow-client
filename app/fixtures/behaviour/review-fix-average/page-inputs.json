@@ -1,0 +1,48 @@
+{
+ "walkthrough": {
+  "sections": [
+   {
+    "id": "surface",
+    "data": {
+     "part": "surface",
+     "change": [
+      {
+       "id": "SH1",
+       "was": "Averaging an empty list stopped with an error.",
+       "now": "It returns 0.",
+       "proves": [
+        "U1"
+       ]
+      }
+     ],
+     "screens": [
+      {
+       "id": "S1",
+       "screen": "Average page",
+       "change": "changed",
+       "what": "Says under the result that an empty list averages to 0",
+       "states": [
+        "default"
+       ],
+       "scenarios": [
+        "T1"
+       ]
+      }
+     ],
+     "existing_users": [
+      {
+       "id": "U1",
+       "situation": "Code that averages a list that may be empty",
+       "statement": "Code that averages an empty list now gets 0, where it used to stop with an error",
+       "before": "stopped with an error",
+       "after": "gets 0",
+       "scenarios": [
+        "T2"
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

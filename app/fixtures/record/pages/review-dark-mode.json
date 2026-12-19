@@ -4,6 +4,20 @@
   "text": "Dark mode for the dashboard",
   "from": "pr"
  },
+ "change": {
+  "shifts": [
+   {
+    "id": "SH1",
+    "was": "The dashboard was always light.",
+    "now": "It is dark when the computer is, or always, when someone picks Dark in Settings.",
+    "was_from": "code",
+    "rows": [
+     "scenario:T1",
+     "scenario:T2"
+    ]
+   }
+  ]
+ },
  "counts": {
   "working": 2,
   "broken": 0,
@@ -15,9 +29,15 @@
   "frames": [
    {
     "kind": "shot",
-    "src": "test-shots/T1-1-end.png",
-    "caption": "The average page showed the mean of the numbers entered",
+    "src": "test-shots/T1-1-appearance.png",
+    "caption": "Appearance listed Light, Dark and Match system, with Match system picked",
     "obs": "T1/c1"
+   },
+   {
+    "kind": "shot",
+    "src": "test-shots/T1-2-dark.png",
+    "caption": "The dashboard turned dark, every number on it still readable",
+    "obs": "T1/c2"
    }
   ],
   "video": "test-videos/T1.webm",
@@ -27,53 +47,66 @@
   {
    "key": "scenario:T1",
    "group": "working",
-   "title": "The average page showed the mean of the numbers entered",
-   "seen": "The average page showed the mean of the numbers entered",
+   "title": "The dashboard turns dark when someone picks Dark",
+   "seen": "Appearance listed Light, Dark and Match system, with Match system picked",
    "expected": null,
    "obs": [
-    "T1/c1"
+    "T1/c1",
+    "T1/c2"
    ],
    "frames": [
     {
      "kind": "shot",
-     "src": "test-shots/T1-1-end.png",
-     "caption": "The average page showed the mean of the numbers entered",
+     "src": "test-shots/T1-1-appearance.png",
+     "caption": "Appearance listed Light, Dark and Match system, with Match system picked",
      "obs": "T1/c1"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-dark.png",
+     "caption": "The dashboard turned dark, every number on it still readable",
+     "obs": "T1/c2"
     }
    ],
-   "items": [],
+   "items": [
+    "S1",
+    "S2"
+   ],
    "findings": [],
    "decisions": [],
    "fresh": false,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   },
   {
    "key": "scenario:T2",
    "group": "working",
-   "title": "average([]) returned 0 and nothing threw",
-   "seen": "average([]) returned 0 and nothing threw",
+   "title": "The dashboard turned dark as soon as the computer did, with no reload",
+   "seen": "The dashboard turned dark as soon as the computer did, with no reload",
    "expected": null,
    "obs": [
     "T2/c1"
    ],
    "frames": [
     {
-     "kind": "exchange",
-     "exchange": {
-      "kind": "cli",
-      "request": "node -e \"console.log(require('./calc').average([]))\"",
-      "response": "0",
-      "status": 0
-     },
-     "caption": "average([]) returned 0 and nothing threw",
+     "kind": "shot",
+     "src": "test-shots/T2-1-follows.png",
+     "caption": "The dashboard turned dark as soon as the computer did, with no reload",
      "obs": "T2/c1"
     }
    ],
-   "items": [],
+   "items": [
+    "S2"
+   ],
    "findings": [],
    "decisions": [],
    "fresh": false,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   }
  ],
  "broken": [],
@@ -96,21 +129,56 @@
    "source": "test",
    "kind": "change",
    "result": "works",
-   "what": "The average page shows the mean of the numbers entered",
-   "caption": "The average page showed the mean of the numbers entered",
+   "what": "Appearance offers Light, Dark and Match system",
+   "caption": "Appearance listed Light, Dark and Match system, with Match system picked",
    "expected": null,
    "frames": [
     {
      "kind": "shot",
-     "src": "test-shots/T1-1-end.png",
-     "caption": "The average page showed the mean of the numbers entered",
+     "src": "test-shots/T1-1-appearance.png",
+     "caption": "Appearance listed Light, Dark and Match system, with Match system picked",
      "obs": "T1/c1"
     }
    ],
    "video": "test-videos/T1.webm",
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "S1",
+    "S2"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:27:34",
+   "fresh": false
+  },
+  "T1/c2": {
+   "id": "T1/c2",
+   "scenario": "T1",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "With Dark picked, the dashboard is dark and its text readable",
+   "caption": "The dashboard turned dark, every number on it still readable",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-dark.png",
+     "caption": "The dashboard turned dark, every number on it still readable",
+     "obs": "T1/c2"
+    }
+   ],
+   "video": "test-videos/T1.webm",
+   "step": null,
+   "input": null,
+   "items": [
+    "S1",
+    "S2"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -125,26 +193,23 @@
    "source": "test",
    "kind": "change",
    "result": "works",
-   "what": "average() of an empty list returns 0 without throwing",
-   "caption": "average([]) returned 0 and nothing threw",
+   "what": "The dashboard follows the computer's setting with no reload",
+   "caption": "The dashboard turned dark as soon as the computer did, with no reload",
    "expected": null,
    "frames": [
     {
-     "kind": "exchange",
-     "exchange": {
-      "kind": "cli",
-      "request": "node -e \"console.log(require('./calc').average([]))\"",
-      "response": "0",
-      "status": 0
-     },
-     "caption": "average([]) returned 0 and nothing threw",
+     "kind": "shot",
+     "src": "test-shots/T2-1-follows.png",
+     "caption": "The dashboard turned dark as soon as the computer did, with no reload",
      "obs": "T2/c1"
     }
    ],
    "video": null,
    "step": null,
    "input": null,
-   "items": [],
+   "items": [
+    "S2"
+   ],
    "parts": [],
    "parts_how": null,
    "finding": null,
@@ -153,11 +218,30 @@
    "fresh": false
   }
  },
- "detail": {},
+ "detail": {
+  "S1": {
+   "kind": "screens",
+   "title": "Light, Dark and Match system to pick from",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "S2": {
+   "kind": "screens",
+   "title": "A dark version of every card and chart",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  }
+ },
  "claimed_findings": [],
  "sections": [],
  "from": {
-  "report": "a93d764957fe4d01",
+  "report": "d385e14a5580d41a",
   "walkthrough": null
  }
 }

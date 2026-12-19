@@ -248,9 +248,11 @@ by itself when that ends. A decision, a mark or an answer is written at once, wh
   fault the walkthrough read in the code that no test showed is its own item to answer (`fault:<id>`), on the
   Decisions tab: Raise it or Drop it on a build (Raise it makes a pending fix), Comment on it or Drop it on a review
   (Comment on it drafts a comment). The answer is a recorded decision on the subject `fault:<id>`.
-- `flow record --page [--json]`: the evidence page of the Behaviour tab (app/docs/shapes-page.md): what was seen
-  working, what doesn't work (with the findings folded into each problem), what was never seen running, and the
-  checks on existing behaviour. Built from the card's files on every status read, no model.
+- `flow record --page [--json]`: the evidence page of the Behaviour tab (app/docs/shapes-page.md): the change (the
+  few shifts someone who knew the product before would notice, each a Was and a Now, as the walkthrough's Client
+  surface part names them, each with the rows that show it), what was seen working, what doesn't work (with the
+  findings folded into each problem), what was never seen running, and the checks on existing behaviour. Built from
+  the card's files on every status read, no model.
 - A review that did not finish: `flow status` shows why beside it, in plain words, and where its log is; `flow
   status --json` lists each on the `review_failed` stop as `{lane, name, line, cause, says, log}` (on a review card
   with action `review`, on a build with action `run`). Running `flow review` or `flow run` again reruns only the

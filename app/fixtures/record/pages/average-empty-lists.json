@@ -4,6 +4,19 @@
   "text": "Make average handle empty lists",
   "from": "plan"
  },
+ "change": {
+  "shifts": [
+   {
+    "id": "SH1",
+    "was": "Averaging an empty list stopped with an error.",
+    "now": "It returns 0.",
+    "was_from": "code",
+    "rows": [
+     "scenario:T2"
+    ]
+   }
+  ]
+ },
  "counts": {
   "working": 2,
   "broken": 0,
@@ -42,12 +55,14 @@
     }
    ],
    "items": [
-    "T1"
+    "T1",
+    "S1"
    ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": []
   },
   {
    "key": "scenario:T2",
@@ -72,12 +87,16 @@
     }
    ],
    "items": [
-    "T2"
+    "T2",
+    "U1"
    ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   }
  ],
  "broken": [],
@@ -115,7 +134,8 @@
    "step": null,
    "input": null,
    "items": [
-    "T1"
+    "T1",
+    "S1"
    ],
    "parts": [],
    "parts_how": null,
@@ -151,7 +171,8 @@
    "step": null,
    "input": null,
    "items": [
-    "T2"
+    "T2",
+    "U1"
    ],
    "parts": [],
    "parts_how": null,
@@ -171,11 +192,29 @@
    "refs": [],
    "decisions": []
   },
+  "S1": {
+   "kind": "screens",
+   "title": "Says under the result that an empty list averages to 0",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
   "T2": {
    "kind": "scenario",
    "title": "empty",
    "before": null,
    "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "U1": {
+   "kind": "existing_users",
+   "title": "Code that averages an empty list now gets 0, where it used to stop with an error",
+   "before": "stopped with an error",
+   "after": "gets 0",
    "why": null,
    "refs": [],
    "decisions": []

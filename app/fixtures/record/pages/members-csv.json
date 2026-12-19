@@ -4,6 +4,31 @@
   "text": "Export members as CSV",
   "from": "plan"
  },
+ "change": {
+  "shifts": [
+   {
+    "id": "SH1",
+    "was": "Admins could not get the member list out of Acme; they asked support for a file.",
+    "now": "An owner or admin exports every member as a CSV from the Members page, and is emailed a link when it is ready.",
+    "was_from": "code",
+    "rows": [
+     "scenario:T1",
+     "you:obs:1",
+     "you:obs:2"
+    ]
+   },
+   {
+    "id": "SH2",
+    "was": "Nobody saw an export on the Members page.",
+    "now": "Members without the admin role see Export CSV disabled, with why.",
+    "was_from": "code",
+    "rows": [
+     "scenario:T4",
+     "you:obs:2"
+    ]
+   }
+  ]
+ },
  "counts": {
   "working": 7,
   "broken": 0,
@@ -78,7 +103,10 @@
     "walkthrough:DC2"
    ],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   },
   {
    "key": "scenario:T2",
@@ -120,7 +148,8 @@
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": []
   },
   {
    "key": "scenario:T3",
@@ -147,7 +176,8 @@
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": []
   },
   {
    "key": "scenario:T4",
@@ -174,7 +204,10 @@
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH2"
+   ]
   },
   {
    "key": "scenario:T5",
@@ -206,7 +239,8 @@
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": []
   },
   {
    "key": "you:obs:1",
@@ -231,7 +265,10 @@
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   },
   {
    "key": "you:obs:2",
@@ -256,7 +293,11 @@
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1",
+    "SH2"
+   ]
   }
  ],
  "broken": [],

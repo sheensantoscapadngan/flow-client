@@ -10,21 +10,28 @@ on purpose after the engine or a card's data changes, never at runtime:
   fixtures/behaviour/review-shop-orders/ and fixtures/record/review-shop-orders.json. Its page is the one
   `python3 tests/page_test.py --write-app-fixture` writes (fixtures/record/shop-orders-page.json), which the app's tests
   read too. Its screenshots come from scripts/make-behaviour-shots.mjs, under the names its test report gives them.
-- Every other demo card that has test evidence: fixtures/record/pages/<card>.json.
+- Every other demo card that has test evidence: fixtures/record/pages/<card>.json. Each page is about the card's own
+  change, whatever stage snapshot it shows: a card whose status is a shared snapshot (the average change's) has its
+  own test report (fixtures/behaviour/<card>/test-report.md, laid over the snapshot's tests by id), and what else its
+  page is built from in fixtures/behaviour/<card>/page-inputs.json: `walkthrough`, sections laid over the card's
+  walkthrough by id (its Client surface part's shifts, the items its tests show), and `plan`, laid over the
+  snapshot's plan. Those are read here only; the app's other tabs show the card as before.
 
 The app reads them in src/main/fixtures.ts (demoPage); FLOW_APP_DEMO_OLD_VIEW=1 leaves them out, as a record an engine
 before 0.5.0 made.
 """
 import json
+import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent.parent
 ROOT = APP.parent
 sys.path.insert(0, str(ROOT / "lib"))
-import flowcarry  # noqa: E402
+import flowattention as fa  # noqa: E402
 import flowitems  # noqa: E402
 import flowrecord as fr  # noqa: E402
 
@@ -63,11 +70,12 @@ def triage_of(findings):
 
 def place_choices(d, rec, findings):
     """The walkthrough's risks and points worth raising that restate a finding go under it, as flow status places them
-    (bin/flow fold_choices): the record's card says where, and the finding lists the choices it answers."""
+    (bin/flow fold_choices, lib/flowattention.py place_choices): the record's card says where, and the finding lists
+    the choices it answers."""
     cards = rec["choices"]["cards"]
     listed = {c["id"]: c for c in fr.walk_choices(fr.walkthrough_data(d)) or [] if c["id"] in cards}
     on = {}
-    for cid, where in flowcarry.choices_under(list(listed.values()), findings).items():
+    for cid, where in fa.place_choices(list(listed.values()), findings, fa.kept(d, fa.SAME_FILE)).items():
         cards[cid] = dict(cards[cid], under=where)
         if where.get("finding"):
             on.setdefault(where["finding"], []).append({"id": cid, "kind": listed[cid]["kind"],
@@ -127,6 +135,33 @@ def shop_orders():
 
 # ------------------------------------------------------------------------------------------------ the other demo cards
 
+def page_inputs(card):
+    """What a card's page is built from beyond the files the demo serves for it (fixtures/behaviour/<card>/
+    page-inputs.json): {walkthrough: {sections}, plan}, each optional; {} for a card with none."""
+    path = FIXTURES / "behaviour" / card / "page-inputs.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+# When the demo's test pass and its walkthrough were made: fixed, so the pages come out the same on every run.
+TESTED, WRITTEN = "2026-12-18T09:00:00", "2026-12-18T10:00:00"
+
+
+def laid_over(walk, over):
+    """The card's walkthrough with `over`'s sections laid over it by id: a section's JSON block (`data`) takes the
+    overlay's keys, and a section the walkthrough lacks is added. Each is written after the test pass (WRITTEN), as a
+    real card's walkthrough is, so its links to the pass's scenarios hold (lib/flowscenarios.py link_holds)."""
+    sections = [dict(x) for x in walk.get("sections") or [] if isinstance(x, dict)]
+    by_id = {x.get("id"): x for x in sections}
+    for o in over.get("sections") or []:
+        have = by_id.get(o["id"])
+        if have is None:
+            sections.append(dict({"written": WRITTEN}, **o))
+            continue
+        have.setdefault("written", WRITTEN)
+        have["data"] = dict(fr.section_block(have) or {"part": o["id"]}, **o.get("data") or {})
+    return dict(walk, sections=sections)
+
+
 def other_cards():
     """Every other demo card that has something seen running gets the page the engine builds from its own fixture data:
     a task folder assembled as src/main/fixtures.ts serves the card (its own files in fixtures/behaviour/<card>/ over
@@ -135,11 +170,14 @@ def other_cards():
     out = FIXTURES / "record" / "pages"
     for card, kind, stage, title, number in DEMO_CARDS:
         status = demo_status(card, kind, stage, title, number)
+        inputs = page_inputs(card)
+        if inputs.get("plan"):
+            status["plan"] = dict(status.get("plan") or {}, **inputs["plan"])
         with tempfile.TemporaryDirectory(prefix="flow-demo-pages-") as tmp:
             d = Path(tmp) / card
             # The code's fingerprint now: the walkthrough's, else one made up, which the card's fresh observations share.
             code = (status.get("walkthrough") or {}).get("diff") or "demo"
-            demo_task(card, kind, status, d, code)
+            demo_task(card, kind, status, d, code, inputs.get("walkthrough"))
             page = fr.build(d, status, diff_hash=code, head="demo")["page"]
         if not page:
             raise SystemExit("%s: the engine built no page" % card)
@@ -199,7 +237,7 @@ def demo_status(card, kind, stage, title, number):
     return out
 
 
-def demo_task(card, kind, status, d, code):
+def demo_task(card, kind, status, d, code, over=None):
     """The card's task folder as the demo serves it (src/main/fixtures.ts file()): the shared folder's pictures and
     recordings with the card's own over them, its walkthrough, the person's observations (fixtures/record/<card>.json),
     and its test report. The report's scenarios are the ones the status shows (what flow status read from the report),
@@ -211,8 +249,11 @@ def demo_task(card, kind, status, d, code):
         for root in (shared_task(kind), own):
             if (root / folder).is_dir():
                 shutil.copytree(str(root / folder), str(d / folder), dirs_exist_ok=True, copy_function=shutil.copy)
-    if (own / "walkthrough.json").exists():
-        shutil.copy(str(own / "walkthrough.json"), str(d / "walkthrough.json"))
+    walk = json.loads((own / "walkthrough.json").read_text()) if (own / "walkthrough.json").exists() else None
+    if over:
+        walk = laid_over(walk or {}, over)
+    if walk is not None:
+        write_json(d / "walkthrough.json", walk)
     rec = FIXTURES / "record" / ("%s.json" % card)
     # Each as record.json keeps it: one the stored record calls fresh was made on the code as it is now.
     seen = [dict(e, diff=code if e.get("fresh") else "older") for e in json.loads(rec.read_text()).get("evidence") or []
@@ -229,6 +270,10 @@ def demo_task(card, kind, status, d, code):
     scenarios += [s for sid, s in told.items() if sid not in {str(v.get("id")) for v in views}]
     (d / "test-report.md").write_text("# Tests\n\n## Findings\n\n```json\n%s\n```\n"
                                       % json.dumps(dict(block, scenarios=scenarios), ensure_ascii=False))
+    if over:
+        # The report's time is when its scenarios took their ids (lib/flowscenarios.py registry): before the walkthrough.
+        at = time.mktime(time.strptime(TESTED, "%Y-%m-%dT%H:%M:%S"))
+        os.utime(d / "test-report.md", (at, at))
 
 
 def page_media(page):

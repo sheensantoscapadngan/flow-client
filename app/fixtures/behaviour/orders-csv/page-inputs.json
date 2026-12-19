@@ -1,0 +1,91 @@
+{
+ "walkthrough": {
+  "sections": [
+   {
+    "id": "surface",
+    "data": {
+     "part": "surface",
+     "change": [
+      {
+       "id": "SH1",
+       "was": "Shop staff copied orders out of the orders page by hand, a page at a time.",
+       "now": "They download every order as a CSV from the orders page, filtered as the page is.",
+       "proves": [
+        "A1",
+        "A2"
+       ]
+      }
+     ],
+     "screens": [
+      {
+       "id": "S1",
+       "screen": "Orders page",
+       "change": "changed",
+       "what": "An Export CSV button beside the filters",
+       "states": [
+        "default"
+       ],
+       "criteria": [
+        "A1"
+       ],
+       "scenarios": [
+        "T1"
+       ]
+      }
+     ],
+     "contracts": [
+      {
+       "id": "C1",
+       "kind": "http",
+       "change": "new",
+       "method": "GET",
+       "path": "/api/orders/export",
+       "request": "status, since",
+       "response": "200 text/csv: order, placed, status, total",
+       "errors": [],
+       "who": "owners and staff of the shop",
+       "fields_by_role": [],
+       "sibling": null,
+       "before": null,
+       "criteria": [
+        "A2"
+       ],
+       "scenarios": [
+        "T2"
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "plan": {
+  "criteria": [
+   {
+    "id": "A1",
+    "text": "A shop owner downloads every order of the shop as a CSV from the orders page, the newest first."
+   },
+   {
+    "id": "A2",
+    "text": "The file holds only the orders the page's filters show."
+   }
+  ],
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "A shop owner downloads every order as a CSV",
+    "proves": [
+     "A1"
+    ]
+   },
+   {
+    "id": "T2",
+    "name": "The export keeps the page's filters",
+    "proves": [
+     "A2"
+    ]
+   }
+  ],
+  "open_decisions": []
+ }
+}

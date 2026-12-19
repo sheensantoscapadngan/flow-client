@@ -1,0 +1,84 @@
+{
+ "walkthrough": {
+  "sections": [
+   {
+    "id": "surface",
+    "data": {
+     "part": "surface",
+     "change": [
+      {
+       "id": "SH1",
+       "was": "Every report showed its times in UTC, without saying so.",
+       "now": "Each viewer sees the times in their own timezone, and the report names it.",
+       "proves": [
+        "A1",
+        "A2"
+       ]
+      }
+     ],
+     "screens": [
+      {
+       "id": "S1",
+       "screen": "Weekly orders report",
+       "change": "changed",
+       "what": "Times in the viewer's timezone, named above the table",
+       "states": [
+        "default"
+       ],
+       "criteria": [
+        "A1"
+       ],
+       "scenarios": [
+        "T1"
+       ]
+      }
+     ],
+     "existing_users": [
+      {
+       "id": "U1",
+       "situation": "A viewer with no timezone set",
+       "statement": "A viewer with no timezone set still sees UTC, now labelled, with a way to set theirs",
+       "before": "saw times in UTC with no label",
+       "after": "sees UTC, labelled, with Set your timezone beside it",
+       "criteria": [
+        "A2"
+       ],
+       "scenarios": [
+        "T2"
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "plan": {
+  "criteria": [
+   {
+    "id": "A1",
+    "text": "Each viewer sees a report's times in their own timezone, and the report says which."
+   },
+   {
+    "id": "A2",
+    "text": "A viewer with no timezone set sees UTC, labelled, with a way to set theirs."
+   }
+  ],
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "A report's times show in the viewer's timezone",
+    "proves": [
+     "A1"
+    ]
+   },
+   {
+    "id": "T2",
+    "name": "A viewer with no timezone set sees UTC, and is told so",
+    "proves": [
+     "A2"
+    ]
+   }
+  ],
+  "open_decisions": []
+ }
+}

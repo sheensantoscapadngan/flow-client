@@ -4,6 +4,20 @@
   "text": "Export orders as CSV",
   "from": "plan"
  },
+ "change": {
+  "shifts": [
+   {
+    "id": "SH1",
+    "was": "Shop staff copied orders out of the orders page by hand, a page at a time.",
+    "now": "They download every order as a CSV from the orders page, filtered as the page is.",
+    "was_from": "code",
+    "rows": [
+     "scenario:T1",
+     "scenario:T2"
+    ]
+   }
+  ]
+ },
  "counts": {
   "working": 2,
   "broken": 0,
@@ -15,8 +29,8 @@
   "frames": [
    {
     "kind": "shot",
-    "src": "test-shots/T1-1-end.png",
-    "caption": "The average page showed the mean of the numbers entered",
+    "src": "test-shots/T1-1-export.png",
+    "caption": "Export CSV sat beside the date filter on the orders page",
     "obs": "T1/c1"
    }
   ],
@@ -27,33 +41,44 @@
   {
    "key": "scenario:T1",
    "group": "working",
-   "title": "The average page showed the mean of the numbers entered",
-   "seen": "The average page showed the mean of the numbers entered",
+   "title": "A shop owner downloads every order as a CSV",
+   "seen": "Export CSV sat beside the date filter on the orders page",
    "expected": null,
    "obs": [
-    "T1/c1"
+    "T1/c1",
+    "T1/c2"
    ],
    "frames": [
     {
      "kind": "shot",
-     "src": "test-shots/T1-1-end.png",
-     "caption": "The average page showed the mean of the numbers entered",
+     "src": "test-shots/T1-1-export.png",
+     "caption": "Export CSV sat beside the date filter on the orders page",
      "obs": "T1/c1"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-export.png",
+     "caption": "The file downloaded with all 312 orders, the newest first",
+     "obs": "T1/c2"
     }
    ],
    "items": [
-    "T1"
+    "A1",
+    "S1"
    ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   },
   {
    "key": "scenario:T2",
    "group": "working",
-   "title": "average([]) returned 0 and nothing threw",
-   "seen": "average([]) returned 0 and nothing threw",
+   "title": "With Shipped picked, the file held only the 128 shipped orders",
+   "seen": "With Shipped picked, the file held only the 128 shipped orders",
    "expected": null,
    "obs": [
     "T2/c1"
@@ -62,22 +87,26 @@
     {
      "kind": "exchange",
      "exchange": {
-      "kind": "cli",
-      "request": "node -e \"console.log(require('./calc').average([]))\"",
-      "response": "0",
-      "status": 0
+      "kind": "http",
+      "request": "GET /api/orders/export?status=shipped\nCookie: <hidden>",
+      "response": "HTTP/1.1 200 OK\nContent-Type: text/csv\nContent-Disposition: attachment; filename=\"orders.csv\"\n\norder,placed,status,total\n312,2026-12-18,shipped,48.00\n309,2026-12-17,shipped,12.50\n... 126 more rows",
+      "status": 200
      },
-     "caption": "average([]) returned 0 and nothing threw",
+     "caption": "With Shipped picked, the file held only the 128 shipped orders",
      "obs": "T2/c1"
     }
    ],
    "items": [
-    "T2"
+    "A2",
+    "C1"
    ],
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   }
  ],
  "broken": [],
@@ -100,14 +129,14 @@
    "source": "test",
    "kind": "change",
    "result": "works",
-   "what": "The average page shows the mean of the numbers entered",
-   "caption": "The average page showed the mean of the numbers entered",
+   "what": "Export CSV sits beside the filters on the orders page",
+   "caption": "Export CSV sat beside the date filter on the orders page",
    "expected": null,
    "frames": [
     {
      "kind": "shot",
-     "src": "test-shots/T1-1-end.png",
-     "caption": "The average page showed the mean of the numbers entered",
+     "src": "test-shots/T1-1-export.png",
+     "caption": "Export CSV sat beside the date filter on the orders page",
      "obs": "T1/c1"
     }
    ],
@@ -115,7 +144,40 @@
    "step": null,
    "input": null,
    "items": [
-    "T1"
+    "A1",
+    "S1"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T1/c2": {
+   "id": "T1/c2",
+   "scenario": "T1",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "The file holds every order of the shop, the newest first",
+   "caption": "The file downloaded with all 312 orders, the newest first",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-export.png",
+     "caption": "The file downloaded with all 312 orders, the newest first",
+     "obs": "T1/c2"
+    }
+   ],
+   "video": "test-videos/T1.webm",
+   "step": null,
+   "input": null,
+   "items": [
+    "A1",
+    "S1"
    ],
    "parts": [],
    "parts_how": null,
@@ -131,19 +193,19 @@
    "source": "test",
    "kind": "change",
    "result": "works",
-   "what": "average() of an empty list returns 0 without throwing",
-   "caption": "average([]) returned 0 and nothing threw",
+   "what": "Only the orders the filters show are in the file",
+   "caption": "With Shipped picked, the file held only the 128 shipped orders",
    "expected": null,
    "frames": [
     {
      "kind": "exchange",
      "exchange": {
-      "kind": "cli",
-      "request": "node -e \"console.log(require('./calc').average([]))\"",
-      "response": "0",
-      "status": 0
+      "kind": "http",
+      "request": "GET /api/orders/export?status=shipped\nCookie: <hidden>",
+      "response": "HTTP/1.1 200 OK\nContent-Type: text/csv\nContent-Disposition: attachment; filename=\"orders.csv\"\n\norder,placed,status,total\n312,2026-12-18,shipped,48.00\n309,2026-12-17,shipped,12.50\n... 126 more rows",
+      "status": 200
      },
-     "caption": "average([]) returned 0 and nothing threw",
+     "caption": "With Shipped picked, the file held only the 128 shipped orders",
      "obs": "T2/c1"
     }
    ],
@@ -151,7 +213,8 @@
    "step": null,
    "input": null,
    "items": [
-    "T2"
+    "A2",
+    "C1"
    ],
    "parts": [],
    "parts_how": null,
@@ -162,20 +225,38 @@
   }
  },
  "detail": {
-  "T1": {
-   "kind": "scenario",
-   "title": "average",
+  "A1": {
+   "kind": "criterion",
+   "title": "A shop owner downloads every order of the shop as a CSV from the orders page, the newest first.",
    "before": null,
    "after": null,
    "why": null,
    "refs": [],
    "decisions": []
   },
-  "T2": {
-   "kind": "scenario",
-   "title": "empty",
+  "S1": {
+   "kind": "screens",
+   "title": "An Export CSV button beside the filters",
    "before": null,
    "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A2": {
+   "kind": "criterion",
+   "title": "The file holds only the orders the page's filters show.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "C1": {
+   "kind": "contracts",
+   "title": "GET /api/orders/export",
+   "before": null,
+   "after": "200 text/csv: order, placed, status, total",
    "why": null,
    "refs": [],
    "decisions": []
@@ -184,7 +265,7 @@
  "claimed_findings": [],
  "sections": [],
  "from": {
-  "report": "a93d764957fe4d01",
+  "report": "b81d6ac1d6ea960a",
   "walkthrough": null
  }
 }

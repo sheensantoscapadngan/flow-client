@@ -1,0 +1,56 @@
+{
+ "walkthrough": {
+  "sections": [
+   {
+    "id": "surface",
+    "data": {
+     "part": "surface",
+     "change": [
+      {
+       "id": "SH1",
+       "was": "New sign-ups got two emails: a welcome, then tips on day 2.",
+       "now": "They get three, each about one first step: a welcome, setting up a project on day 1, and inviting their team on day 3.",
+       "proves": [
+        "S1"
+       ]
+      },
+      {
+       "id": "SH2",
+       "was": "Everyone who signed up got every email.",
+       "now": "An email is not sent once someone has done what it asks.",
+       "proves": [
+        "U1"
+       ]
+      }
+     ],
+     "screens": [
+      {
+       "id": "S1",
+       "screen": "Settings, onboarding emails",
+       "change": "changed",
+       "what": "Lists the three emails and the day each goes out",
+       "states": [
+        "default"
+       ],
+       "scenarios": [
+        "T1"
+       ]
+      }
+     ],
+     "existing_users": [
+      {
+       "id": "U1",
+       "situation": "Someone who already invited their team",
+       "statement": "Someone who already invited their team is no longer sent Invite your team",
+       "before": "got every email in the series",
+       "after": "is not sent Invite your team",
+       "scenarios": [
+        "T2"
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

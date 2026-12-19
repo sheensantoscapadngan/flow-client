@@ -4,6 +4,21 @@
   "text": "Say “Organization name is required” at sign-up",
   "from": "plan"
  },
+ "change": {
+  "shifts": [
+   {
+    "id": "SH1",
+    "was": "An empty or blank organization name at sign-up said \"Name must be at least 1 character\".",
+    "now": "It says \"Organization name is required\", on both sign-up pages.",
+    "was_from": "code",
+    "rows": [
+     "scenario:T2",
+     "scenario:T3",
+     "scenario:T4"
+    ]
+   }
+  ]
+ },
  "counts": {
   "working": 7,
   "broken": 0,
@@ -54,7 +69,8 @@
     "walkthrough:DC5"
    ],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": []
   },
   {
    "key": "scenario:T2",
@@ -86,7 +102,10 @@
     "walkthrough:DC5"
    ],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   },
   {
    "key": "scenario:T3",
@@ -117,7 +136,10 @@
     "walkthrough:DC5"
    ],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   },
   {
    "key": "scenario:T4",
@@ -146,7 +168,10 @@
     "walkthrough:DC3"
    ],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": [
+    "SH1"
+   ]
   },
   {
    "key": "scenario:T5",
@@ -173,7 +198,8 @@
     "walkthrough:DC4"
    ],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": []
   },
   {
    "key": "scenario:T6",
@@ -202,7 +228,8 @@
     "walkthrough:DC4"
    ],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": []
   },
   {
    "key": "scenario:T7",
@@ -229,7 +256,8 @@
    "findings": [],
    "decisions": [],
    "fresh": true,
-   "parts": []
+   "parts": [],
+   "shifts": []
   }
  ],
  "broken": [],

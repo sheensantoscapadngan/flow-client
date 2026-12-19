@@ -15,8 +15,9 @@ const FINDING = String.raw`${PREFIX}-\d+(?:@[0-9a-f]{4,})?`
 // A decision's or an item's subject: its source and the ID in it ("rec:1", "review_fix_loop:F2", "raise:RP1").
 // `plan:` has its own name below.
 const SUBJECT = String.raw`(?:plan-review|review_fix_loop|followup|rec|note|risk|raise|test|codex|ci|obs|walkthrough|triage|deviation|merge|step|thread):[\w@-]+`
-// Two-letter item IDs the skills give (risks RK1, points worth raising RP1, decisions DC1, criteria AC1, flows FW1).
-const TWO = String.raw`(?:AC|DC|FC|FS|FW|RK|RP)\d+`
+// Two-letter item IDs the skills give (risks RK1, points worth raising RP1, decisions DC1, criteria AC1, flows FW1,
+// the shifts of The change SH1).
+const TWO = String.raw`(?:AC|DC|FC|FS|FW|RK|RP|SH)\d+`
 // One-letter item IDs (criteria A1, behaviours B4, findings F2, rounds R1, steps S2 …). Real names look the same (S3,
 // a P1 incident), so displayText takes these out only where they are plainly a label: a bracket of IDs, or "F2: …".
 const ONE = String.raw`(?!S3\b)(?:A|B|C|D|F|G|J|N|P|R|S|U|X)\d{1,3}`

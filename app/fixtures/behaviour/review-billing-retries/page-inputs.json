@@ -1,0 +1,49 @@
+{
+ "walkthrough": {
+  "sections": [
+   {
+    "id": "surface",
+    "data": {
+     "part": "surface",
+     "change": [
+      {
+       "id": "SH1",
+       "was": "A declined card left the invoice unpaid until its owner paid by hand.",
+       "now": "The card is tried twice more over the next week; the invoice says when, and the owner is emailed only if every try fails.",
+       "proves": [
+        "S1",
+        "U1"
+       ]
+      }
+     ],
+     "screens": [
+      {
+       "id": "S1",
+       "screen": "Billing, invoices",
+       "change": "changed",
+       "what": "A failed payment says when the card is tried next",
+       "states": [
+        "error"
+       ],
+       "scenarios": [
+        "T1"
+       ]
+      }
+     ],
+     "existing_users": [
+      {
+       "id": "U1",
+       "situation": "An owner whose card is declined",
+       "statement": "An owner whose card is declined now gets two more tries before the invoice is marked unpaid",
+       "before": "saw the invoice marked unpaid at once, and paid by hand",
+       "after": "sees when the next try is, and is emailed only if the last try fails",
+       "scenarios": [
+        "T2"
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

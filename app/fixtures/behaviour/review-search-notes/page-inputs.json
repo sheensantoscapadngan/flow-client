@@ -1,0 +1,59 @@
+{
+ "walkthrough": {
+  "sections": [
+   {
+    "id": "surface",
+    "data": {
+     "part": "surface",
+     "change": [
+      {
+       "id": "SH1",
+       "was": "Someone looking for an old note scrolled through all of their notes.",
+       "now": "They search their own notes by a word in the title or the text, ten results a page.",
+       "proves": [
+        "S1",
+        "C1"
+       ]
+      }
+     ],
+     "screens": [
+      {
+       "id": "S1",
+       "screen": "Notes page",
+       "change": "changed",
+       "what": "A search box over the notes lists the matches, ten a page",
+       "states": [
+        "default",
+        "empty"
+       ],
+       "scenarios": [
+        "T1",
+        "X8"
+       ]
+      }
+     ],
+     "contracts": [
+      {
+       "id": "C1",
+       "kind": "http",
+       "change": "new",
+       "method": "GET",
+       "path": "/notes/search",
+       "request": "q, page",
+       "response": "200 the results page",
+       "errors": [],
+       "who": "a signed-in person, for their own notes",
+       "fields_by_role": [],
+       "sibling": null,
+       "before": null,
+       "scenarios": [
+        "T4",
+        "X6"
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

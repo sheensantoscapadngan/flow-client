@@ -45,12 +45,12 @@ NOTHING = re.compile(r"^\W*(?:nothing|no output|none|n/?a|empty)\W*$", re.I)
 # Fields of Flow's JSON that the app shows as plain text, without code formatting.
 PLAIN_KEYS = {"statement", "title", "text", "summary", "why", "caption", "label", "before", "after", "question",
               "answer", "chosen", "reason", "failure_scenario", "reach_why", "impact_why", "story", "subtitle",
-              "name", "observed", "what", "note", "headline", "situation"}
+              "name", "observed", "what", "note", "headline", "situation", "was", "now"}
 
 # Ids the engine gives behaviours, evidence, findings and chapters. Real names that look like one (S3, R2) are not.
 ENGINE_ID = re.compile(
     r"(?<![\w/.#-])(?:(?:test|codex|ci|obs|plan|walkthrough):[A-Za-z0-9_.-]+"
-    r"|(?:A|R|U|J|T|X|G|FS|FW|FC|DC|XR-|PLAN-|BUG-|SEC-|ROB-|IMP-|UX-|WRT-|INT-|CNV-|CON-|SIM-|QUA-|MNT-|GATE-)\d+"
+    r"|(?:A|R|U|J|T|X|G|FS|FW|FC|DC|SH|XR-|PLAN-|BUG-|SEC-|ROB-|IMP-|UX-|WRT-|INT-|CNV-|CON-|SIM-|QUA-|MNT-|GATE-)\d+"
     r"|Q\d+:)(?![\w-])")
 NOT_IDS = {"S3", "R2"}
 # The rest of what never reaches the person as text (the app's shared/display.ts ENGINE_PATTERNS says the same):
