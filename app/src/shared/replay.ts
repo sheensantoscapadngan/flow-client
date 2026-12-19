@@ -248,18 +248,6 @@ export function toReplayBroke(raw: unknown): ReplayBroke | null {
   return { step, of: count(r.of) ?? 0, name: str(r.name) ?? '', reason: str(r.reason) ?? '', at: str(r.at) }
 }
 
-/** The call-out's words: "Replay broke at step 2", the step and why as a sentence ("Click Export CSV: no Export CSV
- * button on the page."), and what happens next (nothing, until the person chooses). */
-export function brokeWords(c: ReplayBroke): { title: string; reason: string; hint: string } {
-  const step = displayText(c.name).trim()
-  const why = displayText(c.reason).trim()
-  return {
-    title: `Replay broke at step ${c.step}`,
-    reason: sentence([step, why].filter(Boolean).join(': ') || 'It couldn’t do that step'),
-    hint: 'The app no longer matches its recording: a regression, or a change made on purpose. Flow doesn’t test it again by itself.'
-  }
-}
-
 export type ReplayStepState = 'done' | 'current' | 'here' | 'broke' | 'todo'
 
 /** The step list beside the page: the done ones ticked, the current one marked, where the person took over or the

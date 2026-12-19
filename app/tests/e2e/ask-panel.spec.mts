@@ -20,8 +20,7 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
-    // Asking from the old Behaviour view's rows, which a record from before 0.5.0 still gets.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
   })
   page = await app.firstWindow()
   await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [W, H])
@@ -108,16 +107,13 @@ async function standInOff() {
 
 test('near the top and near the bottom of the window, the box shows whole', async () => {
   await openCard('Export members as CSV')
-  // Behaviour holds what Evidence did (2026-12-18): its rows' proof is inside them, its folds after them.
+  // Behaviour is the evidence page: its headline, the change and its rows are passages to ask about.
   for (const tab of ['tab-behaviour', 'tab-decisions'] as const) {
     await page.getByTestId(tab).click()
-    // Behaviour is one list of folded rows now (its folds closed after it): an opened row gives it passages to ask about.
-    if (tab === 'tab-behaviour') await page.getByTestId('criterion').first().click()
     // Passages along the tab: its first lines, and its last.
     // The tab's own passages: the header above the tabs and the Next panel are not asked about.
     const passages = tabHost().locator(':is(h2, h3, p, li, dd, td):visible').filter({ hasText: /\w{4,}/ })
     const n = await passages.count()
-    // Behaviour's rows keep their words in spans; the headline and What it does are its own passages.
     expect(n, tab).toBeGreaterThan(1)
     for (const i of [...new Set([0, 1, n - 2, n - 1])])
       for (const where of ['top', 'bottom'] as const) {
@@ -126,13 +122,11 @@ test('near the top and near the bottom of the window, the box shows whole', asyn
         await thread().getByTestId('inline-close').click()
       }
   }
-  // A tall source: an opened behaviour row, its top at the top of the window, with little room above or below it.
+  // A tall source: the change the page leads with, its top at the top of the window, with little room above or below it.
   await page.getByTestId('tab-behaviour').click()
-  const row = page.getByTestId('criterion').first()
-  await row.click()
-  const words = row.locator('p:visible, span:visible').filter({ hasText: /\w{4,}/ }).first()
+  const words = page.getByTestId('the-change').locator('p:visible, span:visible, div:visible').filter({ hasText: /\w{4,}/ }).first()
   await askAt(words, 'top')
-  await composerWhole('an opened behaviour row at the top')
+  await composerWhole('the change at the top')
   await thread().getByTestId('inline-close').click()
 })
 
@@ -140,9 +134,8 @@ test('a long thread scrolls in the panel, opens on its newest message, and the w
   await openCard('Export members as CSV')
   await standIn({ paragraphs: 30 })
   try {
-    // Behaviour, with a row open: its proof is the passage asked about (it was the Evidence tab's).
+    // Behaviour: the evidence page's first passage is asked about.
     await page.getByTestId('tab-behaviour').click()
-    await page.getByTestId('criterion').first().click()
     await askAt(tabHost().locator(':is(h2, h3, p, li, dd, td):visible').filter({ hasText: /\w{4,}/ }).first(), 'top')
     const box = thread().getByTestId('composer-input')
     for (const [n, words] of ['First question about this', 'Second question about this'].entries()) {

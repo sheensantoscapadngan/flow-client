@@ -1207,38 +1207,6 @@
    "quote": null
   },
   {
-   "key": "feel:FW1",
-   "kind": "item",
-   "part": "feel",
-   "id": "FW1",
-   "title": "Open the orders page",
-   "quote": null
-  },
-  {
-   "key": "feel:FW2",
-   "kind": "item",
-   "part": "feel",
-   "id": "FW2",
-   "title": "Type a search",
-   "quote": null
-  },
-  {
-   "key": "feel:FW3",
-   "kind": "item",
-   "part": "feel",
-   "id": "FW3",
-   "title": "Open page 2",
-   "quote": null
-  },
-  {
-   "key": "feel:FW4",
-   "kind": "item",
-   "part": "feel",
-   "id": "FW4",
-   "title": "Run the search",
-   "quote": null
-  },
-  {
    "key": "feel:FS1",
    "kind": "item",
    "part": "feel",

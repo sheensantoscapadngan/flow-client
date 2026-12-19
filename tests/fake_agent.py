@@ -675,14 +675,10 @@ PART_DATA = {
                        "request": "calc average", "response": "0", "errors": [], "who": "anyone", "fields_by_role": [],
                        "sibling": None, "before": {"request": "calc average", "response": "NaN", "errors": []}}],
         "existing_users": [], "outputs": []},
-    "rules": {"part": "rules", "summary": "1 changed: an empty list averages to 0", "rules": [
+    "rules": {"part": "rules", "rules": [
         {"id": "R1", "kind": "default", "change": "changed", "statement": "The average of no numbers is 0.",
-         "before": "NaN", "after": "0", "evidence": {"scenarios": ["T2"], "refs": ["calc.js:1"]}, "criteria": ["A1"]}],
-        "permissions": None, "states": []},
-    "feel": {"part": "feel", "summary": "Quick, but showing the average waits 2.4 s", "waits": [
-        {"id": "FW1", "step": "show the average", "ms": 2410, "shows": "a spinner", "scenario": "T1", "slow": True,
-         "criteria": []}],
-        "states": [{"id": "FS1", "state": "empty", "where": "Average page", "shows": "0", "scenario": "T2", "criteria": ["A1"]}],
+         "before": "NaN", "after": "0", "evidence": {"scenarios": ["T2"], "refs": ["calc.js:1"]}, "criteria": ["A1"]}]},
+    "feel": {"part": "feel", "states": [{"id": "FS1", "state": "empty", "where": "Average page", "shows": "0", "scenario": "T2", "criteria": ["A1"]}],
         "copy": [{"id": "FC1", "where": "Average page", "text": "Average: 0"}]},
     # Nothing underneath changes by default; FAKE_UNDERNEATH=1 writes UNDERNEATH instead.
     "underneath": {"part": "underneath", "summary": "Nothing underneath changes", "schema": [], "migrations": [],
@@ -2035,12 +2031,11 @@ def fake_exec(out):
         open(os.path.join(C, "doc-update-keys"), "a").write(key + "\n")
         seen = json.loads(open(re.search(r"The follow-up assessment for this round: (\S+?)\.\s", prompt).group(1)).read())
         open(os.path.join(C, "doc-update-seen"), "a").write("%s %s\n" % (key, seen["points"][0]["status"]))
-        edits = {"edits": [], "summary": []}
+        edits = {"edits": []}
         if key == "G1":
             edits = {"edits": [{"op": "replace", "find": "Chapter G1 explains", "reason": "The fix for D1.", "points": ["D1"],
                                 "text": "Chapter G1 explains `calc.js:1`, now with the fix."},
-                               {"op": "replace", "find": "no such text anywhere", "text": "x", "reason": "stale"}],
-                     "summary": ["Now covers the fix."]}
+                               {"op": "replace", "find": "no such text anywhere", "text": "x", "reason": "stale"}]}
         open(out, "w").write("Updating %s.\n\n```json\n%s\n```\n" % (key, json.dumps(edits)))
         return
     if skill == "walkthrough-doc" and "Part: refresh " in prompt:
@@ -2050,8 +2045,7 @@ def fake_exec(out):
         open(os.path.join(C, "doc-refresh-keys"), "a").write(key + "\n")
         current = open(re.search(r"The part: (\S+?)\.\s", prompt).group(1)).read()
         edits = {"edits": [{"op": "insert_after", "find": current.strip().split("\n")[0][:30],
-                            "text": "Refreshed for the new commit.", "reason": "The code changed.", "points": []}],
-                 "summary": []}
+                            "text": "Refreshed for the new commit.", "reason": "The code changed.", "points": []}]}
         open(out, "w").write("```json\n%s\n```\n" % json.dumps(edits))
         return
     if skill == "walkthrough-doc" and "as edits, following the skill's Revision section" in prompt:
@@ -2060,7 +2054,7 @@ def fake_exec(out):
         claim = "A claim kept for the reader (not confirmed in the code)."
         edits = [] if claim in current else [{"op": "insert_after", "find": current.strip().split("\n")[0][:30],
                                               "text": claim, "reason": "Codex could not confirm it.", "points": []}]
-        open(out, "w").write(json.dumps({"edits": edits, "summary": []}) + "\n")
+        open(out, "w").write(json.dumps({"edits": edits}) + "\n")
         return
     if skill == "walkthrough-doc" and "Part: check " in prompt:
         key = re.search(r"Part: check (\S+),", prompt).group(1)
@@ -2088,16 +2082,10 @@ def fake_exec(out):
         found = json.load(open(given)) if os.path.exists(given) else {"file": "calc.js", "line": 2, "why": "the changed line"}
         open(out, "w").write("```json\n%s\n```\n" % json.dumps(found))
         return
-    if skill == "walkthrough-doc" and "Part: the illustrations" in prompt:
-        bump("doc-illustrate")
-        shots = re.findall(r"^- (\S+\.(?:png|jpg))$", prompt, re.M)
-        placed = [{"part": "G1", "shot": shots[0], "after": "Chapter G1 explains", "caption": "What to notice."},
-                  {"part": "surface", "shot": shots[0], "after": "The surface section.", "caption": "The average shown.",
-                   "screen": "S1", "state": "after"},
-                  {"part": "G1", "shot": "../escape.png", "after": "x", "caption": "outside the task folder"}]
-        placed += [{"part": "surface", "shot": s, "after": "The surface section.", "caption": "The average before.",
-                    "screen": "S1", "state": "before"} for s in shots if "-before-" in s]
-        open(out, "w").write(json.dumps({"illustrations": placed}) + "\n")
+    if skill == "walkthrough-doc" and re.search(r"Part: the (overview|manual tests|illustrations)\b", prompt):
+        # Parts Flow no longer writes (0.5.3): counted, so a test can say none is ever asked for.
+        bump("doc-gone")
+        open(out, "w").write("<part>\nNothing.\n</part>\n")
         return
     # ---- Decisions shown by what needs attention (0.5.1): How it works is given what the person already decided. Its
     # prompt is kept (doc-flows-prompt); with FAKE_DOC_SETTLES (`settles` or `against`) its Decisions row names the
@@ -2114,8 +2102,7 @@ def fake_exec(out):
             return
     if skill == "walkthrough-doc":
         section = re.search(r"Part: the (\w+) section,", prompt)
-        part = ("outline" if "Part: the outline" in prompt else "overview" if "Part: the overview" in prompt
-                else "testing" if "Part: the manual tests" in prompt else section.group(1) if section else "chapter")
+        part = "outline" if "Part: the outline" in prompt else section.group(1) if section else "chapter"
         bump("doc-" + part)
         if part == "chapter" and os.environ.get("FAKE_DOC_FAIL"):
             sys.exit(1)
@@ -2133,14 +2120,10 @@ def fake_exec(out):
             open(out, "w").write("Writing the outline now.\n\n<part>\n# Walk outline\n\nThe story of the change.\n\n"
                                  "1. **G1: The change**: all of it.\n\n```json\n%s\n```\n</part>\n"
                                  % json.dumps({"outline": "walk", "groups": groups}))
-        elif part == "testing":
-            open(out, "w").write("<part>\n1. Open the average page and check the number.\n</part>\n")
-        elif part == "overview":
-            open(out, "w").write("### What this change does\n\nOverview of the change.\n")
         elif part in ("surface", "flows", "rules", "underneath", "feel", "risk", "raise"):
             if part == "feel":
                 open(os.path.join(C, "doc-feel-prompt"), "w").write(prompt)
-            # Contract, Rules and Feel end with the JSON block the skill gives each.
+            # Each section ends with the JSON block the skill gives it.
             block = UNDERNEATH if part == "underneath" and os.environ.get("FAKE_UNDERNEATH") else PART_DATA.get(part)
             if part == "raise" and os.environ.get("FAKE_DOC_ITEMS"):
                 open(out, "w").write("<part>\n%s</part>\n" % DOC_RAISE)

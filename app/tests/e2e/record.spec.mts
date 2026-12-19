@@ -1,7 +1,7 @@
-// The living record (design.md section 19): a card's header summary, its Decisions view, each Behaviour row's proof (the
-// Evidence tab's, before it joined Behaviour on 2026-12-18), the chips in Behaviour rows, "Record a decision" closing a conversation, and the Record page. Each view is saved in light and dark
+// The living record (design.md section 19): a card's header summary, its Decisions view, a test's requests on the
+// evidence page, earlier thinking from the record, Findings, and "Record a decision" closing a conversation. Each view is saved in light and dark
 // to docs/ux/record-*.png, and nothing may cross its box.
-import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
+import { _electron as electron, expect, test, type ElectronApplication,  type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,8 +19,7 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
-    // The old Behaviour view's rows, proof and history, which a record from before 0.5.0 still gets.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
   })
   await app.evaluate(({ shell }) => {
     shell.openExternal = async () => {}
@@ -51,41 +50,6 @@ async function openCard(board: 'build' | 'review', title: string) {
 }
 
 const tab = (id: string) => page.getByTestId(`tab-${id}`)
-
-/** A behaviour's row on Behaviour, and its proof once it is open. */
-const itemOf = (id: string) => page.getByTestId('behaviour-item').filter({ has: page.locator(`[data-testid="criterion"][data-behaviour-id="${id}"]`) })
-const proofOf = (id: string) => page.locator(`[data-testid="row-proof"][data-entity-proof="${id}"]`)
-
-/** Behaviour's folds over its rows: "+N more" among the rows that need the person, and the proven rows. */
-async function openFolds() {
-  const list = page.getByTestId('what-it-does')
-  await expect(list.locator('[data-testid=behaviour-item], [data-testid=proven-fold]').first()).toBeVisible()
-  if (await list.getByTestId('show-more').count()) await list.getByTestId('show-more').click()
-  const proven = list.locator('[data-testid="proven-fold"][aria-expanded="false"]')
-  if (await proven.count()) await proven.click()
-}
-
-/** Opens a behaviour's row at its proof. */
-async function openRow(id: string) {
-  if (!(await itemOf(id).count())) await openFolds()
-  const open = itemOf(id).getByTestId('behaviour-open')
-  if ((await open.getAttribute('aria-expanded')) !== 'true') await open.click()
-  await expect(proofOf(id)).toBeVisible()
-  return proofOf(id)
-}
-
-/** Every row open, each with its proof: what the Evidence tab listed. */
-async function openAllRows() {
-  await openFolds()
-  const closed = page.getByTestId('what-it-does').locator('[data-testid="behaviour-open"][aria-expanded="false"]')
-  while (await closed.count()) await closed.first().click()
-}
-
-/** A line of proof opened to what it saw, its media and what it sent. */
-async function openLine(item: Locator) {
-  if ((await item.getAttribute('data-open')) === 'false') await item.getByTestId('evidence-item-toggle').click()
-  await expect(item.getByTestId('evidence-item-body')).toBeVisible()
-}
 
 /** Elements that stick out of the record's boxes, and the page scrolling sideways. */
 async function overflow(p: Page) {
@@ -131,47 +95,6 @@ async function shoot(name: string) {
   await size(1100, 860)
 }
 
-// One tab holds the behaviours and their proof since the Evidence tab joined Behaviour (2026-12-18): there is no second
-// list to agree with. What is left to agree is the count: the tab's progress counts each row once, the project's own
-// checks once and each piece of proof tied to no behaviour once, and nothing else.
-test('every change counts its behaviours one way: Behaviour’s progress counts each row, the code checks and each untied proof once', async () => {
-  await setTheme('light')
-  let checked = 0
-  for (const board of ['build', 'review'] as const) {
-    await page.getByTestId(`nav-${board}`).click()
-    const n = await page.getByTestId('tile').count()
-    for (let i = 0; i < n; i++) {
-      await page.getByTestId(`nav-${board}`).click()
-      const tile = page.getByTestId('tile').nth(i)
-      const title = (await tile.locator('.tile-title').textContent())?.trim()
-      await tile.locator('.tile-title').click()
-      await expect(page.getByTestId('head-row')).toBeVisible()
-      const id = board === 'build' ? 'behaviour' : 'read'
-      if (!(await tab(id).count())) continue
-      await tab(id).click()
-      const list = page.getByTestId('what-it-does')
-      await expect(list.or(page.getByTestId('intended')).or(page.getByTestId('run-gate')).first()).toBeVisible({ timeout: 10_000 })
-      if (!(await list.count())) continue
-      const progress = page.locator('[data-testid=read-bar][data-tab=behaviour] [data-testid=read-progress]')
-      if (!(await progress.count())) continue
-      if (await list.getByTestId('show-more').count()) await list.getByTestId('show-more').click()
-      if (await list.locator('[data-testid="proven-fold"][aria-expanded="false"]').count()) await list.getByTestId('proven-fold').click()
-      const untied = page.getByTestId('evidence-untied')
-      if ((await untied.count()) && (await untied.getAttribute('data-open')) === null) await untied.getByTestId('evidence-untied-toggle').click()
-      const keys = await page.getByTestId('behaviour').locator('[data-read-key]').evaluateAll((els) => els.map((e) => e.getAttribute('data-read-key')!))
-      const text = (await progress.textContent()) ?? ''
-      const total = Number((/All (\d+) read/.exec(text) ?? /\d+ of (\d+) read/.exec(text))?.[1])
-      // Each read item shows once, and they are all the progress counts.
-      expect(new Set(keys).size, `${board}: ${title}`).toBe(keys.length)
-      expect(keys.length, `${board}: ${title}`).toBe(total)
-      // One row per behaviour, each read once (`b:`), whether the record holds it or only the walkthrough gives it.
-      await expect(page.getByTestId('behaviour-item'), `${board}: ${title}`).toHaveCount(keys.filter((k) => k.startsWith('b:')).length)
-      checked++
-    }
-  }
-  expect(checked).toBeGreaterThan(0)
-})
-
 for (const theme of ['light', 'dark'] as const) {
   test(`${theme}: a build change's header counts nothing; what needs the person opens its view from the Next panel`, async () => {
     await setTheme(theme)
@@ -184,10 +107,9 @@ for (const theme of ['light', 'dark'] as const) {
     const notes = page.getByTestId('next').getByTestId('next-note')
     // Only what was seen running proves: A8 (no proof) and R2 (only a code check) are not proven.
     await notes.filter({ hasText: "2 behaviours aren't proven yet" }).click()
-    // Behaviour, at the first row that is not proven.
+    // Behaviour, its evidence page.
     await expect(tab('behaviour')).toHaveAttribute('aria-current', 'page')
-    await expect(page.getByTestId('behaviour')).toBeVisible()
-    await expect(page.locator('[data-testid=behaviour] [data-entity="A8"][data-focused="true"]').first()).toBeVisible()
+    await expect(page.getByTestId('evidence-page')).toBeVisible()
     await notes.filter({ hasText: /(is|are) open$/ }).click()
     await expect(page.getByTestId('decisions-view')).toBeVisible()
   })
@@ -218,233 +140,33 @@ for (const theme of ['light', 'dark'] as const) {
     await shoot(`record-decisions-${theme}`)
   })
 
-  test(`${theme}: each Behaviour row holds its proof, marks what is stale and leads with the gaps`, async () => {
-    await setTheme(theme)
-    await openCard('build', 'Export members as CSV')
-    // The Evidence tab's view is each row's own proof on Behaviour (2026-12-18), every row open here.
-    await tab('behaviour').click()
-    const view = page.getByTestId('behaviours')
-    // The rows that need the person lead (the gaps); the proven ones follow, folded.
-    await expect(view.getByTestId('behaviour-item').first().getByTestId('evidence-chip')).not.toHaveText('Proven')
-    await expect(view.getByTestId('proven-fold')).toHaveText('8 more, proven · 8 unread')
-    await openAllRows()
-    // No count line and no headings by question (QA 2026-12-13): each behaviour says where it stands.
-    await expect(page.getByTestId('evidence-summary')).toHaveCount(0)
-    await expect(view.locator('h3')).toHaveCount(0)
-    // A test current and holding proves a row, whatever code check beside it the code outran (A6, R5); one only read
-    // in the code (R2) is never proven, nor out of date: it was never seen running.
-    await expect(view.locator('[data-testid=row-proof][data-state=proven]')).toHaveCount(7)
-    await expect(view.locator('[data-testid=row-proof][data-state=stale]')).toHaveCount(1)
-    await expect(proofOf('R2')).toHaveAttribute('data-state', 'unproven')
-    const rules = proofOf('A8')
-    await expect(rules).toHaveAttribute('data-state', 'unproven')
-    // The state chip says it is not proven; the title does not say it again.
-    await expect(itemOf('A8').getByTestId('criterion')).toContainText('stop working after 24 hours.')
-    await expect(itemOf('A8')).not.toContainText('Not proven:')
-    await expect(rules.getByTestId('prove-it')).toBeVisible()
-    // What it changes underneath is in its row, by what it is (the API's endpoint, the table): never a count by kind,
-    // and never the engine's "route" (QA fresh P7).
-    await expect(itemOf('A1').getByTestId('behaviour-detail')).toContainText('POST /api/members/export')
-    await expect(page.getByTestId('behaviour').getByText(/schema change|change underneath|\broute\b/)).toHaveCount(0)
-    // Each piece of proof opened to what it showed.
-    const closedLines = view.locator('[data-testid=evidence-item-toggle][aria-expanded="false"]')
-    while (await closedLines.count()) await closedLines.first().click()
-    // Each piece of proof shows once, under the first behaviour it proves; the others name it on one line.
-    const ids = await view.getByTestId('evidence-item').evaluateAll((els) => els.map((e) => e.textContent))
-    expect(new Set(ids).size).toBe(ids.length)
-    await expect(view.getByTestId('evidence-also-line').first()).toContainText('Also shown by:')
-    // One freshness state: out of date proof does not also say it holds.
-    const stale = view.getByTestId('evidence-item').filter({ has: page.getByTestId('stale') })
-    await expect(stale.first()).toBeVisible()
-    for (const t of await stale.allTextContents()) expect(t).not.toMatch(/holds/i)
-    // A video shows its first frame.
-    // Decoding the first frame is the browser's own media work: under a full suite's load it takes longer than a click.
-    await expect(view.getByTestId('evidence-video').first()).toHaveAttribute('data-frame', 'true', { timeout: 15_000 })
-    // A screenshot of one colour shows nothing and is left out; "Also shown by" names only what you can watch, a test
-    // or what you saw.
-    await expect(view.getByTestId('shot').first()).toBeVisible()
-    await expect(view.getByTestId('evidence-item').filter({ hasText: 'A second export while one runs is refused' }).getByTestId('shot')).toHaveCount(0)
-    for (const k of await view.getByTestId('evidence-also-name').evaluateAll((els) => els.map((e) => e.getAttribute('data-kind'))))
-      expect(['scenario', 'observation']).toContain(k)
-    // A check of the code is a line under the behaviour, not a row named after a walkthrough part.
-    await expect(view.locator('[data-testid=evidence-item][data-kind=codex]')).toHaveCount(0)
-    // Never by the walkthrough part it read; out of date, it is the row's one line instead.
-    for (const t of await view.getByTestId('also-checked').allTextContents()) expect(t).not.toContain('‘Rules’')
-    await expect(view.getByTestId('prove-stays').first()).toHaveText(/^The code changed after it was checked\./)
-    await shoot(`record-proof-${theme}`)
-  })
-
   // An API test has no screen to picture: what Flow sent and what came back is its proof, in the row of the behaviour
   // it proves on Behaviour (where the Evidence tab's was, 2026-12-18), never nothing.
   test(`${theme}: an API test shows what Flow sent and what came back, where a UI test shows screenshots`, async () => {
     await setTheme(theme)
     await openCard('build', 'Export members as CSV')
     await tab('behaviour').click()
-    const a7proof = await openRow('A7')
-    const item = a7proof.getByTestId('evidence-item').filter({ hasText: 'A second export while one runs is refused' })
-    await openLine(item)
-    const sent = item.getByTestId('evidence-item-body').locator(':scope > [data-testid=exchanges] [data-testid=exchange]')
-    // The first two, the method and path on each head and its status at the end; the rest when asked.
-    await expect(sent.getByTestId('exchange-status')).toHaveText(['202', '409'])
-    await expect(sent.getByTestId('exchange-line')).toHaveText(['/api/members/export', '/api/members/export'])
-    await expect(sent.nth(1)).toContainText('POST')
-    await expect(sent.nth(1)).toContainText('Request')
-    await expect(sent.nth(1)).toContainText('{ "include_deactivated": false }')
-    await expect(sent.nth(1)).toContainText('HTTP/1.1 409 Conflict')
-    await expect(sent.nth(1)).toContainText('An export is already running for this organisation')
-    const more = item.getByTestId('evidence-item-body').locator(':scope > [data-testid=exchanges] [data-testid=exchanges-more]')
-    await expect(more).toHaveText('Show 1 more request')
-    await more.click()
-    await expect(sent.getByTestId('exchange-status')).toHaveText(['202', '409', '200'])
-    await expect(sent.nth(2).getByTestId('exchange-line')).toHaveText('/api/exports/exp_8f2k')
-    await expect(sent.nth(2)).toContainText('"status": "ready"')
+    // The test opened in its pane on the evidence page: each request with its status, what was sent and what came back.
+    await page.getByTestId('evidence-page').locator('[data-testid="page-item"][data-key="scenario:T5"]').click()
+    const pane = page.getByTestId('item-pane')
+    const sent = pane.locator('[data-testid=frame][data-kind=exchange]')
+    await expect(sent.first()).toBeVisible()
+    await expect(sent.first().getByTestId('frame-status')).toHaveText('202')
+    await expect(sent.first()).toContainText('POST /api/members/export')
+    await expect(sent.first()).toContainText('{ "include_deactivated": false }')
     // Credentials never show.
-    await expect(item).not.toContainText(/Bearer (?!<hidden>)/)
-    // Narrow, the request stacks over its response and the code scrolls inside its box, never the page.
+    await expect(pane).not.toContainText(/Bearer (?!<hidden>)/)
+    // Narrow, nothing runs off the page.
     await size(720, 860)
-    await item.scrollIntoViewIfNeeded()
     expect(await overflow(page)).toEqual([])
-    await size(1100, 1600)
-    await item.scrollIntoViewIfNeeded()
-    expect(await overflow(page)).toEqual([])
-    await item.screenshot({ path: join(shots, `record-exchanges-${theme}.png`), animations: 'disabled' })
+    await pane.screenshot({ path: join(shots, `record-exchanges-${theme}.png`), animations: 'disabled' })
     await size(1100, 860)
-
-    // The row it proves: its proof right under its before and now (issue 29), the test with its result and what it sent;
-    // nothing said twice up front.
-    const a7 = itemOf('A7')
-    const detail = a7.getByTestId('behaviour-detail')
-    await expect(detail.locator(':scope > [data-testid="exchanges"]')).toHaveCount(0)
-    // It holds: its line names its kind alone, its result only where that is news (never the engine's "holds").
-    await expect(item.getByTestId('evidence-meta')).toHaveText('Test')
-    await expect(item.getByTestId('evidence-result')).toHaveCount(0)
-    await expect(item).toContainText('An export is already running for this organisation')
-    await size(1100, 2400)
-    await a7.scrollIntoViewIfNeeded()
-    await a7.screenshot({ path: join(shots, `behaviour-exchanges-${theme}.png`), animations: 'disabled' })
-    await size(1100, 860)
-
-    // On a review too, a command shows what it printed, with its exit code.
-    await openCard('review', 'Rewrite the onboarding emails')
-    await tab('read').click()
-    const t2 = (await openRow('T2')).getByTestId('evidence-item').filter({ hasText: 'already invited their team' })
-    await openLine(t2)
-    const t2sent = t2.getByTestId('evidence-item-body').locator(':scope > [data-testid=exchanges]')
-    await expect(t2sent.getByTestId('exchange-status')).toHaveText(['201', '0'])
-    const ran = t2sent.locator('[data-testid="exchange"][data-kind="cli"]')
-    await expect(ran.getByTestId('exchange-line')).toHaveText('npm run jobs:run -- onboarding-day-1 --user flow-test-owner@example.com')
-    await expect(ran).toContainText('Output')
-    await expect(ran).toContainText('skipped "Invite your team"')
-    await expect(t2sent.getByTestId('exchanges-more')).toHaveText('Show 2 more requests')
-  })
-
-  test(`${theme}: each behaviour row carries its evidence chip, and no decision chip`, async () => {
-    await setTheme(theme)
-    await openCard('build', 'Export members as CSV')
-    await tab('behaviour').click()
-    const view = page.getByTestId('behaviour')
-    await expect(view).toBeVisible()
-    const chips = view.getByTestId('row-chips')
-    await expect(chips.first()).toBeVisible()
-    await view.getByTestId('what-it-does').getByTestId('show-more').click()
-    await expect(view.locator('[data-state="unproven"]').first().getByTestId('evidence-chip')).toHaveText('Not proven')
-    // Decisions live on Decisions (QA fresh P4).
-    await expect(view.getByTestId('decision-chip')).toHaveCount(0)
-    const rules = view.getByTestId('what-it-does')
-    await rules.scrollIntoViewIfNeeded()
-    await page.waitForTimeout(300)
-    expect(await overflow(page)).toEqual([])
-    await rules.screenshot({ path: join(shots, `record-chips-${theme}.png`), animations: 'disabled' })
-    // A chip opens its row at what proves it, in place: never another tab (issue 29).
-    const item = view.getByTestId('behaviour-item').filter({ has: page.locator('[data-testid="row-chips"][data-state="unproven"]') }).first()
-    await item.getByTestId('evidence-chip').first().click()
-    await expect(page.getByTestId('tab-behaviour')).toHaveAttribute('aria-current', 'page')
-    await expect(item).toHaveAttribute('data-open', '')
-    await expect(item.getByTestId('behaviour-detail')).toBeVisible()
-    await item.getByTestId('behaviour-open').click()
-  })
-
-
-  test(`${theme}: a behaviour's history runs across cards, oldest first, with how each card took it on`, async () => {
-    await setTheme(theme)
-    // From the behaviour that changed it (no Record page since design.md section 24).
-    await openCard('build', 'Export members as CSV')
-    await tab('behaviour').click()
-    await page.getByTestId('what-it-does').getByTestId('show-more').click()
-    await page.locator('[data-testid=lineage-chip][aria-label="Changes an earlier behaviour"]').first().click()
-    const hit = page.getByTestId('history-sheet')
-    const steps = hit.getByTestId('history-step')
-    await expect(steps).toHaveCount(2)
-    await expect(steps.nth(0)).toContainText('Org invites')
-    await expect(steps.nth(0).getByTestId('history-pr')).toHaveText('#3')
-    await expect(steps.nth(0).getByTestId('history-change')).toContainText('Invite links never expired.')
-    await expect(hit.getByTestId('history-link')).toContainText('Changed by ‘Export members as CSV’ · Member lists are personal data')
-    await expect(steps.nth(1)).toContainText('A download link stops working after 24 hours.')
-    await expect(steps.nth(0).getByTestId('history-decision').first()).toContainText('Should invites expire?')
-    // One question line per answer: what it says now, and what it said before.
-    await expect(steps.nth(0).getByTestId('history-decision').first()).toContainText('Before: invites never expire. Changed because people open emails late')
-    const later = steps.nth(1).getByTestId('history-decision')
-    await expect(later).toHaveCount(1)
-    await expect(later.getByTestId('history-answer')).toHaveText(['Now: 24 hours, because member lists hold personal data', 'Was: 7 days, as for invoices'])
-    await shoot(`record-history-${theme}`)
+    // A UI test shows its screenshots instead.
+    await page.getByTestId('evidence-page').locator('[data-testid="page-item"][data-key="scenario:T1"]').click()
+    await expect(pane.locator('[data-testid=frame][data-kind=exchange]')).toHaveCount(0)
+    await expect(pane.getByTestId('pane-frame').first()).toBeVisible()
     await page.keyboard.press('Escape')
   })
-
-  test(`${theme}: a behaviour that changes an earlier card's says so on its row, and opens its history`, async () => {
-    await setTheme(theme)
-    await openCard('build', 'Export members as CSV')
-    await tab('behaviour').click()
-    await page.getByTestId('what-it-does').getByTestId('show-more').click()
-    const chip = page.locator('[data-testid=lineage-chip][aria-label="Changes an earlier behaviour"]').first()
-    // In words on the row, never a clock alone (QA fresh P5).
-    await expect(chip).toHaveText('History')
-    await chip.scrollIntoViewIfNeeded()
-    await chip.click()
-    const sheet = page.getByTestId('history-sheet')
-    await expect(sheet.getByTestId('history-step')).toHaveCount(2)
-    await expect(sheet.locator('[data-testid=history-step][data-current=true]')).toContainText('24 hours')
-    await page.waitForTimeout(250)
-    await page.screenshot({ path: join(shots, `record-lineage-${theme}.png`), animations: 'disabled' })
-    // A layer opened to read: Esc closes it and focus is back on the chip; so does a click on the page beside it.
-    await expect(sheet).toBeFocused()
-    await page.keyboard.press('Escape')
-    await expect(sheet).toHaveCount(0)
-    await expect(chip).toBeFocused()
-    await chip.click()
-    await expect(sheet).toBeVisible()
-    await page.getByTestId('head-row').click({ position: { x: 4, y: 4 } })
-    await expect(sheet).toHaveCount(0)
-  })
-
-  test(`${theme}: the history plays a step's video, as a row's proof does`, async () => {
-    await setTheme(theme)
-    await openCard('build', 'Export members as CSV')
-    await tab('behaviour').click()
-    // It continues an earlier behaviour on a proven row: those are folded after the rows that need the person.
-    await openFolds()
-    const chip = page.locator('[data-testid=lineage-chip][aria-label="Continues an earlier behaviour"]').first()
-    await chip.scrollIntoViewIfNeeded()
-    await chip.click()
-    const sheet = page.getByTestId('history-sheet')
-    // The video's first frame, with its length, beside the screenshots.
-    const video = sheet.getByTestId('history-media').getByTestId('evidence-video').first()
-    await expect(video).toHaveAttribute('data-frame', 'true', { timeout: 15_000 })
-    await expect(sheet.getByTestId('history-shot').first()).toBeVisible()
-    await video.scrollIntoViewIfNeeded()
-    await page.waitForTimeout(250)
-    await page.screenshot({ path: join(shots, `record-history-video-${theme}.png`), animations: 'disabled' })
-    // A click plays it over the window; Esc closes that first, then the history.
-    await video.click()
-    const playing = page.getByTestId('media-viewer').getByTestId('viewer-video')
-    await expect(playing).toBeVisible()
-    await expect.poll(() => playing.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0)
-    await page.keyboard.press('Escape')
-    await expect(page.getByTestId('media-viewer')).toHaveCount(0)
-    await expect(sheet).toBeVisible()
-    await page.keyboard.press('Escape')
-    await expect(sheet).toHaveCount(0)
-  })
-
 
 }
 
@@ -519,10 +241,9 @@ for (const theme of ['light', 'dark'] as const) {
     await page.waitForTimeout(300)
     expect(await overflow(page)).toEqual([])
     await shoot(`record-review-decisions-${theme}`)
-    // Its proof is on Behaviour (the Evidence tab joined it, 2026-12-18).
+    // Its proof is on Behaviour, the evidence page.
     await tab('read').click()
-    await expect(page.getByTestId('read').getByTestId('behaviour')).toBeVisible()
-    await expect(page.getByTestId('read').getByTestId('tests-fold')).toBeVisible()
+    await expect(page.getByTestId('read').getByTestId('evidence-page')).toBeVisible()
     await shoot(`record-review-proof-${theme}`)
   })
 }
@@ -640,25 +361,6 @@ test('a decision that conflicts with an earlier card stops this one, and is sett
   await expect(page.getByTestId('next')).not.toContainText('conflict')
 })
 
-test('Add what you saw records an observation for a behaviour', async () => {
-  await setTheme('light')
-  await openCard('build', 'Export members as CSV')
-  await tab('behaviour').click()
-  await page.getByTestId('add-observation').click()
-  const form = page.getByTestId('observation-form')
-  // Picked by hand here (Edit fields); agentic-record.spec has flow working it out.
-  await form.getByTestId('observation-edit').click()
-  await form.getByTestId('observation-behaviour').selectOption({ label: 'A download link stops working after 24 hours.' })
-  await form.getByTestId('observation-text').fill('Opened a day-old link: it said the link had expired.')
-  await form.getByTestId('observation-save').click()
-  await expect(form).toHaveCount(0)
-  const a8 = await openRow('A8')
-  await expect(a8).toHaveAttribute('data-state', 'proven')
-  const saw = a8.getByTestId('evidence-item').filter({ hasText: 'You saw' })
-  await openLine(saw)
-  await expect(saw).toContainText('Opened a day-old link')
-})
-
 test('a card still planning derives its record: open plan questions are decisions, criteria are behaviours', async () => {
   await setTheme('light')
   await openCard('build', 'Add retries to webhook delivery')
@@ -673,63 +375,6 @@ test('a card still planning derives its record: open plan questions are decision
   await page.getByTestId('read-plan').click()
   await expect(page.getByTestId('plan-sheet')).toBeVisible()
   await page.keyboard.press('Escape')
-})
-
-test('Prove it says plainly when the rerun cannot start', async () => {
-  await setTheme('light')
-  await openCard('build', 'Export members as CSV')
-  // The engine's error when every slot is taken, for the next test run.
-  await app.evaluate(() => {
-    const f = (globalThis as unknown as { __flowFixtures: { action: (...a: unknown[]) => Promise<unknown> } }).__flowFixtures
-    const action = f.action.bind(f)
-    f.action = async (...a: unknown[]) => {
-      if (a[1] === 'test') {
-        f.action = action
-        throw new Error('cannot rerun T1: flow stack could not start a slot. If every slot is in use, free one')
-      }
-      return action(...a)
-    }
-  })
-  await tab('behaviour').click()
-  const row = await openRow('A7')
-  await row.getByTestId('prove-it').click()
-  // Said in plain words, with Try again beside it (a failed click always offers it).
-  await expect(page.getByTestId('toast')).toContainText("Couldn't test it again: every app slot is in use. Stop another change's app, then try again.")
-  await expect(page.getByTestId('toast')).toContainText('Try again')
-  await expect(page.getByTestId('proving')).toHaveCount(0)
-  await expect(row.getByTestId('prove-it')).toBeEnabled()
-})
-
-test('Prove it says what it reruns, runs on its row, and the row says once what is still out of date', async () => {
-  await setTheme('light')
-  await openCard('build', 'Export members as CSV')
-  await tab('behaviour').click()
-  const a7 = await openRow('A7')
-  await expect(a7).toHaveAttribute('data-state', 'stale')
-  // The button says what it reruns; the row says once, plainly, what went out of date, with Check again beside it:
-  // no walkthrough part named, nothing said twice.
-  await expect(a7.getByTestId('prove-it')).toHaveText('Test again')
-  await expect(a7.getByTestId('prove-stays')).toHaveText('The code changed after it was checked.Check again')
-  await expect(a7.getByTestId('also-checked')).toHaveCount(0)
-  // Only a code check stands behind R2: nothing to test again, and Check again redoes the check.
-  const r2 = await openRow('R2')
-  await expect(r2.getByTestId('prove-it')).toHaveCount(0)
-  await expect(r2.getByTestId('prove-stays')).toHaveText('The code changed after it was checked.Check again')
-  await expect(r2.getByTestId('check-again')).toBeVisible()
-  await a7.getByTestId('prove-it').click()
-  // Running on that row only; the other Prove it buttons can still be asked, and would wait their turn.
-  await expect(a7.getByTestId('proving')).toHaveText('Testing it again…')
-  await expect(page.getByTestId('proving')).toHaveCount(1)
-  for (const b of await page.getByTestId('prove-it').all()) await expect(b).toBeEnabled()
-  await expect(a7.getByTestId('proving')).toHaveCount(0, { timeout: 10_000 })
-  // Its test is current again, so it is proven: only what was seen running proves, and a code check the code outran
-  // casts no doubt. The row still names the code check that is out of date.
-  await expect(a7.locator('[data-testid=evidence-item][data-fresh=true]').filter({ hasText: 'A second export while one runs is refused' })).toBeVisible()
-  await expect(a7).toHaveAttribute('data-state', 'proven')
-  await expect(a7.getByTestId('prove-stays')).toHaveText(/^The code changed after it was checked\./)
-  // A8 was proven by what you saw, above.
-  await openAllRows()
-  await expect(page.locator('[data-testid=row-proof][data-state=proven]')).toHaveCount(9)
 })
 
 test('a long answer wraps inside its card at any width, light and dark; an answer in your own words goes to the plan', async () => {

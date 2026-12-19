@@ -129,9 +129,12 @@ def captions_cli_test():
                            {"id": "T7/c1", "caption": "Not asked"}],
               "rows": [{"title": "A row the pass made up"}], "headline": "Overdue orders are retried by the sync"}
     rt.wait_for(lambda: not running_plain(task), 60)
+    kept = os.path.join(task, fp.CAPTIONS)
+    # A page never captioned: the build's own pass may already have answered the headline for the same scenarios.
+    if os.path.exists(kept):
+        os.remove(kept)
     n0 = e.n("plain-words")
     e.run("test", env={"FAKE_T2_FIELDS": fields, "FAKE_CAPTIONS": json.dumps(answer)})
-    kept = os.path.join(task, fp.CAPTIONS)
     ok = rt.wait_for(lambda: os.path.exists(kept) and e.n("plain-words") > n0 and not running_plain(task), 60)
     given = json.load(open(e.count + "/plain-words-given.json")) if ok else {}
     check(ok and e.n("plain-words") == n0 + 1 and [c["id"] for c in given.get("cases") or []] == ["T2/c1"]

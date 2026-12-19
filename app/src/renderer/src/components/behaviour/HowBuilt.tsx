@@ -60,7 +60,7 @@ export interface Touches {
 
 /** Whether there is anything to say about what it touches: the underneath part (its "nothing changes" line counts),
  * a contract, or where the repositories meet. */
-export const hasTouches = (t: Touches | null): boolean => Boolean(t && (t.u || t.contracts.length || t.seams.seams.length || t.m.rules.inventory?.length))
+export const hasTouches = (t: Touches | null): boolean => Boolean(t && (t.u || t.contracts.length || t.seams.seams.length || t.m.surface?.inventory?.length))
 
 /**
  * The tab's content: what it touches, the choices, and the walkthrough's diagrams of how the parts touch. `has` says
@@ -68,7 +68,7 @@ export const hasTouches = (t: Touches | null): boolean => Boolean(t && (t.u || t
  */
 export function useHowBuilt(task: string, kind: 'build' | 'review', s: TaskStatus | undefined, record: CardRecord | null) {
   const { read, error, w } = useWalkthrough(task, kind, s ?? NO_STATUS, Boolean(s))
-  const m = useMemo(() => (w ? behaviourModel(w, null) : null), [w])
+  const m = useMemo(() => (w ? behaviourModel(w) : null), [w])
   const flows = m?.flows ?? null
   const choices = useMemo(() => buildChoices(flows?.decisions, record), [flows, record])
   const diagrams = flows ? flows.subs : []
@@ -288,7 +288,7 @@ function WhatItTouches({ t, task }: { t: Touches; task: string }) {
             </Part>
           )}
           {seams.seams.length > 0 && <Part label="Where the repositories meet" testid="touches-seams"><CrossRepoContracts {...seams} /></Part>}
-          {(m.rules.inventory?.length || m.surface?.intro || m.surface?.other.length) ? <Touched m={m} /> : null}
+          {(m.surface?.inventory?.length || m.surface?.intro || m.surface?.other.length) ? <Touched m={m} /> : null}
         </ShowRow>
       </ShowRows>
     </section>
@@ -300,11 +300,11 @@ function Touched({ m }: { m: BehaviourModel }) {
   const read = useBuiltRow(INVENTORY_KEY)
   return (
     <ShowRows>
-      <ShowRow label="Everything people and clients touch" detail={m.rules.inventory?.length ? `${m.rules.inventory.length}` : undefined} testid="touches-inventory"
+      <ShowRow label="Everything people and clients touch" detail={m.surface?.inventory?.length ? `${m.surface?.inventory.length}` : undefined} testid="touches-inventory"
         right={read.mark} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
         fold={read.collapsed} onToggle={(open) => (open ? read.collapsed && read.expand() : read.state === 'read' && read.fold())} attrs={builtRowAttrs(read, 'show')}>
         {m.surface?.intro && <Md text={m.surface.intro} where="What users and clients touch" />}
-        {m.rules.inventory && <div className={cn(m.surface?.intro && 'mt-2')}><Inventory rows={m.rules.inventory} /></div>}
+        {m.surface?.inventory && <div className={cn(m.surface?.intro && 'mt-2')}><Inventory rows={m.surface?.inventory} /></div>}
         {m.surface?.other.map((o, i) => <Part key={i} label={o.title}><Md text={o.md} where={o.title} /></Part>)}
       </ShowRow>
     </ShowRows>

@@ -1,5 +1,5 @@
 /**
- * The contract between flow and the Behaviour view on item keys. flow's stand-in pipeline builds a walkthrough
+ * The contract between flow and the app's reading of a walkthrough (How it's built, Decisions) on item keys. flow's stand-in pipeline builds a walkthrough
  * (tests/behaviour_test.py items_listing_test: `flow review` with stand-in agents), and the view's own mapping
  * reads it. Every raised point and Disputed note the view draws must carry the key flow's routes resolve, and
  * every row id the view keys must be one flow lists. Needs python3; about 20 seconds.
@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { disputedClaims, feelOf, flowsOf, itemKeys, parseRaise, rulesOf, surfaceOf, toWalkthrough, type Walkthrough } from '../../src/shared/behaviour'
+import { behaviourModel, disputedClaims, itemKeys, parseRaise, toWalkthrough, type Walkthrough } from '../../src/shared/behaviour'
 
 const root = join(import.meta.dirname, '..', '..', '..')
 let w: Walkthrough
@@ -52,16 +52,14 @@ describe("flow's item keys reach the Behaviour view", () => {
 
   it('gives every Disputed note the view draws the key flow gave it', () => {
     const keys = itemKeys(w)
-    const parts = [w.overview, ...w.sections.map((s) => s.md), ...w.chapters.map((c) => c.md), w.testing]
+    const parts = [...w.sections.map((s) => s.md), ...w.chapters.map((c) => c.md)]
     const drawn = parts.flatMap((md) => disputedClaims(md))
     expect(drawn.map((n) => keys.disputed(n))).toEqual(w.items!.filter((i) => i.kind === 'disputed').map((i) => i.key))
   })
 
   it("keys rows only by ids flow lists", () => {
-    const sec = (id: string) => w.sections.find((s) => s.id === id)
-    const surface = surfaceOf(sec('surface'))
-    const flows = flowsOf(sec('flows'))
-    const drawn = ids([surface, flows, rulesOf(w, surface, flows), feelOf(w)])
+    const m = behaviourModel(w)
+    const drawn = ids([m.surface, m.flows, m.underneath])
     const listed = new Set(w.items!.filter((i) => i.kind === 'item').map((i) => i.id))
     expect(drawn.length).toBeGreaterThan(0)
     expect(drawn.filter((id) => !listed.has(id))).toEqual([])

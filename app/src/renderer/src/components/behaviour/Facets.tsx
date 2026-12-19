@@ -47,7 +47,7 @@ export function facetSummary(items: Facet[]): string {
  * The facets by tag, each an askable row with its own chips and, where the record has them, its before and now. A
  * rule the change keeps (`kept`) is under "Still holds"; `plain` names facets whose before and now the row already says.
  */
-export function FacetGroups({ items, record, kept, plain }: { items: Facet[]; record: CardRecord; kept?: (f: Facet) => boolean; plain?: Set<string> }) {
+function FacetGroups({ items, record, kept, plain }: { items: Facet[]; record: CardRecord; kept?: (f: Facet) => boolean; plain?: Set<string> }) {
   const tagOf = (f: Facet) => (f.kind === 'rules' && kept?.(f) ? 'Still holds' : TAG[f.kind] ?? 'What it touches')
   const groups = TAGS.map((t) => ({ tag: t, items: items.filter((f) => tagOf(f) === t) })).filter((g) => g.items.length)
   return (

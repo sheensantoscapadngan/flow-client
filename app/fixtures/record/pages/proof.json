@@ -47,8 +47,7 @@
    "expected": null,
    "obs": [
     "T1/c0",
-    "T1/slow1",
-    "T1/wait-FW2"
+    "T1/slow1"
    ],
    "frames": [
     {
@@ -60,7 +59,6 @@
    ],
    "items": [
     "A1",
-    "FW2",
     "FS5",
     "FS13"
    ],
@@ -92,7 +90,6 @@
    "items": [
     "A2",
     "S1",
-    "FW1",
     "FS1",
     "FS8"
    ],
@@ -127,7 +124,6 @@
    "items": [
     "A2",
     "S2",
-    "FW3",
     "FS9"
    ],
    "findings": [],
@@ -159,8 +155,7 @@
     }
    ],
    "items": [
-    "A3",
-    "FW4"
+    "A3"
    ],
    "findings": [],
    "decisions": [
@@ -220,7 +215,6 @@
    ],
    "items": [
     "A5",
-    "FW6",
     "FS4"
    ],
    "findings": [],
@@ -305,11 +299,11 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
     "A1",
-    "FW2",
     "FS5",
     "FS13"
    ],
@@ -332,6 +326,7 @@
    "expected": null,
    "frames": [],
    "video": null,
+   "base_cast": null,
    "step": {
     "name": "create the organization and land on setup",
     "ms": 3570
@@ -339,7 +334,6 @@
    "input": null,
    "items": [
     "A1",
-    "FW2",
     "FS5",
     "FS13"
    ],
@@ -370,12 +364,12 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
     "A2",
     "S1",
-    "FW1",
     "FS1",
     "FS8"
    ],
@@ -405,12 +399,12 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
     "A2",
     "S2",
-    "FW3",
     "FS9"
    ],
    "parts": [],
@@ -439,11 +433,11 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
-    "A3",
-    "FW4"
+    "A3"
    ],
    "parts": [],
    "parts_how": null,
@@ -471,6 +465,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -502,11 +497,11 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
     "A5",
-    "FW6",
     "FS4"
    ],
    "parts": [],
@@ -535,6 +530,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -561,6 +557,7 @@
    "expected": null,
    "frames": [],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -571,37 +568,6 @@
    "finding": null,
    "related": true,
    "at": "2026-12-12T00:28:32",
-   "fresh": true
-  },
-  "T1/wait-FW2": {
-   "id": "T1/wait-FW2",
-   "scenario": "T1",
-   "case": null,
-   "source": "test",
-   "kind": "change",
-   "result": "works",
-   "what": "Create the organization (v1) took 3.6 s",
-   "caption": "Create the organization (v1) took 3.6 s",
-   "expected": null,
-   "frames": [],
-   "video": null,
-   "step": {
-    "name": "Create the organization (v1)",
-    "ms": 3570
-   },
-   "input": null,
-   "items": [
-    "A1",
-    "FW2",
-    "FS5",
-    "FS13"
-   ],
-   "parts": [],
-   "parts_how": null,
-   "finding": null,
-   "related": true,
-   "slow": true,
-   "at": null,
    "fresh": true
   }
  },
@@ -616,15 +582,6 @@
    "decisions": [
     "walkthrough:DC5"
    ]
-  },
-  "FW2": {
-   "kind": "waits",
-   "title": "Create the organization (v1): 3.6 s",
-   "before": null,
-   "after": "A spinner on Create organization for about the first second, then the plain button until setup loads",
-   "why": null,
-   "refs": [],
-   "decisions": []
   },
   "FS5": {
    "kind": "states",
@@ -665,15 +622,6 @@
    "refs": [],
    "decisions": []
   },
-  "FW1": {
-   "kind": "waits",
-   "title": "Submit an empty name (v1): 0.0 s",
-   "before": null,
-   "after": "The error under the field",
-   "why": null,
-   "refs": [],
-   "decisions": []
-  },
   "FS1": {
    "kind": "states",
    "title": "error on Empty name, v1",
@@ -701,15 +649,6 @@
    "refs": [],
    "decisions": []
   },
-  "FW3": {
-   "kind": "waits",
-   "title": "Submit an empty name (v2): 0.0 s",
-   "before": null,
-   "after": "The error under the field",
-   "why": null,
-   "refs": [],
-   "decisions": []
-  },
   "FS9": {
    "kind": "states",
    "title": "empty on v2, before submit",
@@ -730,15 +669,6 @@
     "plan:Q1",
     "walkthrough:DC3"
    ]
-  },
-  "FW4": {
-   "kind": "waits",
-   "title": "Submit a spaces-only name (v1 and v2): 0.0 s",
-   "before": null,
-   "after": "The error under the field",
-   "why": null,
-   "refs": [],
-   "decisions": []
   },
   "A4": {
    "kind": "criterion",
@@ -761,15 +691,6 @@
    "decisions": [
     "walkthrough:DC4"
    ]
-  },
-  "FW6": {
-   "kind": "waits",
-   "title": "Submit \"Acme!\" (v1 and v2): 0.0 s",
-   "before": null,
-   "after": "The allowed-characters message under the field",
-   "why": null,
-   "refs": [],
-   "decisions": []
   },
   "FS4": {
    "kind": "states",

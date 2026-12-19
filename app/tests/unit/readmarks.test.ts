@@ -1,17 +1,15 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourReadItem, carryMarks, contentHash, decisionReadItem, linkedMarks, markOf, meaningAsks, meaningPair, nextUnread, progressLine, readProgress, readState, slower, timing, toMarkSet, toMeaningAnswer, provenFoldLabel, unreadNote, whatChanged, type ReadItem, type ReadSeen } from '@shared/readmarks'
+import { contentHash, decisionReadItem,   meaningAsks, meaningPair, nextUnread, progressLine, readProgress, readState, slower, timing, toMarkSet, toMeaningAnswer,  unreadNote, whatChanged, type ReadItem, type ReadSeen } from '@shared/readmarks'
 import { cardRecord, type CardRecord, type RecDecision } from '@shared/record'
 import { nextView, reviewNextView } from '@shared/stages'
 import { reviewView } from '@shared/review'
-import type { Criterion } from '@shared/behaviour'
 import type { TaskStatus } from '@shared/types'
 
 const FIX = join(__dirname, '..', '..', 'fixtures')
 const status = (name: string): TaskStatus => JSON.parse(readFileSync(join(FIX, 'status', `${name}.json`), 'utf8'))
 
-const criterion = (over: Partial<Criterion> = {}): Criterion => ({ id: 'A1', text: 'Export writes one row per member', question: 'behaves', scenarios: ['T1'], status: 'proven', ...over })
 const record = (over: Partial<CardRecord> = {}): CardRecord => ({ ...cardRecord({} as TaskStatus), ...over }) as CardRecord
 const decision = (over: Partial<RecDecision> = {}): RecDecision => ({
   id: 'D1', title: 'How long does a link last?', question: 'rules', options: ['1 day', '7 days'], chosen: '1 day', recommended: null, why: 'Short is safer',
@@ -25,30 +23,6 @@ describe('read marks', () => {
     expect(contentHash(['a', 'b'])).toBe(contentHash(['a', 'b']))
     expect(contentHash(['ab', 'c'])).not.toBe(contentHash(['a', 'bc']))
     expect(contentHash([null])).toBe(contentHash([undefined]))
-  })
-
-  it('keys a behaviour by its id, and its mark stops holding when its words, status or proof change', () => {
-    const r = record({
-      behaviours: [{ id: 'A1', statement: 'Export writes one row per member', refs: [], evidence: ['E1'], decisions: [], scenarios: ['T1'], before: null, after: null } as never],
-      evidence: [{ id: 'E1', kind: 'scenario', title: 'T1', proves: ['A1'], result: 'holds', fresh: true } as never]
-    })
-    const item = behaviourReadItem(criterion(), r)
-    expect(item).toMatchObject({ key: 'b:A1', tab: 'behaviour', id: 'A1' })
-    const marks = { [item.key]: item.hash }
-    expect(readState(marks, item)).toBe('read')
-    expect(readState(marks, behaviourReadItem(criterion({ text: 'Export writes one row per active member' }), r))).toBe('changed')
-    expect(readState(marks, behaviourReadItem(criterion({ status: 'failed' }), r))).toBe('changed')
-    const stale = record({ ...r, evidence: [{ ...r.evidence[0], fresh: false }] })
-    expect(readState(marks, behaviourReadItem(criterion(), stale))).toBe('changed')
-    // The same content read again from a new record object still holds.
-    expect(readState(marks, behaviourReadItem(criterion(), record({ ...r })))).toBe('read')
-    expect(readState({}, item)).toBe('unread')
-  })
-
-  it('keys a behaviour with no id by its words', () => {
-    const a = behaviourReadItem(criterion({ id: null }), null)
-    expect(a.key).toMatch(/^b:text-[0-9a-f]{8}$/)
-    expect(behaviourReadItem(criterion({ id: null }), null).key).toBe(a.key)
   })
 
   it('clears a decision read when its answer or why changes', () => {
@@ -81,15 +55,6 @@ describe('read marks', () => {
     expect(unreadNote(0)).toBeNull()
     expect(unreadNote(5)).toBe('5 not read yet')
     expect(unreadNote(1)).toBe('1 not read yet')
-  })
-
-  it("says how much of the proven fold is read, only once the marks are known", () => {
-    expect(provenFoldLabel(17, true, 14)).toBe('17 more, proven · 14 unread')
-    expect(provenFoldLabel(17, true, 0)).toBe('17 more, proven, all read')
-    expect(provenFoldLabel(20, false, 14)).toBe('All 20 proven · 14 unread')
-    expect(provenFoldLabel(20, false, 0)).toBe('All 20 proven, all read')
-    expect(provenFoldLabel(20, false, null)).toBe('All 20 proven')
-    expect(provenFoldLabel(3, true, null)).toBe('3 more, proven')
   })
 
   it("says what is left to read in a built change's Next panel as a quiet last line, with the way to the next one, and nowhere else", () => {
@@ -168,16 +133,6 @@ describe('what changed since it was read', () => {
     expect(whatChanged({ ...was, rules: [] }, { ...was, rules: many })).toEqual([...many.slice(0, 4).map((r) => `Now: ${r}`), 'And 2 more under it'])
   })
 
-  it('a row keeps the words of what is folded into it with its mark, and its read state follows them', () => {
-    const c = { id: 'A1', text: 'Search finds notes', status: 'proven', scenarios: [] } as unknown as Parameters<typeof behaviourReadItem>[0]
-    const a = behaviourReadItem(c, null, ['r1|rule|Page 1 starts at offset 10'], ['Page 1 starts at offset 10'])
-    const b = behaviourReadItem(c, null, ['r1|rule|Page 1 starts at the newest match'], ['Page 1 starts at the newest match'])
-    expect(a.seen?.rules).toEqual(['Page 1 starts at offset 10'])
-    expect(a.hash).not.toBe(b.hash)
-    expect(readState({ [a.key]: a.hash }, b, { [a.key]: a.seen! })).toBe('changed')
-    expect(behaviourReadItem(c, null).seen).not.toHaveProperty('rules')
-  })
-
   it('a row is changed only where there is something to say: marked before the words were kept, it is unread again', () => {
     const item: ReadItem = { key: 'b:A1', tab: 'behaviour', id: 'A1', title: 'Search', hash: 'new', seen: { ...was, words: 'Search finds notes by title' } }
     const marks = { 'b:A1': 'old' }
@@ -194,11 +149,6 @@ describe('what changed since it was read', () => {
 
   it('a decision says its new answer', () => {
     expect(whatChanged({ words: 'Page size?', answer: '10' }, { words: 'Page size?', answer: '20' })).toEqual(['The answer was “10”'])
-  })
-
-  it('a behaviour and a decision keep what they say with their mark', () => {
-    const c = { id: 'A1', text: 'Search finds notes', status: 'proven', scenarios: [] } as unknown as Criterion
-    expect(behaviourReadItem(c, null).seen).toMatchObject({ words: 'Search finds notes', status: 'Proven', proof: [] })
   })
 
   it('reads the engine’s answer, and one from before `seen` was kept', () => {
@@ -342,83 +292,3 @@ describe('changed only in meaning or result (design.md section 28)', () => {
   })
 })
 
-// 2026-12-18: the Evidence tab joined Behaviour. A behaviour's row has one mark, covering the row and its proof; the
-// mark its Evidence row had (`e:<id>`) carries over (shared/readmarks.ts markOf), so nobody's cards come back unread.
-describe('one mark per row, carried over from the Evidence tab', () => {
-  const r = record({
-    behaviours: [{ id: 'A1', statement: 'Export writes one row per member', refs: [], evidence: ['E1'], decisions: [], scenarios: ['T1'], before: null, after: null } as never],
-    evidence: [{ id: 'E1', kind: 'scenario', title: 'T1', proves: ['A1'], result: 'holds', fresh: true } as never]
-  })
-  // The row as Behaviour reads it now, with the mark its Evidence row had and the hash that row had when read.
-  const row = (rec: CardRecord = r): ReadItem => ({ ...behaviourReadItem(criterion(), rec), was: { key: 'e:A1', hash: 'bbbb0001' } })
-
-  it('keeps a row read on both tabs read: its own mark decides', () => {
-    const it0 = row()
-    const marks = { 'b:A1': it0.hash, 'e:A1': 'bbbb0001' }
-    expect(readState(marks, it0)).toBe('read')
-    expect(carryMarks([it0], marks)).toEqual([])
-  })
-
-  it('reads a row read only on Evidence as read, and keeps that as its own mark', () => {
-    // Evidence showed the same claim and every piece of proof the row shows now: it was read.
-    const it0 = row()
-    const marks = { 'e:A1': 'bbbb0001' }
-    expect(markOf(marks, it0)).toBe(it0.hash)
-    expect(readState(marks, it0)).toBe('read')
-    expect(readProgress([it0], marks).read).toBe(1)
-    expect(carryMarks([it0], marks)).toEqual([{ key: 'b:A1', hash: it0.hash, seen: it0.seen }])
-    // Its Evidence row changed after it was read there (unread on that tab already): it does not carry, so it is unread.
-    expect(readState({ 'e:A1': 'bbbb0000' }, it0)).toBe('unread')
-    expect(carryMarks([it0], { 'e:A1': 'bbbb0000' })).toEqual([])
-  })
-
-  it('keeps a row read only on Behaviour as its mark says', () => {
-    const it0 = row()
-    expect(readState({ 'b:A1': it0.hash }, it0)).toBe('read')
-    expect(readState({ 'b:A1': 'aaaa0000' }, it0)).toBe('changed')
-    expect(carryMarks([it0], { 'b:A1': it0.hash })).toEqual([])
-  })
-
-  it('un-reads a row when its proof changes after the mark carried over', () => {
-    const it0 = row()
-    const marks: Record<string, string> = { 'e:A1': 'bbbb0001' }
-    for (const c of carryMarks([it0], marks)) marks[c.key] = c.hash!
-    const seen = { 'b:A1': it0.seen! }
-    expect(readState(marks, it0, seen)).toBe('read')
-    // The test fails now: the row's hash changes (and so would its Evidence row's, which nothing marks any more).
-    const failing = record({ ...r, evidence: [{ ...r.evidence[0], result: 'fails' }] })
-    const after = { ...row(failing), was: { key: 'e:A1', hash: 'bbbb0002' } }
-    expect(readState(marks, after, seen)).toBe('changed')
-    // Even with the old Evidence mark still matching, the row's own mark decides once it has one.
-    expect(readState(marks, { ...after, was: { key: 'e:A1', hash: 'bbbb0001' } }, seen)).toBe('changed')
-  })
-
-  it('covers the proof shown under its facets, and a row marked before that joined its hash stays read', () => {
-    const facet = { id: 'E2', kind: 'scenario', title: 'T2', proves: ['F1'], result: 'holds', fresh: true } as never
-    const plain = behaviourReadItem(criterion(), r)
-    const withFacet = behaviourReadItem(criterion(), r, [], [], [facet])
-    expect(withFacet.hash).not.toBe(plain.hash)
-    expect(withFacet.legacy).toBe(plain.hash)
-    expect(plain.legacy).toBeUndefined()
-    expect(withFacet.seen?.proof?.map((p) => p.title)).toEqual(['T1', 'T2'])
-    // Marked before (the old hash), with its Evidence row (which held the facet's proof) still as read: read.
-    const it0 = { ...withFacet, was: { key: 'e:A1', hash: 'bbbb0001' } }
-    expect(readState({ 'b:A1': plain.hash, 'e:A1': 'bbbb0001' }, it0)).toBe('read')
-    expect(carryMarks([it0], { 'b:A1': plain.hash, 'e:A1': 'bbbb0001' })).toEqual([{ key: 'b:A1', hash: withFacet.hash, seen: withFacet.seen }])
-    // The facet's proof changed since: its Evidence mark no longer matches, so the row is changed.
-    expect(readState({ 'b:A1': plain.hash, 'e:A1': 'bbbb0000' }, it0)).toBe('changed')
-  })
-
-  it('takes the carried mark off with the row’s own, so a row the person unmarks stays unread', () => {
-    const it0 = row()
-    expect(linkedMarks(it0, true, {})).toEqual([{ key: 'b:A1', hash: it0.hash, seen: it0.seen }])
-    expect(linkedMarks(it0, false, { 'b:A1': it0.hash, 'e:A1': 'bbbb0001' })).toEqual([
-      { key: 'b:A1', hash: null, seen: null },
-      { key: 'e:A1', hash: null, seen: null }
-    ])
-    expect(linkedMarks(it0, false, { 'b:A1': it0.hash })).toEqual([{ key: 'b:A1', hash: null, seen: null }])
-    expect(readState({}, it0)).toBe('unread')
-    // An item with nothing carried over has its own mark only.
-    expect(linkedMarks({ ...it0, was: undefined }, false, { 'b:A1': it0.hash, 'e:A1': 'bbbb0001' })).toHaveLength(1)
-  })
-})

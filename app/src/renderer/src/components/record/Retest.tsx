@@ -136,7 +136,7 @@ const quiet = 'inline-flex h-7 flex-none items-center gap-1.5 text-[12px] text-m
 const link = 'cursor-pointer font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:underline disabled:cursor-default disabled:text-faint disabled:no-underline'
 
 /** Waiting its turn: "Up next", with Cancel. */
-export function Queued({ onCancel, className }: { onCancel: () => void; className?: string }) {
+function Queued({ onCancel, className }: { onCancel: () => void; className?: string }) {
   return (
     <span className={cn(quiet, 'text-faint', className)} title={QUEUED_TITLE} data-testid="retest-queued">
       Up next

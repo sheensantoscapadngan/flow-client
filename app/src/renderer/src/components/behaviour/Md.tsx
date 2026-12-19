@@ -161,7 +161,7 @@ function textOf(n: PhrasingContent | RootContent): string {
 }
 
 /** A screenshot from the task folder, full width, opening full size. */
-export function Figure({ src, caption, className }: { src: string; caption: string; className?: string }) {
+function Figure({ src, caption, className }: { src: string; caption: string; className?: string }) {
   const c = useBehaviour()
   const url = /^https?:/.test(src) ? src : fileUrl(c.task, decodeURI(src))
   return (

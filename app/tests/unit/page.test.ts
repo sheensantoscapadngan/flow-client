@@ -1,11 +1,11 @@
 // The evidence-led Behaviour page (shared/page.ts): the record's `page` read tolerantly, the strip from the groups, the
-// pane's items in the page's order, "changed since you looked", and the old view where there is no page. The page is
+// pane's items in the page's order, "changed since you looked", and what the tab says where there is no page. The page is
 // the engine's own (fixtures/record/shop-orders-page.json, written by `python3 tests/page_test.py --write-app-fixture`
 // from tests/fixtures/page/shop-orders), so the app is tested on what lib/flowpage.py makes.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { changedSinceLook, claimedFindings, itemAsk, itemLines, lookHash, lookKey, pageItems, pageOf, shiftLines, shiftMark, stepItem, strip, toPage, unchangedLine, unseenTag, type Page } from '../../src/shared/page'
+import { behaviourShows, changedSinceLook, claimedFindings, itemAsk, itemLines, lookHash, lookKey, pageItems, pageOf, shiftLines, shiftMark, stepItem, strip, toPage, unchangedLine, unseenTag, type Page } from '../../src/shared/page'
 import { pageDocs } from '../../src/shared/search'
 import { passageKey } from '../../src/shared/record'
 import { findingsModel } from '../../src/shared/findings'
@@ -38,7 +38,7 @@ describe('reading the page', () => {
     }
   })
 
-  it('checks the version: no page, a newer shape or nonsense is the old view', () => {
+  it('checks the version: no page, a newer shape or nonsense is no page', () => {
     expect(toPage(undefined)).toBeNull()
     expect(toPage(null)).toBeNull()
     expect(toPage([])).toBeNull()
@@ -235,5 +235,35 @@ describe('asking about an item', () => {
 
   it('quotes nothing raw: no test id, finding key or file path', () => {
     for (const x of items) expect(itemAsk(page, x).text).not.toMatch(/\b(T\d|X\d|H\d|BUG-1|TEST-\d|SEC-1)\b|src\/|\.jsx?\b|::/)
+  })
+})
+
+// 0.5.3: the old Behaviour view is gone. A card with something built and no page says plainly that Flow could not build
+// it, never an older view of the same change.
+describe('the Behaviour tab without a page', () => {
+  const members = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'behaviour', 'members-csv', 'status.json'), 'utf8'))
+  const record = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'record', 'members-csv.json'), 'utf8'))
+
+  it('shows the page whenever the status has one', () => {
+    expect(behaviourShows({ record: { page: raw } }, { walkthrough: true, proven: true, kind: 'build' })).toBe('page')
+  })
+
+  it('says Flow could not build it once there is a walkthrough, a test pass or evidence, and no page', () => {
+    expect(behaviourShows(members, { walkthrough: true, proven: false, kind: 'build' })).toBe('no-page')
+    expect(behaviourShows(members, { walkthrough: true, proven: false, kind: 'review' })).toBe('no-page')
+    expect(behaviourShows(members, { walkthrough: false, proven: true, kind: 'build' })).toBe('no-page')
+    expect(behaviourShows({ ...members, record }, { walkthrough: false, proven: false, kind: 'build' })).toBe('no-page')
+    // A page the engine could not build is no page.
+    expect(behaviourShows({ ...members, record: { ...record, page: null } }, { walkthrough: true, proven: false, kind: 'build' })).toBe('no-page')
+  })
+
+  it('says a newer Flow wrote a page this app cannot read, before anything else', () => {
+    expect(behaviourShows({ record: { page: { ...raw, v: 2 } } }, { walkthrough: false, proven: false, kind: 'build' })).toBe('newer')
+    expect(behaviourShows({ record: { page: { ...raw, v: 'x' } } }, { walkthrough: true, proven: false, kind: 'build' })).toBe('no-page')
+  })
+
+  it('before anything is built: the plan on a build card, the reading on a review', () => {
+    expect(behaviourShows({}, { walkthrough: false, proven: false, kind: 'build' })).toBe('intended')
+    expect(behaviourShows({}, { walkthrough: false, proven: false, kind: 'review' })).toBe('reading')
   })
 })

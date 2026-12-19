@@ -33,7 +33,7 @@ import { spansRepos, toCardRepos } from '../../../shared/multi'
 import { TicketChip } from '../components/TicketChip'
 import { TicketCard } from '../components/TicketCard'
 import { PrHeaderLine } from '../components/PrDetails'
-import { Behaviour, docRuns } from '../components/behaviour/Behaviour'
+import { Behaviour } from '../components/behaviour/Behaviour'
 import { useOpenChoices } from '../components/behaviour/ToDecide'
 import { useCardChoose, usePublishChoose } from '../components/SuggestedChoice'
 import { HowBuilt, useHowBuilt } from '../components/behaviour/HowBuilt'
@@ -452,7 +452,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     proving.start(ids, behaviour)
     proving.settle(await retest.start(ids))
   }
-  const testsBlocked = runs(s).length ? null : ['planning', 'approved', 'building'].includes(s.phase ?? '') ? 'Tests run once the build is done.' : null
   const prove = async (b: RecBehaviour) => {
     if (!record) return
     const scenarios = scenariosFor(record, b)
@@ -804,13 +803,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       <InlineAsk task={name} kind="build" session={sess} place={TABS.find((t) => t.id === tab)?.label ?? 'Change'} passages={s.passages} threads={s.threads}>
       {tab === 'behaviour' && (
         <Behaviour task={name} kind="build" s={s} session={sess} proof={record ? {
-          record, change: { s, kind: 'build' }, session: sess, threads: s.threads, onRecorded: refresh, untested: untestedNoStack(s),
-          onProve: retest && record.behaviours.length ? prove : null, proving: proving.local, retest,
-          tests: { test: s.test, working: s.working, kind: 'build', onRun: retest ? (ids) => runTests(ids) : null, blocked: testsBlocked,
-            onSetup: () => go({ kind: 'setup', label: 'Set up how it runs' }) },
-          onPane: () => pane.layout === 'closed' && pane.cycle(), built: canTest || built,
-          // Check again on an out-of-date code check: the walkthrough written for this code, which Codex checks.
-          onCheck: () => flow().behaviourDoc(name).catch((e) => toast(couldnt('check the code again', e))), checking: docRuns(s),
+          record, change: { s, kind: 'build' }, retest, built: canTest || built,
           // While the plan is being changed, the old build's step waits with its other stops (shared/replan.ts).
           steps: ended || replanning ? null : { steps: step.steps, groups: step.groups, at: step.at, onMarked: refresh,
             onWalk: (st) => (pick('conversation'), setPending({ message: stepMessage(st), nonce: nonce++, send: false })),

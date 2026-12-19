@@ -97,7 +97,7 @@ export function OpenableImage({ src, alt, className, testid }: { src: string; al
 }
 
 /** The poster flow keeps beside a video (`T1.jpg` by `T1.mp4`), also in the record's store: before any query. */
-export const posterOf = (src: string) => src.replace(/\.(mp4|webm|mov)(?=$|[?#])/i, '.jpg')
+const posterOf = (src: string) => src.replace(/\.(mp4|webm|mov)(?=$|[?#])/i, '.jpg')
 
 /**
  * A recording inline: its poster (flow writes `<ID>.jpg` beside it, bin/flow video_poster) or else its first frame,

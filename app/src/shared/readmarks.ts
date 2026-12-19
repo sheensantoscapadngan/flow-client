@@ -6,8 +6,7 @@
 // only a little slower, or a passing test swapped for another passing one leave it read. Raising the PR (or posting a
 // review) with items unread asks once first. How it's built's rows are read the same way (shared/builtread.ts), for
 // progress only: they never hold anything up.
-import { behaviourFor, followedOf, proofFor, type CardRecord, type RecDecision, type RecEvidence, type RowRef } from './record'
-import type { Criterion } from './behaviour'
+import { followedOf, type CardRecord, type RecDecision } from './record'
 import { outcomeOf } from './decided'
 
 /** The person's marks on one card: item key to the hash of what they read. */
@@ -81,7 +80,6 @@ const cut = (t: string | null | undefined, n = 400) => (t == null ? t ?? null : 
 const STATUS_WORD: Record<string, string> = {
   proven: 'Proven', partly: 'Partly proven', stale: 'Out of date', failed: 'Fails', untested: 'Not proven', planned: 'Not proven'
 }
-const RESULT_WORD: Record<string, string> = { holds: 'passed', fails: 'failed', unsure: 'not settled' }
 
 export type ReadState = 'unread' | 'read' | 'changed'
 
@@ -94,55 +92,6 @@ export function contentHash(parts: (string | number | boolean | null | undefined
     h = Math.imul(h, 0x01000193)
   }
   return (h >>> 0).toString(16).padStart(8, '0')
-}
-
-/** How a Behaviour row names itself to the record: its id, else its words. */
-export const criterionRow = (c: Pick<Criterion, 'id' | 'row' | 'text'>): RowRef => ({ id: c.id ?? '', kind: c.row ?? 'criterion', statement: c.text })
-
-/**
- * A behaviour row as it is read: its words, its status, its before and after, each piece of proof with its result, and
- * what is folded into it (design.md section 18): its facets by their stable ids with what each says, and `fold`, the
- * walkthrough's share of it (fold.ts foldPrint). A facet or rule that changes reopens the row; one only reordered or
- * renumbered on the page does not. A row with nothing folded into it hashes as it always did.
- */
-export function behaviourReadItem(c: Criterion, record: Pick<CardRecord, 'behaviours' | 'evidence'> | null, fold: string[] = [], foldWords: string[] = [],
-  facetProof: RecEvidence[] = []): ReadItem {
-  const rec = record ? behaviourFor(record, criterionRow(c)) : null
-  // A screen's words, states and waits are inside its row: their results are its too (proofFor). So is the proof of
-  // its facets shown under it (`facetProof`, shared/evidence.ts rowEvidence): one mark covers the row and all its proof.
-  const own = rec && record ? proofFor(record, rec) : []
-  const shown = [...own, ...facetProof.filter((e) => !own.some((x) => x.id === e.id))]
-  const line = (e: RecEvidence) => `${e.id}:${e.result}:${e.fresh ? 1 : 0}`
-  const proof = own.map(line).sort()
-  const extra = shown.slice(own.length).map(line).sort()
-  const id = c.id ?? `text-${contentHash([c.text])}`
-  const facets = (c.facets ?? []).map((f) => {
-    const x = record?.behaviours.find((b) => b.id === f.ref.id)
-    return `${f.ref.id}|${x?.statement ?? f.ref.statement}|${x?.before ?? ''}|${x?.after ?? ''}`
-  }).sort()
-  const folded = [...facets, ...fold]
-  const parts = [c.text, c.status, rec?.before, rec?.after, ...proof, ...[...c.scenarios].sort(), ...(folded.length ? ['folded', contentHash(folded)] : [])]
-  // A row with no proof under its facets hashes as it always did, so its mark still matches.
-  const hash = contentHash(extra.length ? [...parts, 'facet-proof', ...extra] : parts)
-  return {
-    key: `b:${id}`,
-    tab: 'behaviour',
-    id,
-    title: c.text,
-    hash,
-    ...(extra.length ? { legacy: contentHash(parts) } : {}),
-    seen: {
-      words: cut(c.text)!, status: STATUS_WORD[c.status] ?? c.status, before: cut(rec?.before), after: cut(rec?.after),
-      proof: proofSeen(shown),
-      folded: (c.facets ?? []).map((f) => cut(record?.behaviours.find((b) => b.id === f.ref.id)?.statement ?? f.ref.statement, 200)!).slice(0, 20),
-      ...(foldWords.length ? { rules: foldWords.map((w) => cut(w, 200)!).slice(0, 12) } : {})
-    }
-  }
-}
-
-/** Proof as the person reads it, for a mark: each piece's title and result in words. */
-export function proofSeen(items: { title: string; result: string; fresh?: boolean }[]): ReadSeen['proof'] {
-  return items.slice(0, 30).map((e) => ({ title: cut(e.title, 200)!, result: RESULT_WORD[e.result] ?? e.result, ...(e.fresh === false ? { stale: true } : {}) }))
 }
 
 /** A decided decision as it is read: what was asked, the answer, why, and whether it is followed. */
@@ -482,16 +431,6 @@ export function markOf(marks: ReadMarks | null | undefined, item: Pick<ReadItem,
   return carried && (m === undefined || (item.legacy !== undefined && m === item.legacy)) ? item.hash : m
 }
 
-/**
- * The marks to keep for rows read by a mark carried over (markOf): each as the row's own, with what it shows now, so
- * that from then on a change says what changed. Nothing for a row already holding its own mark as it is now.
- */
-export function carryMarks(items: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'was' | 'legacy'>[], marks: ReadMarks | null | undefined): MarkChange[] {
-  if (!marks) return []
-  return items.filter((i) => i.was && marks[i.key] !== i.hash && markOf(marks, i) === i.hash)
-    .map((i) => ({ key: i.key, hash: i.hash, seen: i.seen ?? null }))
-}
-
 export function readState(marks: ReadMarks | null | undefined, item: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'was' | 'legacy'>, seen?: ReadSeenMap | null,
   meaning?: MeaningMap | null): ReadState {
   const m = markOf(marks, item)
@@ -548,14 +487,6 @@ export function nextUnread(p: Pick<ReadProgress, 'unread'>, order: ReadItem[], a
     if (unread.has(i.key)) return i
   }
   return p.unread[0]
-}
-
-/** Behaviour's fold of proven rows (design.md section 18): "17 more, proven · 14 unread", "All 20 proven, all read";
- * `unread` null while the read marks are not known, when the label says nothing about reading. */
-export function provenFoldLabel(n: number, more: boolean, unread: number | null): string {
-  const base = more ? `${n} more, proven` : `All ${n} proven`
-  if (unread == null) return base
-  return unread > 0 ? `${base} · ${unread} unread` : `${base}, all read`
 }
 
 /** The Next panel's quiet line while something is unread, "5 not read yet": null when everything is read. Never a

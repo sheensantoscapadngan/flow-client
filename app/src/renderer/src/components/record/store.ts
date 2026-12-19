@@ -132,7 +132,7 @@ export function useJumpBack(task: string, here: RecordView): { label: string; ba
 }
 
 /** The jump back to this tab, if any, while it draws (its rows open as they were). */
-export const peekJump = (task: string, view: RecordView): Jump | null => {
+const peekJump = (task: string, view: RecordView): Jump | null => {
   const j = jumps.get(task)
   return j && j.from === view ? j : null
 }
@@ -169,13 +169,6 @@ type Waiting = (shot: File, path: string) => void
 const waiting = new Map<string, Waiting>()
 const waitListeners = new Set<() => void>()
 
-/** Add what you saw (on Behaviour) asks for the next capture from the browser pane; null stops waiting. */
-export function waitForShot(task: string, take: Waiting | null) {
-  if (take) waiting.set(task, take)
-  else waiting.delete(task)
-  waitListeners.forEach((l) => l())
-}
-
 /** The card's pane captured a screenshot: true when "Add what you saw" took it. */
 export function offerShot(task: string, shot: File, path: string): boolean {
   const take = waiting.get(task)
@@ -184,8 +177,4 @@ export function offerShot(task: string, shot: File, path: string): boolean {
   waitListeners.forEach((l) => l())
   take(shot, path)
   return true
-}
-
-export function useWaitingForShot(task: string): boolean {
-  return useSyncExternalStore((l) => (waitListeners.add(l), () => void waitListeners.delete(l)), () => waiting.has(task))
 }

@@ -1,4 +1,4 @@
-// A walkthrough its last build left unwritten (design.md section 18, bin/flow doc_outcome): the reading says why in
+// A walkthrough its last build left unwritten (design.md section 18, bin/flow doc_outcome): How it's built says why in
 // one plain line with Rerun, never only the generic placeholder; the chapter it could not write says its own reason in
 // its place under How it's built; Rerun writes it again and the line goes. On the demo data: FLOW_APP_DEMO_DOC_STOPPED
 // names the card whose second chapter flow could not save, FLOW_APP_DEMO_DOC_STOPPED_WHOLE=1 stops the whole build
@@ -20,8 +20,7 @@ async function launch(env: Record<string, string>, width = 1100) {
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root], cwd: root,
-    // A walkthrough that stopped, read on the old Behaviour view, which a record from before 0.5.0 still gets.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '1',
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '1',
       FLOW_APP_DEMO_DOC_STOPPED: 'members-csv', ...env } as Record<string, string>
   })
   page = await app.firstWindow()
@@ -46,12 +45,12 @@ async function openCard() {
   await expect(page.getByTestId('change-title')).toBeVisible()
 }
 
-test('a chapter flow could not save: the reading says which, the chapter says why, and Rerun writes it again', async () => {
+test('a chapter flow could not save: How it’s built says which, the chapter says why, and Rerun writes it again', async () => {
   await launch({})
   await openCard()
-  await page.getByTestId('tab-behaviour').click()
-  const view = page.getByTestId('behaviour')
-  const stopped = view.getByTestId('walk-stopped')
+  await page.getByTestId('tab-built').click()
+  const built = page.getByTestId('how-built')
+  const stopped = built.getByTestId('walk-stopped')
   await expect(stopped).toHaveText(/One part of the walkthrough could not be written: chapter 2, The background job and the email\./)
   await expect(stopped.getByTestId('walk-rerun')).toHaveText('Rerun')
   for (const theme of ['light', 'dark'] as const) {
@@ -60,10 +59,7 @@ test('a chapter flow could not save: the reading says which, the chapter says wh
   }
   await setTheme('light')
 
-  // How it's built: the same line, and the chapter says its own reason instead of flow's placeholder.
-  await page.getByTestId('tab-built').click()
-  const built = page.getByTestId('how-built')
-  await expect(built.getByTestId('walk-stopped')).toBeVisible()
+  // The chapter says its own reason instead of flow's placeholder.
   await built.getByTestId('details-fold').getByTestId('show-row').first().click()
   await built.getByTestId('chapter').nth(1).getByRole('button').first().click()
   const missing = built.getByTestId('chapter-missing')
@@ -81,8 +77,8 @@ test('a chapter flow could not save: the reading says which, the chapter says wh
 test('a build that stopped says so in plain words with Rerun, and fits a narrow window', async () => {
   await launch({ FLOW_APP_DEMO_DOC_STOPPED_WHOLE: '1' }, 640)
   await openCard()
-  await page.getByTestId('tab-behaviour').click()
-  const stopped = page.getByTestId('behaviour').getByTestId('walk-stopped')
+  await page.getByTestId('tab-built').click()
+  const stopped = page.getByTestId('how-built').getByTestId('walk-stopped')
   await expect(stopped).toHaveText(/^The walkthrough stopped: AttributeError: 'str' object has no attribute 'removesuffix'\.\s*Rerun$/)
   // The line wraps; the button stays whole and inside the window.
   const box = (await stopped.getByTestId('walk-rerun').boundingBox())!

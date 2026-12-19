@@ -16,8 +16,7 @@ test.beforeAll(async () => {
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root], cwd: root,
-    // Its Behaviour checks are the old view's (proof lines, the stale mark), which a record from before 0.5.0 still gets.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
   })
   page = await app.firstWindow()
   await page.setViewportSize({ width: 1240, height: 860 })
@@ -107,28 +106,6 @@ test('a change still being planned says once that the proof comes after the buil
   await expect(view.getByTestId('tests-fold')).toHaveCount(0)
 })
 
-test('a line of proof says what it is and its result; "You saw" says who, not a kind', async () => {
-  await openCard('build', 'Export members as CSV')
-  await page.getByTestId('tab-behaviour').click()
-  // Every row opened, its proof in place (where Evidence listed it).
-  const list = page.getByTestId('what-it-does')
-  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
-  if (await list.getByTestId('show-more').count()) await list.getByTestId('show-more').click()
-  if (await list.locator('[data-testid="proven-fold"][aria-expanded="false"]').count()) await list.getByTestId('proven-fold').click()
-  for (let i = 0; i < 40; i++) {
-    const closed = list.locator('[data-testid="behaviour-open"][aria-expanded="false"]')
-    if (!(await closed.count())) break
-    await closed.first().click()
-  }
-  const items = list.getByTestId('evidence-item')
-  await expect(items.first()).toBeVisible()
-  // Never the engine's "holds": a proven behaviour's chip says it once.
-  await expect(list.getByTestId('evidence-chip').filter({ hasText: 'holds' })).toHaveCount(0)
-  await expect(list.getByTestId('evidence-meta').filter({ hasText: 'holds' })).toHaveCount(0)
-  await expect(items.filter({ hasText: 'An admin exports 2,400 members' }).first().getByTestId('evidence-meta')).toHaveText('Test')
-  await expect(items.filter({ hasText: 'You saw' }).first().getByTestId('evidence-meta')).toHaveCount(0)
-})
-
 test('a built change counts the risks and points to raise that need you, the same on the tab and in the Next panel', async () => {
   await openCard('build', 'Export members as CSV')
   await page.getByTestId('tab-decisions').click()
@@ -178,9 +155,10 @@ test('a review going through its findings says where it stands; the stale mark s
   // The one count is the Findings tab's rows left (ux4.spec checks it everywhere).
   await expect(page.getByTestId('next-says')).toHaveText(/^Your review so far: 1 comment · \d+ to go\.$/)
   await expect(page.getByTestId('summary-open')).toHaveCount(0)
-  await page.getByTestId('tab-read').click()
-  // A quiet mark (design.md section 30): "May be out of date", with when in its tooltip, never a date.
-  const stale = page.getByTestId('read').getByTestId('stale-mark')
+  await page.getByTestId('tab-built').click()
+  // A quiet mark (design.md section 30) on How it's built, which reads the walkthrough: "May be out of date", with when
+  // in its tooltip, never a date.
+  const stale = page.getByTestId('how-built').getByTestId('stale-mark')
   await expect(stale).toContainText(/^May be out of date/)
   await expect(stale).toHaveAttribute('title', /^Written before the latest changes \(\d+[mhd] ago\)\.$/)
   await expect(stale).not.toHaveAttribute('title', /\d{4}-\d\d-\d\d/)

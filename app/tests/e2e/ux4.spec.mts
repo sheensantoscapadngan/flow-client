@@ -16,8 +16,7 @@ test.beforeAll(async () => {
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root], cwd: root,
-    // Its Behaviour checks are the old view's rows, which a record from before 0.5.0 still gets.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
   })
   page = await app.firstWindow()
   await page.setViewportSize({ width: 1240, height: 860 })
@@ -168,29 +167,6 @@ test('with an engine older than the dismiss route, Not needed is kept in this ap
   await openCard('review', 'Rewrite the onboarding emails')
   await expect(page.getByTestId('head-row')).toBeVisible()
   await expect(stop).toHaveCount(0)
-  await restore()
-})
-
-test('a build card with no way to run the app counts what has no proof as not tested by Flow', async () => {
-  await noStack('Export members as CSV')
-  await openCard('build', 'Export members as CSV')
-  await page.getByTestId('tab-behaviour').click()
-  // On Behaviour (where Evidence's rows are now), each row opened: its proof's state says it.
-  const list = page.getByTestId('what-it-does')
-  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
-  if (await list.getByTestId('show-more').count()) await list.getByTestId('show-more').click()
-  if (await list.locator('[data-testid="proven-fold"][aria-expanded="false"]').count()) await list.getByTestId('proven-fold').click()
-  for (let i = 0; i < 40; i++) {
-    const closed = list.locator('[data-testid="behaviour-open"][aria-expanded="false"]')
-    if (!(await closed.count())) break
-    await closed.first().click()
-  }
-  const state = list.getByTestId('row-proof-head').getByTestId('evidence-state').filter({ hasText: 'Not tested by Flow' }).first()
-  await expect(state).toBeVisible({ timeout: 10_000 })
-  // And no proof calls it "Not proven" (what Evidence's view held: each row's state and its proof).
-  for (const proof of await list.getByTestId('row-proof').all()) await expect(proof).not.toContainText('Not proven')
-  await state.scrollIntoViewIfNeeded()
-  await shot('build-not-tested')
   await restore()
 })
 

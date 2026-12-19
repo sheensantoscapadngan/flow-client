@@ -96,15 +96,16 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 marked.setOptions({ gfm: true, headerIds: false, mangle: false });
 const md = s => safeHtml(marked.parse(s || ""));
 function followupHtml(f) {
-  const titles = Object.fromEntries([["overview", "Overview"], ["testing", "Test it yourself"]].concat(
-    (data.sections || []).map(c => [c.id, c.title]), data.chapters.map((c, i) => [c.id, `${i + 1}. ${c.title}`])));
+  const titles = Object.fromEntries((data.sections || []).map(c => [c.id, c.title])
+    .concat(data.chapters.map((c, i) => [c.id, `${i + 1}. ${c.title}`])));
   const last = p => (p.history || []).slice(-1)[0];
   const labels = { open: "Not addressed", partly: "Partly addressed", reopened: "Reopened", "pushed-back": "Pushed back", addressed: "Addressed" };
   const card = p => {
     const h = last(p);
     const where = p.file ? ` <code>${esc(p.file)}${p.line ? ":" + p.line : ""}</code>` : "";
-    const parts = h && (h.parts || []).length ? `<p class="meta2">In the walkthrough: ${h.parts.map(k =>
-      `<a href="../walkthrough.html?v=${data.round + 1}#${encodeURIComponent(k)}">${esc(titles[k] || k)}</a>`).join(", ")}</p>` : "";
+    // The walkthrough's parts this point's change reaches, by title: the app shows the walkthrough (there is no page).
+    const parts = h && (h.parts || []).filter(k => titles[k]).length ? `<p class="meta2">In the walkthrough: ${h.parts
+      .filter(k => titles[k]).map(k => esc(titles[k])).join(", ")}</p>` : "";
     const now = h ? md(h.what_changed || "") + (h.reason ? `<p><strong>Why:</strong> ${esc(h.reason)}</p>` : "") +
       ((h.refs || []).length ? `<p>${h.refs.map(r => `<code>${esc(r)}</code>`).join(" ")}</p>` : "")
       : `<p class="meta2">Not assessed yet.</p>`;
@@ -118,7 +119,7 @@ function followupHtml(f) {
   const earlier = f.points.filter(p => p.status === "addressed" && (last(p) || {}).round !== f.round);
   let html = `<h2>Follow-up round ${f.round}</h2><p>${needs.length ? `${needs.length} point${needs.length === 1 ? " needs" : "s need"} you.`
     : "Every point you raised is addressed."} ${now.length} addressed this round, ${earlier.length} settled earlier, ` +
-    `${f.other.length} other change${f.other.length === 1 ? "" : "s"}. Walkthrough v${f.round + 1} shows the code after this round.</p>`;
+    `${f.other.length} other change${f.other.length === 1 ? "" : "s"}. The walkthrough in Flow shows the code after this round.</p>`;
   if (needs.length) html += `<h3>Needs you</h3>` + needs.map(card).join("");
   if (now.length) html += `<h3>Addressed this round</h3>` + now.map(card).join("");
   if (f.other.length) html += `<h3>Other changes this round</h3><p class="meta2">Not tied to your comments.</p>` +
@@ -149,9 +150,7 @@ const findingsHtml = reviewNote && !found.length
 document.getElementById("main").innerHTML = `<section id="top"><header><h1>Follow-up round ${data.round}</h1><div class="meta">` +
   `${esc(data.title)}${safeUrl(data.url) ? ` · <a href="${esc(data.url)}">${esc(data.url)}</a>` : ""} · written ${esc(data.generated)}</div></header>` +
   f.html.replace(/^<h2>[^<]*<\/h2>/, "") + findingsHtml + `</section>`;
-document.getElementById("nav").innerHTML = `<div class="title">${esc(data.title)}</div><div class="sub">Follow-up round ${data.round}</div><ol>` +
-  `<li><a href="../walkthrough.html?v=${data.round + 1}">Walkthrough v${data.round + 1}</a></li>` +
-  data.chapters.map((c, i) => `<li><a href="../walkthrough.html?v=${data.round + 1}#${esc(c.id)}">${i + 1}. ${esc(c.title)}</a></li>`).join("") + "</ol>" +
+document.getElementById("nav").innerHTML = `<div class="title">${esc(data.title)}</div><div class="sub">Follow-up round ${data.round}</div>` +
   `<div class="sub" style="margin-top:16px">Follow-ups</div><ol>` +
   data.pages.map(p => `<li><a href="${esc(p.href)}"${p.round === data.round ? ' class="active"' : ""}>Round ${p.round}${p.needs ? `<span class="count">${p.needs} open</span>` : ""}</a></li>`).join("") + "</ol>";
 const files = new Set(data.files);

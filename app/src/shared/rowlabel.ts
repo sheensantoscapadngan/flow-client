@@ -42,7 +42,3 @@ export function labelled(text: string, where?: string | null): Labelled {
   return { tag: w, text: t.startsWith(`${w}: `) ? t.slice(w.length + 2).trim() : t }
 }
 
-/** Tag and sentence on one line, where only plain text fits (a select's option): "Invite dialog · Shows “Send”". */
-export function labelLine(l: Labelled): string {
-  return l.tag ? `${l.tag} · ${l.text}` : l.text
-}

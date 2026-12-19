@@ -104,16 +104,10 @@ test('Ask: a row, a highlight, pinned, the narrow sheet, minimized, ⌘.', async
   }, async () => void (await page.getByTestId('inline-close').click()))
   await scene('ask-highlight', async () => {
     await openCard('Export members as CSV')
-    // A piece of proof, in its behaviour's row on Behaviour (the Evidence tab joined it, 2026-12-18): a row and its
-    // first line of proof opened.
+    // A passage of the evidence page on Behaviour.
     await page.getByTestId('tab-behaviour').click()
-    const body = page.getByTestId('row-proof').locator('[data-testid=evidence-item][data-open=true]').first().getByTestId('evidence-item-body')
-    for (let i = 0; i < 40 && !(await body.isVisible()); i++) {
-      const closed = page.getByTestId('behaviour').locator('[data-testid="behaviour-open"][aria-expanded="false"], [data-testid="evidence-item-toggle"][aria-expanded="false"]')
-      if (!(await closed.count())) break
-      await closed.first().click()
-    }
-    await highlight(body.locator('p').first())
+    const body = page.getByTestId('evidence-page').getByTestId('shift-now').first()
+    await highlight(body)
     await expect(page.getByTestId('selection-ask')).toBeVisible()
   })
   await scene('ask-pinned', async () => {

@@ -99,9 +99,6 @@
     "J1",
     "S1",
     "S3",
-    "FW1",
-    "FW2",
-    "FW4",
     "FS1",
     "FS2",
     "FS3",
@@ -156,7 +153,6 @@
     "C2",
     "R5",
     "R6",
-    "FW3",
     "FS7",
     "FC4",
     "FC5"
@@ -698,9 +694,6 @@
     "J1",
     "S1",
     "S3",
-    "FW1",
-    "FW2",
-    "FW4",
     "FS1",
     "FS2",
     "FS3",
@@ -746,9 +739,6 @@
     "J1",
     "S1",
     "S3",
-    "FW1",
-    "FW2",
-    "FW4",
     "FS1",
     "FS2",
     "FS3",
@@ -794,9 +784,6 @@
     "J1",
     "S1",
     "S3",
-    "FW1",
-    "FW2",
-    "FW4",
     "FS1",
     "FS2",
     "FS3",
@@ -845,7 +832,6 @@
     "C2",
     "R5",
     "R6",
-    "FW3",
     "FS7",
     "FC4",
     "FC5"
@@ -891,7 +877,6 @@
     "C2",
     "R5",
     "R6",
-    "FW3",
     "FS7",
     "FC4",
     "FC5"
@@ -1539,33 +1524,6 @@
    "refs": [],
    "decisions": []
   },
-  "FW1": {
-   "kind": "waits",
-   "title": "Open the orders page: 0.0 s",
-   "before": null,
-   "after": "the list",
-   "why": null,
-   "refs": [],
-   "decisions": []
-  },
-  "FW2": {
-   "kind": "waits",
-   "title": "Type a search: 0.0 s",
-   "before": null,
-   "after": "the typed word",
-   "why": null,
-   "refs": [],
-   "decisions": []
-  },
-  "FW4": {
-   "kind": "waits",
-   "title": "Run the search: 3.4 s",
-   "before": null,
-   "after": "a spinner, then the results",
-   "why": null,
-   "refs": [],
-   "decisions": []
-  },
   "FS1": {
    "kind": "states",
    "title": "default on Orders page",
@@ -1649,15 +1607,6 @@
    "refs": [
     "src/orders/search.js:84"
    ],
-   "decisions": []
-  },
-  "FW3": {
-   "kind": "waits",
-   "title": "Open page 2: 0.0 s",
-   "before": null,
-   "after": "the next ten",
-   "why": null,
-   "refs": [],
    "decisions": []
   },
   "FS7": {

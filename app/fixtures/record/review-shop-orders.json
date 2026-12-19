@@ -522,114 +522,6 @@
    "uid": "review-shop-orders/R9"
   },
   {
-   "id": "FW1",
-   "question": "feels",
-   "statement": "Open the orders page: 0.0 s",
-   "before": null,
-   "after": "the list",
-   "change": null,
-   "source": "walkthrough",
-   "section": "feel",
-   "origin": "built",
-   "anchor": null,
-   "kind": "waits",
-   "criteria": [],
-   "shows": [],
-   "facets": [],
-   "context": false,
-   "short": null,
-   "status": "proven",
-   "decisions": [],
-   "evidence": [
-    "test:T1",
-    "codex:feel"
-   ],
-   "why_not": null,
-   "why_not_refs": [],
-   "uid": "review-shop-orders/FW1"
-  },
-  {
-   "id": "FW2",
-   "question": "feels",
-   "statement": "Type a search: 0.0 s",
-   "before": null,
-   "after": "the typed word",
-   "change": null,
-   "source": "walkthrough",
-   "section": "feel",
-   "origin": "built",
-   "anchor": null,
-   "kind": "waits",
-   "criteria": [],
-   "shows": [],
-   "facets": [],
-   "context": false,
-   "short": null,
-   "status": "proven",
-   "decisions": [],
-   "evidence": [
-    "test:T1",
-    "codex:feel"
-   ],
-   "why_not": null,
-   "why_not_refs": [],
-   "uid": "review-shop-orders/FW2"
-  },
-  {
-   "id": "FW3",
-   "question": "feels",
-   "statement": "Open page 2: 0.0 s",
-   "before": null,
-   "after": "the next ten",
-   "change": null,
-   "source": "walkthrough",
-   "section": "feel",
-   "origin": "built",
-   "anchor": null,
-   "kind": "waits",
-   "criteria": [],
-   "shows": [],
-   "facets": [],
-   "context": false,
-   "short": null,
-   "status": "proven",
-   "decisions": [],
-   "evidence": [
-    "test:T2",
-    "codex:feel"
-   ],
-   "why_not": null,
-   "why_not_refs": [],
-   "uid": "review-shop-orders/FW3"
-  },
-  {
-   "id": "FW4",
-   "question": "feels",
-   "statement": "Run the search: 3.4 s",
-   "before": null,
-   "after": "a spinner, then the results",
-   "change": null,
-   "source": "walkthrough",
-   "section": "feel",
-   "origin": "built",
-   "anchor": null,
-   "kind": "waits",
-   "criteria": [],
-   "shows": [],
-   "facets": [],
-   "context": false,
-   "short": null,
-   "status": "proven",
-   "decisions": [],
-   "evidence": [
-    "test:T1",
-    "codex:feel"
-   ],
-   "why_not": null,
-   "why_not_refs": [],
-   "uid": "review-shop-orders/FW4"
-  },
-  {
    "id": "FS1",
    "question": "feels",
    "statement": "default on Orders page",
@@ -1269,6 +1161,9 @@
     "J1"
    ],
    "precedent": "the orders list without a search",
+   "code": [
+    "src/orders/search.js:86-96"
+   ],
    "conflicts": [],
    "conflict_details": [],
    "sources": [
@@ -1278,31 +1173,17 @@
    "supersedes": null,
    "superseded_by": null,
    "kind": "build",
+   "role": "fault",
+   "chosen_by": "author",
    "status": "current",
    "settles": null,
-   "expect": [
-    {
-     "id": "E1",
-     "what": "A shopper searches their orders and pages through the results",
-     "via": "test",
-     "from": "J1",
-     "state": "followed",
-     "refs": [
-      "test:T1",
-      "test:T2",
-      "obs:1"
-     ]
-    }
-   ],
+   "expect": [],
    "followed": {
-    "state": "followed",
-    "why": "Seen in the test “Search finds orders by a word in their note” (and 2 more).",
-    "refs": [
-     "test:T1",
-     "test:T2",
-     "obs:1"
-    ],
-    "checked_at": "2026-12-10T11:30:00"
+    "state": null,
+    "refs": [],
+    "checked_at": null,
+    "basis": null,
+    "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
    },
    "uid": "review-shop-orders/walkthrough:DC1"
   },
@@ -1329,6 +1210,9 @@
     "J1"
    ],
    "precedent": "the orders list without a search",
+   "code": [
+    "src/orders/search.js:84"
+   ],
    "conflicts": [],
    "conflict_details": [],
    "sources": [
@@ -1338,31 +1222,17 @@
    "supersedes": null,
    "superseded_by": null,
    "kind": "build",
+   "role": "choice",
+   "chosen_by": "author",
    "status": "current",
    "settles": null,
-   "expect": [
-    {
-     "id": "E1",
-     "what": "A shopper searches their orders and pages through the results",
-     "via": "test",
-     "from": "J1",
-     "state": "followed",
-     "refs": [
-      "test:T1",
-      "test:T2",
-      "obs:1"
-     ]
-    }
-   ],
+   "expect": [],
    "followed": {
-    "state": "followed",
-    "why": "Seen in the test “Search finds orders by a word in their note” (and 2 more).",
-    "refs": [
-     "test:T1",
-     "test:T2",
-     "obs:1"
-    ],
-    "checked_at": "2026-12-10T11:30:00"
+    "state": null,
+    "refs": [],
+    "checked_at": null,
+    "basis": null,
+    "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
    },
    "uid": "review-shop-orders/walkthrough:DC2"
   },
@@ -1389,6 +1259,9 @@
     "J2"
    ],
    "precedent": "**new pattern**",
+   "code": [
+    "src/orders/search.js:40-52"
+   ],
    "conflicts": [],
    "conflict_details": [],
    "sources": [
@@ -1398,27 +1271,17 @@
    "supersedes": null,
    "superseded_by": null,
    "kind": "build",
+   "role": "choice",
+   "chosen_by": "author",
    "status": "current",
    "settles": null,
-   "expect": [
-    {
-     "id": "E1",
-     "what": "A shopper who searches for a percent sign or an underscore gets only the orders whose note has that sign",
-     "via": "test",
-     "from": "J2",
-     "state": "unchecked",
-     "refs": [
-      "test:H1"
-     ]
-    }
-   ],
+   "expect": [],
    "followed": {
-    "state": "unchecked",
-    "why": "The test “Search works signed in with a real shopper's account” couldn’t show it: needs a real account's login.",
-    "refs": [
-     "test:H1"
-    ],
-    "checked_at": "2026-12-10T11:00:00"
+    "state": null,
+    "refs": [],
+    "checked_at": null,
+    "basis": null,
+    "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
    },
    "uid": "review-shop-orders/walkthrough:DC3"
   },
@@ -1445,6 +1308,9 @@
     "J1"
    ],
    "precedent": "the order details page's note",
+   "code": [
+    "src/orders/Heading.jsx:12"
+   ],
    "conflicts": [],
    "conflict_details": [],
    "sources": [
@@ -1454,31 +1320,17 @@
    "supersedes": null,
    "superseded_by": null,
    "kind": "build",
+   "role": "choice",
+   "chosen_by": "author",
    "status": "current",
    "settles": null,
-   "expect": [
-    {
-     "id": "E1",
-     "what": "A shopper searches their orders and pages through the results",
-     "via": "test",
-     "from": "J1",
-     "state": "followed",
-     "refs": [
-      "test:T1",
-      "test:T2",
-      "obs:1"
-     ]
-    }
-   ],
+   "expect": [],
    "followed": {
-    "state": "followed",
-    "why": "Seen in the test “Search finds orders by a word in their note” (and 2 more).",
-    "refs": [
-     "test:T1",
-     "test:T2",
-     "obs:1"
-    ],
-    "checked_at": "2026-12-10T11:30:00"
+    "state": null,
+    "refs": [],
+    "checked_at": null,
+    "basis": null,
+    "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
    },
    "uid": "review-shop-orders/walkthrough:DC4"
   },
@@ -1505,6 +1357,9 @@
     "J1"
    ],
    "precedent": "the orders list without a search",
+   "code": [
+    "src/orders/OrdersPage.jsx:61-90"
+   ],
    "conflicts": [],
    "conflict_details": [],
    "sources": [
@@ -1514,31 +1369,17 @@
    "supersedes": null,
    "superseded_by": null,
    "kind": "build",
+   "role": "choice",
+   "chosen_by": "author",
    "status": "current",
    "settles": null,
-   "expect": [
-    {
-     "id": "E1",
-     "what": "A shopper searches their orders and pages through the results",
-     "via": "test",
-     "from": "J1",
-     "state": "followed",
-     "refs": [
-      "test:T1",
-      "test:T2",
-      "obs:1"
-     ]
-    }
-   ],
+   "expect": [],
    "followed": {
-    "state": "followed",
-    "why": "Seen in the test “Search finds orders by a word in their note” (and 2 more).",
-    "refs": [
-     "test:T1",
-     "test:T2",
-     "obs:1"
-    ],
-    "checked_at": "2026-12-10T11:30:00"
+    "state": null,
+    "refs": [],
+    "checked_at": null,
+    "basis": null,
+    "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
    },
    "uid": "review-shop-orders/walkthrough:DC5"
   },
@@ -1565,6 +1406,9 @@
     "J1"
    ],
    "precedent": "**exception to the pattern**: the order details route uses the session",
+   "code": [
+    "src/api/orders.js:28-31"
+   ],
    "conflicts": [],
    "conflict_details": [],
    "sources": [
@@ -1574,31 +1418,17 @@
    "supersedes": null,
    "superseded_by": null,
    "kind": "build",
+   "role": "fault",
+   "chosen_by": "author",
    "status": "current",
    "settles": null,
-   "expect": [
-    {
-     "id": "E1",
-     "what": "A shopper searches their orders and pages through the results",
-     "via": "test",
-     "from": "J1",
-     "state": "followed",
-     "refs": [
-      "test:T1",
-      "test:T2",
-      "obs:1"
-     ]
-    }
-   ],
+   "expect": [],
    "followed": {
-    "state": "followed",
-    "why": "Seen in the test “Search finds orders by a word in their note” (and 2 more).",
-    "refs": [
-     "test:T1",
-     "test:T2",
-     "obs:1"
-    ],
-    "checked_at": "2026-12-10T11:30:00"
+    "state": null,
+    "refs": [],
+    "checked_at": null,
+    "basis": null,
+    "why": "Nothing you could see shows whether this is followed: it is about how the code is built."
    },
    "uid": "review-shop-orders/walkthrough:DC6"
   }
@@ -1614,9 +1444,6 @@
     "J1",
     "S1",
     "S3",
-    "FW1",
-    "FW2",
-    "FW4",
     "FS1",
     "FS2",
     "FS3",
@@ -1669,7 +1496,6 @@
     "C2",
     "R5",
     "R6",
-    "FW3",
     "FS7",
     "FC4",
     "FC5"
@@ -2065,10 +1891,6 @@
    "fresh": true,
    "id": "codex:feel",
    "proves": [
-    "FW1",
-    "FW2",
-    "FW3",
-    "FW4",
     "FS1",
     "FS2",
     "FS3",
@@ -2162,16 +1984,21 @@
  "summary": {
   "decisions": 6,
   "open": 0,
-  "behaviours": 38,
-  "proven": 24,
+  "behaviours": 34,
+  "proven": 20,
   "stale": 0,
   "threatened": 9,
   "conflicts": 0,
   "decisions_followed": {
    "not_followed": 0,
-   "unchecked": 1,
+   "unchecked": 0,
    "stale": 0,
-   "followed": 5
+   "followed": 0
+  },
+  "attention": {
+   "look": 0,
+   "rest": 4,
+   "unseen": 0
   }
  },
  "choices": {
@@ -2191,5 +2018,49 @@
    "raise:RP4": {}
   },
   "orphans": []
+ },
+ "attention": {
+  "v": 1,
+  "needs": [
+   "raise:RP3"
+  ],
+  "look": [],
+  "rest": {
+   "count": 4,
+   "ids": [
+    "walkthrough:DC2",
+    "walkthrough:DC3",
+    "walkthrough:DC4",
+    "walkthrough:DC5"
+   ],
+   "unseen": 0
+  },
+  "notes": [],
+  "faults": [
+   {
+    "id": "walkthrough:DC1",
+    "fault_of": "TEST-2@3a4b5c"
+   },
+   {
+    "id": "walkthrough:DC6",
+    "fault_of": "SEC-1@9f8e7d"
+   }
+  ],
+  "off_page": [
+   {
+    "key": "fault:R9",
+    "item": "R9",
+    "title": "A search of one letter loads every order before it shows any",
+    "detail": null,
+    "refs": [
+     "src/orders/OrdersPage.jsx:30"
+    ],
+    "fault_of": "raise:RP3"
+   }
+  ],
+  "from": {
+   "verdicts": null,
+   "pairs": null
+  }
  }
 }

@@ -1,48 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { gatherLabel, gathers, NO_APP, offersShow, PROOF_LABEL, proofKind, seenWords, showLine, showRun, showWhy } from '@shared/showit'
-import type { RecEvidence } from '@shared/record'
-
-const ev = (id: string, kind: RecEvidence['kind'], result: RecEvidence['result'] = 'holds', more: Partial<RecEvidence> = {}): RecEvidence => ({
-  id, kind, title: id, proves: ['R6'], result, observed: '', media: [], at: null, fresh: true, scenario: kind === 'scenario' ? id.replace('test:', '') : null, url: null, card: null, ...more
-})
-
-describe('how a behaviour is known', () => {
-  it('says a behaviour only read in the code is checked in the code, not proven', () => {
-    // Not proven (shared/record.ts evidenceState): only what was seen running proves.
-    expect(proofKind('unproven', [ev('codex:rules', 'codex')])).toBe('code')
-    expect(proofKind('unproven', [ev('codex:surface', 'codex'), ev('contract:C1', 'contract'), ev('ci:unit', 'ci')])).toBe('code')
-    // A reading that is out of date, or not confirmed, is not found in the code either.
-    expect(proofKind('unproven', [ev('codex:rules', 'codex', 'holds', { fresh: false })])).toBe('unproven')
-    expect(proofKind('unproven', [ev('codex:rules', 'codex', 'unsure')])).toBe('unproven')
-    expect(PROOF_LABEL.code).toBe('Found in the code')
-  })
-
-  it('says shown working only when a test ran it with something to watch, or you saw it', () => {
-    const video = ev('test:H1', 'scenario', 'holds', { media: [{ kind: 'video', path: 'test-videos/H1.webm' }] })
-    expect(proofKind('proven', [ev('codex:rules', 'codex'), video])).toBe('shown')
-    expect(proofKind('proven', [ev('obs:1', 'observation')])).toBe('shown')
-    // A test that passed with nothing to watch (a suite test) is tested, not shown.
-    expect(proofKind('proven', [ev('codex:rules', 'codex'), ev('test:X2', 'scenario')])).toBe('tested')
-    // An out of date video makes it out of date, not found in the code.
-    expect(proofKind('stale', [ev('codex:rules', 'codex'), { ...video, fresh: false }])).toBe('stale')
-    expect(PROOF_LABEL.shown).toBe('Shown working')
-  })
-
-  it('keeps the other states as they are', () => {
-    expect(proofKind('fails', [ev('codex:rules', 'codex'), ev('test:T4', 'scenario', 'fails')])).toBe('fails')
-    expect(proofKind('stale', [])).toBe('stale')
-    expect(proofKind('unproven', [])).toBe('unproven')
-  })
-
-  it('offers Show it working on a review for every row not shown yet, and on a build card only where the code alone says so', () => {
-    expect(['shown', 'tested', 'code', 'stale', 'fails', 'unproven'].filter((k) => offersShow('review', k as never))).toEqual(['tested', 'code', 'stale', 'fails', 'unproven'])
-    expect(['shown', 'tested', 'code', 'stale', 'fails', 'unproven'].filter((k) => offersShow('build', k as never))).toEqual(['code'])
-    expect(['shown', 'tested', 'code', 'stale', 'fails', 'unproven'].filter((k) => gathers('review', k as never))).toEqual(['code', 'unproven'])
-    expect(['shown', 'tested', 'code', 'stale', 'fails', 'unproven'].filter((k) => gathers('build', k as never))).toEqual(['code'])
-    expect(gatherLabel(12)).toBe('Gather evidence for 12 behaviours')
-    expect(gatherLabel(1)).toBe('Gather evidence for 1 behaviour')
-  })
-})
+import { NO_APP,      showRun, showWhy } from '@shared/showit'
 
 describe('the run going on', () => {
   const scenariosOf = (id: string) => ({ R6: ['H1'], J1: ['H2'], S2: ['T1'] })[id] ?? []
@@ -51,14 +8,8 @@ describe('the run going on', () => {
     // Clicked, before the engine reports it.
     const mine = showRun(null, { ids: ['R6'], clicked: 'R6' }, scenariosOf)
     expect(mine).toEqual({ behaviours: ['R6'], clicked: 'R6', writing: true, done: 0 })
-    expect(showLine(mine)).toBeNull()
-    // Gather evidence: writing the tests, then showing them one by one.
-    const writing = showRun({ only: [], progress: {}, show: ['R6', 'J1', 'S2'] }, { ids: ['R6', 'J1', 'S2'], clicked: null }, scenariosOf)
-    expect(showLine(writing)).toBe('Writing a test for each of 3 behaviours…')
     const going = showRun({ only: ['H1', 'H2', 'T1'], progress: { H1: 'pass', H2: 'running' }, show: ['R6', 'J1', 'S2'] }, null, scenariosOf)
     expect(going).toMatchObject({ clicked: null, writing: false, done: 1 })
-    expect(showLine(going)).toBe('Showing 2 of 3…')
-    expect(showLine(showRun({ only: ['H1', 'H2', 'T1'], progress: { H1: 'pass', H2: 'fail', T1: 'pass' }, show: ['R6', 'J1', 'S2'] }, null, scenariosOf))).toBe('Showing 3 of 3…')
     // A test pass that is not showing anything is not a show run.
     expect(showRun({ only: ['T1'], progress: {} }, null, scenariosOf)).toBeNull()
   })
@@ -73,31 +24,3 @@ describe('why Flow could not', () => {
   })
 })
 
-describe('what a test saw', () => {
-  it('keeps plain words, and puts markup, URLs and test accounts behind Details with the checks said instead', () => {
-    expect(seenWords('as expected, with “Page 3 of 3” and no Older on page 3', 'holds')).toEqual({ plain: 'as expected, with “Page 3 of 3” and no Older on page 3', raw: null })
-    const raw = '<h1>Results for "<img src=x onerror=alert(1)>"</h1> is sent raw'
-    expect(seenWords(raw, 'fails', [{ what: 'the heading escapes the term', result: 'fail' }, { what: 'the search box escapes the term', result: 'pass' }]))
-      .toEqual({ plain: 'Didn’t hold: the heading escapes the term. Held: the search box escapes the term.', raw })
-    expect(seenWords(raw, 'fails')).toEqual({ plain: 'It didn’t do what was expected.', raw })
-    expect(seenWords('A: A06 shared (match in the body only); B: B secret list', 'holds')).toEqual({ plain: null, raw: 'A: A06 shared (match in the body only); B: B secret list' })
-    expect(seenWords('/notes/search?q=a%2Bb%20%26%20c&page=1 (Newer on page 2)', 'holds').raw).toBeTruthy()
-    expect(seenWords('4 passed, 0 failed, 0 skipped', 'holds').plain).toBe('4 passed, 0 failed, 0 skipped')
-    // A bare route named in a sentence still reads as words.
-    expect(seenWords('the error under the field; no /api/ request', 'holds').raw).toBeNull()
-    expect(seenWords('', 'holds')).toEqual({ plain: null, raw: null })
-  })
-
-  it('leads with what the test pass said in plain words, and keeps its shorthand under Details', () => {
-    const terse = '2 fetches over six runner ticks, next run now+1h; all pass'
-    const plain = 'The sync fetched new orders twice in six runs and set its next run for an hour later.'
-    expect(seenWords(terse, 'holds', null, plain)).toEqual({ plain, raw: terse })
-    expect(seenWords(plain, 'holds', null, plain)).toEqual({ plain, raw: null })
-    // Without plain words of its own, its named checks say it, when they read as words.
-    expect(seenWords(terse, 'holds', [{ what: 'the sync fetches new orders on each run', result: 'pass' }, { what: 'retried within min(10s, interval)', result: 'pass' }]))
-      .toEqual({ plain: 'Held: the sync fetches new orders on each run.', raw: terse })
-    // Shorthand with nothing plainer is still what the test saw: shown as it is.
-    expect(seenWords(terse, 'holds')).toEqual({ plain: terse, raw: null })
-    expect(seenWords('the list loads in 2.4 s', 'holds')).toEqual({ plain: 'the list loads in 2.4 s', raw: null })
-  })
-})

@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { openStep } from '../helpers/step.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = process.env.FLOW_APP_UX_SHOTS || join(root, 'docs', 'ux')
@@ -26,8 +27,7 @@ async function launch() {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
-    // The person's step as the old Behaviour view shows it, which a record from before 0.5.0 still gets.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
       FLOW_APP_DEMO_SPEED: '1', FLOW_APP_DEMO_STEP: 'members-csv', FLOW_APP_DEMO_AUTOSETUP: 'members-csv' } as Record<string, string>
   })
   page = await app.firstWindow()
@@ -59,20 +59,8 @@ async function shot(name: string) {
 }
 
 const item = (id: string) => page.getByTestId('your-step-item').and(page.locator(`[data-id="${id}"]`))
-const row = (id: string) => page.getByTestId('test-row').and(page.locator(`[data-id="${id}"]`))
-
-/** "All N tests Flow ran", at the end of Behaviour, opened (it opens by itself when a test failed). */
-async function openTests() {
-  const fold = page.getByTestId('tests-fold')
-  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('tests-fold-toggle').click()
-  await expect(fold).toHaveAttribute('data-open', '')
-}
-
-/** And closed again, as the tab first showed it. */
-async function closeTests() {
-  const fold = page.getByTestId('tests-fold')
-  if ((await fold.getAttribute('data-open')) !== null) await fold.getByTestId('tests-fold-toggle').click()
-}
+// A test's line among what was seen working on the evidence page: there once it no longer waits.
+const seenWorking = (id: string) => page.locator(`[data-testid="seen-grid"] [data-key="scenario:${id}"]`)
 
 async function openCard() {
   await page.getByTestId('nav-build').click()
@@ -83,11 +71,11 @@ async function openCard() {
 
 test('after its pass, Flow sets a test it can build for up by itself, says so on Your step, and can be stopped', async () => {
   await openCard()
+  await openStep(page, 'T2')
   // T2 waits on a slot reset, which Flow can do but never does unasked: Let Flow do it runs it, so only T1 is left.
   await item('T2').getByTestId('your-step-unblock').click()
-  await openTests()
-  await expect(row('T2')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
-  await closeTests()
+  await expect(seenWorking('T2')).toBeVisible({ timeout: 15_000 })
+  await openStep(page, 'T1')
   const self = item('T1').getByTestId('your-step-self-setup')
   // It plans first, then goes ahead with no go ahead: its plan needs nothing from the person.
   await expect(self).toHaveAttribute('data-state', 'setting-up', { timeout: 30_000 })
@@ -105,7 +93,7 @@ test('after its pass, Flow sets a test it can build for up by itself, says so on
   const tile = page.getByTestId('tile').filter({ hasText: 'Export members as CSV' })
   await expect(tile.getByTestId('tile-running')).toBeVisible({ timeout: 10_000 })
   await tile.locator('.tile-title').click()
-  await page.getByTestId('tab-behaviour').click()
+  await openStep(page, 'T1')
   await expect(self).toHaveAttribute('data-state', 'setting-up')
   await item('T1').scrollIntoViewIfNeeded()
   await shot('working')
@@ -125,6 +113,7 @@ test('after its pass, Flow sets a test it can build for up by itself, says so on
 })
 
 test('its chat shows Flow’s own turns, and Go ahead still sets it up and tests it again', async () => {
+  await openStep(page, 'T1')
   await item('T1').getByTestId('your-step-setup').click()
   const chat = page.getByTestId('inline-ask')
   await expect(chat).toHaveAttribute('data-thread', 'step:T1')
@@ -139,8 +128,7 @@ test('its chat shows Flow’s own turns, and Go ahead still sets it up and tests
   await expect(chat).toContainText('Tested it again: it passed.', { timeout: 30_000 })
   await page.getByTestId('inline-close').click()
   await expect(page.getByTestId('your-step')).toHaveCount(0, { timeout: 15_000 })
-  await openTests()
-  await expect(row('T1')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
+  await expect(seenWorking('T1')).toBeVisible({ timeout: 15_000 })
 })
 
 test('Settings has the switch that turns it off', async () => {
@@ -167,16 +155,15 @@ test('left to finish, Flow stops once it is set up: the step says so and offers 
   rmSync(userData, { recursive: true, force: true })
   await launch()
   await openCard()
+  await openStep(page, 'T1')
   const self = item('T1').getByTestId('your-step-self-setup')
   await expect(self).toHaveAttribute('data-state', 'set-up', { timeout: 45_000 })
   await expect(self.getByTestId('your-step-self-setup-line')).toHaveText('Flow set up a stand-in inbox beside this change’s copy of the app. Test again to check it.')
   const again = self.getByTestId('your-step-self-setup-retest')
   await expect(again).toHaveText('Test again')
   // Flow did not test it again by itself: the test still waits on its step, and no run is going on.
-  await openTests()
-  await expect(row('T1')).toHaveAttribute('data-result', 'needs-you')
-  await expect(page.getByTestId('tests-running')).toHaveCount(0)
-  await closeTests()
+  await expect(seenWorking('T1')).toHaveCount(0)
+  await expect(page.getByTestId('retesting')).toHaveCount(0)
   await expect(page.getByTestId('next-says')).toHaveText('Flow needs you to finish 2 tests.')
   await expect(item('T1')).not.toContainText(/by itself and tested|testing it again|Testing it again/)
   await item('T1').scrollIntoViewIfNeeded()
@@ -190,7 +177,6 @@ test('left to finish, Flow stops once it is set up: the step says so and offers 
   await page.getByTestId('inline-close').click()
   // The person's click runs it, and the step is gone once it passes.
   await again.click()
-  await openTests()
-  await expect(row('T1')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
+  await expect(seenWorking('T1')).toBeVisible({ timeout: 15_000 })
   await expect(item('T1')).toHaveCount(0)
 })

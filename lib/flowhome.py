@@ -15,7 +15,7 @@ from pathlib import Path
 # Only what a task's pages read; the rest of a task folder (state, logs, prompts) stays private. A terminal recording
 # (`flow rec`, test-casts/*.cast) had its credentials hidden as it was written.
 PAGE_SUFFIXES = {".html", ".md", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".cast"}
-PAGE_NAMES = ("walkthrough.html", "test-report.html")
+PAGE_NAMES = ("test-report.html",)
 BASE_CHECKOUT = "base-checkout"
 
 

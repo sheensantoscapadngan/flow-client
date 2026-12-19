@@ -3,7 +3,7 @@
 // from the end of Evidence (2026-12-14). A link to a chapter anywhere in the walkthrough opens How it's built
 // here, with this row and that chapter open (askChapter).
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { behaviourModel, checkRows, type Walkthrough } from '../../../../shared/behaviour'
+import { checkRows, type Walkthrough } from '../../../../shared/behaviour'
 import { InChapter } from './context'
 import { Fold, Md } from './Md'
 import { ShowRow, ShowRows } from './More'
@@ -25,7 +25,7 @@ function useAsked(task: string): string | null {
 }
 
 export function DetailsByArea({ task, w }: { task: string; w: Walkthrough | null }) {
-  const chapters = useMemo(() => (w ? behaviourModel(w, null).w.chapters : []), [w])
+  const chapters = w?.chapters ?? []
   const unchecked = useMemo(() => (w ? checkRows(w).some((r) => r.check) : false), [w])
   const want = useAsked(task)
   // The row opens for a chapter asked for; `round` remounts it open when one is asked for while it shows.

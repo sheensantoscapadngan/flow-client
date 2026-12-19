@@ -1,0 +1,103 @@
+{
+  "title": "Fix average",
+  "url": "https://github.com/acme/app/pull/7",
+  "generated": "2026-12-12 00:28",
+  "sections": [
+    {
+      "id": "surface",
+      "title": "Contract: what users and clients touch",
+      "md": "### About surface\n\nThe surface section.\n",
+      "raw": "### About surface\n\nThe surface section.\n",
+      "check": {
+        "claims": 3,
+        "flagged": 0,
+        "unconfirmed": 0,
+        "disputed": 0
+      }
+    },
+    {
+      "id": "flows",
+      "title": "Under the hood",
+      "md": "### About flows\n\nThe flows section.\n",
+      "raw": "### About flows\n\nThe flows section.\n",
+      "check": {
+        "claims": 3,
+        "flagged": 0,
+        "unconfirmed": 0,
+        "disputed": 0
+      }
+    },
+    {
+      "id": "risk",
+      "title": "Risks",
+      "md": "### About risk\n\nThe risk section.\n",
+      "raw": "### About risk\n\nThe risk section.\n",
+      "check": {
+        "claims": 3,
+        "flagged": 0,
+        "unconfirmed": 0,
+        "disputed": 0
+      }
+    },
+    {
+      "id": "raise",
+      "title": "Worth raising",
+      "md": "### About raise\n\nThe raise section.\n",
+      "raw": "### About raise\n\nThe raise section.\n",
+      "check": {
+        "claims": 3,
+        "flagged": 0,
+        "unconfirmed": 0,
+        "disputed": 0
+      }
+    }
+  ],
+  "chapters": [
+    {
+      "id": "G1",
+      "title": "The change",
+      "files": [
+        "calc.js"
+      ],
+      "raw": "Chapter G1 explains `calc.js:1`, now with the fix.\n\nA claim kept for the reader (not confirmed in the code).\n",
+      "md": "Chapter G1 explains `calc.js:1`, now with the fix.\n\n![What to notice.](test-shots/T1-1-end.png)\n\nA claim kept for the reader (not confirmed in the code).\n",
+      "check": {
+        "claims": 3,
+        "flagged": 1,
+        "unconfirmed": 1,
+        "disputed": 0
+      }
+    }
+  ],
+  "tests": [
+    {
+      "id": "T1",
+      "name": "average",
+      "result": "pass",
+      "via": "ui",
+      "did": "opened the average page",
+      "expected": "the average",
+      "actual": "the average",
+      "screenshots": [
+        "test-shots/T1-1-end.png"
+      ],
+      "video": "test-videos/T1.webm"
+    },
+    {
+      "id": "T2",
+      "name": "empty",
+      "result": "pass",
+      "note": "returned 0",
+      "file": "calc.js",
+      "line": 2,
+      "screenshots": [],
+      "video": null
+    }
+  ],
+  "files": [
+    "calc.js"
+  ],
+  "linkBase": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/",
+  "localBase": null,
+  "linkBases": {}
+}

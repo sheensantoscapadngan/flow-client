@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { activityLine, actionAge, ago, clock, commandWords, insideList, latestAction, progressLine, recentActions, stallLine, tellsActivity, toActivity, toWorking, whenWords } from '../../src/shared/progress'
 import { GAVE_UP_MS, STILL_MS, startingPhase, startingWords } from '../../src/shared/starting'
 import { runGoing, withItemNames } from '../../src/shared/running'
-import { proofRun, runLine, thisPass } from '../../src/shared/autoprove'
+import {   thisPass } from '../../src/shared/autoprove'
 import { besideWork, draftWork } from '../../src/shared/review'
 
 const NOW = Date.UTC(2026, 11, 18, 10, 0, 0)
@@ -189,15 +189,6 @@ describe('a pass that is still setting up has nothing done', () => {
     // An older engine, or no pass under a command's progress: the file's, as before.
     expect(thisPass(file, null)).toEqual(file)
     expect(thisPass(file, raw({ state: 'done', detail: { unit: 'scenarios', now: 'setup', items: [] } }))).toEqual(file)
-  })
-
-  it('so the Behaviour line says 0 of 4 done while it sets up, and counts as results come in', () => {
-    const rows = [1, 2, 3, 4].map((n) => ({ id: `b${n}`, scenarios: [`T${n}`] }))
-    const items = (states: string[]) => states.map((state, i) => ({ id: `T${i + 1}`, state }))
-    const setup = proofRun({ only: ['T1', 'T2', 'T3', 'T4'], progress: file }, null, working('setup', items(['waiting', 'waiting', 'waiting', 'waiting'])))
-    expect(runLine(setup, rows)).toBe('Testing 4 behaviours again (0 of 4 done).')
-    const half = proofRun({ only: ['T1', 'T2', 'T3', 'T4'], progress: file }, null, working('trying', items(['pass', 'fail', 'trying', 'waiting'])))
-    expect(runLine(half, rows)).toBe('Testing 4 behaviours again (2 of 4 done).')
   })
 })
 

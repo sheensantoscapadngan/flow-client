@@ -21,8 +21,7 @@ Naming cards builds only theirs.
 - "Export orders as JSON from the command line" (shop-cli-export, FLOW_APP_DEMO_CLI=1): its tests are real terminal
   recordings, made by `flow rec` in scripts/make-demo-casts.py, which writes its fixtures/behaviour/ folder.
 
-The app reads them in src/main/fixtures.ts (demoPage); FLOW_APP_DEMO_OLD_VIEW=1 leaves them out, as a record an engine
-before 0.5.0 made.
+The app reads them in src/main/fixtures.ts (demoPage).
 """
 import json
 import os

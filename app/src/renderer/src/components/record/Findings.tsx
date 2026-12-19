@@ -55,7 +55,7 @@ const answerOf = (m: ChoiceMatches | null, c: ChangeChoice) => {
 export function useFindings(task: string, s: TaskStatus | null | undefined, v: ReviewView | null, record: CardRecord | null): FindingsModel | null {
   const { w } = useWalkthrough(task, 'review', s ?? ({} as TaskStatus), Boolean(s))
   const ended = s ? cardEnded(s) : true
-  const choices = useMemo(() => (w && !ended ? changeChoices(behaviourModel(w, null), 'review') : []), [w, ended])
+  const choices = useMemo(() => (w && !ended ? changeChoices(behaviourModel(w), 'review') : []), [w, ended])
   const matches = useChoiceMatches(task, choices, record)
   const points = s?.discuss?.points
   // The findings the Behaviour page decides on its broken rows: left out here, read by that row's pane.

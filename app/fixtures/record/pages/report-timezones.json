@@ -143,6 +143,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -175,6 +176,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -207,6 +209,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -239,6 +242,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [

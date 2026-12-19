@@ -1,7 +1,7 @@
 // A review card, the same anatomy as a build card (design.md section 24): the PR's title as the heading, a head row
 // (PR, repo, author), the labelled stepper and the Next panel, then the tabs that have something in them.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { codeNotRun, runs, summarize, untestedNoStack } from '../../../shared/logic'
+import { codeNotRun, runs, summarize } from '../../../shared/logic'
 import { commentsFree, defaultReviewTab, drafting, draftsDueKey, prRef, reviewSecondary, reviewTabNow, reviewView, togetherReady, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
 import { REVIEW_STAGES, reviewNextView, reviewStage, steps, type NextNote, type ReviewAct } from '../../../shared/stages'
 import { endOffer } from '../../../shared/done'
@@ -245,7 +245,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   // ⌘F on the review (design.md section 44): every tab's rows and every chat, found and gone to.
   const findInput = useMemo(() => (s ? {
     kind: 'review' as const, s, record,
-    choices: builtRead.w && !cardEnded(s) ? changeChoices(behaviourModel(builtRead.w, null), 'review') : [],
+    choices: builtRead.w && !cardEnded(s) ? changeChoices(behaviourModel(builtRead.w), 'review') : [],
     built: { choices: builtRead.choices, intro: builtRead.flows?.intro, chapters: builtRead.w?.chapters ?? [] }
   } : null), [s, record, builtRead.choices, builtRead.flows, builtRead.w])
   useCardFind({ task: name, input: findInput, chats, open: openView, toChat: (id) => (setTab('conversation'), chats.pick(id)) })
@@ -514,13 +514,9 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       {current === 'read' && (
         <RunGate s={s} kind="review" tab="behaviour">
           <OverviewPanel s={s} v={v} proof={record ? {
-            record, change: { s, kind: 'review' }, session: 'discuss', threads: s.threads, onRecorded: refresh, untested: untestedNoStack(s),
-            onProve: null, retest,
+            record, change: { s, kind: 'review' }, retest,
             // A finding a seen failure shows is decided on its broken row of the Behaviour page, with Findings' choices.
             finding: findings ? (key) => <FindingChoices s={s} v={v} model={findings} findingKey={key} toast={toast} onChanged={refresh} /> : null,
-            // The PR's slot runs its tests the same way; nothing goes to GitHub.
-            tests: { test: s.test, working: s.working, kind: 'review', onRun: retest && !notRun ? runTests : null },
-            onPane: () => pane.layout === 'closed' && pane.cycle(),
             steps: ended ? null : { steps: step.steps, groups: step.groups, at: step.at, onMarked: refresh,
               onWalk: (st) => (setTab('conversation'), setPending({ message: stepMessage(st), nonce: Date.now(), send: false })),
               onRerun: retest ? (ids) => runTests(ids) : null }

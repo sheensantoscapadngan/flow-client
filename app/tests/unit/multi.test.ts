@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { toAppState } from '../../src/shared/browser'
-import { appSlot, appsOf, duplicateAt, finishedAcross, multiSummary, paneTabs, parsePr, relatedProblems, relatedProgress, relatedUrls, repoFields, seamOpensWhere, seamReason, seamSide, seamsOf, spansRepos, tileRepos, toAppTabs, toCardRepos, toSeams, type RepoEntry } from '../../src/shared/multi'
+import { appSlot,  duplicateAt, finishedAcross, multiSummary, paneTabs, parsePr, relatedProblems, relatedProgress, relatedUrls, repoFields, seamOpensWhere, seamReason, seamSide, seamsOf, spansRepos, tileRepos, toAppTabs, toCardRepos, toSeams, type RepoEntry } from '../../src/shared/multi'
 import { toEvidence } from '../../src/shared/record'
 import type { Repo } from '../../src/shared/repos'
 
@@ -166,8 +166,6 @@ describe('where the repositories meet', () => {
   })
 
   it('says which apps a test scenario exercised, in its evidence too', () => {
-    expect(appsOf(['app', 'cli', 'app', 3, ''])).toEqual(['app', 'cli'])
-    expect(appsOf(undefined)).toEqual([])
     expect(toEvidence({ id: 'test:T1', kind: 'test', scenario: 'T1', result: 'holds', apps: ['app', 'dashboard'] })?.apps).toEqual(['app', 'dashboard'])
     expect(toEvidence({ id: 'test:T2', kind: 'test', scenario: 'T2', result: 'holds' })).not.toHaveProperty('apps')
   })

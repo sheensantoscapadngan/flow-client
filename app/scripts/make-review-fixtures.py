@@ -173,7 +173,7 @@ snapshot("8-followup")
 files = os.path.join(OUT, "task")
 os.makedirs(files)
 for name in ("events.jsonl", "findings.md", "triage-notes.md", "review-comments.md", "test-report.md", "test-report.html",
-             "walkthrough.html", "pr-context.md"):
+             "walkthrough.json", "pr-context.md"):
     src = os.path.join(task, name)
     if os.path.exists(src):
         open(os.path.join(files, name), "w").write(scrub(open(src).read()))

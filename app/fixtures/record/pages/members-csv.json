@@ -93,8 +93,7 @@
     "A4",
     "S1",
     "S2",
-    "R5",
-    "FW1"
+    "R5"
    ],
    "findings": [],
    "decisions": [
@@ -142,7 +141,6 @@
    "items": [
     "A2",
     "A5",
-    "FW3",
     "FS3"
    ],
    "findings": [],
@@ -447,6 +445,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -455,8 +454,7 @@
     "A4",
     "S1",
     "S2",
-    "R5",
-    "FW1"
+    "R5"
    ],
    "parts": [],
    "parts_how": null,
@@ -484,6 +482,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -492,8 +491,7 @@
     "A4",
     "S1",
     "S2",
-    "R5",
-    "FW1"
+    "R5"
    ],
    "parts": [],
    "parts_how": null,
@@ -521,6 +519,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -529,8 +528,7 @@
     "A4",
     "S1",
     "S2",
-    "R5",
-    "FW1"
+    "R5"
    ],
    "parts": [],
    "parts_how": null,
@@ -551,6 +549,7 @@
    "expected": null,
    "frames": [],
    "video": null,
+   "base_cast": null,
    "step": {
     "name": "Wait for the file",
     "ms": 3600
@@ -562,8 +561,7 @@
     "A4",
     "S1",
     "S2",
-    "R5",
-    "FW1"
+    "R5"
    ],
    "parts": [],
    "parts_how": null,
@@ -592,12 +590,12 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
     "A2",
     "A5",
-    "FW3",
     "FS3"
    ],
    "parts": [],
@@ -626,12 +624,12 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
     "A2",
     "A5",
-    "FW3",
     "FS3"
    ],
    "parts": [],
@@ -660,12 +658,12 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
     "A2",
     "A5",
-    "FW3",
     "FS3"
    ],
    "parts": [],
@@ -694,6 +692,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -727,6 +726,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -765,6 +765,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -798,6 +799,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -829,6 +831,7 @@
     }
    ],
    "video": null,
+   "base_cast": null,
    "step": null,
    "input": null,
    "items": [
@@ -904,15 +907,6 @@
    ],
    "decisions": []
   },
-  "FW1": {
-   "kind": "waits",
-   "title": "Confirm the export: 0.3 s",
-   "before": null,
-   "after": "the dialog closes and a toast says it is being prepared",
-   "why": null,
-   "refs": [],
-   "decisions": []
-  },
   "A2": {
    "kind": "criterion",
    "title": "A failed export tells the admin and sends nothing.",
@@ -927,15 +921,6 @@
    "title": "Empty, failed and not-allowed each say what happened and what to do.",
    "before": null,
    "after": null,
-   "why": null,
-   "refs": [],
-   "decisions": []
-  },
-  "FW3": {
-   "kind": "waits",
-   "title": "See a failed export: 1.2 s (set up to stand in for the file store being down)",
-   "before": null,
-   "after": "a red banner with Try again",
    "why": null,
    "refs": [],
    "decisions": []

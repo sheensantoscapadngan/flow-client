@@ -5,7 +5,7 @@
 // says so. Each tab has its progress, Next unread (or `n`) and Show unread only; the page counts what is left.
 import { ArrowDown } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type HTMLAttributes, type ReactNode } from 'react'
-import { carryMarks, linkedMarks, meaningAsks, nextUnread, progressLine, readProgress, readState, whatChanged, type MarkChange, type MarkSet, type MeaningAsk, type MeaningMap, type ReadItem, type ReadMarks, type ReadProgress, type ReadSeenMap, type ReadState, type ReadTab } from '../../../../shared/readmarks'
+import { linkedMarks, meaningAsks, nextUnread, progressLine, readProgress, readState, whatChanged, type MarkChange, type MarkSet, type MeaningAsk, type MeaningMap, type ReadItem, type ReadMarks, type ReadProgress, type ReadSeenMap, type ReadState, type ReadTab } from '../../../../shared/readmarks'
 import { couldnt } from '../../../../shared/errors'
 import { flow } from '../../api'
 import { peekFocus, setFocus, watchFocus } from './store'
@@ -76,40 +76,6 @@ function setMark(task: string, item: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'w
   const e = entry(task)
   if (!e.marks) return
   return keepMarks(task, linkedMarks(item, read, e.marks), read)
-}
-
-/** The rows read by a mark carried over from the Evidence tab (readmarks.ts carryMarks), being kept as their own. */
-const carrying = new Map<string, Set<string>>()
-
-/**
- * Keeps, as each row's own, the marks carried over from the Evidence tab before it joined Behaviour (2026-12-18): the
- * row already reads as read (markOf); this makes it so for good, with what it shows now, so a later change to its proof
- * says what changed. Once per row; nothing when there is nothing to carry.
- */
-export function useCarryMarks(task: string, items: ReadItem[]) {
-  const { marks } = useReadMarks(task)
-  useEffect(() => {
-    const busy = carrying.get(task) ?? new Set<string>()
-    carrying.set(task, busy)
-    const due = carryMarks(items, marks).filter((c) => !busy.has(c.key))
-    if (!due.length) return
-    for (const c of due) busy.add(c.key)
-    void carry(task, due)
-  }, [task, items, marks])
-}
-
-/** Keeps carried marks one after another. The rows read as read meanwhile, and still do if the engine refuses
- * (markOf), so nothing on the page changes, and nothing is said when it fails: the next look tries again. */
-async function carry(task: string, due: MarkChange[]) {
-  for (const c of due) {
-    const r = await flow().markRead(task, c.key, c.hash, c.seen).catch(() => null)
-    if (!r?.ok || !r.value) break
-    const e = entry(task)
-    e.marks = r.value.marks
-    e.seen = r.value.seen
-    changed(task)
-  }
-  for (const c of due) carrying.get(task)?.delete(c.key)
 }
 
 /** Changes these marks: each at once on the page, then to the engine one after another, so the last answer holds

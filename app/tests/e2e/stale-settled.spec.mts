@@ -1,8 +1,7 @@
-// A Behaviour row whose proof ran on older code says so in one line ("6 checks ran on older code"), with "Retesting
-// now." while a run tests it again, never a sentence per stale piece; and a decision conflict a newer decision answered
-// is settled: no banner, and the newer decision says what it settled (design.md section 19). Demo data, laid over the
-// demo card as the engine shapes it. Saved to docs/ux/behaviour-older-code-*.png and decision-settled-*.png.
-import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
+// A decision conflict a newer decision answered is settled: no banner, and the newer decision says what it settled
+// (design.md section 19). Demo data, laid over the demo card as the engine shapes it. Saved to
+// docs/ux/decision-settled-*.png.
+import { _electron as electron, expect, test, type ElectronApplication,  type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,8 +19,7 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
-    // Proof on older code on the old Behaviour view's rows, which a record from before 0.5.0 still gets.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
   })
   await app.evaluate(({ shell }) => {
     shell.openExternal = async () => {}
@@ -90,36 +88,7 @@ async function openCard() {
   await expect(page.getByTestId('head-row')).toBeVisible()
 }
 
-async function a7Row(): Promise<Locator> {
-  await page.getByTestId('tab-behaviour').click()
-  const view = page.getByTestId('behaviour')
-  const more = view.getByTestId('what-it-does').getByTestId('show-more')
-  if (await more.isVisible()) await more.click()
-  return view.getByTestId('behaviour-item').filter({ has: page.locator('[data-testid="criterion"][data-behaviour-id="A7"]') })
-}
-
 for (const theme of ['light', 'dark'] as const) {
-  test(`${theme}: a row whose proof ran on older code says it once, and that it is retested now`, async () => {
-    await setTheme(theme)
-    await set({ retest: false, conflict: 'none' })
-    await openCard()
-    const row = await a7Row()
-    const why = row.getByTestId('why-not')
-    await expect(why).toHaveText('6 checks ran on older code.')
-    await expect(why).not.toContainText('is out of date')
-    await set({ retest: true })
-    await page.getByTestId('back').click()
-    await openCard()
-    const again = (await a7Row()).getByTestId('why-not')
-    await expect(again.getByTestId('why-not-retesting')).toHaveText('Retesting now.')
-    await (await a7Row()).screenshot({ path: join(shots, `behaviour-older-code-${theme}.png`), animations: 'disabled' })
-    // Opened, it names each piece once.
-    await (await a7Row()).getByTestId('behaviour-open').click()
-    const chips = again.getByTestId('why-not-ref')
-    await expect(chips).toHaveText(['A second export while one runs is refused', 'Rules'])
-    await set({ retest: false })
-    await page.getByTestId('back').click()
-  })
 
   test(`${theme}: a newer decision that answers a conflict settles it, and says so`, async () => {
     await setTheme(theme)
