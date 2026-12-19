@@ -6292,8 +6292,13 @@ def api_test():
             code3, _ = api_call(base, token, "/api/tasks", host="evil.example:%d" % port)
             check(code == 401 and code2 == 401 and code3 == 403,
                   "the API refuses a request without the token or with a wrong one, and one with another Host")
-            code, data = api_call(base, token, "/api/tasks")
-            card = next((x for x in data.get("tasks", []) if x["name"] == "TEST-50"), {}) if code == 200 else {}
+            # The board never waits on a card's first status (board_never_waits_test): the card comes in once built.
+            for _ in range(100):
+                code, data = api_call(base, token, "/api/tasks")
+                card = next((x for x in data.get("tasks", []) if x["name"] == "TEST-50"), {}) if code == 200 else {}
+                if card.get("progress") and os.path.exists(os.path.join(e.work, "TEST-50", ".pr.json")):
+                    break
+                time.sleep(0.1)
             check(card.get("pr", {}).get("url") is None and json.load(open(os.path.join(e.work, "TEST-50", ".pr.json")))
                   ["pr"] is None, "a branch with no PR says so, and the answer is cached")
             check(card.get("progress", {}).get("total", 0) > 3 and card["progress"]["done"] >= 1
@@ -6361,7 +6366,13 @@ def api_test():
                 if json.loads(e.flow("status", "--json")).get("plan", {}).get("approved"):
                     break
                 time.sleep(0.2)
-            code, snap = api_call(base, token, "/api/tasks/TEST-50")
+            # A read answers at once with the status built last, marked stale while it is built again: the approve
+            # shows once that build is in.
+            for _ in range(100):
+                code, snap = api_call(base, token, "/api/tasks/TEST-50")
+                if snap.get("phase") == "approved" and not snap.get("stale"):
+                    break
+                time.sleep(0.1)
             check(snap.get("phase") == "approved", "the approve the API started took effect")
             code, out = api_call(base, token, "/api/tasks/TEST-50/walkthrough")
             check(code == 404 and out["reason"] == "no_walkthrough", "before a walkthrough is written, there is none")

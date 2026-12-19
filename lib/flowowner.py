@@ -491,12 +491,12 @@ class Owner:
             return None, True
         if force:
             # Asked for after a write (a refresh, a route that changed a record): only a build that starts after this
-            # request may answer it. One already under way read its inputs before the write and would undo it.
+            # request may answer it. One already under way read its inputs before the write: it is waited for (one
+            # build of a card at a time), then the card is built again.
             with c.lock:
                 asked = c.seq
             while True:
-                value, seq = self.api.single_flight(("owner-status-forced", name),
-                                                    lambda: self._build(c, stamp, build, forced=True))
+                value, seq = self.api.single_flight(("owner-status", name), lambda: self._build(c, stamp, build))
                 if seq > asked:
                     return value, False
         if have is None:
@@ -542,18 +542,16 @@ class Owner:
             have = c.status
         return (have[1], have[2]) if have and isinstance(have[1], dict) else (None, None)
 
-    def _build(self, c, stamp, build, forced=False):
-        """(the status built, its seq), kept as the card's status unless a build that started later is kept already.
-        A forced build runs beside the background one and leaves `building_from` to it."""
+    def _build(self, c, stamp, build):
+        """(the status built, its seq), kept as the card's status unless a build that started later is kept already."""
         # The marks first: one made while the stamp is read is then built again after this one.
         with c.lock:
             marks = c.marks
             c.seq += 1
             seq = c.seq
         st = stamp()
-        if not forced:
-            with c.lock:
-                c.building_from = (st, marks)
+        with c.lock:
+            c.building_from = (st, marks)
         value = build()
         with c.lock:
             if c.status is None or c.status[4] < seq:
@@ -581,7 +579,7 @@ class Owner:
                 try:
                     self.api.single_flight(("owner-status", c.name), lambda: self._build(c, stamp, build))
                     with c.lock:
-                        # The newest kept, which a forced build that started later may have put there.
+                        # The newest kept: a build that started later may have finished first.
                         value = c.status[1] if c.status else None
                 except Exception as e:  # noqa: BLE001 - the last status stays; the next read or change tries again
                     print("flow home: %s's status was not built again: %s" % (c.name, e), file=sys.stderr,
