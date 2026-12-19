@@ -19,8 +19,7 @@ test.beforeAll(async () => {
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root], cwd: root,
-    // Find opens a folded row of the old Behaviour view, which a record from before 0.5.0 still gets.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
   })
   page = await app.firstWindow()
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -107,6 +106,8 @@ test('⌘F on a card finds a folded row on another tab and a closed chat, and go
   await field().fill('zzzz nothing')
   await expect(page.getByTestId('find-empty')).toHaveText('Nothing on this card says “zzzz nothing”')
   await page.keyboard.press('Escape')
+  // A test's pane the search opened on Behaviour closes first, then the bar.
+  if (await bar().count()) await page.keyboard.press('Escape')
   await expect(bar()).toHaveCount(0)
   await expect(page.getByTestId('head-row')).toBeVisible()
   expect(await current()).toBeNull()

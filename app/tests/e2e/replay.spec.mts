@@ -1,7 +1,7 @@
 // Replay a test in the app (design.md section 41, "In the app"), on the demo data's replay (src/main/fixtures-replay.ts)
 // moved on by hand (FLOW_APP_DEMO_REPLAY=manual, globalThis.flowDemoReplay), so nothing races a clock: "Export members
-// as CSV" has a recorded browser test (five steps) and one whose recording can't be replayed. Replay sits beside the
-// test's video on its behaviour row and in the list of tests; it opens a tab of its own in the pane with the steps
+// as CSV" has a recorded browser test (five steps) and one whose recording can't be replayed. Replay sits beside what
+// the test captured, where Your step shows it (here a step the test waits on, FLOW_APP_DEMO_STEP); it opens a tab of its own in the pane with the steps
 // beside the page (the demo's stand-in page, main/standin-browser.ts, through the same live view as a real browser),
 // says where it is, and has one control, Pause and take over, after which the page is the person's for good: no Hand
 // back, and Shift+Esc goes to the page. Its endings (played every step, a step it couldn't do, a setup that didn't
@@ -11,6 +11,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { openStep } from '../helpers/step.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -25,9 +26,8 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
-    // Replay beside a test's video on the old Behaviour view's rows and tests list, which a record from before 0.5.0 still gets.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
-      FLOW_APP_DEMO_REPLAY: 'manual', FLOW_APP_BROWSER_ENDPOINT: '' } as Record<string, string>
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
+      FLOW_APP_DEMO_REPLAY: 'manual', FLOW_APP_BROWSER_ENDPOINT: '', FLOW_APP_DEMO_STEP: 'members-csv' } as Record<string, string>
   })
   page = await app.firstWindow()
   page.on('pageerror', (e) => console.log('pageerror:', (e.stack ?? e.message).slice(0, 1500)))
@@ -69,62 +69,39 @@ async function openCard() {
   await page.getByTestId('nav-build').click()
   await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
   await expect(page.getByTestId('head-row')).toBeVisible()
-  await page.getByTestId('tab-behaviour').click()
 }
 
-/** The list of tests on Behaviour, with a test opened to its run. */
+/** A recorded test waiting on the person (FLOW_APP_DEMO_STEP), its Your step opened in its pane on the evidence page,
+ * at its details: Replay is beside what it captured. */
 async function testRow(id: string) {
-  const fold = page.getByTestId('tests-fold')
-  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('tests-fold-toggle').click()
-  const row = fold.locator(`[data-testid=test-row][data-id="${id}"]`)
-  if (!(await row.getByTestId('test-detail').count())) await row.getByTestId('test-row-toggle').click()
-  return row.getByTestId('test-detail')
+  await openStep(page, id)
+  const step = page.getByTestId('your-step-item').and(page.locator(`[data-id="${id}"]`))
+  if (!(await step.getByTestId('your-step-did').count())) await step.getByTestId('your-step-details-toggle').click()
+  return step
 }
 
 /** Starts a replay of the recorded test from the list of tests, and waits for its tab. */
 async function replay() {
   await (await testRow('T1')).getByTestId('replay').click()
+  // The step's pane closes, so the browser pane beside it is in reach.
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('item-pane')).toHaveCount(0)
   await expect(replayTab()).toHaveAttribute('aria-selected', 'true')
 }
 
-/** Closes the replay's tab (it ends the replay, or the person's turn). */
+/** Closes the replay's tab (it ends the replay, or the person's turn); a step's pane over it closes first. */
 async function closeReplay() {
+  if (await page.getByTestId('item-pane').count()) await page.keyboard.press('Escape')
   await replayTab().getByTestId('close-tab').click()
   await expect(replayTab()).toHaveCount(0)
 }
 
-test('Replay beside a recorded test’s video; Can’t replay this test, with why, for a refused one; nothing for one without', async () => {
+test('Replay beside what a recorded test captured, in its step', async () => {
   await openCard()
-  // On the behaviour row its test proves: the test, opened in place under the row.
-  const list = page.getByTestId('what-it-does')
-  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
-  if (await list.locator('[data-testid="proven-fold"][aria-expanded="false"]').count()) await list.getByTestId('proven-fold').click()
-  const row = page.getByTestId('behaviour-item').filter({ has: page.locator('[data-behaviour-id="A1"]') }).first()
-  if ((await row.getAttribute('data-open')) === null) await row.getByTestId('behaviour-open').click()
-  const proof = row.getByTestId('behaviour-proof')
-  // The test shows in full under the first row it proves, as the tab lists them (rows that need the person first), and
-  // by name under the others: on A1 it is either.
-  const also = proof.getByTestId('evidence-also-name').filter({ hasText: NAME })
-  const own = proof.getByTestId('evidence-item').filter({ has: page.getByTestId('evidence-item-toggle').filter({ hasText: NAME }) })
-  await expect(also.or(own).first()).toBeVisible()
-  let t1 = proof.getByTestId('evidence-also-peek')
-  if (await also.count()) {
-    if ((await also.getAttribute('aria-expanded')) === 'false') await also.click()
-  } else {
-    const toggle = own.getByTestId('evidence-item-toggle')
-    if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
-    t1 = own
-  }
-  await expect(t1.getByTestId('evidence-video').first()).toBeVisible()
+  const t1 = await testRow('T1')
+  await expect(t1.getByTestId('shot').first()).toBeVisible()
   await expect(t1.getByTestId('replay')).toHaveText('Replay')
-  // In the list of tests: the recorded one, the refused one (why on hover), and one with no recording.
-  await expect((await testRow('T1')).getByTestId('replay')).toBeVisible()
-  const cant = (await testRow('T2')).getByTestId('replay-cant')
-  await expect(cant).toHaveText('Can’t replay this test')
-  await expect(cant).toHaveAttribute('title', 'Can’t replay this test: it answers a dialog the page opened.')
-  await expect((await testRow('T2')).getByTestId('replay')).toHaveCount(0)
-  await expect((await testRow('T3')).getByTestId('replay')).toHaveCount(0)
-  await expect((await testRow('T3')).getByTestId('replay-cant')).toHaveCount(0)
+  await page.keyboard.press('Escape')
 })
 
 test('Replay opens its own tab: setting up, then each step as it plays, the done ones ticked', async () => {

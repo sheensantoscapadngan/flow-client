@@ -21,8 +21,7 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
-    // Passages in the old Behaviour view's rows and their proof, which a record from before 0.5.0 still gets.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
   })
   await app.evaluate(({ shell }) => {
     shell.openExternal = async () => {}
@@ -259,48 +258,13 @@ for (const theme of ['light', 'dark'] as const) {
   })
 }
 
-/** Opens Behaviour's rows one by one (and its proven rows, and "+N more"; with `lines`, each line of their proof too)
- * until `target` shows. */
-async function openRowsUntil(target: Locator, lines = false) {
-  const closed = page.getByTestId('behaviour').locator(`[data-testid="proven-fold"][aria-expanded="false"], [data-testid="show-more"], [data-testid="behaviour-open"][aria-expanded="false"]${lines ? ', [data-testid="evidence-item-toggle"][aria-expanded="false"]' : ''}`)
-  for (let i = 0; i < 80 && !(await target.first().isVisible()); i++) {
-    if (!(await closed.count())) break
-    await closed.first().click()
-  }
-  await expect(target).toBeVisible()
-}
-
-test('a highlight on a piece of proof asks about that proof, in line', async () => {
-  await setTheme('light')
-  await openCard('Export members as CSV')
-  // The proof is in its behaviour's row on Behaviour (the Evidence tab joined it, 2026-12-18): a row opened, and its
-  // first line of proof opened to what it saw.
-  await page.getByTestId('tab-behaviour').click()
-  const row = page.getByTestId('row-proof').locator('[data-testid=evidence-item][data-open=true]').first()
-  await openRowsUntil(row, true)
-  const id = await row.getAttribute('data-ask-row')
-  await highlight(row.getByTestId('evidence-item-body').locator('span, p, div').filter({ hasText: /\w{3}/ }).last())
-  await expect(page.getByTestId('selection-ask')).toBeVisible()
-  await page.getByTestId('selection-ask').getByRole('button', { name: 'Ask' }).click()
-  await expect(thread()).toHaveAttribute('data-thread', new RegExp(`/${id}$`))
-  await expect(thread().getByRole('button', { name: 'What exactly does this show?' })).toBeVisible()
-  await say('Does this cover an empty file?', 'It shows')
-  for (const theme of ['light', 'dark'] as const) {
-    await setTheme(theme)
-    await shot(`record-ask-proof-${theme}`)
-  }
-  await setTheme('light')
-  await page.keyboard.press('Escape')
-  await expect(row.getByTestId('ask-replies')).toHaveText('1 reply', { timeout: 10_000 })
-})
-
-test('any passage in a row’s proof: highlight, Ask, close, and its marker reopens it with the history', async () => {
+test('any passage on the page: highlight, Ask, close, and its marker reopens it with the history', async () => {
   await setTheme('light')
   await openCard('Export members as CSV')
   await page.getByTestId('tab-behaviour').click()
-  // A line of a row's proof (it was the Evidence tab's), not the behaviour's words, which the next test asks about.
-  const passage = page.getByTestId('prove-stays').first().locator('span').first()
-  await openRowsUntil(passage)
+  // What the change does now, on the evidence page: not its headline, which the next test asks about.
+  const passage = page.getByTestId('shift-now').first()
+  await expect(passage).toBeVisible()
   await highlight(passage)
   // `a` with a highlight asks about it, as the pill does.
   await page.keyboard.press('a')
@@ -323,52 +287,6 @@ test('any passage in a row’s proof: highlight, Ask, close, and its marker reop
   await expect(thread()).toContainText('What does proven mean here?')
   await expect(thread()).toContainText('That passage says what the change does')
   await page.keyboard.press('Escape')
-})
-
-test('a passage on the Behaviour tab: highlight, Ask, close, reopen from its marker', async () => {
-  await setTheme('light')
-  await openCard('Export members as CSV')
-  await page.getByTestId('tab-behaviour').click()
-  await page.getByTestId('behaviour').getByTestId('as-written-toggle').click()
-  const story = page.getByTestId('behaviour').getByTestId('as-written').locator('.bmd p').first()
-  await highlight(story)
-  await page.getByTestId('selection-ask').getByRole('button', { name: 'Ask' }).click()
-  await expect(thread()).toHaveAttribute('data-thread', /^ask:/)
-  await say('Is this what the ticket asked for?', 'That passage says what the change does')
-  await page.keyboard.press('Escape')
-  const marker = page.getByTestId('passage-marker')
-  await expect(marker).toHaveAttribute('aria-label', '1 reply', { timeout: 10_000 })
-  await marker.click()
-  await expect(thread()).toContainText('Is this what the ticket asked for?')
-  await page.keyboard.press('Escape')
-})
-
-test('a highlight in a behaviour’s proof asks about it, in line', async () => {
-  await setTheme('light')
-  await openCard('Export members as CSV')
-  await page.getByTestId('tab-behaviour').click()
-  // One of the test's checks, shown under its line in the row's proof (opened): the line's own Ask is the one there, but
-  // a highlight still asks, about that piece of proof (each line of a row's proof has its own thread, as Evidence's
-  // pieces had, 2026-12-18), quoting the line.
-  const check = page.locator('[data-testid=row-proof] [data-testid=evidence-item][data-entity="test:T1"] [data-testid=test-check]').first()
-  await openRowsUntil(check, true)
-  await highlight(check)
-  await page.getByTestId('selection-ask').getByRole('button', { name: 'Ask' }).click()
-  await expect(thread()).toHaveAttribute('data-thread', /\/test:T1$/)
-  await expect(thread().getByTestId('inline-quote')).toContainText('An admin exports 2,400 members')
-  await thread().getByTestId('inline-close').click()
-  await expect(thread()).toHaveCount(0)
-})
-
-test('the proof kind icons read as labels, not buttons', async () => {
-  await openCard('Export members as CSV')
-  await page.getByTestId('tab-behaviour').click()
-  const scenario = page.locator('[data-testid=row-proof] [data-testid=evidence-item][data-kind=scenario]').first()
-  await openRowsUntil(scenario)
-  // The kind is a label beside the row (the video's own ▷ plays, and stays).
-  const kind = scenario.locator('span[aria-label][title]').first()
-  await expect(kind.locator('svg.lucide-flask-conical')).toHaveCount(1)
-  await expect(kind.locator('svg.lucide-play')).toHaveCount(0)
 })
 
 test('a finding: the first click lets you type, `a` opens it too, and once it has replies it opens by itself', async () => {

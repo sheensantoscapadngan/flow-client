@@ -3,14 +3,14 @@
 // Flow never reruns a test unasked (2026-12-19). The others say why in one plain line and lead with what lets Flow take
 // over (Give Flow a test inbox, Give Flow a login), which runs the test again; checking it by hand is behind "Or check
 // it yourself", and Walk me through it opens the chat.
-// See what it needs opens Behaviour at the row the step proves, with Your step inside it, scrolled to and marked, even
-// with the pane open. No word
-// names the AI underneath. The same on a review card. Views go to docs/ux/your-step-*.png, light and dark.
+// See what it needs opens Behaviour, where the test is under what was never seen running, Your step in its pane, even
+// with the browser pane open. No word names the AI underneath. The same on a review card. Views go to docs/ux/your-step-*.png, light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { openStep } from '../helpers/step.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = process.env.FLOW_APP_UX_SHOTS || join(root, 'docs', 'ux')
@@ -24,8 +24,7 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
-    // The person's step as the old Behaviour view shows it, which a record from before 0.5.0 still gets.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
       FLOW_APP_DEMO_SPEED: '3', FLOW_APP_DEMO_STEP: 'members-csv,review-fix-average' } as Record<string, string>
   })
   page = await app.firstWindow()
@@ -61,21 +60,7 @@ async function openCard(board: 'build' | 'review', title: string) {
 // The review's step starts at a long path (fixtures-step.ts), cut to one line on the card.
 const LONG = '/acme/reports/average/monthly/breakdown?month=2026-03&team=shop&compare=previous-quarter'
 const item = (id: string) => page.getByTestId('your-step-item').and(page.locator(`[data-id="${id}"]`))
-const row = (id: string) => page.getByTestId('test-row').and(page.locator(`[data-id="${id}"]`))
 const toggle = () => page.getByTestId('try-it-header')
-
-/** "All N tests Flow ran", at the end of Behaviour, opened (it opens by itself when a test failed). */
-async function openTests() {
-  const fold = page.getByTestId('tests-fold')
-  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('tests-fold-toggle').click()
-  await expect(fold).toHaveAttribute('data-open', '')
-}
-
-/** And closed again, as the tab first showed it. */
-async function closeTests() {
-  const fold = page.getByTestId('tests-fold')
-  if ((await fold.getAttribute('data-open')) !== null) await fold.getByTestId('tests-fold-toggle').click()
-}
 
 /** The step's Start at row is one line however long its path: one line high, nothing overflowing, the whole path in
  * its title and its name, and a copy button for it. */
@@ -99,22 +84,20 @@ test('a step Flow can do itself waits for Let Flow do it: Flow never reruns the 
   await openCard('build', 'Export members as CSV')
   // T2 waits on a slot reset Flow can do: it is the person's to hand over, beside the inbox step.
   await expect(page.getByTestId('next-says')).toHaveText('Flow needs you to finish 2 tests.')
-  await page.getByTestId('tab-behaviour').click()
-  await expect(page.getByTestId('your-step-item')).toHaveCount(2)
+  // Both wait under what was never seen running.
+  await openStep(page, 'T2')
+  await expect(page.locator('[data-testid="page-item"][data-key^="scenario:"]').filter({ has: page.getByTestId('unseen-tag') })).toHaveCount(2)
   await expect(item('T2').getByTestId('your-step-why')).toHaveText('Flow can do this step itself.')
   await expect(item('T2').getByTestId('your-step-unblock')).toHaveText('Let Flow do it')
-  // Nothing runs it meanwhile: no test pass, and T2 still waits on its step.
-  await openTests()
-  await expect(row('T2')).toHaveAttribute('data-result', 'needs-you')
-  await expect(page.getByTestId('tests-running')).toHaveCount(0)
-  await expect(page.getByTestId('evidence-run-line')).toHaveCount(0)
+  // Nothing runs it meanwhile: T2 still waits on its step.
+  await page.waitForTimeout(1500)
+  await expect(item('T2')).toBeVisible()
+  await expect(page.getByTestId('retesting')).toHaveCount(0)
   // The person's click runs it again, and only the inbox step is left.
   await item('T2').getByTestId('your-step-unblock').click()
-  await expect(row('T2')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
-  await expect(item('T2')).toHaveCount(0)
-  await expect(page.getByTestId('your-step-item')).toHaveCount(1)
+  await expect(item('T2')).toHaveCount(0, { timeout: 15_000 })
   await expect(page.getByTestId('next-says')).toHaveText('Flow needs you to finish a test.')
-  await closeTests()
+  await page.keyboard.press('Escape')
 })
 
 test('with the pane already open, See what it needs shows why, what lets Flow take over, and nothing about the AI', async () => {
@@ -123,30 +106,11 @@ test('with the pane already open, See what it needs shows why, what lets Flow ta
   await toggle().click()
   await expect(toggle()).toHaveAttribute('aria-pressed', 'true')
   await page.getByTestId('primary').click()
-  const panel = page.getByTestId('your-step')
-  await expect(panel).toBeVisible()
-  await expect(panel).toBeInViewport()
-  await expect(panel).toHaveAttribute('data-focused', 'true')
   await expect(page.getByTestId('tab-behaviour')).toHaveAttribute('aria-current', 'page')
-  // Inside the row the test proves, opened: never a panel at the top of the tab.
-  await expect(page.getByTestId('behaviour-item').getByTestId('your-step')).toBeVisible()
-  await expect(page.getByTestId('behaviour-item').filter({ has: panel })).toHaveAttribute('data-open', '')
-  // The row with its step open inside it, light and dark, for the docs.
-  const stepRow = page.getByTestId('behaviour-item').filter({ has: panel })
-  // Tall enough for the whole row, its claim at the top, clear of the card's header.
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 1800))
-  await page.setViewportSize({ width: 1440, height: 1800 })
-  await stepRow.evaluate((el) => el.scrollIntoView({ block: 'center' }))
-  for (const theme of ['light', 'dark'] as const) {
-    await app.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
-    await page.emulateMedia({ colorScheme: theme })
-    await page.waitForTimeout(300)
-    await stepRow.screenshot({ path: join(shots, `your-step-in-row-${theme}.png`), animations: 'disabled' })
-  }
-  await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
-  await page.emulateMedia({ colorScheme: 'light' })
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900))
-  await page.setViewportSize({ width: 1440, height: 900 })
+  // The test, under what was never seen running: Your step in its pane.
+  await openStep(page, 'T1')
+  const panel = page.getByTestId('item-pane').getByTestId('your-step')
+  await expect(panel).toBeInViewport()
   await expect(toggle()).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByTestId('your-step-lead')).toHaveText('Flow couldn’t finish a test by itself.')
 
@@ -190,6 +154,7 @@ test('with the pane already open, See what it needs shows why, what lets Flow ta
 })
 
 test('Walk me through it puts the step in the chat, to send', async () => {
+  await openStep(page, 'T1')
   await item('T1').getByTestId('your-step-walk').click()
   await expect(page.getByTestId('tab-conversation')).toHaveAttribute('aria-current', 'page')
   const box = page.getByTestId('composer-input')
@@ -200,34 +165,32 @@ test('Walk me through it puts the step in the chat, to send', async () => {
 
 // The old build's step waits while the plan is being changed, as its stop does in the Next panel (2026-12-14).
 test('while the plan is being changed, Your step waits; Cancel brings it back', async () => {
-  await page.getByTestId('tab-behaviour').click()
-  await expect(page.getByTestId('your-step')).toBeVisible()
+  await openStep(page, 'T1')
+  await page.keyboard.press('Escape')
   await page.getByTestId('tab-conversation').click()
   // Built, so the plan is changed only by re-planning from scratch, in ⋯ (design.md section 25).
   await page.getByTestId('more').click()
   await page.getByTestId('menu-replan').click()
   const banner = page.getByTestId('replan-banner')
   await expect(banner).toBeVisible({ timeout: 15_000 })
-  await page.getByTestId('tab-behaviour').click()
-  await expect(page.getByTestId('what-it-does')).toBeVisible()
+  await openStep(page, 'T1', { shown: false })
   await expect(page.getByTestId('your-step')).toHaveCount(0)
   await shot('replanning')
+  await page.keyboard.press('Escape')
   await expect(banner.getByTestId('replan-cancel')).toBeEnabled({ timeout: 15_000 })
   await banner.getByTestId('replan-cancel').click()
   await expect(banner).toHaveCount(0, { timeout: 10_000 })
-  await page.getByTestId('tab-behaviour').click()
-  await expect(page.getByTestId('your-step')).toBeVisible()
+  await openStep(page, 'T1')
   await expect(page.getByTestId('your-step-item')).toHaveCount(1)
+  await page.keyboard.press('Escape')
 })
 
 test('Give Flow a test inbox: Flow takes over and runs the test again, and the stop clears', async () => {
-  await page.getByTestId('tab-behaviour').click()
+  await openStep(page, 'T1')
   await item('T1').getByTestId('your-step-unblock').click()
   await expect(page.getByTestId('your-step')).toHaveCount(0, { timeout: 15_000 })
-  await openTests()
-  await expect(row('T1')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
   await expect(page.getByTestId('next-says')).not.toContainText('Flow needs you')
-  await closeTests()
+  await page.keyboard.press('Escape')
 })
 
 test('on a review, a login only the person has: Give Flow one, or check it yourself; It worked settles it', async () => {
@@ -235,9 +198,10 @@ test('on a review, a login only the person has: Give Flow one, or check it yours
   await expect(page.getByTestId('next-says')).toHaveText('Flow needs you to finish a test.')
   await expect(toggle()).toHaveAttribute('aria-pressed', 'false')
   await page.getByTestId('primary').click()
-  const panel = page.getByTestId('your-step')
-  await expect(panel).toBeInViewport()
   await expect(toggle()).toHaveAttribute('aria-pressed', 'true')
+  await openStep(page, 'T1')
+  const panel = page.getByTestId('item-pane').getByTestId('your-step')
+  await expect(panel).toBeInViewport()
   // The address bar fits a long path to its width; its title is the whole path.
   await expect(page.getByTestId('browser-pane').getByTestId('address')).toHaveAttribute('title', LONG, { timeout: 15_000 })
   const t1 = item('T1')
@@ -250,6 +214,8 @@ test('on a review, a login only the person has: Give Flow one, or check it yours
   await expect(t1.getByTestId('your-step-login-give')).toBeDisabled()
   await shot('review')
   await page.keyboard.press('Escape')
+  // In the test's pane, Escape may close the pane with it: opened again, the button is back.
+  if (!(await t1.count())) await openStep(page, 'T1')
   await expect(t1.getByTestId('your-step-unblock')).toBeVisible()
   await expect(panel).not.toContainText(/Claude|Codex/)
   await t1.getByTestId('your-step-manual-toggle').click()
@@ -273,12 +239,16 @@ test('on a review, a login only the person has: Give Flow one, or check it yours
   await expect(t1.getByTestId('your-step-start-copy')).toHaveAccessibleName('Copied')
   expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe(LONG)
   const address = page.getByTestId('browser-pane').getByTestId('address')
-  // Away from it first (the address selects itself on focus), so the click is what opens it.
+  // Away from it first (the address selects itself on focus), so the click is what opens it. The test's pane sits over
+  // the browser pane: closed for that, then opened again.
+  await page.keyboard.press('Escape')
   await address.click()
   await expect(address).toHaveValue(LONG)
   await address.fill('/')
   await address.press('Enter')
   await expect(address).toHaveValue('/')
+  await openStep(page, 'T1')
+  if (!(await t1.getByTestId('your-step-start').count())) await t1.getByTestId('your-step-manual-toggle').click()
   await t1.getByTestId('your-step-start').click()
   await expect(address).toHaveAttribute('title', LONG, { timeout: 15_000 })
   await t1.getByTestId('your-step-saw').fill('41.7 here and in the spreadsheet')

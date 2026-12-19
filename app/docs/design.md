@@ -6339,7 +6339,11 @@ When the record carries `page` (the engine builds it from the test pass and what
 0.5.3 there is no other view of a built change: the view of sections 28 to 32 is gone, and a card with something built
 (a walkthrough, a test pass, any evidence) but no page says in one quiet line that Flow could not build it, or that a
 newer Flow wrote a page this app cannot read, with the other tabs named (`shared/page.ts` `behaviourShows`). Before
-the build it is still the plan's intended behaviour, and on a review how far Flow's reading has got. `shared/page.ts`
+the build it is still the plan's intended behaviour, and on a review how far Flow's reading has got. In the demo,
+FLOW_APP_DEMO_NO_PAGE=<card>,<card> leaves those cards' pages out and FLOW_APP_DEMO_NO_PAGE=newer gives every card a
+page from a newer Flow (`tests/e2e/no-page.spec.mts`); a test the demo sets waiting on the person (FLOW_APP_DEMO_STEP,
+FLOW_APP_DEMO_TRIED) moves from the page's seen-working grid to its never-seen list, as the engine builds it, with
+Your step in its pane. `shared/page.ts`
 `toPage` reads the page tolerantly: an unknown `v` is no page, a row without a key or a title, an observation of an unknown result, a frame with nothing to draw or a
 path outside the card are left out; counts come from what is left, so the strip always equals the groups. A line of
 Never seen running is never a fault or a finding: what was only read in the code is on Findings or Decisions.

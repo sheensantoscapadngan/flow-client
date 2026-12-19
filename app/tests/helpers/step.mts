@@ -1,0 +1,14 @@
+// A test waiting on the person, on the evidence page: Behaviour's "never seen running" list, opened, and the test's
+// line opened in its pane, which holds Your step for it (behaviour/page/ItemPane.tsx).
+import { expect, type Page } from '@playwright/test'
+
+export async function openStep(page: Page, id: string, { shown = true }: { shown?: boolean } = {}) {
+  // A build card's Behaviour; a review's is its Read tab.
+  await page.getByTestId('tab-behaviour').or(page.getByTestId('tab-read')).click()
+  const toggle = page.getByTestId('never-seen-toggle')
+  await expect(toggle).toBeVisible()
+  if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
+  await page.getByTestId('evidence-page').locator(`[data-testid="page-item"][data-key="scenario:${id}"]`).click()
+  await expect(page.getByTestId('item-pane-body')).toHaveAttribute('data-item', `scenario:${id}`)
+  if (shown) await expect(page.getByTestId('item-pane').getByTestId('your-step')).toBeVisible()
+}

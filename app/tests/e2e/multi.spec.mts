@@ -21,9 +21,8 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
-    // Which apps a test exercised, on the old Behaviour view's lines of proof, which a record from before 0.5.0 still gets.
     env: {
-      ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
+      ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
       FLOW_APP_DEMO_SPEED: '3', FLOW_APP_DEMO_MULTI: '1',
       FLOW_APP_DEMO_APP: JSON.stringify({ 'members-csv': 'running', 'invoices-empty-state': 'running' }),
       FLOW_APP_DEMO_WEB_APPS: 'invoices-empty-state'
@@ -239,44 +238,6 @@ test('How it’s built › What it touches leads where the repositories meet wit
   await expect(rows.first().locator('[data-testid=code-ref][data-repo=dashboard]')).toContainText('exports.ts:14')
   await expect(rows.first().getByTestId('seam-where-toggle')).toHaveText('Hide where')
   await shot('contracts-where')
-})
-
-test('each test scenario says which apps it exercised, on every line of proof under the behaviours it proves', async () => {
-  const view = await behaviourOf('Export members as CSV')
-  const list = view.getByTestId('what-it-does')
-  const row = (id: string) => view.getByTestId('behaviour-item').filter({ has: page.locator(`[data-testid="criterion"][data-behaviour-id="${id}"]`) }).first()
-  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
-  if (await list.getByTestId('show-more').count()) await list.getByTestId('show-more').click()
-  if (await list.locator('[data-testid="proven-fold"][aria-expanded="false"]').count()) await list.getByTestId('proven-fold').click()
-  for (const id of ['A1', 'A7']) {
-    if ((await row(id).getAttribute('data-open')) === null) await row(id).getByTestId('behaviour-open').click()
-    // A test shown in full under another row it proves is "Also shown by" here, opened in place with a click.
-    const also = row(id).locator('[data-testid="evidence-also-name"][aria-expanded="false"]')
-    while (await also.count()) await also.first().click()
-  }
-  // Under What proves it, each test as the record has it (design.md: its proof in place).
-  const proof = (id: string, test: string) => row(id).getByTestId('behaviour-detail').locator(`[data-testid=evidence-item][data-kind=scenario][data-entity$="test:${test}"]`).first()
-  await expect(proof('A1', 'T1').getByTestId('repo-tag')).toHaveText(['app', 'dashboard'])
-  await expect(proof('A1', 'T1').getByTestId('ran-against')).toHaveAttribute('title', 'Ran against app and dashboard')
-  await expect(proof('A7', 'T5').getByTestId('repo-tag')).toHaveText(['app', 'cli'])
-  // Every row opened (what Evidence listed is each row's proof now): every test line says which apps it ran against.
-  for (let i = 0; i < 40; i++) {
-    const closed = list.locator('[data-testid="behaviour-open"][aria-expanded="false"]')
-    if (!(await closed.count())) break
-    await closed.first().click()
-  }
-  const tests = list.locator('[data-testid=row-proof-list] [data-testid=evidence-item][data-kind=scenario]')
-  await expect(tests.first()).toBeVisible()
-  expect(await tests.count()).toBeGreaterThan(0)
-  for (const item of await tests.all()) await expect(item.getByTestId('ran-against')).toBeVisible()
-  await expect(list.getByTestId('ran-against').filter({ hasText: 'cli' }).first()).toHaveAttribute('title', 'Ran against app and cli')
-  expect(await overflowing('[data-testid="evidence-item"]')).toEqual([])
-  // Each row closed again, for the tests after this one.
-  for (let i = 0; i < 40; i++) {
-    const open = list.locator('[data-testid="behaviour-open"][aria-expanded="true"]')
-    if (!(await open.count())) break
-    await open.first().click()
-  }
 })
 
 test('New card across two repositories: a row each, a base each, and every worktree named', async () => {

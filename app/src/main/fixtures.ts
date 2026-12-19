@@ -142,6 +142,32 @@ interface Card {
 }
 
 /** The cards FLOW_APP_DEMO_MERGE names (comma-separated): each has a merge from the base branch no check has seen. */
+/**
+ * A demo card's page with the tests that now wait on the person, as the engine builds it (lib/flowpage.py): the demo's
+ * pages are written once, but a step (FLOW_APP_DEMO_STEP, FLOW_APP_DEMO_TRIED) is laid over the card's tests at run
+ * time. Each such test leaves what was seen working for what was not seen, first: waiting on your step (`needs-you`)
+ * or couldn't run (`untestable`), with Your step in its pane.
+ */
+function pageWaiting(s: TaskStatus): TaskStatus {
+  type Row = { key: string; title?: string; items?: string[] }
+  type Unseen = { key: string; title: string; why: string; scenario: string | null; items: string[]; refs: unknown[]; parts: unknown[]; action: string | null }
+  type P = { counts: Record<string, number>; working: Row[]; unseen: { count: number; items: Unseen[] } }
+  const rec = (s as { record?: { page?: P } }).record
+  const page = rec?.page
+  const scenarios = s.test?.scenarios ?? []
+  const why = (r: string | undefined) => (r === 'needs-you' ? 'waits_on_you' : r === 'untestable' ? 'couldnt_run' : null)
+  const waiting = scenarios.filter((x) => why(x.result) && !page?.unseen?.items.some((u) => u.key === `scenario:${x.id}`))
+  if (!page?.working || !page.unseen || !waiting.length) return s
+  const keys = new Set(waiting.map((x) => `scenario:${x.id}`))
+  const added: Unseen[] = waiting.map((x) => ({ key: `scenario:${x.id}`, title: x.name ?? String(x.id), why: why(x.result)!, scenario: String(x.id),
+    items: page.working.find((r) => r.key === `scenario:${x.id}`)?.items ?? [], refs: [], parts: [], action: x.result === 'needs-you' ? 'step' : 'retest' }))
+  added.sort((a, b) => (a.why === b.why ? 0 : a.why === 'waits_on_you' ? -1 : 1))
+  const working = page.working.filter((r) => !keys.has(r.key))
+  const items = [...added, ...page.unseen.items]
+  return { ...s, record: { ...rec, page: { ...page, working, unseen: { ...page.unseen, count: items.length, items },
+    counts: { ...page.counts, working: working.length, unseen: items.length } } } } as TaskStatus
+}
+
 function mergeCards(): Set<string> {
   return new Set((process.env.FLOW_APP_DEMO_MERGE ?? '').split(',').map((s) => s.trim()).filter(Boolean))
 }
@@ -530,7 +556,7 @@ export class FixtureSource implements DataSource {
     // A replay that broke, called out until the person acts (fixtures-replay.ts).
     const called = this.replayDemo.over(c.name, out)
     const shown = working ? { ...called, ...(drafts ? { drafting: working } : {}), ...(drafts && this.tests.running(c.name) ? {} : { working }) } : called
-    return this.prNowDemo.status(c.name, this.chatsDemo.status(c.name, this.baseDemo.status(c.name, this.chatDemo.status(c.name, shown))))
+    return pageWaiting(this.prNowDemo.status(c.name, this.chatsDemo.status(c.name, this.baseDemo.status(c.name, this.chatDemo.status(c.name, shown)))))
   }
 
   private records = new Map<string, Record<string, unknown> | null>()
@@ -540,9 +566,13 @@ export class FixtureSource implements DataSource {
    * A demo card's evidence page (`record.page`) as the real engine builds it (lib/flowpage.py) from the card's own
    * fixture data: fixtures/record/pages/<card>.json, written on purpose by scripts/make-demo-pages.py, never at
    * runtime. "Search your orders" reads the engine's own fixture page (fixtures/record/shop-orders-page.json, written by
-   * tests/page_test.py --write-app-fixture).
+   * tests/page_test.py --write-app-fixture). FLOW_APP_DEMO_NO_PAGE=<card>,<card> leaves those cards' pages out, as when the
+   * engine could not build it; FLOW_APP_DEMO_NO_PAGE=newer gives every card a page from a newer Flow.
    */
   private demoPage(name: string): unknown {
+    const none = process.env.FLOW_APP_DEMO_NO_PAGE?.split(',') ?? []
+    if (none.includes('newer')) return { v: 99 }
+    if (none.includes(name)) return null
     if (!this.pages.has(name)) {
       const path = name === 'review-shop-orders' ? join(this.dir, 'record', 'shop-orders-page.json') : join(this.dir, 'record', 'pages', `${name}.json`)
       this.pages.set(name, existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null)

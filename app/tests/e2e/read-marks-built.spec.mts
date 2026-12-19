@@ -29,8 +29,7 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
-    // Mark read and the reading counts are the old Behaviour view's, which a record from before 0.5.0 still gets.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
       // A review merged on GitHub: a done card.
       FLOW_APP_DEMO_DONE: JSON.stringify({ 'review-csv-import': 'merged' }) } as Record<string, string>
   })
@@ -76,10 +75,11 @@ const check = (key: string) => row(key).getByTestId('read-mark').first().getByRo
 
 test('a build card: each row of What it touches and each choice is marked read, folds, and counts on the tab alone', async () => {
   await openCard('build', 'Export members as CSV')
-  // What is not read yet, from Behaviour and Decisions: How it's built adds nothing to it.
+  // Nothing on Behaviour or Decisions is marked read (the evidence page says on its row what changed), and How it's
+  // built adds nothing to the Next panel: it has no "not read yet" line.
   const note = page.getByTestId('next-note').filter({ hasText: 'not read yet' })
-  await expect(note).toHaveText(/^\d+ not read yet · Next unread$/)
-  const left = (await note.textContent()) ?? ''
+  await expect(page.getByTestId('next')).toBeVisible()
+  await expect(note).toHaveCount(0)
 
   await page.getByTestId('tab-built').click()
   await expect(bar()).toBeVisible()
@@ -174,7 +174,7 @@ test('a build card: each row of What it touches and each choice is marked read, 
   await expect(route).toBeVisible()
 
   // None of it counts in the Next panel's line.
-  await expect(note).toHaveText(left)
+  await expect(note).toHaveCount(0)
 })
 
 test('a review card reads its How it’s built the same way, and Next unread opens What it touches to a row folded in it', async () => {
@@ -203,11 +203,8 @@ test('a review card reads its How it’s built the same way, and Next unread ope
   await choice.getByTestId('read-mark').getByRole('checkbox').check()
   await expect(choice).toHaveAttribute('data-read-collapsed', '')
   await expect(progress()).toHaveText(`2 of ${total} read`)
-  // The Next panel's reading line counts Behaviour's and the findings only: it did not move.
-  const reading = page.getByTestId('next-note').filter({ hasText: / read · Next unread$/ })
-  const before = await reading.textContent()
-  await page.getByTestId('tab-read').click()
-  await expect(reading).toHaveText(before!)
+  // How it's built adds nothing to the Next panel: no reading line there.
+  await expect(page.getByTestId('next-note').filter({ hasText: / read · Next unread$/ })).toHaveCount(0)
 })
 
 test('a done card shows How it’s built without marks', async () => {

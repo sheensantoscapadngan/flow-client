@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { openStep } from '../helpers/step.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = process.env.FLOW_APP_UX_SHOTS || join(root, 'docs', 'ux')
@@ -21,8 +22,7 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
-    // The person's step as the old Behaviour view shows it, which a record from before 0.5.0 still gets.
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_DEMO_OLD_VIEW: '1', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
       FLOW_APP_DEMO_SPEED: '3', FLOW_APP_DEMO_STEP: 'members-csv' } as Record<string, string>
   })
   page = await app.firstWindow()
@@ -50,31 +50,18 @@ async function shot(name: string) {
 }
 
 const item = (id: string) => page.getByTestId('your-step-item').and(page.locator(`[data-id="${id}"]`))
-const row = (id: string) => page.getByTestId('test-row').and(page.locator(`[data-id="${id}"]`))
-
-/** "All N tests Flow ran", at the end of Behaviour, opened (it opens by itself when a test failed). */
-async function openTests() {
-  const fold = page.getByTestId('tests-fold')
-  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('tests-fold-toggle').click()
-  await expect(fold).toHaveAttribute('data-open', '')
-}
-
-/** And closed again, as the tab first showed it. */
-async function closeTests() {
-  const fold = page.getByTestId('tests-fold')
-  if ((await fold.getAttribute('data-open')) !== null) await fold.getByTestId('tests-fold-toggle').click()
-}
+// A test's line among what was seen working on the evidence page: there once it no longer waits.
+const seenWorking = (id: string) => page.locator(`[data-testid="seen-grid"] [data-key="scenario:${id}"]`)
 
 test('Let Flow set it up opens the test’s own chat with Flow’s plan, to talk through', async () => {
   await page.getByTestId('nav-build').click()
   await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
   await expect(page.getByTestId('head-row')).toBeVisible()
-  await page.getByTestId('tab-behaviour').click()
+  await openStep(page, 'T2')
   // T2 waits on a slot reset Flow can do: Let Flow do it runs it again (never unasked); that run ends first.
   await item('T2').getByTestId('your-step-unblock').click()
-  await openTests()
-  await expect(row('T2')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
-  await closeTests()
+  await expect(seenWorking('T2')).toBeVisible({ timeout: 15_000 })
+  await openStep(page, 'T1')
   const t1 = item('T1')
   // Beside the one thing that unblocks Flow (a test inbox) and Walk me through it.
   await expect(t1.getByTestId('your-step-unblock-row').getByRole('button')).toHaveText(['Give Flow a test inbox', 'Let Flow set it up', 'Walk me through it'])
@@ -109,7 +96,6 @@ test('Go ahead: Flow sets it up, says each step in the chat, and tests it again;
   await shot('tested')
   await page.getByTestId('inline-close').click()
   await expect(page.getByTestId('your-step')).toHaveCount(0, { timeout: 15_000 })
-  await openTests()
-  await expect(row('T1')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
+  await expect(seenWorking('T1')).toBeVisible({ timeout: 15_000 })
   await expect(page.getByTestId('next-says')).not.toContainText('Flow needs you')
 })
