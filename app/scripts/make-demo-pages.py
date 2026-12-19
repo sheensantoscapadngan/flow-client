@@ -107,11 +107,18 @@ def shop_orders():
             item["your_step"] = True
         scenarios.append(item)
     findings = status["findings"]["open"]
+    # The tests waiting on the person's step hold the card in a stop, as flow status lists them (bin/flow
+    # test_needs_you): its Your step, in the pane of each test's line of Never seen running.
+    waiting = [s for s in scenarios if s.get("result") == "needs-you"]
+    stops = [{"code": "test_needs_you", "title": "Test scenarios need a step only you can do",
+              "detail": ", ".join(s["id"] for s in waiting), "scenarios": [s["id"] for s in waiting], "action": "test",
+              "items": [{"key": s["id"], "label": s.get("name") or "A test that needs your step"} for s in waiting]}] \
+        if waiting else []
     write_json(own / "status.json", {
         "test": {"status": "done", "skipped": None, "failed": [s["id"] for s in report if s.get("result") == "fail"],
                  "report": None, "scenarios": scenarios},
         "findings": {"open": findings, "folded": [], "stale": [], "error": None},
-        "triage": triage_of(findings)})
+        "triage": triage_of(findings), "needs_you": stops})
     walk = json.loads((SHOP / "walkthrough.json").read_text())
     write_json(own / "walkthrough.json", dict(walk, items=flowitems.listing(walk)))
     shutil.copyfile(str(SHOP / "test-report.md"), str(own / "test-report.md"))

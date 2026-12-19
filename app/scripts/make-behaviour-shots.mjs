@@ -1,5 +1,6 @@
-// Screenshots for the Behaviour view's demo fixtures (app/fixtures/behaviour/<card>/test-shots/): a made-up product's
-// screens, drawn from HTML in a hidden Electron window, so the Behaviour view has real-looking screens before and after.
+// Screenshots for the Behaviour view's demo fixtures (app/fixtures/behaviour/<card>/test-shots/, and the shared task
+// folders' test-shots/ that every demo card on the average change reads): a made-up product's screens, drawn from HTML
+// in a hidden Electron window, so the Behaviour view has real-looking screens before and after.
 // Run: node scripts/make-behaviour-shots.mjs [card]
 import { _electron as electron } from '@playwright/test'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
@@ -7,7 +8,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 const root = join(import.meta.dirname, '..')
-const out = (card) => join(root, 'fixtures', 'behaviour', card, 'test-shots')
+// The shared task folders (src/main/fixtures.ts): a build card's and a review card's, for the cards with none of their own.
+const SHARED = { 'shared-build': 'task', 'shared-review': join('review', 'task') }
+const out = (card) => (SHARED[card] ? join(root, 'fixtures', SHARED[card], 'test-shots') : join(root, 'fixtures', 'behaviour', card, 'test-shots'))
 
 const css = `
 *{box-sizing:border-box}body{margin:0;font:14px/1.45 -apple-system,BlinkMacSystemFont,'Helvetica Neue',sans-serif;color:#1f2328;background:#f6f7f9}
@@ -64,7 +67,17 @@ const results = (q, rows, { newer = false, older = true, extra = '', mark = '', 
   shop(`<div class="head"><h1>Your orders</h1>${searchBox(q)}</div>${extra}<div class="muted" style="margin-bottom:10px">${heading}</div>${orderTable(rows)}${pager(newer, older, mark)}`)
 const orderPage = (extra = '', print = '') => shop(`<div class="head"><h1>Order #42</h1><button class="btn ${print}">Print</button><button class="btn">Reorder</button></div>${extra}<div class="card"><div class="grow"><div class="subj">Desk lamp, brass</div><div class="muted">2 items · Delivered 14 Dec</div></div><div>$48.00</div></div><div class="card"><div class="grow"><div class="subj">Deliver to</div><div class="muted">Tess Tester, 1 Example Street, Springfield</div></div></div>`)
 
+// The average page (the shared demo change, "Make average handle empty lists"): numbers in, their mean out, rounded half
+// up, and an empty list's average is 0.
+const average = shell('Overview', `<div class="head"><h1>Average</h1><button class="btn">Clear</button></div>
+<div class="card" style="flex-direction:column;align-items:stretch;gap:10px"><div class="muted">Numbers, separated by commas</div>
+<input class="btn" style="font-weight:400" value="4, 8, 15, 16, 23, 42"><div class="row" style="justify-content:flex-start;margin-top:4px"><button class="btn primary">Work it out</button></div></div>
+<div class="card"><div class="grow"><div class="muted">Average of 6 numbers</div><div style="font-size:28px;font-weight:700">18</div></div><span class="pill">Rounded half up</span></div>
+<div class="muted">An empty list averages to 0.</div>`)
+
 const SHOTS = {
+  'shared-build': { 'T1-1-end.png': average },
+  'shared-review': { 'T1-1-end.png': average },
   'review-shop-orders': {
     'T1-1-orders.png': shop(`<div class="head"><h1>Your orders</h1>${searchBox('')}</div>${orderTable(orders(48, 41))}${pager(false, true)}`),
     'T1-2-results.png': results('lamp', orders(42, 33, 'lamp')),

@@ -30,15 +30,15 @@
      "kind": "cli",
      "request": "node -e \"console.log(require('./calc').average([]))\"",
      "status": 0,
-     "response": "NaN"
+     "response": "0"
     }
    ],
    "checks": [
     {
      "id": "c1",
-     "what": "average() takes an empty list without throwing",
+     "what": "average() of an empty list returns 0 without throwing",
      "result": "pass",
-     "seen": "average([]) returned NaN and nothing threw",
+     "seen": "average([]) returned 0 and nothing threw",
      "exchange": 0
     }
    ]

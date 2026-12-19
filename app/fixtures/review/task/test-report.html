@@ -48,7 +48,7 @@ code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: va
 </head>
 <body>
 <main id="main"></main>
-<script type="application/json" id="report-data">{"title": "Test pass: Fix average", "subtitle": "PR #7", "app": "http://slot1.localhost:8201", "generated": "2026-12-12 00:27", "scenarios": [{"id": "T1", "name": "average", "result": "pass", "via": "ui", "did": "opened the average page", "expected": "the average", "actual": "the average", "screenshots": ["test-shots/T1-1-end.png"], "video": "test-videos/T1.webm"}, {"id": "T2", "name": "empty", "result": "pass", "note": "returned NaN", "file": "calc.js", "line": 2, "screenshots": [], "video": null}]}</script>
+<script type="application/json" id="report-data">{"title": "Test pass: Fix average", "subtitle": "PR #7", "app": "http://slot1.localhost:8201", "generated": "2026-12-12 00:27", "scenarios": [{"id": "T1", "name": "average", "result": "pass", "via": "ui", "did": "opened the average page", "expected": "the average", "actual": "the average", "screenshots": ["test-shots/T1-1-end.png"], "video": "test-videos/T1.webm"}, {"id": "T2", "name": "empty", "result": "pass", "note": "returned 0", "file": "calc.js", "line": 2, "screenshots": [], "video": null}]}</script>
 <script>
 const data = JSON.parse(document.getElementById("report-data").textContent);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));

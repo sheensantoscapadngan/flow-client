@@ -415,7 +415,7 @@
     "id": "T2",
     "name": "empty",
     "result": "pass",
-    "note": "returned NaN",
+    "note": "returned 0",
     "file": "calc.js",
     "line": 2,
     "screenshots": [],

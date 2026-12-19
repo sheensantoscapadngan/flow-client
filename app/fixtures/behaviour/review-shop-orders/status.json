@@ -547,5 +547,22 @@
   "started": false,
   "notes": true,
   "complete": false
- }
+ },
+ "needs_you": [
+  {
+   "code": "test_needs_you",
+   "title": "Test scenarios need a step only you can do",
+   "detail": "H1",
+   "scenarios": [
+    "H1"
+   ],
+   "action": "test",
+   "items": [
+    {
+     "key": "H1",
+     "label": "Search works signed in with a real shopper's account"
+    }
+   ]
+  }
+ ]
 }
