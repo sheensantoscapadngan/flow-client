@@ -11,6 +11,7 @@ runs lib/flowscenarios.py on a bare folder; the cli part runs `flow test --add/-
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -774,8 +775,94 @@ def watchdog_test():
         w.close()
 
 
+FIXTURE = os.path.join(HERE, "fixtures", "shop-orders-renumbered")
+
+
+def fixture_report(name):
+    return fs.report_scenarios(os.path.join(FIXTURE, name))
+
+
+def registry_test():
+    print("== scenarios: an id keeps one meaning; a link made against an earlier scenario under the same id is dropped")
+    d = os.path.join(rt.TMP, "scenarios-registry")
+    os.makedirs(d)
+    pass1, pass2 = fixture_report("pass1.md"), fixture_report("pass2.md")
+    parts = json.load(open(os.path.join(FIXTURE, "walkthrough-parts.json")))
+    rules = {r["id"]: r for r in parts["rules"]["rules"]}
+    check(fs.record(d, pass1, at="2026-12-19T09:00:00") == [] and fs.registry(d)["next"] == {"T": 3, "X": 2},
+          "the first accepted report names each scenario, and the next free ids follow")
+    # The rules part was written against pass 1's numbering; pass 2 ran every scenario again and swapped T1 and T2.
+    written = "2026-12-19T09:30:00"
+    changed = fs.record(d, pass2, at="2026-12-19T10:00:00", full=True)
+    check(sorted(c["id"] for c in changed) == ["T1", "T2"] and all(c["epoch"] == 2 for c in changed),
+          "a full pass that gives T1 and T2 to other scenarios starts a new epoch for each, and says so")
+    reg = fs.registry(d)
+    check(reg["items"]["X1"]["epoch"] == 1 and reg["items"]["X1"]["since"] == "2026-12-19T09:00:00",
+          "a scenario that kept its id keeps its identity and since")
+    paging = fs.holding(reg, rules["R1"]["evidence"]["scenarios"], written, rules["R1"]["statement"], pass2)
+    markup = fs.holding(reg, rules["R2"]["evidence"]["scenarios"], written, rules["R2"]["statement"], pass2)
+    check(paging == [] and markup == [],
+          "the paging rule never carries the markup test (T1 now), nor the markup rule the paging test (T2 now)")
+    check(fs.holding(reg, rules["R3"]["evidence"]["scenarios"], written) == ["X1"],
+          "a link to a scenario whose id kept its meaning holds")
+    check(fs.holding(reg, ["T2"], "2026-12-19T10:05:00") == ["T2"] and fs.holding(reg, ["T9"], "2026-12-19T10:05:00") == [],
+          "a link made after the new epoch began holds; an id no pass reported never does")
+    check(not fs.link_holds(reg["items"]["T1"], None) and fs.link_holds(reg["items"]["X1"], 1e10),
+          "a link of unknown age to a renumbered id is dropped; times as numbers count too")
+    # Reworded on a later pass, the same scenario keeps its identity.
+    again = [dict(sc, name="Typed markup in the results heading shows as text",
+                  did="Orders page, searched for <b>lamp</b> in the search box") if sc["id"] == "T1" else sc
+             for sc in pass2]
+    check(fs.record(d, again, at="2026-12-19T11:00:00") == []
+          and fs.registry(d)["items"]["T1"]["since"] == "2026-12-19T10:00:00",
+          "the same scenario reworded keeps its id's identity (alike words, flowcarry tier b)")
+    fs.record(d, [sc for sc in pass2 if sc["id"] != "X1"], at="2026-12-19T12:00:00", full=True)
+    lines = fs.registry_lines(d)
+    check(fs.registry(d)["items"]["X1"]["retired"] and "X1: Searching with a percent sign" in "\n".join(lines)
+          and "(retired)" in "\n".join(lines) and "T3, X2" in lines[0],
+          "a scenario a full pass dropped is retired, still listed so its id is never reused, with the next free ids")
+    # The person's scenarios and the plan's own ids are the card's: their meaning never moves.
+    fs.record(d, [{"id": "H1", "name": "An emoji name is accepted", "did": "typed it", "result": "pass"},
+                  {"id": "T5", "name": "Plan scenario", "did": "a", "result": "pass"}], at="2026-12-19T13:00:00",
+              fixed=["T5"])
+    fs.record(d, [{"id": "H1", "name": "Something else entirely", "did": "b", "result": "pass"},
+                  {"id": "T5", "name": "Worded anew completely", "did": "c", "result": "pass"}], at="2026-12-19T14:00:00",
+              fixed=["T5"])
+    reg = fs.registry(d)
+    check(reg["items"]["H1"]["epoch"] == 1 and reg["items"]["T5"]["epoch"] == 1
+          and fs.link_holds(reg["items"]["H1"], "2026-01-01T00:00:00"),
+          "the person's cases and the plan's scenarios keep their ids' meaning, and every link to them holds")
+    skipped = [{"id": "X7", "name": "end-to-end pass", "did": "not run", "actual": "not run", "result": "untestable"}]
+    fs.record(d, skipped, at="2026-12-19T15:00:00")
+    check("X7" not in fs.registry(d)["items"], "a skipped pass's stand-in scenario names nothing")
+
+    print("== scenarios: a card from before the registry keeps only the links whose words are about their test")
+    old = os.path.join(rt.TMP, "scenarios-seeded")
+    os.makedirs(old)
+    shutil.copy(os.path.join(FIXTURE, "pass2.md"), os.path.join(old, "test-report.md"))
+    stamp = time.mktime(time.strptime("2026-12-19T10:00:00", "%Y-%m-%dT%H:%M:%S"))
+    os.utime(os.path.join(old, "test-report.md"), (stamp, stamp))
+    seeded = fs.registry(old)
+    check(not os.path.exists(os.path.join(old, fs.REGISTRY)) and all(e.get("seeded") for e in seeded["items"].values())
+          and seeded["items"]["T1"]["since"] == "2026-12-19T10:00:00",
+          "the registry is seeded in memory from the report, with the report's time, and nothing is written")
+    check(fs.holding(seeded, ["T1"], written, rules["R1"]["statement"], pass2) == []
+          and fs.holding(seeded, ["T2"], written, rules["R2"]["statement"], pass2) == [],
+          "a link from before the seed whose words are about another test is dropped")
+    check(fs.holding(seeded, ["T2"], written, rules["R1"]["statement"], pass2) == ["T2"]
+          and fs.holding(seeded, ["X1"], written, rules["R3"]["statement"], pass2) == ["X1"],
+          "a link from before the seed whose words are about its own test is kept")
+    check(fs.holding(seeded, ["T1"], "2026-12-19T10:05:00", "anything") == ["T1"],
+          "a link made after the report holds without a word check")
+    # The next accepted report starts from the seeded registry as it was, so what kept its id stays seeded.
+    fs.record(old, pass2, at="2026-12-19T16:00:00", before=seeded)
+    kept = fs.registry(old)["items"]["X1"]
+    check(kept.get("seeded") and kept["since"] == "2026-12-19T10:00:00", "the seed's identities carry into the file")
+
+
 def main():
     try:
+        registry_test()
         exchanges_test()
         unit_test()
         tried_test()
