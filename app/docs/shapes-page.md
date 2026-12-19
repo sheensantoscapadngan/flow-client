@@ -55,6 +55,8 @@ row: {key, group: "working" | "broken", title, seen, expected: text | null,
 - `seen` is what the lead observation showed, and `expected` is what should have held (broken rows only).
 - `findings` is never empty on a broken row that holds a finding, and always empty on a working row.
 - A working row never holds a broken observation, a finding, or a walkthrough item marked `fault`.
+- `claimed_findings`: the engine's own open list counts each of them on Behaviour (`open.items[].tab` is
+  `evidence`), not on Decisions; what each one holds (finishing, the PR) is unchanged.
 - `fresh: false` with `older: true` means it ran on older code. The row keeps its group and says so in one line.
 
 ### observation
@@ -85,6 +87,8 @@ frame: {kind: "shot" | "exchange" | "poster", src?: task-relative path, exchange
 
 - A case's frame is its own screenshot (`shot`) or exchange (`exchange`). A scenario that names none gives each case
   its screenshots in order (the last one repeats), then its exchanges, then its video's poster (`<id>.jpg`).
+- The findings in the status (`findings.open`) carry `scenario` (a failing test's own finding) and `scenario_ids`
+  (the failing tests placed under a finding), which the page folds by.
 - Media paths are relative to the task folder and are served by GET /api/record/media (`flowrecord.card_media`
   keeps every frame of a finished card).
 
@@ -92,8 +96,7 @@ frame: {kind: "shot" | "exchange" | "poster", src?: task-relative path, exchange
 
 ```
 unseen: {key, title, why: "read_in_code" | "not_tested" | "waits_on_you" | "couldnt_run" | "skipped" | "code_not_run",
-         fault: bool, finding: null, items: [behaviour ids], refs: ["path:line"],
-         action: "show" | "retest" | "step" | null}
+         finding: null, items: [behaviour ids], refs: ["path:line"], action: "show" | "retest" | "step" | null}
 ```
 
 - It lists:
@@ -103,8 +106,10 @@ unseen: {key, title, why: "read_in_code" | "not_tested" | "waits_on_you" | "coul
     `retest`), and one the person skipped (`skipped`);
   - each changed part no scenario ran or aimed at (`code_not_run`).
 - Feel rows (waits, states, copy) and what changed underneath are never listed: they are detail.
-- A walkthrough item marked `fault: true` (its words state a defect) that no failure shows is listed first, with
-  `fault: true`. One at the place of a broken row's cause joins that row instead.
+- A walkthrough item marked `fault: true` (its words state a defect) is never listed here, nor anywhere on the page,
+  unless a failure shows it: it joins a broken row when that row's failing scenario shows it or the row's cause is at
+  its place (as findings fold). Otherwise it was only read in the code, and it reaches the person as one of the
+  walkthrough's points worth raising (or a risk to decide), on Findings or Decisions.
 - A confirmed finding no observation shows is not here (it stays on Findings or Decisions): `finding` is always
   null in v1.
 

@@ -129,6 +129,13 @@ def captions_cli_test():
           and page["headline"] == {"text": "Overdue orders are retried by the sync", "from": "caption"}
           and "Not asked" not in json.dumps(page) and "made up" not in json.dumps(page),
           "the page shows the captions it asked for, and nothing else from the answer")
+    status = json.loads(e.run("status", "--json").stdout)
+    claimed = status["record"]["page"]["claimed_findings"]
+    items = [i for i in status["open"]["items"] if i["kind"] == "finding"]
+    check(len(claimed) == 1 and [i["key"] for i in items] == claimed and items[0]["tab"] == "evidence"
+          and status["open"]["counts"]["tabs"]["decisions"] == 0 and "pr" in items[0]["blocks"],
+          "the failing test's finding is the broken row's: counted on Behaviour, not Decisions, and still holds the "
+          "PR (%r)" % [(i["key"], i["tab"], i["blocks"]) for i in items])
     text = e.run("record", "--page").stdout
     check("Doesn't work:" in text and "The sync never tried the overdue order again in six runs" in text
           and "T2" not in text, "`flow record --page` says the page in plain lines, without ids:\n%s" % text)

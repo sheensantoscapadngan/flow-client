@@ -413,6 +413,7 @@ class Builder:
         for f in findings.values():
             sids = [str(f["scenario"])] if f.get("scenario") else []
             sids += [str(s.get("id")) for s in f.get("scenarios") or [] if isinstance(s, dict) and s.get("id")]
+            sids += [str(s) for s in f.get("scenario_ids") or []]
             sids += [str(a.get("scenario")) for a in f.get("also") or [] if isinstance(a, dict) and a.get("scenario")]
             for sid in sids:
                 for o in by_scenario.get(sid, []):
@@ -503,7 +504,9 @@ class Builder:
 
     def fold_faults(self, broken):
         """A walkthrough item marked `fault` (its words state a defect) joins the broken row whose failures its
-        scenarios showed, or whose cause is at its place; one that joins none is listed as never seen running."""
+        scenarios showed, or whose cause is at its place: a failure seen running shows it. One that joins none was only
+        read in the code, so it is not on this page at all (the walkthrough's points to raise carry it to Findings or
+        Decisions). Returns those left off."""
         alone = []
         for bid in self.order:
             b = self.behaviours[bid]
@@ -575,18 +578,19 @@ class Builder:
 
     # ------------------------------------------------------------------------------------------- the rest
 
-    def unseen(self, shown, faults, read):
+    def unseen(self, shown):
+        """The change's own items and parts no test went through, and the tests that waited or could not run. Never a
+        fault (an item stating a defect): that is a finding, read in the code, unless a failure showed it."""
         out = []
         for bid in self.order:
             b = self.behaviours[bid]
-            fault = bid in faults
-            if not fault and (b.get("kind") not in UNSEEN_KINDS or b.get("origin") not in ("intended", "built")
-                              or b.get("shows") or b.get("context")):
+            if b.get("fault") or b.get("kind") not in UNSEEN_KINDS or b.get("origin") not in ("intended", "built") \
+                    or b.get("shows") or b.get("context"):
                 continue
             if bid in shown or any(f in shown for f in b.get("facets") or []):
                 continue
             out.append({"key": "item:%s" % bid, "title": clean(b.get("statement")),
-                        "why": "read_in_code" if bid in read else "not_tested", "fault": fault, "finding": None,
+                        "why": "read_in_code" if bid in self.read else "not_tested", "finding": None,
                         "items": [bid], "refs": list(b.get("code") or []), "action": "show"})
         waits = {}
         for o in self.obs.values():
@@ -596,18 +600,18 @@ class Builder:
             sc = next((s for s in self.report if str(s["id"]) == sid), {})
             why = {"waits": "waits_on_you", "couldnt": "couldnt_run", "skipped": "skipped"}[o["result"]]
             out.append({"key": "scenario:%s" % sid, "title": clean(sc.get("name")) or o["what"], "why": why,
-                        "fault": False, "finding": None, "items": o["items"], "refs": [],
+                        "finding": None, "items": o["items"], "refs": [],
                         "action": {"waits_on_you": "step", "couldnt_run": "retest"}.get(why)})
         if self.parts is not None:
             reached = {p for o in self.obs.values() for p in o["parts"] if o["result"] in ("works", "broken")}
             for p in self.parts:
                 if p["key"] not in reached:
                     out.append({"key": "part:%s" % p["key"], "title": self.part_name(p), "why": "code_not_run",
-                                "fault": False, "finding": None, "items": [], "refs": [
+                                "finding": None, "items": [], "refs": [
                                     "%s:%s" % (p["file"], line_range(p["lines"])[0]) if p.get("file")
                                     and line_range(p.get("lines")) else p.get("file")] if p.get("file") else [],
                                 "action": None})
-        out.sort(key=lambda u: (not u["fault"], UNSEEN_ORDER.index(u["why"])))
+        out.sort(key=lambda u: UNSEEN_ORDER.index(u["why"]))
         return out
 
     def part_name(self, p):
@@ -682,7 +686,7 @@ class Builder:
     def build(self):
         self.observations()
         broken = self.broken_rows()
-        faults = set(self.fold_faults(broken))
+        off = set(self.fold_faults(broken))
         fault_items = {bid for bid in self.order if self.behaviours[bid].get("fault")}
         working = self.working_rows(fault_items)
         in_cells = {o for r in working for o in r["obs"]}
@@ -690,10 +694,12 @@ class Builder:
                     and o["id"] not in in_cells and o["result"] in ("works", "broken") and o["related"]
                     and not o.get("slow")]
         shown = {i for o in self.obs.values() if o["result"] in ("works", "broken") for i in o["items"]}
-        read = {p for e in self.evidence.values() if e.get("kind") in ("codex", "contract", "read")
-                for p in e.get("proves") or []}
-        # A fault folded into a broken row is in that row; one that joined none is listed, first, whatever passed.
-        unseen = self.unseen((shown | (fault_items - faults)) - faults, faults, read)
+        self.read = {p for e in self.evidence.values() if e.get("kind") in ("codex", "contract", "read")
+                     for p in e.get("proves") or []}
+        unseen = self.unseen(shown)
+        # A fault no failure showed is nowhere on the page, not even as what an observation's scenario went through.
+        for o in self.obs.values():
+            o["items"] = [i for i in o["items"] if i not in off]
         decided = {}
         for d in self.decisions:
             if d.get("status") in ("current", "open"):
@@ -772,8 +778,7 @@ def text(page):
             if r["expected"]:
                 lines.append("      Expected: %s" % r["expected"])
     if page["unseen"]["items"]:
-        lines += ["", "Never seen running:"] + ["  - %s (%s%s)" % (u["title"], "the walkthrough says this is a fault; "
-                                                                   if u["fault"] else "", WHY[u["why"]])
+        lines += ["", "Never seen running:"] + ["  - %s (%s)" % (u["title"], WHY[u["why"]])
                                                 for u in page["unseen"]["items"]]
     if un["count"]:
         lines += ["", "Nothing else changed: %d check%s on existing behaviour, %s." % (

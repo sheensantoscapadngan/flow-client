@@ -107,6 +107,8 @@ risk.data = {part:"risk",                                // the Needs a decision
   name. Absent when nothing else found it.
 - `choices` (`[{id, kind: risk|raise, title}]`, 2026-12-18): the walkthrough's choices that restate the finding
   (bin/flow `fold_choices`), decided with it and not asked on their own.
+- `scenario` (0.5.0): on a failing test's own finding, its scenario's id. `scenario_ids`: on a finding the failing
+  tests were placed under, their scenario ids. The evidence page folds by both (shapes-page.md).
 - A failing test scenario gets `question` "behaves" (or its plan scenario's question) and `failure_scenario`
   "<did>: expected <x>, but <y>." Once the explain-failure pass has read it (lib/flowexplain.py, design.md section
   32), it has the pass's `title` and `failure_scenario` instead, `context` when given, `who` and `trigger` (who it

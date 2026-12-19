@@ -84,9 +84,12 @@ test already showed.
 else's PR that includes what it gets wrong ("Someone on the last full page still sees Older", "A
 search for % returns every order"). Give `"fault": true` to each journey, screen, contract,
 existing-users row, output or rule whose words describe something a user would call broken, rather
-than what the change sets out to do. Flow never shows such an item as working, whatever test passed,
-and puts it with the failure it belongs to. The flag says only that the words describe a defect: the
-item still says plainly what happens, and Worth raising is still where you ask whether it is meant.
+than what the change sets out to do. Flow never shows such an item as working, whatever test passed:
+when a test saw that failure, the item goes with it; otherwise it is something read in the code, which
+the person decides with the findings and the points worth raising, never as behaviour. So every item
+you mark is also one of Worth raising's points (or a risk the Risks part asks the person to decide):
+that point is how it reaches them. The flag says only that the words describe a defect: the item
+still says plainly what happens.
 
 **Every part has a word budget** (given in its section below), counting only what is visible: not
 diagrams, code blocks, or folded `<details>` blocks. A part that runs over is wrong even when every

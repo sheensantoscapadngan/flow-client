@@ -21970,6 +21970,12 @@ def open_from_record(t, out):
                 key = "%s|%s" % (it.get("key"), it["with"]) if it.get("with") else it.get("key")
                 view["items"].append(open_item("conflict", key, it.get("label"), "decisions", "record",
                                                decision=it.get("key")))
+    # A finding a test or the person saw failing is decided on its Doesn't work row (record.page claimed_findings):
+    # it is counted there, on Behaviour, once, and no longer on Findings or Decisions. What it holds stays the same.
+    claimed = set((rec.get("page") or {}).get("claimed_findings") or []) if isinstance(rec.get("page"), dict) else set()
+    for i in view["items"]:
+        if i["kind"] == "finding" and i["key"] in claimed:
+            i["tab"] = "evidence"
     view["counts"] = open_counts(view["items"])
 
 
@@ -23143,6 +23149,13 @@ def compact_finding(f):
         out["also"] = also
     if f.get("scenarios") and f.get("found_in"):
         out["scenarios"] = f["scenarios"]
+    # The failing tests it is (`scenario`, a failing test's own finding) or shows (`scenario_ids`, the tests placed
+    # under it): the evidence page folds the failures it saw into the finding's row by these (lib/flowpage.py).
+    if f.get("scenario"):
+        out["scenario"] = str(f["scenario"])
+    ids = [str(s.get("id")) for s in f.get("scenarios") or [] if isinstance(s, dict) and s.get("id")]
+    if ids:
+        out["scenario_ids"] = ids
     return out
 
 

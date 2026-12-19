@@ -367,7 +367,6 @@
     "key": "scenario:H1",
     "title": "Search works signed in with a real shopper's account",
     "why": "waits_on_you",
-    "fault": false,
     "finding": null,
     "items": [],
     "refs": [],
@@ -377,7 +376,6 @@
     "key": "item:R2",
     "title": "The results heading shows typed markup as text",
     "why": "read_in_code",
-    "fault": false,
     "finding": null,
     "items": [
      "R2"
@@ -391,7 +389,6 @@
     "key": "item:R7",
     "title": "Only a signed-in shopper can search, and only their own orders",
     "why": "read_in_code",
-    "fault": false,
     "finding": null,
     "items": [
      "R7"
@@ -405,7 +402,6 @@
     "key": "item:R8",
     "title": "A search of only spaces lists every order",
     "why": "read_in_code",
-    "fault": false,
     "finding": null,
     "items": [
      "R8"
@@ -419,7 +415,6 @@
     "key": "part:src/orders/OrdersPage.jsx::EmptyResults",
     "title": "EmptyResults in src/orders/OrdersPage.jsx",
     "why": "code_not_run",
-    "fault": false,
     "finding": null,
     "items": [],
     "refs": [

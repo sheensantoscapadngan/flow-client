@@ -127,6 +127,14 @@ def guards_test():
     check("SEC-1@9f8e7d" in tabs and not any(u.get("finding") for u in page["unseen"]["items"])
           and "SEC-1@9f8e7d" not in json.dumps(page),
           "a finding only read in the code stays on Findings and is nowhere on the page")
+    # A fault only read in the code is a finding, never on this page: not never seen running, not anywhere.
+    check(not any(u.get("fault") for u in page["unseen"]["items"])
+          and not any(set(u["items"]) & faults for u in page["unseen"]["items"]),
+          "no never-seen-running line is a fault")
+    on_page = {i for r in rows(page) for i in r["items"]} | {i for o in obs.values() for i in o["items"]} | set(
+        page["detail"]) | {i for u in page["unseen"]["items"] for i in u["items"]}
+    check("R9" in faults and "R9" not in on_page and "item:R9" not in {u["key"] for u in page["unseen"]["items"]},
+          "a fault no failure showed appears nowhere on the page")
     # 4. Waits under three seconds, wording and states make no row; the slow step and the changed words do.
     slow = [o for o in obs.values() if o.get("slow")]
     check(len(slow) == 1 and slow[0]["caption"] == "Run the search took 3.4 s"

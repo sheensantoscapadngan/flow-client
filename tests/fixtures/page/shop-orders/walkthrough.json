@@ -125,7 +125,7 @@
    "raw": "",
    "data": {
     "part": "rules",
-    "summary": "8 rules",
+    "summary": "9 rules",
     "rules": [
      {
       "id": "R1",
@@ -251,6 +251,21 @@
         "src/orders/search.js:81"
        ]
       }
+     },
+     {
+      "id": "R9",
+      "kind": "limit",
+      "change": "new",
+      "statement": "A search of one letter loads every order before it shows any",
+      "before": null,
+      "after": "every order loads first",
+      "evidence": {
+       "scenarios": [],
+       "refs": [
+        "src/orders/OrdersPage.jsx:30"
+       ]
+      },
+      "fault": true
      }
     ],
     "permissions": null,
