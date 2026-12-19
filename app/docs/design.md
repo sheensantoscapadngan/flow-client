@@ -2870,6 +2870,12 @@ The person can always ask for evidence that a behaviour works.
   - "Tested": a test that passed, with nothing captured.
   - "Found in the code" (muted, never "Proven"): only read in the code. It used to say "Checked in the code" and
     nothing else, a claim the person could not see (2026-12-15); the row now shows the code that says it (below).
+  - **Only what was seen running proves (0.5.0).** "Proven" (`shared/record.ts evidenceState`, the same rule as
+    `lib/flowrecord.py evidence_state`) needs at least one test or observation, every one of them current and
+    holding. A code check, a contract, a reading of a file or a CI check never makes a row proven: a row with only
+    those is "Found in the code" when each holds and is current, else "Not proven". Beside a seen piece, a code check
+    counts only when it raises a doubt (it fails, or could not confirm it); one the code has since outrun changes
+    nothing, the row still naming it as out of date.
   - "Out of date", "Fails" and "Not proven" keep their meaning.
 - **Show it working.** On a review, every row not shown working has a quiet "Show it working" link. On a build card,
   only rows checked in the code have it.

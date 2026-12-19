@@ -11,6 +11,6 @@ describe("Flow's reading of a file", () => {
     expect(e?.kind).toBe('codex')
     expect(e?.title).toBe('Read in docs/shipping.md')
     expect(e?.observed).toBe('docs/shipping.md says “Orders ship within 2 days”')
-    expect(proofKind('proven', e ? [e] : [])).toBe('code')
+    expect(proofKind('unproven', e ? [e] : [])).toBe('code')
   })
 })

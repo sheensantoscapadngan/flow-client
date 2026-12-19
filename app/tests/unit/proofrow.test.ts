@@ -43,7 +43,7 @@ describe('checked against the code', () => {
     expect(saysCodeCheck('proven', [codex, video])).toBe(false)
     expect(saysCodeCheck('fails', [codex, ev('test:T4', 'scenario', { result: 'fails' })])).toBe(false)
     // All there is: the chip says "Found in the code".
-    expect(saysCodeCheck('proven', [codex])).toBe(false)
+    expect(saysCodeCheck('unproven', [codex])).toBe(false)
     // The test went out of date: the code check is what is left.
     expect(saysCodeCheck('stale', [codex, { ...video, fresh: false }])).toBe(true)
   })

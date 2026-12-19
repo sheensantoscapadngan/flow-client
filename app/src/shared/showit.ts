@@ -4,7 +4,7 @@
 // screenshots (`flow test --show`); Gather evidence does that for every row only found in the code, as one pass with one
 // progress line. Only the person's click starts it: Flow never shows rows working by itself. Clicked while something
 // holds the card, a row waits in the card's queue ("Up next") and goes once it is free (showQueue).
-import type { EvidenceState, RecEvidence } from './record'
+import { isSeen, type EvidenceState, type RecEvidence } from './record'
 import type { TestRun } from './tests'
 
 /** How a behaviour is known, for its chip: shown working in the app (a test with its video or screenshots, or what you
@@ -21,12 +21,16 @@ export const PROOF_LABEL: Record<ProofKind, string> = {
   unproven: 'Not proven'
 }
 
-/** What a behaviour's chip says, from its state (shared/record.ts evidenceState) and the evidence under it. */
+/** What a behaviour's chip says, from its state (shared/record.ts evidenceState) and the evidence under it. Only what
+ * was seen running is proven; a row whose every piece is a current, holding reading of the code (a code check, a
+ * contract, a file read, CI) is not proven but "Found in the code", which offers Show it working. */
 export function proofKind(state: EvidenceState, items: RecEvidence[]): ProofKind {
-  if (state !== 'proven') return state
-  const ran = items.filter((e) => e.fresh && e.result === 'holds' && (e.kind === 'scenario' || e.kind === 'observation'))
-  if (ran.some((e) => e.kind === 'observation' || e.media.some((m) => m.kind === 'video' || m.kind === 'image'))) return 'shown'
-  return ran.length ? 'tested' : 'code'
+  if (state === 'proven') {
+    const ran = items.filter((e) => e.fresh && e.result === 'holds' && isSeen(e))
+    return ran.some((e) => e.kind === 'observation' || e.media.some((m) => m.kind === 'video' || m.kind === 'image')) ? 'shown' : 'tested'
+  }
+  if (state === 'unproven' && items.length && items.every((e) => e.fresh && e.result === 'holds' && !isSeen(e))) return 'code'
+  return state
 }
 
 /** Whether a behaviour's row also says it was checked against the code: only where that is news. Next to a test that

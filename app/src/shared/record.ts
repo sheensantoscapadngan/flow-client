@@ -858,18 +858,26 @@ export type EvidenceState = 'proven' | 'stale' | 'fails' | 'unproven'
  * failing one says it fails first: the call-out never hides a failure. */
 export const replayBroke = (e: Pick<RecEvidence, 'replayBroke' | 'result'>): boolean => Boolean(e.replayBroke) && e.result === 'holds'
 
+/** Evidence that saw it running: a test or what the person saw. A code check, a contract, a reading of a file or a CI
+ * check only read the code (or ran something else), so it never makes a behaviour proven. lib/flowrecord.py `SEEN`. */
+export const isSeen = (e: Pick<RecEvidence, 'kind'>): boolean => e.kind === 'scenario' || e.kind === 'observation'
+
 /**
- * How well a behaviour is shown. Proven means every piece of its evidence holds and is current: one
- * the code has since outrun makes it out of date, and one not confirmed leaves it not proven. A test whose replay
- * broke counts as out of date too, until the person acts (design.md section 41): it beats fresh, sits with stale (the
- * row says the replay broke, the more specific), and a current check that fails wins over everything.
+ * How well a behaviour is shown. Proven means it was seen running: at least one test or observation, and every one of
+ * them holds and is current (0.5.0: a code check, a contract or a reading never proves; a row with only those is not
+ * proven, and showit's proofKind calls it "Found in the code"). Any current piece that fails makes it fail, and a current
+ * one not confirmed leaves it not proven, code checks included: they can raise a doubt, never settle one. A seen piece
+ * the code has since outrun makes it out of date, and so does a test whose replay broke, until the person acts
+ * (design.md section 41): it beats fresh and sits with stale (the row says the replay broke, the more specific).
  * lib/flowrecord.py evidence_state is the same rule.
  */
 export function evidenceState(items: RecEvidence[]): EvidenceState {
   const fresh = items.filter((e) => e.fresh && !replayBroke(e))
   if (fresh.some((e) => e.result === 'fails')) return 'fails'
   if (!items.length || fresh.some((e) => e.result === 'unsure')) return 'unproven'
-  if (items.some((e) => !e.fresh || replayBroke(e))) return items.some((e) => e.result === 'holds') ? 'stale' : 'unproven'
+  const seen = items.filter(isSeen)
+  if (!seen.length) return 'unproven'
+  if (seen.some((e) => !e.fresh || replayBroke(e))) return seen.some((e) => e.result === 'holds') ? 'stale' : 'unproven'
   return 'proven'
 }
 
