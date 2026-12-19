@@ -11,6 +11,7 @@
     "was": "Shop staff copied orders out of the orders page by hand, a page at a time.",
     "now": "They download every order as a CSV from the orders page, filtered as the page is.",
     "was_from": "code",
+    "seen": null,
     "rows": [
      "scenario:T1",
      "scenario:T2"
@@ -141,6 +142,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -173,6 +175,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -210,6 +213,7 @@
     }
    ],
    "video": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [

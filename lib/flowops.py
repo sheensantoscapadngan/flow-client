@@ -802,7 +802,12 @@ def bundled(root):
 # notice, each a Was and a Now with `was_from` and the rows that show it, and each row's `shifts`;
 # app/docs/shapes-page.md),
 # and terminal recordings (`flow rec`, lib/flowcast.py): an exchange that names a recording carries `cast`, the
-# evidence page has frames of kind `cast` and each observation `base_cast`, and test-casts/*.cast are served.
+# evidence page has frames of kind `cast`, and test-casts/*.cast are served; and API exchanges Flow made itself
+# (`flow http`, lib/flowhttp.py): an exchange that names its file carries `http`, and test-http/*.http are kept; and
+# the Before pass (`flow before`, lib/flowbefore.py): any frame can carry a `base` twin (the same check seen before
+# the change, with `stale`, `steps` and the before it is), each observation says so in `before`, a shift is seen when
+# a row that shows it has a current Before, status has `before` (the befores' base and the pass's last run), and
+# before-shots/ and before-videos/ are served.
 API_LEVEL = 26
 
 

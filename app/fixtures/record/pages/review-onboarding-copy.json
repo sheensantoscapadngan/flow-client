@@ -10,7 +10,21 @@
     "id": "SH1",
     "was": "New sign-ups got two emails: a welcome, then tips on day 2.",
     "now": "They get three, each about one first step: a welcome, setting up a project on day 1, and inviting their team on day 3.",
-    "was_from": "code",
+    "was_from": "seen",
+    "seen": {
+     "kind": "shot",
+     "src": "test-shots/T1-2-after.png",
+     "base": {
+      "kind": "shot",
+      "src": "before-shots/B1-1-emails.png",
+      "caption": "Settings listed two emails: a welcome on day 0 and tips and tricks on day 2",
+      "stale": false,
+      "steps": null,
+      "before": "B1"
+     },
+     "caption": "Settings listed three emails: a welcome, setting up a project on day 1 and inviting the team on day 3",
+     "obs": "T1/c1"
+    },
     "rows": [
      "scenario:T1"
     ]
@@ -20,6 +34,7 @@
     "was": "Everyone who signed up got every email.",
     "now": "An email is not sent once someone has done what it asks.",
     "was_from": "code",
+    "seen": null,
     "rows": [
      "scenario:T2"
     ]
@@ -38,8 +53,16 @@
    {
     "kind": "shot",
     "src": "test-shots/T1-2-after.png",
-    "caption": "Three emails with their days, and the note.",
-    "obs": "T1/c0"
+    "base": {
+     "kind": "shot",
+     "src": "before-shots/B1-1-emails.png",
+     "caption": "Settings listed two emails: a welcome on day 0 and tips and tricks on day 2",
+     "stale": false,
+     "steps": null,
+     "before": "B1"
+    },
+    "caption": "Settings listed three emails: a welcome, setting up a project on day 1 and inviting the team on day 3",
+    "obs": "T1/c1"
    }
   ],
   "video": "test-videos/T1.webm",
@@ -49,18 +72,26 @@
   {
    "key": "scenario:T1",
    "group": "working",
-   "title": "Three emails with their days, and the note.",
-   "seen": "Three emails with their days, and the note.",
+   "title": "Settings listed three emails: a welcome, setting up a project on day 1 and inviting the team on day 3",
+   "seen": "Settings listed three emails: a welcome, setting up a project on day 1 and inviting the team on day 3",
    "expected": null,
    "obs": [
-    "T1/c0"
+    "T1/c1"
    ],
    "frames": [
     {
      "kind": "shot",
      "src": "test-shots/T1-2-after.png",
-     "caption": "Three emails with their days, and the note.",
-     "obs": "T1/c0"
+     "base": {
+      "kind": "shot",
+      "src": "before-shots/B1-1-emails.png",
+      "caption": "Settings listed two emails: a welcome on day 0 and tips and tricks on day 2",
+      "stale": false,
+      "steps": null,
+      "before": "B1"
+     },
+     "caption": "Settings listed three emails: a welcome, setting up a project on day 1 and inviting the team on day 3",
+     "obs": "T1/c1"
     }
    ],
    "items": [
@@ -134,25 +165,38 @@
  },
  "parts": null,
  "observations": {
-  "T1/c0": {
-   "id": "T1/c0",
+  "T1/c1": {
+   "id": "T1/c1",
    "scenario": "T1",
-   "case": "c0",
+   "case": "c1",
    "source": "test",
    "kind": "change",
    "result": "works",
-   "what": "Three emails with their days, and the note.",
-   "caption": "Three emails with their days, and the note.",
+   "what": "Settings list the three emails and the day each goes out",
+   "caption": "Settings listed three emails: a welcome, setting up a project on day 1 and inviting the team on day 3",
    "expected": null,
    "frames": [
     {
      "kind": "shot",
      "src": "test-shots/T1-2-after.png",
-     "caption": "Three emails with their days, and the note.",
-     "obs": "T1/c0"
+     "base": {
+      "kind": "shot",
+      "src": "before-shots/B1-1-emails.png",
+      "caption": "Settings listed two emails: a welcome on day 0 and tips and tricks on day 2",
+      "stale": false,
+      "steps": null,
+      "before": "B1"
+     },
+     "caption": "Settings listed three emails: a welcome, setting up a project on day 1 and inviting the team on day 3",
+     "obs": "T1/c1"
     }
    ],
    "video": "test-videos/T1.webm",
+   "before": {
+    "before": "B1",
+    "stale": false,
+    "steps": null
+   },
    "step": null,
    "input": null,
    "items": [
@@ -189,6 +233,7 @@
     }
    ],
    "video": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -234,7 +279,7 @@
  "claimed_findings": [],
  "sections": [],
  "from": {
-  "report": "3af4613b92bae357",
+  "report": "1e5729a875d586fc",
   "walkthrough": "2026-12-12 09:30"
  }
 }

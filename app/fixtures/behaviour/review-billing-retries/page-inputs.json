@@ -38,7 +38,8 @@
        "before": "saw the invoice marked unpaid at once, and paid by hand",
        "after": "sees when the next try is, and is emailed only if the last try fails",
        "scenarios": [
-        "T2"
+        "T2",
+        "T3"
        ]
       }
      ]

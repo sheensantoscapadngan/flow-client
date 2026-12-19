@@ -20,7 +20,8 @@ import tempfile
 VERSION = 1
 FOLDER = "test-replays"
 CAPTURE = "test-capture.jsonl"
-SCENARIO_ID = re.compile(r"^[THX]\d+$")
+# B: a Before pass's check, recorded the same way on the old app (lib/flowbefore.py, before-replays/).
+SCENARIO_ID = re.compile(r"^[THXB]\d+$")
 
 # Plain reasons a test can't be replayed, as the app says them after "Can't replay this test:".
 WHY_SCRIPT = "it runs a script in the page"
@@ -591,7 +592,7 @@ FLOW_TOOL = re.compile(r"^mcp__flow__(scenario_started|scenario_result|step_star
 # What Flow's watchdog (lib/flowmcpwatch.py) answers when it restarted the browser: a new browser, signed out.
 RESTARTED = re.compile(r"^The browser (?:did not answer|stopped|was restarted)")
 WEBM = re.compile(r"""[^\s'"`;|&<>]+\.webm""")
-COPIED_AS = re.compile(r"(?:^|/)test-videos/([THX]\d+)\.webm$")
+COPIED_AS = re.compile(r"(?:^|/)(?:test|before)-videos/([THXB]\d+)\.webm$")
 
 
 def result_text(content):
@@ -925,7 +926,7 @@ def segment(records):
             open_ = {"start": last_url, "lead": lead, "at_start": current if current not in done else None,
                      "inside": None, "chapter": None, "marks": [], "body": _stretch()}
         elif tool == "browser_video_chapter":
-            m = re.match(r"\s*([THX]\d+)\b", r.get("chapter") or "", re.I)
+            m = re.match(r"\s*([THXB]\d+)\b", r.get("chapter") or "", re.I)
             if open_ is not None and m and not open_["chapter"]:
                 open_["chapter"] = m.group(1).upper()
         elif tool == "browser_stop_video":

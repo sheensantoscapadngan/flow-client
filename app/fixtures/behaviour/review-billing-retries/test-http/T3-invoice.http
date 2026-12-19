@@ -1,0 +1,46 @@
+{
+ "http": 1,
+ "method": "GET",
+ "url": "http://localhost:8101/api/invoices/inv-1203",
+ "request": {
+  "headers": [
+   [
+    "Authorization",
+    "<hidden>"
+   ],
+   [
+    "User-Agent",
+    "flow-http"
+   ]
+  ],
+  "body": null,
+  "cut": false
+ },
+ "response": {
+  "status": 200,
+  "reason": "OK",
+  "headers": [
+   [
+    "Server",
+    "acme "
+   ],
+   [
+    "Date",
+    "Fri, 18 Dec 2026 09:00:00 GMT"
+   ],
+   [
+    "Content-Type",
+    "application/json"
+   ],
+   [
+    "Content-Length",
+    "111"
+   ]
+  ],
+  "body": "{\"id\": \"inv-1203\", \"shop\": \"shop.example.com\", \"status\": \"retrying\", \"retry_at\": \"2026-12-23\", \"tries_left\": 2}",
+  "cut": false,
+  "bytes": 111
+ },
+ "error": null,
+ "ms": 140
+}

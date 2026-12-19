@@ -11,6 +11,7 @@
     "was": "Admins added members one at a time, by invite.",
     "now": "They upload a CSV of members, and see which rows were skipped and why.",
     "was_from": "code",
+    "seen": null,
     "rows": [
      "scenario:T1",
      "scenario:T2"
@@ -139,6 +140,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -170,6 +172,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -206,6 +209,7 @@
     }
    ],
    "video": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [

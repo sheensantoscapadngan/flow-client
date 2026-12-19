@@ -11,6 +11,7 @@
     "was": "A shopper found an old order by paging back through every order by date.",
     "now": "They type a word from the order's note and see the orders that match, newest first, ten at a time.",
     "was_from": "code",
+    "seen": null,
     "rows": [
      "scenario:T1",
      "scenario:T2",
@@ -22,6 +23,7 @@
     "was": "On the command line, a search printed every match in one list.",
     "now": "It prints ten matches at a time and says how to ask for the next page.",
     "was_from": "code",
+    "seen": null,
     "rows": [
      "scenario:T2"
     ]
@@ -31,6 +33,7 @@
     "was": "The orders page was titled \"Order history\".",
     "now": "Its title reads \"Your orders\".",
     "was_from": "code",
+    "seen": null,
     "rows": [
      "scenario:T1",
      "copy:FC6"
@@ -688,7 +691,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
-   "base_cast": null,
+   "before": null,
    "step": {
     "name": "Open the orders page",
     "ms": 640
@@ -736,7 +739,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
-   "base_cast": null,
+   "before": null,
    "step": {
     "name": "Run the search",
     "ms": 3400
@@ -784,7 +787,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": {
     "name": "Run the search",
     "ms": 3400
@@ -833,7 +836,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": {
     "name": "Search for mug",
     "ms": 820
@@ -879,7 +882,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": {
     "name": "Open page 2",
     "ms": 410
@@ -925,7 +928,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": "<b>lamp</b>",
    "items": [
@@ -960,7 +963,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -995,7 +998,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -1030,7 +1033,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -1070,7 +1073,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": "%",
    "items": [
@@ -1112,7 +1115,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": "_",
    "items": [
@@ -1154,7 +1157,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -1194,7 +1197,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -1229,7 +1232,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -1262,7 +1265,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -1295,7 +1298,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -1328,7 +1331,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -1363,7 +1366,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -1398,7 +1401,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -1426,7 +1429,7 @@
    "expected": null,
    "frames": [],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -1458,7 +1461,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -1490,7 +1493,7 @@
     }
    ],
    "video": null,
-   "base_cast": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [

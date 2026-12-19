@@ -31,8 +31,8 @@ import tempfile
 import time
 
 RESULTS = ("pass", "fail", "needs-you", "untestable")
-# A scenario the plan or the person has (T, H), or one the pass adds (X).
-ID = re.compile(r"^[THX]\d+$")
+# A scenario the plan or the person has (T, H), or one the pass adds (X); B: a Before pass's check (lib/flowbefore.py).
+ID = re.compile(r"^[THXB]\d+$")
 NAME_MAX = 120
 SUMMARY_MAX = 300
 VERSION = "2025-06-18"
@@ -94,7 +94,7 @@ def tools(spec):
     named = "; ".join("%s %s" % (s["id"], s["name"]) if s.get("name") else s["id"] for s in spec["scenarios"])
     id_words = ("The scenario's id: one of this pass's (%s), or the next X id for a scenario you add." % named
                 if ids else "The scenario's id: T1, T2, ... in the order you take them, or X1, X2, ... for ones you add.")
-    sid = {"type": "string", "pattern": r"^[THXthx][0-9]+$", "description": id_words}
+    sid = {"type": "string", "pattern": r"^[THXBthxb][0-9]+$", "description": id_words}
     out = [
         {"name": "scenario_started",
          "description": "Call this right before you start a scenario (after the app is set up), so the card shows "

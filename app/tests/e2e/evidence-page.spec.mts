@@ -426,6 +426,35 @@ test('a test waiting on your step: its never-seen line opens your step in the pa
   await page.getByTestId('never-seen-toggle').click()
 })
 
+test('a check the Before pass saw on the old app shows Before beside After: a screen, and an API answer', async () => {
+  // A screen: the settings as they were, beside the change's, under the shift and on its row.
+  await openCard('review', 'Rewrite the onboarding emails')
+  await page.getByTestId('tab-read').click()
+  await expect(view()).toBeVisible()
+  const seen = page.getByTestId('the-change').getByTestId('shift-seen')
+  await expect(seen).toHaveCount(1)
+  await expect(seen.locator('[data-testid="frame"]')).toHaveAttribute('data-pair', 'true')
+  await expect(seen.getByTestId('pair-label')).toHaveText(['Before', 'After'])
+  await expect(page.getByTestId('the-change').getByTestId('shift-from')).toHaveCount(1)
+  await settled()
+  for (const img of await seen.locator('img').all()) expect(await img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0)
+  await item('scenario:T1').click()
+  const frame = pane().locator('[data-testid="frame"][data-pair="true"]').first()
+  await expect(frame.getByTestId('pair-caption').first()).toContainText('two emails')
+  await page.keyboard.press('Escape')
+  // An API answer: the old app's beside the change's, each as Flow sent and got it, no credential shown.
+  await openCard('review', 'Retry failed card payments')
+  await page.getByTestId('tab-read').click()
+  await expect(view()).toBeVisible()
+  const api = page.getByTestId('the-change').getByTestId('shift-seen').locator('[data-testid="frame"]')
+  await expect(api).toHaveAttribute('data-pair', 'true')
+  await expect(api.locator('[data-side="before"]')).toContainText('GET /api/invoices/inv-1203')
+  await expect(api.locator('[data-side="before"]')).toContainText('unpaid')
+  await expect(api.locator('[data-side="after"]')).toContainText('retrying')
+  await expect(view()).not.toContainText('flow-demo-token')
+  expect(await sideways('[data-testid="evidence-page"]')).toEqual([])
+})
+
 for (const theme of ['light', 'dark'] as const) {
   test(`${theme}: a command-line test shows its real terminal, the base branch's run as Before beside it`, async () => {
     await setTheme(theme)

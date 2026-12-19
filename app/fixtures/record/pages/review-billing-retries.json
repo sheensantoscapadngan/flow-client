@@ -10,10 +10,41 @@
     "id": "SH1",
     "was": "A declined card left the invoice unpaid until its owner paid by hand.",
     "now": "The card is tried twice more over the next week; the invoice says when, and the owner is emailed only if every try fails.",
-    "was_from": "code",
+    "was_from": "seen",
+    "seen": {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /api/invoices/inv-1203\nAuthorization: <hidden>",
+      "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"id\": \"inv-1203\",\n  \"shop\": \"shop.example.com\",\n  \"status\": \"retrying\",\n  \"retry_at\": \"2026-12-23\",\n  \"tries_left\": 2\n}",
+      "http": {
+       "src": "test-http/T3-invoice.http",
+       "status": 200,
+       "ms": 140,
+       "cut": false
+      },
+      "status": 200
+     },
+     "base": {
+      "kind": "exchange",
+      "src": "test-http/B1-invoice.http",
+      "caption": "The invoice answered unpaid, with no next try",
+      "exchange": {
+       "kind": "http",
+       "request": "GET /api/invoices/inv-1203\nAuthorization: <hidden>",
+       "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"id\": \"inv-1203\",\n  \"shop\": \"shop.example.com\",\n  \"status\": \"unpaid\",\n  \"retry_at\": null\n}",
+       "status": 200
+      },
+      "stale": false,
+      "steps": null,
+      "before": "B1"
+     },
+     "caption": "The invoice answered that it is being retried on 23 Dec, with two tries left",
+     "obs": "T3/c1"
+    },
     "rows": [
      "scenario:T1",
-     "scenario:T2"
+     "item:U1"
     ]
    }
   ]
@@ -67,14 +98,15 @@
    ]
   },
   {
-   "key": "scenario:T2",
+   "key": "item:U1",
    "group": "working",
-   "title": "The retry job pays once the card works, and gives up after three declines",
+   "title": "An owner whose card is declined now gets two more tries before the invoice is marked unpaid",
    "seen": "The December invoice was paid on its second try",
    "expected": null,
    "obs": [
     "T2/c1",
-    "T2/c2"
+    "T2/c2",
+    "T3/c1"
    ],
    "frames": [
     {
@@ -98,6 +130,37 @@
      },
      "caption": "After a third decline the invoice was marked unpaid and its owner was emailed",
      "obs": "T2/c2"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /api/invoices/inv-1203\nAuthorization: <hidden>",
+      "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"id\": \"inv-1203\",\n  \"shop\": \"shop.example.com\",\n  \"status\": \"retrying\",\n  \"retry_at\": \"2026-12-23\",\n  \"tries_left\": 2\n}",
+      "http": {
+       "src": "test-http/T3-invoice.http",
+       "status": 200,
+       "ms": 140,
+       "cut": false
+      },
+      "status": 200
+     },
+     "base": {
+      "kind": "exchange",
+      "src": "test-http/B1-invoice.http",
+      "caption": "The invoice answered unpaid, with no next try",
+      "exchange": {
+       "kind": "http",
+       "request": "GET /api/invoices/inv-1203\nAuthorization: <hidden>",
+       "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"id\": \"inv-1203\",\n  \"shop\": \"shop.example.com\",\n  \"status\": \"unpaid\",\n  \"retry_at\": null\n}",
+       "status": 200
+      },
+      "stale": false,
+      "steps": null,
+      "before": "B1"
+     },
+     "caption": "The invoice answered that it is being retried on 23 Dec, with two tries left",
+     "obs": "T3/c1"
     }
    ],
    "items": [
@@ -144,6 +207,7 @@
     }
    ],
    "video": "test-videos/T1.webm",
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -180,6 +244,7 @@
     }
    ],
    "video": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -216,6 +281,68 @@
     }
    ],
    "video": null,
+   "before": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "U1"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:27:34",
+   "fresh": true
+  },
+  "T3/c1": {
+   "id": "T3/c1",
+   "scenario": "T3",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "The invoice's answer says the card is tried again, and when",
+   "caption": "The invoice answered that it is being retried on 23 Dec, with two tries left",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /api/invoices/inv-1203\nAuthorization: <hidden>",
+      "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"id\": \"inv-1203\",\n  \"shop\": \"shop.example.com\",\n  \"status\": \"retrying\",\n  \"retry_at\": \"2026-12-23\",\n  \"tries_left\": 2\n}",
+      "http": {
+       "src": "test-http/T3-invoice.http",
+       "status": 200,
+       "ms": 140,
+       "cut": false
+      },
+      "status": 200
+     },
+     "base": {
+      "kind": "exchange",
+      "src": "test-http/B1-invoice.http",
+      "caption": "The invoice answered unpaid, with no next try",
+      "exchange": {
+       "kind": "http",
+       "request": "GET /api/invoices/inv-1203\nAuthorization: <hidden>",
+       "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"id\": \"inv-1203\",\n  \"shop\": \"shop.example.com\",\n  \"status\": \"unpaid\",\n  \"retry_at\": null\n}",
+       "status": 200
+      },
+      "stale": false,
+      "steps": null,
+      "before": "B1"
+     },
+     "caption": "The invoice answered that it is being retried on 23 Dec, with two tries left",
+     "obs": "T3/c1"
+    }
+   ],
+   "video": null,
+   "before": {
+    "before": "B1",
+    "stale": false,
+    "steps": null
+   },
    "step": null,
    "input": null,
    "items": [
@@ -252,7 +379,7 @@
  "claimed_findings": [],
  "sections": [],
  "from": {
-  "report": "a5cd3ceef05ddaa8",
+  "report": "638db1a4fc00b20f",
   "walkthrough": null
  }
 }

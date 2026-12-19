@@ -1113,6 +1113,62 @@ def record_cli(scenarios):
                              "seen": "Only the card's own recording was shown", "exchange": 1}]
 
 
+def flow_http(name, *request):
+    """`flow http` as the skill asks for every API check: Flow makes the request and keeps the exchange."""
+    flow = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "flow")
+    r = subprocess.run([flow, "http", "--as", name] + list(request), capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL)
+    with open(os.path.join(C, "http-runs"), "a") as f:
+        f.write(json.dumps({"name": name, "code": r.returncode, "out": r.stdout, "err": r.stderr}) + "\n")
+    return r
+
+
+def fake_before():
+    """The Before pass's run on the old app (FAKE_BEFORE's checks): a `ui` one takes its screenshot, an `api` one sends
+    GET /api/orders/42 through `flow http`; FAKE_BEFORE_SLOW waits for that file to exist first (60 s at most)."""
+    bump("before-pass")
+    open(os.path.join(C, "before-last-prompt"), "w").write(prompt)
+    until = os.environ.get("FAKE_BEFORE_SLOW")
+    deadline = time.time() + 60
+    while until and not os.path.exists(until) and time.time() < deadline:
+        time.sleep(0.1)
+    plan = json.load(open(after("- The checks to see on the old app (chosen from the change, nothing else):")))
+    shots, out = after("- Screenshots folder:"), []
+    for b in plan["befores"]:
+        seen = dict(b, seen="On the old app, %s" % b.get("what", "it held"))
+        if b.get("via") == "api":
+            flow_http("%s-order" % b["id"], "GET", "/api/orders/42")
+            seen["exchange"] = {"kind": "http", "http": "test-http/%s-order.http" % b["id"]}
+        else:
+            open(os.path.join(shots, "%s-1-total.png" % b["id"]), "wb").write(png_bytes(rgb=(200, 80, 80)))
+            seen["shot"] = "before-shots/%s-1-total.png" % b["id"]
+        out.append(seen)
+    open(after("- Write before-report.md to:"), "w").write(
+        "# Before\n\n%s\n\n```json\n%s\n```\n" % ("\n".join("- %s: %s" % (b["id"], b["seen"]) for b in out),
+                                                    json.dumps({"report": "before", "befores": out})))
+
+
+def name_befores(scenarios, shots):
+    """FAKE_TEST_BEFORE ({"T1": "B1", ...}): the check that repeats each before names it; an API scenario sends its
+    request through `flow http` (FAKE_TEST_HTTP)."""
+    links = json.loads(os.environ.get("FAKE_TEST_BEFORE") or "{}")
+    for sc in scenarios:
+        bid = links.get(sc["id"])
+        if not bid:
+            continue
+        if os.environ.get("FAKE_TEST_HTTP") and sc["id"] == "T2":
+            flow_http("T2-order", "GET", "/api/orders/42")
+            sc.update(via="api", exchanges=[{"kind": "http", "http": "test-http/T2-order.http",
+                                             "request": "typed by hand", "response": "A REENACTMENT"}])
+            sc["checks"] = [{"id": "c1", "what": "the order answers", "result": "pass", "seen": "The order answered",
+                             "exchange": 0, "before": bid},
+                            {"id": "c2", "what": "a before nobody saw", "result": "pass", "seen": "It held",
+                             "exchange": 0, "before": "B9"}]
+        else:
+            sc["checks"] = [{"id": "c1", "what": "the total shows", "result": "pass", "seen": "The total showed",
+                             "shot": "test-shots/T1-1-end.png", "before": bid}]
+
+
 def add_checks(scenarios):
     """The checks the person added to scenarios, each passing, in its scenario's `checks`."""
     found = re.search(r"^- Checks the person added to scenarios [^\n]*\n((?:  - \S+: .*\n?)+)", prompt, re.M)
@@ -1508,6 +1564,18 @@ def fake_claude():
     if "- Mode: resolve-conflicts" in prompt:
         fake_resolve()
         return
+    if "- Mode: before, choosing" in prompt:
+        # The Before pass's choice (skills/implement-plan Mode: before): FAKE_BEFORE, as JSON (a list of checks); unset,
+        # the change alters nothing that exists.
+        bump("before-choose")
+        open(os.path.join(C, "before-choose-prompt"), "w").write(prompt)
+        chosen = json.loads(os.environ.get("FAKE_BEFORE") or "[]")
+        print("Chose.\n\n```json\n%s\n```" % json.dumps({"befores": chosen,
+                                                         "none": None if chosen else "the change only adds a page"}))
+        return
+    if "- Mode: before" in prompt:
+        fake_before()
+        return
     if "- Mode: test" in prompt:
         bump("test")
         if os.environ.get("FAKE_SLOW") == "test" and os.environ.get("FAKE_SLOW_UNTIL"):
@@ -1585,6 +1653,7 @@ def fake_claude():
         if os.environ.get("FAKE_REC"):
             record_cli(scenarios)
         add_checks(scenarios)
+        name_befores(scenarios, shots)
         if os.environ.get("FAKE_BEFORE_SHOTS") and scenarios and scenarios[0]["id"] == "T1":
             # The same state on the base commit, and one that was never taken.
             scenarios[0]["before_screenshots"] = ["test-shots/T1-1-before-default.png", "test-shots/never-taken-before.png"]
@@ -1692,6 +1761,12 @@ def fake_claude():
         return
     n = bump("implement")
     open(os.path.join(C, "implement-last-prompt"), "w").write(prompt)
+    if os.environ.get("FAKE_IMPLEMENT_SEES_BEFORE"):
+        # Whether the Before pass's agent starts while the code is being written (30 s at most).
+        deadline = time.time() + 30
+        while not os.path.exists(os.path.join(C, "before-pass")) and time.time() < deadline:
+            time.sleep(0.1)
+        open(os.path.join(C, "implement-saw-before"), "w").write(str(os.path.exists(os.path.join(C, "before-pass"))))
     mode = re.search(r"- Mode: (\S+)", prompt).group(1)
     open(os.path.join(C, "modes"), "a").write(mode + "\n")
     time.sleep(sleep)

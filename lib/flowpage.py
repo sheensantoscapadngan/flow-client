@@ -28,6 +28,7 @@ import json
 import re
 from pathlib import Path
 
+import flowbefore
 import flowcast
 import flowplain
 import flowrecord as fr
@@ -167,6 +168,14 @@ def frame_of(exchange):
     return {"kind": "exchange", "exchange": exchange}
 
 
+def with_twin(frame, twin, stale, steps=None, before=None):
+    """A frame with its base twin: the same check seen before the change (`base`: a frame of its own kind, a
+    screenshot, a saved request or a recording, with what was seen there), whether it is out of date (`stale`: seen
+    on a base the change has since moved on from), whether the test repeated its browser steps (`steps`: "same",
+    "changed" or None), and the Before pass's check it is (`before`, None for a recording on the base branch)."""
+    return dict(frame, base=dict(twin, stale=bool(stale), steps=steps, before=before))
+
+
 def fallback_frames(sc, shots, poster, n_cases, casts=None):
     """The frames a scenario gives cases that name none: its screenshots in order, then its exchanges (recorded or
     written down), then its video's poster."""
@@ -222,7 +231,30 @@ class Builder:
         self.parts = changed_parts(task_dir)
         self.findings = [f for f in (self.status.get("findings") or {}).get("open") or []
                          if isinstance(f, dict) and f.get("key") and checked(f)]
+        # The Before pass's checks, seen on the old app (lib/flowbefore.py), and the commits the change starts from
+        # now: evidence seen on another base is out of date, said so, never taken as current.
+        self.befores = flowbefore.read(task_dir)
+        before = self.status.get("before") if isinstance(self.status.get("before"), dict) else {}
+        self.bases = [b for b in before.get("bases") or [] if isinstance(b, str)] or None
         self.obs = {}
+
+    def twin(self, frame, case, sid, any_file):
+        """The frame of a case with what the same check showed before the change, when there is one: the Before
+        pass's check this case names (`before`), else the base branch's recording of the same command (lib/flowcast.py,
+        `flow rec --base`). An unpaired or unreadable before leaves the frame as it is."""
+        if not frame:
+            return frame
+        bid = case.get("before")
+        b = (self.befores or {}).get("befores", {}).get(bid) if bid else None
+        twin = flowbefore.evidence(self.folder, b, any_file) if b else None
+        if twin:
+            return with_twin(frame, twin, flowbefore.stale(self.befores["base"], self.bases),
+                             flowbefore.steps(self.folder, bid, sid), bid)
+        if frame.get("kind") == "cast" and isinstance(frame.get("base"), dict):
+            got = dict(frame["base"])
+            commit = got.pop("commit", None)
+            return with_twin(frame, dict(got, kind="cast", caption=""), flowbefore.stale(commit, self.bases))
+        return dict(frame, base=None) if "base" in frame else frame
 
     # ------------------------------------------------------------------------------------------- slots and links
 
@@ -250,6 +282,7 @@ class Builder:
         names = {}
         facts = {str(sc["id"]): flowscenarios.scenario_facts(sc) for sc in self.report}
         aimed = any("parts" in f for f in facts.values())
+        any_file = flowcast.reader(self.folder)
         for sc in self.report:
             if fr.project_check(sc):
                 continue
@@ -293,16 +326,17 @@ class Builder:
                     frame = frame_of(exchanges[case["exchange"]])
                 else:
                     frame = back
+                frame = self.twin(frame, case, sid, any_file)
                 frames = [dict(frame, caption=caption, obs=oid)] if frame else []
                 step = steps[case["step"]] if case["step"] is not None else None
                 self.obs[oid] = {
                     "id": oid, "scenario": sid, "case": case["id"], "source": "test", "kind": kind, "result": result,
                     "what": what, "caption": caption, "expected": said(case["what"]) if result == "broken" else None,
                     "frames": frames, "video": video,
-                    # The base branch's recording of the command this case ran, when the test recorded one: what it
-                    # did before the change, seen running (app/docs/shapes-page.md).
-                    "base_cast": ((frame or {}).get("base") or {}).get("src") if (frame or {}).get("kind") == "cast"
-                    else None,
+                    # What the same check showed before the change, when it was seen there: the Before pass's check it
+                    # repeats, or the base branch's recording of its command (app/docs/shapes-page.md).
+                    "before": {k: frame["base"][k] for k in ("before", "stale", "steps")}
+                    if (frame or {}).get("base") else None,
                     "step": {"name": said(step.get("name")) or "A step", "ms": step.get("ms")} if step else None,
                     "input": said(case["input"]), "items": items_of.get(sid, []), "parts": parts, "parts_how": how,
                     "finding": None, "related": True,
@@ -341,7 +375,7 @@ class Builder:
             self.obs[oid] = {"id": oid, "scenario": sid, "case": None, "source": "test", "kind": kind,
                              "result": "works", "what": caption, "caption": caption, "expected": None,
                              "frames": [{"kind": "shot", "src": shot, "caption": caption, "obs": oid}] if shot else [],
-                             "video": None, "base_cast": None, "step": {"name": name, "ms": ms}, "input": None,
+                             "video": None, "before": None, "step": {"name": name, "ms": ms}, "input": None,
                              "items": items, "parts": parts, "parts_how": how, "finding": None, "related": True,
                              "slow": True, "at": ev.get("at"), "fresh": bool(ev.get("fresh", True))}
 
@@ -366,7 +400,7 @@ class Builder:
             kind = next((o["kind"] for o in self.obs.values() if o["scenario"] == sid), "change")
             self.obs[oid] = {"id": oid, "scenario": sid, "case": None, "source": "test", "kind": kind,
                              "result": "works", "what": caption, "caption": caption, "expected": None, "frames": [],
-                             "video": None, "base_cast": None, "step": {"name": step, "ms": ms}, "input": None,
+                             "video": None, "before": None, "step": {"name": step, "ms": ms}, "input": None,
                              "items": items_of.get(sid, []), "parts": [], "parts_how": None, "finding": None,
                              "related": True, "slow": True, "at": None, "fresh": True}
 
@@ -393,7 +427,7 @@ class Builder:
             self.obs[oid] = {"id": oid, "scenario": sid, "case": None, "source": "test", "kind": "change",
                              "result": "works", "what": caption, "caption": caption, "expected": None,
                              "frames": [dict(first, caption=caption, obs=oid)] if first else [], "video": None,
-                             "base_cast": None, "step": None, "input": None, "items": [str(c["id"])], "parts": [],
+                             "before": None, "step": None, "input": None, "items": [str(c["id"])], "parts": [],
                              "parts_how": None, "finding": None, "related": True, "words": True, "at": None,
                              "fresh": True}
 
@@ -410,7 +444,7 @@ class Builder:
                              "result": result, "what": caption, "caption": caption,
                              "expected": None, "frames": [{"kind": "shot", "src": p, "caption": caption, "obs": oid}
                                                           for p in shots],
-                             "video": None, "base_cast": None, "step": None, "input": None,
+                             "video": None, "before": None, "step": None, "input": None,
                              "items": [p for p in e.get("proves") or [] if p in self.behaviours], "parts": [],
                              "parts_how": None, "finding": None, "related": True, "at": e.get("at"),
                              "fresh": bool(e.get("fresh"))}
@@ -730,11 +764,12 @@ class Builder:
                       if p in self.behaviours]
             shown = set(proves) | {f for p in proves for f in self.behaviours[p].get("facets") or []}
             mine = [r for r in rows if shown & set(r["items"])]
-            # Where the Was comes from: read in the base branch's code, unless a row that shows the shift ran a
-            # command that was also recorded on the base branch (lib/flowcast.py): then the Was was seen running, and
-            # that recording's frame (Before and After) is the shift's own evidence.
-            seen = next((f for r in mine for o in r.get("obs") or [] if (self.obs.get(o) or {}).get("base_cast")
-                         for f in self.obs[o]["frames"] if f.get("kind") == "cast" and f.get("base")), None)
+            # Where the Was comes from: read in the base branch's code, unless a row that shows the shift has a frame
+            # with its Before (a screenshot, a request or a recording of the same check on the old app, lib/flowbefore.py,
+            # or a command recorded on the base branch, lib/flowcast.py) that is not out of date: then the Was was seen
+            # running, and that pair is the shift's own evidence.
+            seen = next((f for r in mine for o in r.get("obs") or [] if (self.obs.get(o) or {}).get("before")
+                         for f in self.obs[o]["frames"] if f.get("base") and not f["base"].get("stale")), None)
             shifts.append({"id": sid, "was": said(s.get("was")), "now": now,
                            "was_from": "seen" if seen else "code", "seen": seen,
                            "rows": [r["key"] for r in mine], "_shown": shown})

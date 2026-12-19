@@ -43,7 +43,27 @@ export interface PageFrame {
   caption: string
   /** The observation it belongs to. */
   obs: string
+  /** The same check seen before the change, shown beside this frame as Before and After. */
+  base: PageBefore | null
 }
+
+/** What the same check showed before the change (lib/flowpage.py with_twin): a frame of its own kind (a screenshot, a
+ * request and its answer, a recording) with what was seen there as its caption; whether it was seen on a base the
+ * change has since moved on from (`stale`); whether the test took the same browser steps (`steps`); and the Before
+ * pass's check it is (`before`, null for a command recorded on the base branch). */
+export interface PageBefore {
+  frame: PageFrame
+  stale: boolean
+  steps: 'same' | 'changed' | null
+  before: string | null
+}
+
+/** What a Before is called beside its After: said plainly when it was seen on a base the change has since moved on
+ * from, so it is never read as current. */
+export const beforeLabel = (b: Pick<PageBefore, 'stale'>): string => (b.stale ? 'Before, on an older base' : 'Before')
+
+/** An observation's Before, without its picture (the frame has it). */
+export type PageObsBefore = Omit<PageBefore, 'frame'>
 
 /** What one case of a test, or the person, saw: the unit the page is built from. */
 export interface PageObservation {
@@ -60,8 +80,9 @@ export interface PageObservation {
   expected: string | null
   frames: PageFrame[]
   video: string | null
-  /** The base branch's recording of the command this case ran: what it did before the change, seen running. */
-  baseCast: string | null
+  /** Whether the same check was seen before the change (its first frame has the picture): the Before pass's check it
+   * repeats, or the base branch's recording of its command. */
+  before: PageObsBefore | null
   step: { name: string; ms: number | null } | null
   input: string | null
   items: string[]
@@ -101,12 +122,12 @@ export interface PageShift {
   id: string
   was: string | null
   now: string
-  /** Where the Was comes from: read in the base branch's code, or seen in a recording on the base branch. */
+  /** Where the Was comes from: read in the base branch's code, or seen running before the change. */
   wasFrom: 'code' | 'seen'
   /** The rows that show it, in the page's order. */
   rows: string[]
-  /** When the Was was seen: the command's recording on the base branch beside the change's (a cast frame with its
-   * `base`), shown under the shift. */
+  /** When the Was was seen: a frame of a row that shows it, with its current Before (`base`), shown under the shift as
+   * Before and After. */
   seen: PageFrame | null
 }
 
@@ -193,16 +214,31 @@ function toCastFile(v: unknown): PageCastFile | null {
 }
 
 /** A frame the page can draw: a picture or a recording with a path, or an exchange with its request. Anything else is
- * dropped. */
-function toFrame(v: unknown, obs = ''): PageFrame | null {
+ * dropped, and so is a Before it cannot draw (the frame stays, alone). */
+function toFrame(v: unknown, obs = '', twin = true, fallback: PageFrame['kind'] = 'shot'): PageFrame | null {
   const o = obj(v)
-  const kind = oneOf(o.kind, ['shot', 'exchange', 'output', 'poster', 'cast'] as const, 'shot')
+  const kind = oneOf(o.kind, ['shot', 'exchange', 'output', 'poster', 'cast'] as const, fallback)
   const exchange = kind === 'exchange' ? toExchange(o.exchange) : null
   const src = kind === 'exchange' ? null : safePath(o.src)
   if (kind === 'exchange' ? !exchange : !src) return null
+  const base = twin ? toBefore(o.base, obs, kind) : null
   const file = kind === 'cast' ? toCastFile(o) : null
-  const cast = file ? { ...file, command: str(o.command), base: toCastFile(o.base) } : null
-  return { kind, src, exchange, cast, caption: str(o.caption), obs: str(o.obs) || obs }
+  // A recording beside a recording plays as one pair (CastPlayer.tsx).
+  const cast = file ? { ...file, command: str(o.command), base: base?.frame.kind === 'cast' ? toCastFile(obj(o.base)) : null } : null
+  return { kind, src, exchange, cast, caption: str(o.caption), obs: str(o.obs) || obs, base }
+}
+
+/** A frame's Before: its own frame (never with a Before of its own), or null when there is none it can draw. One that
+ * does not say its kind is the frame's own (a recording's base, as Flow wrote it before 0.5.3). */
+function toBefore(v: unknown, obs: string, kind: PageFrame['kind']): PageBefore | null {
+  if (!v || typeof v !== 'object') return null
+  const o = obj(v)
+  const frame = toFrame(o, obs, false, kind)
+  return frame ? { frame, ...toObsBefore(o) } : null
+}
+
+function toObsBefore(o: Record<string, unknown>): PageObsBefore {
+  return { stale: o.stale === true, steps: oneOf(o.steps, ['same', 'changed'] as const, null as never) ?? null, before: strOrNull(o.before) }
 }
 
 /** A task-relative path, never one that climbs out of the task folder or is absolute. */
@@ -229,7 +265,7 @@ function toObservation(id: string, v: unknown): PageObservation | null {
     expected: strOrNull(o.expected),
     frames: arr(o.frames).map((f) => toFrame(f, id)).filter((f): f is PageFrame => f !== null),
     video: safePath(o.video),
-    baseCast: safePath(o.base_cast),
+    before: o.before && typeof o.before === 'object' ? toObsBefore(obj(o.before)) : null,
     step: str(step.name) ? { name: str(step.name), ms: num(step.ms) } : null,
     input: strOrNull(o.input),
     items: strs(o.items),
@@ -264,10 +300,10 @@ function toRow(v: unknown, group: 'working' | 'broken'): PageRow | null {
 }
 
 /** The change's shifts that say what is now; each keeps only the rows the page has, and each row only the shifts kept. */
-/** A shift's seen Was: only a recording with its base-branch recording beside it counts. */
+/** A shift's seen Was: only a frame with a current Before beside it counts, never one seen on an older base. */
 const seen = (v: unknown): PageFrame | null => {
   const f = v ? toFrame(v) : null
-  return f?.kind === 'cast' && f.cast?.base ? f : null
+  return f?.base && !f.base.stale ? f : null
 }
 
 function toShifts(v: unknown, rows: PageRow[]): PageShift[] {

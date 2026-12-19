@@ -6384,8 +6384,13 @@ Never seen running is never a fault or a finding: what was only read in the code
 - **A command shows its own recording.** A test that ran a command through `flow rec` shows the terminal as it was
   (`CastPlayer`, xterm, read-only), never retyped text: the tile shows the final screen at once; the pane plays it, its
   long pauses shortened, with Play, Pause and Replay. A run of the same command on the base branch stands beside it as
-  Before and After, each with its exit code and how long it took; a recording Flow cut says so under it. The page's
-  observation says whether it has a before (`base_cast`).
+  Before and After, each with its exit code and how long it took; a recording Flow cut says so under it.
+- **Before and After, of any kind** (0.5.3). A check that repeats one the Before pass saw on the old app (`flow
+  before`) shows the two side by side, each labelled: a screenshot beside a screenshot, a request beside a request,
+  a recording beside a recording (`Frame.tsx` `PairView`; two recordings play together). A Before seen on a base the
+  change has since moved on from says "Before, on an older base", and in the pane a pair whose browser steps the
+  change altered says the steps changed. A shift of The change shows such a pair under it when one of its rows has
+  one, and only then is its Was not "from the code". The page's observation says whether it has a Before (`before`).
 
 Demo: every demo card with a test pass shows the page the real engine builds from that card's own fixture data
 (`scripts/make-demo-pages.py`, run on purpose, writes `fixtures/record/pages/<card>.json`); `FLOW_APP_DEMO_OLD_VIEW=1`

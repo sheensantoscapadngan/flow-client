@@ -7,7 +7,7 @@ import { Terminal as XTerm } from '@xterm/xterm'
 import { Pause, Play, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { castOutput, castSize, castTime, CUT_WORDS, parseCast, shortenPauses, type Cast } from '../../../../../shared/cast'
-import type { PageCastFile, PageFrame } from '../../../../../shared/page'
+import { beforeLabel, type PageCastFile, type PageFrame } from '../../../../../shared/page'
 import { fileUrl } from '../../../api'
 import { Button } from '../../../ui/button'
 import { cn } from '../../../ui/cn'
@@ -159,7 +159,7 @@ function Side({ task, file, command, label, size, run, onEnd }: {
     if (run.run && run.playing && cast === null) onEnd()
   }, [run.run, run.playing, cast]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <div className="flex min-w-0 flex-col bg-surface-2" data-testid="cast-side" data-side={label ? label.toLowerCase() : 'after'} data-exit={file.exit ?? undefined}>
+    <div className="flex min-w-0 flex-col bg-surface-2" data-testid="cast-side" data-side={label && label !== 'After' ? 'before' : 'after'} data-exit={file.exit ?? undefined}>
       {/* One line for which run it is, how it ended and how long it took; the command under it, on its own line, in
           the pane (a tile has room for the label and the mark alone). The background is the terminal's own, solid, so
           no box shows around the text. */}
@@ -187,7 +187,8 @@ function Side({ task, file, command, label, size, run, onEnd }: {
 export function CastFrame({ task, f, size, className }: { task: string; f: PageFrame; size: 'cell' | 'full'; className?: string }) {
   const c = f.cast!
   const [run, setRun] = useState<Run & { ended: boolean }>({ run: 0, playing: false, ended: false })
-  const sides = useMemo(() => (c.base ? [{ label: 'Before', file: c.base }, { label: 'After', file: c as PageCastFile }] : [{ label: null, file: c as PageCastFile }]), [c])
+  const before = f.base ? beforeLabel(f.base) : 'Before'
+  const sides = useMemo(() => (c.base ? [{ label: before, file: c.base }, { label: 'After', file: c as PageCastFile }] : [{ label: null, file: c as PageCastFile }]), [c, before])
   const ended = useRef(new Set<number>())
   const onEnd = (i: number) => {
     ended.current.add(i)

@@ -1,4 +1,4 @@
-// Screenshots for the Behaviour view's demo fixtures (app/fixtures/behaviour/<card>/test-shots/, and the shared task
+// Screenshots for the Behaviour view's demo fixtures (app/fixtures/behaviour/<card>/test-shots/ and before-shots/, and the shared task
 // folders' test-shots/ that every demo card on the average change reads): a made-up product's screens, drawn from HTML
 // in a hidden Electron window, so the Behaviour view has real-looking screens before and after.
 // Run: node scripts/make-behaviour-shots.mjs [card]
@@ -118,6 +118,8 @@ const SHOTS = {
   },
   'review-onboarding-copy': {
     'T1-1-before.png': emails([['Day 0', 'Welcome to Acme', 'Thanks for signing up! Here is everything Acme can do…'], ['Day 2', 'Tips and tricks', '12 things power users love about Acme']]),
+    // The same screen as the Before pass saw it on the app before the change (before-report.md's B1).
+    '../before-shots/B1-1-emails.png': emails([['Day 0', 'Welcome to Acme', 'Thanks for signing up! Here is everything Acme can do…'], ['Day 2', 'Tips and tricks', '12 things power users love about Acme']]),
     'T1-2-after.png': emails([['Day 0', 'Welcome, {first_name}', 'Your workspace is ready. One thing to do first: invite your team.'], ['Day 1', 'Set up your first project', 'Projects keep your work in one place. It takes two minutes.'], ['Day 3', 'Invite your team', 'Acme works best with the people you work with.']],
       '<div class="banner" style="background:#eef2ff;border-color:#c7d2fe;color:#3730a3">New: emails stop once someone has done what the email asks.</div>')
   },

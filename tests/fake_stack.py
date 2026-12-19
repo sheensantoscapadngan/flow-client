@@ -13,9 +13,12 @@ State lives in $FAKE_STACK_DIR: `slots.json` (slot -> worktree, pid, port). File
   home       a path: the profile's `home`, the page the browser pane opens first
   pages      JSON: a running slot's `pages` (flow stack's Stack.pages), with {slot} filled in each url
   kind       the profile's `kind` (web, cli, service, agent, job); unset, `ls --json` leaves it out, as before
+It writes `events.jsonl` there: each app it starts, with the worktrees whose apps were running once it had started
+({"ev": "up", "slot", "worktree", "running": [...], "data": "baseline" | "kept"}), and each it stops ({"ev": "down"}).
 Slot N serves http://slotN.localhost:<port>, port = $FAKE_STACK_PORT (default 18300) + N. Pages: / (links to a
 settings page, a page that opens in a new window, a mailto: link, an outside page), /settings/members, /help, and
-/outside/<path> which redirects to `http://127.0.0.1:<port>/signed-in` as an outside sign-in would.
+/outside/<path> which redirects to `http://127.0.0.1:<port>/signed-in` as an outside sign-in would; and an API,
+/api/orders/42, whose answer names the branch the slot runs (so the app before a change answers differently).
 """
 import json
 import os
@@ -102,6 +105,11 @@ def kill(row):
             time.sleep(0.05)
 
 
+def event(**fields):
+    with open(str(D / "events.jsonl"), "a") as f:
+        f.write(json.dumps(dict(fields, t=time.time())) + "\n")
+
+
 def top(path):
     r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=path, capture_output=True, text=True)
     return r.stdout.strip() or None
@@ -179,6 +187,7 @@ def main(argv):
         if running(row):
             say("slot %d: taking over from %s" % (slot, row["worktree"]))
             kill(row)
+            event(ev="down", slot=slot, worktree=row["worktree"])
         if "--build" in args:
             say("building the images")
             time.sleep(delay)
@@ -199,6 +208,8 @@ def main(argv):
         rows = {n: r for n, r in load().items() if r.get("worktree") != root or n == slot}
         rows[slot] = {"worktree": root, "pid": serve(slot, root), "port": BASE + slot}
         save(rows)
+        event(ev="up", slot=slot, worktree=root, data="kept" if "--keep-data" in args else "baseline",
+              running=[r["worktree"] for n, r in sorted(load().items()) if n != slot and running(r)])
         if "--no-wait" not in args:
             say("waiting for the app (migrations and first-time bundling can take a few minutes)")
             time.sleep(delay)
@@ -213,6 +224,7 @@ def main(argv):
             say(flag("down-fail") or "could not stop the slot")
             return 1
         kill(rows.get(target))
+        event(ev="down", slot=target, worktree=(rows.get(target) or {}).get("worktree"))
         return 0
     if cmd == "restart":
         kill(rows.get(target))
@@ -284,6 +296,13 @@ def run_server(port, worktree, n):
                 self.page("Members", "<h1>Members</h1><div class=card><table><tr><td>Ada Byron</td>"
                           "<td>ada@example.com</td></tr><tr><td>Grace Hopper</td><td>grace@example.com</td></tr>"
                           "</table></div><button id=export onclick=\"this.textContent='Exported'\">Export as CSV</button>")
+            elif p == "/api/orders/42":
+                data = json.dumps({"id": 42, "total": "40.00", "app": branch()}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
             elif p == "/help":
                 self.page("Help", "<h1>Help</h1><div class=card>Ask in #support.</div>")
             elif p.startswith("/outside/"):

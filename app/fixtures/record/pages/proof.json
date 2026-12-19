@@ -11,6 +11,7 @@
     "was": "An empty or blank organization name at sign-up said \"Name must be at least 1 character\".",
     "now": "It says \"Organization name is required\", on both sign-up pages.",
     "was_from": "code",
+    "seen": null,
     "rows": [
      "scenario:T2",
      "scenario:T3",
@@ -305,6 +306,7 @@
     }
    ],
    "video": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -332,6 +334,7 @@
    "expected": null,
    "frames": [],
    "video": null,
+   "before": null,
    "step": {
     "name": "create the organization and land on setup",
     "ms": 3570
@@ -370,6 +373,7 @@
     }
    ],
    "video": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -405,6 +409,7 @@
     }
    ],
    "video": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -439,6 +444,7 @@
     }
    ],
    "video": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -471,6 +477,7 @@
     }
    ],
    "video": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -502,6 +509,7 @@
     }
    ],
    "video": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -535,6 +543,7 @@
     }
    ],
    "video": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -561,6 +570,7 @@
    "expected": null,
    "frames": [],
    "video": null,
+   "before": null,
    "step": null,
    "input": null,
    "items": [
@@ -585,6 +595,7 @@
    "expected": null,
    "frames": [],
    "video": null,
+   "before": null,
    "step": {
     "name": "Create the organization (v1)",
     "ms": 3570
