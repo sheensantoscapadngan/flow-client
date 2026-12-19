@@ -1,0 +1,30 @@
+{
+ "choices": [
+  {
+   "id": "deviation:1",
+   "sees": true,
+   "costly": false,
+   "contested": true,
+   "effect": "Someone searching for an order sees the newest match first, not the closest."
+  },
+  {
+   "id": "walkthrough:DC2",
+   "sees": false,
+   "costly": false,
+   "contested": false
+  },
+  {
+   "id": "walkthrough:DC3",
+   "sees": false,
+   "costly": false,
+   "contested": true,
+   "effect": "Searches would need a new index."
+  },
+  {
+   "id": "walkthrough:DC4",
+   "sees": false,
+   "costly": false,
+   "contested": false
+  }
+ ]
+}

@@ -1,0 +1,136 @@
+{
+ "findings": {
+  "open": [
+   {
+    "id": "BUG-1",
+    "key": "BUG-1@a1b2c3",
+    "review": "bugs",
+    "title": "The last full page of results offers Older, which opens an empty page",
+    "file": "src/orders/search.js",
+    "line": 90,
+    "severity": "high",
+    "question": "behaves",
+    "verified": "confirmed",
+    "confirmation_verdict": "valid",
+    "failure_scenario": "A shopper on the last full page presses Older and gets an empty page.",
+    "fix": "Stop paging when the page is the last one.",
+    "kind": "defect",
+    "likelihood": "everyday",
+    "who": "Every shopper whose results end on a full page",
+    "context": "The orders page lists a shopper's orders ten at a time, newest first, with Older and Newer to page through a search.",
+    "problem": "searchOrders asks for one more page whenever the last page it read was full, so a search whose matches fill the last page exactly still offers Older."
+   },
+   {
+    "id": "TEST-1",
+    "key": "TEST-1@0d1e2f",
+    "review": "test",
+    "title": "Older stays on the last full page",
+    "file": "src/orders/search.js",
+    "line": 92,
+    "severity": "high",
+    "question": "behaves",
+    "scenario": "T4",
+    "verified": "observed",
+    "confirmation_verdict": "observed",
+    "explained": true,
+    "failure_scenario": "Older shows on the last full page and opens an empty page 3.",
+    "kind": "defect",
+    "likelihood": "everyday",
+    "who": "Every shopper whose results end on a full page",
+    "problem": "Older stayed on page 2 of a search with twenty matches and opened an empty page 3."
+   },
+   {
+    "id": "TEST-2",
+    "key": "TEST-2@3a4b5c",
+    "review": "test",
+    "title": "The last page still gives a next cursor",
+    "file": "src/orders/search.js",
+    "line": 88,
+    "severity": "high",
+    "question": "behaves",
+    "scenario": "T6",
+    "verified": "observed",
+    "confirmation_verdict": "observed",
+    "explained": true,
+    "failure_scenario": "The API gives a cursor on the last full page, and it leads to an empty page.",
+    "kind": "defect",
+    "likelihood": "everyday",
+    "who": "Every client of the orders API that pages to the end",
+    "problem": "The last full page of the orders API still gave a next cursor, which led to an empty page."
+   },
+   {
+    "id": "TEST-3",
+    "key": "TEST-3@6d7e8f",
+    "review": "test",
+    "title": "Print does nothing on an order's page",
+    "file": "src/orders/print.js",
+    "line": 12,
+    "severity": "medium",
+    "question": "behaves",
+    "scenario": "X1",
+    "verified": "observed",
+    "confirmation_verdict": "observed",
+    "explained": true,
+    "failure_scenario": "Pressing Print on an order's page does nothing.",
+    "kind": "defect",
+    "likelihood": "realistic",
+    "who": "Shoppers who print an order",
+    "problem": "Pressing Print on an order's page did nothing; the print code was not changed by this PR."
+   },
+   {
+    "id": "SEC-1",
+    "key": "SEC-1@9f8e7d",
+    "review": "security",
+    "title": "A search without a shop id reads every shop's orders",
+    "file": "src/api/orders.js",
+    "line": 31,
+    "severity": "high",
+    "question": "behaves",
+    "verified": "confirmed",
+    "confirmation_verdict": "valid",
+    "failure_scenario": "A request that leaves out the shop id gets other shops' orders.",
+    "kind": "defect",
+    "likelihood": "rare",
+    "who": "Any signed-in shopper who calls the API by hand",
+    "context": "The orders API answers the orders page's search; each request names the shop it is for.",
+    "problem": "searchRoute takes the shop id from the query and falls back to every shop when it is missing, so a hand-made request reads other shops' orders."
+   },
+   {
+    "id": "UX-1",
+    "key": "UX-1@5e6f70",
+    "review": "usability",
+    "title": "The page's title changed from Order history to Your orders",
+    "file": "src/orders/OrdersPage.jsx",
+    "line": 22,
+    "severity": "low",
+    "question": "looks",
+    "verified": "confirmed",
+    "confirmation_verdict": "valid",
+    "failure_scenario": "A help page that names Order history no longer matches the page.",
+    "kind": "defect",
+    "likelihood": "realistic",
+    "who": "Shoppers who follow a help page",
+    "problem": "The heading now reads Your orders; links and help pages still say Order history."
+   }
+  ]
+ },
+ "triage": {
+  "undecided": [
+   "BUG-1@a1b2c3",
+   "TEST-1@0d1e2f",
+   "TEST-2@3a4b5c",
+   "TEST-3@6d7e8f",
+   "SEC-1@9f8e7d"
+  ]
+ },
+ "decisions": [
+  {
+   "subject": "UX-1@5e6f70",
+   "source": "triage",
+   "question": "The page's title changed from Order history to Your orders",
+   "answer": "drop",
+   "reason": "The rename is meant; the help pages change with it.",
+   "at": "2026-12-10T12:00:00"
+  }
+ ]
+}

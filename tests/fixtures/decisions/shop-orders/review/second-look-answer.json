@@ -1,0 +1,25 @@
+{
+ "choices": [
+  {
+   "id": "walkthrough:DC4",
+   "sees": true,
+   "costly": false,
+   "contested": true,
+   "effect": "A search can be shared as a link, and it stays after a reload."
+  },
+  {
+   "id": "walkthrough:DC5",
+   "sees": false,
+   "costly": true,
+   "contested": true,
+   "effect": "Changing it later breaks every client that kept a cursor."
+  },
+  {
+   "id": "walkthrough:DC6",
+   "sees": false,
+   "costly": false,
+   "contested": false,
+   "effect": ""
+  }
+ ]
+}

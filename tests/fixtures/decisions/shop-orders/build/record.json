@@ -1,0 +1,61 @@
+{
+ "decisions": [
+  {
+   "id": "rec:1",
+   "question": "Where the order search runs",
+   "options": [],
+   "chosen": "Search on the server",
+   "why": "the browser can't hold a big shop's orders",
+   "about": [
+    "J1"
+   ],
+   "from": null,
+   "who": "user",
+   "at": "2026-12-11T09:00:00",
+   "supersedes": null,
+   "settles": null,
+   "diff": "abc",
+   "conflicts": [],
+   "conflict_details": [],
+   "check": null
+  },
+  {
+   "id": "rec:2",
+   "question": "How Flow lists a test's recordings",
+   "options": [],
+   "chosen": "Newest first",
+   "why": "the last run is the one worth watching",
+   "about": [],
+   "from": null,
+   "who": "user",
+   "at": "2026-12-11T09:30:00",
+   "supersedes": null,
+   "settles": null,
+   "diff": "abc",
+   "conflicts": [],
+   "conflict_details": [],
+   "check": null,
+   "kind": "process"
+  }
+ ],
+ "evidence": [
+  {
+   "id": "obs:1",
+   "kind": "observation",
+   "proves": [
+    "J1"
+   ],
+   "result": "holds",
+   "observed": "Searching for lamp on a phone showed the same ten orders, newest first",
+   "media": {
+    "screenshots": [
+     "attachments/phone-search.png"
+    ],
+    "video": null
+   },
+   "at": "2026-12-10T11:30:00",
+   "diff": "abc",
+   "who": "user"
+  }
+ ]
+}

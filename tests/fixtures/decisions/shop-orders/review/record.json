@@ -1,0 +1,62 @@
+{
+ "decisions": [
+  {
+   "id": "rec:1",
+   "question": "Raise: The last full page of results still offers Older, which opens an empty page",
+   "options": [
+    "Comment on it",
+    "Drop it"
+   ],
+   "chosen": "Comment on it",
+   "why": "",
+   "about": [],
+   "from": null,
+   "who": "user",
+   "at": "2026-12-10T12:10:00",
+   "supersedes": null,
+   "settles": null,
+   "diff": "abc",
+   "conflicts": [],
+   "conflict_details": [],
+   "check": null,
+   "subject": "raise:RP1"
+  },
+  {
+   "id": "rec:2",
+   "question": "How Flow lists a test's recordings",
+   "options": [],
+   "chosen": "Newest first",
+   "why": "the last run is the one worth watching",
+   "about": [],
+   "from": null,
+   "who": "user",
+   "at": "2026-12-10T12:20:00",
+   "supersedes": null,
+   "settles": null,
+   "diff": "abc",
+   "conflicts": [],
+   "conflict_details": [],
+   "check": null
+  }
+ ],
+ "evidence": [
+  {
+   "id": "obs:1",
+   "kind": "observation",
+   "proves": [
+    "J1"
+   ],
+   "result": "holds",
+   "observed": "Searching for lamp on a phone showed the same ten orders, newest first",
+   "media": {
+    "screenshots": [
+     "attachments/phone-search.png"
+    ],
+    "video": null
+   },
+   "at": "2026-12-10T11:30:00",
+   "diff": "abc",
+   "who": "user"
+  }
+ ]
+}

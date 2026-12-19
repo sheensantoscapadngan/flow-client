@@ -1,0 +1,81 @@
+[
+ {
+  "id": "DC1",
+  "choice": "Give a next cursor whenever a page is full",
+  "instead_of": "only when more orders follow",
+  "why": "the query reads one page at a time",
+  "precedent": "the orders list without a search",
+  "about": [
+   "J1"
+  ],
+  "code": [
+   "src/orders/search.js:88"
+  ]
+ },
+ {
+  "id": "DC2",
+  "choice": "Clear the search when Older is pressed",
+  "instead_of": "keeping the search across pages",
+  "why": "each page loads on its own",
+  "precedent": "**new pattern**",
+  "about": [
+   "J1"
+  ],
+  "code": [
+   "src/orders/OrdersPage.jsx:70"
+  ],
+  "fault": true
+ },
+ {
+  "id": "DC3",
+  "choice": "Load every order for a one-letter search",
+  "instead_of": "waiting for a second letter",
+  "why": "the list shows results as soon as something is typed",
+  "precedent": "**new pattern**",
+  "about": [
+   "R9"
+  ],
+  "code": [
+   "src/orders/OrdersPage.jsx:30"
+  ]
+ },
+ {
+  "id": "DC4",
+  "choice": "Keep the search in the page address",
+  "instead_of": "keeping it only in memory",
+  "why": "a search can be shared as a link and stays after a reload",
+  "precedent": "the orders list's date filter",
+  "about": [
+   "J1"
+  ],
+  "code": [
+   "src/orders/address.js:8"
+  ]
+ },
+ {
+  "id": "DC5",
+  "choice": "Make the cursor the last order's date and id",
+  "instead_of": "a page number",
+  "why": "a new order arriving while someone pages would show an order twice",
+  "precedent": "the orders list without a search",
+  "about": [
+   "J1"
+  ],
+  "code": [
+   "src/orders/cursor.js:5"
+  ]
+ },
+ {
+  "id": "DC6",
+  "choice": "Show the search in the heading as text",
+  "instead_of": "putting it into the page as markup",
+  "why": "typed markup would run on the page",
+  "precedent": "the order details page's note",
+  "about": [
+   "J1"
+  ],
+  "code": [
+   "src/orders/Heading.jsx:12"
+  ]
+ }
+]
