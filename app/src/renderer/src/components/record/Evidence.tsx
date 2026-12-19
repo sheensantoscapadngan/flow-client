@@ -107,6 +107,9 @@ export interface ProofSetup {
   retest?: Retest | null
   /** Your step (YourStep.tsx): the tests Flow couldn't finish, each in the row of the behaviour it shows. */
   steps?: StepSetup | null
+  /** On a review, a finding's Comment on it, Drop it and Ask (Findings.tsx FindingChoices): what a broken row of the
+   * Behaviour page offers for the finding its seen failure shows (behaviour/page/ItemPane.tsx). */
+  finding?: ((key: string) => ReactNode) | null
 }
 
 /** The card's waiting steps and what they do (YourStep.tsx useYourStep and YourStepPanel). */

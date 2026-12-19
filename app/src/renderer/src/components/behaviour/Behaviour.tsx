@@ -33,6 +33,7 @@ import { couldnt } from '../../../../shared/errors'
 import { reviewReading } from '../../../../shared/stages'
 import { behaviourRows } from '../../../../shared/fold'
 import { countsAsBehaviour } from '../../../../shared/record'
+import { pageOf } from '../../../../shared/page'
 import { docWriting } from '../../../../shared/built'
 import { cardRecord, contextOf, passageKey, passagePreface } from '../../../../shared/record'
 import { descriptionGist, toPrDetails } from '../../../../shared/github'
@@ -58,6 +59,7 @@ import { Md } from './Md'
 import { Lead, WhatItDoes } from './Layers'
 import { GlanceStrip } from './Parts'
 import { AskSheet, CodeSheet, CommentSheet } from './Side'
+import { EvidencePage } from './page/EvidencePage'
 
 export interface BehaviourProps {
   task: string
@@ -105,6 +107,17 @@ export function useWalkthrough(task: string, kind: 'build' | 'review', s: TaskSt
 export function Behaviour({ task, kind, s, session, proof = null }: BehaviourProps) {
   const { read, error, w, plan } = useWalkthrough(task, kind, s)
   const record = useMemo(() => cardRecord(s), [s])
+  // The evidence-led page (0.5.0): the record's `page`, built by the engine from what was seen running. It is all in
+  // the card's status, so it shows at once, without waiting for the walkthrough. A record without it (an older engine,
+  // a stored record) shows the view below, unchanged.
+  const page = useMemo(() => pageOf(s), [s])
+  const withProof = (n: ReactNode) => (proof ? <ProofProvider task={task} setup={proof}>{n}</ProofProvider> : n)
+  if (page)
+    return withProof(
+      <Shell task={task} kind={kind} session={session} w={null} ended={cardEnded(s)}>
+        <EvidencePage task={task} page={page} record={record} ended={Boolean(cardEnded(s))} />
+      </Shell>
+    )
   if (error && !read) return <Banner className="mt-2" testid="behaviour-error">{error}</Banner>
   if (!read)
     return (
@@ -114,7 +127,6 @@ export function Behaviour({ task, kind, s, session, proof = null }: BehaviourPro
         <Skeleton className="h-40" />
       </div>
     )
-  const withProof = (n: ReactNode) => (proof ? <ProofProvider task={task} setup={proof}>{n}</ProofProvider> : n)
   if (w) return withProof(<Reading task={task} kind={kind} s={s} session={session} w={w} plan={plan} />)
   // No walkthrough, but proof of the record's behaviours (tests that ran before Flow wrote it, or none written): the
   // record's rows with their proof, as the Evidence tab listed them, rather than the plan alone.

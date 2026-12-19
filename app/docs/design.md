@@ -6240,3 +6240,40 @@ a card's first status build is held, then pushes the tile), `open_review_test`, 
 through the owner is the record a terminal command writes alone), `tests/pid_test.py`, `app/tests/unit/feed.test.ts`,
 `app/tests/unit/push.test.ts` (the head laid over, a `board` line read), `app/tests/e2e/push.spec.mts` (a head renames
 the card in about 10 ms with no read; the board polls only as a safety net and shows a `board` line in about 20 ms).
+
+## 47. Behaviour shows what was seen (0.5.0)
+
+When the record carries `page` (the engine builds it from the test pass and what the person saw; shape in
+`docs/shapes-record.md`), Behaviour is the evidence-led page (`components/behaviour/page/EvidencePage.tsx`); without
+it, Behaviour is the view of sections 28 to 32, unchanged. `shared/page.ts` `toPage` reads it tolerantly: an unknown
+`v` is no page, a row without a key or a title, an observation of an unknown result, a frame with nothing to draw or a
+path outside the card, and an unseen item that is a fault or a finding are left out; counts come from what is left, so
+the strip always equals the groups.
+
+- **Only what was seen.** A sentence for what the change does; one strip of counts ("4 seen working · 1 doesn't work ·
+  3 never seen running · nothing else changed (2 checks)"), each scrolling to its group; the change in action as its
+  key frames; a grid of what was seen working; a list of what doesn't work, each with "Saw" and "Expected"; one line
+  for what was never seen running and one for existing behaviour that still works, each opened in place. What was only
+  read in the code is on Findings or Decisions; an unrelated failure is not on the page.
+- **One pane.** A click opens the item in the pane on the right (Side.tsx's sheet: its width kept, Esc closes it);
+  another click or an arrow key replaces what it shows. Everything in it is from `page` already in hand, so it shows in
+  the click's own frame: every frame full size, the recording (it plays only on "Watch the recording"), each check with
+  its result, the before and after of its items, its decisions, Test again, Show it running and the person's step. The
+  page keeps clear of the pane while it is open, so every other item stays one click away; the page's height never
+  changes from one item to the next.
+- **A seen failure is decided on its row.** A finding a broken row shows (`claimed_findings`, and each broken row's own
+  `finding`) is decided in that row's pane with Comment on it, Drop it and Ask, by the Findings tab's own code
+  (`FindingChoices`); the Findings tab (reviews) and Decisions (builds, `shared/rungate.ts` `buildFindings`) leave it
+  out, so it is listed in one place and counted once.
+- **Changed since you looked.** Opening a row keeps a `p:<row key>` mark holding a hash of its checks' results
+  (`lookHash`); a later round whose results differ says "Changed since you looked" on that row. The page has no Mark
+  read and no counter, and the card's reading progress leaves Behaviour out while the page is shown.
+- **Before and after** (the pane and How it's built's contract cards, `shared/worddiff.ts`): long lines wrap, never
+  scroll sideways; the words that differ are marked; a condition written as a comment at the end of a line (`# only
+  when ...`) is its own line under it. An existing sibling is "Compared with the most similar one that already exists".
+
+Demo: `FLOW_APP_DEMO_PAGE=1` adds the review "Search your orders" (`fixtures/record/review-shop-orders.json`,
+`fixtures/behaviour/review-shop-orders/`). Tests: `tests/unit/page.test.ts`, `tests/unit/worddiff.test.ts`,
+`tests/e2e/evidence-page.spec.mts` (three items in one pane, replaced each time, the page's height unchanged, the pane
+under 100 ms from the click; the finding decided in the pane and absent from Findings; before and after wrapped and
+marked). Screenshots: `docs/ux/evidence-page-{light,dark}.png`, `docs/ux/evidence-page-pane-{light,dark}.png`.

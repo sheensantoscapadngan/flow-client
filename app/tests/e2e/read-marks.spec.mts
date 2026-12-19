@@ -96,8 +96,8 @@ async function counts(tab: string): Promise<{ read: number; total: number }> {
 test('Behaviour: Mark read folds a row to its line, and the progress, the tab count and the Next panel follow', async () => {
   await openCard('build', 'Export members as CSV')
   await page.getByTestId('tab-behaviour').click()
-  // A1 to A5 are proven: they are folded after the rows that need the person.
-  await expect(behaviour('A6')).toBeVisible()
+  // The rows proven by what was seen running are folded after the rows that need the person (A8 has no proof yet).
+  await expect(behaviour('A8')).toBeVisible()
   await openProven()
   await expect(behaviour('A1')).toBeVisible()
   const before = await counts('behaviour')
@@ -147,11 +147,13 @@ test('Behaviour: Mark read folds a row to its line, and the progress, the tab co
   // Next unread goes to the first item not read, in the page's order: the first row that needs the person (no checks'
   // line above it); `n` to the one after.
   await page.getByTestId('next-unread').first().click()
-  await expect(behaviour('A6')).toHaveAttribute('data-focused', 'true')
+  const first = page.locator('[data-testid=behaviour-item]').first()
+  await expect(first).toHaveAttribute('data-focused', 'true')
+  const firstKey = await first.getAttribute('data-read-key')
   await page.locator('body').click({ position: { x: 5, y: 5 } })
   await page.keyboard.press('n')
-  // (A6 keeps its mark for a moment; the row `n` went to is the other one marked.)
-  await expect(page.locator('[data-testid=behaviour-item][data-focused=true]:not([data-read-key="b:A6"])')).toHaveAttribute('data-read', 'unread')
+  // (The first keeps its mark for a moment; the row `n` went to is the other one marked.)
+  await expect(page.locator(`[data-testid=behaviour-item][data-focused=true]:not([data-read-key="${firstKey}"])`)).toHaveAttribute('data-read', 'unread')
   await behaviour('A2').getByTestId('read-mark').getByRole('checkbox').focus()
   await page.keyboard.press('Space')
   await expect(behaviour('A2')).toHaveAttribute('data-read', 'read')
