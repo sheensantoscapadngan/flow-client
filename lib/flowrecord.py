@@ -1532,26 +1532,35 @@ def replay_broke(e):
     return bool(e.get("replay_broke")) and e.get("result") == "holds"
 
 
+def seen_running(e):
+    """Whether a piece of evidence saw the behaviour running (a test, the person's observation), rather than read it
+    in the code (a code check, a contract comparison, Flow's reading of a file)."""
+    return e.get("kind") in SEEN
+
+
 def evidence_state(evidence):
     """How well a behaviour's evidence shows it, as the app's evidenceState says: fails (a current piece fails),
-    unproven (none, or a current piece not confirmed), stale (some piece the code has since outrun, or a test whose
-    replay broke, and one held), else proven: every piece holds and is current. So a broken replay beats fresh and sits
-    with stale; a current failure beats both."""
+    unproven (nothing seen running, or a current piece not confirmed), stale (some piece seen running the code has
+    since outrun, or a test whose replay broke, and one held), else proven: something was seen running and every piece
+    seen running holds and is current. Only what was seen can show that something works: a code check, a contract
+    comparison or a file reading can raise a doubt (unsure), never prove a row, and their age does not matter. So a
+    broken replay beats fresh and sits with stale; a current failure beats both."""
     fresh = [e for e in evidence if e.get("fresh") and not replay_broke(e)]
     if any(e.get("result") == "fails" for e in fresh):
         return "fails"
-    if not evidence or any(e.get("result") == "unsure" for e in fresh):
+    seen = [e for e in evidence if seen_running(e)]
+    if not seen or any(e.get("result") == "unsure" for e in fresh):
         return "unproven"
-    if any(not e.get("fresh") or replay_broke(e) for e in evidence):
-        return "stale" if any(e.get("result") == "holds" for e in evidence) else "unproven"
+    if any(not e.get("fresh") or replay_broke(e) for e in seen):
+        return "stale" if any(e.get("result") == "holds" for e in seen) else "unproven"
     return "proven"
 
 
 def behaviour_status(b, evidence, dropped, built):
     """dropped (a current decision dropped it), threatened (a finding, or current evidence that fails), proven
-    (evidence_state: every piece of its evidence holds and is current, so a current check not confirmed or one the
-    code has outrun leaves it unproven), built (the walkthrough describes it, or the plan's work is implemented),
-    else intended."""
+    (evidence_state: seen running, and every piece seen running holds and is current, so a current check not
+    confirmed, one the code has outrun, or a row only read in the code leaves it unproven), built (the walkthrough
+    describes it, or the plan's work is implemented), else intended."""
     if b["id"] in dropped:
         return "dropped"
     state = evidence_state(evidence)
@@ -1592,9 +1601,9 @@ def older_code(stale):
 
 def why_not(b, status, evidence):
     """Why a behaviour is not proven, in the user's words and without ids, and the evidence ids it speaks of:
-    (text, refs), or (None, []) for a proven or dropped one. What holds comes first, then what fails, could not be
-    tested (with the test report's reason), or did not confirm it, then, in one line, what ran on older code
-    (older_code). Each is its own short sentence, by skills/writing-rules.md: one fact per sentence, in the active
+    (text, refs), or (None, []) for a proven or dropped one. What holds comes first (or, when nothing was seen running,
+    that it was only read in the code), then what fails, could not be tested (with the test report's reason), or did
+    not confirm it, then, in one line, what ran on older code (older_code). Each is its own short sentence, by skills/writing-rules.md: one fact per sentence, in the active
     voice."""
     if status in ("proven", "dropped"):
         return None, []
@@ -1604,7 +1613,11 @@ def why_not(b, status, evidence):
     fresh = [e for e in evidence if e.get("fresh")]
     holds = [e for e in fresh if e.get("result") == "holds"]
     parts, refs = [], []
-    if holds:
+    if evidence and not any(seen_running(e) for e in evidence + broke):
+        # Read in the code only: what the code check says is not what anyone saw, so it is said as that.
+        parts.append("only read in the code, never seen running")
+        refs += [e["id"] for e in holds]
+    elif holds:
         named = sorted(holds, key=lambda e: e.get("kind") != "test")[:1]
         more = len(holds) - len(named)
         parts.append("%s holds" % evidence_words(named[0]) + (

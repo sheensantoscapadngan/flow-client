@@ -46,11 +46,13 @@ Ids:
 Status, checked in this order:
 1. **dropped**: a current decision drops it.
 2. **threatened**: a finding, or fresh evidence that fails.
-3. **proven**: every piece of its evidence (its facets' too) holds and is fresh. This is the app's
-   evidenceState rule: a fresh "unsure" piece (an extra check that could not run) leaves it not proven, and a
-   stale piece makes it out of date. Neither is proven, so each falls through to built or intended.
-   `summary.stale` counts the out-of-date ones: no fresh piece fails or is unsure, some piece is stale, and some
-   piece holds.
+3. **proven**: something was seen running (a `test` or an `observation` piece, its facets' too), and every piece
+   seen running holds and is fresh. This is the app's evidenceState rule: a fresh "unsure" piece (an extra check
+   that could not run, or a code check's doubt) leaves it not proven, and a stale piece seen running makes it out of
+   date. Neither is proven, so each falls through to built or intended. A code check, a contract comparison or
+   Flow's reading of a file never proves a row (0.5.0): a row with only those is `built`, whatever their age.
+   `summary.stale` counts the out-of-date ones: no fresh piece fails or is unsure, some piece seen running is stale,
+   and one holds.
 4. **built**: the walkthrough has it, or implement is done.
 5. **intended**: none of the above.
 
@@ -504,7 +506,8 @@ These changes come from reading a real card's record end to end.
     still goes under the criterion it shares the most words with.
   - `why_not: text|null` and `why_not_refs: [evidence ids]`. Every behaviour that is not proven (and not dropped)
     says why, in the user's words and with no ids. It is built from its evidence (its facets' too):
-    - first, what holds: the first test that holds, by name, "(and N more)";
+    - first, what holds: the first test that holds, by name, "(and N more)"; a row nothing saw running (only a code
+      check, a contract or a reading) reads "Only read in the code, never seen running." instead (0.5.0);
     - then each piece that fails, couldn't be tested (with the test report's reason), or wasn't confirmed, each
       sentence once;
     - then, in one sentence, what ran on code that changed since (`older_code`): the one piece by name ("The test
