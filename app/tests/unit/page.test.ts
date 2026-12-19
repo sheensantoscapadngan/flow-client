@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourShows, changedSinceLook, claimedFindings, itemAsk, itemLines, lookHash, lookKey, pageItems, pageOf, shiftLines, shiftMark, stepItem, strip, toPage, unchangedLine, unseenTag, type Page } from '../../src/shared/page'
+import { behaviourShows, changedSinceLook, claimedFindings, itemAsk, itemLines, lookHash, lookKey, pageItems, pageOf, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page } from '../../src/shared/page'
 import { pageDocs } from '../../src/shared/search'
 import { passageKey } from '../../src/shared/record'
 import { findingsModel } from '../../src/shared/findings'
@@ -265,5 +265,22 @@ describe('the Behaviour tab without a page', () => {
   it('before anything is built: the plan on a build card, the reading on a review', () => {
     expect(behaviourShows({}, { walkthrough: false, proven: false, kind: 'build' })).toBe('intended')
     expect(behaviourShows({}, { walkthrough: false, proven: false, kind: 'review' })).toBe('reading')
+  })
+})
+
+// See what it needs opens Behaviour at the step's line, its pane open on Your step: the guard for a button that only
+// switched tabs once Your step moved into a line's pane (0.5.0).
+describe("the page's line for the person's step", () => {
+  const p = toPage(raw)!
+
+  it('is the never-seen-running line of the first waiting test the page has', () => {
+    expect(stepPageKey(p, ['H1'])).toBe('scenario:H1')
+    expect(stepPageKey(p, ['T9', 'H1'])).toBe('scenario:H1')
+    expect(pageItems(p).some((x) => x.key === stepPageKey(p, ['H1']))).toBe(true)
+  })
+
+  it('is none when the page has no line for those tests, or there is no page', () => {
+    expect(stepPageKey(p, ['T9'])).toBeNull()
+    expect(stepPageKey(null, ['H1'])).toBeNull()
   })
 })

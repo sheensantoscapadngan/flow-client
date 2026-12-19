@@ -2,8 +2,8 @@
 // width remembered, Esc closes it). One item at a time: opening another replaces what it shows, and the page under it
 // never grows. Everything in it is the record's page already in hand (shared/page.ts), so a click shows at once with
 // nothing to fetch. The arrow keys move to the previous or next item. Its actions are the card's own: Test again,
-// Show it working, the person's step, and on a review the comment, drop and ask choices of the finding a broken row
-// shows. Ask, in its header, opens the item's thread (the card's threads, InlineAsk), quoting everything the pane shows
+// Replay it (a test with a browser recording), Show it working, the person's step, "Also check that…" at the bottom
+// of a row's pane, and on a review the comment, drop and ask choices of the finding a broken row shows. Ask, in its header, opens the item's thread (the card's threads, InlineAsk), quoting everything the pane shows
 // of it, so the thread knows what it is about.
 import { MessageSquare, Play } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -19,6 +19,8 @@ import { Button } from '../../../ui/button'
 import { MediaViewer, type Zoomed } from '../../Media'
 import { RetestLink } from '../../record/Retest'
 import { ShowItSlot } from '../../record/ShowIt'
+import { AlsoCheck } from '../../record/AlsoCheck'
+import { Replay } from '../../Replay'
 import { useProof } from '../../record/Evidence'
 import { YourStepPanel } from '../../YourStep'
 import { useBehaviour } from '../context'
@@ -113,6 +115,11 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
           <Button variant="outline" size="sm" onClick={() => setPlaying(true)} data-testid="watch-recording"><Play />Watch the recording</Button>
         )}
         {retest && <RetestLink retest={retest} ids={scenarios} strong={row.group === 'broken'} />}
+        {/* Replay it (design.md section 41): the test again in Flow's browser, to take over at any step. Only a test
+            with a browser recording offers it; with more than one, each says which. */}
+        {!ended && scenarios.map((id) => (
+          <Replay key={id} task={task} scenario={id} className="self-auto" label={scenarios.length > 1 ? (name) => `Replay ${short(name)}` : () => 'Replay it'} />
+        ))}
       </div>
       {playing && video && (
         <video key={video} src={fileUrl(task, video)} controls autoPlay className="mt-3 w-full rounded-md border border-border bg-black" data-testid="pane-video" />
@@ -135,9 +142,18 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
           </div>
         </>
       )}
+      {/* One more check on the row's test, in the person's words: last, under everything the pane shows of it. */}
+      {!ended && proof && scenarios[0] && (
+        <div className="mt-4 border-t border-border pt-3">
+          <AlsoCheck task={task} scenario={scenarios[0]} test={proof.setup.change.s.test} />
+        </div>
+      )}
     </div>
   )
 }
+
+/** A test's name cut to fit a button. */
+const short = (name: string) => (name.length > 36 ? `${name.slice(0, 35).trimEnd()}…` : name)
 
 /** Every frame full width with its caption; a click opens them all in the viewer. */
 function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
@@ -239,7 +255,7 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
       {/* Changed parts Flow has not named yet: each one's place in the code, never its file as a name. */}
       {u.key.startsWith('parts:') && <p className="m-0 text-[13px] text-muted" data-testid="pane-unnamed-parts">Flow names each part once it has read the change. Until then, here is where each one is in the code.</p>}
       <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions">
-        {showable && <ShowItSlot id={u.items[0]} fails={false} show={proof!.show} />}
+        {showable && <ShowItSlot task={task} id={u.items[0]} fails={false} show={proof!.show} />}
         {retest && u.scenario && u.why !== 'waits_on_you' && <RetestLink retest={retest} ids={[u.scenario]} />}
       </div>
       {steps.length > 0 && proof?.setup.steps && (

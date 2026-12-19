@@ -197,29 +197,11 @@ test('on a review, a login only the person has: Give Flow one, or check it yours
   await openCard('review', 'Fix average')
   await expect(page.getByTestId('next-says')).toHaveText('Flow needs you to finish a test.')
   await expect(toggle()).toHaveAttribute('aria-pressed', 'false')
-  await page.getByTestId('primary').click()
-  await expect(toggle()).toHaveAttribute('aria-pressed', 'true')
-  await openStep(page, 'T1')
   const panel = page.getByTestId('item-pane').getByTestId('your-step')
-  await expect(panel).toBeInViewport()
-  // The address bar fits a long path to its width; its title is the whole path.
-  await expect(page.getByTestId('browser-pane').getByTestId('address')).toHaveAttribute('title', LONG, { timeout: 15_000 })
   const t1 = item('T1')
-  await expect(t1.getByTestId('your-step-why')).toHaveText('Flow has no login for staging.')
-  await expect(t1.getByTestId('your-step-unblock')).toHaveText('Give Flow a staging login')
-  // A login is pasted once, privately; Escape puts the button back.
-  await t1.getByTestId('your-step-unblock').click()
-  await expect(t1.getByTestId('your-step-login')).toBeFocused()
-  await expect(t1.getByTestId('your-step-login')).toHaveAttribute('type', 'password')
-  await expect(t1.getByTestId('your-step-login-give')).toBeDisabled()
-  await shot('review')
-  await page.keyboard.press('Escape')
-  // In the test's pane, Escape may close the pane with it: opened again, the button is back.
-  if (!(await t1.count())) await openStep(page, 'T1')
-  await expect(t1.getByTestId('your-step-unblock')).toBeVisible()
-  await expect(panel).not.toContainText(/Claude|Codex/)
+  // Before the browser pane opens beside the card, the step's pane has the card's whole width.
+  await openStep(page, 'T1')
   await t1.getByTestId('your-step-manual-toggle').click()
-  await expect(t1.getByTestId('your-step-check')).toHaveText(['The average matches the spreadsheet'])
   // A long start path stays on one line, cut in the middle: its start and its last part with the query show.
   await expectOneLine(t1, LONG)
   const code = t1.getByTestId('your-step-start').locator('code > span')
@@ -234,13 +216,36 @@ test('on a review, a login only the person has: Give Flow one, or check it yours
   await expectOneLine(t1, LONG)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900))
   await page.setViewportSize({ width: 1440, height: 900 })
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('item-pane')).toHaveCount(0)
+  // See what it needs opens the step's pane itself, and the browser pane beside the card.
+  await page.getByTestId('primary').click()
+  await expect(toggle()).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByTestId('item-pane-body')).toHaveAttribute('data-item', 'scenario:T1')
+  await expect(panel).toBeInViewport()
+  // The address bar fits a long path to its width; its title is the whole path.
+  await expect(page.getByTestId('browser-pane').getByTestId('address')).toHaveAttribute('title', LONG, { timeout: 15_000 })
+  await expect(t1.getByTestId('your-step-why')).toHaveText('Flow has no login for staging.')
+  await expect(t1.getByTestId('your-step-unblock')).toHaveText('Give Flow a staging login')
+  // A login is pasted once, privately; Escape puts the button back.
+  await t1.getByTestId('your-step-unblock').click()
+  await expect(t1.getByTestId('your-step-login')).toBeFocused()
+  await expect(t1.getByTestId('your-step-login')).toHaveAttribute('type', 'password')
+  await expect(t1.getByTestId('your-step-login-give')).toBeDisabled()
+  await shot('review')
+  // Escape puts the button back and leaves the pane open.
+  await page.keyboard.press('Escape')
+  await expect(t1.getByTestId('your-step-unblock')).toBeVisible()
+  await expect(panel).not.toContainText(/Claude|Codex/)
+  if (!(await t1.getByTestId('your-step-check').count())) await t1.getByTestId('your-step-manual-toggle').click()
+  await expect(t1.getByTestId('your-step-check')).toHaveText(['The average matches the spreadsheet'])
   // Copy copies the whole path; a click opens it in the pane.
   await t1.getByTestId('your-step-start-copy').click()
   await expect(t1.getByTestId('your-step-start-copy')).toHaveAccessibleName('Copied')
   expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe(LONG)
   const address = page.getByTestId('browser-pane').getByTestId('address')
-  // Away from it first (the address selects itself on focus), so the click is what opens it. The test's pane sits over
-  // the browser pane: closed for that, then opened again.
+  // Away from it first (the address selects itself on focus), so the click is what opens it: the test's pane closes,
+  // then opens again.
   await page.keyboard.press('Escape')
   await address.click()
   await expect(address).toHaveValue(LONG)

@@ -67,7 +67,27 @@ export function showWhy(error: string): ShowWhy {
   if (/has a stack|no stack|run the app in/i.test(e)) return NO_APP
   if (/slot/i.test(e) && /(in use|free|busy|could not start)/i.test(e)) return { text: "Every app slot is in use. Stop another change's app, then try again.", fix: null }
   if (/could not write a test|draft pass failed|could not turn/i.test(e)) return { text: "Flow couldn't write a test for it this time. Try again.", fix: null }
-  return { text: `Flow couldn't show it working: ${e.replace(/\.$/, '')}.`, fix: null }
+  // The engine's own words name ids and commands: never shown. What it means, where it is known; else plainly that it didn't.
+  if (/takes the ids of the card's behaviours/i.test(e)) return { text: "Flow's record of this change has moved on since this page was made. Test again to bring the page up to date.", fix: null }
+  return { text: "Flow couldn't show it working this time. Try again.", fix: null }
+}
+
+/** What a row's Show it working slot shows (ShowIt.tsx ShowItSlot): its own run, the run it is part of, its turn
+ * waiting, why its last try did not work (under the button, so a click is never answered by nothing), or the button.
+ * Nothing while the card has no app to run. */
+export type ShowSlot =
+  | { kind: 'testing' }
+  | { kind: 'also' }
+  | { kind: 'queued' }
+  | { kind: 'none' }
+  | { kind: 'offer'; why: ShowWhy | null }
+
+export function showSlot(show: { run: ShowRun | null; queued: string[]; blocked: ShowWhy | null; failed: { row: string | null; why: ShowWhy } | null }, id: string): ShowSlot {
+  if (show.run?.clicked === id) return { kind: 'testing' }
+  if (show.run?.behaviours.includes(id)) return { kind: 'also' }
+  if (show.queued.includes(id)) return { kind: 'queued' }
+  if (show.blocked) return { kind: 'none' }
+  return { kind: 'offer', why: show.failed && (show.failed.row === id || show.failed.row === null) ? show.failed.why : null }
 }
 
 // ------------------------------------------------------------------------------------------------ what was seen

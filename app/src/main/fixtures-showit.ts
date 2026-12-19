@@ -36,6 +36,16 @@ type Row = { id: string; statement?: string; kind?: string; screen?: string }
 
 const screenOf = (b: Row | undefined): string | null => b?.screen ?? (b?.kind === 'screens' ? b.id : null)
 
+/** The card's behaviours, as the engine's are: the record's, and the items its evidence page names (a demo page is built
+ * by the engine from fuller data than the demo's record file keeps, and the engine builds both from one list). */
+function cardRows(s: TaskStatus): Row[] {
+  const rec = (s as { record?: { behaviours?: Row[]; page?: { detail?: Record<string, { title?: string; kind?: string | null }> } } }).record
+  const rows = [...(rec?.behaviours ?? [])]
+  for (const [id, d] of Object.entries(rec?.page?.detail ?? {}))
+    if (!rows.some((b) => b.id === id)) rows.push({ id, statement: d.title, kind: d.kind ?? undefined })
+  return rows
+}
+
 export class DemoShow {
   private runs = new Map<string, Run>()
   private shown = new Map<string, Shown[]>()
@@ -66,7 +76,7 @@ export class DemoShow {
    * the card does not have. The rows on one screen are one test (bin/flow show_scenarios). */
   start(name: string, ids: string[], s: TaskStatus): void {
     if (this.runs.has(name)) return this.queue(name, ids)
-    const rows = ((s as { record?: { behaviours?: Row[] } }).record?.behaviours ?? [])
+    const rows = cardRows(s)
     const unknown = ids.filter((id) => !rows.some((b) => b.id === id))
     if (unknown.length) throw new Error(`--show takes the ids of the card's behaviours; not ${unknown.join(', ')}`)
     const had = this.shown.get(name) ?? []

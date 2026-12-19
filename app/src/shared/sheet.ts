@@ -33,3 +33,14 @@ export function readSheetRatio(raw: string | null | undefined): number | null {
   const v = Number(raw ?? NaN)
   return raw && Number.isFinite(v) && v > 0 && v < 1 ? v : null
 }
+
+/**
+ * Where a sheet sits: on the right edge of the card's column, never over what is beside it (the browser pane, open
+ * beside the card). `column` is that column's left and right on the window (null: the card has the window to itself);
+ * `right` is how far the sheet's right edge is from the window's, `span` the width the sheet sizes itself in.
+ */
+export function sheetArea(column: { left: number; right: number } | null, win: number): { right: number; span: number } {
+  if (!column || !(column.right > column.left)) return { right: 0, span: win }
+  const right = Math.min(win, Math.max(0, column.right))
+  return { right: Math.round(win - right), span: Math.round(right - Math.max(0, column.left)) }
+}

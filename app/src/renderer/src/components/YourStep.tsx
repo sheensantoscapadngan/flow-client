@@ -16,6 +16,8 @@
 // set up it stops there (2026-12-19): the step says so and offers Test again, the person's click.
 import{ ArrowUpRight, Check, ChevronRight, CircleDashed, CircleX, Hand, Loader2, MessageSquare, Play, Sparkles, Square } from 'lucide-react'
 import { cardNeeds, openOf } from '../../../shared/open'
+import { pageEntity, pageOf, stepPageKey } from '../../../shared/page'
+import { setFocus } from './record/store'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { pathEnds, stepGroups, yourSteps, type Unblock, type YourStep } from '../../../shared/step'
 import type { TaskStatus } from '../../../shared/types'
@@ -64,6 +66,9 @@ export function useYourStep(task: string, s: TaskStatus | null | undefined, pane
   const groups = useMemo(() => stepGroups(steps, s?.test?.steps), [steps, s])
   const show = () => {
     setAt((n) => n + 1)
+    // Behaviour opens at the step's line, its pane open on Your step (EvidencePage takes the focus as it shows).
+    const key = stepPageKey(pageOf(s), steps.map((x) => x.id))
+    if (key) setFocus(task, pageEntity(key))
     // The card in sight first: the pane alone (or its sheet) would hide the step.
     if (pane.covered) return pane.showCard()
     if (pane.layout !== 'closed' || !steps.some((x) => x.inApp)) return
