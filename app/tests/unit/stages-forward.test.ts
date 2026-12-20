@@ -1,9 +1,11 @@
 // The stage strip only moves forward (design.md section 24): the card shows the furthest stage it reached, rework is
 // said inside it, and long steps say which round they are on, with an estimate per round.
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { BUILD_STAGES, buildStage, columnOf, nextView, shownStage } from '@shared/stages'
 import { fraction, progressLine, stepList, toWorking, whenWords } from '@shared/progress'
-import { summarize } from '@shared/logic'
+import { primaryAction, summarize } from '@shared/logic'
 import type { Phase, TaskStatus } from '@shared/types'
 
 const T0 = Date.parse('2026-12-18T10:00:00Z')
@@ -95,6 +97,51 @@ describe('the stage strip only moves forward', () => {
     expect(v.primary).toMatchObject({ kind: 'action', action: 'finish', label: 'Open the pull request' })
     const fresh = card('ready_to_test', 'finish', 'discussion', { test: { full: { at: '2026-12-18T09:00:00', fresh: true } } as unknown as TaskStatus['test'] })
     expect(nextView(fresh).says).toBe('Built and tested by Flow. Try it, ask about it, then open the pull request.')
+  })
+})
+
+describe('a change past Planning is never sent back to approve its plan', () => {
+  const FIX = join(import.meta.dirname, '..', '..', 'fixtures', 'status')
+  const approves = (s: TaskStatus) => {
+    const v = nextView(s)
+    const p = primaryAction(s)
+    return [v.primary, v.secondary, ...v.notes.map((n) => n.act)].some((a) => a?.kind === 'action' && a.action === 'approve')
+      || (p.kind === 'action' && p.action === 'approve')
+  }
+
+  it('offers no plan approval on any status whose stage line shows Discussion or later', () => {
+    // Every fixture status, with each furthest stage it could have reached: where the stage line is past Planning and
+    // Building (the change is built) and the plan is not reopened, neither the Next panel nor the top bar asks to
+    // approve the plan, whatever the engine's phase and next step say.
+    const shapes: TaskStatus[] = []
+    for (const f of readdirSync(FIX).filter((x) => x.endsWith('.json'))) {
+      const s = JSON.parse(readFileSync(join(FIX, f), 'utf8')) as TaskStatus
+      for (const r of BUILD_STAGES) shapes.push({ ...s, reached: { stage: r.id, back: null } } as unknown as TaskStatus)
+    }
+    const past = shapes.filter((s) => order(shownStage(s)) >= order('discussion'))
+    expect(past.some((s) => s.next?.action === 'approve')).toBe(true)
+    for (const s of past) expect(approves(s)).toBe(false)
+    // Before the build, approving the plan is offered as ever.
+    expect(shapes.filter((s) => shownStage(s) === 'planning').some(approves)).toBe(true)
+  })
+
+  it('a kept plan on a discussed change never approved: Discussion, and a check of the code inside it', () => {
+    const plan = { exists: true, valid: true, ready: true, approved: false, plan_review_enabled: true, open_decisions: [],
+      review: { verdict: 'revise', answered: true, findings: [] } } as unknown as TaskStatus['plan']
+    // An engine that still says the plan waits: the stage line says Discussion, and so does the Next panel.
+    const waiting = card('planning', 'approve', 'discussion', { plan, next: { action: 'approve', why: '', state: 'needs_you' } as TaskStatus['next'] })
+    expect(shownStage(waiting)).toBe('discussion')
+    expect(approves(waiting)).toBe(false)
+    expect(nextView(waiting).says).not.toMatch(/approve/i)
+    // The engine settles the plan by the work: what is left is Flow checking code it never built, inside Discussion.
+    const settled = card('approved', 'run', 'discussion', { plan: { ...plan, approved: true } as TaskStatus['plan'],
+      stages: [{ name: 'implement', status: 'pending' }] as TaskStatus['stages'], next: { action: 'run', why: '', state: 'ready' } as TaskStatus['next'] })
+    const v = nextView(settled)
+    expect(v.says).toBe("Flow hasn't reviewed or tested this code yet. It checks it before the pull request.")
+    expect(v.primary).toMatchObject({ kind: 'action', action: 'run', label: 'Check it' })
+    // Reopened on purpose, the plan is changed and approved inside Discussion (its banner's Done changing).
+    const reopened = card('planning', 'approve', 'discussion', { plan, replan: { open: true, at: null, why: null, changed: true } })
+    expect(primaryAction(reopened)).toMatchObject({ label: 'Done changing', action: 'approve' })
   })
 })
 

@@ -94,6 +94,18 @@ export function shownStage(s: { phase?: Phase | null; next?: { action?: string }
   return rank(reached) > rank(now) ? (reached as BuildStage) : now
 }
 
+/**
+ * The stage whose actions the Next panel and the top bar offer: where the work is (buildStage), as rework inside the
+ * stage the card shows (shownStage). Never Planning once the change shows Discussion or later: a built change's plan is
+ * settled by the work and never approved again (design.md section 25), unless the person reopened it to change it
+ * (`replan`, said by its own banner). Before the build, a plan changed or sent back is approved as ever.
+ */
+export function actStage(s: { phase?: Phase | null; next?: { action?: string } | null; reached?: Reached | null; replan?: { open?: boolean } | null }): BuildStage {
+  const now = buildStage(s)
+  const shown = shownStage(s)
+  return now === 'planning' && !s.replan?.open && rank(shown) >= rank('discussion') ? shown : now
+}
+
 /** A review's step, from where the review is (reviewView's stage) and whether Flow is working on it. */
 export function reviewStage(stage: ReviewPhase | string, running = false): ReviewStage {
   if (stage === 'reviewing' || (stage === 'round' && running)) return 'reviewing'
@@ -553,7 +565,7 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
 }
 
 function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): NextView {
-  const stage = buildStage(s)
+  const stage = actStage(s)
   // A run on a change already in Discussion is a re-check, said so from its first progress event (asRework).
   const working = asRework(toWorking(s.working), s.reached?.stage)
   const base = { notes: [] as NextNote[], primary: null as NextAct | null, secondary: null as NextAct | null, working: null as Working | null }
@@ -697,10 +709,15 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
     }
     case 'building':
       if (action === 'merge-check') return { ...base, state: 'ready', notes, says: "A merge from the base branch isn't checked yet.", primary: { kind: 'action', label: 'Check the merge', action: 'merge-check' } }
+      // On a change in Discussion, what is left to build is a check inside Discussion, never a build: the code changed
+      // after Flow tested it (edits made while discussing it), or Flow never built or tested it (its code came with
+      // the branch, and the discussion settled the plan).
+      if (shownStage(s) === 'discussion') {
+        const never = (s.stages ?? []).some((x) => x.name === 'implement' && x.status === 'pending')
+        return { ...base, state: 'ready', notes, says: never ? "Flow hasn't reviewed or tested this code yet. It checks it before the pull request."
+          : 'The code changed after Flow tested it. Flow re-checks the changes before the pull request.', primary: { kind: 'action', label: never ? 'Check it' : 'Re-check it', action: 'run' } }
+      }
       if (s.phase === 'approved') return { ...base, state: 'ready', notes, says: 'The plan is approved. Flow builds, reviews and tests it next.', primary: { kind: 'action', label: 'Start building', action: 'run' } }
-      // Built and tested once, then changed (edits made while discussing it): a re-check inside Discussion, not a build.
-      if (shownStage(s) === 'discussion')
-        return { ...base, state: 'ready', notes, says: 'The code changed after Flow tested it. Flow re-checks the changes before the pull request.', primary: { kind: 'action', label: 'Re-check it', action: 'run' } }
       return { ...base, state: 'ready', notes, says: "The build hasn't finished.", primary: { kind: 'action', label: 'Resume', action: 'run' } }
     case 'discussion': {
       const prove: NextAct | null = ctx.canProve && ctx.unproven?.length ? { kind: 'prove', label: 'Prove it', behaviour: ctx.unproven[0].id } : null
