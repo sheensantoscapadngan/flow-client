@@ -225,6 +225,7 @@ def linked(task_dir, behaviours, report):
     if not links:
         return {}
     reg = flowscenarios.registry(task_dir)
+    kept_checks = flowscenarios.kept(task_dir)[1]
     by_id = {str(b.get("id")): b for b in behaviours if isinstance(b, dict)}
     ran = {str(s.get("id")): s for s in report if isinstance(s, dict)}
     out = {}
@@ -234,11 +235,21 @@ def linked(task_dir, behaviours, report):
             continue
         if not flowscenarios.holding(reg, [sc["id"]], ln.get("at"), b.get("statement"), report, unknown=True):
             continue
-        if ln.get("check") and not any(_norm(c.get("what") if isinstance(c, dict) else c) == _norm(ln["check"])
-                                       for c in sc.get("checks") or []):
+        if ln.get("check") and not _check_ran(kept_checks, sc, ln["check"]):
             continue
         out.setdefault(str(sc["id"]), []).append(bid)
     return out
+
+
+def _check_ran(kept_checks, scenario, words):
+    """Whether a run of `scenario` reported the check a link was made with (its words): the same rule as everywhere a
+    kept check is matched (lib/flowscenarios.py check_reported, by the id the pass copies back), and in the same words
+    for a check that was never kept."""
+    sid = str(scenario.get("id"))
+    mine = [c for c in kept_checks if isinstance(c, dict) and str(c.get("of")) == sid and _norm(c.get("what")) == _norm(words)]
+    if mine:
+        return any(flowscenarios.check_reported(c, scenario) for c in mine)
+    return any(_norm(c.get("what") if isinstance(c, dict) else c) == _norm(words) for c in scenario.get("checks") or [])
 
 
 def found_in(roots, path, quote):
