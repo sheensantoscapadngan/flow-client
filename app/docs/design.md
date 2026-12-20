@@ -3406,9 +3406,12 @@ with the code at the thread's line when it was drafted beside it (`<brief>.seen.
 
 Demo data: `FLOW_APP_DEMO_REVIEWERS=1` (four threads on "Show reports in the viewer's timezone"), `=signed-out` (the
 same, with gh signed out), `=decided` (a fifth thread restating a finding you dropped; docs/ux/reviewers-decided-*.png),
-`=made` (an earlier Flow's fix of the two exports, waiting on Keep or Take it out).
+`=made` (an earlier Flow's fix of the two exports, waiting on Keep or Take it out; docs/ux/reviewers-made-*.png).
 Tests: `tests/run.py` address_app_test, thread_match_test, `tests/inbox_test.py`,
-`app/tests/unit/address.test.ts`, `app/tests/e2e/reviewers.spec.mts`. Shots: `docs/ux/reviewers-*-{light,dark}.png`.
+`app/tests/unit/address.test.ts`, `app/tests/e2e/reviewers.spec.mts`. Shots, `docs/ux/reviewers-*-{light,dark}.png`:
+`board` (the chip on the tile), `thread` (one comment with Flow's read and the four choices), `push-back` (the line
+why), `rows` (each chosen comment folded to its row), `confirm` (the sheet before posting), `answered` (after
+posting), `signed-out` (the sheet saying what to run), `decided` and `made` (the two demo modes above).
 
 **Your own review, where only you can push (2026-12-14).** GitHub lets nobody request a review from themselves, so on
 a one-person repository (a sandbox, a personal project) the only review comments are the author's own. There, and
