@@ -128,16 +128,15 @@ test('Esc closes only the topmost thing: a menu, then a sheet over the pane, the
   await expect(cardTitle()).toBeVisible()
   // A menu over the card: Esc closes the menu, nothing else.
   await page.getByTestId('more').click()
-  await expect(page.getByTestId('read-plan')).toBeVisible()
+  await expect(page.getByTestId('menu-delete')).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(page.getByTestId('read-plan')).toHaveCount(0)
+  await expect(page.getByTestId('menu-delete')).toHaveCount(0)
   await expect(cardTitle()).toBeVisible()
 
   // The plan sheet over the browser pane: Esc closes the sheet, the pane stays.
   if ((await page.getByTestId('try-it-header').getAttribute('aria-pressed')) !== 'true') await page.keyboard.press('ControlOrMeta+b')
   const split = page.getByTestId('browser-split')
   await expect(split).toHaveAttribute('data-layout', 'split')
-  await page.getByTestId('more').click()
   await page.getByTestId('read-plan').click()
   await expect(page.getByTestId('plan-sheet')).toBeVisible()
   await blur()
@@ -159,7 +158,6 @@ test('Esc closes only the topmost thing: a menu, then a sheet over the pane, the
   await expect(split).toHaveAttribute('data-layout', 'split')
 
   // View changes covers the card; Esc closes it, and Esc in the address bar never moves the pane.
-  await page.getByTestId('more').click()
   await page.getByTestId('view-changes').click()
   await expect(page.getByTestId('changes')).toBeVisible()
   await page.keyboard.press('Escape')
@@ -181,27 +179,18 @@ test('a menu opens from the keyboard at its first item; arrows move; Esc gives f
   const more = page.getByTestId('more')
   await more.focus()
   await page.keyboard.press('Enter')
-  // Rename first (design.md section 24), then the plan; on this built card Change what’s built and the rare Re-plan
-  // from scratch (section 25: after the build, nobody changes the plan); the changes, and Delete card… last (section
-  // 23); the arrows go round.
-  await expect(page.getByRole('menuitem')).toHaveText(['Rename', 'Read the plan', 'Change what’s built', 'Re-plan from scratch', 'View changes', 'Delete card…'])
-  await expect(page.getByTestId('menu-rename')).toBeFocused()
-  await page.keyboard.press('ArrowDown')
-  await expect(page.getByTestId('read-plan')).toBeFocused()
-  await page.keyboard.press('ArrowDown')
-  await expect(page.getByTestId('menu-change-what')).toBeFocused()
-  await page.keyboard.press('ArrowDown')
+  // Only the rare ones (design.md section 24): on this built card the rare Re-plan from scratch (section 25: after the
+  // build, nobody changes the plan), and Delete card… last (section 23); the arrows go round.
+  await expect(page.getByRole('menuitem')).toHaveText(['Re-plan from scratch', 'Delete card…'])
   await expect(page.getByTestId('menu-replan')).toBeFocused()
-  await page.keyboard.press('ArrowDown')
-  await expect(page.getByTestId('view-changes')).toBeFocused()
   await page.keyboard.press('ArrowDown')
   await expect(page.getByTestId('menu-delete')).toBeFocused()
   await page.keyboard.press('ArrowDown')
-  await expect(page.getByTestId('menu-rename')).toBeFocused()
+  await expect(page.getByTestId('menu-replan')).toBeFocused()
   await page.keyboard.press('ArrowUp')
   await expect(page.getByTestId('menu-delete')).toBeFocused()
   await page.keyboard.press('Home')
-  await expect(page.getByTestId('menu-rename')).toBeFocused()
+  await expect(page.getByTestId('menu-replan')).toBeFocused()
   await page.keyboard.press('End')
   await expect(page.getByTestId('menu-delete')).toBeFocused()
   await page.keyboard.press('Escape')
@@ -209,9 +198,9 @@ test('a menu opens from the keyboard at its first item; arrows move; Esc gives f
   await expect(more).toBeFocused()
   // ↓ on the button opens it too; Tab out of it closes it.
   await page.keyboard.press('ArrowDown')
-  await expect(page.getByTestId('menu-rename')).toBeFocused()
+  await expect(page.getByTestId('menu-replan')).toBeFocused()
   await page.keyboard.press('End')
   await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
-  await expect(page.getByTestId('menu-rename')).toHaveCount(0)
+  await expect(page.getByTestId('menu-replan')).toHaveCount(0)
 })

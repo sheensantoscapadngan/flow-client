@@ -260,8 +260,7 @@ test('your own PR: a reviewer’s second round reads as one conversation, and Vi
   await expect(thread.getByTestId('proposal')).toContainText('Added to the description')
   await shoot('own-pr')
 
-  await page.getByTestId('more').click()
-  await page.getByTestId('view-changes').click()
+  await page.getByTestId('head-row').getByTestId('view-changes').or(page.getByTestId('head-row').getByTestId('pr-size')).click()
   const view = page.getByTestId('changes')
   await expect(view.getByTestId('changes-since-round')).toHaveText('Since sam’s review')
   await expect(view.getByTestId('changes-all')).toHaveAttribute('aria-checked', 'true')

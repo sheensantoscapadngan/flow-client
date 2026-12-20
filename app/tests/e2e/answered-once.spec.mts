@@ -140,7 +140,6 @@ for (const theme of ['light', 'dark'] as const) {
   test(`${theme}: a plan question answered on the card reads as answered; one alike an answer offers it`, async () => {
     await setTheme(theme)
     await openCard('Show an empty state on the invoices page')
-    await page.getByTestId('more').click()
     await page.getByTestId('read-plan').click()
     const sheet = page.getByTestId('plan-sheet')
     await expect(sheet).toBeVisible()

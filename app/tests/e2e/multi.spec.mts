@@ -112,14 +112,12 @@ test("the card's head row names every repository, and its PR details read as one
   await expect(head.getByTestId('branch')).toHaveCount(0)
   await expect(head.locator('[data-testid=repo-chip][data-repo=cli]')).toHaveAttribute('title', /branch members-csv/)
   // A chip with a PR opens that PR on GitHub (issue #12); PR details beside the chips opens every PR's description and
-  // checks (there is no Pull request tab, 2026-12-18), as Read the PR descriptions in ⋯ does.
+  // checks (there is no Pull request tab, 2026-12-18); ⌘K offers it as Read the PR descriptions.
   await head.locator('[data-testid=repo-chip][data-repo=dashboard]').click()
   await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened.at(-1)))
     .toBe('https://github.com/acme/dashboard/pull/12')
   await expect(page.getByTestId('tab-pr')).toHaveCount(0)
-  await page.getByTestId('more').click()
-  await expect(page.getByTestId('read-pr')).toHaveText('Read the PR descriptions')
-  await page.keyboard.press('Escape')
+  await expect(head.getByTestId('repo-prs-open')).toHaveAttribute('data-palette', 'Read the PR descriptions')
   await head.getByTestId('repo-prs-open').click()
   const strip = page.getByTestId('pr-sheet').getByTestId('repo-pr-strip')
   await expect(strip.getByTestId('repo-pr-row')).toHaveCount(3)

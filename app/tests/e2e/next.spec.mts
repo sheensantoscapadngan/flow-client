@@ -123,7 +123,7 @@ test('the header is the full name, the repository and branch, the stepper and th
   await shot('needs-you-plan')
 })
 
-test('rename is visible: the pencil on the heading, and ⋯ › Rename; a long name wraps, never cut', async () => {
+test('rename is visible: the pencil on the heading, not in ⋯; a long name wraps, never cut', async () => {
   await open('Add retries to webhook delivery')
   await page.getByTestId('title-edit').click()
   const input = page.getByTestId('title-input')
@@ -137,8 +137,7 @@ test('rename is visible: the pencil on the heading, and ⋯ › Rename; a long n
   expect(await title.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(true)
   expect((await title.boundingBox())!.height).toBeGreaterThan(40)
   await shot('long-name')
-  await page.getByTestId('more').click()
-  await page.getByTestId('menu-rename').click()
+  await page.getByTestId('title-edit').click()
   await expect(input).toBeFocused()
   await input.fill('Add retries to webhook delivery')
   await input.press('Enter')

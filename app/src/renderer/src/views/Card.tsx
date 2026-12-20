@@ -32,7 +32,7 @@ import { PrDetailsButton, PrSheet } from '../components/PrSheet'
 import { spansRepos, toCardRepos } from '../../../shared/multi'
 import { TicketChip } from '../components/TicketChip'
 import { TicketCard } from '../components/TicketCard'
-import { PrHeaderLine } from '../components/PrDetails'
+import { PrHeaderLine, prSized } from '../components/PrDetails'
 import { Behaviour } from '../components/behaviour/Behaviour'
 import { useOpenChoices } from '../components/behaviour/ToDecide'
 import { useCardChoose, usePublishChoose } from '../components/SuggestedChoice'
@@ -44,7 +44,7 @@ import '../components/record/Slots'
 import { FlowHandledSheet, useCommentsNeed } from '../components/address/ReviewersSaid'
 import { Decisions } from '../components/record/Decisions'
 import { RecordDecision } from '../components/record/RecordDecision'
-import { canChangePlan, ChatProposalCard, ChatTools, reopenPlan } from '../components/ChatPlan'
+import { canChangePlan, ChatProposalCard, ChatTools, reopenPlan, useProposing } from '../components/ChatPlan'
 import { PlanUnapprovedAsk, ReplanBanner, ReplanStarts } from '../components/Replan'
 import { ChangeWhatItDoes, type ChangeRecorded } from '../components/ChangeWhatItDoes'
 import { CHANGE_LABEL, CHANGE_TITLE, canChangeWhatItDoes, isBuilt, newChangeFixes, onlyChangesPending, REPLAN_LABEL } from '../../../shared/change'
@@ -69,7 +69,7 @@ import { isGithubUrl, prRef } from '../../../shared/review'
 import { Confirm } from '../ui/confirm'
 import { Button } from '../ui/button'
 import { MoreMenu } from '../ui/menu'
-import { CardSkeleton, RepoBranch, TabRow } from '../ui/card-parts'
+import { CardSkeleton, HeadLink, RepoBranch, TabRow } from '../ui/card-parts'
 import { Page, PageHeader } from '../ui/page'
 import { CardEnd, cardEnded, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
 import { useDeleteCard } from '../components/DeleteCard'
@@ -123,8 +123,8 @@ const viewOf = (t: TabId | string | undefined): RecordView => {
 // panel's line, which opens to its steps), so the Chat leads; then Behaviour, each behaviour with its proof (there is
 // no Evidence tab, 2026-12-18), Decisions (design.md section 19) and How it's built. Only something waiting on the person opens another tab (phaseTab), the one the Next panel names.
 // There is no Pull request tab (2026-12-18): the PR's line is the head row's, its checks are on Behaviour's header,
-// its description is "Read the PR description" in ⋯ and its comments are on Decisions.
-// The plan document is "Read the plan" in ⋯. There is no Activity tab (2026-12-18): a card's history was more to read
+// its description is the head row's PR details and its comments are on Decisions.
+// The plan document is the head row's Plan. There is no Activity tab (2026-12-18): a card's history was more to read
 // than it was worth; what needs the person is the Next panel's.
 const TABS: { id: TabId; label: string }[] = [
   { id: 'conversation', label: 'Chat' },
@@ -235,6 +235,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // What the Flow this card runs on can do (shared/fleet.ts NEEDS_API): an older one is not offered what it would take
   // as something else.
   const engine = useCardEngine(name)
+  // A chat's reply proposing Change what’s built: the tab row's own button steps aside while it shows.
+  const proposing = useProposing(name)
   // The card's record (design.md section 19): its header line, its Decisions, the chips and the proof in Behaviour.
   const openRef = useRef<OpenView>(() => {})
   const openView = useCallback<OpenView>((v, id) => openRef.current(v, id), [])
@@ -557,7 +559,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const failed = failedStop && next.secondary?.kind === 'details' ? failedReviews(failedStop) : null
   const shown0 = failed && details ? { ...next, secondary: { kind: 'details' as const, label: 'Hide details' } } : next
   // Work reported beside a test pass (posting, Open the PR now) shows as its own progress when the panel has none.
-  const shown = shown0.working ? shown0 : { ...shown0, working: besideWork(s) }
+  const shown1 = shown0.working ? shown0 : { ...shown0, working: besideWork(s) }
+  // Open the PR now is a button of the panel's (`also` below), its line of what it passes over a plain note.
+  const shown = { ...shown1, notes: shown1.notes.map((n) => (n.act?.kind === 'action' && n.act.action === 'pr-now' ? { text: n.text } : n)) }
   // A change decided after the build that changes what the change is for (design.md section 25): New change, holding
   // its words, and once the new card exists this change leaves that one decision (`flow change --new-card --decision`).
   // New change closed without starting leaves it held here.
@@ -568,8 +572,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       refresh()
     }))
   }
-  // After the build, Change what’s built is the way to change it; planning it again from scratch stays, rare, in ⋯. A
-  // Flow too old for it would record a plain decision and make nothing: there, only planning it again is offered.
+  // After the build, Change what’s built is the way to change it, beside the tabs; planning it again from scratch
+  // stays, rare, in ⋯. A Flow too old for it would record a plain decision and make nothing: there, only planning it
+  // again is offered.
   const changeable = !ended && canChangeWhatItDoes(s)
   const changing = changeable && engine.has('changeWhatItDoes')
   // On Decisions it opens at the tab's foot, where its button is; anywhere else over the box of a chat that can take it.
@@ -643,7 +648,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
             built={isBuilt(s) && engine.has('changeWhatItDoes')} onChangeRecorded={afterChange} />} />
       )}
       {changeBox}
-      <ChatTools task={name} s={s} session={session} edits={edits} onChanged={refresh} onChangeWhat={changeWhat || !changing ? null : () => openChange()} />
+      <ChatTools task={name} s={s} session={session} edits={edits} onChanged={refresh} />
     </>
   )
   const finishedLine = ended ? 'This change is finished.' : undefined
@@ -665,7 +670,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     if (e.session === 'plan')
       return (
         <Chat key="plan" task={name} session="plan" pending={planOpen ? pending : null} bare links={refs} onLink={chatLink} choose={chooseHost}
-          closed={finishedLine ?? (e.readOnly ? `The plan is approved, so this chat is closed. To change what’s built, use ${CHANGE_LABEL} in any chat.` : undefined)}
+          closed={finishedLine ?? (e.readOnly ? `The plan is approved, so this chat is closed. To change what’s built, use ${CHANGE_LABEL} above.` : undefined)}
           marks={{ approved: Boolean(s.plan?.approved) && !s.replan?.open, approvedAt: timeOf(s.stages?.find((x) => x.name === 'approve')?.finished),
             replanOpen: Boolean(s.replan?.open), replanAt: timeOf(s.replan?.at) }}
           aboveComposer={<>{above('plan')}<ReplanStarts s={s} onPick={(message) => setPending({ message, nonce: nonce++, send: false })} /></>}
@@ -695,21 +700,16 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         <TryItButton task={name} app={app} status={s} pane={pane} offered={!ended && offersTry(stage)} />
         {/* A shell in the card's folder, in a panel below the page and the browser pane (Terminal.tsx). */}
         {!ended && <TerminalButton card={name} kind="build" />}
+        {/* ⋯ holds only what is rare or can't be undone (design.md section 24); the everyday actions are on the card
+            itself: Rename is the title's pencil, the plan and the changes are in the head row, Change what's built is
+            beside the tabs and Open the PR now is in the Next panel. */}
         <MoreMenu items={[
-          ...(ended ? [] : [{ label: 'Rename', onSelect: () => setRenaming(true), testid: 'menu-rename' }]),
-          ...(s.plan?.exists || ticket ? [{ label: 'Read the plan', onSelect: () => setReadPlan(true), testid: 'read-plan' }] : []),
           // Built (design.md section 25): what's built changes by a decision; re-planning from scratch is the rare way back.
-          ...(changing ? [{ label: CHANGE_LABEL, onSelect: () => openChange(), testid: 'menu-change-what' }] : []),
           ...(changeable ? [{ label: REPLAN_LABEL, onSelect: replanFromScratch, testid: 'menu-replan',
             ...(changing ? {} : { hint: `${CHANGE_LABEL}: ${updateToUse(engine.machine)}` }) }] : []),
-          // Built with no PR yet while Flow's checks still run or wait on the person (shared/prnow.ts): one click, its
-          // line saying what isn't done.
-          ...(prNow && !ended ? [{ label: PR_NOW_LABEL, hint: prNow, onSelect: () => act('pr-now'), testid: 'menu-pr-now' }] : []),
-          ...(ended ? [] : [{ label: 'View changes', onSelect: () => setChanges(true), testid: 'view-changes' }]),
-          // Flow's own work on the change, apart from the chats (design.md section 37).
+          // Flow's own work on the change, apart from the chats (design.md section 37): the Next panel's line opens it
+          // too, but not while work runs.
           ...(flowTurns > 0 ? [{ label: FLOW_LOG, onSelect: () => setFlowLog(true), testid: 'menu-flow-log' }] : []),
-          // The PR as GitHub has it, which Flow wrote from the card (there is no Pull request tab, 2026-12-18).
-          ...(prToRead ? [{ label: multi ? 'Read the PR descriptions' : 'Read the PR description', onSelect: () => setReadPr(true), testid: 'read-pr' }] : []),
           ...(markDone.item ? [markDone.item] : []),
           ...(deleting.item ? [deleting.item] : [])
         ]} />
@@ -739,7 +739,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
             // and checks one click away.
             <>
               <RepoChips repos={repos} />
-              {prToRead && <PrDetailsButton onOpen={() => setReadPr(true)} />}
+              {prToRead && <PrDetailsButton onOpen={() => setReadPr(true)} palette="Read the PR descriptions" />}
             </>
           ) : (
             <>
@@ -748,8 +748,13 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
               {/* Who reviewed it, each face named (QA R9), the decision in their tooltip; its labels; its size, which
                   opens View changes. */}
               {pr && <PrHeaderLine d={pr} onChanges={ended ? undefined : () => setChanges(true)} />}
+              {/* The PR as GitHub has it, which Flow wrote from the card (there is no Pull request tab, 2026-12-18). */}
+              {prToRead && <PrDetailsButton onOpen={() => setReadPr(true)} palette="Read the PR description" />}
             </>
           )}
+          {/* View changes, when the PR's size (which opens it) isn't on the row. */}
+          {!ended && !(!multi && pr && prSized(pr)) && <HeadLink onClick={() => setChanges(true)} testid="view-changes" palette="View changes">Changes</HeadLink>}
+          {(s.plan?.exists || ticket) && <HeadLink onClick={() => setReadPlan(true)} testid="read-plan" palette="Read the plan">Plan</HeadLink>}
           {line && (
             <BaseLineView line={line} busy={starting === 'update-base'}
               onAct={() => (line.action?.does === 'review' ? setBaseOpen(true) : void act('update-base'))} />
@@ -770,6 +775,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         <FixHost kind="build">
         <NextPanel view={shown} onAct={onAct} onNote={onNote} compact={chat} card={name} s={s} toast={toast}
           busy={starting} start={start} onRetryStart={retryStart} onDismissStart={dismissStart}
+          also={prNow ? { act: { kind: 'action', label: PR_NOW_LABEL, action: 'pr-now' }, title: prNow, testid: 'pr-now' } : null}
           flowLine={roundLine ? { text: roundLine, onOpen: () => setFlowLog(true) } : null}
           fix={next.fix ? <FixWithFlowButton task={name} fix={next.fix} says={next.says} onTryAgain={onAct} disabled={stale} /> : null}
           extra={failed && details ? <FailedReviews task={name} reviews={failed} /> : signingIn && next.state === 'stopped' ? (
@@ -789,6 +795,12 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           unread: t.id === 'behaviour' ? reading?.behaviours.unread.length : t.id === 'built' ? reading?.built.unread.length : 0 }))}
         current={tab}
         onPick={pick}
+        // Change what’s built (design.md section 25), in sight from every tab once it is built; it steps aside while
+        // its box is open, and while a chat's reply proposes it (that offer says what to change).
+        extra={changing && !changeWhat && !proposing ? (
+          <Button variant="ghost" size="sm" className="text-muted" onClick={() => openChange()} data-testid="change-what-open"
+            title={CHANGE_TITLE}>{CHANGE_LABEL}</Button>
+        ) : null}
         className={chat ? 'mb-0' : undefined}
       />
       {chat && <ChatStrip chats={chats} ended={ended} />}
@@ -843,16 +855,12 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
               // only when the notice above offers no way to make them, so it shows once (shared/deciding.ts).
               onFixNow={!(s.running ?? []).length && !s.findings?.fixes_due && fixNowOnList(ended ? null : next)
                 ? () => void fix(null) : undefined} /></RunGate> : undefined}
-          // Change what’s built and Record a decision, visible at the tab's foot (design.md section 25); Change what’s
-          // built opens here, over them.
+          // Record a decision, visible at the tab's foot (design.md section 25); Change what’s built, from beside the
+          // tabs, opens here, over it.
           footer={
             <div className="flex flex-col gap-2" data-testid="decisions-foot">
               {changeWhat && changing && changeBox}
               <div className="flex flex-wrap items-start gap-1">
-                {changing && !changeWhat && (
-                  <Button variant="ghost" size="sm" className="text-muted" onClick={() => openChange()} data-testid="decisions-change-what"
-                    title={CHANGE_TITLE}>{CHANGE_LABEL}</Button>
-                )}
                 <RecordDecision task={name} from="decisions" session={sess} onRecorded={refresh} visible />
               </div>
             </div>

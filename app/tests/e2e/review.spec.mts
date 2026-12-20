@@ -93,7 +93,7 @@ test('a review opens on Behaviour under the author\'s words; the size opens the 
   await expect(page.getByTestId('read').getByTestId('the-change')).toBeVisible()
   await expect(page.getByTestId('read').getByTestId('count-strip')).toBeVisible()
   await expect(page.getByTestId('head-row').getByTestId('author')).toBeVisible()
-  // The head row's size opens the diff, as View changes in ⋯ does.
+  // The head row's size opens the diff (View changes, design.md section 24).
   await page.getByTestId('head-row').getByTestId('pr-size').click()
   await expect(page.getByTestId('changes')).toBeVisible()
   await page.keyboard.press('Escape')

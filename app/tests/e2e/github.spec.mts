@@ -104,11 +104,9 @@ test('a build card with a PR: the head row, the description and checks in ⋯, n
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('changes')).toHaveCount(0)
   expect(await opened()).toEqual([])
-  // The description Flow wrote, in ⋯, with its labels and checks.
-  await page.getByTestId('more').click()
-  await expect(page.getByTestId('read-pr')).toHaveText('Read the PR description')
-  await docShot('build-menu')
-  await page.getByTestId('read-pr').click()
+  // The description Flow wrote, PR details in the head row, with its labels and checks.
+  await expect(head.getByTestId('repo-prs-open')).toHaveAttribute('data-palette', 'Read the PR description')
+  await head.getByTestId('repo-prs-open').click()
   const sheet = page.getByTestId('pr-sheet')
   await expect(sheet.getByTestId('pr-description')).toContainText('Lets people archive projects')
   await expect(sheet.getByTestId('pr-label')).toHaveText(['feature', 'web'])
@@ -173,7 +171,6 @@ test('a card from a ticket shows the ticket in its plan', async () => {
   await page.locator('[data-testid=ticket-list] [data-title="From the link"]').getByTestId('ticket-option').click()
   await page.getByTestId('start').click()
   await expect(page.locator('[data-testid=turn][data-state=done]').last()).toBeVisible({ timeout: 15000 })
-  await page.getByTestId('more').click()
   await page.getByTestId('read-plan').click()
   const card = page.getByTestId('plan-sheet').getByTestId('ticket-card')
   await expect(card).toContainText('Archive old projects from the sidebar')

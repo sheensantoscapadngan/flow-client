@@ -67,12 +67,17 @@ test('built: Change what’s built is offered, never Change the plan', async () 
   await expect(page.getByTestId('chat')).toBeVisible()
   await expect(page.getByTestId('change-plan')).toHaveCount(0)
   await expect(page.getByTestId('change-what-open')).toHaveText('Change what’s built')
-  // ⋯: Change what’s built, and the rare Re-plan from scratch; no Change the plan.
+  // ⋯: only the rare Re-plan from scratch; Change what’s built is the card's own, and no Change the plan.
   await page.getByTestId('more').click()
-  await expect(page.getByTestId('menu-change-what')).toHaveText('Change what’s built')
+  await expect(page.getByTestId('menu-change-what')).toHaveCount(0)
   await expect(page.getByTestId('menu-replan')).toHaveText('Re-plan from scratch')
   await expect(page.getByRole('menuitem', { name: 'Change the plan' })).toHaveCount(0)
   await page.keyboard.press('Escape')
+  // In sight from every tab, beside the tabs, once.
+  for (const t of ['behaviour', 'decisions', 'built', 'conversation']) {
+    await page.getByTestId(`tab-${t}`).click()
+    await expect(page.getByTestId('change-what-open'), t).toHaveCount(1)
+  }
   // ⌘K from another tab: the same.
   await page.getByTestId('tab-behaviour').click()
   await page.keyboard.press('ControlOrMeta+k')
@@ -83,7 +88,7 @@ test('built: Change what’s built is offered, never Change the plan', async () 
 })
 
 test('every chat, the Decisions tab and ⌘K on the Chat tab offer it; a chat that says so offers it under the reply', async () => {
-  // A new chat of its own has it in its tools too (79.14: it was only in the Main chat).
+  // A new chat of its own has it beside the tabs too (79.14: it was only in the Main chat).
   await page.getByTestId('chat-new').click()
   await expect(page.getByTestId('chat-chip').last()).toHaveAttribute('data-active', 'true')
   await expect(page.getByTestId('change-what-open')).toHaveText('Change what’s built')
@@ -94,20 +99,24 @@ test('every chat, the Decisions tab and ⌘K on the Chat tab offer it; a chat th
   const offer = page.locator('[data-testid=chat-proposal][data-kind=behaviour_change]')
   await expect(offer).toContainText('This changes what’s built', { timeout: 10_000 })
   await expect(offer.getByTestId('change-what-proposal')).toHaveText('Change what’s built')
+  // Offered once: the tab row's steps aside while the reply's offer shows.
+  await expect(page.getByTestId('change-what-open')).toHaveCount(0)
   await offer.getByTestId('just-discuss').click()
+  await expect(page.getByTestId('change-what-open')).toBeVisible()
   await expect(offer).toHaveCount(0)
   // ⌘K on the Chat tab, not only on the others.
   await page.keyboard.press('ControlOrMeta+k')
   await page.getByTestId('palette-input').fill('change what')
   await expect(page.getByTestId('palette-item').filter({ hasText: 'Change what’s built' })).toHaveCount(1)
   await page.keyboard.press('Escape')
-  // The Decisions tab's foot: Change what’s built and Record a decision, both in sight; the first opens there.
+  // The Decisions tab: Change what’s built beside the tabs and Record a decision at its foot, both in sight; the first
+  // opens at the foot, without leaving the tab.
   await page.getByTestId('tab-decisions').click()
   const foot = page.getByTestId('decisions-foot')
-  await expect(foot.getByTestId('decisions-change-what')).toBeVisible()
+  await expect(page.getByTestId('change-what-open')).toBeVisible()
   await expect(foot.getByTestId('record-decision-open')).toBeVisible()
   await expect(foot.getByTestId('record-decision-open')).toHaveText('Record a decision')
-  await foot.getByTestId('decisions-change-what').click()
+  await page.getByTestId('change-what-open').click()
   await expect(foot.getByTestId('change-what')).toHaveAttribute('data-state', 'asking')
   await expect(page.getByTestId('tab-decisions')).toHaveAttribute('aria-current', 'page')
   await foot.getByTestId('change-what').scrollIntoViewIfNeeded()
