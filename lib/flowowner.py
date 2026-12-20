@@ -89,6 +89,10 @@ class Work:
         self.done = False
         self.code = None
         self.error = None
+        # The command's output (its log), where a command that refused says why as a reason code.
+        self.log = None
+        # Cancelled before its process was known: stopped as soon as it is.
+        self.cancelled = False
 
 
 class Owner:
@@ -267,8 +271,9 @@ class Owner:
         return out
 
     def cancel(self, name, intent_id, by_id=None):
-        """DELETE /api/tasks/<task>/intents/<id>: takes back a saved intent. One already running is stopped with its
-        entry's Stop instead; a finished one stays as it ended."""
+        """DELETE /api/tasks/<task>/intents/<id>: takes back a request. A saved one is cancelled now; one starting or
+        running is stopped (what it started, as its entry's Stop does), answered `stopping`, and ends cancelled once
+        it has; a finished one stays as it ended."""
         c = self.card(name)
         with c.lock:
             i = c.find(intent_id)
@@ -281,7 +286,25 @@ class Owner:
                     claim.release()
                 self._changed(c)
                 self.drain(name)
+            elif i.get("state") in ("starting", "running"):
+                return dict(self.answer(c, i), stopping=self._stop_intent(c, intent_id))
             return self.answer(c, i)
+
+    def _stop_intent(self, c, intent_id):
+        """Stops what a running intent started: the command carrying it out (its registry entry), else its process
+        once known. False when there is nothing of its own to stop (a route running in the service)."""
+        w = c.work.get(intent_id)
+        if w is not None:
+            # Marked first: its follower stops the process itself if it learns the pid only after this look.
+            w.cancelled = True
+        entry = next((h for h in flowres.holders(c.dir) if h.get("intent") == intent_id and not h.get("reserve")
+                      and h.get("pid")), None)
+        if entry is None and w is not None and w.pid:
+            entry = {"pid": w.pid}
+        if entry is not None:
+            threading.Thread(target=interrupt, args=([entry],), daemon=True).start()
+            return True
+        return w is not None and not flowintent.KINDS[w.intent["kind"]].slow
 
     # ------------------------------------------------------------------------------------------- carrying out
 
@@ -322,6 +345,7 @@ class Owner:
             return None
         if isinstance(obj, dict):
             w.intent["result"] = {k2: v for k2, v in obj.items() if k2 != "log"}
+            w.log = obj.get("log") if isinstance(obj.get("log"), str) else None
         return obj
 
     def _follow(self, c, w, obj):
@@ -335,6 +359,8 @@ class Owner:
                 pid = started_pid(obj)
                 w.pid = pid
                 w.proc = self.api.proc_of(pid) if pid else None
+                if w.cancelled and pid:
+                    threading.Thread(target=interrupt, args=([{"pid": pid}],), daemon=True).start()
                 if w.proc is not None:
                     w.code = w.proc.wait()
                 elif pid:
@@ -361,7 +387,7 @@ class Owner:
             elif w.code in (130, -2, -15, 143):
                 w.intent.update(state="cancelled", reason=flowreasons.public("failed.stopped"))
             else:
-                w.intent.update(state="failed", reason=w.error or flowreasons.public("failed.engine"))
+                w.intent.update(state="failed", reason=w.error or logged_reason(w.log) or flowreasons.public("failed.engine"))
             self._changed(c)
         self.drain(c.name)
 
@@ -998,6 +1024,23 @@ def drain_stream(lines):
     for line in lines:
         last = line
     return last
+
+
+def logged_reason(log):
+    """The reason code a command that failed gave on its last `flow-reason:` line (bin/flow main, for a Refusal), read
+    from the end of its log; None when it gave none."""
+    import flowapi
+    if not log:
+        return None
+    try:
+        with open(log, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 16384))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    found = flowapi.flow_reason(type("Out", (), {"stderr": tail, "stdout": ""})())
+    return flowreasons.public(found["code"], found.get("fields")) if found else None
 
 
 def reason_of(e):

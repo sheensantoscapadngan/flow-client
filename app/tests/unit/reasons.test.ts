@@ -39,6 +39,15 @@ describe('words are the app’s', () => {
     expect(entryLine({ what: { code: 'running.review.writeup' } })).toBe('Writing up the review')
   })
 
+  it('says why a push was refused as the person can act on it, never git’s words', () => {
+    const say = (fields: Record<string, unknown>) => reasonLine({ code: 'failed.push_refused', fields })
+    expect(say({ why: 'signin', forge: 'github' })).toBe('GitHub refused the push: sign in to GitHub again for this repository’s organization, then try again.')
+    expect(say({ why: 'signin' })).toBe('The git host refused the push: sign in to it again, then try again.')
+    expect(say({ why: 'permission', forge: 'github' })).toContain('can’t push to this repository')
+    expect(say({ why: 'rejected' })).toContain('turned the push down')
+    for (const why of ['signin', 'permission', 'rejected', 'other', undefined]) for (const forge of ['github', undefined]) clean(say({ why, forge }))
+  })
+
   it('says a code it does not know as Flow couldn’t do it, never the code', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     expect(reasonLine({ code: 'failed.something_new' })).toBe(UNKNOWN_REASON)

@@ -17,8 +17,9 @@ export const INTENT_KINDS = Object.keys(KIND_FILE) as IntentKind[]
 export const onCard = (kind: IntentKind): boolean => Boolean((KIND_FILE as Record<string, { card: boolean }>)[kind]?.card)
 
 /** Where a click is: shown and not answered yet, then as the engine answered. `late`: a start that has not shown on
- * the card within GAVE_UP_MS (shared/starting.ts), said with Try again. */
-export type IntentPhase = 'pending' | 'saved' | 'started' | 'done' | 'failed' | 'not_needed' | 'late'
+ * the card within GAVE_UP_MS (shared/starting.ts), said with Try again. `running`: its work shows on the card, which
+ * says how it goes; the request is still followed, quietly, so a failure with its own reason is said once. */
+export type IntentPhase = 'pending' | 'saved' | 'started' | 'running' | 'done' | 'failed' | 'not_needed' | 'late'
 
 /** What a saved request waits for: the resource, the entry it waits behind, what that is, and roughly how long. */
 export interface Waits {
@@ -98,6 +99,8 @@ export interface IntentAnswer {
   merged?: boolean
   /** The engine's own words when it sent no reason code (an older engine), made plain by the main process. */
   error?: string
+  /** A cancel of a request already running: the owner is stopping what it started (it ends cancelled). */
+  stopping?: boolean
 }
 
 /** The running code each kind starts, for its pending entry; null for a record (written at once, nothing runs). */
@@ -197,7 +200,8 @@ export function caughtUp(s: TaskStatus | undefined, id: string, phase: IntentPha
     if (phase === 'done') return true
   }
   if (phase === 'saved') return (s.intents ?? []).some((i) => i.id === id && !i.pending)
-  if (phase === 'started') return (s.entries ?? []).some((e) => e.intent === id && !e.pending)
+  // The work itself, not the place the owner keeps while it starts (a reservation has no process of its own yet).
+  if (phase === 'started') return (s.entries ?? []).some((e) => e.intent === id && !e.pending && !e.reserve)
   return phase === 'done' && Boolean(o.after)
 }
 
@@ -206,10 +210,39 @@ export const savedIntents = (s: Pick<TaskStatus, 'intents'> | undefined): CardIn
   (s?.intents ?? []).filter((i) => i.state === 'saved')
 
 /** What runs on the card now (the registry), the person's work before Flow's own. A reservation the owner keeps while
- * a request starts is its pending entry, not a second one. */
+ * a request starts is its pending entry, not a second one; the place a saved request keeps in line (a reservation that
+ * waits) is not running at all: the saved request's own row says it. One row per request. */
 export function runningEntries(s: Pick<TaskStatus, 'entries'> | undefined): RegistryEntry[] {
-  const all = s?.entries ?? []
+  const all = (s?.entries ?? []).filter((e) => !(e.reserve && e.waits))
   const real = new Set(all.filter((e) => !e.pending && !e.reserve).map((e) => e.intent).filter(Boolean))
   return all.filter((e) => !(e.pending && real.has(e.intent)) && !(e.reserve && all.some((x) => x !== e && x.intent && x.intent === e.intent && !x.reserve)))
     .sort((a, b) => (a.by === 'flow' ? 1 : 0) - (b.by === 'flow' ? 1 : 0))
 }
+
+/** What the card's owner says of one request now: its own state and reason while it lists it (`done` once applied),
+ * `gone` when an owner at or past the revision it answered with (`rev`) no longer lists it (it ended: taken back, or
+ * done long ago), or null when the status says nothing of it (an engine without an owner, or one not caught up yet).
+ * The one source of truth for a request the app shows: the app's own phase follows it, whatever the kind. */
+export type OwnerWord = { state: CardIntent['state'] | 'gone'; reason: Reason | null }
+
+export function ownerSays(s: Pick<TaskStatus, 'intents' | 'applied' | 'entries' | 'rev'> | undefined, id: string, rev?: number): OwnerWord | null {
+  if (!s || !Array.isArray(s.intents)) return null
+  if ((s.applied ?? []).includes(id)) return { state: 'done', reason: null }
+  const listed = s.intents.find((i) => i.id === id && !i.pending)
+  if (listed) return { state: listed.state, reason: listed.reason ?? null }
+  const running = (s.entries ?? []).some((e) => e.intent === id && !e.pending)
+  if (rev !== undefined && typeof s.rev === 'number' && s.rev >= rev && !running) return { state: 'gone', reason: null }
+  return null
+}
+
+/** The card's status with a request taken back: neither saved nor shown running (its pending entry, or the owner's
+ * place kept while it starts). */
+export const withoutRequest = (s: TaskStatus, id: string): TaskStatus => ({
+  ...withoutIntent(s, id),
+  entries: (s.entries ?? []).filter((e) => !(e.intent === id && (e.pending || e.reserve)))
+})
+
+/** The same request as one already on its way: same kind, same row, same args. A second press joins it. */
+export const sameRequest = (a: { kind: string; args: Record<string, unknown>; target?: string | null },
+  b: { kind: string; args: Record<string, unknown>; target?: string | null }): boolean =>
+  a.kind === b.kind && (a.target ?? null) === (b.target ?? null) && JSON.stringify(a.args ?? {}) === JSON.stringify(b.args ?? {})

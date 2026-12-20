@@ -195,10 +195,10 @@ function LiveDot({ at, tone = 'bg-running' }: { at: string; tone?: string }) {
 /**
  * Between a click and its run showing up (renderer/src/intent.ts startsOf): the action's own words at once, with
  * a clock ("Starting the build… 0:04"); past 15 s "Still starting the build · Flow hasn't picked it up yet"; past a
- * minute, "The build didn't start within a minute." with Try again.
+ * minute, "The build didn't start within a minute." with Try again. While it is on its way, Cancel takes it back.
  */
 export function StartingLine({ start, onRetry, onDismiss, className }: {
-  start: { action: string; at: number; late: boolean; error?: string | null }
+  start: { action: string; at: number; late: boolean; error?: string | null; cancel?: () => void }
   onRetry?: () => void
   onDismiss?: () => void
   className?: string
@@ -216,6 +216,7 @@ export function StartingLine({ start, onRetry, onDismiss, className }: {
       <span className="min-w-0 truncate" data-testid="starting-words">{words}</span>
       {phase !== 'late' && <span className="flex-none text-faint tabular-nums">{clock((now - start.at) / 1000)}</span>}
       <span className="flex-1" />
+      {phase !== 'late' && start.cancel && <Button size="sm" variant="ghost" className="h-6 px-2" onClick={start.cancel} data-testid="starting-cancel" data-intent="intent.cancel">Cancel</Button>}
       {phase === 'late' && onRetry && <Button size="sm" variant="outline" className="h-6 px-2" onClick={onRetry} data-testid="starting-retry">Try again</Button>}
       {phase === 'late' && onDismiss && <Button size="sm" variant="ghost" className="h-6 px-2" onClick={onDismiss} data-testid="starting-dismiss">Dismiss</Button>}
     </div>

@@ -331,6 +331,60 @@ def moot_reasons_test():
           "a refusal keeps the older word the app reads as its reason, and an intent failing on it records its code")
 
 
+# A command that refuses, as bin/flow main does: its words, then its reason code on a `flow-reason:` line, into its log.
+REFUSING = r"""
+import json, sys, time
+log = open(sys.argv[1], "a")
+time.sleep(0.1)
+log.write("flow: the branch could not be pushed (git says why above)\n")
+log.write("flow-reason: " + json.dumps({"code": "failed.push_refused", "fields": {"why": "signin"}}) + "\n")
+log.close()
+sys.exit(1)
+"""
+
+
+def failed_reason_test():
+    """A request whose command refuses with a reason code ends failed with that code, not the engine's generic one,
+    so the app can say why plainly."""
+    card("shop-refused")
+    api = FakeApi(TMP / "work")
+
+    def refusing(name, args):
+        log = TMP / "work" / name / "app-test.log"
+        p = subprocess.Popen([sys.executable, "-c", REFUSING, str(log)])
+        api.procs[p.pid] = p
+        return {"started": "test", "pid": p.pid, "log": str(log)}
+    api.retest_now = refusing
+    owner = flowowner.Owner(api)
+    got = owner.intent("shop-refused", {"id": "c-refused", "kind": "test.again", "args": {}})
+    check(got["state"] == "started", "the request starts")
+    item = lambda: owner.card("shop-refused").find("c-refused")
+    check(wait_for(lambda: item()["state"] == "failed"), "its command fails, so the request ends failed")
+    check(item().get("reason") == {"code": "failed.push_refused", "fields": {"why": "signin"}},
+          "with the reason the command gave, read from its log (%s)" % item().get("reason"))
+    listed = [i for i in owner.sections("shop-refused")["intents"] if i["id"] == "c-refused"]
+    check(listed and listed[0]["state"] == "failed", "and the card's live state lists it failed, for the app")
+    owner.close()
+
+
+def cancel_running_test():
+    """Cancel on a request already running stops what it started; it ends cancelled, nothing left running."""
+    d = card("shop-running")
+    api = FakeApi(TMP / "work", hold=30)
+    owner = flowowner.Owner(api)
+    got = owner.intent("shop-running", {"id": "c-long", "kind": "test.again", "args": {}})
+    check(got["state"] == "started", "the request starts")
+    check(wait_for(lambda: ran("shop-running") == ["c-long"]), "its command runs")
+    took = time.time()
+    out = owner.cancel("shop-running", "c-long")
+    check(out.get("stopping") is True and out["state"] == "started", "Cancel on it answers that it is stopping it")
+    item = lambda: owner.card("shop-running").find("c-long")
+    check(wait_for(lambda: item()["state"] == "cancelled", 8), "it ends cancelled (%s, %.1fs)"
+          % (item()["state"], time.time() - took))
+    check(not [h for h in flowres.holders(d) if h.get("intent") == "c-long"], "and nothing of it is left running")
+    owner.close()
+
+
 def kinds_test():
     check(set(flowintent.KINDS) >= {"decide", "address.decide", "step.mark", "go_ahead", "test.again", "fix.make",
                                     "post.replies", "chat.send", "replay.start", "start.test", "start.review"},
@@ -345,7 +399,7 @@ def kinds_test():
 
 try:
     for suite in (serial_test, start_test, saved_test, cancel_moot_test, restart_test, order_test, moot_reasons_test,
-                  kinds_test):
+                  failed_reason_test, cancel_running_test, kinds_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)
