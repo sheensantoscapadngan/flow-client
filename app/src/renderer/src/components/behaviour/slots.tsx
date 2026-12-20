@@ -5,7 +5,7 @@
 //
 //   registerBehaviourSlots({
 //     trailing: (b, task) => <RowChipsFor task={task} row={b} />,
-//     conversationEnd: (c) => <RecordDecision task={c.task} session={c.session} quote={c.quote.text} about={c.about?.id ?? null} />
+//     conversationEnd: (c) => <RecordDecision task={c.task} from="conversation" session={c.session} quote={c.quote.text} about={c.about?.id ?? null} />
 //   })
 //
 // Until it does, the slots render nothing.

@@ -479,7 +479,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       {chat && chats.entry && chats.entry.id !== REVIEW_CHAT && (
         <Chat key={chats.current} task={name} session={chats.entry.session} bare autoFocus
           closed={ended ? 'This review is finished.' : undefined}
-          aboveComposer={<RecordDecision task={name} session={chats.entry.session} onRecorded={refresh} className="mb-2" />}
+          aboveComposer={<RecordDecision task={name} from="conversation" session={chats.entry.session} onRecorded={refresh} className="mb-2" />}
           empty={cardChatEmpty('review', false)} />
       )}
 
@@ -488,7 +488,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       {chat && (!chats.supported || chats.current === REVIEW_CHAT) && (
         <Chat key="discuss" task={name} session="discuss" bare pending={pending}
           closed={ended ? 'This review is finished.' : undefined}
-          aboveComposer={<RecordDecision task={name} session="discuss" onRecorded={refresh} className="mb-2" />}
+          aboveComposer={<RecordDecision task={name} from="conversation" session="discuss" onRecorded={refresh} className="mb-2" />}
           empty="Ask about the pull request, or say what you would raise with its author." />
       )}
 
@@ -531,7 +531,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           deciding={findings ? <Findings s={s} v={v} model={findings} record={record} toast={toast} onChanged={refresh} onComments={inTab('comments', '')?.open}
             together={together} onTogether={setTogether} /> : undefined}
           onBehaviour={(id) => openView('behaviour', id)}
-          footer={<RecordDecision task={name} session="discuss" onRecorded={refresh} />}
+          footer={<RecordDecision task={name} from="decisions" session="discuss" onRecorded={refresh} />}
           session="discuss" onRecorded={refresh} />
         </RunGate>
       )}

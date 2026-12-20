@@ -2,11 +2,13 @@
 // finding's thread) can end in a decision, a finding or evidence for the record, and the person should not have to
 // fill a form for it. After a turn, flow drafts what the conversation settled in the background (POST
 // …/record/draft, skills/draft-record) and a quiet suggestion offers it: "Record this decision? Links expire after 7
-// days, because …" with Record and Not now. Record a decision drafts on demand; when the conversation settled nothing,
-// one box takes the decision in the person's own words. A one-line change ("make it 30 days") drafts it again; Edit
-// fields is there for the rare manual fix. A recorded decision goes through POST /api/decisions, so it is checked for
-// conflicts as ever. Flow older than the draft route gets the form, and where it cannot record decisions at all, the
-// decision goes into the conversation instead, so it still lands in the notes.
+// days, because …" with Record and Not now. Where it lives says what Record a decision does (`from`): in a
+// conversation (⌘K, while a chat is open) it drafts what the conversation settled, and when it settled nothing, one
+// box takes the decision in the person's own words; on the Decisions tab, where no conversation is in view, it opens
+// that box at once and drafts from the words alone, never from a conversation. A one-line change ("make it 30 days")
+// drafts it again; Edit fields is there for the rare manual fix. A recorded decision goes through POST
+// /api/decisions, so it is checked for conflicts as ever. Flow older than the draft route gets the form, and where it
+// cannot record decisions at all, the decision goes into the conversation instead, so it still lands in the notes.
 import { Sparkles, TriangleAlert } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { toChat } from '../../../../shared/chat'
@@ -22,6 +24,10 @@ import { usePublished } from './store'
 
 export interface RecordDecisionProps {
   task: string
+  /** Where it lives. In a conversation, Record a decision drafts what the conversation settled, and what a turn
+   * settled is offered after it; on the Decisions tab, no conversation is in view, so it opens the box for the
+   * person's own words at once, and nothing is drafted from a conversation. */
+  from: 'conversation' | 'decisions'
   /** The conversation it closes: plan, discuss, or thread:<finding key>. */
   session: string
   /** The part asked about, when the conversation started from one; else what the person last said is kept. */
@@ -43,7 +49,7 @@ export interface RecordDecisionProps {
   /** The change's chat draws what goes on the pull request and a plan change itself (ChatPlan.tsx); `done` takes it
    * away. Without it they are not shown. */
   chatProposal?: (p: ChatProposal, done: (answer: 'accepted' | 'dismissed') => void) => ReactNode
-  /** "Record a decision" as a visible button (the Decisions tab's foot), not only ⌘K's. */
+  /** "Record a decision" as a visible button (the build card's Decisions tab foot), not only ⌘K's. */
   visible?: boolean
   className?: string
 }
@@ -81,8 +87,9 @@ type Done = { text: string; lead: string; conflicts: RecDecision['conflictsWith'
  * a flow without the draft route). */
 type Mode = 'idle' | 'drafting' | 'say' | 'fields'
 
-export function RecordDecision({ task, session, quote, topic, about = [], settles = null, supersedes = null, startOpen = false, onClose, onRecorded, suggest, chatProposal, visible, className }: RecordDecisionProps) {
-  const offer = suggest ?? !supersedes
+export function RecordDecision({ task, from, session, quote, topic, about = [], settles = null, supersedes = null, startOpen = false, onClose, onRecorded, suggest, chatProposal, visible, className }: RecordDecisionProps) {
+  // Only a conversation in view offers what it settled.
+  const offer = suggest ?? (from === 'conversation' && !supersedes)
   const live = useChatSession(task, session)
   const published = usePublished(task)
   const statement = (id: string) => published?.record.behaviours.find((b) => b.id === id)?.statement ?? null
@@ -139,10 +146,12 @@ export function RecordDecision({ task, session, quote, topic, about = [], settle
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live.running])
 
-  /** Record a decision: what the conversation settled, ready to confirm; the one box when it settled nothing. */
+  /** Record a decision: in a conversation, what it settled, ready to confirm, and the one box when it settled nothing;
+   * on the Decisions tab, the box, at once. */
   const start = async () => {
     setDone(null)
     setError(null)
+    if (from === 'decisions') return setMode('say')
     setMode('drafting')
     const r = await draft({})
     if (r.ok && r.value === null) return openFields(null)
@@ -283,8 +292,8 @@ export function RecordDecision({ task, session, quote, topic, about = [], settle
       )}
       {error && <div className="text-[12px] text-failed" role="alert">{error}</div>}
       {/* Not a standing button under every chat (2026-12-13): what a turn settled is offered by itself, and
-          recording on demand is ⌘K's "Record a decision", which clicks this hidden button. At the Decisions tab's
-          foot it shows (`visible`, 0.4.3). */}
+          recording on demand is ⌘K's "Record a decision", which clicks this hidden button. At the build card's
+          Decisions tab foot it shows (`visible`, 0.4.3). */}
       {mode !== 'say' && mode !== 'drafting' && !proposals.list.length && (visible ? (
         <Button variant="ghost" size="sm" className="w-fit text-muted" onClick={() => void start()} data-testid="record-decision-open"
           data-palette="Record a decision" data-palette-icon="decision">Record a decision</Button>
@@ -362,7 +371,8 @@ function ProposalCard({ p, quiet, statement, accepting, changing, onAccept, onDi
   )
 }
 
-/** When the conversation settled nothing: the decision in the person's own words, for flow to structure. */
+/** The decision in the person's own words, for flow to structure: on the Decisions tab, or when the conversation
+ * settled nothing. */
 function SayBox({ busy, supersedes, onSay, onFields, onCancel }: {
   busy: boolean
   supersedes: RecDecision | null
