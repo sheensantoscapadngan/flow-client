@@ -28,7 +28,6 @@ import type { MachineEntry, Placement, QueuedCard } from '../shared/machines'
 import type { MockReport } from '../shared/mocks'
 import type { Glance, Inbox, InboxPreview } from '../shared/inbox'
 import type { DeleteCheck, MergeMethod, MergeReadiness } from '../shared/done'
-import type { CardUsage } from '../shared/usage'
 import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '../shared/address'
 import type { SavedLogin, SavedLogins } from '../shared/test-logins'
 import type { SupportSaved } from '../shared/support'
@@ -206,8 +205,6 @@ const api = {
   reopen: (name: string): Promise<Result> => ipcRenderer.invoke('card-reopen', name),
   /** What deleting the card removes and would lose; `value` null when its Flow can't delete cards yet. */
   deleteCheck: (name: string): Promise<Result & { value?: DeleteCheck | null }> => ipcRenderer.invoke('card-delete-check', name),
-  /** What the AI tools used for the card, by kind of work; `value` null when its Flow doesn't keep that yet. */
-  usage: (name: string): Promise<Result & { value?: CardUsage | null }> => ipcRenderer.invoke('card-usage', name),
   /** Deletes the card (the person confirmed), stopping what runs on it first, with progress; `force` loses work not
    * pushed. Nothing on GitHub changes. */
   deleteCard: (name: string, force: boolean, onLine: (l: StreamLine) => void): Promise<Result> =>

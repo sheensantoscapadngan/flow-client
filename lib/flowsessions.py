@@ -166,9 +166,6 @@ class LiveProcess:
         self.window = None
         self.turns = 0
         self.ended = False
-        # The last turn's result as far as what it used goes (its modelUsage, usage and total_cost_usd): Claude counts
-        # those for the whole process, so a turn's own share is its result less this (lib/flowusage.py Meter).
-        self.last_used = None
 
     def start(self):
         err = open(str(self.log), "a") if self.log else subprocess.DEVNULL
@@ -424,8 +421,7 @@ class Manager:
     def turn(self, req, out, state=None):
         """Sends one message and passes the turn's events to `out` (raw stream-json lines, as {"line": ...}), until
         its result. A process that fails before it answered anything is replaced once, and the message goes to the
-        new one. Returns {code, context, window, live, fell_back, session, stopped, used_before}: `used_before`, what
-        the process had used before this turn (LiveProcess.last_used), or None for its first."""
+        new one. Returns {code, context, window, live, fell_back, session, stopped}."""
         state = state if state is not None else {"lp": None, "gone": False}
         self.stats["turns"] += 1
         message = req["message"]
@@ -548,8 +544,6 @@ class Manager:
                 result = ev
                 break
         lp.turns += 1
-        used_before, lp.last_used = lp.last_used, {k: result[k] for k in ("modelUsage", "usage", "total_cost_usd")
-                                                    if k in result}
         for model in (result.get("modelUsage") or {}).values():
             if isinstance(model, dict) and model.get("contextWindow"):
                 lp.window = int(model["contextWindow"])
@@ -557,7 +551,7 @@ class Manager:
         interrupted = stopped and result.get("subtype") == "error_during_execution"
         code = EXIT_STOPPED if interrupted else (1 if result.get("is_error") else 0)
         return {"code": code, "context": lp.context, "window": lp.window, "live": True, "fell_back": retried,
-                "session": lp.session, "stopped": interrupted, "used_before": used_before}
+                "session": lp.session, "stopped": interrupted}
 
     def _retry(self, lp, req, message, out, state, retried, why):
         """The process failed before it answered: once, a fresh process resumes the session and gets the message

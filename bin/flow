@@ -1388,13 +1388,12 @@ def render_stream_line(line):
 STREAM_STYLES = {"tool": "\x1b[36m", "result": "\x1b[2m", "error": "\x1b[31m", "info": "\x1b[1m"}
 
 
-def pump_stream(pipe, fh, convert=None, activity=None, tap=None, meter=None):
+def pump_stream(pipe, fh, convert=None, activity=None, tap=None):
     """Shows a live run as it happens: each line its tool prints (as Flow's events, through `convert`, the runner's
     own, for a tool other than Claude) in words a person can follow, and its actions in `activity` (the run's
     activity file, lib/flowactivity.py). `tap` reads the same events as they are (the test pass's recording of its
     browser tests, lib/flowreplay.py Capture); with a `mask` of its own, every line shown and logged goes through it
-    first (the pass's passwords hidden). `meter` reads each line as the tool printed it, for what the run used
-    (lib/flowusage.py), and ends with the output."""
+    first (the pass's passwords hidden)."""
     color = sys.stdout.isatty()
     state = {}
     mask = getattr(tap, "mask", None)
@@ -1402,8 +1401,6 @@ def pump_stream(pipe, fh, convert=None, activity=None, tap=None, meter=None):
     quiet = bool(getattr(tap, "quiet", False))
     try:
         for raw in iter(pipe.readline, ""):
-            if meter is not None:
-                meter.line(raw)
             evs = None if convert is None else convert(raw, state)
             lines = [raw] if evs is None else [ev["text"] if ev.get("type") == "flow_output" else json.dumps(ev)
                                                for ev in evs]
@@ -1430,8 +1427,6 @@ def pump_stream(pipe, fh, convert=None, activity=None, tap=None, meter=None):
     finally:
         if activity is not None:
             activity.end()
-        if meter is not None:
-            meter.end()
 
 
 # How long, once an agent has exited, Flow waits for the reader of its output to finish what it printed (its final
@@ -1463,7 +1458,7 @@ class AgentProc(subprocess.Popen):
         return code
 
 
-def pump_agent(pipe, watch, fh, out_file, convert, activity, settled, meter=None):
+def pump_agent(pipe, watch, fh, out_file, convert, activity, settled):
     """Reads an unattended run's output as it comes (spawn's `watch`), never failing and always reading to the end, so
     the tool never blocks on a full pipe:
     - "text" (Claude's stream-json): what `--output-format text` would have printed (flowrunners.TextOutput) goes
@@ -1471,15 +1466,12 @@ def pump_agent(pipe, watch, fh, out_file, convert, activity, settled, meter=None
       a limit) also says so in the log, where Flow looks for why a run stopped.
     - "events" (another tool's own events) and "stderr" (Codex's own words): each line into the log as it is.
     Each event also becomes the run's actions in `activity`. `settled` is set once what the run printed is written:
-    at Claude's result, else at the end of its output. `meter` reads every line for what the run used
-    (lib/flowusage.py), and ends with the output."""
+    at Claude's result, else at the end of its output."""
     text = runners_lib().TextOutput() if watch == "text" else None
     try:
         for raw in iter(pipe.readline, b""):
             try:
                 line = raw.decode("utf-8", "replace")
-                if meter is not None:
-                    meter.line(line)
                 if text is None:
                     # Settled only at the end: what a tool prints after its last event (Codex's token count, a
                     # refusal's words) is still its log's.
@@ -1502,8 +1494,6 @@ def pump_agent(pipe, watch, fh, out_file, convert, activity, settled, meter=None
                 pass
     finally:
         activity.end()
-        if meter is not None:
-            meter.end()
         settled.set()
 
 
@@ -1539,15 +1529,14 @@ def activity_roots(t):
 
 
 def spawn(t, cmd, label, stdin_prompt=None, out_file=None, live=False, cwd=None, agent=None, env=None, convert=None,
-          watch=None, tap=None, choice=None):
+          watch=None, tap=None):
     """With `out_file`, the agent's stdout (a `claude -p` final message) goes there and only stderr to the log.
     With `live`, stdout is a stream-json pipe shown in this terminal as it happens and written to the log as text,
     and `tap` (pump_stream) reads its events too.
     `agent` names its tool (lib/flowrunners.py), `env` adds to the task's environment, and `convert` turns another
     tool's output into Flow's events. `watch` (flowrunners.Command): how an unattended run is read as it happens
     (pump_agent). A live or watched run's actions go to its activity file, beside its log
-    (<log>.activity.jsonl, lib/flowactivity.py), and what it used to the card's usage.jsonl once its output ends
-    (record_usage; `choice`: the model and effort it was started with)."""
+    (<log>.activity.jsonl, lib/flowactivity.py)."""
     log = log_path(t, label)
     fh = open(str(log), "w")
     cmd = review_card_cmd(t, cmd)
@@ -1577,16 +1566,15 @@ def spawn(t, cmd, label, stdin_prompt=None, out_file=None, live=False, cwd=None,
     CHILDREN.append(proc)
     PROC_INFO[proc] = {"label": label, "agent": runners_lib().runner(agent).title.split()[0], "runner": agent,
                        "log": log, "start": time.time(), "end": None}
-    meter = usage_meter(t, label, agent, choice)
     if live:
-        reader = threading.Thread(target=pump_stream, args=(proc.stdout, fh, convert, activity, tap, meter), daemon=True)
+        reader = threading.Thread(target=pump_stream, args=(proc.stdout, fh, convert, activity, tap), daemon=True)
         reader.start()
         PROC_INFO[proc]["reader"] = reader
     elif watch:
         proc.settled = threading.Event()
         reader = threading.Thread(target=pump_agent, daemon=True, args=(
             proc.stderr if watch == "stderr" else proc.stdout, watch, fh, out_file if watch == "text" else None,
-            activity_lib().codex_text if watch == "stderr" else convert, activity, proc.settled, meter))
+            activity_lib().codex_text if watch == "stderr" else convert, activity, proc.settled))
         reader.start()
         PROC_INFO[proc]["reader"] = reader
     return proc, log
@@ -1597,31 +1585,6 @@ def runners_lib():
         sys.path.insert(0, str(ROOT / "lib"))
     import flowrunners
     return flowrunners
-
-
-def usage_lib():
-    if str(ROOT / "lib") not in sys.path:
-        sys.path.insert(0, str(ROOT / "lib"))
-    import flowusage
-    return flowusage
-
-
-def usage_meter(t, label, agent, choice=None, before=None):
-    """A meter for one run (lib/flowusage.py) that records what the run used once its output ends: in the card's
-    usage.jsonl when `t` is a card, and in the work folder's, the whole machine's (a chat without a card, a repair,
-    goes there only). Never fails the run: a meter that can't be made is None."""
-    try:
-        choice = choice or {}
-        card = t if isinstance(t, Task) else None
-
-        def done(meter):
-            usage_lib().record(meter, label, choice.get("role") or runners_lib().role_of(label),
-                               model=choice.get("model"), effort=choice.get("effort"),
-                               card_dir=card.dir if card else None, machine_dir=WORK,
-                               card=card.dir.name if card else None)
-        return usage_lib().Meter(agent, before=before, on_end=done)
-    except Exception:  # noqa: BLE001 - metering never touches the run
-        return None
 
 
 # Flow run as root on Linux (a cloud server's default user): Claude Code refuses --dangerously-skip-permissions as
@@ -1787,7 +1750,7 @@ def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, re
     proc, log = spawn(t, cmd.argv, label, stdin_prompt=cmd.stdin, out_file=out_file if cmd.stdout_result else None,
                       live=mode == "live", cwd=cwd, agent=r.name, env=dict(cmd.env or {}, **(env or {})),
                       convert=None if claude or not (cmd.events or cmd.watch == "events") else r.events,
-                      watch=cmd.watch, tap=tap, choice=choice)
+                      watch=cmd.watch, tap=tap)
     if session_id and not claude:
         session_started(t, session_id, r.name, log)
     return proc, log
@@ -5341,8 +5304,6 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     said = []  # Claude's own last words on a failed run (its result line): a refused sign-in says so there, not on stderr
     seen = {"first_event": None, "first_text": None, "browser": False, "text": []}
     told_answered = False
-    # What the turn used, recorded once it ends (usage_meter); a live session's turn counts from where its last ended.
-    meter = usage_meter(t, step, name, choice)
 
     def goes_on():
         """Whether this reply ends on the ask for the browser that a continuation answers, so it is not the answer."""
@@ -5388,8 +5349,6 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
             if helper:
                 helper.start()
             for raw in iter(proc.stdout.readline, ""):
-                if meter is not None:
-                    meter.line(raw)
                 if not claude:
                     err.write(raw)
                 try:
@@ -5444,9 +5403,6 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     if seen["browser"] or asked or session_id in browser_use(t):
         note_browser_use(t, session_id, seen["browser"], asked)
     ended = live_turn.end if live_turn is not None else {}
-    if meter is not None:
-        meter.before = ended.get("used_before")
-        meter.end()
     turn_timing(t, stream, clock, spawned, seen["first_event"], seen["first_text"], name, browser, code,
                 live=ended if live_turn is not None else None)
     if claude and card:
@@ -9035,8 +8991,10 @@ def doc_outcome(folder):
         data = json.loads((folder / DOC_OUTCOME).read_text())
     except (OSError, ValueError):
         return None
+    # A part Flow no longer writes (DOC_GONE: an older build's record of it failing) is never named as unwritten.
     parts = {k: v for k, v in (data.get("parts") or {}).items()
-             if isinstance(v, str) and not (folder / brief_name(k)).exists()} if isinstance(data, dict) else {}
+             if isinstance(v, str) and k not in DOC_GONE and not (folder / brief_name(k)).exists()} \
+        if isinstance(data, dict) else {}
     reason = data.get("stopped") if isinstance(data, dict) and isinstance(data.get("stopped"), str) else None
     return {"reason": reason, "parts": parts} if reason or parts else None
 # Parts that end with a JSON block for the app (the skill gives each shape), and a key only that shape has.
@@ -30750,7 +30708,6 @@ pass on the old app, setting up replays), plan_review, code_review (every review
 writeups (the walkthrough, drafted comments and records, wording passes). Each is {"runner": "claude"|"codex"|"gemini",
 "model": ..., "effort": ...}; a role left unset is the same as default, testing left unset runs as build (and
 replay setup as writeups) did before it was split from them, and code_review left unset keeps Flow's mix of tools.
-Each role also shows what it used here over the last 7 days (`flow usage`).
 
 `set` takes {"roles": {"<role>": {...} | null}, "tools": ["claude", "codex", ...]}: null puts a role back to its
 default, and "tools" says which AI tools you use (setup and doctor ask only for those). It writes machine.json's
@@ -30771,7 +30728,7 @@ def write_machine_settings(change):
 
 
 def models_view(settings):
-    return runners_lib().view(settings, ops().agent_tool_status(settings), week=usage_lib().week(WORK))
+    return runners_lib().view(settings, ops().agent_tool_status(settings))
 
 
 def cmd_models(argv):
@@ -30817,59 +30774,6 @@ def cmd_models(argv):
             " · ".join(x for x in (fr.runner(eff["runner"]).title, eff["model"], eff["effort"]) if x)
         print("%-12s %s%s" % (row["label"], what, "  (set here)" if row["set"] else ""))
     print("\nTools you use: %s" % ", ".join(fr.runner(x).title for x in view["used"]))
-    return 0
-
-
-USAGE_USAGE = """Usage: flow usage [<task>] [--days N] [--json]
-
-What the AI tools used for a card (lib/flowusage.py): the tokens and, where the tool says one, the cost of every run,
-summed by role (the Models page's) and by stage. Without a task, this worktree's card; outside one, this machine over
-the last 7 days (--days N for another span). Only counts are kept, in the card's usage.jsonl and the work folder's.
-With --json: {"roles": {...}, "stages": {...}, "total": {...}}.
-"""
-
-
-def cmd_usage(argv):
-    """`flow usage`: what a card, or this machine, used (lib/flowusage.py)."""
-    if argv[:1] in (["help"], ["-h"], ["--help"]):
-        print(USAGE_USAGE)
-        return 0
-    p = argparse.ArgumentParser(prog="flow usage", description="what the AI tools used, by role and by stage")
-    p.add_argument("task", nargs="?", help="the task's folder name in %s (default: this worktree's task)" % WORK)
-    p.add_argument("--days", type=float, help="this machine over the last N days (the default outside a card: 7)")
-    p.add_argument("--json", action="store_true")
-    args = p.parse_args(argv)
-    fu = usage_lib()
-    where = None
-    if args.task or args.days is None:
-        try:
-            where = task_folder(args.task)
-        except FlowError:
-            if args.task:
-                raise
-    if where is not None:
-        entries, title = fu.read(where / fu.FILE), "Card %s" % where.name
-    else:
-        days = args.days if args.days is not None else 7
-        entries = fu.read(WORK / fu.FILE, since=time.time() - days * 86400)
-        title = "This machine, last %g day%s" % (days, "" if days == 1 else "s")
-    roles, stages = fu.by_role(entries), fu.by_stage(entries)
-    if args.json:
-        print(json.dumps({"roles": roles, "stages": stages, "total": fu.total(entries)}, indent=2))
-        return 0
-    print(title)
-    if not entries:
-        print("  Nothing recorded yet.")
-        return 0
-    names = dict(fu.roles_table())
-    order = [rid for rid, _ in fu.roles_table() if rid in roles] + sorted(r for r in roles if r not in names)
-    print("\nBy role")
-    for rid in order:
-        print("  %-22s %s" % (names.get(rid, rid), fu.words(roles[rid])))
-    print("\nBy stage")
-    for label, t in sorted(stages.items(), key=lambda kv: -kv[1]["tokens"]):
-        print("  %-22s %s (%d run%s)" % (label, fu.words(t), t["runs"], "" if t["runs"] == 1 else "s"))
-    print("\nIn all: %s" % fu.words(fu.total(entries)))
     return 0
 
 
@@ -31264,7 +31168,7 @@ def cmd_http(argv):
     return 0 if resp else 1
 
 
-UPKEEP = {"browser": cmd_browser, "doctor": cmd_doctor, "support-bundle": cmd_support_bundle, "models": cmd_models, "usage": cmd_usage, "lanes": cmd_lanes, "update": cmd_update, "autoupdate": cmd_autoupdate,
+UPKEEP = {"browser": cmd_browser, "doctor": cmd_doctor, "support-bundle": cmd_support_bundle, "models": cmd_models, "lanes": cmd_lanes, "update": cmd_update, "autoupdate": cmd_autoupdate,
           "machine": cmd_machine, "sync": cmd_sync, "pages": cmd_pages, "home": cmd_home, "connect": cmd_connect,
           "fix": cmd_fix, "ticket": cmd_ticket, "connections": cmd_connections, "capacity": cmd_capacity,
           "tickets": cmd_tickets, "repos": cmd_repos, "record": cmd_record, "machines": cmd_machines,
@@ -31634,8 +31538,6 @@ def main():
                                           "chats or names (--days N, --out FILE, --summary)")
     sub.add_parser("capacity", help="how much room this machine has for more work (--json)")
     sub.add_parser("models", help="which AI tool and model runs each part of the work here (set '<json>', --json)")
-    sub.add_parser("usage", help="what the AI tools used for a card, or this machine, by role and by stage "
-                                 "([<task>] [--days N] [--json])")
     sub.add_parser("lanes", help="which reviews run on a change, per repository, and lanes of your own (set '<json>', "
                                  "--json)")
     sub.add_parser("ticket", help="read a ticket from a connected tracker (<key or URL> [--json])")

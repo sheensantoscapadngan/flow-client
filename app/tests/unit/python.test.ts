@@ -82,6 +82,13 @@ describe('a walkthrough its last build left unwritten', () => {
     expect(partStopped(w, 'G1')).toBeNull()
   })
 
+  it("an older build's record of a part the walkthrough no longer has says nothing", () => {
+    // A 0.5.2 walkthrough.json: its overview and manual tests failed, parts the page no longer has.
+    const w = toWalkthrough({ ...raw, stopped: { reason: null, parts: { overview: 'its writer gave back nothing', testing: 'it stopped', G2: 'it stopped' } } })!
+    expect(stoppedLine(w)).toBe('One part of the walkthrough could not be written: chapter 2, Orders.')
+    expect(toWalkthrough({ ...raw, stopped: { reason: null, parts: { overview: 'its writer gave back nothing' } } })!.stopped).toBeNull()
+  })
+
   it('the demo data stops part way only for the card named, and is whole again once written again', () => {
     process.env.FLOW_APP_DEMO_DOC_STOPPED = 'demo-card'
     try {

@@ -61,9 +61,6 @@ test("Settings' Models: six roles as Flow runs them today, a tool per role, Use 
     await expect(models.getByTestId('models-tool')).toHaveText(['Claude Code', 'Codex'])
     const role = (id: string) => models.locator(`[data-testid=models-role][data-role=${id}]`)
     await expect(models.getByTestId('models-role').locator('span.font-medium')).toHaveText(['Default', 'Building', 'Testing', 'Plan review', 'Code review', 'Write-ups'])
-    // Under each role, what it used here this week, so the effort chosen can be judged.
-    await expect(role('testing').getByTestId('models-week')).toHaveText('Last 7 days: 4.1M tokens, about $11.20')
-    await expect(role('code_review').getByTestId('models-week')).toHaveText('Last 7 days: 5.9M tokens, at least $7.80')
     await expect(models.getByTestId('models-today')).toHaveCount(0)
     await expect(role('plan_review').getByTestId('models-tool-select')).toHaveValue('claude')
     await expect(role('plan_review').getByTestId('models-model')).toHaveValue('fable')

@@ -97,7 +97,6 @@ import { browserTurn, HOLD } from './fixtures-chat-browser'
 import type { ChatRepo, ChatRepoRequest } from '../shared/chats'
 import { thisMachine } from '../shared/platform'
 import { DemoFeed, demoFeedOn } from './fixtures-feed'
-import { demoUsage } from './fixtures-usage'
 
 const SNAPSHOTS = ['1-planning-open-decision', '2-plan-ready', '3-approved', '4-building', '5-needs-you',
   '6-ready-to-test', '7-finished'] as const
@@ -1604,12 +1603,6 @@ export class FixtureSource implements DataSource {
     return toDeleteCheck({ task: name, kind: c.kind, pending, prs: open, kept: [], also: [],
       repos: [{ name: 'app', worktree: wt, branch: s.task?.branch ?? s.branch ?? name, made: true, here: true }],
       running: [...new Set((s.running ?? []).map((r) => r.command))] })
-  }
-
-  /** What this card used: invented counts that grow with how far it got (fixtures-usage.ts). */
-  async usage(name: string) {
-    const c = this.card(name)
-    return demoUsage(c.kind, c.at)
   }
 
   async deleteCard(name: string, force: boolean, onLine: (l: StreamLine) => void) {

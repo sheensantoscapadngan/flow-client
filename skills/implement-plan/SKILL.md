@@ -274,8 +274,8 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
   user sees), with the browser tools (your prompt says how they save). Copy each saved file into the screenshots folder from your prompt as
   `<scenario ID>-<n>-<state>.<ext>` (`T3-1-form.png`, `T3-2-saved.png`), keeping its extension, and
   list them in the scenario's `screenshots`. A failing scenario's screenshot is the most useful one.
-  The walkthrough page reuses these to show the reader each changed screen, so capture every state
-  the change adds or alters once, after the page has finished loading, with the changed part in view
+  The Behaviour page and the change's record show these as the evidence for each changed screen, so capture every
+  state the change adds or alters once, after the page has finished loading, with the changed part in view
   (scroll or open the dialog so it is not cut off), and skip states that look the same as one already taken.
 - **Befores** (test mode, when your prompt lists them). Before the change's app started, Flow's Before pass saw on
   the old app the checks of existing behaviour this change alters (Mode: before), each with an id `B1`, `B2`, ...
@@ -333,8 +333,8 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
   timings below, a dialog you answer, going back, or switching tabs makes the test one Flow can't replay
   (it still counts as tested). Type only the passwords of the accounts you list in `logins` or of the login
   file; Flow never keeps the login file's password in a recording.
-- **Timings and states** (test mode). The walkthrough's Feel part tells the reviewer how the change
-  feels from what you record here, so for each scenario record:
+- **Timings and states** (test mode). The Behaviour page shows the reviewer how long each step took and the
+  states the test met from what you record here, so for each scenario record:
   - `steps`: each step a user or client waits on, in order, as `{"name", "ms"}`: the name the way a
     user would say it ("open the Members page", "send the invite"), and how long the app took, in
     milliseconds. Measure the app, not yourself: for a UI step on the same page, call

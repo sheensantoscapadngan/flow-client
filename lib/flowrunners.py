@@ -759,11 +759,9 @@ def warnings(rid, name):
     return out
 
 
-def view(settings, tools_status, week=None):
+def view(settings, tools_status):
     """The Models page: every role with what it is set to and what it resolves to, the tools on this machine, and
-    the tools the person uses. `tools_status`: {name: {installed, signed_in}}. `week`: what each role used here over
-    the last 7 days ({role: {tokens, cost, unpriced, runs}}, lib/flowusage.py by_role), shown under its row so the
-    effort chosen can be judged; a role with nothing gets None."""
+    the tools the person uses. `tools_status`: {name: {installed, signed_in}}."""
     agents = settings.get("agents") if isinstance(settings.get("agents"), dict) else {}
     usable = [t for t in TOOLS if (tools_status.get(t) or {}).get("installed") and (tools_status.get(t) or {}).get("signed_in")]
     rows = []
@@ -783,7 +781,6 @@ def view(settings, tools_status, week=None):
             "mixed": mix,
             "recommended": recommended(r["id"], usable, build.runner),
             "warnings": {t: warnings(r["id"], t) for t in TOOLS},
-            "week": (week or {}).get(r["id"]),
         })
     return {"roles": rows, "tools": [dict(runner(t).describe(), **(tools_status.get(t) or {})) for t in TOOLS],
             "used": used_tools(settings), "used_set": isinstance(settings.get("agent_tools"), list),

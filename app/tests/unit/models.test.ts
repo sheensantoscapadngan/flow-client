@@ -105,15 +105,6 @@ describe('the Models section (design.md section 33)', () => {
     expect(t.recommend!.tip).toMatch(/medium effort is enough and costs less; put it back to high if its verdicts look wrong/)
     expect(patchFor(v, 'testing', t.recommend!.spec)).toEqual({ roles: { testing: { runner: 'claude', model: 'claude-opus-5-5', effort: 'medium' } } })
   })
-  it("says each role's last 7 days here, so its effort can be judged; nothing for a role that ran nothing", () => {
-    const v = engine()
-    expect(row(v, 'testing').week).toBe('Last 7 days: 4.1M tokens, about $11.20')
-    expect(row(v, 'code_review').week).toBe('Last 7 days: 5.9M tokens, at least $7.80')
-    role(v, 'testing').week = null
-    expect(row(v, 'testing').week).toBeNull()
-    delete role(v, 'writeups').week
-    expect(row(v, 'writeups').week).toBeNull()
-  })
   it('gives another machine every role it has: an older Flow gets no Testing, which it would refuse', () => {
     const v = engine()
     role(v, 'testing').set = { runner: 'claude', model: 'claude-opus-5-5', effort: 'medium' }
