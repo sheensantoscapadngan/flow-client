@@ -75,8 +75,8 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
   /** While it runs and seems stuck, the line's own Stop: the panel's Stop, never a second one. */
   onStop?: () => void
   onRetry?: () => void
-  /** Over the chat: no notes and less padding, so the chat keeps the room (2026-12-14). The notes' counts are
-   * on the tabs. */
+  /** Over the chat: less spacing, so the chat keeps the room (2026-12-14). Spacing only: the panel says the same
+   * lines on every tab (tests/unit/next-compact.test.ts). */
   compact?: boolean
   /** Fix it with Flow (components/Repair.tsx), first of the buttons on a stop whose cause is Flow's own running. */
   fix?: React.ReactNode
@@ -119,8 +119,9 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
             view.state === 'running' ? 'animate-pulse bg-running' : view.state === 'needs_you' ? 'bg-needs' : view.state === 'stopped' ? 'bg-failed' : 'bg-ready')} />
           <div className="min-w-0 flex-1">
             <p className="m-0 text-[14px] leading-snug text-text" data-testid="next-says">{view.says}</p>
-            {!compact && view.notes.length > 0 && (
-              <ul className="m-0 mt-1.5 flex list-none flex-col gap-1 p-0" data-testid="next-notes">
+            {/* Every line on every tab: compact (the Chat tab) tightens the spacing only, never what the panel says. */}
+            {view.notes.length > 0 && (
+              <ul className={cn('m-0 flex list-none flex-col p-0', compact ? 'mt-1 gap-0.5' : 'mt-1.5 gap-1')} data-testid="next-notes">
                 {view.notes.map((n, i) => (
                   <li key={i} className="flex min-w-0 items-center gap-1.5 text-[12px]">
                     {n.needs && <span aria-hidden className="size-1.5 flex-none rounded-full bg-needs" />}

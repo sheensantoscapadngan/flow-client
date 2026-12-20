@@ -2225,7 +2225,7 @@ screen. Where it conflicts with an earlier section, it wins.
     The engine still writes every event (`events.jsonl`); a catch-up after sleep still reads them for the stops and the
     boards. A tab remembered from before (a review card's stored tab, a link to `activity`) falls back to the card's
     own tab: Behaviour on a review, the phase's tab on a change.
-  - Over the chat the Next panel is compact (no notes; the tabs carry the counts), so the chat keeps the room. The plan
+  - Over the chat the Next panel is compact (tighter spacing only: it says the same lines on every tab), so the chat keeps the room. The plan
     document stays one click away ("Plan" in the head row). Its content already lives in Behaviour (intended) and Decisions (open).
   - Review cards: **Chat**, then **Behaviour, Decisions** (triage is deciding on findings, so it lives here, alongside discuss
     decisions), **Comments** (everything between you and the PR's author: what goes to GitHub, then the
