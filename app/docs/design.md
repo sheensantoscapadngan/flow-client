@@ -1604,7 +1604,8 @@ component, not as Markdown tables:
   tests/unit/diagram.test.ts, tests/e2e/diagram.spec.mts, docs/ux/diagram-*.png.
 
 **Engine (D1).**
-- DocBuilder also writes its `data` as `walkthrough.json` beside `walkthrough.html`.
+- DocBuilder writes its `data` as `walkthrough.json` (until 0.5.3 also a page, `walkthrough.html`; Flow writes no
+  page of its own now).
 - `/api/tasks/<id>` exposes it, with its freshness against the current code.
 - The service passes `--doc` to `flow run`.
 - Plan JSON's acceptance criteria and test scenarios are exposed for the "before the build" view; they
@@ -1656,11 +1657,11 @@ three layers" below):
 - walkthrough-doc gains a **Rules** part (`rules`, with a word budget and a Codex check like the others) and
   a **Feel** part (`feel`, built from the test pass's timings and states).
 - `surface` and `rules` also emit a structured JSON block, so the app renders contract cards, the inventory
-  and rules without parsing Markdown. The Markdown stays for the HTML page.
+  and rules without parsing Markdown. (Since 0.5.3 these parts are their data alone.)
 - The implement-plan test mode records step timings and the states it met in test-report.md's JSON.
 - plan-task groups acceptance criteria by question.
 - The review skills tag findings with their question.
-- shared/walkthrough.html renders the new parts too, so the CLI page improves as well.
+- (Until 0.5.3, shared/walkthrough.html rendered the new parts for the CLI page; it is gone.)
 - Old task folders still read.
 
 **App (A14 continued).** Add the Rules part (rule cards, a state diagram, a permission table) and the Feel part
@@ -4823,26 +4824,6 @@ else set: only Codex runs everything on Codex; Claude and Codex is Flow's usual 
 Claude. `flow models [--json]` and `flow models set '{"roles": {...}, "tools": [...]}'` read and change it; the app
 uses GET/POST `/api/machine/models` (400 for an unknown role, an effort the tool doesn't take, or no tools).
 
-**What the work used.** Every run Flow starts is metered as its output goes by (`lib/flowusage.py` Meter, read by
-bin/flow `spawn`'s readers for every unattended step and by `run_turn` for every conversation turn), and once it ends
-one line goes to the card's `usage.jsonl` and to the work folder's `usage.jsonl` (the machine's; a chat without a card,
-a repair, goes there only; it keeps 35 days once past 2 MB): the time, card, stage label (without `@repo`), role, tool,
-model (the one the tool says it started on, else the one chosen) and effort, input (not from a cache), output, cache
-read and cache write tokens, their sum, the cost when the tool reports one, and the run's seconds. Only counts: no
-prompt, answer or path. Claude Code's result gives `modelUsage` per model (else `usage`) and `total_cost_usd`; they
-count the whole process, so a live session's turn (section 45) records its result less the turn before's
-(`used_before` from the session manager). Codex's `turn.completed` usage is the thread's running total (its input
-includes the cached part), so a resumed thread records what its earlier runs did not; without `--json` (the reviews)
-only the "tokens used" count it prints last. Gemini's result `stats` likewise; neither says a cost. A line that can't
-be read, or a run that said nothing countable, records nothing; metering never fails a run. An interactive Terminal
-session (planning in a terminal) prints no counts, so it records nothing. `flow usage [<task>] [--days N] [--json]`
-sums a card (or the machine's last 7 days) by role and by stage. The app shows it in two places, in plain words and
-rounded ("1.2M tokens, about $3.40"; "at least" when some runs had no cost): a card's ⋯ **What this card used**
-(build and review cards, ended ones too), a side panel with each kind of work it did (the roles' names; Default reads
-"Chats and other work"), its tokens, cost and time, then In all (GET `/api/tasks/<task>/usage`, API level 26; an older
-Flow's cards don't offer it); and under each role on the Models page, "Last 7 days: …" (`week` in `flow models
---json`), so the effort chosen can be judged. Neither names a tool or a stage.
-
 **Runners.** Each tool is an adapter (`lib/flowrunners.py` Runner: Claude, Codex, Gemini) that builds the command for
 one run, turns its output into Claude-shaped events (what the app and the terminal already read), names the session
 it started, says when the provider refused, and declares what it can do (CAPS: resume, fork, stream, guard, sandbox,
@@ -4890,15 +4871,13 @@ live run. Gemini: no guard and no sandbox (edits run with `--approval-mode yolo`
 effort setting, no Terminal session; `--resume`, the MCP settings file (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`) and its
 stream-json events were checked only against the stand-in.
 
-Code: `lib/flowrunners.py` (roles, resolution, adapters, the Models view), `lib/flowusage.py` (what each run used),
-`bin/flow` (`start_agent`, `choose_runner`, `note_fallback`, `usage_meter`, `flow models`, `flow usage`), `lib/flowops.py` (`check_agents_chosen`, tools in use), `lib/flowsignin.py` (Gemini),
-`lib/flowinbox.py` (the glance), `lib/flowapi.py`; app `shared/models.ts`, `components/Models.tsx`, `shared/usage.ts`,
-`components/CardUsage.tsx`, `shared/setup.ts`
+Code: `lib/flowrunners.py` (roles, resolution, adapters, the Models view), `bin/flow` (`start_agent`, `choose_runner`,
+`note_fallback`, `flow models`), `lib/flowops.py` (`check_agents_chosen`, tools in use), `lib/flowsignin.py` (Gemini),
+`lib/flowinbox.py` (the glance), `lib/flowapi.py`; app `shared/models.ts`, `components/Models.tsx`, `shared/setup.ts`
 (`agents`, `gemini` steps), `views/Setup.tsx` (AgentsStep), `main/setup.ts`/`setup-remote.ts` (`flow models set`),
 `shared/signins.ts`. Demo: `main/fixtures-models.ts` from `fixtures/models.json`
-(the engine's own answer), `main/fixtures-usage.ts`. Tests: `tests/runners_test.py`, `tests/usage_test.py`, `tests/run.py
-agents_test`, `app/tests/unit/models.test.ts`, `usage.test.ts`, `setup.test.ts`, `app/tests/e2e/settings.spec.mts`
-(docs/ux/models-*.png), `card-usage.spec.mts`, `setup.spec.mts` (the AI tools step).
+(the engine's own answer). Tests: `tests/runners_test.py`, `tests/run.py agents_test`, `app/tests/unit/models.test.ts`,
+`setup.test.ts`, `app/tests/e2e/settings.spec.mts` (docs/ux/models-*.png), `setup.spec.mts` (the AI tools step).
 
 ## 34. Settings, and review lanes
 

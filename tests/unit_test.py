@@ -1107,6 +1107,13 @@ def doc_part_failure_test():
         shown = flow.doc_outcome(b.dir)
         check(shown and shown["reason"] is None and "AttributeError" in shown["parts"]["G1"],
               "a missing part shows on the page with its reason: %s" % shown)
+        # An older build's record names parts the walkthrough no longer has (its overview, its manual tests).
+        (b.dir / flow.DOC_OUTCOME).write_text(json.dumps({"stopped": None, "parts": dict(
+            {k: "its writer gave back nothing" for k in flow.DOC_GONE}, G1="AttributeError")}))
+        shown = flow.doc_outcome(b.dir)
+        check(shown and list(shown["parts"]) == ["G1"], "a part Flow no longer writes is never named as unwritten")
+        (b.dir / flow.DOC_OUTCOME).write_text(json.dumps({"stopped": None, "parts": {"overview": "gone"}}))
+        check(flow.doc_outcome(b.dir) is None, "and a record of only such parts says nothing")
 
         # A writer that gives back nothing, and a check that raises: the rest still run, and the page says why.
         b = builder("doc-check")

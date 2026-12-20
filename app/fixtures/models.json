@@ -27,13 +27,6 @@
         "gemini": [
           "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
         ]
-      },
-      "week": {
-        "tokens": 310000,
-        "cost": 0.94,
-        "unpriced": false,
-        "runs": 21,
-        "seconds": 610.0
       }
     },
     {
@@ -65,13 +58,6 @@
           "Gemini CLI can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
           "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
         ]
-      },
-      "week": {
-        "tokens": 8400000,
-        "cost": 21.7,
-        "unpriced": false,
-        "runs": 34,
-        "seconds": 9100.0
       }
     },
     {
@@ -103,13 +89,6 @@
           "Gemini CLI can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
           "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
         ]
-      },
-      "week": {
-        "tokens": 4100000,
-        "cost": 11.2,
-        "unpriced": false,
-        "runs": 12,
-        "seconds": 4300.0
       }
     },
     {
@@ -135,13 +114,6 @@
         "claude": [],
         "codex": [],
         "gemini": []
-      },
-      "week": {
-        "tokens": 1250000,
-        "cost": 8.6,
-        "unpriced": false,
-        "runs": 6,
-        "seconds": 1150.0
       }
     },
     {
@@ -170,13 +142,6 @@
         "claude": [],
         "codex": [],
         "gemini": []
-      },
-      "week": {
-        "tokens": 5900000,
-        "cost": 7.8,
-        "unpriced": true,
-        "runs": 44,
-        "seconds": 5200.0
       }
     },
     {
@@ -206,13 +171,6 @@
         "gemini": [
           "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
         ]
-      },
-      "week": {
-        "tokens": 2300000,
-        "cost": 3.1,
-        "unpriced": false,
-        "runs": 27,
-        "seconds": 1900.0
       }
     }
   ],

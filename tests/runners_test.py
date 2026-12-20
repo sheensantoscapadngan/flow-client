@@ -309,8 +309,55 @@ def root_env_test():
           and not fr.runs_as_root("darwin", 0), "a regular user, or a Mac even as root: nothing")
 
 
+def testing_role_test():
+    print("== the Testing role")
+    check(fr.role_of("doc-testing") == "writeups" and fr.role_of("check-decision-scenario-show") == "writeups"
+          and fr.role_of("thread-step-3-test") == "default" and fr.role_of("before-1@api") == "testing",
+          "only the test pass, the Before pass and replay setup are Testing's")
+    check("test" not in fr.role("build")["stages"] and "replay-setup" not in fr.role("writeups")["stages"],
+          "Building no longer has the test pass, nor Write-ups the replay setup")
+    t = fr.role("testing")
+    check(t["recommend"]["claude"] == {"model": "claude-opus-5-5", "effort": "medium"} and "medium" in t["tip"]
+          and t["needs"] == fr.role("build")["needs"] == ["terminal", "browser"],
+          "recommended: Opus at medium effort, with why; it needs what the test pass needs (the browser, and Terminal "
+          "for an interactive pass)")
+
+
+def existing_machine_test():
+    print("== an existing machine: Testing unset runs what ran before the split")
+
+    def chosen_for(settings, label):
+        c = fr.resolve(dict(DEFAULTS, **settings), label)
+        return (c.runner, c["model"], c["effort"], c["source"])
+    plain = {"agents": {"build": {"runner": "claude"}}}
+    check(chosen_for(plain, "test") == ("claude", None, None, "follows"),
+          "Building set to Claude alone: the test pass runs as Building does, no effort added")
+    chosen = {"agents": {"build": {"runner": "codex", "model": "gpt-x", "effort": "xhigh"},
+                         "writeups": {"runner": "claude", "model": "claude-sonnet-5-5"}}}
+    check(chosen_for(chosen, "test") == ("codex", "gpt-x", "xhigh", "follows")
+          and chosen_for(chosen, "before-pass") == ("codex", "gpt-x", "xhigh", "follows"),
+          "Building with a model and effort: the test pass and the Before pass keep them")
+    check(chosen_for(chosen, "replay-setup") == ("claude", "claude-sonnet-5-5", None, "follows"),
+          "replay setup keeps Write-ups' choice, where it ran before")
+    check(chosen_for({}, "test") == ("claude", None, None, "flow") and chosen_for({"agents": {"default": {
+        "runner": "claude", "model": "m"}}}, "test") == ("claude", "m", None, "default"),
+          "nothing chosen: the test pass runs as it always did")
+    own = {"agents": dict(chosen["agents"], testing={"runner": "claude", "model": "claude-opus-5-5", "effort": "medium"})}
+    check(chosen_for(own, "test") == ("claude", "claude-opus-5-5", "medium", "role")
+          and chosen_for(own, "replay-setup")[3] == "role", "Testing set: every testing step runs on it")
+    status = {"claude": {"installed": True, "signed_in": True}, "codex": {"installed": True, "signed_in": True}}
+    row = {r["id"]: r for r in fr.view(dict(DEFAULTS, **plain), status)["roles"]}["testing"]
+    check(row["set"] is None and row["effective"]["runner"] == "claude" and row["effective"]["effort"] is None
+          and row["recommended"] == {"runner": "claude", "model": "claude-opus-5-5", "effort": "medium"},
+          "the Models page shows what runs, and offers medium only as Use recommended")
+    check(fr.apply_patch(plain["agents"], {"testing": row["recommended"]}) == {
+        "build": {"runner": "claude"}, "testing": {"runner": "claude", "model": "claude-opus-5-5", "effort": "medium"}},
+          "Use recommended sets Testing alone")
+
+
 try:
-    for suite in (roles_test, back_compat_test, roles_resolve_test, view_test, adapters_test, skeleton_test, root_env_test):
+    for suite in (roles_test, back_compat_test, roles_resolve_test, view_test, adapters_test, skeleton_test, root_env_test,
+                  testing_role_test, existing_machine_test):
         suite()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

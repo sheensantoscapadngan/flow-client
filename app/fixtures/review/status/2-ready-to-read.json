@@ -384,10 +384,6 @@
  },
  "pages": [
   {
-   "name": "walkthrough",
-   "href": "walkthrough.html"
-  },
-  {
    "name": "test report",
    "href": "test-report.html"
   }

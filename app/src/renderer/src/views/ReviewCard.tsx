@@ -27,7 +27,6 @@ import { CardSkeleton, TabRow } from '../ui/card-parts'
 import { Page, PageHeader } from '../ui/page'
 import { CardEnd, cardEnded, cardEndLine, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
 import { useDeleteCard } from '../components/DeleteCard'
-import { UsagePanel, useCardUsage } from '../components/CardUsage'
 import { NextPanel, Stepper } from '../components/Next'
 import { FixHost, FixWithFlowButton } from '../components/Repair'
 import type { Toast } from '../intent'
@@ -52,7 +51,7 @@ import { HowBuilt, useHowBuilt } from '../components/behaviour/HowBuilt'
 import { useCardFind } from '../components/FindBar'
 import { behaviourModel, changeChoices } from '../../../shared/behaviour'
 import { RecordDecision } from '../components/record/RecordDecision'
-import { MachineLabel, useCardEngine } from '../components/Machines'
+import { MachineLabel } from '../components/Machines'
 import { openStackSetup, useStackSetupUnderway } from '../components/StackSetup'
 import { ChevronRight } from 'lucide-react'
 import { InlineAsk } from '../components/InlineAsk'
@@ -155,8 +154,6 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const markDone = useMarkDone(s, refresh, toast)
   // Delete card… until the review has ended; its PR then shows in the inbox as waiting again.
   const deleting = useDeleteCard(name, 'review', !s || cardEnded(s), onDeleted ?? onBack, toast)
-  // What this card used (design.md section 33), where the card's Flow counts it.
-  const usage = useCardUsage(useCardEngine(name).has('usage'))
   // Merge, or Mark done on a PR merged on GitHub: the confirm the Next panel's button opens.
   const [ending, setEnding] = useState<'merge' | 'done' | null>(null)
   const summary = useMemo(() => (s ? summarize(s) : null), [s])
@@ -394,16 +391,13 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
         <TryItButton task={name} app={app} status={s} pane={pane} offered={!ended && !notRun} />
         {/* A shell in the card's folder, in a panel below the page and the browser pane (Terminal.tsx). */}
         {!ended && <TerminalButton card={name} kind="review" />}
-        <MoreMenu items={[...(ended ? [] : [{ label: 'View changes', onSelect: () => setChanges('all'), testid: 'view-changes' },
-          { label: 'Add a related PR', onSelect: () => setRelating(true), testid: 'add-related-pr' }]),
-          // What it used stays readable once the review has ended.
-          ...(usage.item ? [usage.item] : []),
-          ...(ended ? [] : [...(markDone.item ? [markDone.item] : []), ...(deleting.item ? [deleting.item] : [])])]} />
+        <MoreMenu items={ended ? [] : [{ label: 'View changes', onSelect: () => setChanges('all'), testid: 'view-changes' },
+          { label: 'Add a related PR', onSelect: () => setRelating(true), testid: 'add-related-pr' },
+          ...(markDone.item ? [markDone.item] : []), ...(deleting.item ? [deleting.item] : [])]} />
       </PageHeader>
       {stale && <Banner className="mb-3" testid="card-offline">{offlineLine(error, 'review')}</Banner>}
       {markDone.dialog}
       {deleting.dialog}
-      {usage.open && <UsagePanel name={name} title={title} onClose={usage.close} />}
       <div className={chat ? 'mx-auto w-full max-w-[880px] shrink-0 px-6' : undefined}>
       <header className="card-head mb-3 flex min-w-0 flex-col gap-2 pt-1">
         <h1 className="m-0 text-[20px] leading-[1.3] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]" data-testid="change-title">{title}</h1>

@@ -92,9 +92,13 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 const criteriaOf = (v: unknown): { criteria?: string[] } => (Array.isArray(v) ? { criteria: v.map(str).filter(Boolean) } : {})
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 
+/** Parts the walkthrough no longer has (bin/flow DOC_GONE): an older build's record of them failing says nothing now. */
+const DOC_GONE = new Set(['overview', 'testing', 'illustrations'])
+
 function toStopped(v: unknown): DocStopped | null {
   const s = obj(v)
-  const parts = Object.fromEntries(Object.entries(obj(s.parts)).filter((e): e is [string, string] => typeof e[1] === 'string' && Boolean(e[1])))
+  const parts = Object.fromEntries(Object.entries(obj(s.parts)).filter((e): e is [string, string] =>
+    typeof e[1] === 'string' && Boolean(e[1]) && !DOC_GONE.has(e[0])))
   const reason = strOrNull(s.reason)
   return reason || Object.keys(parts).length ? { reason, parts } : null
 }
@@ -110,7 +114,7 @@ export function stoppedLine(w: Walkthrough): string | null {
   const title = (key: string) => {
     const ch = w.chapters.findIndex((c) => c.id === key)
     if (ch >= 0) return `chapter ${ch + 1}, ${w.chapters[ch].title}`
-    return w.sections.find((x) => x.id === key)?.title ?? (key === 'overview' ? 'the overview' : key === 'testing' ? 'the manual tests' : key)
+    return w.sections.find((x) => x.id === key)?.title ?? key
   }
   const keys = Object.keys(s.parts)
   return `${keys.length === 1 ? 'One part' : `${keys.length} parts`} of the walkthrough could not be written: ${keys.map(title).join('; ')}.`

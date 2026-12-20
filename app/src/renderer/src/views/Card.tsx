@@ -73,7 +73,6 @@ import { CardSkeleton, RepoBranch, TabRow } from '../ui/card-parts'
 import { Page, PageHeader } from '../ui/page'
 import { CardEnd, cardEnded, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
 import { useDeleteCard } from '../components/DeleteCard'
-import { UsagePanel, useCardUsage } from '../components/CardUsage'
 import { EditableHeading } from '../ui/editable-title'
 import type { Toast } from '../intent'
 import { startsOf, stopWork, useIntent } from '../intent'
@@ -236,8 +235,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // What the Flow this card runs on can do (shared/fleet.ts NEEDS_API): an older one is not offered what it would take
   // as something else.
   const engine = useCardEngine(name)
-  // What this card used (design.md section 33), where the card's Flow counts it.
-  const usage = useCardUsage(engine.has('usage'))
   // The card's record (design.md section 19): its header line, its Decisions, the chips and the proof in Behaviour.
   const openRef = useRef<OpenView>(() => {})
   const openView = useCallback<OpenView>((v, id) => openRef.current(v, id), [])
@@ -706,7 +703,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           ...(flowTurns > 0 ? [{ label: FLOW_LOG, onSelect: () => setFlowLog(true), testid: 'menu-flow-log' }] : []),
           // The PR as GitHub has it, which Flow wrote from the card (there is no Pull request tab, 2026-12-18).
           ...(prToRead ? [{ label: multi ? 'Read the PR descriptions' : 'Read the PR description', onSelect: () => setReadPr(true), testid: 'read-pr' }] : []),
-          ...(usage.item ? [usage.item] : []),
           ...(markDone.item ? [markDone.item] : []),
           ...(deleting.item ? [deleting.item] : [])
         ]} />
@@ -714,7 +710,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       {stale && <Banner className="mb-3" testid="card-offline">{offlineLine(error, 'change')}</Banner>}
       {markDone.dialog}
       {deleting.dialog}
-      {usage.open && <UsagePanel name={name} title={title} onClose={usage.close} />}
       <div className={chat ? 'mx-auto w-full max-w-[880px] shrink-0 px-6' : undefined}>
       <header className="card-head mb-3 flex min-w-0 flex-col gap-2 pt-1">
         {ended ? <h1 className="m-0 text-[20px] leading-[1.3] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]" data-testid="change-title">{title}</h1> : (
