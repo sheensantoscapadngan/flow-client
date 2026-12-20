@@ -4,15 +4,17 @@
 // frames; a grid of what was seen working; a list of what doesn't work, each with what was seen and what was expected;
 // one line for what was never seen running, which opens in place; one line for existing behaviour that still works.
 // A row is a title and what was seen; everything else (every frame, the recording, each check, before and after, the
-// code, the finding's choices) is in the one pane on the right, read from the page already in hand.
+// code, the finding's choices) is in its detail (ItemPane.tsx), read from the page already in hand, which a click shows
+// in the page's place in the card's column; back, the page is as it was: scrolled where it was, its groups opened as
+// they were, the item just seen marked.
 //
 // Only what was seen is here (the person's decision, 2026-12-19): what was only read in the code is on Findings or
 // Decisions, and a finding a seen failure shows is decided on its broken row here, so it is listed in one place.
 // A row that shows a shift says so quietly, and a shift points at its rows: choosing it marks them on the page and
 // brings the first into view. The rows stay evidence: no row carries a before or an after of its own.
 // "Changed since you looked" marks a row whose results changed after the person opened it; there is no Mark read and
-// no counter. ⌘F finds the words of every item, the pane's included (shared/search.ts pageDocs): going to one opens it
-// in the pane, its line unfolded when it is in a folded group, and the words are marked where they show.
+// no counter. ⌘F finds the words of every item, the detail's included (shared/search.ts pageDocs): going to one opens
+// its detail, its line unfolded for the way back when it is in a folded group, and the words are marked where they show.
 import { ChevronRight, Play } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { changedSinceLook, lookHash, lookKey, pageEntity, pageItems, shiftMark, shiftNumber, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
@@ -20,42 +22,72 @@ import { displayText } from '../../../../../shared/display'
 import type { CardRecord } from '../../../../../shared/record'
 import { cn } from '../../../ui/cn'
 import { useReadMarks } from '../../record/ReadMark'
-import { peekFocus, takeFocus, watchFocus } from '../../record/store'
+import { peekFocus, scroller, takeFocus, watchFocus } from '../../record/store'
 import { FrameView } from './Frame'
 import { ItemPane } from './ItemPane'
 
 export function EvidencePage({ task, page, record, ended }: { task: string; page: Page; record: CardRecord | null; ended: boolean }) {
   const items = useMemo(() => pageItems(page), [page])
-  const [open, setOpen] = useState<{ key: string; watch: boolean } | null>(null)
-  // The item a key opened is gone after a new round: the pane closes rather than show something else.
+  // The item opened, or last opened and marked on the page (`detail` false: back on the page).
+  const [open, setOpen] = useState<{ key: string; watch: boolean; detail: boolean } | null>(null)
+  // The item a key opened is gone after a new round: the page shows rather than something else.
   const at = open && items.some((x) => x.key === open.key) ? open : null
+  const detail = at?.detail ? at : null
   const { marks, set } = useReadMarks(task)
   const rows = useMemo(() => new Map([...page.working, ...page.broken].map((r) => [r.key, r])), [page])
   // Opening a row keeps what its results are now (`p:<row key>`): a later round whose results differ says so on it.
   const look = useRef(set)
   look.current = set
   useEffect(() => {
-    const row = at ? rows.get(at.key) : null
+    const row = detail ? rows.get(detail.key) : null
     if (!row || !marks) return
     const hash = lookHash(page, row)
     if (marks[lookKey(row)] !== hash) void look.current({ key: lookKey(row), hash }, true)
-  }, [at, rows, marks, page])
-  const openItem = useCallback((key: string, watch = false) => setOpen({ key, watch }), [])
-  // Gone to from ⌘F (or anything that opens Behaviour at an item, `page:<key>`): the item opens in the pane, and a line
-  // of a folded group unfolds so its words show where they are.
-  const [unfold, setUnfold] = useState<{ group: 'unseen' | 'unchanged'; n: number } | null>(null)
+  }, [detail, rows, marks, page])
+  // The page's own state, kept while an item is open: which folded groups are open (and the shift shown, below).
+  const [unfolded, setUnfolded] = useState<{ unseen: boolean; unchanged: boolean }>({ unseen: false, unchanged: false })
+  const unfold = useCallback((group: 'unseen' | 'unchanged', on = true) => setUnfolded((u) => (u[group] === on ? u : { ...u, [group]: on })), [])
+  // Where the page was scrolled when an item opened, for the way back (the detail scrolls the same column).
+  const self = useRef<HTMLDivElement>(null)
+  const scrolled = useRef<{ box: HTMLElement; top: number } | null>(null)
+  const onPage = useRef(true)
+  onPage.current = !detail
+  const openItem = useCallback((key: string, watch = false) => {
+    if (onPage.current && self.current) {
+      const box = scroller(self.current)
+      scrolled.current = { box, top: box.scrollTop }
+    }
+    setOpen({ key, watch, detail: true })
+  }, [])
+  const back = useCallback(() => {
+    setOpen((o) => o && { ...o, watch: false, detail: false })
+    // An item the arrow keys reached in a folded group: its line shows, marked, on the way back.
+    const it = items.find((x) => x.key === at?.key)
+    if (it && it.kind !== 'row') unfold(it.kind)
+  }, [items, at, unfold])
+  useLayoutEffect(() => {
+    if (detail) return
+    const s = scrolled.current
+    scrolled.current = null
+    if (s) s.box.scrollTop = s.top
+    if (at) self.current?.querySelector(`[data-testid="page-item"][data-key="${CSS.escape(at.key)}"]`)?.scrollIntoView({ block: 'nearest' })
+    // Only on the way back from an item, never as the page changes under the mark.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [Boolean(detail)])
+  // Gone to from ⌘F (or anything that opens Behaviour at an item, `page:<key>`): the item opens, and a line of a folded
+  // group unfolds, so its words show where they are on the way back.
   useEffect(() => {
     const go = () => {
       const f = peekFocus(task)
       const it = f?.startsWith('page:') ? items.find((x) => pageEntity(x.key) === f) : null
       if (!it) return
       takeFocus(task)
-      setOpen({ key: it.key, watch: false })
-      if (it.kind !== 'row') setUnfold((u) => ({ group: it.kind, n: (u?.n ?? 0) + 1 }))
+      openItem(it.key)
+      if (it.kind !== 'row') unfold(it.kind)
     }
     go()
     return watchFocus((t) => t === task && go())
-  }, [task, items])
+  }, [task, items, openItem, unfold])
   const changed = (row: PageRow) => changedSinceLook(marks, page, row)
   const decisions = useMemo(() => new Map((record?.decisions ?? []).filter((d) => !d.superseded_by && d.chosen !== null).map((d) => [d.id, d])), [record])
   const againstOf = (row: PageRow) => row.against.map((id) => decisions.get(id)).filter((d): d is NonNullable<typeof d> => Boolean(d))
@@ -72,22 +104,12 @@ export function EvidencePage({ task, page, record, ended }: { task: string; page
     if (on && s.rows[0]) document.querySelector(`[data-testid="evidence-page"] [data-testid="page-item"][data-key="${CSS.escape(s.rows[0])}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }
   const lit = (r: PageRow) => (shift ? (shift.rows.includes(r.key) ? 'on' : 'off') : undefined)
-  // The pane sits beside the page, not over it: while it is open the page keeps clear of it, so every other item
-  // stays in view and one click away, and the item a key moved to is scrolled into view.
-  const self = useRef<HTMLDivElement>(null)
-  const [paneWidth, setPaneWidth] = useState(0)
-  const [clear, setClear] = useState(0)
-  useLayoutEffect(() => {
-    const el = self.current
-    if (!el || !at || !paneWidth) return setClear(0)
-    setClear(Math.max(0, Math.round(el.getBoundingClientRect().right - (window.innerWidth - paneWidth) + 16)))
-  }, [at, paneWidth])
-  useEffect(() => {
-    if (!at) return
-    self.current?.querySelector(`[data-testid="page-item"][data-key="${CSS.escape(at.key)}"]`)?.scrollIntoView({ block: 'nearest' })
-  }, [at])
   return (
-    <div ref={self} className="flex flex-col gap-5 pt-4" style={clear ? { paddingRight: clear } : undefined} data-testid="evidence-page">
+    <div ref={self} className="flex flex-col gap-5 pt-4" data-testid="evidence-page">
+      {detail ? (
+        <ItemPane task={task} page={page} items={items} at={detail.key} watch={detail.watch} record={record} ended={ended}
+          onMove={(key) => setOpen({ key, watch: false, detail: true })} onClose={back} />
+      ) : (<>
       <div className="flex flex-col gap-2">
         {page.change.length > 0
           ? <TheChange task={task} shifts={page.change} shown={shown} onShow={showShift} />
@@ -170,12 +192,9 @@ export function EvidencePage({ task, page, record, ended }: { task: string; page
           </div>
         </section>
       )}
-      {page.unseen.length > 0 && <NeverSeen page={page} open={at?.key ?? null} onOpen={openItem} unfold={unfold?.group === 'unseen' ? unfold.n : 0} />}
-      {page.unchanged.items.length > 0 && <Unchanged page={page} open={at?.key ?? null} onOpen={openItem} unfold={unfold?.group === 'unchanged' ? unfold.n : 0} />}
-      {at && (
-        <ItemPane task={task} page={page} items={items} at={at.key} watch={at.watch} record={record} ended={ended}
-          onMove={(key) => setOpen({ key, watch: false })} onClose={() => setOpen(null)} onWidth={setPaneWidth} />
-      )}
+      {page.unseen.length > 0 && <NeverSeen page={page} open={at?.key ?? null} onOpen={openItem} shown={unfolded.unseen} onToggle={() => unfold('unseen', !unfolded.unseen)} />}
+      {page.unchanged.items.length > 0 && <Unchanged page={page} open={at?.key ?? null} onOpen={openItem} shown={unfolded.unchanged} onToggle={() => unfold('unchanged', !unfolded.unchanged)} />}
+      </>)}
     </div>
   )
 }
@@ -252,13 +271,11 @@ function TheChange({ task, shifts, shown, onShow }: { task: string; shifts: Page
 }
 
 /** "3 never seen running": one line that opens in place to each with its reason. */
-function NeverSeen({ page, open, onOpen, unfold }: { page: Page; open: string | null; onOpen: (key: string) => void; unfold: number }) {
-  const [shown, setShown] = useState(false)
-  useEffect(() => void (unfold && setShown(true)), [unfold])
+function NeverSeen({ page, open, onOpen, shown, onToggle }: { page: Page; open: string | null; onOpen: (key: string) => void; shown: boolean; onToggle: () => void }) {
   const n = page.unseen.length
   return (
     <section data-group="unseen" data-testid="never-seen" className="border-t border-border pt-1">
-      <Line open={shown} onToggle={() => setShown((v) => !v)} testid="never-seen-toggle" text={`${n} never seen running`} />
+      <Line open={shown} onToggle={onToggle} testid="never-seen-toggle" text={`${n} never seen running`} />
       {shown && (
         <ul className="m-0 flex list-none flex-col p-0 pb-1 pl-5" data-testid="never-seen-list">
           {page.unseen.map((u) => (
@@ -277,12 +294,10 @@ function NeverSeen({ page, open, onOpen, unfold }: { page: Page; open: string | 
 }
 
 /** "Nothing else changed: 6 checks on existing behaviour, all work": one line, each check a click away. */
-function Unchanged({ page, open, onOpen, unfold }: { page: Page; open: string | null; onOpen: (key: string) => void; unfold: number }) {
-  const [shown, setShown] = useState(false)
-  useEffect(() => void (unfold && setShown(true)), [unfold])
+function Unchanged({ page, open, onOpen, shown, onToggle }: { page: Page; open: string | null; onOpen: (key: string) => void; shown: boolean; onToggle: () => void }) {
   return (
     <section data-group="unchanged" data-testid="unchanged" className="border-t border-border pt-1">
-      <Line open={shown} onToggle={() => setShown((v) => !v)} testid="unchanged-toggle" text={unchangedLine(page.unchanged)} tone={page.unchanged.broken ? 'failed' : undefined} />
+      <Line open={shown} onToggle={onToggle} testid="unchanged-toggle" text={unchangedLine(page.unchanged)} tone={page.unchanged.broken ? 'failed' : undefined} />
       {shown && (
         <ul className="m-0 flex list-none flex-col p-0 pb-1 pl-5" data-testid="unchanged-list">
           {page.unchanged.items.map((id) => {

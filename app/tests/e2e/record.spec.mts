@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { openItem } from '../helpers/item.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -162,7 +163,7 @@ for (const theme of ['light', 'dark'] as const) {
     await pane.screenshot({ path: join(shots, `record-exchanges-${theme}.png`), animations: 'disabled' })
     await size(1100, 860)
     // A UI test shows its screenshots instead.
-    await page.getByTestId('evidence-page').locator('[data-testid="page-item"][data-key="scenario:T1"]').click()
+    await openItem(page, 'scenario:T1')
     await expect(pane.locator('[data-testid=frame][data-kind=exchange]')).toHaveCount(0)
     await expect(pane.getByTestId('pane-frame').first()).toBeVisible()
     await page.keyboard.press('Escape')

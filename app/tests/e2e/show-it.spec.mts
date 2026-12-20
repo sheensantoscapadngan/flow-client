@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { openItem } from '../helpers/item.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -60,7 +61,7 @@ test('Show it working is offered in the pane of a row only read in the code, and
   await expect(pane().getByTestId('show-it')).toHaveText('Show it working')
   await shoot('show-it-offered')
   // A test seen working has nothing to show: Test again instead.
-  await item('scenario:T1').click()
+  await openItem(page, 'scenario:T1')
   await expect(pane().getByTestId('show-it')).toHaveCount(0)
   await page.keyboard.press('Escape')
 })

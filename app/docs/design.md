@@ -2103,7 +2103,7 @@ screen. Where it conflicts with an earlier section, it wins.
       reviewer's. A decision without a `who` goes by where it came from; when neither says, "Who decided isn’t
       recorded", never "You".
     - **Review cards**: the same three parts are the Findings tab, the Findings rows being Needs your answer.
-    - **Where a choice applies**: a Behaviour row's pane lists the choices about it (record/ChoiceWhy.tsx), who chose
+    - **Where a choice applies**: a Behaviour row's detail lists the choices about it (record/ChoiceWhy.tsx), who chose
       each, what and why, with its status and Ask, one the row goes against first; the code opened beside any view
       says "Why it's like this" for the choices whose code is there.
     - View: docs/ux/decisions-attention-*.png.
@@ -5402,7 +5402,10 @@ and hides the terminals panel at the foot of the window; opened empty it starts 
 another there, and "+▾" one in a repository Flow knows on this computer (New card's list). ⌘K offers it as
 **Terminals**. Both panels are the same component (`TerminalPanel`): the height is dragged from the top edge and
 remembered, and whether a panel shows is kept for the window's session, so a reload shows it again (a new start of the
-app shows none, and a panel with no terminal left hides).
+app shows none, and a panel with no terminal left hides). A slide-over sheet on the card (the code behind a reference, a
+thread, the plan, the PR's description) sits in the card's own area, the column beside the browser pane when that is
+open, and ends where the panel starts, following it as it opens, closes and is resized (`shared/sheet.ts`
+`sheetArea`).
 
 **They outlive what shows them.** The shells run in the main process. Switching cards or tabs, hiding the panel,
 leaving the card or reloading the window ends none of them: a view that comes back gets each terminal's last 512 KB of
@@ -6397,7 +6400,7 @@ the build it is still the plan's intended behaviour, and on a review how far Flo
 FLOW_APP_DEMO_NO_PAGE=<card>,<card> leaves those cards' pages out and FLOW_APP_DEMO_NO_PAGE=newer gives every card a
 page from a newer Flow (`tests/e2e/no-page.spec.mts`); a test the demo sets waiting on the person (FLOW_APP_DEMO_STEP,
 FLOW_APP_DEMO_TRIED) moves from the page's seen-working grid to its never-seen list, as the engine builds it, with
-Your step in its pane. `shared/page.ts`
+Your step in its detail. `shared/page.ts`
 `toPage` reads the page tolerantly: an unknown `v` is no page, a row without a key or a title, an observation of an unknown result, a frame with nothing to draw or a
 path outside the card are left out; counts come from what is left, so the strip always equals the groups. A line of
 Never seen running is never a fault or a finding: what was only read in the code is on Findings or Decisions.
@@ -6407,14 +6410,19 @@ Never seen running is never a fault or a finding: what was only read in the code
   key frames; a grid of what was seen working; a list of what doesn't work, each with "Saw" and "Expected"; one line
   for what was never seen running and one for existing behaviour that still works, each opened in place. What was only
   read in the code is on Findings or Decisions; an unrelated failure is not on the page.
-- **One pane.** A click opens the item in the pane on the right (Side.tsx's sheet: its width kept, Esc closes it);
-  another click or an arrow key replaces what it shows. Everything in it is from `page` already in hand, so it shows in
-  the click's own frame: every frame full size, the recording (it plays only on "Watch the recording"), each check with
-  its result, the before and after of its items, its decisions, Test again, Show it running and the person's step. The
-  page keeps clear of the pane while it is open, so every other item stays one click away; the page's height never
-  changes from one item to the next.
+- **An item opens in the page's place** (2026-12-20; it was a sheet on the window's right edge, which left the card a
+  sliver beside the browser pane). A click shows the item's detail in the card's own column, in place of the page, on
+  the same tab: the card's header, Next panel and tabs stay, and nothing covers the browser pane or sits over the
+  card. At its top, "← Behaviour", the item's title, where it is ("Seen working · 4 of 9 · ↑↓ to move") and Ask; the
+  arrow keys move to the previous or next item, never while typing, each read from its top. "Behaviour" or Esc goes
+  back to the page as it was: scrolled where it was, its folded groups and the shift shown as they were, the item
+  just seen marked and in view. Esc in one of the detail's fields only leaves the field, and anything opened over it
+  (a picture full size, the code, a thread) closes first. Everything in it is from `page` already in hand, so it shows
+  in the click's own frame: every frame the column's width (up to 960 px), the recording (it plays only on "Watch the
+  recording"), each check with its result, the before and after of its items, its decisions, Test again, Show it
+  running and the person's step; words keep a readable line length.
 - **A seen failure is decided on its row.** A finding a broken row shows (`claimed_findings`, and each broken row's own
-  `finding`) is decided in that row's pane with Comment on it, Drop it and Ask, by the Findings tab's own code
+  `finding`) is decided in that row's detail with Comment on it, Drop it and Ask, by the Findings tab's own code
   (`FindingChoices`); the Findings tab (reviews) and Decisions (builds, `shared/rungate.ts` `buildFindings`) leave it
   out, so it is listed in one place and counted once.
 - **Changed since you looked.** Opening a row keeps a `p:<row key>` mark holding a hash of its checks' results
@@ -6425,31 +6433,30 @@ Never seen running is never a fault or a finding: what was only read in the code
   when ...`) is its own line under it. An existing sibling is "Compared with the most similar one that already exists".
 - **Nothing raw.** The page says nothing it can't say plainly (engine side in `docs/shapes-page.md`): a changed part
   is called by its name once the caption pass gave it one; until then the parts are one line, "A changed part" (or
-  "3 changed parts"), whose pane says Flow names each part once it has read the change and links to where each one is
+  "3 changed parts"), whose detail says Flow names each part once it has read the change and links to where each one is
   in the code. A file or function is never a title.
 - **⌘F finds the page.** The card's search (`shared/search.ts` `pageDocs`; the engine's ⌘K, `lib/flowsearch.py`
-  `page_docs`, the same) reads the page's own words, the pane's too: each row's and line's title, its checks'
+  `page_docs`, the same) reads the page's own words, the detail's too: each row's and line's title, its checks'
   captions, what was checked and with what, its steps, and the before, after and why of what the change says of it.
-  A hit opens its item in the pane (entity `page:<key>`), unfolds Never seen running or the unchanged checks when it is
-  there, and marks the words where they show. The find bar sits above the pane (z-40), so going to the next hit never
-  clicks the pane.
-- **Ask in the pane.** The pane's header has one Ask (no Ask on grid cells): it opens the inline thread about that
-  item, given what the pane shows of it (`shared/page.ts` `itemAsk`: its title, each check with what was seen, what
+  A hit opens its item's detail (entity `page:<key>`), unfolds Never seen running or the unchanged checks when it is
+  there (so its line shows on the way back), and marks the words where they show.
+- **Ask in the detail.** The detail's head has one Ask (no Ask on grid cells): it opens the inline thread about that
+  item, given what the detail shows of it (`shared/page.ts` `itemAsk`: its title, each check with what was seen, what
   was expected, its steps, and what the change says of it, before and after). An item that is one behaviour asks in
   that behaviour's thread, the one the old view's row used (`passageKey('behaviour <id>')`), so what was said there
   stays; any other item has its own (`passageKey('page <key>')`). There is no Raise here: a finding a row shows is
-  decided in its pane already.
-- **Your step in the pane.** A never-seen line for a test waiting on the person's step shows that step in the pane
+  decided in its detail already.
+- **Your step in the detail.** A never-seen line for a test waiting on the person's step shows that step in its detail
   (`YourStepPanel`), with what they can do: give Flow what it lacks, let Flow set it up, walk through it, or check it
   themselves and say whether it worked.
 - **A command shows its own recording.** A test that ran a command through `flow rec` shows the terminal as it was
-  (`CastPlayer`, xterm, read-only), never retyped text: the tile shows the final screen at once; the pane plays it, its
+  (`CastPlayer`, xterm, read-only), never retyped text: the tile shows the final screen at once; the detail plays it, its
   long pauses shortened, with Play, Pause and Replay. A run of the same command on the base branch stands beside it as
   Before and After, each with its exit code and how long it took; a recording Flow cut says so under it.
 - **Before and After, of any kind** (0.5.3). A check that repeats one the Before pass saw on the old app (`flow
   before`) shows the two side by side, each labelled: a screenshot beside a screenshot, a request beside a request,
   a recording beside a recording (`Frame.tsx` `PairView`; two recordings play together). A Before seen on a base the
-  change has since moved on from says "Before, on an older base", and in the pane a pair whose browser steps the
+  change has since moved on from says "Before, on an older base", and in the detail a pair whose browser steps the
   change altered says the steps changed. A shift of The change shows such a pair under it when one of its rows has
   one, and only then is its Was not "from the code". The page's observation says whether it has a Before (`before`).
 
@@ -6459,9 +6466,10 @@ the review "Search your orders", the engine's own page fixture (`tests/fixtures/
 `fixtures/record/shop-orders-page.json` from `python3 tests/page_test.py --write-app-fixture`). `FLOW_APP_DEMO_CLI=1` adds
 "Export orders as JSON from the command line", whose tests are real terminal recordings with a before on the base
 branch, made by `flow rec` (`scripts/make-demo-casts.py`). Tests:
-`tests/unit/page.test.ts`, `tests/unit/worddiff.test.ts`, `tests/e2e/evidence-page.spec.mts` (three items in one pane,
-replaced each time, the page's height unchanged, the pane under 100 ms from the click; the finding decided in the pane
-and absent from Findings; before and after wrapped and marked; ⌘F on the page's and the pane's words; Ask in the
-pane, in the item's own thread with its context; a waiting test's step in the pane). `tests/page_test.py`
+`tests/unit/page.test.ts`, `tests/unit/worddiff.test.ts`, `tests/e2e/evidence-page.spec.mts` (an item's detail in the
+page's place, in the card's column and never over the browser pane, under 100 ms from the click; the arrow keys and
+Esc, back at the same scroll with the item marked; the finding decided in the detail and absent from Findings; before
+and after wrapped and marked; ⌘F on the page's and the detail's words; Ask in the detail, in the item's own thread with
+its context; a waiting test's step in the detail). `tests/page_test.py`
 `nothing_raw` checks every demo page. Screenshots: `docs/ux/evidence-page-{light,dark}.png`,
 `docs/ux/evidence-page-pane-{light,dark}.png`.

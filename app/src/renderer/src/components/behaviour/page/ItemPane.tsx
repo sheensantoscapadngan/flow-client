@@ -1,12 +1,14 @@
-// The Behaviour page's one pane (design 4.9): the item opened, on the window's right edge, in Side.tsx's sheet (its
-// width remembered, Esc closes it). One item at a time: opening another replaces what it shows, and the page under it
-// never grows. Everything in it is the record's page already in hand (shared/page.ts), so a click shows at once with
-// nothing to fetch. The arrow keys move to the previous or next item. Its actions are the card's own: Test again,
+// The Behaviour page's item, opened (design 4.9): its detail in the card's own column, in place of the page, so the
+// browser pane beside the card keeps its room (2026-12-20: a sheet on the right edge left the card a sliver). The card's
+// header, Next panel and tabs stay; "Behaviour" at the top, or Esc, goes back to the page as it was. One item at a time:
+// the arrow keys move to the previous or next item in the same place. Everything in it is the record's page already in
+// hand (shared/page.ts), so a click shows at once with nothing to fetch. Its actions are the card's own: Test again,
 // Replay it (a test with a browser recording), Show it working, the person's step, "Also check that…" at the bottom
-// of a row's pane, and on a review the comment, drop and ask choices of the finding a broken row shows. Ask, in its header, opens the item's thread (the card's threads, InlineAsk), quoting everything the pane shows
-// of it, so the thread knows what it is about.
-import { MessageSquare, Play } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+// of a row's detail, and on a review the comment, drop and ask choices of the finding a broken row shows. Ask, in its
+// head, opens the item's thread (the card's threads, InlineAsk), quoting everything the detail shows of it, so the
+// thread knows what it is about.
+import { ArrowLeft, MessageSquare, Play } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
 import { isPicture, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, RESULT_WORD, rowObservations, rowVideo, seconds, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
@@ -16,6 +18,7 @@ import { ChoiceWhy } from '../../record/ChoiceWhy'
 import { fileUrl } from '../../../api'
 import { Badge, type Tone } from '../../../ui/badge'
 import { Button } from '../../../ui/button'
+import { cn } from '../../../ui/cn'
 import { MediaViewer, type Zoomed } from '../../Media'
 import { RetestLink } from '../../record/Retest'
 import { ShowItSlot } from '../../record/ShowIt'
@@ -26,16 +29,21 @@ import { YourStepPanel } from '../../YourStep'
 import { useBehaviour } from '../context'
 import { RefChip } from '../Md'
 import { BeforeAfter } from '../Parts'
-import { Sheet } from '../Side'
-import { typingIn } from '../../../ui/escape'
+import { typingIn, useEscape } from '../../../ui/escape'
+import { scroller } from '../../record/store'
 import { FrameView } from './Frame'
 
 const TONE: Record<PageObservation['result'], Tone> = { works: 'ready', broken: 'failed', waits: 'needs', skipped: 'neutral', couldnt: 'neutral' }
 
-/** Where the arrow keys move the pane: never while the person types, nor on the sheet's resize edge. */
+/** Where the arrow keys move the item: never while the person types, nor on a resize edge (the browser pane's). */
 const typing = (t: EventTarget | null) => typingIn(t) || (t instanceof HTMLElement && t.getAttribute('role') === 'separator')
 
-export function ItemPane({ task, page, items, at, record, watch, ended, onMove, onClose, onWidth }: {
+/** What reads at a comfortable line length in a column that may be wide; frames and recordings take the column, up to
+ * FRAME_MAX, so a wide window does not blow a screenshot up past its own size. */
+const READ = 'max-w-[46rem]'
+const FRAME_MAX = 'max-w-[960px]'
+
+export function ItemPane({ task, page, items, at, record, watch, ended, onMove, onClose }: {
   task: string
   page: Page
   items: PageItem[]
@@ -46,11 +54,14 @@ export function ItemPane({ task, page, items, at, record, watch, ended, onMove, 
   watch: boolean
   ended: boolean
   onMove: (key: string) => void
+  /** Back to the page. */
   onClose: () => void
-  /** Told the pane's width, so the page keeps clear of it. */
-  onWidth?: (px: number) => void
 }) {
   const item = items.find((x) => x.key === at) ?? null
+  const self = useRef<HTMLElement>(null)
+  // Esc goes back to the page, after anything opened over the detail (the viewer, the code, a thread); Esc in one of its
+  // fields ("Also check that…", a login) only leaves the field.
+  useEscape(onClose, true, { fields: 'leave', el: self })
   const move = useRef(onMove)
   move.current = onMove
   useEffect(() => {
@@ -64,29 +75,51 @@ export function ItemPane({ task, page, items, at, record, watch, ended, onMove, 
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   }, [items, at])
+  // Another item reads from its top: scrolled into the last one, the column goes back up to where this one starts.
+  useLayoutEffect(() => {
+    const el = self.current
+    if (!el) return
+    const box = scroller(el)
+    const off = el.getBoundingClientRect().top - box.getBoundingClientRect().top
+    if (off < 0) box.scrollTop += off
+  }, [at])
   const i = items.findIndex((x) => x.key === at)
   const group = item ? itemGroup(item) : ''
   const title = item ? itemTitle(item) : ''
   const c = useBehaviour()
-  // One Ask for whatever the pane shows: the item's thread, quoting all of it.
+  // One Ask for whatever the detail shows: the item's thread, quoting all of it.
   const ask = () => {
     if (!item) return
     const q = itemAsk(page, item)
     c.ask({ text: q.text, where: q.where, about: q.about, thread: q.thread }, 'ask')
   }
   return (
-    <Sheet title={displayText(title)} sub={i >= 0 ? `${group} · ${i + 1} of ${items.length} · ↑↓ to move` : group} onClose={onClose} onWidth={onWidth} testid="item-pane"
-      actions={item && <Button variant="ghost" size="sm" onClick={ask} title="Ask about this" data-testid="pane-ask"><MessageSquare />Ask</Button>}>
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3" data-testid="item-pane-body" data-item={at} data-entity={pageEntity(at)}>
+    <section ref={self} aria-label={displayText(title)} className="flex min-w-0 flex-col" data-testid="item-pane">
+      {/* In view as the detail scrolls: the way back, what this is and where it is among the items. The item's place for
+          a link to it (Card.tsx cursorTo) is its head, so going there shows it from the top. */}
+      <header className="sticky top-0 z-10 -mt-4 flex flex-col gap-1 border-b border-border bg-bg pt-4 pb-3" data-entity={pageEntity(at)}>
+        <button type="button" onClick={onClose} title="Back to Behaviour (Esc)" data-testid="item-back"
+          className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-md text-[12px] text-muted underline-offset-2 outline-none transition-colors duration-150 hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
+          <ArrowLeft className="size-3" aria-hidden />Behaviour
+        </button>
+        <div className="flex min-w-0 items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <h2 className="m-0 text-[15px] leading-snug font-medium" data-testid="item-pane-title">{displayText(title)}</h2>
+            <div className="text-[12px] text-muted" data-testid="item-pane-sub">{i >= 0 ? `${group} · ${i + 1} of ${items.length} · ↑↓ to move` : group}</div>
+          </div>
+          {item && <Button variant="ghost" size="sm" onClick={ask} title="Ask about this" data-testid="pane-ask"><MessageSquare />Ask</Button>}
+        </div>
+      </header>
+      <div className="pt-4" data-testid="item-pane-body" data-item={at} data-entity={pageEntity(at)}>
         {item?.kind === 'row' && <RowBody key={at} task={task} page={page} row={item.row} record={record} watch={watch} ended={ended} />}
         {item?.kind === 'unseen' && <UnseenBody key={at} task={task} page={page} u={item.unseen} ended={ended} />}
         {item?.kind === 'unchanged' && <ObservationList task={task} obs={[item.obs]} />}
       </div>
-    </Sheet>
+    </section>
   )
 }
 
-/** A small heading in the pane. */
+/** A small heading in the detail. */
 function Label({ children }: { children: ReactNode }) {
   return <h4 className="m-0 mt-4 mb-1.5 text-[11px] font-medium text-muted first:mt-0">{children}</h4>
 }
@@ -105,7 +138,7 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
   return (
     <div className="flex flex-col" data-testid="pane-row" data-group={row.group}>
       {row.group === 'broken' && (
-        <div className="mb-3 flex flex-col gap-1 text-[13px]" data-testid="pane-saw">
+        <div className={cn('mb-3 flex flex-col gap-1 text-[13px]', READ)} data-testid="pane-saw">
           <div><span className="text-muted">Saw: </span>{displayText(row.seen)}</div>
           {row.expected && <div><span className="text-muted">Expected: </span>{displayText(row.expected)}</div>}
         </div>
@@ -123,7 +156,7 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
         ))}
       </div>
       {playing && video && (
-        <video key={video} src={fileUrl(task, video)} controls autoPlay className="mt-3 w-full rounded-md border border-border bg-black" data-testid="pane-video" />
+        <video key={video} src={fileUrl(task, video)} controls autoPlay className={cn('mt-3 w-full rounded-md border border-border bg-black', FRAME_MAX)} data-testid="pane-video" />
       )}
       {row.findings.length > 0 && proof?.setup.finding && !ended && (
         <>
@@ -143,9 +176,9 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
           </div>
         </>
       )}
-      {/* One more check on the row's test, in the person's words: last, under everything the pane shows of it. */}
+      {/* One more check on the row's test, in the person's words: last, under everything the detail shows of it. */}
       {!ended && proof && scenarios[0] && (
-        <div className="mt-4 border-t border-border pt-3">
+        <div className={cn('mt-4 border-t border-border pt-3', READ)}>
           <AlsoCheck task={task} scenario={scenarios[0]} test={proof.setup.change.s.test} />
         </div>
       )}
@@ -167,7 +200,7 @@ function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
   return (
     <>
       <Label>What it showed</Label>
-      <div className="flex flex-col gap-3" data-testid="pane-frames">
+      <div className={cn('flex w-full flex-col gap-3', FRAME_MAX)} data-testid="pane-frames">
         {frames.map((f, i) => (
           <figure key={i} className="m-0 flex flex-col gap-1" data-testid="pane-frame">
             <FrameView task={task} f={f} size="full" onOpen={open} className={isPicture(f) ? undefined : 'rounded-md border border-border'} />
@@ -183,7 +216,7 @@ function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
 /** Each check with its result, what it was to show, what was seen, the input, and how long its step took. */
 function ObservationList({ task, obs, pictures = true }: { task: string; obs: PageObservation[]; pictures?: boolean }) {
   return (
-    <div className="flex flex-col gap-2" data-testid="pane-cases">
+    <div className={cn('flex flex-col gap-2', READ)} data-testid="pane-cases">
       {obs.map((o) => (
         <div key={o.id} className="rounded-md border border-border px-3 py-2 text-[13px]" data-testid="pane-case" data-result={o.result}>
           <div className="flex items-start gap-2">
@@ -248,7 +281,7 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
   return (
     <div className="flex flex-col gap-2" data-testid="pane-unseen" data-why={u.why}>
       <div><Badge tone={u.why === 'waits_on_you' ? 'needs' : 'neutral'}>{unseenTag(u)}</Badge></div>
-      <p className="m-0 text-[13px] text-muted">{UNSEEN_WHY[u.why]}</p>
+      <p className={cn('m-0 text-[13px] text-muted', READ)}>{UNSEEN_WHY[u.why]}</p>
       {/* Changed parts Flow has not named yet: each one's place in the code, never its file as a name. */}
       {u.key.startsWith('parts:') && <p className="m-0 text-[13px] text-muted" data-testid="pane-unnamed-parts">Flow names each part once it has read the change. Until then, here is where each one is in the code.</p>}
       <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions">

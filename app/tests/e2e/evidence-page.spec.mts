@@ -1,13 +1,13 @@
 // The evidence-led Behaviour page (0.5.0, issue #85; shared/page.ts, components/behaviour/page/): a review whose record
 // carries `page` (FLOW_APP_DEMO_SHOP, "Search your orders" in acme's shop, whose page is the engine's own:
 // fixtures/record/shop-orders-page.json, from tests/page_test.py --write-app-fixture) shows what was seen working, what doesn't
-// work, what was never seen running and the unchanged line, counted in one strip that equals the groups. One pane
-// shows one item at a time: opening another replaces it, the page never grows, the arrow keys move through the items.
-// A finding a seen failure shows is decided in that pane and is not on Findings. Before and after boxes wrap their
-// long lines, mark the words that differ, and put a condition comment on its own line, in the pane and in the old
-// view alike. Saved in light and dark to docs/ux/evidence-page-*.png. A command-line test (FLOW_APP_DEMO_CLI, "Export
+// work, what was never seen running and the unchanged line, counted in one strip that equals the groups. An item opens
+// in the page's place, one at a time: the arrow keys move through the items, and Esc or "Behaviour" goes back to the
+// page where it was scrolled, the item marked. A finding a seen failure shows is decided in that item's detail and is
+// not on Findings. Before and after boxes wrap their long lines, mark the words that differ, and put a condition
+// comment on its own line, in the detail and in the old view alike. Saved in light and dark to docs/ux/evidence-page-*.png. A command-line test (FLOW_APP_DEMO_CLI, "Export
 // orders as JSON from the command line", recorded by `flow rec`) shows its real terminal, Before and After: the last
-// screen at once on its tile, played in the pane (docs/ux/evidence-cast-*.png).
+// screen at once on its tile, played in its detail (docs/ux/evidence-cast-*.png).
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -160,27 +160,25 @@ test('The change leads with Was and Now, and each shift marks the rows that show
   await expect(view().locator('[data-shift]')).toHaveCount(0)
 })
 
-test('three items open in one pane, replaced each time, and the page never grows', async () => {
+test('an item opens in the page’s place, back to the page in one step, each shown at once', async () => {
   await setTheme('light')
   await openPage()
   await settled()
-  // The pane sits beside the page: every item stays clear of it, one click away, and opening the next one replaces
-  // what the pane shows without the page growing.
-  let before = 0
+  // The detail takes the page's place on the same tab: the page's groups are gone, the card's tabs stay; "Behaviour"
+  // goes back to the page, the item just seen marked.
   for (const key of ['scenario:T1', 'scenario:T4', `problem:${BUG}`]) {
     await item(key).click()
-    await expect(item(key)).toBeVisible()
-    const box = (await item(key).boundingBox())!
-    const side = (await pane().boundingBox())!
-    expect(box.x + box.width).toBeLessThanOrEqual(side.x)
     await expect(pane()).toHaveCount(1)
     await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', key)
+    await expect(view().locator('section[data-group]')).toHaveCount(0)
+    await expect(page.getByTestId('tab-read')).toBeVisible()
+    await expect(pane().getByTestId('item-back')).toHaveText('Behaviour')
+    await pane().getByTestId('item-back').click()
+    await expect(pane()).toHaveCount(0)
     await expect(item(key)).toHaveAttribute('data-open', 'true')
     await expect(view().locator('[data-testid="page-item"][data-open]')).toHaveCount(1)
-    before ||= await height()
-    expect(await height()).toBe(before)
   }
-  // No fetch on a click: the pane shows the next item in the frame the click lands in (well under 100 ms).
+  // No fetch on a click: the detail shows the item in the frame the click lands in (well under 100 ms).
   const took = await page.evaluate(() => new Promise<number>((done) => {
     const body = () => document.querySelector('[data-testid="item-pane-body"]')
     const t0 = performance.now()
@@ -189,21 +187,60 @@ test('three items open in one pane, replaced each time, and the page never grows
     ;(document.querySelector('[data-testid="evidence-page"] [data-testid="page-item"][data-key="scenario:T1"]') as HTMLElement).click()
   }))
   expect(took).toBeLessThan(100)
+  await page.keyboard.press('Escape')
   await item(`problem:${BUG}`).click()
   // The broken row: what was seen and expected, each check, and its finding's choices.
   await expect(pane().getByTestId('pane-saw')).toContainText('Expected: Older is hidden on the last full page')
   await expect(pane().getByTestId('pane-case')).toHaveCount(2)
   await expect(pane().getByTestId('pane-frame')).toHaveCount(2)
-  // The arrow keys move through the items, in the page's order, in the same pane.
+  // A frame takes the column's width, never past it.
+  const [frame, column] = [(await pane().getByTestId('pane-frame').first().boundingBox())!, (await pane().boundingBox())!]
+  expect(frame.width).toBeGreaterThan(column.width * 0.9)
+  expect(frame.x + frame.width).toBeLessThanOrEqual(column.x + column.width + 1)
+  // The arrow keys move through the items, in the page's order, in the same place.
   await page.keyboard.press('ArrowUp')
   await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'you:obs:1')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'scenario:H1')
   await expect(pane()).toHaveCount(1)
-  expect(await height()).toBe(before)
+  // Back on the page, the item the keys reached is marked, its folded group opened to show it.
   await page.keyboard.press('Escape')
   await expect(pane()).toHaveCount(0)
+  await expect(item('scenario:H1')).toHaveAttribute('data-open', 'true')
+  await expect(item('scenario:H1')).toBeInViewport()
+})
+
+test('↓ moves to the next item from its top; Esc goes back to the page where it was scrolled, the item marked', async () => {
+  await setTheme('light')
+  await openPage()
+  await settled()
+  const scrollTop = () => page.evaluate(() => document.querySelector<HTMLElement>('.content')!.scrollTop)
+  // The page scrolled down to the broken row, and the never-seen line opened: both as they were on the way back.
+  await page.getByTestId('never-seen-toggle').click()
+  await view().getByTestId('broken-list').evaluate((el) => el.scrollIntoView({ block: 'start' }))
+  const was = await scrollTop()
+  expect(was).toBeGreaterThan(0)
+  await item(`problem:${BUG}`).click()
+  // The detail reads from its top, under the card's tabs.
+  await expect(pane().getByTestId('item-back')).toBeInViewport()
+  const sub = pane().getByTestId('item-pane-sub')
+  const at = Number(/(\d+) of \d+/.exec((await sub.textContent()) ?? '')![1])
+  await page.keyboard.press('ArrowDown')
+  await expect(sub).toContainText(`${at + 1} of`)
+  await expect(pane().getByTestId('item-pane-body')).not.toHaveAttribute('data-item', `problem:${BUG}`)
+  await expect(pane().getByTestId('item-back')).toBeInViewport()
+  await page.keyboard.press('ArrowUp')
+  await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', `problem:${BUG}`)
+  // Scrolled down the detail, Esc still goes back to the page as it was.
+  await page.evaluate(() => document.querySelector<HTMLElement>('.content')!.scrollBy(0, 200))
+  await page.keyboard.press('Escape')
+  await expect(pane()).toHaveCount(0)
+  expect(Math.abs((await scrollTop()) - was)).toBeLessThanOrEqual(1)
+  await expect(item(`problem:${BUG}`)).toHaveAttribute('data-open', 'true')
+  await expect(item(`problem:${BUG}`)).toBeInViewport()
+  await expect(page.getByTestId('never-seen-list')).toBeVisible()
+  await page.getByTestId('never-seen-toggle').click()
 })
 
 test('the recording plays in the pane, only when asked', async () => {
@@ -340,8 +377,7 @@ test('⌘F finds every word of the page, the pane’s too, and opens the item in
   await field.fill('only spaces lists every order')
   await hit.first().click()
   await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'item:R8')
-  await expect(item('item:R8')).toBeVisible()
-  await expect.poll(marked).toEqual({ text: 'only spaces lists every order', seen: true, inPane: false })
+  await expect.poll(marked).toEqual({ text: 'only spaces lists every order', seen: true, inPane: true })
   // A check on existing behaviour that did not change, in its folded line.
   await field.fill('opened with its items and total')
   await hit.first().click()
@@ -354,6 +390,12 @@ test('⌘F finds every word of the page, the pane’s too, and opens the item in
   await expect(page.getByTestId('find-bar')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(pane()).toHaveCount(0)
+  // Back on the page, the folded groups a hit opened are open, the last item gone to marked.
+  await expect(page.getByTestId('never-seen-list')).toBeVisible()
+  await expect(item('item:R8')).toBeVisible()
+  await expect(item('obs:X1/c1')).toHaveAttribute('data-open', 'true')
+  await page.getByTestId('never-seen-toggle').click()
+  await page.getByTestId('unchanged-toggle').click()
 })
 
 test('Ask in the pane opens the item’s own thread, which is given everything the pane shows of it', async () => {
@@ -387,7 +429,11 @@ test('Ask in the pane opens the item’s own thread, which is given everything t
   await pane().getByTestId('pane-ask').click()
   await expect(thread).toHaveAttribute('data-thread', key)
   await expect(thread).toContainText('Does Older ever lead nowhere?')
+  // Esc minimizes the thread first; the next goes back to the page.
   await page.keyboard.press('Escape')
+  await expect(pane()).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(pane()).toHaveCount(0)
   // A line never seen running that is one rule asks in that rule's own thread; a check on existing behaviour has one too.
   await page.getByTestId('never-seen-toggle').click()
   await item('item:R7').click()
@@ -453,9 +499,12 @@ test('a check the Before pass saw on the old app shows Before beside After: a sc
   await expect(viewer).toHaveCount(0)
   await sides.nth(1).getByTestId('frame-open').click()
   await expect(viewer.getByTestId('viewer-image')).toHaveAttribute('src', (await src(1))!)
-  await viewer.getByTestId('viewer-close').click()
-  await expect(viewer).toHaveCount(0)
+  // Esc closes the picture first; the item stays open under it, and the next Esc goes back to the page.
   await page.keyboard.press('Escape')
+  await expect(viewer).toHaveCount(0)
+  await expect(pane()).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(pane()).toHaveCount(0)
   // An API answer: the old app's beside the change's, each as Flow sent and got it, no credential shown.
   await openCard('review', 'Retry failed card payments')
   await page.getByTestId('tab-read').click()

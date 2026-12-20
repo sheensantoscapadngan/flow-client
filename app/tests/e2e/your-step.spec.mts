@@ -107,8 +107,10 @@ test('a step Flow can do itself waits for Let Flow do it: Flow never reruns the 
   // T2 waits on a slot reset Flow can do: it is the person's to hand over, beside the inbox step.
   await expect(page.getByTestId('next-says')).toHaveText('Flow needs you to finish 2 tests.')
   // Both wait under what was never seen running.
-  await openStep(page, 'T2')
+  await page.getByTestId('tab-behaviour').click()
+  if ((await page.getByTestId('never-seen-toggle').getAttribute('aria-expanded')) === 'false') await page.getByTestId('never-seen-toggle').click()
   await expect(page.locator('[data-testid="page-item"][data-key^="scenario:"]').filter({ has: page.getByTestId('unseen-tag') })).toHaveCount(2)
+  await openStep(page, 'T2')
   await expect(item('T2').getByTestId('your-step-why')).toHaveText('Flow can do this step itself.')
   await expect(item('T2').getByTestId('your-step-unblock')).toHaveText('Let Flow do it')
   // Nothing runs it meanwhile: T2 still waits on its step after the app has heard from Flow again, more than once.
@@ -221,21 +223,22 @@ test('on a review, a login only the person has: Give Flow one, or check it yours
   await expect(toggle()).toHaveAttribute('aria-pressed', 'false')
   const panel = page.getByTestId('item-pane').getByTestId('your-step')
   const t1 = item('T1')
-  // Before the browser pane opens beside the card, the step's pane has the card's whole width.
+  // Before the browser pane opens beside the card, the step's detail has the card's whole column.
   await openStep(page, 'T1')
   await t1.getByTestId('your-step-manual-toggle').click()
-  // A long start path stays on one line, cut in the middle: its start and its last part with the query show.
+  // A long start path stays on one line: its start and its last part with the query show.
   await expectOneLine(t1, LONG)
   const code = t1.getByTestId('your-step-start').locator('code > span')
   await expect(code.last()).toHaveText('/breakdown?month=2026-03&team=shop&compare=previous-quarter'.slice(-36))
-  expect(await code.first().evaluate((el) => el.scrollWidth > el.clientWidth), 'the middle is cut').toBe(true)
   expect(await code.last().evaluate((el) => el.scrollWidth <= el.clientWidth), 'the end shows whole').toBe(true)
   await panel.evaluate((el) => el.scrollIntoView({ block: 'start' }))
   await shot('start-long')
-  // In a narrow window too (the card is about 490px wide beside the pane).
+  // In a narrow window too, where it no longer fits: cut in the middle, the end still whole.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(760, 900))
   await page.setViewportSize({ width: 760, height: 900 })
   await expectOneLine(t1, LONG)
+  await expect.poll(() => code.first().evaluate((el) => el.scrollWidth > el.clientWidth), { message: 'the middle is cut' }).toBe(true)
+  expect(await code.last().evaluate((el) => el.scrollWidth <= el.clientWidth), 'the end shows whole').toBe(true)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900))
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.keyboard.press('Escape')

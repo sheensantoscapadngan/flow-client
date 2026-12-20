@@ -60,7 +60,9 @@ async function shot(name: string) {
 
 const item = (id: string) => page.getByTestId('your-step-item').and(page.locator(`[data-id="${id}"]`))
 // A test's line among what was seen working on the evidence page: there once it no longer waits.
+/** A test seen working: in the grid, or, with its detail open, the detail showing it among those seen working. */
 const seenWorking = (id: string) => page.locator(`[data-testid="seen-grid"] [data-key="scenario:${id}"]`)
+  .or(page.locator(`[data-testid="item-pane-body"][data-item="scenario:${id}"] [data-testid="pane-row"][data-group="working"]`))
 
 async function openCard() {
   await page.getByTestId('nav-build').click()

@@ -1,7 +1,7 @@
 // A slide-over sheet's width (shared/sheet.ts): half the window for a sheet one reads, kept between its own minimum
 // and what the card beside it needs, and the width the person dragged it to read back safely.
 import { describe, expect, it } from 'vitest'
-import { defaultSheetWidth, PAGE_BESIDE_MIN, PAGE_MIN, readSheetRatio, sheetArea, SHEET_MIN, SHEET_NARROW, sheetWidth } from '../../src/shared/sheet'
+import { defaultSheetWidth, PAGE_MIN, readSheetRatio, sheetArea, SHEET_MIN, SHEET_NARROW, sheetWidth, TOP_BAR } from '../../src/shared/sheet'
 
 describe('defaultSheetWidth', () => {
   it('opens a sheet one reads (the plan) at half the window, and one beside the page narrow', () => {
@@ -48,16 +48,24 @@ describe('readSheetRatio', () => {
 })
 
 describe('where a sheet sits', () => {
+  const win = { width: 1440, height: 900 }
+  /** The card's page under the top bar, to the window's foot. */
+  const page = { top: 40, bottom: 900 }
+
   it('takes the window when the card has it to itself', () => {
-    expect(sheetArea(null, 1400)).toEqual({ right: 0, span: 1400, over: false })
+    expect(sheetArea(null, page, { width: 1400, height: 900 })).toEqual({ right: 0, span: 1400, top: 40, bottom: 0 })
   })
 
-  // The guard for a row's pane covering the browser pane: the sheet sits on the card's column, its right edge where the
+  it('starts under the top bar when there is no page around it', () => {
+    expect(sheetArea(null, null, win)).toEqual({ right: 0, span: 1440, top: TOP_BAR, bottom: 0 })
+  })
+
+  // The guard for a sheet covering the browser pane: the sheet sits on the card's column, its right edge where the
   // column ends, and sizes itself in the column, so it never reaches over what is beside the card.
   it('keeps to the card column beside the browser pane, never over it', () => {
     const column = { left: 220, right: 1020 }
-    const area = sheetArea(column, 1440)
-    expect(area).toEqual({ right: 420, span: 800, over: false })
+    const area = sheetArea(column, page, win)
+    expect(area).toEqual({ right: 420, span: 800, top: 40, bottom: 0 })
     const width = sheetWidth(SHEET_NARROW, area.span)
     const left = 1440 - area.right - width
     expect(left).toBeGreaterThanOrEqual(column.left)
@@ -65,16 +73,16 @@ describe('where a sheet sits', () => {
   })
 
   it('treats a hidden column (the pane filling the window) as no column', () => {
-    expect(sheetArea({ left: 0, right: 0 }, 1440)).toEqual({ right: 0, span: 1440, over: false })
+    expect(sheetArea({ left: 0, right: 0 }, page, win)).toEqual({ right: 0, span: 1440, top: 40, bottom: 0 })
   })
 
-  // A column too narrow for a sheet and a usable page beside it: the page is not squeezed into a sliver, it keeps its
-  // width under the sheet, and the sheet still stops where the browser pane starts.
-  it('lets the page keep its width under a sheet in a column too narrow for both, never reaching the browser pane', () => {
-    const area = sheetArea({ left: 220, right: 815 }, 1440)
-    expect(area).toEqual({ right: 625, span: 595, over: true })
-    expect(1440 - area.right - sheetWidth(SHEET_NARROW, area.span)).toBeGreaterThanOrEqual(220)
-    expect(sheetArea({ left: 0, right: SHEET_MIN + PAGE_BESIDE_MIN }, 1440).over).toBe(false)
-    expect(sheetArea({ left: 0, right: SHEET_MIN + PAGE_BESIDE_MIN - 1 }, 1440).over).toBe(true)
+  // The guard for a sheet running down over the terminals panel at the card's foot: the sheet ends where the card's
+  // page ends, beside the browser pane or not.
+  it('ends where the card page ends, above a terminals panel', () => {
+    const above = { top: 40, bottom: 620 }
+    expect(sheetArea(null, above, win)).toMatchObject({ top: 40, bottom: 280 })
+    expect(sheetArea({ left: 220, right: 1020 }, above, win)).toMatchObject({ right: 420, top: 40, bottom: 280 })
+    // An update bar over the page moves the sheet's top down with it.
+    expect(sheetArea(null, { top: 72, bottom: 900 }, win)).toMatchObject({ top: 72, bottom: 0 })
   })
 })
