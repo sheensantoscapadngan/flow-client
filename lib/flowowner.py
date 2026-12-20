@@ -218,8 +218,9 @@ class Owner:
                 return self.answer(c, intent)
             c.items.append(intent)
             claim = self._hold_place(c, intent)
-            found = claim.try_take()
-            if not found:
+            if self._held(c, k, intent, claim):
+                pass
+            elif not claim.try_take():
                 self._start(c, intent, claim)
             else:
                 self._waits(c, intent, claim)
@@ -254,14 +255,40 @@ class Owner:
         # What it wrote is looked at now, not at the next watch tick: pushed with the card's head (a new title shows
         # before the command that asked for it ends), and its status built again.
         self.notice(c, force=True)
+        if c.waiting:
+            # A record can be what a saved request waits for (a fix marked made, for a post): looked at now.
+            self.drain(c.name)
         return self.answer(c, intent)
 
     def _waits(self, c, intent, claim):
         waits = dict(claim.entry.get("waits") or {})
         what = waits.get("what") or {}
-        intent["waits"] = {k: v for k, v in waits.items() if k in ("res", "behind", "what", "eta_s")}
+        intent["waits"] = {k: v for k, v in waits.items() if k in ("res", "behind", "what", "eta_s", "n")}
         intent["reason"] = flowreasons.public(flowreasons.wait_code(waits.get("res")),
-                                              {"what": what.get("code"), "eta_s": waits.get("eta_s")})
+                                              dict({"what": what.get("code"), "eta_s": waits.get("eta_s")},
+                                                   **({"n": waits["n"]} if waits.get("n") else {})))
+
+    def _held(self, c, k, intent, claim):
+        """Whether a request waits for something besides its resources (flowintent Kind held): then it stays saved,
+        saying what it waits for (its place in line kept), after starting the step its click does first (an owed
+        check before a post); or it ends failed when it can no longer go. False: its resources decide."""
+        held = k.held(self.api, c.name, intent.get("args") or {}, intent, c.items)
+        if held is None:
+            return False
+        if held.fail:
+            intent.update(state="failed", reason=flowreasons.public(held.fail), waits=None)
+            gone = c.waiting.pop(intent["id"], None)
+            if gone is not None:
+                gone.release()
+            return True
+        if held.first:
+            kind_name, args = held.first
+            first = self.intent(c.name, {"kind": kind_name, "args": args}, source=intent.get("from") or "app",
+                                by=intent.get("by") or "you")
+            intent["checked"] = first.get("id")
+        claim.wait_on(held.waits)
+        self._waits(c, intent, claim)
+        return True
 
     def answer(self, c, intent):
         out = flowintent.public(intent)
@@ -412,6 +439,10 @@ class Owner:
                     changed = True
                     continue
                 claim = self._hold_place(c, intent)
+                before = (intent.get("state"), intent.get("waits"))
+                if self._held(c, k, intent, claim):
+                    changed = changed or before != (intent.get("state"), intent.get("waits"))
+                    continue
                 found = claim.try_take()
                 if not found:
                     self._start(c, intent, claim)

@@ -4,7 +4,10 @@
 - every label in lib/flowbuttons.json (bin/flow APP_BUTTONS, what an agent in the app is told to click) is the text of
   a button the app renders: the children of a <Button> or <button> in app/src/renderer, or the `label` of an action
   the app shows as a button (app/src/shared NextAct), comments set aside;
-- bin/flow names buttons only through that table: every app_button() key is in it, and every row is used.
+- bin/flow names buttons only through that table: every app_button() key is in it, and every row is used;
+- on a finished card (its PR open) the buttons the chat names still show: Done discussing on a chat that may edit
+  (shared/chats.ts showsDone excludes no phase the engine's chat_powers gives edit powers in), and Post replies and
+  push, which waits on the check Done discussing runs, is never disabled.
 
 Pure: reads the sources, runs nothing."""
 import glob
@@ -106,7 +109,32 @@ def engine_test():
     check(set(BUTTONS) <= used, "every row of lib/flowbuttons.json is used: %s" % sorted(set(BUTTONS) - used))
 
 
-for suite in (labels_test, engine_test):
+def body_of(text, start):
+    """The source of the function or JSX element starting at `start`, up to its next blank line."""
+    end = text.find("\n\n", start)
+    return text[start:end if end > 0 else len(text)]
+
+
+def finished_card_test():
+    print("== on a finished card, the buttons a chat names still show")
+    chats = open(os.path.join(APP, "shared", "chats.ts"), encoding="utf-8").read()
+    i = chats.find("export function showsDone(")
+    done = body_of(chats, i) if i >= 0 else ""
+    check(i >= 0 and "finished" not in uncommented(done) and "phase" not in uncommented(done).split("isChatSession")[1]
+          .split("\n")[0], "Done discussing shows on a chat that may edit whatever the card's phase, a finished card's too")
+    src = open(os.path.join(REPO, "bin", "flow"), encoding="utf-8").read()
+    j = src.find("def chat_powers(t):")
+    powers = src[j:src.find("\n\n\n", j)]
+    check(j >= 0 and "phase" not in powers and "finished" not in powers,
+          "the engine gives a chat edit powers on a finished card too, so the two agree")
+    said = uncommented(open(os.path.join(APP, "renderer", "src", "components", "address", "ReviewersSaid.tsx"),
+                            encoding="utf-8").read())
+    posts = [said[said.rfind("<Button", 0, m.start()):m.end()] for m in re.finditer(r'data-testid="post-replies"', said)]
+    check(posts and not any("disabled" in b for b in posts),
+          "Post replies and push is never disabled (%d found)" % len(posts))
+
+
+for suite in (labels_test, engine_test, finished_card_test):
     suite()
 print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED" % len(failures)))
 sys.exit(1 if failures else 0)

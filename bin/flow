@@ -11378,6 +11378,7 @@ def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, 
     if args.turn:
         attached = turn_attachments(t, args)
         code_before = t.diff_hash()
+        code_turn_began(t, code_before)
         # A fix decided on a finding, or a change decided after the build, may edit the plan (keep_fix_plan_edit); a
         # hand edit of its wording made before is taken in first, so the fix's edit is measured from it.
         accept_wording_edit(t)
@@ -13704,6 +13705,8 @@ def chat_turn(t, cid, args):
     # The code as this turn found it: worked out once already in this process when the findings were read.
     with timed("code"):
         before = t.diff_hash()
+    if powers == "edit":
+        code_turn_began(t, before)
     try:
         code = run_turn(t, "chat", sid, prompt, first, stream, shown=words, label="chat-%s" % cid,
                         extra=[] if powers == "edit" else EDITS_NOTHING, attachments=attached,
@@ -15349,6 +15352,11 @@ def cmd_replies(t, args):
     t.require()
     if args.only_file:
         return confirmed_replies(t, args)
+    if getattr(args, "waits", False):
+        # What a post of every waiting reply waits for now (post_wait), for the service when it cannot read it itself.
+        posted = set(t.state["address"].get("posted", []))
+        print(json.dumps({"wait": post_wait(t, [r["key"] for r in address_replies(t) if r["key"] not in posted])}))
+        return 0
     posted = set(t.state["address"].get("posted", []))
     todo = [r for r in address_replies(t) if r["key"] not in posted]
     if not todo:
@@ -15497,12 +15505,14 @@ def address_view(t, threads, decided, version):
     answered += [dict(a, by="github") for a in t.state["address"].get("answered_elsewhere") or []
                  if a.get("key") not in posted and a.get("key") not in live]
     waiting = [r for r in address_replies(t) if r["key"] not in posted and r["key"] in live]
-    held = fixes_unsettled(t, [r["key"] for r in waiting]) if waiting else None
+    wait = post_wait(t, [r["key"] for r in waiting]) if waiting else None
     return {"pr": t.state["address"].get("pr"), "threads": out, "answered": answered,
             "waiting": [r["key"] for r in waiting], "problems": unpublished_fixes(t, waiting) if waiting else [],
-            "held": held,
-            # Held only because the edits are owed their check and nothing runs it: the person can start it.
-            "check_offer": held == FIXES_UNCHECKED,
+            # What a click on Post waits for now, in a line (post_wait): Post is never refused for it, the click
+            # waits its turn (and runs an owed check first).
+            "held": wait["line"] if wait else None,
+            # Held only because the edits are owed their check and nothing runs it: Post checks them first.
+            "check_offer": bool(wait) and wait["code"] == "wait.check",
             "push": push_view(t) if waiting else None,
             "preparing": bool(holding_res(t, "conversation:address-prepare")), "auto": auto}
 
@@ -16056,29 +16066,89 @@ def push_view(t):
             "needs": push_needs(t)}
 
 
-def fixes_unsettled(t, keys):
-    """Why replies to these threads cannot go yet: a fix they describe that is not made, or fixes still being made or
-    checked on the card. None when nothing holds them."""
+FIXES_UNCHECKED = "Your edits haven't been checked yet"
+
+
+def post_wait(t, keys):
+    """What posting the replies to these threads (and pushing what they describe) waits for, or None when it can go
+    now: {code, line, what, behind}: a reason code (lib/flowreasons.json), the line the app and terminal show, and,
+    for work that runs, its running code and its registry entry.
+
+    Only what really conflicts with the post waits, since the post commits the worktree as it is and pushes it, and
+    the replies say what was fixed:
+      a fix a reply describes that is not made yet (wait.fixes; the app makes it on the click),
+      Flow's own round on the comments (it may still decide and fix threads),
+      a check of the fixes that runs (it may still change the code),
+      an edit to the code in progress (code_editing),
+      edits owed their check with nothing checking them (wait.check; the click runs the check first).
+    A chat turn that only answers holds the code in case it edits, and a test pass only reads it: neither changes
+    what gets committed, so neither holds the post. Local files and the registry only: also read inside the service
+    (EngineReads.post_wait), where the card's owner keeps a click on Post waiting until this is None."""
     decided = address_decisions(t.p("address-notes.md"))
     waiting = [k for k in keys if (decided.get(k) or {}).get("decision") == "fix"
                and decided[k].get("status") != "applied"]
     if waiting:
-        return "Waiting for %d fix%s to be made" % (len(waiting), "" if len(waiting) == 1 else "es")
-    build = Task(kind="build")
+        n = len(waiting)
+        return {"code": "wait.fixes", "n": n, "what": None, "behind": None,
+                "line": "Waiting for %s to be made" % ("the fix" if n == 1 else "%d fixes" % n)}
+    build = t if t.kind == "build" else t.sibling("build")
     if not build.state:
         return None
-    if holding_res(build, "conversation:address-round"):
-        return "Waiting for Flow to finish working through the comments"
-    if holding_res(build, "code", "write") or holding_res(build, "conversation:fix-check"):
-        return "Waiting for the fixes to finish their check"
-    # Owed only while the code really changed since the check began (settle_fix_check), and nothing is checking it:
-    # the person starts the check (address_view `check_offer`).
-    if pending_fix_check(build) and settle_fix_check(build):
-        return FIXES_UNCHECKED
+
+    def running(entry, line):
+        what = entry.get("what") or {"code": "running.other"}
+        return {"code": "wait.entry", "what": what, "behind": entry.get("id"),
+                "line": line % reasons_lib().words(what.get("code"))}
+    for entry in holding_res(build, "conversation:address-round"):
+        return running(entry, "Waiting for %s to finish")
+    for entry in holding_res(build, "conversation:fix-check"):
+        return running(entry, "Waiting for %s to finish")
+    for entry in code_editing(build):
+        return running(entry, "Waiting for %s to finish changing the code")
+    # Owed only while the code really changed since the check began, and nothing is checking it. A turn that may edit
+    # begins a check as it starts (begin_fix_check): while it has changed nothing, nothing is owed for the post.
+    pending = pending_fix_check(build)
+    if pending and edits_since_check(build, pending):
+        return {"code": "wait.check", "what": None, "behind": None, "line": FIXES_UNCHECKED}
     return None
 
 
-FIXES_UNCHECKED = "Your edits haven't been checked yet"
+def edits_since_check(t, pending):
+    """Whether the code changed since the check `pending` began (its snapshot), the linked repositories' included;
+    writes nothing (settle_fix_check is the one that drops a check no longer owed). One carried over from a check
+    stopped with findings undecided is owed whatever the code."""
+    if pending.get("carried"):
+        return True
+    try:
+        return code_trees(t) != snapshot_trees(t, pending)
+    except (FlowError, subprocess.CalledProcessError, OSError):
+        return True
+
+
+def code_editing(t):
+    """The other entries changing the card's code now. One that holds the code only in case its turn edits (a turn of
+    a chat or of the discussion that may edit: `code_at`, the code's fingerprint as its turn began, code_turn_began)
+    counts once the code moved from that; any other holder of the code (the build, a check's fixes, a session in a
+    terminal, bringing in the base branch) counts while it holds it."""
+    out, now = [], None
+    for entry in holding_res(t, "code", "write"):
+        at = entry.get("code_at")
+        if at:
+            now = t.diff_hash(fresh=True) if now is None else now
+            if now == at:
+                continue
+        out.append(entry)
+    return out
+
+
+def code_turn_began(t, fingerprint):
+    """Says on this command's entry that its turn, which holds the code in case it edits, began on the code as
+    `fingerprint` (Task.diff_hash) has it: until the code moves from there it is answering, not editing
+    (code_editing)."""
+    try:
+        entry_of(t).update(code_at=fingerprint)
+    except OSError:
+        pass
 
 
 def push_fixes(t, pr):
@@ -16101,6 +16171,26 @@ def push_fixes(t, pr):
                         % (pr["headRefName"], ((r.stderr or r.stdout).strip().splitlines() or ["git push failed"])[-1]))
 
 
+def post_waits_its_turn(t, keys, poll=0.5):
+    """Waits, said once, while work that really conflicts with the post runs (post_wait with an entry behind it); the
+    app's click only starts once none does (the card's owner keeps it waiting), so this covers a post from a terminal
+    and work that started in between. Ctrl+C (or the app's Cancel) ends the wait. Returns what still holds the post
+    and is not running (a fix not made, edits owed their check), or None."""
+    said = None
+    while True:
+        wait = post_wait(t, keys)
+        if not wait or not wait.get("behind"):
+            if said:
+                emit(t, "waiting", what="", state="done", waited=int(time.time() - said))
+            return wait
+        if said is None:
+            said = time.time()
+            print("%s. Press Ctrl+C to cancel." % wait["line"], file=sys.stderr, flush=True)
+            emit(t, "waiting", what=(wait.get("what") or {}).get("code") or "running.other", state="started",
+                 reason=reasons_lib().public("wait.entry", {"what": (wait.get("what") or {}).get("code")}))
+        time.sleep(poll)
+
+
 def confirmed_replies(t, args):
     """`flow replies --only-file F --json`: posts exactly the replies the person confirmed in the app ([{key, text}],
     the texts they were shown), after the same checks `flow replies` makes: each is still the saved draft, its thread
@@ -16120,10 +16210,10 @@ def confirmed_replies(t, args):
         if (a.get("text") or "").strip() != r["text"].strip():
             raise FlowError("the reply to %s changed since you read it; read it again before posting" % a["key"])
     todo = [drafts[a["key"]] for a in asked]
-    held = fixes_unsettled(t, [r["key"] for r in todo])
+    held = post_waits_its_turn(t, [r["key"] for r in todo])
     if held:
         raise FlowError("Not posting: %s. A reply that describes a fix goes once the fix is in what gets pushed."
-                        % held)
+                        % held["line"])
     with contextlib.redirect_stdout(sys.stderr):
         pr = open_pr(t)
         if args.push:
@@ -24928,6 +25018,11 @@ class EngineReads:
         with reading():
             return address_saved_view(Task.at(folder))
 
+    def post_wait(self, folder, keys):
+        """What a post of the replies to `keys` waits for now (post_wait), or None."""
+        with reading():
+            return post_wait(Task.at(folder), list(keys))
+
 
 @contextlib.contextmanager
 def reading():
@@ -31862,6 +31957,8 @@ def main():
     p.add_argument("--clipboard", action="store_true", help="copy each reply to the clipboard instead, one at a time")
     p.add_argument("--only-file", help=argparse.SUPPRESS)
     p.add_argument("--push", action="store_true", help=argparse.SUPPRESS)
+    # What a post waits for now (post_wait), as JSON: the service's read when it cannot read it itself.
+    p.add_argument("--waits", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
     sub.add_parser("before", help="see the existing behaviour this change alters on the app as it was before it (the "
                                   "base branch), in this card's slot, so the evidence shows Before beside After; the "

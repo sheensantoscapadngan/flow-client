@@ -96,6 +96,9 @@ const WORDS: Record<string, (f: Fields) => string> = {
   'wait.walkthrough': waits('starts'),
   'wait.merge_check': waits('starts'),
   'wait.entry': waits('starts'),
+  // A post's own waits (lib/flowintent.py post.replies): the step its click does first, then the post.
+  'wait.fixes': (f) => `Making the ${Number(f.n) > 1 ? `${Number(f.n)} fixes` : 'fix'} first, then posting.`,
+  'wait.check': () => 'Checking your edits, then posting.',
   'not_needed.test_ran': () => 'Not needed any more: the test pass already ran it.',
   'not_needed.not_waiting': () => 'Not needed any more: the test no longer waits on you.',
   'not_needed.fixed_already': () => 'Not needed any more: it was already fixed.',
@@ -113,6 +116,7 @@ const WORDS: Record<string, (f: Fields) => string> = {
   'failed.too_many': () => 'Too many requests are already waiting on this card.',
   'failed.nothing_to_undo': () => 'There is nothing to undo.',
   'failed.nothing_to_check': () => 'No code changed, so there is nothing to check.',
+  'failed.check_unsettled': () => 'The check of your edits didn’t come back clean, so nothing was posted. See what it found in the chat, then post again.',
   'failed.unknown_kind': () => 'This copy of Flow doesn’t know that action. Update Flow, then try again.',
   'failed.bad_request': () => UNKNOWN_REASON,
   'failed.cancelled': () => 'Cancelled.',
@@ -158,11 +162,16 @@ export function reasonLine(r: Reason | string | null | undefined): string {
 
 /** A saved request's line from its `waits` ({res, what, eta_s}): "Saved: starts when the review's test pass finishes
  * (about 6 min)." */
-export function waitLine(w: { res?: string; what?: unknown; eta_s?: unknown } | null | undefined): string {
+export function waitLine(w: { res?: string; what?: unknown; eta_s?: unknown; n?: unknown } | null | undefined, verb?: string): string {
   const res = String(w?.res ?? '').split(':')[0]
   const code = `wait.${res.replace(/-/g, '_')}`
-  return (WORDS[code] ?? WORDS['wait.entry'])({ what: w?.what, eta_s: w?.eta_s, res })
+  // A request that is not a start says its own verb ("posts when Flow's reply finishes").
+  const words = verb && WAITS_FOR.has(code) ? waits(verb) : WORDS[code] ?? WORDS['wait.entry']
+  return words({ what: w?.what, eta_s: w?.eta_s, res, n: w?.n })
 }
+
+/** The waits that name what runs ahead (waits()): a request's own verb may replace theirs. */
+const WAITS_FOR = new Set(['wait.code', 'wait.app', 'wait.browser', 'wait.profile', 'wait.post', 'wait.walkthrough', 'wait.merge_check', 'wait.entry'])
 
 /** A running entry's line ("Writing up the review"), from its `what`. */
 export const entryLine = (e: { what?: unknown } | null | undefined): string =>

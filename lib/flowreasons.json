@@ -52,6 +52,8 @@
   "wait.walkthrough": {"fields": ["what", "eta_s"], "terminal": "Waiting for {what} to finish{eta}. Press Ctrl+C to cancel."},
   "wait.merge_check": {"fields": ["what", "eta_s"], "terminal": "Waiting for {what} to finish{eta}. Press Ctrl+C to cancel."},
   "wait.entry": {"fields": ["what", "eta_s"], "terminal": "Waiting for {what} to finish first{eta}. Press Ctrl+C to cancel."},
+  "wait.fixes": {"fields": ["n"], "terminal": "Waiting for the fixes the replies describe to be made. Press Ctrl+C to cancel."},
+  "wait.check": {"fields": [], "terminal": "Checking your edits first, then posting. Press Ctrl+C to cancel."},
 
   "not_needed.test_ran": {"fields": ["scenario"], "terminal": "Not needed any more: the test pass already ran it."},
   "not_needed.not_waiting": {"fields": [], "terminal": "Not needed any more: the test no longer waits on you."},
@@ -71,6 +73,7 @@
   "failed.too_many": {"fields": ["of"], "terminal": "Too many are already waiting on this card."},
   "failed.nothing_to_undo": {"fields": [], "terminal": "There is nothing to undo."},
   "failed.nothing_to_check": {"fields": [], "terminal": "No code changed, so there is nothing to check."},
+  "failed.check_unsettled": {"fields": [], "terminal": "The check of your edits didn't come back clean, so nothing was posted. See what it found in the chat, then post again."},
   "failed.unknown_kind": {"fields": [], "terminal": "Flow doesn't know that action."},
   "failed.bad_request": {"fields": [], "terminal": "Flow couldn't read that request."},
   "failed.cancelled": {"fields": [], "terminal": "Cancelled."},

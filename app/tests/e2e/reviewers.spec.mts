@@ -153,9 +153,9 @@ test.describe('reviewers waiting', () => {
   test('the fixes are made together, then Post shows exactly what goes to GitHub and sends it only on confirm', async () => {
     const summary = page.getByTestId('reviewers-summary')
     await expect(summary.getByTestId('decided')).toHaveCount(3)
-    // The replies describe a fix not made yet: posting waits, and says why.
-    await expect(summary.getByTestId('post-replies')).toBeDisabled()
-    await expect(summary.getByTestId('post-held')).toHaveText('Make the fix first: its reply describes it.')
+    // The replies describe a fix not made yet: Post is never disabled for it, and says its click makes the fix first.
+    await expect(summary.getByTestId('post-replies')).toBeEnabled()
+    await expect(summary.getByTestId('post-held')).toHaveText('Posting makes the fix first: its reply describes it.')
     await expect(summary.getByTestId('make-fixes')).toHaveText('Make the fix')
     await summary.getByTestId('make-fixes').click()
     await expect(summary.getByTestId('what-changed')).toContainText("The CSV export writes each date in the viewer's timezone, as the report page shows it.")

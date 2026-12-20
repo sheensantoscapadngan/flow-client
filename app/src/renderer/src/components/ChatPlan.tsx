@@ -20,7 +20,7 @@ import { ask } from '../ask'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { ChatDone, sendTurn } from './Chat'
-import { isChatSession } from '../../../shared/chats'
+import { showsDone } from '../../../shared/chats'
 import { recordChange, type ChangeRecorded } from './ChangeWhatItDoes'
 import { waitingWords, type BaseUpdate } from '../../../shared/base'
 import { Confirm } from '../ui/confirm'
@@ -84,11 +84,10 @@ export function ChatTools({ task, s, session, edits, onChanged }: { task: string
   const waiting = s.pr_additions ?? []
   const proposal = useProposing(task)
   const change = canChangePlan(s) && !proposal
-  // Done discussing on a chat that may edit, whatever the card is doing (testing, in review): Claude names it whenever
-  // the discussion is done (bin/flow app_session_line), so it is never missing when the chat says to click it. An
-  // engine without chats keeps it on the discussion while the change is tested.
-  const done = isChatSession(session) ? edits !== false && Boolean(s.plan?.approved) && !s.replan?.open && s.phase !== 'finished'
-    : session === 'discuss' && ['ready_to_test', 'discussing', 'needs_you'].includes(s.phase ?? '')
+  // Done discussing on a chat that may edit, whatever the card is doing (testing, in review, its PR open): Claude names
+  // it whenever the discussion is done (bin/flow app_session_line), so it is never missing when the chat says to click
+  // it (shared/chats.ts showsDone).
+  const done = showsDone(s, session, edits)
   if (!waiting.length && !change && !done && !error) return null
   const reopen = async () => {
     setOpening(true)

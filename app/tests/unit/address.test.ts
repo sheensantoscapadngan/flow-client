@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  autoLine, commentsNeed, decidedLine, decisionsFor, handledByFlow, handledLine, fixesToMake, fixMessage, groupsOf, postHeld, postList, reviewersChip, reviewersLine, toAddress, toPosted, whereOf
+  autoLine, commentsNeed, decidedLine, decisionsFor, handledByFlow, handledLine, fixesToMake, fixMessage, groupsOf, postList, postNote, reviewersChip, reviewersLine, toAddress, toPosted, whereOf
 } from '../../src/shared/address'
 import { mineFor, toInbox } from '../../src/shared/inbox'
 
@@ -55,18 +55,29 @@ describe('Reviewers said', () => {
     expect(reviewersLine(toAddress(raw([thread(1), thread(2)])))).toBe('2 comments from lead and sam')
   })
 
-  it('holds posting until the fixes the replies describe are made', () => {
+  it('never refuses Post: says what a click does first or waits for', () => {
     const fix = { decision: { decision: 'fix', status: 'decided', note: null }, reply: 'Done.' }
     let v = toAddress(raw([thread(1, fix), thread(2, { decision: { decision: 'reply', status: null }, reply: 'Kept.' })], { waiting: ['PRRT_1-100', 'PRRT_2-200'] }))
     expect(fixesToMake(v).map((t) => t.key)).toEqual(['PRRT_1-100'])
-    expect(postHeld(v, 0)).toBe('Make the fix first: its reply describes it')
-    expect(postHeld(v, 2)).toBe('Waiting for the 2 fixes to finish')
-    v = toAddress(raw([thread(1, { ...fix, decision: { decision: 'fix', status: 'applied' } })], { waiting: ['PRRT_1-100'], held: 'Waiting for the fixes to finish their check' }))
-    expect(postHeld(v, 0)).toBe('Waiting for the fixes to finish their check')
+    expect(postNote(v, 0)).toBe('Posting makes the fix first: its reply describes it')
+    expect(postNote(v, 2)).toBe('Posts once the 2 fixes are made')
+    // What the engine says runs is named as it said it (bin/flow post_wait).
+    v = toAddress(raw([thread(1, { ...fix, decision: { decision: 'fix', status: 'applied' } })],
+      { waiting: ['PRRT_1-100'], held: 'Waiting for Flow’s reply to finish changing the code' }))
+    expect(v.checkOffer).toBe(false)
+    expect(postNote(v, 0)).toBe('Waiting for Flow’s reply to finish changing the code: posting waits for it')
     v = toAddress(raw([thread(1, { ...fix, decision: { decision: 'fix', status: 'applied' } }), thread(2)], { waiting: ['PRRT_1-100', 'PRRT_2-200'] }))
-    expect(postHeld(v, 0)).toBeNull()
+    expect(postNote(v, 0)).toBeNull()
     // Exactly the drafts shown: a thread with no draft is not posted.
     expect(postList(v).map((p) => [p.key, p.text])).toEqual([['PRRT_1-100', 'Done.']])
+  })
+
+  it('reads edits owed their check, which Post checks first', () => {
+    const applied = { decision: { decision: 'fix', status: 'applied', note: null }, reply: 'Done.' }
+    const v = toAddress(raw([thread(1, applied)], { waiting: ['PRRT_1-100'], held: 'Your edits haven\'t been checked yet', check_offer: true }))
+    expect(v.checkOffer).toBe(true)
+    expect(postNote(v, 0)).toBe('Your edits haven’t been checked yet: posting checks them first')
+    expect(toAddress(raw([thread(1, applied)], { check_offer: 'yes' })).checkOffer).toBe(false)
   })
 
   it('tells the discussion each reviewer\'s words and the agreed change, and not to push or post', () => {

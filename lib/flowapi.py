@@ -4875,6 +4875,16 @@ class Api:
         stages = self.task_state(self.task_dir(name)).get("stages") or {}
         return (stages.get("pr") or {}).get("status") == "done"
 
+    def post_waits(self, name, args):
+        """What a saved Post of replies waits for now (bin/flow post_wait: {code, line, what, behind, n?}), or None:
+        read inside the service, else with `flow replies --waits`. Read fresh each time: it follows what runs."""
+        keys = [r.get("key") for r in args.get("replies") or [] if isinstance(r, dict) and r.get("key")]
+        folder = self.address_folder(name, self.task_dir(name))
+        if not keys or folder is None:
+            return None
+        command = lambda: self.address_run(name, ["replies", "--waits"]).get("wait")  # noqa: E731
+        return self.engine_read(name, lambda: self.engine.post_wait(folder, keys), command)
+
     def replies_moot(self, name, args):
         """Why a saved Post of replies is no longer needed, as (code, fields), or None: every reply it would post is on
         its thread already (the address task's `posted`)."""

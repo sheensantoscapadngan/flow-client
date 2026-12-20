@@ -24,6 +24,8 @@ export type IntentPhase = 'pending' | 'saved' | 'started' | 'running' | 'done' |
 /** What a saved request waits for: the resource, the entry it waits behind, what that is, and roughly how long. */
 export interface Waits {
   res?: string
+  /** How many (a post waiting for its fixes to be made). */
+  n?: number | null
   behind?: string | null
   what?: { code?: string } | string | null
   eta_s?: number | null
@@ -159,8 +161,13 @@ export const doingWords = (kind: IntentKind | string): string => `${DOING[kind a
 
 /** A saved request's line on the card: what it is, and what it waits for ("Testing it again · Saved: starts when the
  * review's test pass finishes (about 6 min).") */
-export const savedLine = (kind: IntentKind | string, waits: Waits | null | undefined): string =>
-  `${DOING[kind as IntentKind] ?? 'Your request'} · ${waitLine(waits)}`
+export function savedLine(kind: IntentKind | string, waits: Waits | null | undefined): string {
+  // A post waiting on the step its click does first says that step in its own words ("Checking your edits, then
+  // posting."); one waiting behind other work says it posts when that finishes.
+  const res = String(waits?.res ?? '')
+  if (kind.startsWith('post.') && (res === 'check' || res === 'fixes')) return waitLine(waits)
+  return `${DOING[kind as IntentKind] ?? 'Your request'} · ${waitLine(waits, kind.startsWith('post.') ? 'posts' : undefined)}`
+}
 
 /** The card's status with a click's pending entry: the work it starts shows as running on the card at once. */
 export function withPending(s: TaskStatus, kind: IntentKind, id: string): TaskStatus {

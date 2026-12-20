@@ -112,6 +112,13 @@ class FakeApi:
     def pr_is_open(self, name):
         return False
 
+    def post_waits(self, name, args):
+        # What bin/flow post_wait says for the card now (post_held_test sets it).
+        return getattr(self, "post_wait", None)
+
+    def replies_moot(self, name, args):
+        return None
+
 
 def card(name):
     d = TMP / "work" / name
@@ -385,6 +392,60 @@ def cancel_running_test():
     owner.close()
 
 
+def post_held_test():
+    """Post replies and push: taken at once whatever runs; it waits only for what post_wait names (an edit in progress,
+    an owed check that it starts first), says so, and fails plainly when the check leaves the edits owed."""
+    d = card("shop-post")
+    api = FakeApi(TMP / "work")
+    owner = flowowner.Owner(api)
+    args = {"replies": [{"key": "PRRT_1-100", "text": "Done."}], "push": True}
+    # A chat turn answering holds the code in case it edits: post_wait says nothing holds the post.
+    chat = hold(d, {"code": "write", "conversation:chat-c1": "turn"}, "running.chat")
+    try:
+        api.post_wait = None
+        got = owner.intent("shop-post", {"id": "c-post1", "kind": "post.replies", "args": args})
+        check(got["state"] in ("started", "done"), "with a chat turn answering, Post starts at once (%s)" % got["state"])
+        check(wait_for(lambda: owner.card("shop-post").find("c-post1")["state"] == "done"), "and posts")
+        # The turn changes the code: Post is taken, saved, and says what it waits for.
+        api.post_wait = {"code": "wait.entry", "what": {"code": "running.chat"}, "behind": "w-1", "line": "x"}
+        got = owner.intent("shop-post", {"id": "c-post2", "kind": "post.replies", "args": args})
+        check(got["state"] == "saved" and got["reason"]["code"] == "wait.entry"
+              and got["reason"]["fields"].get("what") == "running.chat",
+              "an edit in progress keeps Post waiting, saying it waits for Flow's reply (%s)" % got.get("reason"))
+        api.post_wait = None
+        chat.stdin.close()
+        chat.wait()
+        check(wait_for(lambda: owner.card("shop-post").find("c-post2")["state"] == "done"),
+              "once the turn ends, the saved Post goes by itself")
+    finally:
+        if chat.poll() is None:
+            chat.kill()
+    # Edits owed their check: the check starts first, then Post goes once it settled them.
+    api.post_wait = {"code": "wait.check", "what": None, "behind": None, "line": "x"}
+    got = owner.intent("shop-post", {"id": "c-post3", "kind": "post.replies", "args": args})
+    items = owner.card("shop-post").items
+    checks = [i for i in items if i["kind"] == "check.edits"]
+    check(got["state"] == "saved" and got["reason"]["code"] == "wait.check" and len(checks) == 1
+          and got.get("waits", {}).get("res") == "check",
+          "with edits owed their check, Post starts the check and waits for it (%s)" % got.get("reason"))
+    check(wait_for(lambda: owner.card("shop-post").find("c-post3")["state"] == "failed")
+          and owner.card("shop-post").find("c-post3")["reason"]["code"] == "failed.check_unsettled",
+          "a check that leaves the edits owed fails the post, saying why, never waiting for ever")
+    api.post_wait = {"code": "wait.check", "what": None, "behind": None, "line": "x"}
+    blocker = hold(d, {"code": "read"}, "running.fixes.check")
+    try:
+        owner.intent("shop-post", {"id": "c-post4", "kind": "post.replies", "args": args})
+        api.post_wait = None
+        blocker.stdin.close()
+        blocker.wait()
+        check(wait_for(lambda: owner.card("shop-post").find("c-post4")["state"] == "done"),
+              "once the check settled the edits, the post goes by itself")
+    finally:
+        if blocker.poll() is None:
+            blocker.kill()
+    owner.close()
+
+
 def kinds_test():
     check(set(flowintent.KINDS) >= {"decide", "address.decide", "step.mark", "go_ahead", "test.again", "fix.make",
                                     "post.replies", "chat.send", "replay.start", "start.test", "start.review"},
@@ -399,7 +460,7 @@ def kinds_test():
 
 try:
     for suite in (serial_test, start_test, saved_test, cancel_moot_test, restart_test, order_test, moot_reasons_test,
-                  failed_reason_test, cancel_running_test, kinds_test):
+                  failed_reason_test, cancel_running_test, post_held_test, kinds_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

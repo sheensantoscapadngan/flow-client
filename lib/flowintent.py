@@ -64,11 +64,13 @@ class Kind:
     """One kind of intent. `route` is (method, path) of the route that carries it out; `wants(args)` what it holds
     (None: records only); `path_args` the args that go into the path, not the body; `target(args)` what makes two
     of its intents the same request (merged, not queued twice); `revalidate(api, name, args)` a reason code when it
-    is no longer needed; `card` False for the machine's own actions."""
+    is no longer needed; `card` False for the machine's own actions; `held(api, name, args, intent, items)` what it
+    waits for besides its resources (Held), or None."""
 
     def __init__(self, name, route, wants=None, path_args=(), target=None, merge=None, revalidate=None,
-                 card=True, check=None, body=None, run=None, slow=False):
+                 card=True, check=None, body=None, run=None, slow=False, held=None):
         self.name = name
+        self._held = held
         # The Api method that carries it out instead of its route ((name, args) -> result), and whether that takes
         # long enough (a post to GitHub) to be called in the background.
         self.run = run
@@ -110,6 +112,10 @@ class Kind:
 
     def revalidate(self, api, name, args):
         return self._revalidate(api, name, args) if self._revalidate else None
+
+    def held(self, api, name, args, intent, items):
+        """What it waits for now besides its resources (Held), or None when only they decide."""
+        return self._held(api, name, args, intent, items) if self._held else None
 
     def request(self, card, args):
         """(method, path, body) of the route that carries it out."""
@@ -175,6 +181,48 @@ def _pr_open(api, name, args):
     except Exception:  # noqa: BLE001
         return None
     return None
+
+
+class Held:
+    """What a request waits for that is not one of its resources: `waits` ({res, behind, what}, as a resource wait
+    says it) while it waits; `first` (kind, args), a request of the person's to start before it, the step its click
+    does first (an owed check before a post); `fail` a reason code when it can no longer go."""
+
+    def __init__(self, waits=None, first=None, fail=None):
+        self.waits = waits
+        self.first = first
+        self.fail = fail
+
+
+# The requests that check the edits (Done discussing, on the discussion or on a chat).
+CHECKS = ("check.edits", "chat.card_done")
+
+
+def _post_held(api, name, args, intent, items):
+    """What a Post of replies waits for besides GitHub (bin/flow post_wait): an edit to the code in progress, a check
+    of the fixes or Flow's round on the comments running, a fix the replies describe not made yet; never a chat turn
+    that only answers, nor a test pass. Edits owed their check: the check is started first (the one Done discussing
+    runs), and the post goes once it settled them; if it ended and they are still owed, the post fails, said where
+    it was clicked."""
+    try:
+        w = api.post_waits(name, args)
+    except Exception:  # noqa: BLE001 - not readable now: the post's own command checks again, and waits there
+        return None
+    if not w:
+        return None
+    code = w.get("code")
+    if code == "wait.entry":
+        return Held(waits={"res": "entry", "behind": w.get("behind"), "what": w.get("what") or {}})
+    if code == "wait.fixes":
+        return Held(waits={"res": "fixes", "behind": None, "what": None, "n": w.get("n")})
+    if code != "wait.check":
+        return None
+    waits = {"res": "check", "behind": None, "what": {"code": "running.fixes.check"}}
+    if any(i.get("kind") in CHECKS and i.get("state") in OPEN for i in items):
+        return Held(waits=waits)
+    if intent.get("checked"):
+        return Held(fail="failed.check_unsettled")
+    return Held(waits=waits, first=("check.edits", {}))
 
 
 KINDS = {}
@@ -251,7 +299,7 @@ kind("fix.make", ("POST", "/api/tasks/{card}/fix"), wants={"code": "write", "con
          list(saved.get("keys") or ([saved["key"]] if saved.get("key") else [])) +
          list(new.get("keys") or ([new["key"]] if new.get("key") else []))))))
 kind("post.replies", ("POST", "/api/tasks/{card}/address/post"), wants={"post": "x"}, target=lambda a: "replies",
-     merge=lambda saved, new: new, slow=True, revalidate=_posted_already)
+     merge=lambda saved, new: new, slow=True, revalidate=_posted_already, held=_post_held)
 kind("post.comments", ("POST", "/api/tasks/{card}/comments/post"), wants={"post": "x"},
      target=lambda a: "comments", merge=lambda saved, new: new, slow=True)
 kind("address.redraft", ("POST", "/api/tasks/{card}/address/threads/{key}/redraft"), path_args=("key",),

@@ -88,8 +88,12 @@ export interface AddressView {
   waiting: string[]
   /** Why those replies cannot be seen to match GitHub yet (not committed, not pushed). */
   problems: string[]
-  /** What holds the replies back: a fix not made yet, or fixes still being checked. */
+  /** What a post of the replies waits for now, in the engine's line (bin/flow post_wait): a fix not made yet, an edit
+   * to the code in progress, a check of the fixes running, or edits owed their check. Never a reason to refuse Post:
+   * the click is taken and waits its turn (postNote). */
   held: string | null
+  /** The only thing holding the post is edits owed their check, and nothing checks them: Post runs that check first. */
+  checkOffer: boolean
   push: PushView | null
   /** Claude is still reading threads that have no proposal yet. */
   preparing: boolean
@@ -171,6 +175,7 @@ export function toAddress(raw: unknown): AddressView {
     waiting: Array.isArray(r.waiting) ? r.waiting.filter((k): k is string => typeof k === 'string') : [],
     problems: Array.isArray(r.problems) ? r.problems.filter((k): k is string => typeof k === 'string') : [],
     held: str(r.held) || null,
+    checkOffer: r.check_offer === true,
     push: push ? {
       files: Array.isArray(push.files) ? push.files.filter((f): f is string => typeof f === 'string') : [],
       commits: typeof push.commits === 'number' ? push.commits : null,
@@ -318,12 +323,15 @@ export function postList(v: AddressView): { key: string; text: string; thread: R
     .map((t) => ({ key: t.key, text: t.reply!, thread: t }))
 }
 
-/** Why "Post n replies and push" waits, in a line; null when it can go. */
-export function postHeld(v: AddressView, fixing: number): string | null {
-  if (fixing) return `Waiting for the ${fixing === 1 ? 'fix' : `${fixing} fixes`} to finish`
+/** What a click on "Post n replies and push" does first or waits for, in a line beside it; null when it posts at once.
+ * Never a reason to disable it: the click is taken at once and waits its turn only for what really conflicts with
+ * committing and pushing (lib/flowintent.py post.replies), saying so where it was clicked, with Cancel. */
+export function postNote(v: AddressView, fixing: number): string | null {
+  if (fixing) return `Posts once the ${fixing === 1 ? 'fix is' : `${fixing} fixes are`} made`
   const unmade = fixCount(fixesToMake(v))
-  if (unmade) return `Make the ${unmade === 1 ? 'fix' : `${unmade} fixes`} first: ${unmade === 1 ? 'its reply describes it' : 'their replies describe them'}`
-  return v.held
+  if (unmade) return `Posting makes the ${unmade === 1 ? 'fix' : `${unmade} fixes`} first: ${unmade === 1 ? 'its reply describes it' : 'their replies describe them'}`
+  if (v.checkOffer) return 'Your edits haven’t been checked yet: posting checks them first'
+  return v.held ? `${v.held}: posting waits for it` : null
 }
 
 /** The Build board's word for a card whose PR has reviewers waiting on its author. */

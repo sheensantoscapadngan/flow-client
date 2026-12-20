@@ -159,10 +159,11 @@ function RepairEnd({ task, onEnded, card }: { task: string; onEnded: () => void;
         </Button>
       )}
       {!stage.ended && (
-        <Button variant="outline" size="sm" loading={snap.finishing} disabled={busy} data-testid="repair-done"
+        // Never refused while Flow answers (as a chat's Done discussing): it says it goes once the reply ends.
+        <Button variant="outline" size="sm" loading={snap.finishing && !snap.after} data-testid="repair-done" data-phase={snap.after ? 'saved' : undefined}
           title={card ? 'End this conversation; the card stays where it stopped' : 'Check this machine again'}
-          onClick={() => void endRepair(task, onEnded)}>
-          Done
+          onClick={() => !snap.finishing && void endRepair(task, onEnded)}>
+          {snap.after ? 'Done: goes when Flow’s reply ends' : 'Done'}
         </Button>
       )}
       {tryAgain && (

@@ -76,6 +76,20 @@ const obj = (v: unknown): Raw | null => (v && typeof v === 'object' && !Array.is
 /** The session a card's extra chat is addressed by, beside plan, discuss and thread:<key>. */
 export const chatSession = (id: string) => `chat:${id}`
 export const isChatSession = (session: string) => session.startsWith('chat:')
+/**
+ * Whether a chat's tools show Done discussing (Chat.tsx ChatDone): on every chat that may edit the code, at every stage
+ * a chat may edit in, a finished card's included (its PR open: bin/flow chat_powers gives its chats edit powers once the
+ * plan is approved, whatever the phase). The chat names that button whenever the person is done
+ * (bin/flow app_session_line), and Post replies and push waits on the check it runs: it is never missing then
+ * (tests/buttons_test.py). `edits`: the chat has edited the code (false: it never may).
+ */
+export function showsDone(s: { phase?: string | null; plan?: { approved?: boolean | null } | null; replan?: { open?: boolean | null } | null },
+  session: string, edits?: boolean | null): boolean {
+  if (isChatSession(session)) return edits !== false && Boolean(s.plan?.approved) && !s.replan?.open
+  // An engine without chats keeps it on the discussion while the change is tested.
+  return session === 'discuss' && ['ready_to_test', 'discussing', 'needs_you'].includes(s.phase ?? '')
+}
+
 /** The box with no chat yet has a session of its own in the app only: nothing is read from or sent to it. */
 export const DRAFT_SESSION = chatSession(DRAFT_CHAT)
 

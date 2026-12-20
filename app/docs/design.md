@@ -3427,8 +3427,19 @@ thread you decided or took back is yours (bin/flow `address_decide_flow`), never
 - **Answered on GitHub.** A thread you decided and then answered on GitHub yourself (its last comment yours, newer
   than the one you decided on) leaves the threads and is listed in `answered` with `by: "github"` (Flow's own posts
   carry `by: "flow"`), from the same read (bin/flow `address_answered_elsewhere`).
-- **Held only for a check.** When the replies wait only because edits are owed their check and nothing runs it, the
-  view's `held` says "Your edits haven't been checked yet" and `check_offer` is true, so the person can start it.
+- **Post is never refused.** "Post n replies and push" is always clickable while there is something to post. The
+  click is a `post.replies` intent the card's owner takes at once and keeps waiting only for what really conflicts
+  with committing the worktree and pushing it (bin/flow `post_wait`, lib/flowintent.py `_post_held`): a fix a reply
+  describes that is not made yet (the click makes it first), Flow's own round on the comments, a check of the fixes
+  that runs, or an edit to the code in progress (`code_editing`: a chat or discussion turn that may edit counts only
+  once the code moved from where its turn began, `code_at`; the build and other holders of the code count while they
+  hold it). A chat turn that only answers, and a test pass, hold nothing of it. While it waits it says so where it was
+  clicked, with Cancel ("Posting · Saved: posts when Flow's reply finishes."). The view's `held` names what it waits
+  for, in a line.
+- **An owed check runs on the click.** When edits are owed their check and nothing runs it (`check_offer`), the click
+  starts that check (the one Done discussing runs) and says "Checking your edits, then posting."; the post goes once
+  the check settled them, and fails with `failed.check_unsettled`, said where it was clicked, when the check leaves
+  them owed. Done discussing shows on every chat that may edit, a finished card's too (shared/chats.ts `showsDone`).
 - **The inbox agrees.** Each fresh read of the threads, and each Post, settles the inbox's count of that PR's comments
   at once (lib/flowinbox.py `Inbox.settle`: it drops what the read no longer finds waiting, never adds, and changes
   nothing when the inbox read GitHub after the read began).

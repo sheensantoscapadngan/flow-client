@@ -8,9 +8,9 @@
 // anything. When nothing needs the person, the section is gone and the Next panel says what Flow handled in a quiet
 // line, which opens them read-only (FlowHandledSheet). Every click is a request shown at once (intent.ts).
 import { ChevronRight, ExternalLink } from 'lucide-react'
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import {
-  autoLine, commentsNeed, decided, decidedLine, decisionsFor, fixCount, fixesToMake, fixMessage, groupsOf, handledLine, postHeld, postList, replyMissing,
+  autoLine, commentsNeed, decided, decidedLine, decisionsFor, fixCount, fixesToMake, fixMessage, groupsOf, handledLine, postList, postNote, replyMissing,
   reviewersLine, threadsOf, toPosted, whereOf, type AddressAction, type AddressView, type CommentsNeed, type ReviewThread, type ThreadGroup
 } from '../../../../shared/address'
 import { threadDecided, threadUndone } from '../../../../shared/address-overlay'
@@ -18,9 +18,9 @@ import { couldnt } from '../../../../shared/errors'
 import { toWorking, type Working } from '../../../../shared/progress'
 import type { TaskStatus } from '../../../../shared/types'
 import { flow } from '../../api'
-import { useIntent } from '../../intent'
+import { cancelRequest, intentsOf, useIntent, type IntentView } from '../../intent'
 import { useResource } from '../../resource'
-import { address, readAddressFresh } from '../../resources'
+import { address, readAddressFresh, taskStatus } from '../../resources'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { useEscape } from '../../ui/escape'
@@ -99,11 +99,44 @@ function useUndo(task: string, after?: () => void) {
   return { undo, undoing }
 }
 
-/** Post n replies and push, as a request on the card: what goes up is the post's own answer. */
+/**
+ * Post n replies and push, as a request on the card: never refused, whatever runs. The card's owner starts it at once,
+ * or keeps it waiting for what really conflicts with committing and pushing (an edit in progress, a check of the
+ * fixes, a fix its reply describes), running an owed check of the edits first (lib/flowintent.py post.replies).
+ * `request` is the click while it waits (its line says for what, with Cancel) or fails; what goes up is the post's own
+ * answer when it went at once, and the comments are read again once a post that waited has ended.
+ */
 function usePost(task: string) {
-  const { run } = useIntent(task)
-  return (view: AddressView, onAnswer: (a: { state: string; result?: unknown }) => void) =>
+  const { run, all } = useIntent(task)
+  const request = all.find((v) => v.target === POST && v.kind === 'post.replies' && v.phase !== 'done') ?? null
+  const waited = useRef<string | null>(null)
+  if (request?.phase === 'saved') waited.current = request.id
+  // A post that waited goes on in the background: it is over once neither its saved line nor its work is on the card.
+  const over = useSyncExternalStore((cb) => taskStatus.listen(task, cb), () => {
+    const id = waited.current
+    const st = taskStatus.get(task).value
+    return Boolean(id) && request?.id !== id && !(st?.entries ?? []).some((e) => e.intent === id)
+  })
+  useEffect(() => {
+    if (!over) return
+    waited.current = null
+    refreshInbox()
+    void readAddressFresh(task)
+  }, [over, task])
+  const send = (view: AddressView, onAnswer: (a: { state: string; result?: unknown }) => void) =>
     run('post.replies', { replies: postList(view).map(({ key, text }) => ({ key, text })), push: true }, { target: POST, line: true, onAnswer })
+  return { send, request }
+}
+
+/** A post's click while it waits, where it was clicked: what it waits for or does first, and Cancel. */
+function PostWaiting({ request }: { request: IntentView | null }) {
+  if (request?.phase !== 'saved') return null
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 text-[12px] text-muted" data-testid="post-waiting" role="status">
+      <span className="min-w-0">{request.line}</span>
+      <Button variant="link" size="sm" className="h-auto p-0 text-[12px]" onClick={request.cancel} data-testid="post-waiting-cancel">Cancel</Button>
+    </div>
+  )
 }
 
 export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
@@ -118,7 +151,7 @@ export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
   const [fixW, setFixW] = useState<Working | null>(null)
   const [answered, setAnswered] = useState<{ key: string; url: string | null; text: string; who: string; posting?: boolean }[] | null>(null)
   const { undo, undoing } = useUndo(task, () => setStreak(0))
-  const sendPost = usePost(task)
+  const { send: sendPost, request: postRequest } = usePost(task)
   const inline = useInlineAsk()
 
   // After posting: one closed line, the replies inside (Posting… until they are up).
@@ -203,7 +236,12 @@ export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
           if (l.type === 'flow' && l.event === 'exit' && Number(l.code ?? 0)) failed = String(l.error ?? 'The fixes stopped.')
         }, { message: fixMessage(threads), noNext: true })
         setFixW(null)
-        if (!r.ok || failed) return { ok: false, error: r.error ?? failed ?? undefined }
+        if (!r.ok || failed) {
+          // A post clicked to go once these are made waits for them no more: it is taken back, and the fix's own
+          // failure is said here with Try again.
+          for (const v of intentsOf(task)) if (v.kind === 'post.replies' && v.phase === 'saved') cancelRequest(task, v.id)
+          return { ok: false, error: r.error ?? failed ?? undefined }
+        }
         // Made and checked: their replies can go out with them.
         decideThreads(threads.map((t) => ({ key: t.key, action: 'fix' as const, reply: t.reply ?? '' })), true)
         return { ok: true }
@@ -211,14 +249,16 @@ export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
     })
   }
 
-  // Post: the sheet closes, and the replies read Posting at once; what went up then shows with its link.
+  // Post: the sheet closes, and the replies read Posting at once; what went up then shows with its link. A fix its
+  // reply describes that is not made yet is made first (the post waits for it); one that waits says so here instead.
   const post = () => {
     const list = postList(view)
     const byKey = new Map(view.threads.map((t) => [t.key, t]))
     setNote(null)
+    if (fixesToMake(view).length && !fixing) makeFixes()
     setAnswered(list.map((p) => ({ key: p.key, url: null, text: p.text, who: who(byKey.get(p.key)!), posting: true })))
     sendPost(view, (a) => {
-      if (a.state === 'failed') return setAnswered(null)
+      if (a.state === 'failed' || a.state === 'saved') return setAnswered(null)
       if (a.state !== 'done') return
       const v = toPosted(a.result)
       const done = v.posted.map((p) => ({ key: p.key, url: p.url, text: list.find((x) => x.key === p.key)?.text ?? '', who: who(byKey.get(p.key)!) }))
@@ -262,8 +302,8 @@ export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
           {handled}
         </>) : (
           <Summary view={view} groups={yours} more={pending.length} fixing={fixing ? { n: fixCount(toMake), w: fixW } : null} toMake={fixCount(toMake)} posts={posts.length}
-            held={working ? 'Flow is still working through them. You can post once it ends' : postHeld(view, fixing ? fixCount(toMake) : 0)}
-            onMore={() => setStreak(0)} onFix={makeFixes} handled={handled} onPost={post} missing={missing} />
+            held={working ? 'Flow is still working through them: posting waits for it' : postNote(view, fixing ? fixCount(toMake) : 0)}
+            request={postRequest} onMore={() => setStreak(0)} onFix={makeFixes} handled={handled} onPost={post} missing={missing} />
         )}
       </div>
     </Section>
@@ -550,13 +590,13 @@ export function FlowHandledSheet({ task, onClose }: { task: string; onClose: () 
   const stored = address.get(task).value ?? null
   const { undo, undoing } = useUndo(task)
   const { all } = useIntent(task)
-  const sendPost = usePost(task)
+  const { send: sendPost, request } = usePost(task)
   const [confirm, setConfirm] = useState(false)
   const [note, setNote] = useState<string | null>(null)
   useEscape(onClose)
   const need = commentsNeed(stored)
   const posts = stored ? postList(stored) : []
-  const posting = all.some((v) => v.target === POST && v.phase !== 'failed' && v.phase !== 'done')
+  const posting = request?.phase === 'pending' || request?.phase === 'started'
   const failed = all.filter((v) => v.phase === 'failed' && ADDRESS_KINDS.has(v.kind))
   useEffect(() => {
     if (!need.handled.length) onClose()
@@ -593,10 +633,14 @@ export function FlowHandledSheet({ task, onClose }: { task: string; onClose: () 
           ))}
         </div>
         <div className="flex items-center justify-end gap-2">
-          <span className="flex-1 text-[12px] text-muted">{posting ? `Posting ${plural(posts.length, 'reply', 'replies')}…` : posts.length ? 'Nothing goes to GitHub until you post.' : ''}</span>
+          <span className="flex-1 text-[12px] text-muted">
+            {request?.phase === 'saved' ? <PostWaiting request={request} />
+              : posting ? `Posting ${plural(posts.length, 'reply', 'replies')}…`
+              : posts.length ? <span data-testid="post-held">{postNote(stored, 0) ?? 'Nothing goes to GitHub until you post.'}</span> : ''}
+          </span>
           <Button variant="ghost" onClick={onClose} data-testid="flow-handled-close">Close</Button>
           {posts.length > 0 && (
-            <Button variant="default" disabled={Boolean(postHeld(stored, 0))} title={postHeld(stored, 0) ?? undefined} loading={posting}
+            <Button variant="default" loading={posting}
               onClick={() => !posting && setConfirm(true)} data-testid="post-replies">
               Post {plural(posts.length, 'reply', 'replies')} and push
             </Button>
@@ -616,7 +660,7 @@ function postedNote(v: ReturnType<typeof toPosted>, list: ReturnType<typeof post
 }
 
 /** The batch so far: what was decided, the fixes to make (with their progress), then what changed and Post. */
-function Summary({ view, groups, more, fixing, toMake, posts, held, handled, onMore, onFix, onPost, missing }: {
+function Summary({ view, groups, more, fixing, toMake, posts, held, request, handled, onMore, onFix, onPost, missing }: {
   view: AddressView
   /** The person's own groups (what Flow settled alone is `handled`, folded). */
   groups: ThreadGroup[]
@@ -625,8 +669,10 @@ function Summary({ view, groups, more, fixing, toMake, posts, held, handled, onM
   fixing: { n: number; w: Working | null } | null
   toMake: number
   posts: number
-  /** Why Post waits, in a line; null when it can go. */
+  /** What a click on Post does first or waits for, in a line (postNote); null when it posts at once. Never disables it. */
   held: string | null
+  /** The click on Post while it waits or failed (usePost). */
+  request: IntentView | null
   onMore: () => void
   onFix: () => void
   onPost: () => void
@@ -672,13 +718,14 @@ function Summary({ view, groups, more, fixing, toMake, posts, held, handled, onM
           </Button>
         )}
         {posts > 0 && (
-          <Button size="sm" variant="default" disabled={Boolean(held)} title={held ?? undefined} onClick={() => setConfirm(true)} data-testid="post-replies">
+          <Button size="sm" variant="default" onClick={() => setConfirm(true)} data-testid="post-replies" data-intent="post.replies">
             Post {plural(posts, 'reply', 'replies')} and push
           </Button>
         )}
       </div>
       {fixing?.w && <ProgressLine w={fixing.w} className="max-w-[420px]" />}
-      {posts > 0 && held && <div className="text-[12px] text-muted" data-testid="post-held">{held}.</div>}
+      {request?.phase === 'saved' ? <PostWaiting request={request} />
+        : posts > 0 && held && <div className="text-[12px] text-muted" data-testid="post-held">{held}.</div>}
       {posts === 0 && !more && !toMake && <div className="text-[12px] text-muted">Nothing to post: every thread is skipped.</div>}
       {confirm && <PostSheet view={view} onCancel={() => setConfirm(false)} onPost={() => (setConfirm(false), onPost())} />}
     </div>

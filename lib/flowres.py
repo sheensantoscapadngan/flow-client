@@ -545,6 +545,17 @@ class Claim:
                 self._write()
             return found
 
+    def wait_on(self, waits):
+        """Writes this claim as waiting on `waits` ({res, behind, what}): something its request waits for that is not
+        one of its resources (lib/flowintent.py Kind held, such as a post waiting for an edit in progress). It holds
+        nothing meanwhile and keeps its place in line."""
+        self._open()
+        with _registry([s for s, _ in self._paths()]):
+            changed = self.entry.get("waits") != waits or self.entry.get("holds")
+            self.entry.update(holds={}, waits=waits)
+            if changed or not self._written():
+                self._write()
+
     def _written(self):
         return (_holders_dir(self.card) / ("%s.json" % self._stem())).exists()
 
