@@ -112,7 +112,9 @@ function Explorer({ files, own }: { files: DiffFile[]; own: string | null }) {
   const [selected, setSelected] = useState<string | null>(null)
   const pane = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
-  const jumping = useRef(false)
+  // Where the pane was put to show a file chosen by click or key: its own scroll event, when it comes, is that jump and
+  // never a scroll of the person's (a later scroll anywhere else is theirs at once, however soon it follows).
+  const jumpedTo = useRef<number | null>(null)
 
   const groups = useMemo(() => repoGroups(filter.trim() ? files.filter((f) => matchesFilter(f, filter)) : files), [files, filter])
   const multi = groups.length > 1 || groups.some((g) => g.repo !== null)
@@ -128,15 +130,16 @@ function Explorer({ files, own }: { files: DiffFile[]; own: string | null }) {
   const go = (id: string) => {
     setSelected(id)
     setFolded((s) => (s.has(id) ? new Set([...s].filter((x) => x !== id)) : s))
-    jumping.current = true
     requestAnimationFrame(() => {
       const el = pane.current?.querySelector<HTMLElement>(`[data-file-id="${CSS.escape(id)}"]`)
-      if (el && pane.current) pane.current.scrollTop = el.offsetTop
+      if (el && pane.current) {
+        pane.current.scrollTop = el.offsetTop
+        jumpedTo.current = pane.current.scrollTop
+      }
       const row = list.current?.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(id)}"]`)
       row?.scrollIntoView({ block: 'nearest' })
       // Moving with ↑ and ↓ in the list, focus goes with the file.
       if (row && list.current?.contains(document.activeElement)) row.focus({ preventScroll: true })
-      requestAnimationFrame(() => (jumping.current = false))
     })
   }
   const step = (by: 1 | -1) => {
@@ -169,8 +172,11 @@ function Explorer({ files, own }: { files: DiffFile[]; own: string | null }) {
 
   // The file whose diff is at the top of the pane is the one marked in the list.
   const onScroll = () => {
-    if (jumping.current || !pane.current) return
+    if (!pane.current) return
     const p = pane.current
+    const jump = jumpedTo.current
+    jumpedTo.current = null
+    if (jump !== null && Math.abs(p.scrollTop - jump) < 1) return
     const top = p.scrollTop + 4
     let id: string | null = null
     for (const el of p.querySelectorAll<HTMLElement>('[data-file-id]')) {
