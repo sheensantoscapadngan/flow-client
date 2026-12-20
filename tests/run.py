@@ -1964,7 +1964,7 @@ def read_ahead_test():
     cid = cid["id"] if isinstance(cid, dict) else cid
     # The merge hooks once, as any command installs them: a read ahead never has to.
     e.flow("status", "--json")
-    before = card_print(e, "feature")
+    before = quiet_print(e, "feature")
     check(not e.state("feature").get("fix_check"), "the card owes no check of edits to start with")
     for argv in (["chat", cid, "--turn"], ["discuss", "--turn"]):
         # No message comes (flow home closing, the app never sent): the command ends after reading ahead.
@@ -1983,7 +1983,8 @@ def read_ahead_test():
                        input=json.dumps({"args": ["--message", "rename the total"], "env": {}}) + "\n",
                        capture_output=True, text=True, timeout=FLOW_TIMEOUT_S)
     check(r.returncode == 0 and e.state("feature").get("fix_check") is None,
-          "a prepared turn that only talked began its check of edits and settled it (%s)" % r.stderr[-300:])
+          "a prepared turn that only talked began its check of edits and settled it (%s %r)"
+          % (r.stderr[-1500:], e.state("feature").get("fix_check")))
     r = subprocess.run([FLOW, "chat", cid, "--turn"], cwd=e.repo,
                        env=dict(e.env, FLOW_TURN_AWAIT="1", FAKE_CHAT_EDIT="1"),
                        input=json.dumps({"args": ["--message", "rename the total"], "env": {}}) + "\n",
@@ -15328,7 +15329,8 @@ def owner_status_speed_test():
             print("  cold read %.0f ms; warm reads: median %.1f ms, slowest %.1f ms"
                   % (cold * 1000, took[10] * 1000, took[-1] * 1000))
             check(first.get("task") and s["stale"] is False and took[10] < 0.05,
-                  "a warm read answers from the owner's cache in under 50 ms (median %.1f ms)" % (took[10] * 1000))
+                  "a warm read answers from the owner's cache in under 50 ms (median %.1f ms; stale %r, task %r)"
+                  % (took[10] * 1000, s.get("stale"), bool(first.get("task"))))
             check(comparable(dict(s, stale=None, rev=None)) == comparable(dict(first, stale=None, rev=None)),
                   "the warm read is the status built cold")
             q = api.owner.subscribe(["ABC-123"])
