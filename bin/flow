@@ -2558,8 +2558,9 @@ def build_test_due(t):
 
 def approved(t):
     """Whether the build goes on under the approved plan (plan_approval): plan.md as approved or accepted into that
-    approval since, or changed after the change was built on it. Not while it is open to change (`flow plan
-    --reopen`), and not when it changed before anything was built on it: the build waits until it is approved."""
+    approval since, changed after the change was built on it, or settled by the work on a change past Planning that
+    was never approved. Not while it is open to change (`flow plan --reopen`), and not when it changed before anything
+    was built on it: the build waits until it is approved."""
     return plan_approval(t) is not None
 
 
@@ -2567,11 +2568,15 @@ def plan_approval(t):
     """How plan.md stands against its approval (design.md section 25): "approved" (the version approved, or one
     accepted into that approval since: accept_plan_edit), "amended" (changed since, on a change already built on the
     approved plan: the card keeps its stage and what is built, and the plan_changed stop offers approving the change),
-    or None: not approved yet, open to change, or changed before anything was built on it (approving it again is what
-    starts the build, so a plan rewritten before or instead of a build is never built unapproved)."""
+    "settled" (never approved, on a change already past Planning: built, or discussed with its code on the branch; the
+    stage never goes back, so the work settled the plan and nothing asks to approve it), or None: not approved yet,
+    open to change, or changed before anything was built on it (approving it again is what starts the build, so a plan
+    rewritten before or instead of a build is never built unapproved)."""
     st = ((t.state or {}).get("stages") or {}).get("approve") or {}
-    if st.get("status") != "done" or replanning(t):
+    if replanning(t):
         return None
+    if st.get("status") != "done":
+        return "settled" if t.kind == "build" and built_ever(t) else None
     now_hash = t.plan_hash()
     if now_hash == st.get("plan") or now_hash in accepted_plans(st):
         return "approved"
@@ -2605,7 +2610,7 @@ def build_plan(t):
     """The plan hash the build's stages are keyed on (current_inputs, the loop's rounds, confirmations): the approved
     plan's while plan.md is a version accepted into that approval or changed after the build (plan_approval), so a
     later edit of the plan's text never makes what is built, reviewed or tested stale; plan.md's own otherwise."""
-    if t.kind == "build" and plan_approval(t):
+    if t.kind == "build" and plan_approval(t) in ("approved", "amended"):
         return t.state["stages"]["approve"]["plan"]
     return t.plan_hash()
 
@@ -6020,7 +6025,7 @@ def plan_review_live(t):
     """Whether the last plan review is about the plan as it stands for approving: the plan is not approved as it is
     (plan_approval), and on a change approved once (reopened, or changed after the build) the review ran since that
     approval, so a review from before it never comes back."""
-    if plan_approval(t) == "approved":
+    if plan_approval(t) in ("approved", "settled"):
         return False
     approve = t.state["stages"].get("approve") or {}
     st = t.state["stages"].get("plan-review") or {}

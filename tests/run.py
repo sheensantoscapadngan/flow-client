@@ -10899,6 +10899,57 @@ def stages_forward_test():
                and n != "bg-wait-ceilings"], "and starts no agent")
 
 
+def settled_plan_test():
+    print("== build: a change discussed with its plan never approved never goes back to approving the plan")
+    e = Env("settled")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    # The change is already made on its branch when the card starts: planned as it stands.
+    e.git("checkout", "-qb", "ABC-130")
+    open(e.repo + "/calc.js", "a").write("the shop total, renamed\n")
+    e.commit("rename the shop total")
+    for words in ("the change is already made on this branch: plan it as it stands", "Q1: yes"):
+        subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e.repo, env=e.env, capture_output=True, text=True)
+    # The plan review asks for changes and the person keeps the plan: before anything is built, approving it is next.
+    e.flow("plan", "--done", env={"FAKE_PLAN_REVIEW": "revise"})
+    e.flow("plan-answer", "PLAN-1", "keep", "--text", "The change is already made as it stands")
+    e.flow("revise-plan", env={"FAKE_PLAN_REVIEW": "revise", "FAKE_PLAN_ANSWER": "yes"})
+    status = lambda: json.loads(e.flow("status", "--json"))
+    d = status()
+    check(d["phase"] == "planning" and d["next"]["action"] == "approve" and d["reached"] == {"stage": "planning"},
+          "before it is discussed, the kept plan waits for approval in Planning (%r)"
+          % [d["phase"], d["next"]["action"], d["reached"]])
+    # The person discussed the change as it stands instead, on a card from before its furthest stage was kept: it
+    # reads Discussion from its stages, its plan never approved.
+    folder = os.path.join(e.work, "ABC-130")
+    state = e.state("ABC-130")
+    state["stages"]["discuss"] = {"status": "done", "finished": "2026-12-15T07:20:47"}
+    state.pop("reached", None)
+    json.dump(state, open(os.path.join(folder, "state.json"), "w"))
+    before = open(os.path.join(folder, "state.json")).read()
+    d = status()
+    approve = [x for x in d["stages"] if x["name"] == "approve"]
+    check(d["reached"] == {"stage": "discussion"} and d["phase"] != "planning"
+          and d["next"]["action"] not in ("plan", "approve") and d["plan"]["approved"]
+          and approve and approve[0]["status"] == "done",
+          "discussed, the card is in Discussion and its plan is settled by the work: nothing points back to approving "
+          "it (%r)" % [d["phase"], d["next"], d["plan"]["approved"], approve])
+    check(not [x for x in d["needs_you"] if x["code"] in ("plan_revise", "open_decisions")]
+          and not [i for i in d["open"]["items"] if "approve" in (i.get("blocks") or [])],
+          "and neither the plan review nor anything open waits on approving it (%r)"
+          % ([[x["code"] for x in d["needs_you"]], [i["key"] for i in d["open"]["items"]]],))
+    check(open(os.path.join(folder, "state.json")).read() == before, "a status read writes nothing")
+    # Flow checks the code it never built inside Discussion, with no approval, and the card stays there.
+    e.flow("run")
+    d = status()
+    check(d["reached"] == {"stage": "discussion"} and d["phase"] != "planning"
+          and d["next"]["action"] in ("finish", "discuss", "pr"),
+          "its check runs without approving the plan, and it stays in Discussion with Discussion's next step (%r)"
+          % [d["phase"], d["next"], d["reached"]])
+
+
 def carry_match_test():
     print("== a decided finding is known again under a new key: same place, alike words, each decision once")
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
@@ -15617,7 +15668,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, address_auto_test, address_progress_test, fix_check_owed_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])

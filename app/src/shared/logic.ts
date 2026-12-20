@@ -17,6 +17,7 @@ import { runs } from './running'
 import { asRework, toWorking } from './progress'
 import { cardRecord, recordNeeds } from './record'
 import { boardStops, settingUp } from './unblock'
+import { actStage } from './stages'
 export { runs }
 
 // ------------------------------------------------------------------------------------------------ board
@@ -278,8 +279,8 @@ export function primaryAction(s: TaskStatus): Primary {
   switch (phase) {
     case 'planning': {
       const plan = s.plan
-      // No plan written yet: nothing to approve or send.
-      if (!plan?.exists || !plan.valid) return none
+      // No plan written yet: nothing to approve or send. A built change's plan is never approved again (actStage).
+      if (!plan?.exists || !plan.valid || actStage(s) !== 'planning') return none
       // The approved plan reopened: nothing to approve until it changes; then it is the new plan (design.md section 25).
       if (s.replan?.open && s.next?.action === 'plan') return none
       // A review that stands only on findings the person kept, with a reason, is answered (shared/planreview.ts).
