@@ -117,9 +117,29 @@ const WORDS: Record<string, (f: Fields) => string> = {
   'failed.bad_request': () => UNKNOWN_REASON,
   'failed.cancelled': () => 'Cancelled.',
   'failed.stopped': () => 'Stopped.',
+  // A push the git host refused (bin/flow push_for_pr): why, in the app's words, never git's own.
+  'failed.push_refused': (f) => pushRefused(f),
   'failed.engine': () => UNKNOWN_REASON,
   // The app's own, for a request the main process could not get to Flow (the outbox gave up).
   'failed.offline': () => 'Couldn’t reach Flow. Try again.'
+}
+
+/** Why a push was refused, as the person can act on it: a sign-in to renew (an organization's single sign-on asking
+ * to re-authorize), an account that may not push there, a push turned down, or something else. */
+function pushRefused(f: Fields): string {
+  const github = f.forge === 'github'
+  const host = github ? 'GitHub' : 'The git host'
+  switch (f.why) {
+    case 'signin':
+      return github ? 'GitHub refused the push: sign in to GitHub again for this repository’s organization, then try again.'
+        : 'The git host refused the push: sign in to it again, then try again.'
+    case 'permission':
+      return `${host} refused the push: your account can’t push to this repository. Ask for access, then try again.`
+    case 'rejected':
+      return `${host} turned the push down: the branch there has changes this one doesn’t, or a rule there refused it.`
+    default:
+      return `The branch couldn’t be pushed to ${github ? 'GitHub' : 'its remote'}. Try again; if it keeps failing, push it from a terminal to see why.`
+  }
 }
 
 /** Every code the app has words for (reasons.test.ts checks them against lib/flowreasons.json). */

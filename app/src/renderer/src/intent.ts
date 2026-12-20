@@ -11,12 +11,17 @@
 //   not needed  the overlay goes, and the reason is said once
 //   failed      the overlay goes (the visible rollback), and the reason is said in plain words with Try again: on the
 //               row when the row shows it (`line`), else as a toast
+// Whatever it answered, the card's owner then has the last word: its status lists each request's state (shared/intent.ts
+// ownerSays), and every request the app shows follows it, of every kind alike: one that failed shows failed with its
+// reason, one taken back or ended goes, however it was answered and whichever phase the app had it in. Pressing the
+// same button again while its request is on its way joins that request (one row per request), and every request still
+// on its way can be cancelled (`cancel`): taken back before Flow picks it up, or its work stopped once it has.
 // A kind the app streams (a chat turn, Go ahead, Fix it, Mark done) gives its own streamed call as `via`: the same
 // overlay and the same rollback, its stream showing the rest.
 import { useCallback, useSyncExternalStore } from 'react'
 import type { AddressView } from '../../shared/address'
 import { withRecordedChange } from '../../shared/change'
-import { actionOfKind, caughtUp, doingWords, savedLine, withPending, withSaved, withStopping, withoutIntent, type IntentAnswer, type IntentKind, type IntentPhase, type Waits } from '../../shared/intent'
+import { actionOfKind, caughtUp, doingWords, ownerSays, sameRequest, savedLine, startsWork, withPending, withSaved, withStopping, withoutRequest, type IntentAnswer, type IntentKind, type IntentPhase, type Waits } from '../../shared/intent'
 import { reasonLine, type Reason } from '../../shared/reasons'
 import type { Overlay } from '../../shared/resource'
 import { arrived, runs } from '../../shared/running'
@@ -65,7 +70,7 @@ export interface IntentView {
   waits: Waits | null
   reason: Reason | null
   retry: () => void
-  /** Takes a saved request back. */
+  /** Takes the request back: before Flow picks it up, or by stopping its work once it has. */
   cancel: () => void
   /** Puts the line away (a failure read, a start that never showed). */
   dismiss: () => void
@@ -88,6 +93,8 @@ interface Rec {
   toast: Toast | null
   timer?: ReturnType<typeof setTimeout>
   view?: IntentView
+  /** Cancelled before Flow answered: its answer, once in, takes it back there too. */
+  cancelled?: boolean
 }
 
 // ------------------------------------------------------------------------------------------------ the store
@@ -122,10 +129,13 @@ function lineOf(r: Rec): string | null {
       return doingWords(r.kind)
     case 'saved':
       return savedLine(r.kind, r.waits)
-    case 'failed':
-      // Work that did not start says what did not happen and why: "Couldn't approve the plan: …".
-      return r.reason ? reasonLine(r.reason) : !r.error ? reasonLine('failed.engine')
-        : r.kind.startsWith('start.') || r.kind === 'stop' ? couldnt(actionVerb(actionOfKind(r.kind)), r.error) : plainError(r.error)
+    case 'failed': {
+      // Work that did not start says what did not happen and why: "Couldn't approve the plan: …". Flow's generic
+      // failure on a start names the start ("Couldn't open the pull request."), never "Flow couldn't do that".
+      const start = r.kind.startsWith('start.') || r.kind === 'stop'
+      if (r.reason) return start && r.reason.code === 'failed.engine' ? `${couldnt(actionVerb(actionOfKind(r.kind)), null)} Try again.` : reasonLine(r.reason)
+      return !r.error ? reasonLine('failed.engine') : start ? couldnt(actionVerb(actionOfKind(r.kind)), r.error) : plainError(r.error)
+    }
     case 'not_needed':
       return reasonLine(r.reason)
     case 'late':
@@ -138,7 +148,8 @@ function lineOf(r: Rec): string | null {
 function snapshot(card: string): IntentView[] {
   let s = snapshots.get(card)
   if (!s) {
-    const list = recs.get(card)
+    // A request whose work shows on the card says nothing of its own (the card says how it goes).
+    const list = recs.get(card)?.filter((r) => r.phase !== 'running')
     s = list?.length ? list.map(viewOf) : EMPTY
     snapshots.set(card, s)
   }
@@ -217,8 +228,15 @@ function watch(card: string) {
 
 function settleOn(r: Rec, s: TaskStatus | undefined) {
   if (!s) return
-  if (r.phase === 'started') {
-    // The engine lists the work (an owner), or an older engine shows a run going or the card moved on.
+  // The owner's word first, for every kind alike (Stop excepted: it is done at once, and over once the work ends).
+  if (r.kind !== 'stop' && byOwner(r, s)) return
+  if (r.phase === 'running') {
+    // Followed while the owner lists it or its work shows; past that it is over, whichever way it ended.
+    const listed = (s.intents ?? []).some((i) => i.id === r.id && !i.pending)
+    if (!listed && !(s.entries ?? []).some((e) => e.intent === r.id && !e.pending)) forget(r)
+  } else if (r.phase === 'started' || r.phase === 'late') {
+    // The engine lists the work (an owner), or an older engine shows a run going or the card moved on; one past its
+    // minute that shows after all is no longer "didn't start".
     const owner = Array.isArray(s.entries)
     if (r.kind === 'stop') {
       // Stopped once nothing the person may stop runs any more.
@@ -226,17 +244,75 @@ function settleOn(r: Rec, s: TaskStatus | undefined) {
       return
     }
     const action = r.kind.startsWith('start.') ? r.kind.slice('start.'.length) : 'test'
-    if (caughtUp(s, r.id, 'started') || (s.applied ?? []).includes(r.id) || (!owner && arrived(action, r.where, s, whereOf(s)))) forget(r)
+    if ((s.applied ?? []).includes(r.id) || (!owner && arrived(action, r.where, s, whereOf(s)))) forget(r)
+    // Its work shows: the card says how it goes from here, and the request is followed quietly to its end.
+    else if (caughtUp(s, r.id, 'started')) running(r)
   } else if (r.phase === 'saved') {
-    // The owner lists it as saved: its own line shows from the status (Next panel). Once it is no longer saved there
-    // (it started, or was cancelled), the request is over.
+    // The owner lists it as saved: its own line shows from the status (Next panel). Once it started, it is followed
+    // quietly as any running request.
     const listed = (s.intents ?? []).find((i) => i.id === r.id && !i.pending)
-    if (listed && listed.state !== 'saved') forget(r)
+    if (listed && (listed.state === 'starting' || listed.state === 'running')) running(r)
     else if (listed) unlay(r)
   } else if (r.phase === 'done' && (caughtUp(s, r.id, 'done', { rev: r.rev }) || shows(r))) {
     // The engine does a card's requests in order: what shows this one holds every earlier one done too.
     for (const x of [...(recs.get(r.card) ?? [])]) if (x.phase === 'done' && x.at <= r.at) forget(x)
   }
+}
+
+/** Follows what the card's owner says of a request (shared/intent.ts ownerSays): failed shows failed with its reason,
+ * not needed says why once, taken back or ended goes. True when that settled it. A request whose work already shows
+ * on the card (`running`) says only a failure with a reason of its own; a generic one is the card's to tell, as it
+ * shows the run that stopped. */
+function byOwner(r: Rec, s: TaskStatus): boolean {
+  if (r.phase === 'failed' || r.phase === 'not_needed' || r.phase === 'done') return false
+  const said = ownerSays(s, r.id, r.phase === 'pending' ? undefined : r.rev)
+  if (!said) return false
+  switch (said.state) {
+    case 'failed':
+      if (r.phase === 'running' && (!said.reason || said.reason.code === 'failed.engine')) forget(r)
+      else fail(r, said.reason, null)
+      return true
+    case 'not_needed':
+      notNeeded(r, said.reason)
+      return true
+    case 'cancelled':
+    case 'gone':
+      forget(r)
+      return true
+    case 'done':
+      if (r.phase === 'pending') return false
+      forget(r)
+      return true
+    default:
+      return false
+  }
+}
+
+/** Whether the card's owner lists the request as starting or running. */
+const pickedUp = (r: Rec): boolean =>
+  (taskStatus.base(r.card)?.intents ?? []).some((i) => i.id === r.id && !i.pending && (i.state === 'starting' || i.state === 'running'))
+
+/** Its work shows on the card: nothing of the click's own is laid any more, and its line goes. */
+function running(r: Rec) {
+  clearTimeout(r.timer)
+  unlay(r)
+  set(r, { phase: 'running' })
+}
+
+function fail(r: Rec, reason: Reason | null, error: string | null) {
+  clearTimeout(r.timer)
+  unlay(r)
+  set(r, { phase: 'failed', reason, error })
+  if (!r.o.line) r.toast?.(lineOf(r) ?? reasonLine('failed.engine'), 'error', { label: 'Try again', run: () => retry(r) })
+}
+
+function notNeeded(r: Rec, reason: Reason | null) {
+  clearTimeout(r.timer)
+  unlay(r)
+  set(r, { phase: 'not_needed', reason })
+  if (!r.o.line) r.toast?.(reasonLine(reason), 'info')
+  // Said once: the row's line goes after a while.
+  r.timer = setTimeout(() => forget(r), 8000)
 }
 
 /** Whether the engine's own status already shows what the click laid (its row's result): then the overlay is the
@@ -261,6 +337,8 @@ async function send(r: Rec): Promise<IntentAnswer> {
 }
 
 function answered(r: Rec, a: IntentAnswer) {
+  // The owner's status got here first (it failed, or isn't needed): that stands.
+  if (r.phase !== 'pending') return
   // Merged into a request of the same kind already saved: that one is this click now.
   r.o.onAnswer?.(a)
   // Stop is answered at once; it is done once the work has ended, which takes a few seconds.
@@ -284,7 +362,8 @@ function answered(r: Rec, a: IntentAnswer) {
       set(r, { phase: 'started', rev: a.rev })
       // A start that never shows says so (shared/starting.ts), with Try again.
       r.timer = setTimeout(() => {
-        if (r.phase !== 'started') return
+        // One the owner has picked up (it lists it starting or running) did start: it is followed to its end.
+        if (r.phase !== 'started' || pickedUp(r)) return
         unlay(r)
         set(r, { phase: 'late' })
       }, Math.max(0, r.at + GAVE_UP_MS - Date.now()))
@@ -298,34 +377,33 @@ function answered(r: Rec, a: IntentAnswer) {
       void taskStatus.refresh(r.card)
       return
     case 'not_needed':
-      unlay(r)
-      set(r, { phase: 'not_needed', reason: a.reason ?? null })
-      if (!r.o.line) r.toast?.(reasonLine(a.reason), 'info')
+      notNeeded(r, a.reason ?? null)
       void taskStatus.refresh(r.card)
-      // Said once: the row's line goes after a while.
-      r.timer = setTimeout(() => forget(r), 8000)
       return
     case 'cancelled':
       forget(r)
       void taskStatus.refresh(r.card)
       return
     default: {
-      unlay(r)
-      set(r, { phase: 'failed', reason: a.reason ?? null, error: a.error ?? null })
-      if (!r.o.line) r.toast?.(lineOf(r) ?? reasonLine('failed.engine'), 'error', { label: 'Try again', run: () => retry(r) })
+      fail(r, a.reason ?? null, a.error ?? null)
       void taskStatus.refresh(r.card)
     }
   }
 }
 
 function start(card: string, kind: IntentKind, args: Args, o: RunOptions, toast: Toast | null, id?: string): Rec {
+  // The same press again while its request is on its way joins it: one request, one row, never a second one stacked
+  // beside it. (A streamed call is the caller's own; it is never joined.)
+  const joined = !o.via && startsWork(kind) !== null && (recs.get(card) ?? []).find((x) =>
+    (x.phase === 'pending' || x.phase === 'started' || x.phase === 'saved') && !x.o.via && sameRequest({ kind: x.kind, args: x.args, target: x.o.target }, { kind, args, target: o.target }))
+  if (joined) return joined
   const r: Rec = { card, id: id ?? newId(), kind, args, o, phase: 'pending', at: Date.now(), where: whereOf(taskStatus.get(card).value),
     waits: null, reason: null, error: null, toast }
   // A new request on a row takes the place of that row's failed ones: their line and Try again are over.
   if (o.target) for (const x of [...(recs.get(card) ?? [])]) if (x.o.target === o.target && x.phase === 'failed') forget(x)
   lay(r)
   add(r)
-  void send(r).then((a) => recs.get(card)?.includes(r) && answered(r, a))
+  void send(r).then((a) => (r.cancelled ? takeBack(r, a) : recs.get(card)?.includes(r) && answered(r, a)))
   return r
 }
 
@@ -337,22 +415,55 @@ function retry(r: Rec) {
   start(r.card, r.kind, r.args, r.o, r.toast, same ? r.id : undefined)
 }
 
+/** Takes a request back, whatever phase it is in: the row shows it gone at once (its pending entry, its saved line, the
+ * owner's place kept while it starts), and Flow is told. Before Flow answered, the answer takes it back once in. */
 function cancel(r: Rec) {
-  if (r.phase !== 'saved') return forget(r)
-  taskStatus.overlay(r.card, `cancel-${r.id}`, (s) => withoutIntent(s, r.id), { holdMs: GAVE_UP_MS })
+  const phase = r.phase
+  if (phase === 'failed' || phase === 'not_needed' || phase === 'done') return forget(r)
+  hide(r.card, r.id)
   forget(r)
-  void flow().cancelIntent(r.card, r.id).then(() => taskStatus.refresh(r.card).then(() => taskStatus.drop(r.card, `cancel-${r.id}`)))
+  if (phase === 'pending') {
+    r.cancelled = true
+    return
+  }
+  // A start that never showed (`late`), saved, or started: the owner takes it back, or stops what it started.
+  void end(r.card, r.id)
+}
+
+/** The answer to a request cancelled before it came: what it started or saved is taken back now. */
+function takeBack(r: Rec, a: IntentAnswer) {
+  if (a.state === 'started' || a.state === 'saved') void end(r.card, a.id ?? r.id, a.entry ?? null)
+  else void taskStatus.refresh(r.card)
+}
+
+/** The card's status with the request gone, from the click until a read after Flow took it back shows the same. */
+function hide(card: string, id: string) {
+  taskStatus.overlay(card, `cancel-${id}`, (s) => withoutRequest(s, id), { holdMs: GAVE_UP_MS })
+}
+
+/** Tells Flow to take a request back: the owner cancels it if it waits, or stops its work if it runs. An owner that
+ * answers it still runs without stopping it (an older one) has its entry stopped instead. */
+async function end(card: string, id: string, entry: string | null = null) {
+  const res = await flow().cancelIntent(card, id).catch(() => null)
+  const a = res?.ok ? (res.value as IntentAnswer | undefined) : undefined
+  if (a?.state === 'started' && !a.stopping) await flow().stopEntry(card, a.entry ?? entry ?? `r-${id}`).catch(() => null)
+  await taskStatus.refresh(card)
+  taskStatus.drop(card, `cancel-${id}`)
 }
 
 const newId = () => `c-${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`
 
-/** Takes back a saved request the card's status lists (one made in another window, or before the app restarted). */
-export function cancelSaved(card: string, id: string) {
+/** Takes back a request the card's status lists (its saved line, its place while it starts, its pending entry): one
+ * of this window's, or one made in another window or before the app restarted. */
+export function cancelRequest(card: string, id: string) {
   const mine = recs.get(card)?.find((r) => r.id === id)
   if (mine) return cancel(mine)
-  taskStatus.overlay(card, `cancel-${id}`, (s) => withoutIntent(s, id), { holdMs: GAVE_UP_MS })
-  void flow().cancelIntent(card, id).then(() => taskStatus.refresh(card).then(() => taskStatus.drop(card, `cancel-${id}`)))
+  hide(card, id)
+  void end(card, id)
 }
+
+/** Takes back a saved request the card's status lists. */
+export const cancelSaved = cancelRequest
 
 /** Stops one running entry, or everything the person may stop on the card (no entry). Shown stopping at once. */
 export function stopWork(card: string, entry: string | null, toast: Toast | null) {
@@ -402,10 +513,13 @@ export function startsOf(all: IntentView[]) {
   const v = latest(all, (k) => k.startsWith('start.') || k === 'stop')
   const action = v ? actionOfKind(v.kind) : null
   const showing = v && (v.phase === 'pending' || v.phase === 'started' || v.phase === 'late' || v.phase === 'failed')
+  const going = v && (v.phase === 'pending' || v.phase === 'started')
   return {
     // Its button spins until the work shows running (or it didn't start), as its starting line says.
-    busy: v && (v.phase === 'pending' || v.phase === 'started') ? action : null,
-    start: showing && action ? { action, at: v.at, late: v.phase === 'late' || v.phase === 'failed', error: v.phase === 'failed' ? v.line : null } : null,
+    busy: going ? action : null,
+    // While it is on its way its line has Cancel (Stop has none: it is itself the way to end work).
+    start: showing && action ? { action, at: v.at, late: v.phase === 'late' || v.phase === 'failed', error: v.phase === 'failed' ? v.line : null,
+      id: v.id, cancel: going && v.kind !== 'stop' ? v.cancel : undefined } : null,
     retry: () => v?.retry(),
     dismiss: () => v?.dismiss()
   }

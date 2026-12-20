@@ -1291,11 +1291,11 @@ export class FixtureSource implements DataSource {
    * owner does it. */
   async intent(name: string, body: IntentBody): Promise<IntentAnswer | null> {
     this.card(name)
-    return this.replayDemo.intent(name, body) ?? this.busyDemo.intent(name, body)
+    return this.prNowDemo.intent(name, body) ?? this.replayDemo.intent(name, body) ?? this.busyDemo.intent(name, body)
   }
 
   async cancelIntent(name: string, id: string): Promise<IntentAnswer> {
-    return this.replayDemo.cancel(name, id) ?? this.busyDemo.cancel(name, id)
+    return this.prNowDemo.cancel(name, id) ?? this.replayDemo.cancel(name, id) ?? this.busyDemo.cancel(name, id)
   }
 
   /** Stop on one thing running; or Take it over: the terminal session the demo's message waits behind ends, and the

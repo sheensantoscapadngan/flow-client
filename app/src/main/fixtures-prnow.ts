@@ -3,12 +3,19 @@
 // PR in a moment; the reviews carry on beside it with one quiet line, then their findings arrive on the card, to decide,
 // with nothing stopped or counted. As bin/flow cmd_pr_now and `pr_now` in the status say it. FLOW_APP_DEMO_PR_NOW=replan:
 // the same card with its plan open to change and changed since it was approved, so Open the PR now asks first (Open it
-// anyway, or Approve the plan first, as bin/flow ask_while_replanning). All of it invented.
+// anyway, or Approve the plan first, as bin/flow ask_while_replanning). FLOW_APP_DEMO_PR_NOW=refused: the same card on
+// an engine with an owner, where the push is refused because the git host wants its sign-in renewed: the owner answers
+// started, keeps the request's place while it starts, and lists it failed with its reason a moment later, before any
+// work of it shows (lib/flowowner.py, bin/flow push_for_pr); Cancel before then takes it back. All of it invented.
+import type { CardIntent, IntentAnswer, IntentBody, RegistryEntry } from '../shared/intent'
 import type { ActionName, Finding, TaskStatus } from '../shared/types'
 
 /** The demo card FLOW_APP_DEMO_PR_NOW=1 adds. */
 export const PR_NOW_CARD = { name: 'orders-csv-early', title: 'Export orders as CSV' }
-export const prNowCardOn = (): boolean => ['1', 'replan'].includes(process.env.FLOW_APP_DEMO_PR_NOW ?? '')
+export const prNowCardOn = (): boolean => ['1', 'replan', 'refused'].includes(process.env.FLOW_APP_DEMO_PR_NOW ?? '')
+const refusing = (): boolean => process.env.FLOW_APP_DEMO_PR_NOW === 'refused'
+/** How long the refused push takes to fail: a command's start and git's answer. */
+const REFUSED_MS = 1500
 
 const URL = 'https://github.com/acme/shop/pull/42'
 const RUNNING = ['review-impact', 'review-robustness']
@@ -43,6 +50,9 @@ export class DemoPrNow {
   private opened: string | null = null
   /** The plan open to change, with changes not approved ("replan"); approving it closes it. */
   private replan = process.env.FLOW_APP_DEMO_PR_NOW === 'replan'
+  /** "refused": the card's requests as its owner keeps them, and its revision. */
+  private intents: CardIntent[] = []
+  private rev = 1
 
   constructor(private speed = 1) {}
 
@@ -53,6 +63,48 @@ export class DemoPrNow {
   /** The card as `flow status --json` says it at each step. */
   status(name: string, s: TaskStatus): TaskStatus {
     if (!this.has(name)) return s
+    if (refusing()) return this.owned(this.statusAt(s))
+    return this.statusAt(s)
+  }
+
+  /** "refused": the owner's live sections over the card's status: what runs (the place it keeps for a request that
+   * starts), the requests it lists (open ones, and failed ones), and `rev`. */
+  private owned(s: TaskStatus): TaskStatus {
+    const entries: RegistryEntry[] = this.intents.filter((i) => i.state === 'running')
+      .map((i) => ({ id: `r-${i.id}`, intent: i.id, reserve: true, by: 'you', what: { code: 'running.pr' }, where: { kind: 'service' } }))
+    return { ...s, rev: this.rev, entries, applied: [], intents: this.intents.filter((i) => i.state === 'running' || i.state === 'failed').map((i) => ({ ...i })) }
+  }
+
+  /** "refused": Open the PR now as the owner takes it: started at once, failed a moment later with why. */
+  intent(name: string, body: IntentBody): IntentAnswer | null {
+    if (!refusing() || !this.has(name) || body.kind !== 'start.pr-now') return null
+    // Counted for the e2e's eyes: one press, one request.
+    const g = globalThis as { __flowPrNowSent?: number }
+    g.__flowPrNowSent = (g.__flowPrNowSent ?? 0) + 1
+    const i: CardIntent = { id: body.id, kind: body.kind, args: body.args, by: 'you', from: 'app', created: new Date().toISOString(), state: 'running', entry: `r-${body.id}` }
+    this.intents.push(i)
+    this.rev++
+    setTimeout(() => {
+      if (i.state !== 'running') return
+      i.state = 'failed'
+      i.reason = { code: 'failed.push_refused', fields: { why: 'signin', forge: 'github' } }
+      this.rev++
+    }, REFUSED_MS)
+    return { id: i.id, state: 'started', rev: this.rev, entry: i.entry }
+  }
+
+  /** "refused": Cancel on a request still starting takes it back; it ends cancelled, no longer listed. */
+  cancel(name: string, id: string): IntentAnswer | null {
+    const i = refusing() && this.has(name) ? this.intents.find((x) => x.id === id) : undefined
+    if (!i) return null
+    if (i.state === 'running') {
+      i.state = 'cancelled'
+      this.rev++
+    }
+    return { id, state: i.state === 'cancelled' ? 'cancelled' : 'failed', rev: this.rev }
+  }
+
+  private statusAt(s: TaskStatus): TaskStatus {
     const settled = this.step === 'settled'
     const open = this.step === 'opened' || settled
     const stages = (s.stages ?? []).map((st) =>

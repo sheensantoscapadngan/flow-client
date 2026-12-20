@@ -17963,14 +17963,41 @@ def pr_gates(t, args):
         require_findings_decided(t, "--accept-findings")
 
 
+# Why a git host refused a push, from what git printed, first match wins: the sign-in the host wants renewed (an
+# organization's single sign-on asking to re-authorize, a token that ended), an account that may not push there, or a
+# push turned down (the branch moved on there, a rule or hook on the host).
+PUSH_REFUSALS = (
+    ("signin", re.compile(r"re-?authori[sz]e|single sign-on|\bSSO\b|\bSAML\b|Authentication failed|"
+                          r"could not read Username|terminal prompts disabled|Permission denied \(publickey", re.I)),
+    ("permission", re.compile(r"Permission to \S+ denied|returned error: 403|\b403\b.{0,40}forbidden", re.I)),
+    ("rejected", re.compile(r"\[(?:remote )?rejected\]|non-fast-forward|fetch first|hook declined", re.I)),
+)
+
+
+def push_refusal(said, url=""):
+    """{why, forge} for a push git refused: why (signin, permission, rejected, other) from what git printed, and
+    `forge` github when the remote is on GitHub. Never git's own words: the app says it in its own
+    (failed.push_refused)."""
+    why = next((name for name, pattern in PUSH_REFUSALS if pattern.search(said or "")), "other")
+    return dict({"why": why}, **({"forge": "github"} if "github" in (url or "").lower() else {}))
+
+
 def push_for_pr(worktree):
     """Pushes the branch to origin for its pull request. A repository with no remote, or a push git refuses, stops
-    the command with one plain sentence (git's own message is above it), never a traceback."""
-    if subprocess.run(["git", "remote", "get-url", "origin"], cwd=str(worktree), capture_output=True).returncode != 0:
+    the command with one plain sentence (git's own message is above it), never a traceback; a refused push also says
+    why as a reason code (failed.push_refused), so the app can say it plainly (a sign-in to renew, say)."""
+    remote = subprocess.run(["git", "remote", "get-url", "origin"], cwd=str(worktree), capture_output=True, text=True)
+    if remote.returncode != 0:
         raise FlowError("this repository has no remote to push to; add one, then open the pull request again")
-    if subprocess.run(["git", "push", "-u", "origin", "HEAD"], cwd=str(worktree)).returncode != 0:
-        raise FlowError("the branch could not be pushed (git says why above); fix that, then open the pull request "
-                        "again")
+    r = subprocess.run(["git", "push", "-u", "origin", "HEAD"], cwd=str(worktree), stderr=subprocess.PIPE, text=True)
+    # git's own words stay in the command's output, as they always were.
+    sys.stderr.write(r.stderr or "")
+    sys.stderr.flush()
+    if r.returncode != 0:
+        fields = push_refusal(r.stderr, remote.stdout.strip())
+        raise Refusal("failed.push_refused", "the branch could not be pushed (git says why above); %sthen open the "
+                      "pull request again" % ("sign in to the git host again, " if fields["why"] == "signin"
+                                              else "fix that, "), **fields)
 
 
 def cmd_pr(t, args):

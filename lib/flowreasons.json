@@ -75,5 +75,6 @@
   "failed.bad_request": {"fields": [], "terminal": "Flow couldn't read that request."},
   "failed.cancelled": {"fields": [], "terminal": "Cancelled."},
   "failed.stopped": {"fields": [], "terminal": "Stopped."},
+  "failed.push_refused": {"fields": ["why", "forge"], "terminal": "The branch could not be pushed; fix that, then try again."},
   "failed.engine": {"fields": [], "terminal": "Flow couldn't do that. Try again."}
 }

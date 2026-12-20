@@ -9,7 +9,7 @@ import { entryLine } from '../../../shared/reasons'
 import { startingPhase } from '../../../shared/starting'
 import type { NextAct, NextNote, NextView, ReviewAct, StepView } from '../../../shared/stages'
 import type { TaskStatus } from '../../../shared/types'
-import { cancelSaved, stopWork } from '../intent'
+import { cancelRequest, stopWork } from '../intent'
 import type { Toast } from '../intent'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -81,7 +81,7 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
   /** Fix it with Flow (components/Repair.tsx), first of the buttons on a stop whose cause is Flow's own running. */
   fix?: React.ReactNode
   /** A click whose run has not shown yet (renderer/src/intent.ts startsOf): its own line, or why it failed, until the progress takes over. */
-  start?: { action: string; at: number; late: boolean; error?: string | null } | null
+  start?: { action: string; at: number; late: boolean; error?: string | null; id?: string; cancel?: () => void } | null
   onRetryStart?: () => void
   onDismissStart?: () => void
   /** How Flow's latest round of its own went ("Flow made the fixes · they check out"), one quiet line that opens What
@@ -157,7 +157,7 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
       </div>
       {start && !(start.action !== 'stop' && active(view.working)) ? <StartingLine start={start} onRetry={onRetryStart} onDismiss={onDismissStart} />
         : view.working && <ProgressLine w={view.working} onStop={onStop} onRetry={onRetry} named={false} />}
-      {card && s && <WorkList card={card} s={s} toast={toast ?? null} lead={view.state === 'running'} compact={compact} />}
+      {card && s && <WorkList card={card} s={s} toast={toast ?? null} lead={view.state === 'running'} compact={compact} starting={start?.id} />}
       {flowLine && !view.working && (
         <button type="button" onClick={flowLine.onOpen} data-testid="flow-log-line" data-palette="What Flow did"
           className="inline-flex w-fit min-w-0 cursor-pointer items-center gap-1 rounded-sm text-left text-[12px] text-muted outline-none underline-offset-2 hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 active:text-text">
@@ -177,12 +177,13 @@ export const actKey = (a: Act): string => (a.kind === 'action' ? a.action : a.ki
 /**
  * What runs on the card and what waits its turn (design.md section 43, "One list of what needs you"), under the
  * panel's sentence: each running entry with its own line, how long it has left, where it runs when that is a terminal,
- * and Stop (Stopping… from the click); each saved request with what it waits for and Cancel. While the panel's own
- * sentence says what runs (`lead`), the first entry is that one and is not listed twice.
+ * and Stop (Stopping… from the click); each saved request with what it waits for and Cancel; a request not picked up
+ * yet with Cancel. While the panel's own sentence says what runs (`lead`), the first entry is that one and is not
+ * listed twice; nor is the request whose starting line shows above (`starting`): one row per request.
  */
-export function WorkList({ card, s, toast, lead, compact }: { card: string; s: TaskStatus; toast: Toast | null; lead: boolean; compact?: boolean }) {
+export function WorkList({ card, s, toast, lead, compact, starting }: { card: string; s: TaskStatus; toast: Toast | null; lead: boolean; compact?: boolean; starting?: string }) {
   const entries = runningEntries(s)
-  const shown = lead ? entries.slice(1) : entries
+  const shown = (lead ? entries.slice(1) : entries).filter((e) => !(starting && e.intent === starting && (e.pending || e.reserve)))
   const saved = savedIntents(s)
   if (!shown.length && !saved.length) return null
   return (
@@ -210,6 +211,14 @@ function EntryRow({ card, e, toast, also }: { card: string; e: RegistryEntry; to
           · Stop
         </button>
       )}
+      {/* A request not picked up yet (the click's own entry, or the place Flow keeps while it starts): Cancel. */}
+      {(e.pending || e.reserve) && e.intent && !e.stopping && (
+        <button type="button" data-testid="work-cancel-start" data-intent="intent.cancel"
+          className="flex-none cursor-pointer rounded-sm text-muted outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2"
+          onClick={() => cancelRequest(card, e.intent!)}>
+          · Cancel
+        </button>
+      )}
     </li>
   )
 }
@@ -221,7 +230,7 @@ function SavedRow({ card, i }: { card: string; i: CardIntent }) {
       <span className="min-w-0 truncate">{savedLine(i.kind, i.waits)}</span>
       <button type="button" data-testid="work-cancel" data-intent="intent.cancel"
         className="flex-none cursor-pointer rounded-sm text-muted outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2"
-        onClick={() => cancelSaved(card, i.id)}>
+        onClick={() => cancelRequest(card, i.id)}>
         · Cancel
       </button>
     </li>
