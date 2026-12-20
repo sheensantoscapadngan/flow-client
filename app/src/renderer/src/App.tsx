@@ -35,7 +35,7 @@ import { useUpdate } from './components/Update'
 import { InboxPreviewPage, useInbox } from './components/Inbox'
 import { mineFor, waitingTiles, type InboxPr } from '../../shared/inbox'
 import { publishInbox } from './components/address/mine'
-import { Check, CircleAlert, GitPullRequest, Hammer, MessagesSquare, PanelLeft, RefreshCw, Server, Settings as SettingsIcon, X } from 'lucide-react'
+import { Check, CircleAlert, GitPullRequest, Hammer, MessagesSquare, PanelLeft, RefreshCw, Search, Server, Settings as SettingsIcon, X } from 'lucide-react'
 import { plainError } from '../../shared/errors'
 import { appName, onlyStopped } from '../../shared/setup'
 import { active, furthest } from '../../shared/progress'
@@ -265,10 +265,12 @@ export function App() {
   const sidebarNeeds = needs('build') + needs('review')
 
   // ⌘K go to anything, ⌘N a new change (or review), ⌘1 / ⌘2 the boards, ⌘, Settings (as in any Mac app).
+  // Opened by ⌘K and by the sidebar's Search (or its icon in the top bar while the sidebar is hidden), alike.
   const [palette, setPalette] = useState(false)
+  const openPalette = useCallback(() => setPalette(true), [])
   const closePalette = useCallback(() => setPalette(false), [])
-  const keys = useRef({ nav, creating, chats: chatsOffered })
-  keys.current = { nav, creating, chats: chatsOffered }
+  const keys = useRef({ nav, creating, chats: chatsOffered, palette })
+  keys.current = { nav, creating, chats: chatsOffered, palette }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (!mod(e) || e.altKey || otherMod(e) || keys.current.creating) return
@@ -283,7 +285,8 @@ export function App() {
         openFind()
       } else if (e.key === 'k') {
         e.preventDefault()
-        setPalette((p) => !p)
+        if (keys.current.palette) closePalette()
+        else openPalette()
       } else if (e.key === 'n') {
         e.preventDefault()
         setReviewPr(undefined)
@@ -301,7 +304,7 @@ export function App() {
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [toggleSidebar])
+  }, [toggleSidebar, openPalette, closePalette])
   // The same shortcuts, and the pane's ⌘T and ⌘B, while the page in the pane has the keyboard: main hands them over
   // (shared/shortcuts.ts) and they are pressed here, so every listener above and in the cards gets them as usual.
   useEffect(() => flow().app.onShortcut?.((k) =>
@@ -349,6 +352,9 @@ export function App() {
         <div className="flex h-10 flex-none items-center justify-end">
           <SidebarToggle hidden={false} onClick={toggleSidebar} />
         </div>
+        <div className="pt-2 [-webkit-app-region:no-drag]">
+          <SearchTrigger onClick={openPalette} />
+        </div>
         <nav className="flex flex-col gap-px pt-2 [-webkit-app-region:no-drag]">
           <NavRow icon={<Hammer />} label="Build" active={section === 'build'} count={needs('build')} onClick={() => setNav({ view: 'board', kind: 'build' })} testid="nav-build"
             trail={<WorkingMark n={working('build')} />} />
@@ -387,6 +393,7 @@ export function App() {
         <div className={cn('flex h-10 flex-none items-center border-b border-border [-webkit-app-region:drag]', sidebarHidden && (OS === 'mac' ? 'pl-[78px]' : 'pl-2'))}>
           {/* Hidden, the sidebar comes back from the top bar's start, past the traffic lights on a Mac. */}
           {sidebarHidden && <SidebarToggle hidden needs={sidebarNeeds} onClick={toggleSidebar} />}
+          {sidebarHidden && <SearchTrigger compact onClick={openPalette} />}
           <div className="flex h-full min-w-0 flex-1 items-center gap-2 px-4" ref={setTopBar} data-testid="top-bar" />
         </div>
         {(updated || update?.phase === 'ready') && (
@@ -574,6 +581,29 @@ function SidebarToggle({ hidden, needs = 0, onClick }: { hidden: boolean; needs?
       className="relative inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-md text-muted outline-none transition-colors duration-150 ease-out hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 [-webkit-app-region:no-drag] [&_svg]:size-4">
       <PanelLeft />
       {hidden && needs > 0 && <span className="absolute top-1 right-1 size-1.5 rounded-full bg-needs" data-testid="sidebar-needs" aria-hidden />}
+    </button>
+  )
+}
+
+/**
+ * ⌘K, on screen: a quiet search field at the top of the sidebar (a button, not an input) that opens the palette, its
+ * shortcut on the right; with the sidebar hidden, just its icon in the top bar, beside the button that shows the sidebar.
+ */
+function SearchTrigger({ compact = false, onClick }: { compact?: boolean; onClick: () => void }) {
+  const shortcut = keyLabel('⌘K')
+  return (
+    <button type="button" onClick={onClick} aria-label={`Search (${shortcut})`} data-testid="palette-open"
+      title={`Find a page, a change, a review or something to do (${shortcut})`}
+      className={cn('flex flex-none cursor-pointer items-center rounded-md text-muted outline-none transition-colors duration-150 ease-out hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 [-webkit-app-region:no-drag] [&_svg]:size-4 [&_svg]:flex-none',
+        compact ? 'size-7 justify-center hover:bg-hover'
+          : 'h-8 w-full gap-2 border border-border bg-surface px-2 text-left text-[13px] hover:border-border-strong')}>
+      <Search />
+      {!compact && (
+        <>
+          <span className="min-w-0 flex-1 truncate">Search</span>
+          <kbd className="flex-none font-sans text-[11px] text-faint">{shortcut}</kbd>
+        </>
+      )}
     </button>
   )
 }
