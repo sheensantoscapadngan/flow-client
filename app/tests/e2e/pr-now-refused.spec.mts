@@ -43,16 +43,18 @@ async function openCard() {
   await expect(offer()).toBeVisible()
 }
 
-const offer = () => page.getByTestId('next-note').filter({ hasText: 'Open the PR now' })
+// Open the PR now, the Next panel's button beside its own (card-actions.spec).
+const offer = () => page.getByTestId('next').getByTestId('pr-now')
 const line = () => page.getByTestId('starting-line')
 const spinners = () => page.getByTestId('next').locator('.animate-spin')
 
 test('a refused push shows failed at once, in plain words, with Try again; pressed twice it is one row', async () => {
   await openCard()
 
-  // Two presses while the first is on its way: one request, one line, no second row stacked beside it.
+  // While the press is on its way the button is busy, so it can't send a second request; one line, no second row
+  // stacked beside it. (A second press from ⌘K joins the first: intent.test.ts.)
   await offer().click()
-  await offer().click()
+  await expect(offer()).toBeDisabled()
   await expect(line()).toHaveCount(1)
   await expect(line()).toHaveAttribute('data-action', 'pr-now')
   await expect(page.getByTestId('work-entry')).toHaveCount(0)
