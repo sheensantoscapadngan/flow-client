@@ -3,6 +3,12 @@
 import { expect, type Page } from '@playwright/test'
 
 export async function openStep(page: Page, id: string, { shown = true }: { shown?: boolean } = {}) {
+  // Already open on it (See what it needs opens the pane on the step): nothing to click.
+  const body = page.getByTestId('item-pane-body')
+  if ((await body.count()) && (await body.getAttribute('data-item')) === `scenario:${id}`) {
+    if (shown) await expect(page.getByTestId('item-pane').getByTestId('your-step')).toBeVisible()
+    return
+  }
   // A build card's Behaviour; a review's is its Read tab.
   await page.getByTestId('tab-behaviour').or(page.getByTestId('tab-read')).click()
   const toggle = page.getByTestId('never-seen-toggle')

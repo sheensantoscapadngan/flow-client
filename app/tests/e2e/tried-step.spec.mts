@@ -117,7 +117,9 @@ test('where the step stop lists the test, the sentence says it and See what it n
   const next = page.getByTestId('next')
   await expect(next.getByTestId('next-says')).toHaveText('Flow needs you to try a test yourself.')
   await expect(next.getByTestId('next-note').filter({ hasText: /needs? you to try/ })).toHaveCount(0)
+  // See what it needs opens Behaviour with the step's pane open.
   await page.getByTestId('primary').click()
+  await expect(page.getByTestId('item-pane-body')).toHaveAttribute('data-item', 'scenario:T2')
   await openStep(page, 'T2')
   await expect(item('T2').getByTestId('your-step-why')).toHaveText('Storage failures only reach the page on the v2 export path, and this stack runs v1.')
   await item('T2').getByTestId('your-step-failed').click()
@@ -130,6 +132,7 @@ test("Can't prove this now leaves it untested as yours, with your reason, and it
   await openCard()
   const next = page.getByTestId('next')
   await page.getByTestId('primary').click()
+  await expect(page.getByTestId('item-pane-body')).toHaveAttribute('data-item', 'scenario:T2')
   await openStep(page, 'T2')
   await item('T2').getByTestId('your-step-saw').fill('Storage can only be made to fail on v2, which is not on yet')
   await item('T2').getByTestId('your-step-skip').click()

@@ -195,8 +195,6 @@ test('a menu opens from the keyboard at its first item; arrows move; Esc gives f
   await page.keyboard.press('ArrowDown')
   await expect(page.getByTestId('view-changes')).toBeFocused()
   await page.keyboard.press('ArrowDown')
-  await expect(page.getByTestId('menu-usage')).toBeFocused()
-  await page.keyboard.press('ArrowDown')
   await expect(page.getByTestId('menu-delete')).toBeFocused()
   await page.keyboard.press('ArrowDown')
   await expect(page.getByTestId('menu-rename')).toBeFocused()
