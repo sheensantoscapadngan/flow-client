@@ -2,7 +2,6 @@
 // `flow models --json` there (GET /api/machine/models). The roles, their words and what "Use recommended" picks all
 // come from the engine's one table (lib/flowrunners.py ROLES); this file only turns them into what each row shows and
 // what a change sends back. Pure, for the tests.
-import { weekWords, type UsageSum } from './usage'
 
 export type ToolId = 'claude' | 'codex' | 'gemini'
 
@@ -30,9 +29,6 @@ export interface ModelsRole {
   recommended: ModelSpec | null
   /** Per tool: what it can't do for this role's steps, in plain lines. */
   warnings: Partial<Record<ToolId, string[]>>
-  /** What it used on this machine over the last 7 days (lib/flowusage.py), null when it ran nothing; an older Flow
-   * leaves it out. */
-  week?: UsageSum | null
 }
 
 export interface ModelsTool {
@@ -122,8 +118,6 @@ export interface RoleRow {
   warnings: string[]
   /** The tool it runs on is not installed or signed in on this machine. */
   notSetUp: ToolId | null
-  /** "Last 7 days: 1.2M tokens, about $3.40", so the effort chosen can be judged; null when it ran nothing. */
-  week: string | null
 }
 
 /** One role's row: what it is set to, what runs today, the recommendation and what to warn about. */
@@ -149,8 +143,7 @@ export function roleRow(r: ModelsRole, view: ModelsView): RoleRow {
     recommend: r.recommended && !same(r.recommended, r.set ?? (r.mixed && r.mixed.length > 1 ? null : r.effective))
       ? { words: specWords(r.recommended, view), tip: r.tip, spec: r.recommended } : null,
     warnings: runs ? r.warnings[runs] ?? [] : [],
-    notSetUp: runs && !ready(view.tools.find((t) => t.id === runs)) ? runs : null,
-    week: weekWords(r.week)
+    notSetUp: runs && !ready(view.tools.find((t) => t.id === runs)) ? runs : null
   }
 }
 

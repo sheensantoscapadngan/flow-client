@@ -15,6 +15,7 @@
 // overlay and the same rollback, its stream showing the rest.
 import { useCallback, useSyncExternalStore } from 'react'
 import type { AddressView } from '../../shared/address'
+import { withRecordedChange } from '../../shared/change'
 import { actionOfKind, caughtUp, doingWords, savedLine, withPending, withSaved, withStopping, withoutIntent, type IntentAnswer, type IntentKind, type IntentPhase, type Waits } from '../../shared/intent'
 import { reasonLine, type Reason } from '../../shared/reasons'
 import type { Overlay } from '../../shared/resource'
@@ -184,6 +185,9 @@ function lay(r: Rec) {
   const { kind, id, args } = r
   taskStatus.overlay(r.card, id, (s) => {
     let v = r.phase === 'saved' ? withSaved(s, kind, id, r.waits, args) : withPending(s, kind, id)
+    // A decision recorded on a built change is on the record at once, saying Flow is making the code follow it,
+    // whichever button or chat recorded it (shared/change.ts).
+    if (kind === 'record.decision') v = withRecordedChange(v, args, id, new Date(r.at).toISOString())
     if (r.o.status) v = r.o.status(v)
     return v
   }, { holdMs: GAVE_UP_MS })

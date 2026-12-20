@@ -13,7 +13,6 @@ import { toBranches, toMyTickets, toRepoSearch, type Branches, type MyTickets, t
 import { toCardRepos } from '../shared/multi'
 import { prRef, toCommentsPosted } from '../shared/review'
 import { toDeleteCheck, toDone, toMerge, type MergeMethod } from '../shared/done'
-import { toCardUsage } from '../shared/usage'
 import { asRework, toWorking } from '../shared/progress'
 import { REPAIR_TASK } from '../shared/machines'
 import type { ActionName, ActionOptions, BatchDecision, BrowserInfo, CardRequest, PrAddition, PrInfo, ReviewRequest, WaitingPr, DecisionChoice, FlowEvent, OwnFinding, Reached, ScreenComment, StreamLine, TaskStatus, TaskSummary } from '../shared/types'
@@ -610,15 +609,6 @@ export class ServiceSource implements DataSource {
     if (r.ok) return toDeleteCheck(await r.json())
     const why = await r.text()
     // An engine older than the route (API level 14) answers "no such endpoint".
-    if (r.status === 404 && /no such endpoint/.test(why)) return null
-    throw new Error(apiError(r.status, why))
-  }
-
-  async usage(name: string) {
-    const r = await this.request(`${this.t(name)}/usage`)
-    if (r.ok) return toCardUsage(await r.json())
-    const why = await r.text()
-    // An engine older than the route (API level 26) answers "no such endpoint".
     if (r.status === 404 && /no such endpoint/.test(why)) return null
     throw new Error(apiError(r.status, why))
   }

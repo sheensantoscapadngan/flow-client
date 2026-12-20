@@ -165,9 +165,11 @@ card's owner like every other action; the row leaves at once through the intent'
 `accepted` and leaves W while what it says is unchanged; a rewritten choice is judged and shown again. `key`, when
 given, must be the decision's current key (a stale click is refused, 400). The answer is `{id, key, at}`.
 
-Change it (a build) is Change what it does (`after_build`, POST /api/decisions). Comment on it (a review) is the
-walkthrough item's draft comment; once it is drafted, the choice is kept the same way (`decision.keep`), so it leaves
-W: the comment is the person's answer. Nothing more is stored: the comment itself is in the review's findings.
+Change it (a build) records what holds now (POST /api/decisions); on a built change the engine takes it as a change
+after the build (`after_build`) and makes the code follow it, as Change what's built does (design.md section 25).
+Comment on it (a review) is the walkthrough item's draft comment; once it is drafted, the choice is kept the same way
+(`decision.keep`), so it leaves W: the comment is the person's answer. Nothing more is stored: the comment itself is
+in the review's findings.
 
 ## The model's one judgement: the second-look pass
 

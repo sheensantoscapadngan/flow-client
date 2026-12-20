@@ -1604,7 +1604,8 @@ component, not as Markdown tables:
   tests/unit/diagram.test.ts, tests/e2e/diagram.spec.mts, docs/ux/diagram-*.png.
 
 **Engine (D1).**
-- DocBuilder also writes its `data` as `walkthrough.json` beside `walkthrough.html`.
+- DocBuilder writes its `data` as `walkthrough.json` (until 0.5.3 also a page, `walkthrough.html`; Flow writes no
+  page of its own now).
 - `/api/tasks/<id>` exposes it, with its freshness against the current code.
 - The service passes `--doc` to `flow run`.
 - Plan JSON's acceptance criteria and test scenarios are exposed for the "before the build" view; they
@@ -1656,11 +1657,11 @@ three layers" below):
 - walkthrough-doc gains a **Rules** part (`rules`, with a word budget and a Codex check like the others) and
   a **Feel** part (`feel`, built from the test pass's timings and states).
 - `surface` and `rules` also emit a structured JSON block, so the app renders contract cards, the inventory
-  and rules without parsing Markdown. The Markdown stays for the HTML page.
+  and rules without parsing Markdown. (Since 0.5.3 these parts are their data alone.)
 - The implement-plan test mode records step timings and the states it met in test-report.md's JSON.
 - plan-task groups acceptance criteria by question.
 - The review skills tag findings with their question.
-- shared/walkthrough.html renders the new parts too, so the CLI page improves as well.
+- (Until 0.5.3, shared/walkthrough.html rendered the new parts for the CLI page; it is gone.)
 - Old task folders still read.
 
 **App (A14 continued).** Add the Rules part (rule cards, a state diagram, a permission table) and the Feel part
@@ -3860,38 +3861,76 @@ log, What Flow did. A quiet divider in the Plan chat marks where the plan was ap
 and where it was reopened, "Changing the plan · just now" (shared/timeline.ts `planTimeline`).
 
 **Once a change is built, nobody changes the plan** (2026-12-18). Before the build, the plan is the thing to change:
-it is edited and approved as below. After the build, a different behaviour is three things, never a plan session, a
-plan review round or another approval, and the stage strip never goes back:
-1. **A decision.** **Change what it does** takes a line or two: "What should it do differently?". It is there from
-   every place the person might say it (0.4.3): above the box of every chat on the change (not only one), at the foot
-   of the Decisions tab beside Record a decision (it opens there, inline, without leaving the tab), and in ⌘K on
-   every tab (`data-palette`, so the palette lists it once). Flow records it as a decision (POST /api/decisions with `after_build: "asked"`, or
-   `flow change "<words>"`), checked like any other decision (check-decision, unattended). When Claude hears it in
-   any of the change's chats (`plan_change` is offered to `chat:<id>` sessions as well as the discussion,
-   lib/flowdraft.py `build_kinds`; before 0.4.3 a side chat never got it), the draft pass proposes "This changes what it does: <what> · **Change what it does** / **Just
-   discuss**" in place of Reopen the plan.
-2. **Rework.** The decision is a fix to make, as a finding's fix is: a pending `change` point in the discussion
-   notes (`change_of` names the decision; bin/flow `sync_change_fixes`, the way J's risk fixes are kept). Each such
-   decision is its own: they share the question "What should it do differently?", and the record never takes one as
-   answering another on that alone (only the same words chosen, a `supersedes` or the check's `replaces`). It makes
-   the code do it and runs as fixes run: due once nothing serious waits (Make the fixes, Make it now), then the
-   check of fixes, the re-review and the scoped retest. The card stays where the person asked it (the stop is not a
-   place to send them), and the panel says "Recorded. Flow is making the code do it, and bringing the plan in line.",
-   then "Done: the code does it now, and the plan says so.".
-3. **Bookkeeping.** The same fix brings plan.md's criteria and scenarios in line, citing the decision
-   ("(decision rec:3)"), and that edit is accepted into the approval as a fix's edit is (`keep_fix_plan_edit`), so
-   nothing asks to approve it again. The plan is the record of what it does; the decision is why.
-- **A change of direction** is caught by the decision's own check, never on a status read: check-decision answers
-  `direction` when the decision changes what the change is for (it was an export of orders, now it exports
-  invoices). Its fix waits, and a quiet note says so: "“<what>” changes what this change is for." with **Start a new
-  card** (New change, holding its words; once the new card exists, this change leaves that one decision, `flow change
-  --new-card --decision <id>`: New change closed without starting leaves it held here, and another change held stays
-  held) and **Make it here anyway** (`flow change --here`).
-- **Only on a Flow that has it.** Change what it does, Keep both / This one wins on a decision conflict, and Fix it
+it is edited and approved as below. After the build, a different behaviour, or a different way of building it, is
+a decision, checked, then made and kept in the plan: never a plan session, a plan review round or another approval,
+and the stage strip never goes back:
+1. **A decision.** **Once the change is built, any decision the person records about what it does or how it's built
+   is something Flow makes true** (0.5.3). It does not matter which button or chat it came from, or whether it is new
+   or replaces an earlier one: **Change what's built**, Record a decision, Change the decision (a `supersedes`, from
+   the Decisions tab or a not-followed item), or a chat's proposal accepted. The engine decides it, never the button:
+   on a built build card (`built_change`), `flow record --add-decision` (POST /api/decisions) stores every decision by
+   the person about the product with `after_build: "asked"` (bin/flow `changes_after_build`). Not one about the work:
+   kind `process`, an answer to a walkthrough risk, point or fault (its `subject`, Raise it, Accept this risk), the
+   raise and risk choices (`is_change_choice`), a conflict settled with Keep both, or one Claude made. An app that
+   sends `after_build` itself, as before, still works, and so does `"plan_edit"` (Make the code match).
+   **Change what's built** takes a line or two: "What should be different?", for both kinds, with one example of
+   each in the box ("Leave out archived orders", "Use a background job instead of polling"). The label covers both
+   ("Change what it does" until 0.5.3; "Change it" is Worth a second look's answer beside Keep it). Records made by
+   an older Flow under "What should it do differently?" still read as changes after the build
+   (lib/flowrecord.py `CHANGE_QUESTIONS`). It is there from every place the person might say it (0.4.3): above the
+   box of every chat on the change, at the foot of the Decisions tab beside Record a decision (it opens there,
+   inline, without leaving the tab), and in ⌘K on every tab (`data-palette`, so the palette lists it once); in a
+   terminal, `flow change "<words>"`. When Claude hears it in any of the change's chats (`plan_change` is offered to
+   `chat:<id>` sessions as well as the discussion, lib/flowdraft.py `build_kinds`), the draft pass proposes "This
+   changes what's built: <what> · **Change what's built** / **Just discuss**", for a different approach ("can we use
+   a background job instead of polling?") as for a different behaviour, its summary worded as the decision.
+2. **Checked first.** Every decision is checked (check-decision, unattended, one pass). For a change after the build
+   the same pass also reads the code (the change's worktree, from its changed files) and says: whether it changes
+   what the change is for (`direction`, below); whether the code already does what it says (`already`: the person
+   changed a decision to match the code, or a chat already made it), and then nothing is rebuilt and the decision
+   reads "The code already does this"; and what it is about (`kind`: `build` for how it's built, which files it with
+   How it's built's decisions, `behaviour` otherwise; only where the person did not say). POST /api/decisions
+   answers the decision with `fix`: `pending`, `waiting`, `held` or `already`.
+3. **Rework.** The decision is a fix to make, as a finding's fix is: a pending `change` point in the discussion
+   notes (`change_of` names the decision; bin/flow `sync_change_fixes`, the way J's risk fixes are kept). **Latest
+   wins**: a decision replaced before its fix ran (a `supersedes`, the check's `replaces`, or its own question
+   answered again) drops that pending fix, whichever path recorded either. Changes asked with Change what's built
+   share its question, and the record never takes one as answering another on that alone (only the same words
+   chosen, a `supersedes` or the check's `replaces`). It makes the code do it and runs as fixes run: due once
+   nothing serious waits (Make the fixes, Make it now; the card starts it for every newly recorded change, from any
+   path), then the check of fixes, the re-review and the scoped retest. The card stays where the person asked it (the
+   stop is not a place to send them).
+4. **Bookkeeping.** The same fix brings plan.md in line, citing the decision ("(decision rec:3)"): its criteria and
+   scenarios for a change in what it does, the approach (and whatever criterion it touches) for one in how it's
+   built, keeping what it does. That edit is accepted into the approval as a fix's edit is (`keep_fix_plan_edit`), so
+   nothing asks to approve it again. The plan is the record of what it does; the decision is why. A decision the
+   code already follows makes no fix, so the plan is not edited for it.
+- **One status on the decision's row**, wherever it was recorded: "Making the code follow this…", then "Done", "The
+  code already does this", or "Held: it changes what the change is for" (shared/change.ts `changeStatus`,
+  components/record/ChangeChip.tsx), in place of whether it's followed; on the Decisions tab the changes since the
+  build are their own list ("Changes since the build · N"), never folded into the record's one line, and a build
+  decision's row on How it's built says the same. The click shows it at once: the shared click mechanism lays every
+  `record.decision` on a built change on the record as made after the build (`withRecordedChange`), reconciled
+  when the engine answers. Change what's built's panel says the same in its longer words: "Recorded. Flow is making
+  the code do it, and bringing the plan in line.", then "Done: the code does it now, and the plan says so.", or "The
+  code already does this.".
+- **A change made in a chat** (an agreed point the chat applies on the branch, discuss-change's `change` with status
+  `applied`) is checked as a decided fix is: Done discussing runs the check of the edits since the check began
+  (`chat --done`, `discuss --done`), and once it ends well the run picks up again as after Fix it (`flow next
+  --resume`, started by lib/flowapi.py `then_resume`), so the reviews the edits left stale and the retest scoped to
+  them run too. Before 0.5.3 Done discussing stopped after the check. A different approach or behaviour said in a
+  chat is not made there: the chat says it in a line and the draft pass proposes Change what's built.
+- **A change of direction** is caught by the decision's own check, never on a status read, whichever path recorded it:
+  check-decision answers `direction` when the decision changes what the change is for (it was an export of orders, now
+  it exports invoices). Its fix waits, and a quiet note says so: "“<what>” changes what this change is for." with
+  **Start a new card** (New change, holding its words; once the new card exists, this change leaves that one decision,
+  `flow change --new-card --decision <id>`: New change closed without starting leaves it held here, and another change
+  held stays held) and **Make it here anyway** (`flow change --here`).
+- **Only on a Flow that has it.** Change what's built, Keep both / This one wins on a decision conflict, and Fix it
   with Flow need the card's machine's Flow at route level 19 (its `flow.api` on the machines list; shared/fleet.ts
   `NEEDS_API`, `cardEngine`). An older Flow would take them as something else (a plain decision Flow never makes, a
   new decision instead of a settled conflict, a route it lacks), so the card does not offer them there: ⋯ keeps
-  **Re-plan from scratch** with the line "Change what it does: Update Flow on <machine> to use this.", the conflict
+  **Re-plan from scratch** with the line "Change what's built: Update Flow on <machine> to use this.", the conflict
   keeps Settle it, and the stop keeps its own Try again. A level not known (the list not read yet) offers them as
   before. A recorded change the engine answers with no `fix` never says Flow is making it.
 - **A change Flow makes by itself** (a fixes_pending stop of only changes decided after the build) is a quiet note
@@ -3903,14 +3942,15 @@ plan review round or another approval, and the stage strip never goes back:
   `flow approve` refuses it, and says these two.
 - **Re-planning from scratch** stays, rare, in ⋯ (**Re-plan from scratch**: `flow plan --reopen`, below). The chat's
   own Change the plan, and Claude's Reopen the plan, are offered only before the build.
-Tests: `tests/run.py change_after_build_test`, `app/tests/unit/change.test.ts`, `app/tests/e2e/change-what-it-does.spec.mts`
+Tests: `tests/run.py change_after_build_test` (every way a decision is recorded on a built card, already, latest wins,
+how it's built, the hold), `app/tests/unit/change.test.ts`, `app/tests/e2e/change-what-it-does.spec.mts`
 (shots: docs/ux/change-what-it-does-*.png; `-decisions` is the Decisions tab's foot).
 
 **Changing the plan, before the build, stays a separate, deliberate step.** A message never changes an approved plan
 by itself: the plan's conversation refuses it (`flow plan` says to reopen first; once built, `flow change`).
 - **Claude proposes it.** When a message in the discussion would change what the plan says, the draft pass proposes
   "This changes the plan: <what> · **Reopen the plan** / **Just discuss**" (draft-record kind `plan_change`); once
-  built, "This changes what it does" (above).
+  built, "This changes what's built" (above).
 - **The person can ask for it.** **Change the plan** sits beside the chat's box, and ⌘K offers it from any tab, until
   the change is built. It steps aside while Claude's proposal shows, so changing the plan is never offered twice at
   once (QA fresh P9).
@@ -4823,26 +4863,6 @@ else set: only Codex runs everything on Codex; Claude and Codex is Flow's usual 
 Claude. `flow models [--json]` and `flow models set '{"roles": {...}, "tools": [...]}'` read and change it; the app
 uses GET/POST `/api/machine/models` (400 for an unknown role, an effort the tool doesn't take, or no tools).
 
-**What the work used.** Every run Flow starts is metered as its output goes by (`lib/flowusage.py` Meter, read by
-bin/flow `spawn`'s readers for every unattended step and by `run_turn` for every conversation turn), and once it ends
-one line goes to the card's `usage.jsonl` and to the work folder's `usage.jsonl` (the machine's; a chat without a card,
-a repair, goes there only; it keeps 35 days once past 2 MB): the time, card, stage label (without `@repo`), role, tool,
-model (the one the tool says it started on, else the one chosen) and effort, input (not from a cache), output, cache
-read and cache write tokens, their sum, the cost when the tool reports one, and the run's seconds. Only counts: no
-prompt, answer or path. Claude Code's result gives `modelUsage` per model (else `usage`) and `total_cost_usd`; they
-count the whole process, so a live session's turn (section 45) records its result less the turn before's
-(`used_before` from the session manager). Codex's `turn.completed` usage is the thread's running total (its input
-includes the cached part), so a resumed thread records what its earlier runs did not; without `--json` (the reviews)
-only the "tokens used" count it prints last. Gemini's result `stats` likewise; neither says a cost. A line that can't
-be read, or a run that said nothing countable, records nothing; metering never fails a run. An interactive Terminal
-session (planning in a terminal) prints no counts, so it records nothing. `flow usage [<task>] [--days N] [--json]`
-sums a card (or the machine's last 7 days) by role and by stage. The app shows it in two places, in plain words and
-rounded ("1.2M tokens, about $3.40"; "at least" when some runs had no cost): a card's ⋯ **What this card used**
-(build and review cards, ended ones too), a side panel with each kind of work it did (the roles' names; Default reads
-"Chats and other work"), its tokens, cost and time, then In all (GET `/api/tasks/<task>/usage`, API level 26; an older
-Flow's cards don't offer it); and under each role on the Models page, "Last 7 days: …" (`week` in `flow models
---json`), so the effort chosen can be judged. Neither names a tool or a stage.
-
 **Runners.** Each tool is an adapter (`lib/flowrunners.py` Runner: Claude, Codex, Gemini) that builds the command for
 one run, turns its output into Claude-shaped events (what the app and the terminal already read), names the session
 it started, says when the provider refused, and declares what it can do (CAPS: resume, fork, stream, guard, sandbox,
@@ -4890,15 +4910,13 @@ live run. Gemini: no guard and no sandbox (edits run with `--approval-mode yolo`
 effort setting, no Terminal session; `--resume`, the MCP settings file (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`) and its
 stream-json events were checked only against the stand-in.
 
-Code: `lib/flowrunners.py` (roles, resolution, adapters, the Models view), `lib/flowusage.py` (what each run used),
-`bin/flow` (`start_agent`, `choose_runner`, `note_fallback`, `usage_meter`, `flow models`, `flow usage`), `lib/flowops.py` (`check_agents_chosen`, tools in use), `lib/flowsignin.py` (Gemini),
-`lib/flowinbox.py` (the glance), `lib/flowapi.py`; app `shared/models.ts`, `components/Models.tsx`, `shared/usage.ts`,
-`components/CardUsage.tsx`, `shared/setup.ts`
+Code: `lib/flowrunners.py` (roles, resolution, adapters, the Models view), `bin/flow` (`start_agent`, `choose_runner`,
+`note_fallback`, `flow models`), `lib/flowops.py` (`check_agents_chosen`, tools in use), `lib/flowsignin.py` (Gemini),
+`lib/flowinbox.py` (the glance), `lib/flowapi.py`; app `shared/models.ts`, `components/Models.tsx`, `shared/setup.ts`
 (`agents`, `gemini` steps), `views/Setup.tsx` (AgentsStep), `main/setup.ts`/`setup-remote.ts` (`flow models set`),
 `shared/signins.ts`. Demo: `main/fixtures-models.ts` from `fixtures/models.json`
-(the engine's own answer), `main/fixtures-usage.ts`. Tests: `tests/runners_test.py`, `tests/usage_test.py`, `tests/run.py
-agents_test`, `app/tests/unit/models.test.ts`, `usage.test.ts`, `setup.test.ts`, `app/tests/e2e/settings.spec.mts`
-(docs/ux/models-*.png), `card-usage.spec.mts`, `setup.spec.mts` (the AI tools step).
+(the engine's own answer). Tests: `tests/runners_test.py`, `tests/run.py agents_test`, `app/tests/unit/models.test.ts`,
+`setup.test.ts`, `app/tests/e2e/settings.spec.mts` (docs/ux/models-*.png), `setup.spec.mts` (the AI tools step).
 
 ## 34. Settings, and review lanes
 
@@ -5062,8 +5080,8 @@ this section is the app's.
 the Chat tab sits a quiet row: the open chats by their titles, **New chat**, and **Closed (n)**.
 - **Plan** is a chat while the plan is written or reopened to change (the plan's conversation, with its "Plan
   approved" and "Changing the plan" dividers, shared/timeline.ts `planTimeline`). Once the plan is approved it moves
-  under Closed, still readable, with no box: "The plan is approved, so this chat is closed. To change what it does,
-  use Change what it does in any chat."
+  under Closed, still readable, with no box: "The plan is approved, so this chat is closed. To change what's built,
+  use Change what's built in any chat."
 - **The person's chats** are each their own session `chat:<id>` (`/api/tasks/<t>/chats/<id>`), drawn by the same
   `Chat` component: the same box, attachments, queue, streaming and Stop, and the same proposals after a turn
   (draft-record with `session: "chat:<id>"`, including a plan change, a line for the PR and bringing the branch up to

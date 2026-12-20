@@ -36,10 +36,8 @@ export function machineIdOf(t: Card, list: readonly Named[]): string {
  * gets it ready (POST .../warm), and a message held behind a terminal session offers to take it over.
  * `keepChoice`: Keep it and Fine as is on a choice worth a second look (POST /api/decisions/keep, 0.5.1): an older Flow
  * has no route for it, so its rows offer only Change it or Comment on it.
- * `usage`: What this card used (GET /api/tasks/<task>/usage, 0.5.3): an older Flow keeps no counts, so the card's ⋯
- * leaves it out.
  */
-export const NEEDS_API = { changeWhatItDoes: 19, settleConflict: 19, fixWithFlow: 19, searchCards: 21, feed: 22, liveSessions: 23, keepChoice: 25, usage: 26 } as const
+export const NEEDS_API = { changeWhatItDoes: 19, settleConflict: 19, fixWithFlow: 19, searchCards: 21, feed: 22, liveSessions: 23, keepChoice: 25 } as const
 export type ApiFeature = keyof typeof NEEDS_API
 
 /** What the Flow a card runs on can do, and that machine's name, for "Update Flow on <machine> to use this." */

@@ -779,7 +779,7 @@ def bundled(root):
 # and undo).
 # 19, with what came with it: Open the PR now (the pr-now action, `flow pr --now`), with `pr_now` in a build card's
 # status: what it passes over while it is offered, and what still runs once it opened the PR (an older flow has
-# neither, so the app offers nothing); Change what it does after the build (`after_build` on POST /api/decisions, and
+# neither, so the app offers nothing); Change what's built after the build (`after_build` on POST /api/decisions, and
 # the change-* actions taking an optional `decision`); Keep both and This one wins on a decision conflict
 # (`settle_conflict` on POST /api/decisions); and `reached` on /api/tasks items, the furthest stage a card reached.
 # 20: a review's drafted comments posted one at a time (POST /api/tasks/<task>/comments/post, `flow comments
@@ -809,10 +809,8 @@ def bundled(root):
 # a row that shows it has a current Before, status has `before` (the befores' base and the pass's last run), and
 # before-shots/ and before-videos/ are served and before-http/*.http kept; a before report has the run it was (`pass`), a check's
 # link to a before names it (`before_pass`) and pairs only with that run, and the pass's status can read `stopped`.
-# Also in 26: What this card used (GET /api/tasks/<task>/usage,
-# lib/flowusage.py card_view), and the Models page's Testing role with each role's `week` (what it used over the last
-# 7 days); an older Flow has neither role, which Settings then leaves out of what it gives that machine
-# (shared/models.ts wholeModels).
+# Also in 26: the Models page's Testing role; an older Flow has no such role, which Settings then leaves out of what
+# it gives that machine (shared/models.ts wholeModels).
 API_LEVEL = 26
 
 

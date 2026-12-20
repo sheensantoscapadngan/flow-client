@@ -65,7 +65,8 @@ import { DemoTests } from './fixtures-tests'
 import { DemoTrust } from './fixtures-trust'
 import { DemoFailed } from './fixtures-failed'
 import { DemoPlanReview } from './fixtures-planreview'
-import { CHANGE_CARD, changeCardOn, DemoChange } from './fixtures-change'
+import { CHANGE_CARD, changeCardOn, DemoChange, madeAfterBuild } from './fixtures-change'
+import { isBuilt } from '../shared/change'
 import { DemoPrNow, PR_NOW_CARD, prNowCardOn } from './fixtures-prnow'
 import { DemoSteps } from './fixtures-step'
 import { goAhead } from '../shared/unblock'
@@ -96,7 +97,6 @@ import { browserTurn, HOLD } from './fixtures-chat-browser'
 import type { ChatRepo, ChatRepoRequest } from '../shared/chats'
 import { thisMachine } from '../shared/platform'
 import { DemoFeed, demoFeedOn } from './fixtures-feed'
-import { demoUsage } from './fixtures-usage'
 
 const SNAPSHOTS = ['1-planning-open-decision', '2-plan-ready', '3-approved', '4-building', '5-needs-you',
   '6-ready-to-test', '7-finished'] as const
@@ -1605,12 +1605,6 @@ export class FixtureSource implements DataSource {
       running: [...new Set((s.running ?? []).map((r) => r.command))] })
   }
 
-  /** What this card used: invented counts that grow with how far it got (fixtures-usage.ts). */
-  async usage(name: string) {
-    const c = this.card(name)
-    return demoUsage(c.kind, c.at)
-  }
-
   async deleteCard(name: string, force: boolean, onLine: (l: StreamLine) => void) {
     const check = await this.deleteCheck(name)
     if (check.pending && !force) {
@@ -2036,10 +2030,12 @@ export class FixtureSource implements DataSource {
       c.riskFixes = [...(c.riskFixes ?? []).filter((r) => r !== risk), ...(fix ? [risk] : [])]
       if (fix) return { recorded: true, decision: { ...decision, fix: 'pending' } }
     }
-    // A change in what it does after the build: a fix to make, or held as a change of direction (fixtures-change.ts).
-    if (c.kind === 'build' && d.after_build) {
+    // Made after the build, from any path: a fix to make, none when the code already does it, or held as a change of
+    // direction (fixtures-change.ts).
+    if (c.kind === 'build') {
       const s = await this.task(c.name)
-      return { recorded: true, decision: this.changeDemo.record(c.name, d, decision, (s.discuss?.points ?? []).filter((p) => !p.change_of).length) }
+      if (madeAfterBuild(d, isBuilt(s)))
+        return { recorded: true, decision: this.changeDemo.record(c.name, d, decision, (s.discuss?.points ?? []).filter((p) => !p.change_of).length) }
     }
     return { recorded: true, decision }
   }

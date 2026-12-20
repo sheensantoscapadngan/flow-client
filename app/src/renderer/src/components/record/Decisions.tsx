@@ -55,6 +55,8 @@ import { FaultRow } from './FaultRow'
 import { RecordDecision } from './RecordDecision'
 import { AskButton, Replies, useAskThread, useRowKeys } from './Ask'
 import { FollowedChip, FollowedDetail, ShowIt, followedSays } from './Followed'
+import { ChangeChip } from './ChangeChip'
+import { changeStatus, type ChangeStatus } from '../../../../shared/change'
 import { peekFocus, takeFocus, usePublished, watchFocus } from './store'
 import { useToDecide, type ToDecide } from '../behaviour/ToDecide'
 import { CodeSheet, CommentSheet } from '../behaviour/Side'
@@ -153,7 +155,14 @@ const panel = 'rounded-[10px] border border-border bg-surface transition-shadow 
 function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, onRecord, deciding, hideOpen, footer, session, onRecorded, answerOpen, threads, onShow = null, proving = [], change, extra }: DecisionsProps & { extra?: ToDecide }) {
   const kind = change?.kind ?? 'build'
   const s = change?.s
-  const v = useMemo(() => attentionOf(record, attentionContext(s), kind), [record, s, kind])
+  const all = useMemo(() => attentionOf(record, attentionContext(s), kind), [record, s, kind])
+  // The decisions made after the build, each with its one status (shared/change.ts): in sight, under their own label,
+  // never folded into the record's one line, until the card is done with.
+  const { v, changes } = useMemo(() => {
+    const mine = kind === 'build' ? all.rest.filter((e) => changeStatus(e.d, s)) : []
+    const ids = new Set(mine.map((e) => e.d.id))
+    return { v: mine.length ? { ...all, rest: all.rest.filter((e) => !ids.has(e.d.id)) } : all, changes: mine }
+  }, [all, s, kind])
   // The faults no failure showed and no point is at: answered here, as the tab counts them (the open list's `fault`).
   const faults = useMemo(() => faultsOf(s, kind), [s, kind])
   const root = useFocus(task)
@@ -191,7 +200,7 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
     const f = followedOf(record, e.d)
     const where = look ? applies(e.d, look) : null
     return (
-      <Current key={e.d.id} task={task} kind={kind} e={e} f={f} about={aboutOf(e.d)} onConversation={onConversation} onBehaviour={onBehaviour} onRecord={onRecord}
+      <Current key={e.d.id} task={task} kind={kind} e={e} f={f} change={kind === 'build' ? changeStatus(e.d, s) : null} about={aboutOf(e.d)} onConversation={onConversation} onBehaviour={onBehaviour} onRecord={onRecord}
         settle={session ? { task, session, onRecorded } : undefined} ask={askOf(e.d)} compact={!look} readItem={look ? decisionReadItem(e.d, record) : null}
         look={look ? {
           label: reasonLabel(look, kind), why: look.why, effect: look.effect, judged: look.judged,
@@ -219,7 +228,7 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
     </>
   )
   const needs = open.length + choices + v.conflicts.length + faults.length
-  if (!needs && !v.look.length && !line && !deciding && !choosing)
+  if (!needs && !v.look.length && !line && !deciding && !choosing && !changes.length)
     return (
       // The comments on the pull request are something to decide: with them, "No decisions yet" would be wrong.
       <div ref={root} className="flex flex-col gap-6 [&:has([data-testid=reviewers-section])_[data-testid=decisions-empty]]:hidden" data-testid="decisions-view">
@@ -243,6 +252,12 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
           {faults.map((f) => <FaultRow key={f.key} task={task} f={f} onCode={setCode} />)}
           {extra?.choices}
           {deciding}
+        </section>
+      )}
+      {changes.length > 0 && (
+        <section className="flex flex-col gap-2" data-testid="decisions-changes">
+          <Label>Changes since the build · {changes.length}</Label>
+          <div className={cn(panel, 'divide-y divide-border')}>{changes.map((e) => row(e))}</div>
         </section>
       )}
       {v.look.length > 0 && (
@@ -582,8 +597,11 @@ interface LookRow {
   comment: (() => void) | null
 }
 
-function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecord, settle, ask, onShow, showing, compact = false, look, readItem }: {
+function Current({ task, kind, e, f, change = null, about, onConversation, onBehaviour, onRecord, settle, ask, onShow, showing, compact = false, look, readItem }: {
   task: string
+  /** Made after the build: where making the code follow it stands, the row's one status in place of whether it's
+   * followed. */
+  change?: ChangeStatus | null
   /** The card's kind: dropping a point on someone else's PR is not raising it. */
   kind?: 'build' | 'review'
   /** A row of the record (the one line, opened): what was asked, the answer, who chose it and its status. */
@@ -652,7 +670,7 @@ function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecor
   ) : null
   if (compact && !open) return (
     <div ref={self} className="group/ask flex flex-col gap-1 px-4 py-2.5 outline-none focus-visible:bg-hover data-[focused=true]:bg-hover" data-entity={d.id} data-testid="decision"
-      data-followed={f?.state} data-compact="" {...askRow(d.id)}>
+      data-followed={f?.state} data-change={change ?? undefined} data-compact="" {...askRow(d.id)}>
       <div className="flex min-w-0 items-start gap-2">
         {fold}
         <div className="min-w-0 flex-1 cursor-pointer text-[13px]" onClick={() => setOpen(true)}>
@@ -661,14 +679,14 @@ function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecor
         </div>
         <Replies n={ask.replies} onClick={onAsk} />
         <AskButton onClick={onAsk} open={ask.open} />
-        {f && <FollowedChip f={f} className="mt-px" />}
+        {change ? <ChangeChip status={change} className="mt-px" /> : f && <FollowedChip f={f} className="mt-px" />}
       </div>
       <div className="pl-5"><Meta d={d} onConversation={onConversation} /></div>
     </div>
   )
   return (
     <div ref={self} className="group/ask flex flex-col gap-2 px-4 py-3 outline-none focus-visible:bg-hover data-[focused=true]:bg-hover" data-entity={d.id} data-testid="decision"
-      data-followed={f?.state} data-look={look?.why} {...askRow(d.id)}>
+      data-followed={f?.state} data-change={change ?? undefined} data-look={look?.why} {...askRow(d.id)}>
       {look && (
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone={look.why === 'unasked' ? 'neutral' : look.why === 'not_followed' ? 'failed' : 'needs'} data-testid="decision-reason">{look.label}</Badge>
@@ -695,7 +713,7 @@ function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecor
         <Replies n={ask.replies} onClick={onAsk} />
         <AskButton onClick={onAsk} open={ask.open} />
         {/* Not followed is already why it is here, said once by its reason chip. */}
-        {f && look?.why !== 'not_followed' && <FollowedChip f={f} className="mt-px" />}
+        {change ? <ChangeChip status={change} className="mt-px" /> : f && look?.why !== 'not_followed' && <FollowedChip f={f} className="mt-px" />}
       </div>
       {seen.changed && <p className="m-0 text-[12px] text-needs" data-testid="decision-changed">Changed since you looked</p>}
       {/* What a different answer would change, in the person's words. */}

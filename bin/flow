@@ -1402,13 +1402,12 @@ def render_stream_line(line):
 STREAM_STYLES = {"tool": "\x1b[36m", "result": "\x1b[2m", "error": "\x1b[31m", "info": "\x1b[1m"}
 
 
-def pump_stream(pipe, fh, convert=None, activity=None, tap=None, meter=None):
+def pump_stream(pipe, fh, convert=None, activity=None, tap=None):
     """Shows a live run as it happens: each line its tool prints (as Flow's events, through `convert`, the runner's
     own, for a tool other than Claude) in words a person can follow, and its actions in `activity` (the run's
     activity file, lib/flowactivity.py). `tap` reads the same events as they are (the test pass's recording of its
     browser tests, lib/flowreplay.py Capture); with a `mask` of its own, every line shown and logged goes through it
-    first (the pass's passwords hidden). `meter` reads each line as the tool printed it, for what the run used
-    (lib/flowusage.py), and ends with the output."""
+    first (the pass's passwords hidden)."""
     color = sys.stdout.isatty()
     state = {}
     mask = getattr(tap, "mask", None)
@@ -1416,8 +1415,6 @@ def pump_stream(pipe, fh, convert=None, activity=None, tap=None, meter=None):
     quiet = bool(getattr(tap, "quiet", False))
     try:
         for raw in iter(pipe.readline, ""):
-            if meter is not None:
-                meter.line(raw)
             evs = None if convert is None else convert(raw, state)
             lines = [raw] if evs is None else [ev["text"] if ev.get("type") == "flow_output" else json.dumps(ev)
                                                for ev in evs]
@@ -1444,8 +1441,6 @@ def pump_stream(pipe, fh, convert=None, activity=None, tap=None, meter=None):
     finally:
         if activity is not None:
             activity.end()
-        if meter is not None:
-            meter.end()
 
 
 # How long, once an agent has exited, Flow waits for the reader of its output to finish what it printed (its final
@@ -1477,7 +1472,7 @@ class AgentProc(subprocess.Popen):
         return code
 
 
-def pump_agent(pipe, watch, fh, out_file, convert, activity, settled, meter=None):
+def pump_agent(pipe, watch, fh, out_file, convert, activity, settled):
     """Reads an unattended run's output as it comes (spawn's `watch`), never failing and always reading to the end, so
     the tool never blocks on a full pipe:
     - "text" (Claude's stream-json): what `--output-format text` would have printed (flowrunners.TextOutput) goes
@@ -1485,15 +1480,12 @@ def pump_agent(pipe, watch, fh, out_file, convert, activity, settled, meter=None
       a limit) also says so in the log, where Flow looks for why a run stopped.
     - "events" (another tool's own events) and "stderr" (Codex's own words): each line into the log as it is.
     Each event also becomes the run's actions in `activity`. `settled` is set once what the run printed is written:
-    at Claude's result, else at the end of its output. `meter` reads every line for what the run used
-    (lib/flowusage.py), and ends with the output."""
+    at Claude's result, else at the end of its output."""
     text = runners_lib().TextOutput() if watch == "text" else None
     try:
         for raw in iter(pipe.readline, b""):
             try:
                 line = raw.decode("utf-8", "replace")
-                if meter is not None:
-                    meter.line(line)
                 if text is None:
                     # Settled only at the end: what a tool prints after its last event (Codex's token count, a
                     # refusal's words) is still its log's.
@@ -1516,8 +1508,6 @@ def pump_agent(pipe, watch, fh, out_file, convert, activity, settled, meter=None
                 pass
     finally:
         activity.end()
-        if meter is not None:
-            meter.end()
         settled.set()
 
 
@@ -1556,15 +1546,14 @@ def activity_roots(t):
 
 
 def spawn(t, cmd, label, stdin_prompt=None, out_file=None, live=False, cwd=None, agent=None, env=None, convert=None,
-          watch=None, tap=None, choice=None):
+          watch=None, tap=None):
     """With `out_file`, the agent's stdout (a `claude -p` final message) goes there and only stderr to the log.
     With `live`, stdout is a stream-json pipe shown in this terminal as it happens and written to the log as text,
     and `tap` (pump_stream) reads its events too.
     `agent` names its tool (lib/flowrunners.py), `env` adds to the task's environment, and `convert` turns another
     tool's output into Flow's events. `watch` (flowrunners.Command): how an unattended run is read as it happens
     (pump_agent). A live or watched run's actions go to its activity file, beside its log
-    (<log>.activity.jsonl, lib/flowactivity.py), and what it used to the card's usage.jsonl once its output ends
-    (record_usage; `choice`: the model and effort it was started with)."""
+    (<log>.activity.jsonl, lib/flowactivity.py)."""
     log = log_path(t, label)
     fh = open(str(log), "w")
     cmd = review_card_cmd(t, cmd)
@@ -1594,16 +1583,15 @@ def spawn(t, cmd, label, stdin_prompt=None, out_file=None, live=False, cwd=None,
     CHILDREN.append(proc)
     PROC_INFO[proc] = {"label": label, "agent": runners_lib().runner(agent).title.split()[0], "runner": agent,
                        "log": log, "start": time.time(), "end": None}
-    meter = usage_meter(t, label, agent, choice)
     if live:
-        reader = threading.Thread(target=pump_stream, args=(proc.stdout, fh, convert, activity, tap, meter), daemon=True)
+        reader = threading.Thread(target=pump_stream, args=(proc.stdout, fh, convert, activity, tap), daemon=True)
         reader.start()
         PROC_INFO[proc]["reader"] = reader
     elif watch:
         proc.settled = threading.Event()
         reader = threading.Thread(target=pump_agent, daemon=True, args=(
             proc.stderr if watch == "stderr" else proc.stdout, watch, fh, out_file if watch == "text" else None,
-            activity_lib().codex_text if watch == "stderr" else convert, activity, proc.settled, meter))
+            activity_lib().codex_text if watch == "stderr" else convert, activity, proc.settled))
         reader.start()
         PROC_INFO[proc]["reader"] = reader
     return proc, log
@@ -1614,31 +1602,6 @@ def runners_lib():
         sys.path.insert(0, str(ROOT / "lib"))
     import flowrunners
     return flowrunners
-
-
-def usage_lib():
-    if str(ROOT / "lib") not in sys.path:
-        sys.path.insert(0, str(ROOT / "lib"))
-    import flowusage
-    return flowusage
-
-
-def usage_meter(t, label, agent, choice=None, before=None):
-    """A meter for one run (lib/flowusage.py) that records what the run used once its output ends: in the card's
-    usage.jsonl when `t` is a card, and in the work folder's, the whole machine's (a chat without a card, a repair,
-    goes there only). Never fails the run: a meter that can't be made is None."""
-    try:
-        choice = choice or {}
-        card = t if isinstance(t, Task) else None
-
-        def done(meter):
-            usage_lib().record(meter, label, choice.get("role") or runners_lib().role_of(label),
-                               model=choice.get("model"), effort=choice.get("effort"),
-                               card_dir=card.dir if card else None, machine_dir=WORK,
-                               card=card.dir.name if card else None)
-        return usage_lib().Meter(agent, before=before, on_end=done)
-    except Exception:  # noqa: BLE001 - metering never touches the run
-        return None
 
 
 # Flow run as root on Linux (a cloud server's default user): Claude Code refuses --dangerously-skip-permissions as
@@ -1804,7 +1767,7 @@ def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, re
     proc, log = spawn(t, cmd.argv, label, stdin_prompt=cmd.stdin, out_file=out_file if cmd.stdout_result else None,
                       live=mode == "live", cwd=cwd, agent=r.name, env=dict(cmd.env or {}, **(env or {})),
                       convert=None if claude or not (cmd.events or cmd.watch == "events") else r.events,
-                      watch=cmd.watch, tap=tap, choice=choice)
+                      watch=cmd.watch, tap=tap)
     if session_id and not claude:
         session_started(t, session_id, r.name, log)
     return proc, log
@@ -5402,8 +5365,6 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     said = []  # Claude's own last words on a failed run (its result line): a refused sign-in says so there, not on stderr
     seen = {"first_event": None, "first_text": None, "browser": False, "text": []}
     told_answered = False
-    # What the turn used, recorded once it ends (usage_meter); a live session's turn counts from where its last ended.
-    meter = usage_meter(t, step, name, choice)
 
     def goes_on():
         """Whether this reply ends on the ask for the browser that a continuation answers, so it is not the answer."""
@@ -5449,8 +5410,6 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
             if helper:
                 helper.start()
             for raw in iter(proc.stdout.readline, ""):
-                if meter is not None:
-                    meter.line(raw)
                 if not claude:
                     err.write(raw)
                 try:
@@ -5505,9 +5464,6 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     if seen["browser"] or asked or session_id in browser_use(t):
         note_browser_use(t, session_id, seen["browser"], asked)
     ended = live_turn.end if live_turn is not None else {}
-    if meter is not None:
-        meter.before = ended.get("used_before")
-        meter.end()
     turn_timing(t, stream, clock, spawned, seen["first_event"], seen["first_text"], name, browser, code,
                 live=ended if live_turn is not None else None)
     if claude and card:
@@ -9095,8 +9051,10 @@ def doc_outcome(folder):
         data = json.loads((folder / DOC_OUTCOME).read_text())
     except (OSError, ValueError):
         return None
+    # A part Flow no longer writes (DOC_GONE: an older build's record of it failing) is never named as unwritten.
     parts = {k: v for k, v in (data.get("parts") or {}).items()
-             if isinstance(v, str) and not (folder / brief_name(k)).exists()} if isinstance(data, dict) else {}
+             if isinstance(v, str) and k not in DOC_GONE and not (folder / brief_name(k)).exists()} \
+        if isinstance(data, dict) else {}
     reason = data.get("stopped") if isinstance(data, dict) and isinstance(data.get("stopped"), str) else None
     return {"reason": reason, "parts": parts} if reason or parts else None
 # Parts that end with a JSON block for the app (the skill gives each shape), and a key only that shape has.
@@ -13253,11 +13211,12 @@ def chats_edited(t):
 CHAT_HEAD = ("A chat on this change: the user opened it in the Flow desktop app to talk the change through. They can "
              "have several chats on this change, each with its own history; this one sees only what is said here. "
              "Each of your replies ends the turn; they answer in the app.")
-# What a chat says when the user asks for a change in what the change does, so the app offers it under the reply
-# (lib/flowdraft.py build_kinds: plan_change from every chat once the plan is approved).
-CHAT_CHANGE_LINE = ("When what the user asks for changes what the change does (dropping part of it, another approach, "
-                    "a new behaviour), say it in one line as \"This changes what it does: ...\" (before it is built: "
-                    "\"This changes the plan: ...\"): the app offers to record it under your reply.")
+# What a chat says when the user asks for a change in what the change does or how it's built, so the app offers it
+# under the reply (lib/flowdraft.py build_kinds: plan_change from every chat once the plan is approved).
+CHAT_CHANGE_LINE = ("When what the user asks for changes what the change does or how it's built (dropping part of it, "
+                    "another approach, a new behaviour), say it in one line as \"This changes what's built: ...\" "
+                    "(before it is built: \"This changes the plan: ...\"): the app offers to record it under your "
+                    "reply.")
 
 
 def chat_rules(t, powers, where="side"):
@@ -13284,7 +13243,8 @@ def chat_rules(t, powers, where="side"):
             "its points in the change's discussion notes file, continuing its numbering (read it first: another chat, "
             "or Flow making fixes, may have added points since). Flow checks every edit made here with the rest when "
             "the user clicks %s, just above %s, so nothing edited here escapes review. Do not change plan.md: once it "
-            "is built, a change in what it does is recorded with Change what it does, and Flow brings the plan in line."
+            "is built, a change in what it does or how it's built is recorded with Change what's built, and Flow "
+            "brings the plan in line."
             % (app_button("check"), message_box(where)))
 
 
@@ -18576,10 +18536,8 @@ def retest_scope(t, suites):
         return full(because)
     # Whatever the changes: one that failed or has no result yet, and one with a check the person added since it ran.
     by_id = {str(sc["id"]): sc for sc in earlier}
-    seen = {i: {str(c.get("what") or "").lower() for c in sc.get("checks") or [] if isinstance(c, dict)}
-            for i, sc in by_id.items()}
-    checked = {str(c.get("of")) for c in scenarios_lib().kept(t.dir)[1]
-               if str(c.get("what") or "").lower() not in seen.get(str(c.get("of")), set())}
+    fs = scenarios_lib()
+    checked = {str(c.get("of")) for c in fs.kept(t.dir)[1] if not fs.check_reported(c, by_id.get(str(c.get("of"))))}
     scope["must"] = [i for i in ids if (by_id.get(i) or {}).get("result") in (None, "fail") or i in checked]
     return scope
 
@@ -25302,6 +25260,32 @@ def record_meaning(t, as_json=False):
     return 0
 
 
+def decision_files(t, most=200):
+    """The files the change touches, for a check that reads the code to start from: [] when git can't say."""
+    try:
+        names = sh(["git", "diff", "--name-only"] + t.diff_range() + t.pathspec(), cwd=str(t.worktree)).splitlines()
+    except (FlowError, subprocess.CalledProcessError, OSError):
+        return []
+    return [n for n in names if n][:most]
+
+
+def change_verdict(verdict, decision):
+    """What the check said of a change made after the build (skills/check-decision, "A change after the build"):
+    (direction, already, kind). `direction`: it changes what the change is for, in a sentence; `already`: the code
+    already does what it says, in a sentence; `kind`: behaviour or build, filed by the check where the person did not
+    say (a decision stored with no kind, or one asked on Change what's built's question, which an older app sent as
+    behaviour). All None for any other decision. `decision`: as stored (the record's view fills in a kind)."""
+    if not isinstance(verdict, dict) or not decision.get("after_build"):
+        return None, None, None
+    line = lambda v: " ".join(v.split())[:300] if isinstance(v, str) and v.strip() else None
+    direction, already = line(verdict.get("direction")), line(verdict.get("already"))
+    kind = verdict.get("kind") if verdict.get("kind") in ("behaviour", "build") else None
+    if decision.get("after_build") != "asked" or not (decision.get("kind") is None
+                                                      or record_lib().is_change_question(decision.get("question"))):
+        kind = None
+    return direction, already, kind
+
+
 def check_decision(t, decision_id):
     """The conflict check (skills/check-decision): a cheap Claude pass compares a recorded decision with the card's
     current decisions, the plan, and the repository's other cards. A conflict is kept on the decision and is a
@@ -25313,7 +25297,11 @@ def check_decision(t, decision_id):
         raise FlowError("no decision %s on this card" % decision_id)
     cards = fr.load_cards([repo_record_dir(t.worktree)])
     given = fr.check_input(rec, decision, t.p("plan.md") if t.p("plan.md").exists() else None, cards, t.dir.name)
-    conflicts, details, replaces = [], [], []
+    conflicts, details, replaces, kind = [], [], [], None
+    if decision.get("after_build"):
+        # A change after the build: the check also reads the code, to say whether it already does what the decision
+        # says (then nothing is made) and whether it is about how it's built. Where to start: the change's files.
+        given["code"] = {"worktree": str(t.worktree), "changed_files": decision_files(t)}
     if given["card_decisions"] or given["repo_decisions"] or given["plan"]:
         folder = t.p("record-checks")
         folder.mkdir(exist_ok=True)
@@ -25335,19 +25323,22 @@ def check_decision(t, decision_id):
             replaces = fr.parse_replaces(verdict, given)
             details = [x for x in details if x["id"] not in replaces]
             conflicts = [x for x in conflicts if x not in replaces]
-            # A change made after the build that changes what the change is for (its goal, or most of what it does):
-            # the check says so in the same pass, and Flow suggests a new change for it (change_of_direction_stop).
-            direction = verdict.get("direction") if isinstance(verdict, dict) and decision.get("after_build") else None
-            direction = " ".join(direction.split())[:300] if isinstance(direction, str) and direction.strip() else None
+            # A change made after the build: in the same pass, whether it changes what the change is for (Flow then
+            # suggests a new change for it: change_of_direction_stop), whether the code already does it (no fix), and
+            # whether it is about how it's built (change_verdict).
+            stored = next((x for x in fr.own(t.dir)["decisions"] if x.get("id") == decision_id), decision)
+            direction, already, kind = change_verdict(verdict, stored)
         except (FlowError, fr.RecordError) as e:
             check = {"at": now(), "verdict": "failed", "error": str(e)[:300]}
             fr.set_check(t.dir, decision_id, check, key=fr.decision_key(decision))
             return check
     else:
-        direction = None
+        direction = already = None
     check = dict({"at": now(), "verdict": "conflict" if conflicts else "clear"},
-                 **({"direction": direction} if direction else {}))
-    fr.set_check(t.dir, decision_id, check, conflicts, details, key=fr.decision_key(decision), replaces=replaces)
+                 **({"direction": direction} if direction else {}),
+                 **({"already": already} if already and not direction else {}))
+    fr.set_check(t.dir, decision_id, check, conflicts, details, key=fr.decision_key(decision), replaces=replaces,
+                 kind=kind)
     if conflicts:
         labels = ["'%s'" % (d.get("chosen") or d["id"]) for d in details]
         notify("%s: the decision \"%s\" conflicts with %s." % (t.state.get("ticket") or t.branch, decision["chosen"],
@@ -25929,13 +25920,32 @@ def sync_fault_comments(t):
 
 
 # Once a change is built, nobody changes its plan (design.md section 25): the plan is the record of what it set out to
-# do. A change in what it does is a decision on the record (`after_build`: "asked", from Change what it does or
-# `flow change "..."`; "plan_edit", from Make the code match on a hand edit of plan.md), and the decision is the
-# approval: Flow makes the code follow it as a fix, a pending `change` point in the discussion's notes whose
-# `change_of` names the decision. The turn that makes it also brings plan.md's criteria and scenarios in line, citing
-# the decision, and keep_fix_plan_edit takes that edit into the approval. No plan session, plan review round or
+# do. Any decision the person records about what it does or how it's built is something Flow makes true, whichever
+# way it came (Change what's built or `flow change "..."`, Record a decision, Change the decision, a chat's proposal
+# accepted: `after_build` "asked", set here by the engine, never left to the button: changes_after_build), or
+# "plan_edit", from Make the code match on a hand edit of plan.md. The decision is the approval: once its check finds
+# the code does not already do it (`check.already`), Flow makes the code follow it as a fix, a pending `change` point
+# in the discussion's notes whose `change_of` names the decision. The turn that makes it also brings plan.md in line,
+# citing the decision, and keep_fix_plan_edit takes that edit into the approval. No plan session, plan review round or
 # approving again, and the stage never goes back. Before the build the plan is edited and approved as ever.
-CHANGE_QUESTION = "What should it do differently?"
+CHANGE_QUESTION = "What should be different?"
+
+
+def changes_after_build(t, body):
+    """Whether a decision the person records now, on a built change, is a change after the build: one about the product
+    (what it does or how it's built), by the person. Not one about the work (kind process, a raise or risk choice, the
+    answer to a walkthrough risk, point or fault under its `subject`), a conflict settled, nor one Claude made."""
+    if not isinstance(body, dict) or t.kind != "build" or not built_change(t):
+        return False
+    if body.get("settle_conflict") or body.get("subject") or body.get("kind") == "process":
+        return False
+    if (body.get("who") or "user") not in ("user", "reviewer", "claude-recommended"):
+        return False
+    fr = record_lib()
+    try:
+        return fr.decision_kind(dict(body, source="recorded"), {}) != "process"
+    except Exception:  # noqa: BLE001 - a body add_decision refuses is refused there, in its own words
+        return False
 
 
 def built_change(t):
@@ -25954,6 +25964,13 @@ def change_held(d):
     return bool(c.get("direction")) and not c.get("here")
 
 
+def change_already(d):
+    """Whether a decision made after the build needs no fix: its check read the code and found it already does what the
+    decision says (`check.already`: the person changed the decision to match the code, or a chat already made it)."""
+    c = d.get("check") if isinstance(d.get("check"), dict) else {}
+    return bool(c.get("already"))
+
+
 def change_fix_note(d):
     """The fix's instruction for the discussion turn that makes it (pending_changes_line)."""
     if d.get("after_build") == "plan_edit":
@@ -25961,28 +25978,44 @@ def change_fix_note(d):
                 "code should match it (decision %s: %s). plan.md already says it; add \"(decision %s)\" to each "
                 "acceptance criterion and test scenario the edit changed, and change nothing else in the plan."
                 % (d["id"], d["chosen"], d["id"]))
+    if d.get("kind") == "build":
+        return ("change how it is built as the person decided after the build (decision %s): %s. Keep what it does as "
+                "it is. Then bring plan.md in line where it says how it is built (its approach, or a criterion or "
+                "scenario this affects), add \"(decision %s)\" to each part you change, and change nothing else in the "
+                "plan." % (d["id"], d["chosen"], d["id"]))
     return ("make the code do what the person decided after the build (decision %s): %s. Then bring plan.md in line: "
             "change the acceptance criteria and test scenarios this affects so they say it, add \"(decision %s)\" to "
             "each one you change, and change nothing else in the plan." % (d["id"], d["chosen"], d["id"]))
 
 
 def sync_change_fixes(t):
-    """Keeps the discussion's notes in step with the decisions made after the build (CHANGE_QUESTION): each current
-    one that is not held as a change of direction (change_held) has one fix to make, once; a fix whose decision was
-    replaced (a newer decision supersedes it, or answers it again) or held before it was made is taken out. Written at
-    once: a turn that rewrites the notes meanwhile has its own copy (staged_notes). Returns the pending ones, or None
-    when they could not be written. Never fails the command that calls it."""
+    """Keeps the discussion's notes in step with the decisions made after the build (`after_build`, from any path):
+    each current one that is not held as a change of direction (change_held) and that the code does not already follow
+    (change_already) has one fix to make, once; a fix whose decision was replaced before it was made (a newer decision
+    supersedes it, answers it again, or answers its question again: latest wins) or held is taken out. Written at once:
+    a turn that rewrites the notes meanwhile has its own copy (staged_notes). Returns the pending ones, or None when
+    they could not be written. Never fails the command that calls it."""
     if not t.state or t.kind != "build":
         return None
     try:
-        every = [d for d in record_lib().own(t.dir)["decisions"] if isinstance(d, dict)]
+        fr = record_lib()
+        every = [d for d in fr.own(t.dir)["decisions"] if isinstance(d, dict)]
         notes = t.p("discuss-notes.md")
         mine = [d for d in every if d.get("after_build")]
         if not mine and not notes.exists():
             return []
         gone = {x.get("supersedes") for x in every if x.get("supersedes")} \
             | {r for x in every for r in x.get("replaces") or []}
-        want = {d["id"]: d for d in mine if d["id"] not in gone and not change_held(d)}
+        # A question of its own answered again: the newer answer replaces the older one (as the record reads it:
+        # lib/flowattention.py answered_again). Change what's built's shared question is never one: each is its own.
+        last = {}
+        for d in every:
+            q = carry_lib().same_words(d.get("question"))
+            if q and not fr.is_change_question(d.get("question")) and not d.get("subject"):
+                if q in last:
+                    gone.add(last[q])
+                last[q] = d.get("id")
+        want = {d["id"]: d for d in mine if d["id"] not in gone and not change_held(d) and not change_already(d)}
         with notes_locked(t):
             points = [p for p in notes_json(notes, "points") if isinstance(p, dict)] if notes.exists() else []
             kept, have = [], set()
@@ -26015,26 +26048,28 @@ def sync_change_fixes(t):
 
 def change_recorded(t, decision_id, check=True):
     """After a decision made after the build is recorded: its conflict check (which also says whether it changes what
-    the change is for), then its fix (sync_change_fixes). Returns the decision as stored, with `fix`: pending,
-    waiting (the notes could not be written: Flow writes it when its next discussion starts) or held (it changes what the change is for, so a
-    new change is suggested first: the change_of_direction stop)."""
+    the change is for, whether the code already does it, and whether it is about how it's built), then its fix
+    (sync_change_fixes). Returns the decision as stored, with `fix`: pending, waiting (the notes could not be written:
+    Flow writes it when its next discussion starts), held (it changes what the change is for, so a new change is
+    suggested first: the change_of_direction stop) or already (the code already does it: nothing to make)."""
     if check:
         with contextlib.redirect_stdout(sys.stderr):
             check_decision(t, decision_id)
     synced = sync_change_fixes(t)
     out = next(x for x in record_lib().own(t.dir)["decisions"] if x.get("id") == decision_id)
-    return dict(out, fix="held" if change_held(out) else "waiting" if synced is None else "pending")
+    return dict(out, fix="held" if change_held(out) else "already" if change_already(out)
+                else "waiting" if synced is None else "pending")
 
 
 def record_change(t, text, how, why="", check=True):
-    """Records what the change should do differently, after it was built, as a decision (`after_build`: how) and
-    makes it a fix (change_recorded)."""
+    """Records what should be different, after the change was built, as a decision (`after_build`: how) and makes it a
+    fix (change_recorded). Its kind (what it does, or how it's built) is the check's to say."""
     if not built_change(t):
         raise FlowError("this change isn't built yet, so change its plan instead (`flow plan`), then approve it")
     accept_wording_edit(t)
     fr = record_lib()
     try:
-        d = fr.add_decision(t.dir, {"question": CHANGE_QUESTION, "chosen": text, "why": why, "kind": "behaviour",
+        d = fr.add_decision(t.dir, {"question": CHANGE_QUESTION, "chosen": text, "why": why,
                                     "after_build": how}, t.diff_hash())
     except fr.RecordError as e:
         raise FlowError(str(e))
@@ -26243,11 +26278,12 @@ def change_of_direction_stop(t):
 
 
 def cmd_change(t, args):
-    """`flow change "leave out archived orders"`: after the change is built, what it should do differently (design.md
-    section 25). Recorded as a decision and checked against the others; Flow then makes the code follow it as a fix,
-    with the plan brought in line, and nothing is planned or approved again. --match-plan does the same for a hand edit
-    of plan.md (Make the code match), --undo-plan-edit puts the plan back as approved, and on a change of direction
-    --here makes it on this change anyway, --new-card leaves it for a new change."""
+    """`flow change "leave out archived orders"`: after the change is built, what should be different, in what it does
+    or how it's built (design.md section 25). Recorded as a decision and checked against the others; Flow then makes
+    the code follow it as a fix (none when the code already does it), with the plan brought in line, and nothing is
+    planned or approved again. --match-plan does the same for a hand edit of plan.md (Make the code match),
+    --undo-plan-edit puts the plan back as approved, and on a change of direction --here makes it on this change
+    anyway, --new-card leaves it for a new change."""
     t.require()
     if t.kind != "build":
         raise FlowError("`flow change` is for your own change")
@@ -26293,13 +26329,15 @@ def cmd_change(t, args):
     else:
         words = " ".join(args.text or []).strip()
         if not words:
-            raise FlowError('say what it should do differently: flow change "leave out archived orders"')
+            raise FlowError('say what should be different: flow change "leave out archived orders"')
         out = record_change(t, words, "asked", why=args.why or "", check=not args.no_check)
     if args.json:
         print(json.dumps(out))
     elif out["fix"] == "held":
         print("Recorded as %s. It changes what this change is for: %s\nStart a new change for it, or make it here "
               "anyway with `flow change --here`." % (out["id"], (out.get("check") or {}).get("direction") or ""))
+    elif out["fix"] == "already":
+        print("Recorded as %s. The code already does this, so there is nothing to make." % out["id"])
     else:
         print("Recorded as %s. Flow makes the code follow it as a fix%s, and brings the plan in line." % (
             out["id"], " once its current work ends" if out["fix"] == "waiting" else ""))
@@ -26335,12 +26373,15 @@ def record_add(t, args, fr):
             emit(t, "conflict_settled", pair=out["pair"], how=out["how"], winner=out.get("winner"))
         elif args.add_decision:
             if isinstance(body, dict) and body.get("after_build"):
-                # A change in what it does (Change what it does in the app): only once it is built, and about what it
-                # does (design.md section 25).
+                # Change what's built in the app (an app that sends it): only once it is built (design.md section 25).
                 if not built_change(t):
                     raise FlowError("this change isn't built yet, so change its plan instead, then approve it")
                 accept_wording_edit(t)
-                body = dict({"kind": "behaviour"}, **body)
+            elif changes_after_build(t, body):
+                # Any other decision about what it does or how it's built, once it is built (Record a decision, Change
+                # the decision, a chat's proposal accepted): the engine decides it is a change, never the button.
+                accept_wording_edit(t)
+                body = dict(body, after_build="asked")
             d = fr.add_decision(t.dir, body, t.diff_hash())
             risk = is_risk_answer(d)
             emit(t, "decision", subject=d["id"], decision=d["chosen"], recorded="recorded", reason=d["why"],
@@ -30968,7 +31009,6 @@ pass on the old app, setting up replays), plan_review, code_review (every review
 writeups (the walkthrough, drafted comments and records, wording passes). Each is {"runner": "claude"|"codex"|"gemini",
 "model": ..., "effort": ...}; a role left unset is the same as default, testing left unset runs as build (and
 replay setup as writeups) did before it was split from them, and code_review left unset keeps Flow's mix of tools.
-Each role also shows what it used here over the last 7 days (`flow usage`).
 
 `set` takes {"roles": {"<role>": {...} | null}, "tools": ["claude", "codex", ...]}: null puts a role back to its
 default, and "tools" says which AI tools you use (setup and doctor ask only for those). It writes machine.json's
@@ -30989,7 +31029,7 @@ def write_machine_settings(change):
 
 
 def models_view(settings):
-    return runners_lib().view(settings, ops().agent_tool_status(settings), week=usage_lib().week(WORK))
+    return runners_lib().view(settings, ops().agent_tool_status(settings))
 
 
 def cmd_models(argv):
@@ -31035,59 +31075,6 @@ def cmd_models(argv):
             " · ".join(x for x in (fr.runner(eff["runner"]).title, eff["model"], eff["effort"]) if x)
         print("%-12s %s%s" % (row["label"], what, "  (set here)" if row["set"] else ""))
     print("\nTools you use: %s" % ", ".join(fr.runner(x).title for x in view["used"]))
-    return 0
-
-
-USAGE_USAGE = """Usage: flow usage [<task>] [--days N] [--json]
-
-What the AI tools used for a card (lib/flowusage.py): the tokens and, where the tool says one, the cost of every run,
-summed by role (the Models page's) and by stage. Without a task, this worktree's card; outside one, this machine over
-the last 7 days (--days N for another span). Only counts are kept, in the card's usage.jsonl and the work folder's.
-With --json: {"roles": {...}, "stages": {...}, "total": {...}}.
-"""
-
-
-def cmd_usage(argv):
-    """`flow usage`: what a card, or this machine, used (lib/flowusage.py)."""
-    if argv[:1] in (["help"], ["-h"], ["--help"]):
-        print(USAGE_USAGE)
-        return 0
-    p = argparse.ArgumentParser(prog="flow usage", description="what the AI tools used, by role and by stage")
-    p.add_argument("task", nargs="?", help="the task's folder name in %s (default: this worktree's task)" % WORK)
-    p.add_argument("--days", type=float, help="this machine over the last N days (the default outside a card: 7)")
-    p.add_argument("--json", action="store_true")
-    args = p.parse_args(argv)
-    fu = usage_lib()
-    where = None
-    if args.task or args.days is None:
-        try:
-            where = task_folder(args.task)
-        except FlowError:
-            if args.task:
-                raise
-    if where is not None:
-        entries, title = fu.read(where / fu.FILE), "Card %s" % where.name
-    else:
-        days = args.days if args.days is not None else 7
-        entries = fu.read(WORK / fu.FILE, since=time.time() - days * 86400)
-        title = "This machine, last %g day%s" % (days, "" if days == 1 else "s")
-    roles, stages = fu.by_role(entries), fu.by_stage(entries)
-    if args.json:
-        print(json.dumps({"roles": roles, "stages": stages, "total": fu.total(entries)}, indent=2))
-        return 0
-    print(title)
-    if not entries:
-        print("  Nothing recorded yet.")
-        return 0
-    names = dict(fu.roles_table())
-    order = [rid for rid, _ in fu.roles_table() if rid in roles] + sorted(r for r in roles if r not in names)
-    print("\nBy role")
-    for rid in order:
-        print("  %-22s %s" % (names.get(rid, rid), fu.words(roles[rid])))
-    print("\nBy stage")
-    for label, t in sorted(stages.items(), key=lambda kv: -kv[1]["tokens"]):
-        print("  %-22s %s (%d run%s)" % (label, fu.words(t), t["runs"], "" if t["runs"] == 1 else "s"))
-    print("\nIn all: %s" % fu.words(fu.total(entries)))
     return 0
 
 
@@ -31490,7 +31477,7 @@ def cmd_http(argv):
     return 0 if resp else 1
 
 
-UPKEEP = {"browser": cmd_browser, "doctor": cmd_doctor, "support-bundle": cmd_support_bundle, "models": cmd_models, "usage": cmd_usage, "lanes": cmd_lanes, "update": cmd_update, "autoupdate": cmd_autoupdate,
+UPKEEP = {"browser": cmd_browser, "doctor": cmd_doctor, "support-bundle": cmd_support_bundle, "models": cmd_models, "lanes": cmd_lanes, "update": cmd_update, "autoupdate": cmd_autoupdate,
           "machine": cmd_machine, "sync": cmd_sync, "pages": cmd_pages, "home": cmd_home, "connect": cmd_connect,
           "fix": cmd_fix, "ticket": cmd_ticket, "connections": cmd_connections, "capacity": cmd_capacity,
           "tickets": cmd_tickets, "repos": cmd_repos, "record": cmd_record, "machines": cmd_machines,
@@ -31561,9 +31548,11 @@ def main():
     p = sub.add_parser("approve", help="approve the current plan.md once Fable's plan review approves it")
     p.add_argument("--skip-plan-review", action="store_true", help="approve without Fable's approval")
     p.add_argument("--no-run", action="store_true", help="only approve; do not start `flow run`")
-    p = sub.add_parser("change", help="after the change is built, say what it should do differently: recorded as a "
-                                      "decision, which Flow makes the code follow as a fix, bringing the plan in line")
-    p.add_argument("text", nargs="*", help='what it should do differently, e.g. "leave out archived orders"')
+    p = sub.add_parser("change", help="after the change is built, say what should be different, in what it does or how "
+                                      "it's built: recorded as a decision, which Flow makes the code follow as a fix, "
+                                      "bringing the plan in line")
+    p.add_argument("text", nargs="*", help='what should be different, e.g. "leave out archived orders" or "use a '
+                                           'background job instead of polling"')
     p.add_argument("--why", help="why, in a line")
     p.add_argument("--match-plan", action="store_true",
                    help="you edited plan.md after the build: make the code match it (recorded as a decision)")
@@ -31858,8 +31847,6 @@ def main():
                                           "chats or names (--days N, --out FILE, --summary)")
     sub.add_parser("capacity", help="how much room this machine has for more work (--json)")
     sub.add_parser("models", help="which AI tool and model runs each part of the work here (set '<json>', --json)")
-    sub.add_parser("usage", help="what the AI tools used for a card, or this machine, by role and by stage "
-                                 "([<task>] [--days N] [--json])")
     sub.add_parser("lanes", help="which reviews run on a change, per repository, and lanes of your own (set '<json>', "
                                  "--json)")
     sub.add_parser("ticket", help="read a ticket from a connected tracker (<key or URL> [--json])")

@@ -1468,6 +1468,11 @@ def cli_test():
     check(d2.get("check", {}).get("verdict") == "clear" and not any(
         x["code"] == "decision_conflict" for x in s.get("needs_you") or []),
         "a decision that supersedes the conflicting one clears the stop")
+    # The change is built: a decision about what it does is a change after the build, made as a fix (design.md
+    # section 25), and the one it replaced makes none.
+    check(d.get("after_build") == "asked" and d2.get("after_build") == "asked" and d2.get("fix") == "pending"
+          and given["code"]["worktree"], "on a built change a recorded decision is a change Flow makes, its check "
+          "told where the code is")
     shot = os.path.join(TMP, "seen.png")
     open(shot, "wb").write(PNG)
     o = e.json("record", "--add-evidence", e.body({"proves": ["T1"], "observed": "Averages show in the pane",
@@ -1478,7 +1483,8 @@ def cli_test():
     out = e.run("record", "--add-decision", e.body({"chosen": "x"}), "--json", expect=1)
     check("question is required" in out.stderr, "a decision without its question is refused")
 
-    r = e.run("finish")
+    # Its fix is not made here: finishing goes ahead anyway.
+    r = e.run("finish", "--accept-findings")
     card = os.path.join(STORE, "cards", "TEST-30.json")
     stored = json.load(open(card)) if os.path.exists(card) else {}
     check(stored.get("pr", {}).get("url", "").endswith("/pull/42") and stored.get("record", {}).get("summary")

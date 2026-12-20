@@ -14,7 +14,7 @@ import { languageOf } from '../ai-elements/code-block'
 import { flow } from '../api'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
-import { useEscape } from '../ui/escape'
+import { typingIn, useEscape } from '../ui/escape'
 import { Banner, EmptyState } from '../ui/feedback'
 
 /** An earlier round to see the changes since (design.md section 29): the commit it reviewed, and how it is named
@@ -102,8 +102,6 @@ function StatusIcon({ status }: { status: FileStatus }) {
   return <s.icon className={cn('size-3.5 flex-none', s.tone)} aria-label={s.label} />
 }
 
-const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))
-
 /** The tree on the left and the stacked diffs on the right. */
 function Explorer({ files, own }: { files: DiffFile[]; own: string | null }) {
   const [filter, setFilter] = useState('')
@@ -153,7 +151,7 @@ function Explorer({ files, own }: { files: DiffFile[]; own: string | null }) {
   // J and K anywhere in the view except while typing.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || editable(e.target)) return
+      if (e.metaKey || e.ctrlKey || e.altKey || typingIn(e.target)) return
       if (e.key === 'j' || e.key === 'k') {
         e.preventDefault()
         stepRef.current(e.key === 'j' ? 1 : -1)

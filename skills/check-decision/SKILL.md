@@ -1,6 +1,6 @@
 ---
 name: check-decision
-description: Check one decision a person just recorded against the change's other current decisions, the plan's intended behaviour, and the decisions already made on the repository's other changes, and say which ones it contradicts; for a change made after the build, also whether it changes what the change is for. Unattended, cheap, and read-only. Used by flow when a decision is recorded (`flow record --add-decision`, the app's Record a decision) or made with `flow decide`.
+description: Check one decision a person just recorded against the change's other current decisions, the plan's intended behaviour, and the decisions already made on the repository's other changes, and say which ones it contradicts; for a change made after the build, also whether it changes what the change is for, whether the code already does it, and whether it is about how it's built. Unattended, cheap, and read-only. Used by flow when a decision is recorded (`flow record --add-decision`, the app's Record a decision) or made with `flow decide`.
 ---
 
 # Check a decision for conflicts
@@ -16,7 +16,9 @@ You get one JSON file (its path is in your prompt):
 - `decision`: the new decision: `question`, `options`, `chosen`, `why`, `about` (behaviour ids),
   `from` (the conversation it came from, with the person's words), `supersedes` (a decision it
   replaces on purpose, when it names one), and `after_build` when the person made it after the change
-  was built, to change what it does (see "A change of direction").
+  was built (see "A change after the build").
+- `code`: only for a decision with `after_build`: the change's `worktree` (the code as it is now) and its
+  `changed_files`, where to start reading.
 - `card_decisions`: the change's other current decisions, each with an `id`.
 - `card_conflicts`: the change's conflicts that still stand, each as `decision` and `with` (two ids)
   and the `why` flow gave when it found it. The new decision may be the person's answer to one.
@@ -73,11 +75,15 @@ Only this change's own decisions go in `replaces`, by an `id` from `card_decisio
 that only touches the same behaviour, or adds a detail to another, does not replace it. When in
 doubt, leave it out.
 
-## A change of direction
+## A change after the build
 
-Only when the decision has `after_build`: the change is built, and the person said what it should do
-differently. Flow makes the code follow it as a fix and brings the plan in line. That is right for
-an adjustment ("leave out archived orders", "refuse a blank name"). It is wrong when the decision
+Only when the decision has `after_build`: the change is built, and the person decided something about
+what it does or how it's built, from any way of recording it (a new decision, one that replaces an
+earlier one, a proposal from a chat). Flow makes the code follow it as a fix and brings the plan in
+line. Say three more things about it.
+
+**A change of direction.** Making it here is right for an adjustment ("leave out archived orders",
+"refuse a blank name", "use a background job instead of polling"). It is wrong when the decision
 changes what the change is for: its goal, or most of its acceptance criteria ("export invoices
 instead of orders", "make it a scheduled email instead of a download"). Then it is a new change, not
 a fix to this one. Read the plan's goal and criteria to judge it. Say so in `direction`, in one plain
@@ -85,9 +91,23 @@ sentence that names what the change was for and what the decision makes it ("Thi
 orders; this makes it export invoices instead."). Leave `direction` out for an adjustment, and when
 in doubt: most changes after a build are adjustments.
 
-Judge only from what the file gives and the plan. Do not read code, do not run commands, and do not
-edit anything. When in doubt, it is not a conflict: a false alarm costs the person more than a
-missed one.
+**Already done.** Read the code (`code.worktree`, starting from `code.changed_files`) and say whether
+it already does what the decision says: the person may have changed a decision back to match the code,
+or a chat may already have made the change. Only when you found the code that does it, say so in
+`already`, in one plain sentence about what the code does, naming no file or function ("Archived
+orders are already left out of the export."). Leave it out when the code does something else, when
+you did not find it, and when in doubt: Flow then makes it, and making it again costs less than a
+change that never happens.
+
+**What it is about.** `kind`: `build` when the decision is about how it's built and leaves what anyone
+sees or can do as it is ("use a background job instead of polling", "move this into the orders
+service", "share the date helper"); `behaviour` when it changes what someone sees or can do. When it
+does both, `behaviour`.
+
+Judge conflicts only from what the file gives and the plan; read code only for "Already done" and
+"What it is about", and only for a decision with `after_build`. Do not run commands, and do not edit
+anything. When in doubt, it is not a conflict: a false alarm costs the person more than a missed
+one.
 
 ## Output
 
@@ -99,7 +119,10 @@ End your final message with one JSON block and nothing after it:
 
 - `verdict`: `clear` or `conflict`.
 - `direction`: only for a decision with `after_build` that changes what the change is for (see "A
-  change of direction"): one sentence. Leave it out otherwise.
+  change after the build"): one sentence. Leave it out otherwise.
+- `already`: only for a decision with `after_build` that the code already follows: one sentence. Leave
+  it out otherwise.
+- `kind`: only for a decision with `after_build`: `behaviour` or `build`.
 - `replaces`: one entry per decision of this change the new one answers again (see "Answered
   again"), using its `id` from `card_decisions`; `why` names the question they both answer, in one
   plain sentence. Empty when there is none.

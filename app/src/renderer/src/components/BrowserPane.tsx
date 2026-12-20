@@ -32,6 +32,7 @@ import {
 } from './PaneTabs'
 import { NoStack, StackSetup, useStackSetupOpen } from './StackSetup'
 import { useEscape } from '../ui/escape'
+import { SplitCtx, type SplitShape } from './splitLayout'
 import { ProgressBar } from './Progress'
 import { TestLogins, useTestAccess } from './TestLogins'
 import { fillScript } from '../../../shared/test-logins'
@@ -260,8 +261,10 @@ function useSheet() {
 /**
  * The card's body beside the pane: split (resizable), the pane alone (full), or the body alone (closed). Below
  * SHEET_BELOW an open pane is a sheet over the right 70% of the card, which it dims, with a handle that closes it.
- * The window's width now decides, whatever layout the card remembers. The tree keeps its shape across all of these,
- * so the pane's pages stay loaded when the window is resized.
+ * The window's width now decides, whatever layout the card remembers. The body's place in the tree is the same in
+ * every layout, closed included (its wrappers draw no box then, so the page scrolls as before), so opening or closing
+ * the pane never rebuilds the card: an open row's pane, a box being typed in, a recording playing all stay. The page
+ * keeps how far it was scrolled when its scrolling area changes with the layout.
  */
 export function BrowserSplit({ layout, ratio, onLayout, pane, children }: {
   layout: PaneLayout
@@ -295,10 +298,33 @@ export function BrowserSplit({ layout, ratio, onLayout, pane, children }: {
     window.addEventListener('pointerup', up)
   }
   const asSheet = useSheet()
-  if (layout === 'closed') return <>{children}</>
+  const closed = layout === 'closed'
+  const shape: SplitShape = closed ? 'closed' : asSheet ? 'sheet' : layout
+  // Where the body scrolls: the page's own area while closed, the body's column while open. How far it was scrolled
+  // is kept as it scrolls, and given to the other when the layout changes.
+  const left = useRef<HTMLDivElement>(null)
+  const scrolled = useRef(0)
+  const scroller = useCallback(() => (shape === 'closed' ? box.current?.closest<HTMLElement>('.content') ?? null : shape === 'full' ? null : left.current), [shape])
+  useEffect(() => {
+    const el = scroller()
+    if (!el) return
+    const keep = () => void (scrolled.current = el.scrollTop)
+    el.addEventListener('scroll', keep, { passive: true })
+    return () => el.removeEventListener('scroll', keep)
+  }, [scroller])
+  const was = useRef(shape)
+  useLayoutEffect(() => {
+    if (was.current === shape) return
+    was.current = shape
+    const el = scroller()
+    if (el) el.scrollTop = scrolled.current
+  }, [shape, scroller])
   return (
-    <div ref={box} className={cn('h-full min-h-0 w-full', asSheet ? 'relative' : 'flex')} data-testid="browser-split" data-layout={asSheet ? 'sheet' : layout}>
-      <div className={cn('browser-left overflow-y-auto', asSheet ? 'h-full' : 'min-w-[440px] flex-1', !asSheet && layout === 'full' && 'hidden')}>{children}</div>
+    <SplitCtx.Provider value={shape}>
+    <div ref={box} className={cn(closed ? 'contents' : 'h-full min-h-0 w-full', !closed && (asSheet ? 'relative' : 'flex'))}
+      data-testid={closed ? undefined : 'browser-split'} data-layout={closed ? undefined : asSheet ? 'sheet' : layout}>
+      <div ref={left} className={cn(closed ? 'contents' : 'browser-left overflow-y-auto', !closed && (asSheet ? 'h-full' : 'min-w-[440px] flex-1'), !closed && !asSheet && layout === 'full' && 'hidden')}>{children}</div>
+      {!closed && <>
       {/* The card under the sheet is dimmed, so its cut-off left part reads as behind the sheet, not as a column
           beside it. A click there closes the sheet, as the handle and Esc do. */}
       {asSheet && (
@@ -330,7 +356,9 @@ export function BrowserSplit({ layout, ratio, onLayout, pane, children }: {
         {/* While dragging, the webview would swallow the pointer. */}
         {dragging && <div className="fixed inset-0 z-50 cursor-col-resize" />}
       </div>
+      </>}
     </div>
+    </SplitCtx.Provider>
   )
 }
 

@@ -196,10 +196,12 @@ def answered_again(decisions, by_id):
         q = flowcarry.same_words(d.get("question"))
         earlier = [by_id[r] for r in d.get("replaces") or [] if r in by_id]
         e = asked.get(q)
-        # Every change made after the build is asked on one shared question ("What should it do differently?"), each
-        # its own fix (bin/flow sync_change_fixes): one replaces another only by its subject, `supersedes` or
-        # `replaces`, or when it says the same (chosen in the same words), never by the shared question alone.
-        shared = e is not None and (e.get("after_build") or d.get("after_build")) \
+        # Every change asked with Change what's built shares one question ("What should be different?", or an older
+        # Flow's "What should it do differently?"), each its own fix (bin/flow sync_change_fixes): one replaces another
+        # only by its subject, `supersedes` or `replaces`, or when it says the same (chosen in the same words), never by
+        # the shared question alone. A decision about the product recorded after the build on a question of its own
+        # answers that question again as any other does: the newest wins, and its fix with it.
+        shared = e is not None and fr.is_change_question(d.get("question")) \
             and flowcarry.same_words(e.get("chosen")) != flowcarry.same_words(d.get("chosen"))
         against = e is not None and e.get("source") in FLOWS and e["id"] in (d.get("conflicts") or [])
         if d["source"] == "recorded" and e is not None and not shared and not against \

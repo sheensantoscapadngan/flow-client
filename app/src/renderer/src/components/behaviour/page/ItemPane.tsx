@@ -9,7 +9,7 @@ import { MessageSquare, Play } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
-import { itemAsk, itemGroup, itemTitle, pageEntity, RESULT_WORD, rowObservations, rowVideo, seconds, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
+import { isPicture, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, RESULT_WORD, rowObservations, rowVideo, seconds, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
 import type { CardRecord, RecDecision } from '../../../../../shared/record'
 import { rowChoices } from '../../../../../shared/attention'
 import { ChoiceWhy } from '../../record/ChoiceWhy'
@@ -27,12 +27,13 @@ import { useBehaviour } from '../context'
 import { RefChip } from '../Md'
 import { BeforeAfter } from '../Parts'
 import { Sheet } from '../Side'
+import { typingIn } from '../../../ui/escape'
 import { FrameView } from './Frame'
 
 const TONE: Record<PageObservation['result'], Tone> = { works: 'ready', broken: 'failed', waits: 'needs', skipped: 'neutral', couldnt: 'neutral' }
 
 /** Where the arrow keys move the pane: never while the person types, nor on the sheet's resize edge. */
-const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.getAttribute('role') === 'separator')
+const typing = (t: EventTarget | null) => typingIn(t) || (t instanceof HTMLElement && t.getAttribute('role') === 'separator')
 
 export function ItemPane({ task, page, items, at, record, watch, ended, onMove, onClose, onWidth }: {
   task: string
@@ -155,25 +156,21 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
 /** A test's name cut to fit a button. */
 const short = (name: string) => (name.length > 36 ? `${name.slice(0, 35).trimEnd()}…` : name)
 
-/** Every frame full width with its caption; a click opens them all in the viewer. */
+/** Every frame full width with its caption; a click on a picture opens it, and the rest in order, in the viewer (a
+ * pair's Before and After each their own). */
 function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
   const [zoom, setZoom] = useState<Zoomed | null>(null)
   if (!frames.length) return null
   // Pictures open full size; a recording plays where it is.
-  const picture = (f: PageFrame) => Boolean(f.src) && f.kind !== 'cast'
-  const media = frames.filter(picture).map((f) => ({ src: fileUrl(task, f.src!), caption: f.caption }))
+  const media = picturesOf(frames).map((f) => ({ src: fileUrl(task, f.src!), caption: f.caption }))
+  const open = (f: PageFrame) => setZoom({ src: fileUrl(task, f.src!), caption: f.caption, items: media })
   return (
     <>
       <Label>What it showed</Label>
       <div className="flex flex-col gap-3" data-testid="pane-frames">
         {frames.map((f, i) => (
           <figure key={i} className="m-0 flex flex-col gap-1" data-testid="pane-frame">
-            {picture(f) ? (
-              <button type="button" className="cursor-zoom-in rounded-md p-0 outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-                onClick={() => setZoom({ src: fileUrl(task, f.src!), caption: f.caption, items: media })} aria-label="Open full size">
-                <FrameView task={task} f={f} size="full" />
-              </button>
-            ) : <FrameView task={task} f={f} size="full" className="rounded-md border border-border" />}
+            <FrameView task={task} f={f} size="full" onOpen={open} className={isPicture(f) ? undefined : 'rounded-md border border-border'} />
             {f.caption && <figcaption className="text-[12px] text-muted">{displayText(f.caption)}</figcaption>}
           </figure>
         ))}

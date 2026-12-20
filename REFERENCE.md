@@ -139,10 +139,7 @@ by itself when that ends. A decision, a mark or an answer is written at once, wh
   `machine.json`'s `agents` (`default`, `build`, `testing`, `plan_review`, `code_review`, `writeups`;
   `lib/flowrunners.py`). `testing` (the test pass, the Before pass, setting up replays) left unset runs as `build` is
   set (replay setup as `writeups`), so nothing changes until you set it; Use recommended sets it to Opus at medium
-  effort. Each role also shows what it used here over the last 7 days.
-- `flow usage [<task>] [--days N] [--json]`: what the AI tools used for a card (this worktree's when none is named),
-  or this machine over the last N days (7) outside a card: tokens and, where the tool reports one, cost, by role and
-  by stage. Only counts are kept, in the card's `usage.jsonl` and the work folder's (`lib/flowusage.py`).
+  effort.
 - `flow home start|url|stop`: this machine's home page and the desktop app's API, on 127.0.0.1 only. Every request
   must name 127.0.0.1 or localhost as its Host. The API takes the token in `~/.local/state/flow/home-token`; the
   pages take a link with a key (`?k=`, good for an hour, then a 12-hour cookie), which `start` and `url` print and

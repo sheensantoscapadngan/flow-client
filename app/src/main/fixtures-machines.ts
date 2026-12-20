@@ -12,7 +12,7 @@ import { thisMachine } from '../shared/platform'
 const GB = 2 ** 30
 /** The Flow this demo app carries, at this release's level of routes (lib/flowops.py API_LEVEL: Keep it and Fine as is
  * on a choice worth a second look), and the older one inference-2 runs until it is updated: its level (`api`) is below
- * what Change what it does, Keep both and Fix it with Flow need (shared/fleet.ts NEEDS_API), so a card there is not
+ * what Change what’s built, Keep both and Fix it with Flow need (shared/fleet.ts NEEDS_API), so a card there is not
  * offered them. */
 const APP_FLOW = { commit: 'a3f9c2e17b5d4c08e6f1a2b3c4d5e6f708192a3b', bundled: true, api: 26 }
 const OLD_FLOW = { commit: '5b21d0e4c3a2f1908e7d6c5b4a39281706f5e4d3', bundled: true, api: 16 }

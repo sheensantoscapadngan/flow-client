@@ -2,7 +2,8 @@
 // the old Behaviour view: Replay it on a test with a browser recording, which opens beside the pane, never under it;
 // "Also check that…", a check in the person's words that Flow drafts onto the row's test; Show it working, which
 // answers its click at once; See what it needs, which opens the pane on the step; and Esc in one of the pane's fields,
-// which leaves the field, never closing the pane under it.
+// which leaves the field, never closing the pane under it. Opening or closing the browser pane never rebuilds the card:
+// the row's pane, a check being written and how far the page was scrolled all stay.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -72,12 +73,14 @@ test('Replay it, in the pane of a row whose test was recorded, opens the replay 
   await replay.click()
   await expect(replayTab()).toHaveAttribute('aria-selected', 'true')
   await expect(browser().getByTestId('replay-toolbar')).toBeVisible()
-  // With the browser pane open, a row's pane sits beside it, not over it.
-  await openRow('scenario:T1')
-  await besideBrowser()
+  // The row's pane stays open as the browser pane opens beside the card, and sits beside it, not over it.
+  await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'scenario:T1')
   await expect(pane().getByTestId('replay')).toHaveText('Show the replay')
+  await besideBrowser()
   // A test seen working with no recording offers no Replay.
-  await item('scenario:T3').click()
+  await page.keyboard.press('Escape')
+  await expect(pane()).toHaveCount(0)
+  await openRow('scenario:T3')
   await expect(pane().getByTestId('replay')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(pane()).toHaveCount(0)
@@ -120,9 +123,9 @@ test('Show it working answers its click at once, and the row says how it goes', 
   await openRow('item:U1')
   await pane().getByTestId('show-it').click()
   await expect(pane().getByTestId('showing')).toHaveText('Testing…')
-  // Still under way a moment later: the run was taken, not refused (a refusal used to put the button back, silently).
-  await page.waitForTimeout(700)
-  await expect(pane().getByTestId('showing')).toBeVisible()
+  // Still under way once Flow reports the run: it was taken, not refused (a refusal used to put the button back,
+  // silently).
+  await expect(pane().getByTestId('showing')).toHaveAttribute('data-running', 'true', { timeout: 10_000 })
   // The demo run writes the test, runs it, and the row offers it again; nothing went wrong, so no reason is given.
   await expect(pane().getByTestId('show-it')).toBeVisible({ timeout: 15_000 })
   await expect(pane().getByTestId('show-why')).toHaveCount(0)
@@ -145,6 +148,46 @@ test('See what it needs opens the pane on the step, and Esc in its login field l
   await expect(login).toHaveCount(0)
   await expect(pane()).toBeVisible()
   // Out of the field, Esc closes the pane.
+  await page.keyboard.press('Escape')
+  await expect(pane()).toHaveCount(0)
+})
+
+test('opening and closing the browser pane keeps the card as it was: the row open, the check being written, the scroll', async () => {
+  await openCard('build', 'Export members as CSV')
+  // From the card alone: the card remembers its browser pane open from Replay it.
+  const split = page.getByTestId('browser-split')
+  if (await split.count()) await page.keyboard.press('ControlOrMeta+b')
+  await expect(split).toHaveCount(0)
+  await openRow('scenario:T1')
+  const body = pane().getByTestId('item-pane-body')
+  const input = pane().getByTestId('also-check-input')
+  await pane().getByTestId('also-check-open').click()
+  await input.fill('the file names the shop')
+  await input.blur()
+  // The same elements before and after, not ones built again in their place.
+  await body.evaluate((el) => ((el as unknown as { kept?: boolean }).kept = true))
+  const kept = () => body.evaluate((el) => (el as unknown as { kept?: boolean }).kept === true)
+  const scrolled = await page.evaluate(() => {
+    const c = document.querySelector<HTMLElement>('.content')!
+    c.scrollTop = Math.min(160, c.scrollHeight - c.clientHeight)
+    return c.scrollTop
+  })
+  expect(scrolled).toBeGreaterThan(0)
+  await page.keyboard.press('ControlOrMeta+b')
+  await expect(split).toHaveAttribute('data-layout', 'split')
+  await expect(body).toHaveAttribute('data-item', 'scenario:T1')
+  await expect(input).toHaveValue('the file names the shop')
+  expect(await kept()).toBe(true)
+  await besideBrowser()
+  // Still where it was, give or take the page reflowing to the narrower column: not back at the top.
+  await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>('.browser-left')!.scrollTop)).toBeGreaterThan(scrolled / 2)
+  await page.keyboard.press('ControlOrMeta+b')
+  await expect(split).toHaveCount(0)
+  await expect(body).toHaveAttribute('data-item', 'scenario:T1')
+  await expect(input).toHaveValue('the file names the shop')
+  expect(await kept()).toBe(true)
+  await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>('.content')!.scrollTop)).toBeGreaterThan(scrolled / 2)
+  await input.press('Escape')
   await page.keyboard.press('Escape')
   await expect(pane()).toHaveCount(0)
 })

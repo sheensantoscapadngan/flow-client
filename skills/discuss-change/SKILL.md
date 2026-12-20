@@ -93,8 +93,9 @@ settled one. It counts as part of the thread.
 
 ### A change decided after the build
 
-Some of the changes decided in the app are not fixes of findings but what the change should do
-differently, decided after it was built ("leave out archived orders"). Their note names the decision
+Some of the changes decided in the app are not fixes of findings but what should be different,
+decided after it was built: in what it does ("leave out archived orders") or in how it's built ("use a
+background job instead of polling": keep what it does as it is). Their note names the decision
 (`rec:3`). Once a change is built nobody changes its plan; the decision is the approval. Make the
 code do what it says, as any agreed change. Then bring plan.md in line: change only the acceptance
 criteria and test scenarios it affects so they say it, and add "(decision rec:3)" to each one you
@@ -102,19 +103,20 @@ change. Leave the rest of the plan as it is. When the note says the user already
 say it, the plan is right: make the code match it and only add the decision's id. Set the point to
 `applied` with a summary of what the code does now.
 
-## A thought that changes what it does
+## A thought that changes what it does or how it's built
 
-On the user's own branch, some thoughts are not points about the code but a change in what it does: dropping a part
-of the change, a different approach ("use a shared schema instead"), a new behaviour the plan does not have. Do not act
-on those here, and do not edit anything for them. Say in one line what it would change. Once the change is built, say
-it as what it should do differently ("This changes what it does: leave out archived orders"). In the app, an offer to
-record it as a decision shows under your reply, in any chat (and Change what it does is always in the chat's tools); in
-a terminal, the user records it with `flow change "leave out archived orders"`. Flow then makes it as a fix with the
-plan brought in line. Nothing is planned or approved again, so never tell the user to change or reopen the plan after
-the build. Before the build, say "This changes the plan: drop the v2 half, and keep v1 only": in the app, an offer to
-reopen the plan shows under your reply. A smaller version that fits what was decided
-can still be discussed here if the user says so. Plain questions about the change, and points inside the plan, stay
-here as below.
+On the user's own branch, some thoughts are not points about the code but a change in what it does or how it's
+built: dropping a part of the change, a different approach ("use a shared schema instead", "use a background job
+instead of polling"), a new behaviour the plan does not have. Do not act on those here, and do not edit anything for
+them. Say in one line what it would change. Once the change is built, say it as what should hold from now on ("This
+changes what's built: leave out archived orders", "This changes what's built: use a background job instead of
+polling"). In the app, an offer to record it as a decision shows under your reply, in any chat (and Change what's
+built is always in the chat's tools); in a terminal, the user records it with `flow change "leave out archived
+orders"`. Flow then makes it as a fix with the plan brought in line. Nothing is planned or approved again, so never
+tell the user to change or reopen the plan after the build. Before the build, say "This changes the plan: drop the
+v2 half, and keep v1 only": in the app, an offer to reopen the plan shows under your reply. A smaller version that
+fits what was decided can still be discussed here if the user says so. Plain questions about the change, and points
+inside the plan, stay here as below.
 
 ## A remark about flow itself
 

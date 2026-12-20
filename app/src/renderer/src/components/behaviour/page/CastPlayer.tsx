@@ -13,16 +13,20 @@ import { Button } from '../../../ui/button'
 import { cn } from '../../../ui/cn'
 import { monoFont, themeNow } from '../../Terminal'
 
-// Each recording is fetched and read once, however many frames show it (a tile and the pane).
+// Each recording is fetched and read once, however many frames show it (a tile and the pane), until a retest writes it
+// again (`seen`, when its check was seen). One that could not be read is not kept: the next frame to show it, or the
+// same frame shown again, tries again.
 const loaded = new Map<string, Promise<Cast | null>>()
 function loadCast(task: string, file: PageCastFile): Promise<Cast | null> {
   const url = fileUrl(task, file.src)
-  const key = `${url}#${file.duration}#${file.exit}`
-  if (!loaded.has(key)) {
-    if (loaded.size > 200) loaded.clear()
-    loaded.set(key, fetch(url).then((r) => (r.ok ? r.text() : '')).then((t) => (t ? parseCast(t) : null)).catch(() => null))
-  }
-  return loaded.get(key)!
+  const key = `${url}#${file.seen ?? ''}#${file.duration}#${file.exit}`
+  const had = loaded.get(key)
+  if (had) return had
+  if (loaded.size > 200) loaded.clear()
+  const p = fetch(url).then((r) => (r.ok ? r.text() : '')).then((t) => (t ? parseCast(t) : null)).catch(() => null)
+  loaded.set(key, p)
+  void p.then((c) => c === null && loaded.get(key) === p && loaded.delete(key))
+  return p
 }
 
 function useCast(task: string, file: PageCastFile): Cast | null | undefined {
@@ -32,7 +36,7 @@ function useCast(task: string, file: PageCastFile): Cast | null | undefined {
     setCast(undefined)
     void loadCast(task, file).then((c) => alive && setCast(c))
     return () => void (alive = false)
-  }, [task, file.src, file.duration, file.exit]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [task, file.src, file.seen, file.duration, file.exit]) // eslint-disable-line react-hooks/exhaustive-deps
   return cast
 }
 
@@ -54,16 +58,21 @@ const fontsReady = () => {
  * last screen shows), `playing` whether time moves. */
 interface Run { run: number; playing: boolean }
 
-/** One terminal: the last screen at once, then, once played, the recording from the start. */
+/** One terminal: the last screen at once, then, once played, the recording from the start. It never takes the
+ * keyboard: a recording is read-only, and the keys stay with the page (the arrows between items, Esc). */
 function Screen({ cast, size, run, onEnd }: { cast: Cast; size: 'cell' | 'full'; run: Run; onEnd: () => void }) {
   const box = useRef<HTMLDivElement>(null)
   const outer = useRef<HTMLDivElement>(null)
   const term = useRef<XTerm | null>(null)
+  // The terminal is open on the page (after the fonts load): until then there is nothing to play into.
+  const [open, setOpen] = useState(false)
   const [fit, setFit] = useState<{ w: number; h: number; scale: number } | null>(null)
   const { cols, rows } = useMemo(() => castSize(cast), [cast])
   const timeline = useMemo(() => shortenPauses(cast.events, cast.idle), [cast])
   const end = useRef(onEnd)
   end.current = onEnd
+  const started = useRef(run.run)
+  started.current = run.run
   useEffect(() => {
     const el = box.current
     if (!el) return
@@ -74,7 +83,6 @@ function Screen({ cast, size, run, onEnd }: { cast: Cast; size: 'cell' | 'full';
     })
     // Never the keyboard's: it is a recording, nothing types into it.
     t.attachCustomKeyEventHandler(() => false)
-    term.current = t
     const measure = () => {
       const screen = el.querySelector<HTMLElement>('.xterm-screen')
       const room = outer.current?.clientWidth ?? 0
@@ -91,9 +99,22 @@ function Screen({ cast, size, run, onEnd }: { cast: Cast; size: 'cell' | 'full';
     void fontsReady().then(() => {
       if (!alive) return
       t.open(el)
-      t.write(castOutput(cast), () => alive && (el.dataset.ready = 'true'))
+      // xterm focuses its hidden input on every click; read-only, it is not where the person types (ui/escape.ts
+      // typingIn), so the page's keys still work after a recording is clicked.
+      if (t.textarea) {
+        t.textarea.readOnly = true
+        t.textarea.tabIndex = -1
+      }
+      term.current = t
+      // The last screen, unless playing has already started (Play pressed while it loaded): it plays from the start.
+      if (started.current) el.dataset.ready = 'true'
+      else t.write(castOutput(cast), () => alive && (el.dataset.ready = 'true'))
       requestAnimationFrame(measure)
+      // The screen's own size too: one opened while its column was hidden is measured once xterm lays it out.
       if (outer.current) ro.observe(outer.current)
+      const screen = el.querySelector('.xterm-screen')
+      if (screen) ro.observe(screen)
+      setOpen(true)
     })
     const scheme = matchMedia('(prefers-color-scheme: dark)')
     const recolor = () => (t.options.theme = theme())
@@ -104,19 +125,20 @@ function Screen({ cast, size, run, onEnd }: { cast: Cast; size: 'cell' | 'full';
       scheme.removeEventListener('change', recolor)
       t.dispose()
       term.current = null
+      setOpen(false)
     }
   }, [cast, cols, rows, size])
   // Where the playing has got to: the next event, and the seconds played.
   const at = useRef({ i: 0, s: 0 })
   useEffect(() => {
-    if (!run.run) return
+    if (!run.run || !open) return
     term.current?.reset()
     box.current?.removeAttribute('data-ended')
     at.current = { i: 0, s: 0 }
-  }, [run.run])
+  }, [run.run, open])
   useEffect(() => {
     const t = term.current
-    if (!run.run || !run.playing || !t) return
+    if (!run.run || !run.playing || !open || !t) return
     const from = performance.now() - at.current.s * 1000
     let timer: ReturnType<typeof setTimeout> | undefined
     const tick = () => {
@@ -137,9 +159,9 @@ function Screen({ cast, size, run, onEnd }: { cast: Cast; size: 'cell' | 'full';
       clearTimeout(timer)
       at.current.s = Math.min((performance.now() - from) / 1000, timeline[at.current.i]?.t ?? Infinity)
     }
-  }, [run.run, run.playing, timeline])
+  }, [run.run, run.playing, timeline, open])
   return (
-    <div ref={outer} className={cn('min-w-0 overflow-hidden', size === 'cell' && 'min-h-0 flex-1')} style={size === 'full' && fit ? { height: Math.ceil(fit.h * fit.scale) + 12 } : undefined}>
+    <div ref={outer} className={cn('min-w-0 overflow-hidden', size === 'cell' && 'pointer-events-none min-h-0 flex-1')} style={size === 'full' && fit ? { height: Math.ceil(fit.h * fit.scale) + 12 } : undefined}>
       {/* Hidden until it is fitted to its column, so an unscaled screen never flashes past its edge. */}
       <div className="px-2 py-1.5" style={fit ? { width: fit.w, transform: `scale(${fit.scale})`, transformOrigin: 'top left' } : { visibility: 'hidden' }}>
         <div ref={box} className="cast-screen" data-testid="cast-screen" data-fitted={fit ? 'true' : undefined} />

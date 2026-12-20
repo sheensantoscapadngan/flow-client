@@ -25,6 +25,8 @@ import { Button } from '../../ui/button'
 import { cardEnded } from '../Done'
 import { NotChecked } from '../NotChecked'
 import { FollowedChip, FollowedDetail } from '../record/Followed'
+import { ChangeChip } from '../record/ChangeChip'
+import { changeStatus, type ChangeStatus } from '../../../../shared/change'
 import { ReadBar } from '../record/ReadMark'
 import { useFocus } from '../record/Decisions'
 import { peekFocus, useJumpReturn } from '../record/store'
@@ -150,7 +152,7 @@ export function HowBuilt({ task, kind, s, session, record }: {
                 {choices.length} {choices.length === 1 ? 'choice' : 'choices'} made while building
               </h3>
               <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid="build-choices">
-                {choices.map((c) => <Choice key={c.id} c={c} task={task} record={record} look={c.decision ? looks.get(c.decision.id) ?? null : null} />)}
+                {choices.map((c) => <Choice key={c.id} c={c} task={task} record={record} change={c.decision ? changeStatus(c.decision, s) : null} look={c.decision ? looks.get(c.decision.id) ?? null : null} />)}
               </div>
             </section>
           )}
@@ -315,7 +317,7 @@ function Touched({ m }: { m: BehaviourModel }) {
  * One choice, each part saying what it is: the choice; "Rather than" what else was weighed; "Why:" the reason; and a
  * chip naming the existing code it copies ("Same as: …") or that it is new. Its status where the record has one.
  */
-function Choice({ c, task, record, look }: { c: BuildChoice; task: string; record: CardRecord | null; look: string | null }) {
+function Choice({ c, task, record, look, change }: { c: BuildChoice; task: string; record: CardRecord | null; look: string | null; change: ChangeStatus | null }) {
   const f = c.decision && record ? followedOf(record, c.decision) : null
   // Read, it folds to the choice's line (styles.css), its status and its mark still in view.
   const read = useBuiltRow(choiceKey(c))
@@ -327,7 +329,8 @@ function Choice({ c, task, record, look }: { c: BuildChoice; task: string; recor
       <div className="flex min-w-0 items-start gap-2 pr-[var(--ask-gutter,4rem)]">
         <div className="min-w-0 flex-1 text-[13px] font-medium" data-testid="choice-made"><Inline text={c.choice} /></div>
         {look && <Badge className="mt-px" data-testid="choice-look">{look}</Badge>}
-        {f && <FollowedChip f={f} className="mt-px" />}
+        {/* A change after the build about how it's built: where making it stands, in place of whether it's followed. */}
+        {change ? <ChangeChip status={change} className="mt-px" /> : f && <FollowedChip f={f} className="mt-px" />}
         {read.mark}
       </div>
       {read.changes}
