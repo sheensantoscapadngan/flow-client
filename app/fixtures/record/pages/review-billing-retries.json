@@ -27,7 +27,7 @@
      },
      "base": {
       "kind": "exchange",
-      "src": "test-http/B1-invoice.http",
+      "src": "before-http/B1-invoice.http",
       "caption": "The invoice answered unpaid, with no next try",
       "exchange": {
        "kind": "http",
@@ -147,7 +147,7 @@
      },
      "base": {
       "kind": "exchange",
-      "src": "test-http/B1-invoice.http",
+      "src": "before-http/B1-invoice.http",
       "caption": "The invoice answered unpaid, with no next try",
       "exchange": {
        "kind": "http",
@@ -321,7 +321,7 @@
      },
      "base": {
       "kind": "exchange",
-      "src": "test-http/B1-invoice.http",
+      "src": "before-http/B1-invoice.http",
       "caption": "The invoice answered unpaid, with no next try",
       "exchange": {
        "kind": "http",

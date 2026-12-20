@@ -15,9 +15,9 @@
    "via": "api",
    "exchange": {
     "kind": "http",
-    "http": "test-http/B1-invoice.http"
+    "http": "before-http/B1-invoice.http"
    },
-   "about": []
+   "about": ["U1"]
   }
  ]
 }

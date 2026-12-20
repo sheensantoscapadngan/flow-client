@@ -13206,7 +13206,8 @@ def before_pass_test():
         report = open(task + "/before-report.md").read() if os.path.exists(task + "/before-report.md") else ""
         check('"base": "%s"' % base in report and '"report": "before"' in report,
               "the before report is stamped with the base commit the old app ran, by Flow")
-        old = open(task + "/test-http/B2-order.http").read() if os.path.exists(task + "/test-http/B2-order.http") else ""
+        old = open(task + "/before-http/B2-order.http").read() if os.path.exists(task + "/before-http/B2-order.http") \
+            else ""
         new = open(task + "/test-http/T2-order.http").read() if os.path.exists(task + "/test-http/T2-order.http") else ""
         check('\\"app\\": \\"HEAD\\"' in old and '\\"app\\": \\"feature\\"' in new,
               "the before's request reached the old app, and the test's the change's (%r, %r)" % (old[-200:], new[-200:]))
@@ -13232,6 +13233,13 @@ def before_pass_test():
               "an API check shows what Flow sent and got back, with the old app's answer as its Before (%r)" % f2)
         check(t2b and not ((t2b.get("frames") or [{}])[0].get("base")) and t2b.get("before") is None,
               "a check naming a before the report doesn't have is no pair")
+        blocks = lambda path: re.findall(r"```json\n(.*?)\n```", open(path).read(), re.S)  # noqa: E731
+        run_of = json.loads(blocks(task + "/before-report.md")[-1]).get("pass")
+        links = [c.get("before_pass") for sc in json.loads(blocks(task + "/test-report.md")[-1])["scenarios"]
+                 for c in sc.get("checks") or [] if c.get("before")]
+        check(run_of and links and set(links) == {run_of},
+              "each check's link to a before names the run of the Before pass it repeated (%r, %r)" % (run_of, links))
+        check(not data_of_people_kept(e), "no app start replaced the person's data")
         # The base moves on (the PR brings in the base branch): the befores are out of date, said so, never reused.
         e.git("checkout", "-q", "main")
         open(e.repo + "/other.txt", "w").write("new on main\n")
@@ -13257,6 +13265,16 @@ def before_pass_test():
               and d["before"]["status"] == "skipped" and "flow before" in d["before"]["why"] and d["before"]["stale"],
               "with the change's app running, a later review starts no old app, says so, and keeps the befores out of "
               "date (%r)" % d.get("before"))
+        # `flow before` again: a new run, whose B1 is another check; the test's link to the old run pairs with nothing.
+        e.flow("before", env={"FAKE_BEFORE": json.dumps(chosen)})
+        d = json.loads(e.flow("status", "--json"))
+        page = json.loads(e.flow("record", "--page", "--json")) or {}
+        t1 = (page.get("observations") or {}).get("T1/c1") or {}
+        check(d["before"]["status"] == "done" and d["before"]["stale"] is False
+              and not ((t1.get("frames") or [{}])[0].get("base")) and t1.get("before") is None,
+              "after the Before pass runs again, a check pairs only with the run it repeated, never the new B1 "
+              "(%r)" % t1.get("before"))
+        check(not data_of_people_kept(e), "and no app start replaced the person's data")
     finally:
         stop_stack(e)
 
@@ -13283,6 +13301,7 @@ def before_build_test():
         ups, overlapping = one_app_at_a_time(e, "TEST-7")
         check([("base-checkout" in x["worktree"]) for x in ups] == [True, False] and not overlapping,
               "the build's app starts only after the old one stopped, never beside it (%r)" % ups)
+        check(not data_of_people_kept(e), "no app start replaced data a worktree owns")
         checkout = ups[0]["worktree"] if ups else ""
         check(checkout and open(os.path.join(checkout, "calc.js")).read() == "total\n"
               and "implement attempt" in open(e.repo + "/calc.js").read(),
@@ -13316,6 +13335,25 @@ def before_none_test():
         stop_stack(e)
 
 
+def waiting_on(task, command):
+    """Whether `command`'s entry on the card waits its turn now (lib/flowres.py: its claim says what it waits behind)."""
+    for f in glob.glob(os.path.join(task, ".res", "holders", "*.json")):
+        try:
+            d = json.load(open(f))
+        except (OSError, ValueError):
+            continue
+        if d.get("waits") and d.get("command") == command:
+            return True
+    return False
+
+
+def data_of_people_kept(e):
+    """The principle, from the stack's own log: no app start replaced data that is a worktree's (the person's), only
+    data no one owns or a base checkout's (the old app's, thrown away)."""
+    return [x for x in stack_events(e) if x["ev"] == "up" and x.get("wiped") and "base-checkout" not in x["wiped"]
+            and os.path.realpath(x["wiped"]) != os.path.realpath(x["worktree"])]
+
+
 def before_waits_test():
     print("== one app of a card at a time: a test pass started while the Before pass runs waits for the old app to stop")
     e = before_env("before-waits", 18630)
@@ -13324,7 +13362,7 @@ def before_waits_test():
     chosen = [{"id": "B1", "name": "the order's page shows its total", "what": "the total", "via": "ui"}]
     try:
         e.flow("review", "--no-triage", "--no-test")
-        # The change's app is up (the person tried it): asked for, the pass stops it first.
+        # The change's app is up (the person tried it): asked for, the pass stops it first, its slot and data kept.
         subprocess.run([e.env["FLOW_STACK_BIN"], "up"], cwd=e.repo, env=e.env, capture_output=True)
         env = dict(e.env, FAKE_BEFORE=json.dumps(chosen), FAKE_BEFORE_SLOW=until)
         before = subprocess.Popen([FLOW, "before"], cwd=e.repo, env=env, stdout=subprocess.PIPE,
@@ -13334,8 +13372,11 @@ def before_waits_test():
             time.sleep(0.1)
         test = subprocess.Popen([FLOW, "test"], cwd=e.repo, env=env, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
-        time.sleep(3)
-        waited = e.n("test") == 0
+        # The test pass is waiting its turn behind the pass (its entry says so), not merely slow to start.
+        deadline = time.time() + 60
+        while not waiting_on(task, "test") and test.poll() is None and time.time() < deadline:
+            time.sleep(0.1)
+        waited = waiting_on(task, "test") and e.n("test") == 0
         open(until, "w").close()
         out_before = before.communicate(timeout=120)[0]
         out_test = test.communicate(timeout=300)[0]
@@ -13343,11 +13384,202 @@ def before_waits_test():
         check(waited and e.n("test") == 1 and before.returncode == 0 and test.returncode == 0,
               "the test pass waits while the old app runs, then runs (%s / %s)" % (out_before[-300:], out_test[-300:]))
         check([("base-checkout" in x["worktree"]) for x in ups] == [False, True, False] and not overlapping
-              and len({x["slot"] for x in ups}) == 1,
-              "the change's app stops before the old one starts, and starts again in the same slot only after the old "
-              "one stopped (%r)" % ups)
+              and ups[1]["slot"] != ups[0]["slot"] and ups[2]["slot"] == ups[0]["slot"] and ups[2]["data"] == "kept",
+              "the change's app stops before the old one starts, in another slot, and starts again in its own slot "
+              "with its data kept only after the old one stopped (%r)" % ups)
+        check(not data_of_people_kept(e), "no app start replaced the person's data (%r)" % data_of_people_kept(e))
         check(os.path.exists(task + "/before-report.md") and "Waiting for the look at the old app" in out_test,
               "the test pass says what it waits for, in plain words")
+    finally:
+        stop_stack(e)
+
+
+def slot_rows(e):
+    path = e.count + "/stack/slots.json"
+    return {int(k): v for k, v in json.load(open(path)).items()} if os.path.exists(path) else {}
+
+
+def slot_running(row):
+    try:
+        os.kill(row["pid"], 0)
+        return True
+    except (OSError, KeyError, TypeError):
+        return False
+
+
+def before_status(e):
+    return (json.loads(e.flow("status", "--json")).get("before") or {})
+
+
+def before_slots_test():
+    print("== the card's one slot: the Before pass never takes another worktree's slot, nor the card's own data")
+    e = before_env("before-slots", 18650)
+    chosen = [{"id": "B1", "name": "the order's page shows its total", "what": "the total", "via": "ui"}]
+    env = {"FAKE_BEFORE": json.dumps(chosen)}
+    stack = e.env["FLOW_STACK_BIN"]
+    other = e.count + "/other-card"
+    e.git("worktree", "add", "-q", "-b", "other", other, "main")
+    old = lambda x: "base-checkout" in x["worktree"]  # noqa: E731
+    mine = lambda x: os.path.realpath(x["worktree"]) == os.path.realpath(e.repo)  # noqa: E731
+
+    def stack_in(cwd, *a):
+        return subprocess.run([stack] + list(a), cwd=cwd, env=e.env, capture_output=True, text=True)
+    try:
+        e.flow("review", "--no-triage", "--no-test")
+        e.flow("before", env=env)
+        first = [x for x in stack_events(e) if x["ev"] == "up" and old(x)]
+        # Another card now runs in the slot the pass used last time, and the card holds no slot of its own.
+        stack_in(other, "up", "--slot", str(first[0]["slot"]) if first else "1")
+        theirs = slot_rows(e).get(first[0]["slot"] if first else 1) or {}
+        seen = len(stack_events(e))
+        e.flow("before", env=env)
+        later = stack_events(e)[seen:]
+        ups = [x for x in later if x["ev"] == "up"]
+        check(first and ups and all(old(x) and x["slot"] != first[0]["slot"] for x in ups)
+              and not [x for x in later if x["slot"] == first[0]["slot"]] and slot_running(theirs)
+              and before_status(e).get("status") == "done",
+              "a later pass leaves the slot another card took over alone, and runs the old app in a free one (%r)"
+              % later)
+        # The change's app starts (in the old app's slot, from the baseline: the card had no data yet), then stops;
+        # the slot and its data are still the card's.
+        e.flow("test")
+        stack_in(e.repo, "down")
+        own = next((x["slot"] for x in reversed(stack_events(e)) if x["ev"] == "up" and mine(x)), None)
+        seen = len(stack_events(e))
+        e.flow("before", env=env)
+        e.flow("test")
+        later = [x for x in stack_events(e)[seen:] if x["ev"] == "up"]
+        check(own and [old(x) for x in later] == [True, False] and later[0]["slot"] != own
+              and later[1]["slot"] == own and later[1]["data"] == "kept",
+              "with the card's app stopped, the old app runs elsewhere, and the change's app starts again in its own "
+              "slot with the data it had (%r)" % later)
+        check(not data_of_people_kept(e) and slot_running(theirs),
+              "no app start replaced data a worktree owns, and the other card's app runs on (%r)"
+              % data_of_people_kept(e))
+        # The person clicks Try it while the checks are being chosen: the pass leaves the app alone and says why.
+        stack_in(e.repo, "down")
+        e.git("checkout", "-q", "main")
+        open(e.repo + "/other.txt", "w").write("new on main\n")
+        e.git("add", ".")
+        e.commit("main moves")
+        e.git("checkout", "-q", "feature")
+        e.git("-c", "user.email=t@t", "-c", "user.name=t", "merge", "-q", "--no-edit", "main")
+        open(e.repo + "/calc.js", "w").write("total with tax, rounded\n")
+        e.commit("round")
+        passes, chose, seen = e.n("before-pass"), e.n("before-choose"), len(stack_events(e))
+        with machine_settings({"before_pass": True}):
+            e.flow("review", "--no-triage", env=dict(env, FAKE_CHOOSE_STARTS_APP=e.repo))
+        later = stack_events(e)[seen:]
+        st = before_status(e)
+        check(e.n("before-choose") == chose + 1 and e.n("before-pass") == passes and not [x for x in later if old(x)]
+              and not [x for x in later if x["ev"] == "down" and x["slot"] == own]
+              and st.get("status") == "skipped" and "flow before" in (st.get("why") or "")
+              and slot_running(slot_rows(e).get(own) or {}),
+              "an app started while the pass chose its checks keeps running, and the pass says why it did not run "
+              "(%r %r)" % (st, later))
+    finally:
+        stop_stack(e)
+
+
+def before_stop_test():
+    print("== Stop stops the Before pass at once: the old app stops, and the pass runs again next time")
+    e = before_env("before-stop", 18660)
+    task = e.work + "/review-feature"
+    chosen = [{"id": "B1", "name": "the order's page shows its total", "what": "the total", "via": "ui"}]
+    never = e.count + "/never"
+    old = lambda x: "base-checkout" in x["worktree"]  # noqa: E731
+    try:
+        with machine_settings({"before_pass": True}):
+            env = dict(e.env, FAKE_BEFORE=json.dumps(chosen), FAKE_BEFORE_SLOW=never)
+            review = subprocess.Popen([FLOW, "review", "--no-triage"], cwd=e.repo, env=env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            deadline = time.time() + 120
+            while e.n("before-pass") == 0 and review.poll() is None and time.time() < deadline:
+                time.sleep(0.1)
+            started = time.time()
+            review.send_signal(signal.SIGINT)
+            try:
+                out = review.communicate(timeout=60)[0]
+            except subprocess.TimeoutExpired:
+                review.kill()
+                out = review.communicate()[0]
+            took = time.time() - started
+            ups = [x for x in stack_events(e) if x["ev"] == "up" and old(x)]
+            downs = [x for x in stack_events(e) if x["ev"] == "down" and ups and x["slot"] == ups[-1]["slot"]]
+            st = before_status(e)
+            check(e.n("before-pass") == 1 and took < 30 and ups and downs
+                  and not slot_running(slot_rows(e).get(ups[-1]["slot"]) or {}),
+                  "Stop during the pass ends the review within moments and stops the old app (%.1f s, %s)"
+                  % (took, out[-300:]))
+            check(st.get("status") == "stopped" and not os.path.exists(task + "/before-report.md"),
+                  "the pass reads stopped, not done nor failed (%r)" % st)
+            open(e.repo + "/calc.js", "w").write("total with tax, rounded\n")
+            e.commit("round")
+            e.flow("review", "--no-triage", env={"FAKE_BEFORE": json.dumps(chosen)})
+        check(e.n("before-pass") == 2 and before_status(e).get("status") == "done",
+              "the next review runs the pass that was stopped (%r)" % before_status(e))
+        # A build stopped while its Before pass runs: the pass ends with it, never going on after the build stopped.
+        # (The review's app, in this same folder, is stopped first, so the pass is not left out for it.)
+        subprocess.run([e.env["FLOW_STACK_BIN"], "down"], cwd=e.repo, env=e.env, capture_output=True)
+        e.git("checkout", "-q", "main")
+        e.git("checkout", "-qb", "TEST-8")
+        with machine_settings({"before_pass": True}):
+            e.flow("plan", "TEST-8", env={"FAKE_PLAN_ANSWER": "yes"})
+            e.flow("approve", "--no-run")
+            run = subprocess.Popen([FLOW, "run"], cwd=e.repo, env=env, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True)
+            deadline = time.time() + 120
+            while e.n("before-pass") < 3 and run.poll() is None and time.time() < deadline:
+                time.sleep(0.1)
+            started = time.time()
+            run.send_signal(signal.SIGINT)
+            try:
+                out = run.communicate(timeout=60)[0]
+            except subprocess.TimeoutExpired:
+                run.kill()
+                out = run.communicate()[0]
+            took = time.time() - started
+        time.sleep(1)
+        ups = [x for x in stack_events(e) if x["ev"] == "up" and old(x)]
+        check(e.n("before-pass") == 3 and took < 30 and ups
+              and not slot_running(slot_rows(e).get(ups[-1]["slot"]) or {})
+              and json.load(open(e.work + "/TEST-8/before-status.json")).get("status") == "stopped",
+              "Stop during a build's pass ends both within moments, the old app stopped, the pass stopped (%.1f s, %s)"
+              % (took, out[-1500:]))
+    finally:
+        stop_stack(e)
+
+
+def before_orphan_test():
+    print("== a pass killed outright: its old app is stopped before the change's app starts, never beside it")
+    e = before_env("before-orphan", 18670)
+    chosen = [{"id": "B1", "name": "the order's page shows its total", "what": "the total", "via": "ui"}]
+    never = e.count + "/never"
+    old = lambda x: "base-checkout" in x["worktree"]  # noqa: E731
+    try:
+        e.flow("review", "--no-triage", "--no-test")
+        env = dict(e.env, FAKE_BEFORE=json.dumps(chosen), FAKE_BEFORE_SLOW=never)
+        before = subprocess.Popen([FLOW, "before"], cwd=e.repo, env=env, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, start_new_session=True)
+        deadline = time.time() + 120
+        while e.n("before-pass") == 0 and before.poll() is None and time.time() < deadline:
+            time.sleep(0.1)
+        os.killpg(before.pid, signal.SIGKILL)
+        before.wait()
+        ups = [x for x in stack_events(e) if x["ev"] == "up" and old(x)]
+        left = ups and slot_running(slot_rows(e).get(ups[-1]["slot"]) or {})
+        st = before_status(e)
+        check(left and st.get("status") == "stopped",
+              "with its process gone, the pass reads stopped, not running (%r)" % st)
+        e.flow("test")
+        ups, overlapping = one_app_at_a_time(e, "review-feature")
+        events = stack_events(e)
+        stop_at = next((i for i, x in enumerate(events) if x["ev"] == "down" and ups and x["slot"] == ups[0]["slot"]),
+                       None)
+        start_at = next((i for i, x in enumerate(events) if x["ev"] == "up" and not old(x)), None)
+        check([old(x) for x in ups] == [True, False] and not overlapping and stop_at is not None
+              and start_at is not None and stop_at < start_at and ups[1]["slot"] == ups[0]["slot"],
+              "the next test pass stops the old app first and starts the change's app in that slot (%r)" % ups)
     finally:
         stop_stack(e)
 
@@ -13433,6 +13665,28 @@ def http_cmd_test():
               and not os.path.exists(task + "/test-http/T3.http") and not os.path.exists(task + "/test-http/T4.http"),
               "a name or a body file outside the card and the worktree, and an address that is not http, are refused "
               "(%r)" % [r.stderr[-160:] for r in bad])
+        # Each pass has its own session (FLOW_HTTP_SESSION): what one saved never reaches the next, and the Before
+        # pass's requests are kept apart from the test pass's (FLOW_BEFORE_PASS).
+        old_pass = dict(env, FLOW_HTTP_SESSION="0a1b2c3d", FLOW_BEFORE_PASS="1")
+        new_pass = dict(env, FLOW_HTTP_SESSION="4e5f6a7b")
+
+        def http_in(e2, *a):
+            return subprocess.run([FLOW, "http"] + list(a), cwd=e.repo, env=e2, capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL)
+        r1 = http_in(old_pass, "--as", "B1-signin", "--data",
+                     '{"email": "tester@example.com", "password": "flow-test-pass-Kd82"}', "--save", "token=data.token",
+                     "POST", "/api/sessions")
+        r2 = http_in(old_pass, "--as", "B1-order", "-H", "Authorization: Bearer {{token}}", "GET", "/api/orders/42")
+        r3 = http_in(new_pass, "--as", "T5-order", "-H", "Authorization: Bearer {{token}}", "GET", "/api/orders/42")
+        check(r1.returncode == 0 and r2.returncode == 0 and '"total": "40.00"' in r2.stdout
+              and r3.returncode != 0 and not os.path.exists(task + "/test-http/T5-order.http"),
+              "a value the Before pass saved is not there for the test pass's session (%s)" % r3.stderr[-200:])
+        check(os.path.exists(task + "/before-http/B1-order.http") and not os.path.exists(task + "/test-http/B1-order.http")
+              and "kept before-http/B1-order.http" in r2.stderr,
+              "the Before pass's requests are kept in before-http/, apart from the test pass's (%s)" % r2.stderr[-200:])
+        r4 = http_in(dict(env, FLOW_HTTP_SESSION="../x"), "--as", "T6", "GET", "/api/orders/42")
+        check(r4.returncode != 0 and not os.path.exists(task + "/test-http/T6.http"),
+              "a session name Flow did not make is refused")
     finally:
         server.shutdown()
 
@@ -15297,7 +15551,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (before_pass_test, before_build_test, before_none_test, before_waits_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, address_auto_test, address_progress_test, fix_check_owed_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])

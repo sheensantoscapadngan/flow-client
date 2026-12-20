@@ -247,6 +247,14 @@ def guard_test():
         check(guard.check_command("flow stack down", cwd) and guard.check_command(exec_k8s, cwd)
               and guard.check_command("flow stack baseline import x.dump", cwd),
               "outside a setup session, stopping a slot, a docker exec with no slot and a baseline import are blocked")
+        os.environ["FLOW_BEFORE_PASS"] = "1"
+        check(guard.check_command("flow stack up", cwd) and guard.check_command("flow stack restart web", cwd)
+              and guard.check_command("flow stack up --keep-data", cwd)
+              and guard.check_command("flow stack up --prefer-slot 2", cwd) is not None
+              and guard.check_command("flow stack url", cwd) is None,
+              "the Before pass's agent starts no app of its own: Flow started the old one for it")
+        os.environ.pop("FLOW_BEFORE_PASS")
+        check(guard.check_command("flow stack up --slot 1 --if-free", cwd), "no agent picks the slot itself")
         os.environ["FLOW_TEST_PASS"] = "1"
         own_tree = os.environ.get("FLOW_WORKTREE") or cwd
         check(guard.check_command("flow stack reset", own_tree) is None

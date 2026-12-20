@@ -6,27 +6,45 @@ The engine (bin/flow run_before) runs it in the card's one slot, with the app st
 from before the old app starts until it is stopped, so the test pass, a replay or Try it waits for it. The pass writes
 before-report.md; this module reads it.
 
-    read(task_dir)                      the before report: {base, befores: {id: before}, none}, or None
-    status(task_dir), set_status(...)   the pass's last run (before-status.json)
+    read(task_dir)                      the before report: {base, pass, befores: {id: before}, none}, or None
+    status(task_dir), set_status(...)   the pass's last run (before-status.json); `running` only while its process runs
+    running_pass(task_dir)              held while a pass runs (a lock the kernel frees when its process ends)
+    start_lock(task_dir)                one start of an app of the card at a time (the old app's or the change's)
+    card_slots(slots, worktree, d)      the card's slots in a `flow stack ls --json` listing: its worktree's, its checkouts'
+    change_app(slots, worktree, d)      where the change's app starts: wait for the old app, stop one left running, which
+                                        slot, and whether its data is kept (bin/flow ensure_slot, lib/flowpreview.py)
+    old_app_slot(slots, worktree, d)    the slot the old app may take without touching anyone's data, or None
     evidence(task_dir, before, reader)  a before's evidence as a frame's base twin, or None
     steps(task_dir, before_id, sid)     "same" | "changed" | None: whether the test repeated the before's browser steps
     step_lines(recording)               a recording's steps in plain lines, for the test pass's prompt
 
 The report (its last ```json block):
   {"report": "before", "base": "<commit>",           base: written by Flow, the commit the old app ran
+   "pass": "<token>",                                written by Flow: which run of the pass this is
    "befores": [{"id": "B1", "name", "what", "seen", "via": "ui" | "api" | "cli",
-                "shot": "before-shots/B1-1-export.png" | "exchange": {"kind": "http", "http": "test-http/B1-list.http"}
+                "shot": "before-shots/B1-1-export.png" | "exchange": {"kind": "http", "http": "before-http/B1-list.http"}
                                                        | {"kind": "cli", "cast": "test-casts/B1-export.base.cast"},
                 "about": [plan criterion ids]}],
    "none": "why nothing existing changes"}           only when there is nothing to check
 
 Pairing is explicit, never guessed: a test pass's check names the before it repeats (`before: "B1"`, lib/flowscenarios.py
-cases). A link to a before the report does not have, or whose evidence Flow does not read, is no pair. A before no
-check names is shown nowhere.
+cases), and Flow stamps the link with the run of the pass the test pass was given (`before_pass`, bin/flow
+stamp_before_links). A link to a before the report does not have, to another run of the pass (ids are chosen afresh
+each run), or to one whose evidence Flow does not read, is no pair. A before no check names is shown nowhere.
+
+The card's one slot. The old app never touches data that is someone's: it takes a slot one of the card's base
+checkouts holds (its own throwaway data), else a free one (held by nobody, by a folder that is gone, or by a base
+checkout), else, while the card's worktree holds no slot yet, the one the change's app would take anyway. A slot the
+worktree holds keeps the person's data: the old app never runs there, and the change's app starts there again with
+its data kept. Once the pass ends, the change's app goes back to the checkout's slot when its worktree holds none.
+An old app still running when no pass runs (one cut short) is stopped before the change's app starts.
 
 Stdlib only.
 """
+import contextlib
+import fcntl
 import json
+import os
 import re
 from pathlib import Path
 
@@ -36,6 +54,15 @@ VIDEOS = "before-videos"
 REPLAYS = "before-replays"
 CAPTURE = "before-capture.jsonl"
 PLAN = "before-plan.json"
+# Where `flow http` keeps the pass's API exchanges (lib/flowhttp.py): apart from the test pass's test-http/, so an
+# exchange of the change never replaces the old app's of the same name.
+HTTP = "before-http"
+# The card folder's base checkouts (lib/flowcast.py BASE_DIR): the old app's code, the holder of its slot.
+CHECKOUTS = "base-checkout"
+# Held while a pass runs (running_pass), and while an app of the card starts (start_lock).
+PASS_LOCK = ".before-pass.lock"
+START_LOCK = ".app-start.lock"
+STOPPED_WHY = "Flow stopped before the pass ended"
 # The pass's own state, apart from the card's state.json: it runs in a thread beside the command's other work, which
 # writes state.json as it goes, so neither ever overwrites the other's.
 STATUS = "before-status.json"
@@ -104,16 +131,130 @@ def read(task_dir):
         c = check_before(b)
         if c and c["id"] not in befores:
             befores[c["id"]] = c
-    return {"base": data["base"], "befores": befores, "none": _text(data.get("none")) if not befores else None}
+    return {"base": data["base"], "pass": data["pass"] if isinstance(data.get("pass"), str) else None,
+            "befores": befores, "none": _text(data.get("none")) if not befores else None}
+
+
+def linked(report, before_id, run):
+    """The before a check's link names (`before`), when the report has it and the link is to the report's own run of
+    the pass (`run`: the link's `before_pass`, which Flow stamps; neither has one in a report from before runs were
+    stamped). None otherwise: ids are chosen afresh each run, and B1 of another run is another check."""
+    if not report or not isinstance(before_id, str) or (run or None) != (report.get("pass") or None):
+        return None
+    return (report.get("befores") or {}).get(before_id)
 
 
 def status(task_dir):
-    """The Before pass's last run: {status: running | done | none | skipped | failed, why, count, base, slot}, or {}."""
+    """The Before pass's last run: {status: running | done | none | skipped | failed | stopped, why, count, base,
+    slot}, or {}. A `running` status no process holds (running_pass: its process was killed) reads `stopped`, so the
+    next build or review runs the pass again."""
+    data = _stored(task_dir)
+    if data.get("status") == "running" and not pass_running(task_dir):
+        data = dict(data, status="stopped", why=STOPPED_WHY)
+    return data
+
+
+def _stored(task_dir):
     try:
         data = json.loads((Path(task_dir) / STATUS).read_text())
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+@contextlib.contextmanager
+def running_pass(task_dir):
+    """Held for as long as a Before pass runs, in its process: an exclusive flock, which the kernel lets go of when the
+    process ends however it ends, so a pass that was killed never reads as running."""
+    with open(str(Path(task_dir) / PASS_LOCK), "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def pass_running(task_dir):
+    """Whether a Before pass of the card runs now, in any process (running_pass)."""
+    try:
+        fd = os.open(str(Path(task_dir) / PASS_LOCK), os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+@contextlib.contextmanager
+def start_lock(task_dir, wait=True):
+    """One start of an app of the card at a time, across processes: the Before pass deciding where the old app goes
+    and starting it, the test pass's or Try it's start of the change's app. Each looks at the slots once it holds this,
+    so neither starts beside an app the other just started. Yields False instead of waiting when `wait` is False and
+    another start holds it."""
+    with open(str(Path(task_dir) / START_LOCK), "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except OSError:
+            yield False
+            return
+        yield True
+
+
+# ------------------------------------------------------------------------------------------------ the card's slot
+
+def _paths(path):
+    return {str(path), os.path.realpath(str(path))} if path else set()
+
+
+def is_checkout(holder, task_dir=None):
+    """Whether a slot's holder is a base checkout (there or gone): one of this card's when `task_dir` is given, else
+    any card's. Its data is the old app's, thrown away once the pass ends."""
+    if not isinstance(holder, str) or not holder:
+        return False
+    if task_dir is None:
+        return (os.sep + CHECKOUTS + os.sep) in holder
+    return any(h.startswith(os.path.join(d, CHECKOUTS) + os.sep) for h in _paths(holder) for d in _paths(task_dir))
+
+
+def card_slots(slots, worktree, task_dir):
+    """The card's slots in a listing (`flow stack ls --json`'s slots: number, running, worktree, gone): {own: the slot
+    its worktree holds, or None; old: the slots its base checkouts hold}."""
+    mine = _paths(worktree)
+    slots = [s for s in slots or [] if isinstance(s, dict) and isinstance(s.get("number"), int)]
+    return {"own": next((s for s in slots if s.get("worktree") in mine), None),
+            "old": [s for s in slots if is_checkout(s.get("worktree"), task_dir)]}
+
+
+def change_app(slots, worktree, task_dir):
+    """Where the change's app starts, from a listing taken under start_lock: {wait: an old app runs for a pass that is
+    still running (wait for it to end), stop: [old apps left running by a pass that is not (stop them first)], prefer:
+    the checkout's slot to take back when the worktree holds none, keep: the worktree holds a slot, whose data stays}."""
+    mine = card_slots(slots, worktree, task_dir)
+    up = [s["number"] for s in mine["old"] if s.get("running")]
+    if up and pass_running(task_dir):
+        return {"wait": True, "stop": [], "prefer": None, "keep": bool(mine["own"])}
+    return {"wait": False, "stop": up, "keep": bool(mine["own"]),
+            "prefer": None if mine["own"] else next((s["number"] for s in mine["old"]), None)}
+
+
+def old_app_slot(slots, worktree, task_dir):
+    """The slot the old app takes, from a listing taken under start_lock with no app of the card running: one the
+    card's base checkouts hold; else a free one (not running, and held by nobody, by a folder that is gone, or by a
+    base checkout); else, while the worktree holds no slot yet, any slot not running, the one its own app would take
+    next. Never the worktree's own slot, nor another worktree's when the card has data of its own to keep. None when
+    there is no such slot."""
+    mine = card_slots(slots, worktree, task_dir)
+    own = (mine["own"] or {}).get("number")
+    if mine["old"]:
+        return mine["old"][0]["number"]
+    idle = [s for s in slots or [] if isinstance(s, dict) and isinstance(s.get("number"), int)
+            and not s.get("running") and s["number"] != own]
+    free = next((s["number"] for s in idle if not s.get("worktree") or s.get("gone")
+                 or is_checkout(s.get("worktree"))), None)
+    if free is not None:
+        return free
+    return idle[0]["number"] if idle and own is None else None
 
 
 def set_status(task_dir, **fields):
@@ -123,7 +264,7 @@ def set_status(task_dir, **fields):
     folder = Path(task_dir)
     with open(str(folder / (STATUS + ".lock")), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        data = dict(status(folder), **fields)
+        data = dict(_stored(folder), **fields)
         tmp = folder / (STATUS + ".tmp")
         tmp.write_text(json.dumps(data, indent=1) + "\n")
         os.replace(str(tmp), str(folder / STATUS))

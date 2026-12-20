@@ -807,7 +807,9 @@ def bundled(root):
 # the Before pass (`flow before`, lib/flowbefore.py): any frame can carry a `base` twin (the same check seen before
 # the change, with `stale`, `steps` and the before it is), each observation says so in `before`, a shift is seen when
 # a row that shows it has a current Before, status has `before` (the befores' base and the pass's last run), and
-# before-shots/ and before-videos/ are served. Also in 26: What this card used (GET /api/tasks/<task>/usage,
+# before-shots/ and before-videos/ are served and before-http/*.http kept; a before report has the run it was (`pass`), a check's
+# link to a before names it (`before_pass`) and pairs only with that run, and the pass's status can read `stopped`.
+# Also in 26: What this card used (GET /api/tasks/<task>/usage,
 # lib/flowusage.py card_view), and the Models page's Testing role with each role's `week` (what it used over the last
 # 7 days); an older Flow has neither role, which Settings then leaves out of what it gives that machine
 # (shared/models.ts wholeModels).

@@ -192,6 +192,13 @@ ONLY_NAMES = dict({"gate": "gate", "simplicity": "gate"}, **{n[len("review-"):]:
 PR_URL = re.compile(r"^https?://github\.com/([^/]+)/([^/]+)/pull/(\d+)")
 CHILDREN = []
 PROC_INFO = {}
+# The Before pass running beside this command (start_before): set to stop it (stop_before), the processes it runs now,
+# its thread, and what it says meanwhile, which the main thread prints (say_later, flush_later) so a line never lands
+# inside a progress table being redrawn.
+BEFORE_STOP = threading.Event()
+BEFORE_PROCS = []
+BEFORE_THREADS = []
+LATER = []
 # The running command's progress (lib/flowprogress.py), kept current while it runs; poked on every stage change.
 PROGRESS = None
 
@@ -859,6 +866,13 @@ class Task:
         if self.slot and self.slot.get("api"):
             # Where `flow http` sends a path (/api/v1/orders/42): the app the slot runs now.
             env["FLOW_API_URL"] = self.slot["api"]
+        if getattr(self, "http_session", None):
+            # A test or verify pass's own cookies and saved values for `flow http` (lib/flowhttp.py sessions): none
+            # carry over from the Before pass's old app, or from an earlier pass.
+            env["FLOW_HTTP_SESSION"] = self.http_session
+        else:
+            env.pop("FLOW_HTTP_SESSION", None)
+        env.pop("FLOW_BEFORE_PASS", None)
         if self.slot and self.slot.get("number"):
             # The guard hook limits docker commands to this slot's containers and the profile's helper services.
             stack_dir, name = stack_location(self.worktree)
@@ -1507,7 +1521,9 @@ def pump_agent(pipe, watch, fh, out_file, convert, activity, settled, meter=None
         settled.set()
 
 
-def wait_live(proc):
+def wait_live(proc, quiet=False):
+    """Waits for a live agent run; says where its log is, unless `quiet` (a run beside the command's own work, whose
+    output goes to its log only)."""
     proc, log = proc
     try:
         proc.wait()
@@ -1518,7 +1534,8 @@ def wait_live(proc):
         # agent stays among CHILDREN, so main's stop reaches it too and it does not run on with nobody waiting.
         if proc in CHILDREN and proc.poll() is not None:
             CHILDREN.remove(proc)
-    print("Log: %s" % log)
+    if not quiet:
+        print("Log: %s" % log)
 
 
 def activity_lib():
@@ -2308,6 +2325,7 @@ def ensure_slot(t, reset, start=True):
     if not start and not (row and row[2] == "running"):
         return None
     log = log_path(t, "slot")
+    fresh = bool(reset)
     if row and row[2] == "running":
         if reset:
             print("Resetting this worktree's slot to the baseline data...")
@@ -2325,23 +2343,22 @@ def ensure_slot(t, reset, start=True):
                 raise FlowError("the slot's app does not answer, even after a restart.\n\n%s"
                                 % (r.stderr or r.stdout).strip())
     else:
-        print("Starting a slot for this worktree (this can take a few minutes)...")
-        # Another worktree's data can hold migrations this branch lacks, which stops the backend from starting.
-        up = stack_cmd("up") + ([] if reset or not row else ["--keep-data"])
-        # The card's slot, back from the Before pass's old app (run_before): the same slot again while it is free,
-        # with its data reset to the baseline (the slot changes hands), so the change's migrations start from there.
-        mine = str(before_lib().status(t.dir).get("slot") or "") if getattr(t, "dir", None) else ""
-        if not row and mine and not any(line.split()[:1] == [mine] and line.split()[2:3] == ["running"]
-                                        for line in listing.splitlines()[1:]):
-            up += ["--slot", mine]
-        r = subprocess.run(up, cwd=str(worktree), capture_output=True, text=True)
-        log.write_text(r.stdout + r.stderr)
-        if r.returncode != 0 and "flow stack up --build" in r.stdout + r.stderr:
-            # The images slots run from are missing (pruned, or never built here); flow stack says how to fix it.
-            print("The slot's Docker images are missing; building them from this worktree (this takes several "
-                  "minutes)...")
-            r = subprocess.run(up + ["--build"], cwd=str(worktree), capture_output=True, text=True)
-            log.write_text(log.read_text() + "\n$ %s\n%s%s" % (" ".join(up + ["--build"]), r.stdout, r.stderr))
+        # The card's slot (card_app_start): the one its worktree holds, with its data kept; else the one its Before
+        # pass's old app used, taken back from the baseline; never beside an old app still running.
+        with card_app_start(t, worktree) as plan:
+            print("Starting a slot for this worktree (this can take a few minutes)...")
+            # Another worktree's data can hold migrations this branch lacks, which stops the backend from starting.
+            fresh = reset or not plan["keep"]
+            up = stack_cmd("up") + ([] if fresh else ["--keep-data"]) \
+                + (["--prefer-slot", str(plan["prefer"])] if plan["prefer"] else [])
+            r = subprocess.run(up, cwd=str(worktree), capture_output=True, text=True)
+            log.write_text(r.stdout + r.stderr)
+            if r.returncode != 0 and "flow stack up --build" in r.stdout + r.stderr:
+                # The images slots run from are missing (pruned, or never built here); flow stack says how to fix it.
+                print("The slot's Docker images are missing; building them from this worktree (this takes several "
+                      "minutes)...")
+                r = subprocess.run(up + ["--build"], cwd=str(worktree), capture_output=True, text=True)
+                log.write_text(log.read_text() + "\n$ %s\n%s%s" % (" ".join(up + ["--build"]), r.stdout, r.stderr))
         if r.returncode != 0 and "but the app is not ready" in r.stdout + r.stderr:
             # It started but never got ready (`flow stack up` has already built the image again once when a service
             # stopped on a missing dependency): its last line says why, from the service's log.
@@ -2354,8 +2371,52 @@ def ensure_slot(t, reset, start=True):
                     if line.split() and line.split()[-1] == str(worktree)), None)
     url = sh(stack_cmd("url"), cwd=str(worktree)).strip().splitlines()[-1]
     api = sh(stack_cmd("url", "--api"), cwd=str(worktree)).strip().splitlines()[-1]
-    t.slot = {"number": row[0] if row else None, "url": url, "api": api, "worktree": str(worktree)}
+    # `fresh`: its data was just reset to the baseline, which the test pass says rather than "data kept".
+    t.slot = {"number": row[0] if row else None, "url": url, "api": api, "worktree": str(worktree), "fresh": fresh}
     return t.slot
+
+
+def stack_slots(cwd):
+    """`flow stack ls --json`'s slots (number, url, api, running, worktree: the holder, gone), read from `cwd`, a
+    checkout of the repository; [] when it can't be read."""
+    r = subprocess.run(stack_cmd("ls", "--json"), cwd=str(cwd), capture_output=True, text=True)
+    try:
+        slots = json.loads(r.stdout).get("slots") if r.returncode == 0 else None
+    except (ValueError, AttributeError):
+        slots = None
+    return [s for s in slots or [] if isinstance(s, dict)]
+
+
+@contextlib.contextmanager
+def card_app_start(t, worktree):
+    """Where the change's app starts, decided and started under the card's start lock (lib/flowbefore.py start_lock,
+    change_app), so the Before pass never starts its old app beside it: yields {keep: the worktree holds a slot, whose
+    data stays; prefer: the slot the card's base checkout holds, taken back when the worktree holds none}. Waits while
+    a running Before pass has its old app up (the test pass already waits for it on the card's `app`; this is for
+    whatever starts the app without that), and first stops an old app left running by a pass that was cut short."""
+    fb = before_lib()
+    folder = getattr(t, "dir", None)
+    if not folder:
+        yield {"keep": True, "prefer": None, "stop": [], "wait": False}
+        return
+    said = False
+    while True:
+        with fb.start_lock(folder):
+            plan = fb.change_app(stack_slots(worktree), worktree, folder)
+            if not plan["wait"]:
+                for n in plan["stop"]:
+                    print("Stopping the app as it was before the change, left running in slot %s by a look at the old "
+                          "app that was cut short..." % n)
+                    r = subprocess.run(stack_cmd("down", "--slot", str(n)), cwd=str(worktree), capture_output=True,
+                                       text=True)
+                    with open(str(log_path(t, "slot")), "a") as f:
+                        f.write("$ flow stack down --slot %s\n%s%s" % (n, r.stdout, r.stderr))
+                yield plan
+                return
+        if not said:
+            print("Waiting for the look at the old app to end before starting this change's app...")
+            said = True
+        time.sleep(2)
 
 
 def slot_answers(worktree):
@@ -3171,17 +3232,17 @@ def hold(t, wants, what=None, label=None, stream=None, folder=None, also=None):
 
 
 @contextlib.contextmanager
-def step(t, wants, what, label=None, stream=None, folder=None, own=False, also=None):
+def step(t, wants, what, label=None, stream=None, folder=None, own=False, also=None, cancel=None):
     """Holds `wants` for the block, as `what` (a running code), and gives back only those when it ends (lib/flowres.py
     step). `own`: an entry of its own, for work running in a thread beside the command's other steps (always so off
-    the main thread)."""
+    the main thread). `cancel` (an Event): set, it ends a wait with flowres.Cancelled."""
     fr = res_lib()
     folder = Path(folder or t.dir)
     folder.mkdir(parents=True, exist_ok=True)
     own = own or threading.current_thread() is not threading.main_thread()
     on_wait, done = waiting_line(t, stream, also)
     kw = dict(command=command_name(), label=label, scopes=res_scopes(t))
-    with fr.step(folder, wants, what, on_wait=on_wait, own=own, **kw) as c:
+    with fr.step(folder, wants, what, on_wait=on_wait, cancel=cancel, own=own, **kw) as c:
         done()
         yield c
 
@@ -7107,8 +7168,7 @@ def cmd_run(t, args):
         finish_before(t, before)
         run_test(t, narrow=True)
     else:
-        if before is not None:
-            before.join()
+        join_before(before)
         if not fresh(t, "test"):
             print("The code changed since the last test pass, so its tests are out of date. Test again reruns them, "
                   "and `flow finish` reruns them before the pull request.")
@@ -9458,9 +9518,11 @@ def assemble_doc(t):
             sc["screenshots"] = [p for p in sc.get("screenshots") or [] if isinstance(p, str) and (t.dir / p).is_file()]
             # The same states on the base commit: the Before pass's screenshots of the befores this scenario's checks
             # repeat (lib/flowbefore.py), and an older pass's own before shots.
-            befores = (before_lib().read(t.dir) or {"befores": {}})["befores"]
-            named = [befores.get(c.get("before"), {}).get("shot") for c in [sc] + list(sc.get("checks") or [])
-                     if isinstance(c, dict)]
+            # Only a link to the run of the pass the report is from pairs (lib/flowbefore.py linked).
+            fb = before_lib()
+            seen_before = fb.read(t.dir)
+            named = [(fb.linked(seen_before, c.get("before"), c.get("before_pass")) or {}).get("shot")
+                     for c in [sc] + list(sc.get("checks") or []) if isinstance(c, dict)]
             before = list(dict.fromkeys(
                 p for p in [p for p in named if p] + list(sc.get("before_screenshots") or [])
                 if isinstance(p, str) and (t.dir / p).is_file()))
@@ -17275,8 +17337,13 @@ def cmd_finish(t, args):
     t.p("test-shots").mkdir(exist_ok=True)
     print("Retesting and running final verification. Log in %s" % t.logs)
     trees = code_trees(t)
-    proc = claude_headless(t, "finish", unattended_prompt(t, "implement-plan", "Verify the change.", extra),
-                           st["session_id"], chrome=bool(slot))
+    # Its own `flow http` cookies and saved values, as every pass has.
+    t.http_session = http_lib().new_session(t.dir)
+    try:
+        proc = claude_headless(t, "finish", unattended_prompt(t, "implement-plan", "Verify the change.", extra),
+                               st["session_id"], chrome=bool(slot))
+    finally:
+        t.http_session = None
     wait_all([proc])
     try:
         if code_trees(t) != trees:
@@ -17293,7 +17360,13 @@ def cmd_finish(t, args):
         st.update({"status": "failed", "error": str(e)})
         t.save()
         raise
+    try:
+        earlier = last_json(t.p("test-report.md")) if t.p("test-report.md").exists() else None
+    except FlowError:
+        earlier = None
     accept_pending(t, ["finish-report.md", "test-report.md", "pr.md"] + ["pr-%s.md" % l["name"] for l in linked(t)])
+    # The links its rewritten report makes to the befores keep the run of the Before pass they had.
+    stamp_before_links(t.p("test-report.md"), [], None, earlier)
     pr_writing_pass(t)
     if report.get("status") != "pass" and finish_only_accepted(t, report, args.accept_findings):
         print("note: the finish report says fail, but every verification command passed or also fails on the base "
@@ -18299,8 +18372,12 @@ def slot_lines(t, slot, browser_line=None, may_reset=False):
     _, cache = stack_dirs()
     slot_cache = cache / slugify_name(profile.get("name") or name or "") / ("slot%s" % slot["number"])
     lines = []
-    if slot.get("worktree") and slot["worktree"] != str(t.worktree):
-        lines.append("- The slot runs the linked worktree %s; run `flow stack` commands from there." % slot["worktree"])
+    # Where the slot's code is, which its `flow stack` commands run from: the worktree, a linked one, or the Before
+    # pass's base checkout (from the worktree, `flow stack` would find no slot, or the change's own).
+    where = slot.get("worktree") or str(t.worktree)
+    if where != str(t.worktree):
+        lines.append("- The slot runs the %s %s; run `flow stack` commands from there, never from %s." % (
+            "base branch's checkout" if before_lib().is_checkout(where) else "linked worktree", where, t.worktree))
     login = profile.get("login_file")
     if login:
         lines.append("- Slot login file (never print its contents): %s" % (stack_dir / login))
@@ -18309,10 +18386,10 @@ def slot_lines(t, slot, browser_line=None, may_reset=False):
     saved = saved_logins_line(t.worktree)
     if saved:
         lines.append(saved)
-    lines += ["- This slot's environment: `flow stack env set KEY=VALUE` from the worktree adds variables on top of "
+    lines += ["- This slot's environment: `flow stack env set KEY=VALUE` from %s adds variables on top of "
               "the stack's env file and recreates the services that read it; its files folder %s is mounted in the "
               "containers the stack's compose file says. `flow stack env unset KEY` removes what you set."
-              % (slot_cache / "files"),
+              % ("the worktree" if where == str(t.worktree) else where, slot_cache / "files"),
               ("- The user may be testing in this slot by hand right now. Never run `flow stack down`, and never "
                "change or delete data you did not create. When a scenario needs a fresh slot (a first-run sign-up on "
                "an instance an earlier pass already set up), run `flow stack reset` from this worktree yourself, after "
@@ -18835,14 +18912,18 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
             s["command"] for s in suites)
         browser = test_mcp_args(t, None, spec) + ["--no-chrome"]
     else:
-        doing = ("Testing the change end to end in %s (your slot, data kept), in a Playwright browser that records "
-                 "each UI scenario" % slot["url"])
+        doing = ("Testing the change end to end in %s (your slot, %s), in a Playwright browser that records each UI "
+                 "scenario" % (slot["url"], "started from the baseline data" if slot.get("fresh") else "data kept"))
         browser = test_browser_args(t, spec)
     # Only an interactive session can be resumed with its context; a headless rerun starts fresh from the progress file.
     previous = earlier_session if same_code and here else None
     st["session_id"] = previous or st["session_id"]
     t.save()
     t.test_pass = True
+    # Its own `flow http` cookies and saved values (none from the Before pass's old app), and the run of the Before
+    # pass its befores come from, which every link a check makes to one of them is stamped with (stamp_before_links).
+    t.http_session = http_lib().new_session(t.dir)
+    befores_from = (before_lib().read(t.dir) or {}).get("pass")
     # A pass in Flow's shared browser uses it until it ends: no replay starts meanwhile (lib/flowplay.py).
     using = browser_claim(t, "test") if not suites and browser_mode() != "chrome-extension" else None
     if here:
@@ -18883,6 +18964,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
             remove_test_containers(t)
         log = proc[1]
     t.test_pass = False
+    t.http_session = None
     try:
         if not out.exists():
             raise FlowError("the test pass stopped before writing test-report.md (see %s). Its progress is kept: run "
@@ -18918,6 +19000,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     # A pass that left out tests whose replay broke is a rerun of the rest.
     partial = bool(only or scoped or leave)
     redone = list(only) if only else rerun if scoped or leave else ran
+    stamp_before_links(t.p("test-report.md"), redone, befores_from)
     if capture is not None:
         keep_test_replays(t, data, redone, token, everything=not partial, slot=slot)
     diffs = dict(st.get("scenario_diffs") or {}) if partial else {}
@@ -19082,20 +19165,97 @@ def before_due(t, own=False):
     if not code_trust(t)["allowed"]:
         return "untrusted"
     st = before_lib().status(t.dir)
+    # A pass that was stopped (Stop, Ctrl+C, a killed process: status() reads it so) or skipped is not current: the
+    # next build or review runs it again.
     if not own and st.get("base") == commit and st.get("status") in ("done", "none", "failed"):
         return "current"
     if not own:
-        row = slot_row(worktree)
-        if row and row[2] == "running":
+        own_slot = before_lib().card_slots(stack_slots(worktree), worktree, t.dir)["own"]
+        if own_slot and own_slot.get("running"):
             return "app_running"
     return None
 
 
-def slot_row(path):
-    """The `flow stack ls` row ([slot, url, status, path]) of the slot `path` holds, else None."""
-    r = subprocess.run(stack_cmd("ls"), cwd=str(path), capture_output=True, text=True)
-    return next((line.split() for line in r.stdout.splitlines()[1:]
-                 if line.split() and line.split()[-1] == str(path)), None) if r.returncode == 0 else None
+class BeforeStopped(Exception):
+    """The Before pass was stopped (stop_before): it ends as `stopped`, and runs again next time."""
+
+
+class BeforeSkipped(Exception):
+    """The Before pass leaves the card's apps as they are: `code` says why (BEFORE_SKIPPED)."""
+
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
+
+
+# Why a Before pass was skipped, as the card says it.
+BEFORE_SKIPPED = {
+    "app_running": "the change's app was running (you may be trying it), so the pass left it alone; `flow before` "
+                   "runs it anyway",
+    "no_slot": "every other slot runs an app or holds another change's data, so the old app had nowhere to run; "
+               "`flow before` runs it once a slot is free"}
+
+
+def before_check():
+    if BEFORE_STOP.is_set():
+        raise BeforeStopped()
+
+
+def before_proc(proc):
+    """Keeps a process the Before pass started, for stop_before; one started just as the pass was stopped gets
+    Ctrl+C at once."""
+    BEFORE_PROCS.append(proc)
+    if BEFORE_STOP.is_set() and proc.poll() is None:
+        proc.send_signal(signal.SIGINT)
+    return proc
+
+
+def before_run(args, cwd, log):
+    """A `flow stack` command of the Before pass, which stop_before interrupts. (returncode, its output)."""
+    before_check()
+    proc = before_proc(subprocess.Popen(args, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL, text=True))
+    try:
+        out, _ = proc.communicate()
+    finally:
+        if proc in BEFORE_PROCS:
+            BEFORE_PROCS.remove(proc)
+    with open(str(log), "a") as f:
+        f.write("$ %s\n%s" % (" ".join(args), out))
+    return proc.returncode, out
+
+
+def stop_before():
+    """Stops the Before pass running beside this command (Ctrl+C, the app's Stop: main's handler, and a review's own
+    stop): it starts nothing more, what it runs gets Ctrl+C, and its old app is stopped before its thread ends, which
+    this waits for. The pass ends `stopped`, so the next build or review runs it again."""
+    BEFORE_STOP.set()
+    for proc in list(BEFORE_PROCS):
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+    for thread in list(BEFORE_THREADS):
+        if thread is not threading.current_thread():
+            thread.join()
+    flush_later()
+
+
+def say_later(text):
+    """A line for the terminal: now on the main thread; from the Before pass's thread, kept for the main thread to
+    print once it is between steps (flush_later), so it never lands inside a progress table being redrawn."""
+    if threading.current_thread() is threading.main_thread():
+        print(text)
+    else:
+        LATER.append(text)
+
+
+def flush_later():
+    while LATER:
+        print(LATER.pop(0))
+
+
+# A command that ended on an error still lets its Before pass end (its thread is not a daemon); what that said is
+# printed once it has, as the process exits.
+atexit.register(flush_later)
 
 
 def before_choose(t, commit):
@@ -19111,9 +19271,12 @@ def before_choose(t, commit):
             % built_plan(t)
     extra = ["- Mode: before, choosing", what, "- The base commit the old app runs: %s" % commit,
              "- Your final message is the JSON block: Flow saves it."]
+    before_check()
     proc, log = claude_exec(t, "before-choose", unattended_prompt(t, "implement-plan", "Choose the Before pass's "
                                                                   "checks.", extra), out, reads_only=True)
-    proc.wait()
+    before_proc(proc).wait()
+    BEFORE_PROCS.remove(proc)
+    before_check()
     try:
         data = last_json(out) if out.exists() else None
     except FlowError:
@@ -19124,68 +19287,144 @@ def before_choose(t, commit):
     return {"befores": chosen, "none": data.get("none") if not chosen else None}
 
 
-def before_app(t, worktree, commit, why):
-    """Starts the old app in the card's one slot: the base checkout (lib/flowcast.py base_checkout, the one `flow rec
-    --base` uses) takes the slot, after the change's app there is stopped. `flow stack up` resets the slot's data to
-    the repository's baseline for it (the slot changes hands), so the old app starts on data of its own schema and
-    applies its own migrations, never the change's. Returns its slot ({number, url, api, worktree: the checkout})."""
-    fc = cast_lib()
-    common = sh(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=str(worktree), check=False).strip()
-    name = Path(common).parent.name if common.endswith("/.git") else Path(worktree).name
+def before_app(t, worktree, commit, why, own=False):
+    """Starts the old app, from the base checkout (lib/flowcast.py base_checkout, the one `flow rec --base` uses), in
+    a slot that holds nobody's data (lib/flowbefore.py old_app_slot): one the card's base checkout holds, else a free
+    one, else, while the worktree holds no slot yet, the one the change's app takes next. Never the slot the worktree
+    holds: its data is the person's, and stays. `flow stack up` resets the slot it takes to the repository's baseline,
+    so the old app starts on data of its own schema and applies its own migrations, never the change's.
+
+    Decided and started under the card's start lock, with what runs looked at once that is held: a change's app that
+    is running (the person may be trying it) ends the pass, skipped, unless the person asked (`own`), when it is
+    stopped first, its data kept. An old app a pass left running is stopped. Returns its slot ({number, url, api,
+    worktree: the checkout, stopped_app: the slot of the change's app it stopped, or None})."""
+    fc, fb = cast_lib(), before_lib()
     try:
-        checkout, made = fc.base_checkout(t.dir, worktree, commit, name)
+        checkout, made = fc.base_checkout(t.dir, worktree, commit, repo_name_of(worktree))
     except fc.CastError as e:
         raise FlowError("could not check out the base branch: %s" % e)
     if not has_stack(checkout):
         raise FlowError("the base branch's checkout lacks files the app needs to start (the stack's checkout markers)")
-    row = slot_row(worktree)
     log = log_path(t, "before-slot")
-    if row and row[2] == "running":
-        # One app of a card at a time: the change's app stops before the old one starts.
-        print("Stopping this change's app in slot %s, so the old app can run there first." % row[0])
-        r = subprocess.run(stack_cmd("down"), cwd=str(worktree), capture_output=True, text=True)
-        log.write_text(r.stdout + r.stderr)
-    slot = (row or [None])[0] or before_lib().status(t.dir).get("slot")
-    print("Starting the app as it was before the change (the base branch, %s) in %s, %s..." % (
-        commit[:12], "slot %s" % slot if slot else "a free slot", why))
-    up = stack_cmd("up") + (["--slot", str(slot)] if slot else [])
-    r = subprocess.run(up, cwd=str(checkout), capture_output=True, text=True)
-    if r.returncode != 0 and "flow stack up --build" in r.stdout + r.stderr:
-        r = subprocess.run(up + ["--build"], cwd=str(checkout), capture_output=True, text=True)
-    with open(str(log), "a") as f:
-        f.write("$ %s\n%s%s" % (" ".join(up), r.stdout, r.stderr))
-    if r.returncode != 0:
-        subprocess.run(stack_cmd("down"), cwd=str(checkout), capture_output=True, text=True)
-        raise FlowError("the old app did not start: %s" % ((r.stderr or r.stdout).strip().splitlines() or ["?"])[-1])
-    got = slot_row(checkout)
-    url = sh(stack_cmd("url"), cwd=str(checkout)).strip().splitlines()[-1]
-    api = sh(stack_cmd("url", "--api"), cwd=str(checkout)).strip().splitlines()[-1]
-    before_lib().set_status(t.dir, slot=got[0] if got else slot)
-    return {"number": got[0] if got else slot, "url": url, "api": api, "worktree": str(checkout)}
+    with fb.start_lock(t.dir):
+        before_check()
+        mine = fb.card_slots(stack_slots(worktree), worktree, t.dir)
+        stopped = None
+        if mine["own"] and mine["own"].get("running"):
+            if not own:
+                raise BeforeSkipped("app_running")
+            # One app of a card at a time: the change's app stops before the old one starts; its slot and data stay.
+            stopped = mine["own"]["number"]
+            say_later("Stopping this change's app in slot %s while the old app runs (its data stays)." % stopped)
+            before_run(stack_cmd("down"), worktree, log)
+        for s in mine["old"]:
+            if s.get("running"):
+                # An old app a pass left running (it was cut short): this pass is the card's only one.
+                before_run(stack_cmd("down", "--slot", str(s["number"])), worktree, log)
+        slot = fb.old_app_slot(stack_slots(worktree), worktree, t.dir)
+        if slot is None:
+            raise BeforeSkipped("no_slot")
+        say_later("Starting the app as it was before the change (the base branch, %s) in slot %s, %s..." % (
+            commit[:12], slot, why))
+        # Which slot it takes and from where, kept before it starts: an old app cut short is found and stopped
+        # (card_app_start), the checkout being the slot's holder.
+        fb.set_status(t.dir, slot=slot, checkout=str(checkout))
+        # --if-free: should another card have started its app there meanwhile, the old app never takes it over.
+        up = stack_cmd("up", "--slot", str(slot), "--if-free")
+        try:
+            code, out = before_run(up, checkout, log)
+            if code != 0 and "flow stack up --build" in out:
+                code, out = before_run(up + ["--build"], checkout, log)
+            if code != 0:
+                raise FlowError("the old app did not start: %s" % (out.strip().splitlines() or ["?"])[-1])
+            url = sh(stack_cmd("url"), cwd=str(checkout)).strip().splitlines()[-1]
+            api = sh(stack_cmd("url", "--api"), cwd=str(checkout)).strip().splitlines()[-1]
+        except BaseException:
+            # Stopped or failed partway: what started is stopped again (from the checkout, so only the slot it holds).
+            before_app_down({"worktree": str(checkout), "number": slot})
+            raise
+    return {"number": slot, "url": url, "api": api, "worktree": str(checkout), "stopped_app": stopped}
 
 
 def before_app_down(slot):
-    """Stops the old app: the slot is free for the change's app (ensure_slot takes the same slot back)."""
-    subprocess.run(stack_cmd("down"), cwd=slot["worktree"], capture_output=True, text=True)
+    """Stops the old app, from its checkout (only the slot the checkout holds): the slot is free for the change's app
+    (card_app_start takes it back). Runs even while the pass is being stopped. False when it may still run (a later
+    start of the change's app stops it then)."""
+    r = subprocess.run(stack_cmd("down"), cwd=slot["worktree"], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL)
+    return r.returncode == 0
 
 
-def stamp_before_report(path, commit):
-    """The before report with the base commit the old app ran written into its JSON block (Flow's, never the
-    agent's)."""
+def repo_name_of(worktree):
+    """The repository's own name (its main checkout's folder), which a base checkout's folder is named after."""
+    common = sh(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=str(worktree), check=False).strip()
+    return Path(common).parent.name if common.endswith("/.git") else Path(worktree).name
+
+
+def rewrite_last_json(path, change, what):
+    """Rewrites a report's last JSON block with `change(data)` (which edits it in place, and returns False when it
+    changed nothing: the file is then left as it is), the rest of the report as it was. Returns the data."""
     text = path.read_text()
     blocks = list(re.finditer(r"^```json[^\n]*\n(.*?)\n```", text, re.S | re.M))
     if not blocks:
-        raise FlowError("the before report has no JSON block at the end")
+        raise FlowError("the %s has no JSON block at the end" % what)
     try:
         data = json.loads(blocks[-1].group(1))
     except ValueError:
-        raise FlowError("the before report's JSON block does not read")
+        raise FlowError("the %s's JSON block does not read" % what)
     if not isinstance(data, dict):
-        raise FlowError("the before report's JSON block is not an object")
-    data.update(report="before", base=commit)
+        raise FlowError("the %s's JSON block is not an object" % what)
+    if change(data) is False:
+        return data
     m = blocks[-1]
     path.write_text(text[:m.start(1)] + json.dumps(data, indent=1, ensure_ascii=False) + text[m.end(1):])
     return data
+
+
+def stamp_before_report(path, commit, token):
+    """The before report with the base commit the old app ran and this run of the pass (`pass`) written into its JSON
+    block (Flow's, never the agent's)."""
+    return rewrite_last_json(path, lambda data: data.update({"report": "before", "base": commit, "pass": token}),
+                             "before report")
+
+
+def stamp_before_links(path, ids, token, earlier=None):
+    """Stamps each link a check of the scenarios `ids` makes to a before (`before: "B1"`) with the run of the Before
+    pass the test pass was given (`before_pass`, lib/flowbefore.py read), so the page pairs it only with that run's
+    before: ids are chosen afresh each run, and B1 of a later run is another check. A link of another scenario keeps
+    the run it had, taken from `earlier` (the report before this one) when the new one dropped it. Never fails the
+    pass."""
+    ids = {str(i) for i in ids}
+    was = {}
+    for sc in (earlier or {}).get("scenarios") or []:
+        if isinstance(sc, dict):
+            for x in [sc] + [c for c in sc.get("checks") or [] if isinstance(c, dict)]:
+                if isinstance(x.get("before_pass"), str):
+                    was[(str(sc.get("id")), x.get("id") if x is not sc else None, x.get("before"))] = x["before_pass"]
+
+    def change(data):
+        changed = False
+        for sc in data.get("scenarios") or []:
+            if not isinstance(sc, dict):
+                continue
+            for x in [sc] + [c for c in sc.get("checks") or [] if isinstance(c, dict)]:
+                if not isinstance(x.get("before"), str):
+                    continue
+                if str(sc.get("id")) in ids:
+                    new = token or None
+                else:
+                    new = x.get("before_pass") or was.get(
+                        (str(sc.get("id")), x.get("id") if x is not sc else None, x.get("before")))
+                if x.get("before_pass") != new:
+                    changed = True
+                    x.pop("before_pass", None)
+                    if new:
+                        x["before_pass"] = new
+        return changed
+    try:
+        rewrite_last_json(path, change, "test report")
+    except (FlowError, OSError) as e:
+        print("Note: the test report's links to the befores were not stamped (%s)." % e)
 
 
 def run_before(t, own=False, quiet=False):
@@ -19196,51 +19435,71 @@ def run_before(t, own=False, quiet=False):
     as replayable steps, before-replays/), API checks through `flow http`, command lines through `flow rec --base`.
     Writes before-report.md, stamped with the base commit. Never fails the command it runs in: what stopped it is the
     pass's status. `own`: the person asked (`flow before`), so it runs even when the change's app is up. `quiet`: its
-    agent's output goes to its log only (it runs beside the build)."""
+    agent's output goes to its log only (it runs beside the build). Stopped (stop_before, or Ctrl+C in `flow before`),
+    it starts nothing more, stops the old app and ends `stopped`."""
     why_not = before_due(t, own=own)
     if why_not:
         return why_not
     # One Before pass of a card at a time: a second waits, then finds the first's result current.
-    with step(t, conversation("before"), step_code("before"), label="before"):
-        why_not = before_due(t, own=own) if not own else None
-        return why_not or before_pass(t, quiet)
+    try:
+        with step(t, conversation("before"), step_code("before"), label="before", cancel=BEFORE_STOP):
+            why_not = before_due(t, own=own) if not own else None
+            return why_not or before_pass(t, quiet, own)
+    except res_lib().Cancelled:
+        return "stopped"
 
 
-def before_pass(t, quiet):
+def before_pass(t, quiet, own=False):
     fb = before_lib()
     worktree, commit = before_slot_base(t)
-    st = fb.set_status(t.dir, status="running", base=commit, why=None, count=None)
-    emit(t, "before", state="running", base=commit)
-    try:
-        chosen = before_choose(t, commit)
-        if not chosen["befores"]:
-            # Nothing existing changes (a new feature): no pass, and no app starts.
-            st = fb.set_status(t.dir, status="none", why=chosen["none"], count=0)
-            print("No Before pass: %s" % (chosen["none"] or "the change alters no existing behaviour."))
-            return "none"
-        t.p(fb.PLAN).write_text(json.dumps(chosen, indent=1) + "\n")
-        with step(t, BEFORE_WANTS, step_code("before"), label="before"):
-            slot = before_app(t, worktree, commit, "to see %d check%s of what the change alters" % (
-                len(chosen["befores"]), "" if len(chosen["befores"]) == 1 else "s"))
-            try:
-                before_agent(t, slot, commit, quiet)
-            finally:
-                before_app_down(slot)
-        data = fb.read(t.dir) or {"befores": {}}
-        st = fb.set_status(t.dir, status="done", count=len(data["befores"]))
-        print("Before pass done: %d check%s seen on the old app." % (
-            len(data["befores"]), "" if len(data["befores"]) == 1 else "s"))
-        return "done"
-    except Exception as e:  # noqa: BLE001 - the pass never fails the build or review it runs beside
-        why = (str(e).splitlines() or [type(e).__name__])[0][:300]
-        st = fb.set_status(t.dir, status="failed", why=why)
-        print("note: the Before pass did not finish, so the change's Was stays read in the code: %s" % why)
-        return "failed"
-    except BaseException:
-        st = fb.set_status(t.dir, status="failed", why="stopped")
-        raise
-    finally:
-        emit(t, "before", state=st.get("status"), base=commit, count=st.get("count"))
+    # Held until the pass ends, however it ends: a `running` status no process holds reads `stopped`.
+    with fb.running_pass(t.dir):
+        st = fb.set_status(t.dir, status="running", base=commit, why=None, count=None, slot=None, checkout=None)
+        emit(t, "before", state="running", base=commit)
+        try:
+            chosen = before_choose(t, commit)
+            if not chosen["befores"]:
+                # Nothing existing changes (a new feature): no pass, and no app starts.
+                st = fb.set_status(t.dir, status="none", why=chosen["none"], count=0)
+                say_later("No Before pass: %s" % (chosen["none"] or "the change alters no existing behaviour."))
+                return "none"
+            t.p(fb.PLAN).write_text(json.dumps(chosen, indent=1) + "\n")
+            before_check()
+            with step(t, BEFORE_WANTS, step_code("before"), label="before", cancel=BEFORE_STOP):
+                slot = before_app(t, worktree, commit, "to see %d check%s of what the change alters" % (
+                    len(chosen["befores"]), "" if len(chosen["befores"]) == 1 else "s"), own=own)
+                try:
+                    before_agent(t, slot, commit, quiet)
+                finally:
+                    if not before_app_down(slot):
+                        say_later("note: the old app in slot %s did not stop; it is stopped before this change's app "
+                                  "starts." % slot["number"])
+            if slot["stopped_app"]:
+                say_later("This change's app in slot %s stays stopped, its data kept: Try it, or the test pass, starts "
+                          "it again." % slot["stopped_app"])
+            data = fb.read(t.dir) or {"befores": {}}
+            st = fb.set_status(t.dir, status="done", count=len(data["befores"]))
+            say_later("Before pass done: %d check%s seen on the old app." % (
+                len(data["befores"]), "" if len(data["befores"]) == 1 else "s"))
+            return "done"
+        except BeforeSkipped as e:
+            st = fb.set_status(t.dir, status="skipped", why=BEFORE_SKIPPED[e.code], count=None)
+            say_later("No Before pass: %s." % BEFORE_SKIPPED[e.code])
+            return "skipped"
+        except (BeforeStopped, res_lib().Cancelled):
+            st = fb.set_status(t.dir, status="stopped", why=fb.STOPPED_WHY)
+            return "stopped"
+        except Exception as e:  # noqa: BLE001 - the pass never fails the build or review it runs beside
+            why = (str(e).splitlines() or [type(e).__name__])[0][:300]
+            st = fb.set_status(t.dir, status="failed", why=why)
+            say_later("note: the Before pass did not finish, so the change's Was stays read in the code: %s" % why)
+            return "failed"
+        except BaseException:
+            # Ctrl+C in `flow before`: not a failure, and not current, so it runs again next time.
+            st = fb.set_status(t.dir, status="stopped", why=fb.STOPPED_WHY)
+            raise
+        finally:
+            emit(t, "before", state=st.get("status"), base=commit, count=st.get("count"))
 
 
 def before_agent(t, slot, commit, quiet):
@@ -19269,22 +19528,33 @@ def before_agent(t, slot, commit, quiet):
              "- Screenshots folder: %s (list them relative to the task folder, as %s/...)" % (shots, fb.SHOTS),
              "- Videos folder: %s (record each browser check as the skill's test mode says, as `<ID>.webm`)" % videos,
              "- Write before-report.md to: %s" % out] \
-        + slot_lines(t, dict(slot, worktree=str(t.worktree)), test_browser_prompt_line(t)) \
+        + slot_lines(t, slot, test_browser_prompt_line(t)) \
         + [test_tooling_line(t, slot)]
     capture = fr.Capture(t.p(fb.CAPTURE), token, task_dir=t.dir, secrets={"login": slot_login_password(t)})
     capture.quiet = quiet
+    # Its own environment, whatever the command beside it set on the card: the old app's API and slot, its own
+    # `flow http` cookies and saved values (none carry over to the test pass), its exchanges kept apart from the test
+    # pass's (FLOW_BEFORE_PASS: before-http/), and no `flow stack up` of its own (hooks/guard.py).
+    env = {"FLOW_API_URL": slot["api"], "FLOW_BEFORE_PASS": "1", "FLOW_HTTP_SESSION": http_lib().new_session(t.dir),
+           "FLOW_SLOT_PROJECT": slot_project(t.worktree, slot["number"])}
+    before_check()
     using = browser_claim(t, "test") if browser_mode() != "chrome-extension" else None
     try:
         proc = claude_headless(t, "before-pass", unattended_prompt(t, "implement-plan", "See the change's befores on "
                                                                   "the old app.", extra),
-                               str(uuid.uuid4()), live=True, browser=test_browser_args(t, spec), tap=capture,
-                               env={"FLOW_API_URL": slot["api"]})
-        wait_live(proc)
+                               str(uuid.uuid4()), live=True, browser=test_browser_args(t, spec), tap=capture, env=env)
+        before_proc(proc[0])
+        try:
+            wait_live(proc, quiet=quiet)
+        finally:
+            if proc[0] in BEFORE_PROCS:
+                BEFORE_PROCS.remove(proc[0])
     finally:
         play_lib().release(using)
+    before_check()
     if not out.exists():
         raise FlowError("the Before pass stopped before writing before-report.md (see %s)" % proc[1])
-    data = stamp_before_report(out, commit)
+    data = stamp_before_report(out, commit, token)
     os.replace(str(out), str(t.p(fb.REPORT)))
     befores = [fb.check_before(b) for b in data.get("befores") or []]
     ids = [b["id"] for b in befores if b]
@@ -19294,23 +19564,36 @@ def before_agent(t, slot, commit, quiet):
                               secrets={"login": slot_login_password(t)}, recorded=now(), slot=slot)
         fr.write_all(t.p(fb.REPLAYS), recordings, ids, everything=True)
     except Exception as e:  # noqa: BLE001 - a recording is never worth a failed pass
-        print("Note: the Before pass's browser steps were not kept (%s)." % e)
+        say_later("Note: the Before pass's browser steps were not kept (%s)." % e)
+
+
+def slot_project(worktree, number):
+    """The compose project of slot `number` of the worktree's stack, which the guard limits docker commands to."""
+    stack_dir, name = stack_location(worktree)
+    profile = json.loads((stack_dir / "stack.json").read_text()) if stack_dir else {}
+    return "flow-%s-slot%s" % (slugify_name(profile.get("name") or name or ""), number)
 
 
 def start_before(t):
     """The Before pass beside the build's own work (it holds the app, never the code): a thread, joined by
     finish_before before the test pass. None when it is not due. Not a daemon: a command that stops on an error
-    still lets the pass end, so the old app it started is always stopped again."""
+    still lets the pass end, so the old app it started is always stopped again; Stop and Ctrl+C stop it
+    (stop_before)."""
     why_not = before_due(t)
     if why_not == "app_running":
-        # Said on the card, never done behind the person's back: their data in the running app stays.
+        # Said on the card, never done behind the person's back: their running app and its data stay as they are.
         before_lib().set_status(t.dir, status="skipped", base=before_slot_base(t)[1], count=None,
-                                why="the change's app was running, and a pass would replace its data; "
-                                    "`flow before` runs it anyway")
+                                why=BEFORE_SKIPPED["app_running"])
     if why_not:
         return None
-    box = {}
-    thread = threading.Thread(target=lambda: box.setdefault("result", run_before(t, quiet=True)), daemon=False)
+
+    def run():
+        try:
+            run_before(t, quiet=True)
+        except Exception as e:  # noqa: BLE001 - said once the command is between steps, never a traceback
+            LATER.append("note: the Before pass did not finish: %s" % e)
+    thread = threading.Thread(target=run, name="flow-before", daemon=False)
+    BEFORE_THREADS.append(thread)
     thread.start()
     print("Seeing the existing behaviour this change alters on the old app first, beside the %s (its log: %s)."
           % ("reviews" if t.kind == "review" else "build", log_path(t, "before-pass").parent))
@@ -19321,9 +19604,16 @@ def finish_before(t, thread):
     """Waits for the Before pass started beside the build, or runs it now when it is due and was not started: the
     test pass never starts the change's app while the old one runs."""
     if thread is not None:
-        thread.join()
+        join_before(thread)
     elif not before_due(t):
         run_before(t)
+
+
+def join_before(thread):
+    """Waits for the Before pass's thread, then says what it said meanwhile."""
+    if thread is not None:
+        thread.join()
+    flush_later()
 
 
 def before_test_lines(t):
@@ -19346,8 +19636,8 @@ def before_test_lines(t):
 
 
 def cmd_before(t, args):
-    """`flow before`: the Before pass now, as the person asks: even when the change's app runs (it is stopped, the old
-    app runs in its slot from the baseline data, then the slot is free for the change's app again)."""
+    """`flow before`: the Before pass now, as the person asks: even when the change's app runs (it is stopped, its
+    slot and data kept, while the old app runs in another slot; Try it or the test pass starts it again)."""
     t.require()
     if t.kind not in ("build", "review"):
         raise FlowError("the Before pass is for a build or a review")
@@ -20035,16 +20325,26 @@ def hand_off_test(t):
     cmd = [CLAUDE] + test_browser_args(t) + ["--dangerously-skip-permissions", "--settings", guard_settings()]
     cmd += (["--resume", st["session_id"]] if st.get("session_id") else ["--session-id", str(uuid.uuid4())]) + [prompt]
     t.test_pass = True
+    t.http_session = http_lib().new_session(t.dir)
+    befores_from = (before_lib().read(t.dir) or {}).get("pass")
     try:
         interactive(t, cmd)
     finally:
         remove_test_containers(t)
     t.test_pass = False
+    t.http_session = None
     if not out.exists():
         print("The report was not updated; those scenarios are still waiting on you.")
         return
     _, _, failed = validate_test_report(out, [])
+    try:
+        earlier = last_json(t.p("test-report.md"))
+    except FlowError:
+        earlier = None
     accept_pending(t, ["test-report.md"])
+    # The scenarios it finished link to this run's befores; the rest keep the links they had (the session rewrote the
+    # whole report).
+    stamp_before_links(t.p("test-report.md"), [str(sc.get("id")) for sc in waiting], befores_from, earlier)
     cut_test_videos(t)
     st["failed"] = failed
     t.save()
@@ -22817,9 +23117,12 @@ def cmd_review(_t, args):
             # A review again after new commits reruns what they could affect; --force reruns every scenario.
             finish_before(t, before)
             run_test(t, narrow=not args.force)
+    except KeyboardInterrupt:
+        # Stop or Ctrl+C: the pass beside the reviews stops too (its old app with it), rather than this waiting for it.
+        stop_before()
+        raise
     finally:
-        if before is not None:
-            before.join()
+        join_before(before)
         summary = show_findings(t)
     if doc:
         # The write-up: only the walkthrough is held now, so a test pass or a go ahead runs beside it.
@@ -31040,7 +31343,8 @@ HTTP_USAGE = """Usage: flow http [--as NAME] [-H "NAME: VALUE" ...] [--data TEXT
                  [--max-seconds N] METHOD URL
 
 Makes the request itself, prints the answer, and keeps exactly what went and came back in the card's folder
-(test-http/NAME.http) for the card's evidence, credentials hidden. A test's exchange that names the file shows it.
+(test-http/NAME.http; before-http/NAME.http in the Before pass) for the card's evidence, credentials hidden. A test's
+exchange that names the file shows it. Each pass Flow runs has its own cookies and saved values.
 
   METHOD URL         GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS, and the address: a full http(s) address, or a
                      path on the app's API address while Flow runs the app (/api/v1/orders/42)
@@ -31132,7 +31436,14 @@ def cmd_http(argv):
         raise FlowError("--as takes a name of letters, digits and . _ -, such as T3-list")
     t = http_card()
     login = slot_login(t)
-    values = fh.Values(t.dir)
+    # The pass's own cookies and saved values (FLOW_HTTP_SESSION), and its own folder in the Before pass.
+    session = os.environ.get("FLOW_HTTP_SESSION") or None
+    folder = fh.folder_for(bool(os.environ.get("FLOW_BEFORE_PASS")))
+    try:
+        values = fh.Values(t.dir, session)
+        cookies = fh.session_files(t.dir, session)[1]
+    except fh.HttpError as e:
+        raise FlowError(str(e))
     saved = dict(values.values, login_email=login.get("email"), login_password=login.get("password"))
     secrets = [login.get("password")] + values.hidden()
     try:
@@ -31146,7 +31457,7 @@ def cmd_http(argv):
         headers = [[k, fh.fill(v, saved)] for k, v in headers]
         body = fh.fill(http_body_file(t, data[1:]) if data and data.startswith("@") else data, saved) \
             if data is not None else None
-        got = fh.send(method, url, headers, body, timeout=max_s, cookies=t.p(fh.COOKIES))
+        got = fh.send(method, url, headers, body, timeout=max_s, cookies=cookies)
     except fh.HttpError as e:
         raise FlowError(str(e))
     # The values this request saves: a credential among them is hidden in this very file too.
@@ -31166,14 +31477,14 @@ def cmd_http(argv):
         if secret:
             secrets.append(value if isinstance(value, str) else json.dumps(value))
     kept = fh.hidden(got, secrets)
-    name = name or fh.next_name(t.dir)
-    out = t.p(fh.FOLDER) / (name + fh.SUFFIX)
+    name = name or fh.next_name(t.dir, folder)
+    out = t.p(folder) / (name + fh.SUFFIX)
     fh.save(out, kept)
     _, response = fh.shown(kept)
     print(response)
     resp = kept.get("response")
     print("\nflow http: kept %s/%s (%s, %d ms)%s" % (
-        fh.FOLDER, out.name, resp["status"] if resp else "no answer", kept["ms"],
+        folder, out.name, resp["status"] if resp else "no answer", kept["ms"],
         "".join("; saved {{%s}}%s" % (k, " (hidden)" if k in values.secret else "") for k, _ in saves
                 if k in values.values)), file=sys.stderr)
     return 0 if resp else 1
@@ -31681,6 +31992,8 @@ def main():
         # Stopping now: a SIGTERM that follows the Ctrl+C (the app's Stop sends one when this takes a while) must not
         # cut the stop short.
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        # The Before pass beside the command stops with it: it starts nothing more and stops its old app first.
+        stop_before()
         for proc in CHILDREN:
             if proc.poll() is None:
                 proc.send_signal(signal.SIGINT)

@@ -134,6 +134,101 @@ def steps_test():
     check(fb.step_lines(recording("B1", [], replayable=False)) == [], "and none for a recording Flow can't replay")
 
 
+def liveness_test():
+    print("== a pass reads as running only while its process holds it")
+    import subprocess
+    card = TMP / "alive"
+    card.mkdir()
+    fb.set_status(card, status="running", base="abc123")
+    check(fb.status(card)["status"] == "stopped" and fb.status(card)["why"] == fb.STOPPED_WHY
+          and fb.set_status(card, count=1)["status"] == "running",
+          "a running status no process holds reads stopped, and is never written back so")
+    with fb.running_pass(card):
+        check(fb.status(card)["status"] == "running" and fb.pass_running(card), "held, it reads running")
+    code = "import sys, time; sys.path.insert(0, %r); import flowbefore as fb\nwith fb.running_pass(%r):\n" \
+           "    print('in', flush=True); time.sleep(60)" % (str(ROOT / "lib"), str(card))
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    proc.stdout.readline()
+    alive = fb.status(card)["status"]
+    proc.kill()
+    proc.wait()
+    check(alive == "running" and fb.status(card)["status"] == "stopped",
+          "held by another process, it reads running; once that process is killed, stopped (%s)" % alive)
+
+
+def linked_test():
+    print("== a check's link pairs only with the run of the pass it was given")
+    rep = {"base": "abc", "pass": "run-2", "befores": {"B1": {"id": "B1"}}}
+    check(fb.linked(rep, "B1", "run-2") == {"id": "B1"}, "the same run pairs")
+    check(fb.linked(rep, "B1", "run-1") is None and fb.linked(rep, "B1", None) is None,
+          "another run, or a link never stamped, does not")
+    check(fb.linked(dict(rep, **{"pass": None}), "B1", None) == {"id": "B1"},
+          "a report and a link from before runs were stamped still pair")
+    check(fb.linked(rep, "B9", "run-2") is None and fb.linked(None, "B1", "run-2") is None,
+          "a before the report doesn't have, or no report, is no pair")
+
+
+def slots_test():
+    print("== the card's slot: the old app never runs on anyone's data, and the change's app keeps its own")
+    import itertools
+    card = TMP / "slots"
+    (card / fb.CHECKOUTS / "abc123def456" / "k1" / "shop").mkdir(parents=True)
+    wt, mine_old, theirs_old = "/w/shop-ABC-1", str(card / fb.CHECKOUTS / "abc123def456" / "k1" / "shop"), \
+        "/flow/tasks/other/base-checkout/0123456789ab/k2/shop"
+    holders = [None, wt, mine_old, theirs_old, "/w/shop-ABC-2", "/w/gone"]
+    bad = []
+    count = 0
+    # Every listing of three slots, each held by any of them, running or not.
+    for combo in itertools.product(itertools.product(holders, (False, True)), repeat=3):
+        slots = [{"number": n + 1, "worktree": h, "running": r and h is not None, "gone": h == "/w/gone"}
+                 for n, (h, r) in enumerate(combo)]
+        # A worktree holds one slot at most (flow stack set_holder), and one card's checkout one too.
+        if [s["worktree"] for s in slots].count(wt) > 1 or [s["worktree"] for s in slots].count(mine_old) > 1:
+            continue
+        own = next((s for s in slots if s["worktree"] == wt), None)
+        if own and own["running"]:
+            continue  # the pass never starts while the change's app runs (it stops it first, or is skipped)
+        old_running = [s for s in slots if s["worktree"] == mine_old and s["running"]]
+        if old_running:
+            continue  # before_app stops the card's own old app left running first
+        count += 1
+        got = fb.old_app_slot(slots, wt, card)
+        s = next((x for x in slots if x["number"] == got), None)
+        if s is None:
+            if own is None and any(not x["running"] for x in slots) or any(
+                    not x["running"] and (not x["worktree"] or x["gone"] or x["worktree"] in (mine_old, theirs_old))
+                    for x in slots):
+                bad.append(("none, though a slot was free", slots))
+            continue
+        if s["running"]:
+            bad.append(("a running slot", slots, got))
+        elif s["worktree"] == wt:
+            bad.append(("the worktree's own slot, with its data", slots, got))
+        elif own and s["worktree"] and not s["gone"] and s["worktree"] not in (mine_old, theirs_old):
+            bad.append(("another worktree's data, though the card has its own", slots, got))
+    check(count > 100 and not bad, "in %d listings the old app takes no running slot, never the worktree's own, and "
+                                   "another worktree's stopped one only while the card holds none (%r)" % (count, bad[:2]))
+    slots = [{"number": 1, "worktree": "/w/shop-ABC-2", "running": False}, {"number": 2, "worktree": mine_old,
+                                                                           "running": False},
+             {"number": 3, "worktree": None, "running": False}]
+    check(fb.old_app_slot(slots, wt, card) == 2, "the slot the card's checkout holds is taken first")
+    check(fb.old_app_slot([dict(slots[0], running=True), {"number": 2, "worktree": "/w/shop-ABC-3", "running": True}],
+                          wt, card) is None, "with every slot running, there is none")
+    # Where the change's app starts.
+    plan = fb.change_app([{"number": 1, "worktree": wt, "running": False},
+                          {"number": 2, "worktree": mine_old, "running": False}], wt, card)
+    check(plan == {"wait": False, "stop": [], "keep": True, "prefer": None},
+          "the worktree's own slot, its data kept (%r)" % plan)
+    plan = fb.change_app([{"number": 2, "worktree": mine_old, "running": True}], wt, card)
+    check(plan == {"wait": False, "stop": [2], "keep": False, "prefer": 2},
+          "with no pass running, an old app left running is stopped, and its slot taken back (%r)" % plan)
+    with fb.running_pass(card):
+        plan = fb.change_app([{"number": 2, "worktree": mine_old, "running": True}], wt, card)
+    check(plan["wait"] and not plan["stop"], "while a pass runs its old app, the change's app waits for it")
+    check(fb.is_checkout(mine_old, card) and not fb.is_checkout(theirs_old, card) and fb.is_checkout(theirs_old)
+          and not fb.is_checkout(wt), "a base checkout is told by its folder, the card's own or any card's")
+
+
 def main():
     try:
         report_test()
@@ -141,6 +236,9 @@ def main():
         status_test()
         stale_test()
         steps_test()
+        liveness_test()
+        linked_test()
+        slots_test()
     finally:
         shutil.rmtree(str(TMP), ignore_errors=True)
     print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED" % len(failures)))

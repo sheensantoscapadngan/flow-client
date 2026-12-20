@@ -197,6 +197,19 @@ def slots_test():
               "with every slot running, a new worktree is refused with the holders listed")
     check(flowstack.choose_slot(s, "/w/c", 3) == 3, "--slot takes a slot over")
     try:
+        flowstack.choose_slot(s, "/w/c", 1, if_free=True)
+        check(False, "--slot N --if-free never takes over a slot another worktree runs")
+    except flowstack.StackError as e:
+        check("not free" in str(e), "--slot N --if-free never takes over a slot another worktree runs")
+    fake.running = {"flow-app-slot1"}
+    check(flowstack.choose_slot(s, "/w/c", 2, if_free=True) == 2
+          and flowstack.choose_slot(s, "/w/b", 1, if_free=True) == 1,
+          "--if-free takes a slot nobody runs, or the worktree's own")
+    check(flowstack.choose_slot(s, "/w/c", None, prefer=3) == 3 and flowstack.choose_slot(s, "/w/c", None, prefer=1) == 2,
+          "--prefer-slot takes that slot when it isn't running, else the first free one")
+    s.set_holder(2, "/w/c")
+    check(flowstack.choose_slot(s, "/w/c", None, prefer=3) == 2, "a worktree's own slot comes before --prefer-slot")
+    try:
         flowstack.choose_slot(s, "/w/c", 9)
         check(False, "--slot outside the profile's range is refused")
     except flowstack.StackError:
@@ -226,6 +239,15 @@ def ls_test():
           and data["slots"][0]["worktree"] == root and data["slots"][0]["url"].startswith("http://slot1.localhost:")
           and data["slots"][0]["api"].startswith("http://localhost:") and data["slots"][1]["worktree"] is None
           and len(data["slots"]) == s.p.slots, "ls --json gives the stack, each slot's URLs, state and holder")
+    s.set_holder(2, "/w/gone")
+    fake.calls = []
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        flowstack.cmd_ls(s, root, None, ["--holders", "--json"])
+    data = json.loads(buf.getvalue())
+    check(data["slots"] == [{"number": 1, "worktree": root, "gone": False}, {"number": 2, "worktree": "/w/gone",
+                                                                            "gone": True}] and not fake.calls,
+          "ls --holders --json lists only the held slots, from the holder file, without asking Docker (%r)" % fake.calls)
     flowstack.run = REAL_RUN
 
 

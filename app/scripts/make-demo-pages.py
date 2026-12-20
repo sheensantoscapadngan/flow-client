@@ -259,7 +259,7 @@ def demo_task(card, kind, status, d, code, over=None):
     report is the card's only while the card shows the shared snapshot's test pass."""
     own = FIXTURES / "behaviour" / card
     d.mkdir(parents=True)
-    for folder in ("test-shots", "test-videos", "test-casts", "before-shots", "test-http"):
+    for folder in ("test-shots", "test-videos", "test-casts", "before-shots", "test-http", flowbefore.HTTP):
         for root in (shared_task(kind), own):
             if (root / folder).is_dir():
                 shutil.copytree(str(root / folder), str(d / folder), dirs_exist_ok=True, copy_function=shutil.copy)
@@ -347,9 +347,11 @@ def exchanges():
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Shop)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    folder = FIXTURES / "behaviour" / BILLING / flowhttp.FOLDER
+    card = FIXTURES / "behaviour" / BILLING
     try:
-        for name, now in (("B1-invoice", "before"), ("T3-invoice", "after")):
+        # The Before pass keeps its exchanges apart from the test pass's (lib/flowhttp.py folder_for).
+        for name, now, folder in (("B1-invoice", "before", card / flowbefore.HTTP),
+                                  ("T3-invoice", "after", card / flowhttp.FOLDER)):
             side["now"] = now
             ticks = iter([0.0, 0.14])
             got = flowhttp.send("GET", "http://127.0.0.1:%d/api/invoices/inv-1203" % server.server_address[1],

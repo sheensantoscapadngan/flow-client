@@ -66,6 +66,26 @@ def hider_test():
     out = h.feed(long) + h.feed(b"def\n") + h.end()
     check("abc123" not in out and len(out) > fc.HOLD_MAX, "a long line with no end is let out at a space, never inside a "
                                                           "credential")
+    # The principle: whatever the line's length and wherever the terminal splits it, no part of a credential is let
+    # out. Long lines of compact JSON (no spaces, no line end) with a token at the start, middle or end.
+    import random
+    rnd = random.Random(7)
+    secret = "eyJmbG93IjoidGVzdCJ9.SECRETSIGNATUREabcdef"  # invented ({"flow":"test"}), named in .gitleaks.toml
+    leaked = []
+    for size in (fc.HOLD_MAX - 50, fc.HOLD_MAX + 1, 2 * fc.HOLD_MAX, 6000, 20000):
+        filler = ",".join('{"id":%d}' % i for i in range(size // 9))[:size]
+        for line in ('{"items":[%s],"access_token":"%s"}\n' % (filler, secret),
+                     '{"access_token":"%s","items":[%s]}\n' % (secret, filler),
+                     '{"a":[%s],"token":"%s","b":[%s]}' % (filler, secret, filler)):
+            data = line.encode()
+            for _ in range(25):
+                cuts = sorted(rnd.sample(range(1, len(data)), rnd.randint(1, 6)))
+                h = fc.Hider()
+                out = "".join(h.feed(data[a:b]) for a, b in zip([0] + cuts, cuts + [len(data)])) + h.end()
+                if any(piece in out for piece in (secret, "SECRETSIGNATURE", "dCJ9.", "abcdef\"")):
+                    leaked.append((size, cuts, out[-80:]))
+    check(not leaked, "a token in a long line of JSON with no line end is never let out, however the line is split "
+                      "(%r)" % leaked[:2])
 
 
 def record_test():
@@ -206,8 +226,24 @@ def base_test():
     newer, made = fc.base_checkout(card, str(repo), second, "shop")
     check(made and newer != path and not path.exists() and str(path) not in git("worktree", "list", cwd=repo),
           "a new base commit gets its own checkout, and the old one goes, from git's list too")
-    check(fc.drop_base_checkouts(card) == 1 and not (card / fc.BASE_DIR).exists()
-          and fc.BASE_DIR not in git("worktree", "list", cwd=repo),
+    # A linked repository with the same folder name: its checkout and this one's never share a folder or remove each
+    # other (lib/flowcast.py repo_key).
+    other = TMP / "linked" / "repo"
+    other.mkdir(parents=True)
+    git("init", "-q", "-b", "main", cwd=other)
+    (other / "api.py").write_text("print('api')\n")
+    git("add", ".", cwd=other)
+    git("commit", "-qm", "api", cwd=other)
+    theirs, _ = fc.base_checkout(card, str(other), git("rev-parse", "HEAD", cwd=other), "shop")
+    (repo / "cli" / "shop.py").write_text("print('3 orders, total 43.00')\n")
+    git("commit", "-qam", "three", cwd=repo)
+    third, _ = fc.base_checkout(card, str(repo), git("rev-parse", "HEAD", cwd=repo), "shop")
+    check(theirs != newer and theirs.is_dir() and (theirs / "api.py").exists() and third.is_dir() and not newer.exists()
+          and str(theirs) in git("worktree", "list", cwd=other) and theirs.name == third.name == "shop",
+          "two repositories of the same name keep checkouts of their own, each named as its repository, and a new base "
+          "of one never removes the other's")
+    check(fc.drop_base_checkouts(card) == 2 and not (card / fc.BASE_DIR).exists()
+          and fc.BASE_DIR not in git("worktree", "list", cwd=repo) + git("worktree", "list", cwd=other),
           "the card's cleanup removes its base checkouts, from git's list too")
 
 

@@ -556,12 +556,11 @@ class Preview:
                 if action == "restart":
                     code, text = yield from self.stream(task_dir, ["restart"], wt, out, first="starting")
                 else:
-                    had = any(s.get("worktree") == str(wt) for s in listing.get("slots") or [])
-                    up = ["up"] + (["--keep-data"] if had and not body.get("reset") else [])
-                    code, text = yield from self.stream(task_dir, up, wt, out)
-                    if code != 0 and "flow stack up --build" in text and not self.cancelled(task_dir):
-                        code, more = yield from self.stream(task_dir, up + ["--build"], wt, out, first="building")
-                        text += more
+                    started = yield from self.start_change_app(task_dir, wt, out, body)
+                    if started is None:
+                        final.update(code=1, error=None, stopped=True)
+                        return
+                    code, text = started
                 if code != 0 and self.cancelled(task_dir):
                     # Stopped by the person: not a failure, and the Stop that cancelled it takes the slot down.
                     final.update(code=code, error=None, stopped=True)
@@ -611,6 +610,43 @@ class Preview:
             yield dict({"type": "flow", "event": "exit", "code": final["code"], "error": final["error"], "log": rel,
                         "stopped": bool(final.get("stopped")), "slot": slot_state},
                        **({"result": final.get("result")} if action == "stop" else {}))
+
+    def start_change_app(self, task_dir, wt, out, body):
+        """`flow stack up` for the card's app, in the card's slot (lib/flowbefore.py change_app, as bin/flow
+        ensure_slot does): the slot the worktree holds, with its data kept; else the one the card's Before pass used.
+        Decided and started under the card's start lock, so the Before pass never starts its old app beside it; while
+        that pass has its old app up, this waits for it (saying so once), and an old app a cut-short pass left
+        running is stopped first. Yields the start's lines; returns (code, output), or None when Stop cancelled the
+        wait."""
+        import flowbefore
+        said = False
+        while True:
+            with flowbefore.start_lock(task_dir, wait=False) as held:
+                if held:
+                    self.forget()
+                    slots = self.listing(wt, fresh=True).get("slots") or []
+                    plan = flowbefore.change_app(slots, wt, task_dir)
+                    if not plan["wait"]:
+                        for n in plan["stop"]:
+                            code, _ = yield from self.stream(task_dir, ["down", "--slot", str(n)], wt, out)
+                        keep = plan["keep"] and not body.get("reset")
+                        up = ["up"] + (["--keep-data"] if keep else []) + (
+                            ["--prefer-slot", str(plan["prefer"])] if plan["prefer"] else [])
+                        code, text = yield from self.stream(task_dir, up, wt, out)
+                        if code != 0 and "flow stack up --build" in text and not self.cancelled(task_dir):
+                            code, more = yield from self.stream(task_dir, up + ["--build"], wt, out, first="building")
+                            text += more
+                        return code, text
+            if not said:
+                said = True
+                line = "Waiting for the look at the app as it was before the change to end..."
+                out.write(line + "\n")
+                out.flush()
+                yield {"type": "flow", "event": "output", "text": line}
+            for _ in range(10):
+                if self.cancelled(task_dir):
+                    return None
+                time.sleep(0.2)
 
     def set_step(self, task_dir, step):
         self.update_record(task_dir, step=step)

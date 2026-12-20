@@ -113,6 +113,11 @@ if args[:1] == ["teardown"]:
             sys.exit(0)
     print(json.dumps({"stack": "app", "slot": None, "volumes": [], "freed": 0}))
     sys.exit(0)
+if args[:1] == ["ls"] and "--holders" in args:
+    rows = [{"number": int(n.split("-")[1]), "worktree": open(os.path.join(d, n)).read().strip()}
+            for n in sorted(os.listdir(d)) if n.startswith("holder-")]
+    print(json.dumps({"stack": "app", "slots": rows}))
+    sys.exit(0)
 sys.exit(0)
 ''' % {"python": sys.executable}
 (BIN / "flow-stack").write_text(STACK_BIN)
@@ -500,6 +505,21 @@ def delete_test():
           and all(l.get("command") == "delete" for l in lines if l.get("event") == "progress"),
           "the stream says each step as it goes")
     check(len(gh_calls()) == calls, "GitHub is never asked anything")
+
+    print("== The slot the card's look at the old app holds goes too, even once its checkout is gone")
+    d, main, wt = planning("DELOLD-1")
+    checkout = d / "base-checkout" / "abc123def456" / "0a1b2c3d" / "DELOLD-1"
+    (STACK / "holder-9").write_text(str(checkout))
+    (STACK / "holder-8").write_text(str(TMP / "elsewhere-cards" / "base-checkout" / "abc123def456" / "0a1b2c3d" / "x"))
+    r = flow("delete", "DELOLD-1", "--yes", "--json")
+    out, _ = deleted_line(r)
+    held = [c["args"][2] for c in stack_calls() if c["args"][:1] == ["teardown"]]
+    check(r.returncode == 0 and str(checkout) in held and not (STACK / "holder-9").exists()
+          and out.get("browser") == [{"stack": "app", "slot": 9}],
+          "its base checkout's slot is given back by its holder (%r %s)" % (out, r.stderr[-300:]))
+    check((STACK / "holder-8").exists() and not [h for h in held if "elsewhere-cards" in h],
+          "another card's base checkout keeps its slot")
+    (STACK / "holder-8").unlink()
 
     print("== Work not pushed: refused without --force, and nothing is touched")
     d, main, wt, url = card("DEL-2", 81, pr_state="open", push=True)

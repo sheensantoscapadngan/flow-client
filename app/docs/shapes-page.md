@@ -98,7 +98,9 @@ base branch's code and each Now against the change's, and the page takes them as
 - `now` and `was` are said plainly or not at all (`said()`): a shift whose Now is no person's words is left out; a
   Was that is not becomes `null`.
 - `was_from` is `"seen"` when a row that shows the shift has a frame with a current Before (`frame.base`, not
-  `stale`): the Before pass's check it repeats, or the command recorded on the base branch. `seen` is that frame,
+  `stale`) that is about the shift: the Before pass's check it repeats, when that before's `about` holds one of
+  the shift's behaviours (with no `about`, when the row's scenario shows just one), or the command recorded on the
+  base branch. `seen` is that frame,
   which the app shows under the shift, Before and After. Otherwise it is `"code"`, and the app says "from the code"
   beside the Was, so it never reads as evidence. A Before seen on a base the change has since moved on from never
   makes a Was seen.
@@ -290,18 +292,26 @@ scenario: {id, name, did, expected, actual, seen, result, note, file, line, scre
   from its `expected`, `seen` and `actual`, with its first screenshot (else the recording's poster) as its frame.
 
 `before-report.md`, the Before pass's report (skills/implement-plan, Mode: before; read with `flowbefore.read`): its
-last JSON block, whose `base` Flow writes (the commit the old app ran); a report without one is not read.
+last JSON block, whose `base` (the commit the old app ran) and `pass` (which run of the pass it is) Flow writes; a
+report without a `base` is not read.
 
 ```
-{report: "before", base: "<commit>",
+{report: "before", base: "<commit>", pass: "<run>",
  befores: [{id: "B1", name, what, seen, via: "ui" | "api" | "cli",
             shot?: "before-shots/B1-1-total.png",
-            exchange?: {kind: "http", http: "test-http/B2-order.http"} | {kind: "cli", cast: "test-casts/B3.base.cast"},
+            exchange?: {kind: "http", http: "before-http/B2-order.http"} | {kind: "cli", cast: "test-casts/B3.base.cast"},
             about: [plan criterion ids]}],
  none?: text}                         // why nothing existing changes, when there are no befores
 ```
 
-The pass's last run is in `before-status.json` ({status: running | done | none | skipped | failed, why, count, base, slot}),
+A test report's check that repeats a before names it (`before: "B1"`), and Flow stamps the link with the run of the
+pass the test pass was given (`before_pass`); the page pairs the two only when that is the report's `pass`
+(`flowbefore.linked`), so a later run's B1 is never shown as an earlier check's Before. A shift's Was counts as seen
+from a pair only when the before is about one of the shift's behaviours (its `about`, or the observation's own when
+its scenario shows just one).
+
+The pass's last run is in `before-status.json` ({status: running | done | none | skipped | failed | stopped, why,
+count, base, slot, checkout}; a `running` one whose process is gone reads `stopped`),
 apart from state.json, and status carries both as `before` ({bases, status, why, count, base, stale}, null on a card
 with no before of any kind). Each browser check's recorded steps are in before-replays/<id>.json, in the shape of a
 test's recording (app/docs/shapes-replay.md).

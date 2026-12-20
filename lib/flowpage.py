@@ -237,15 +237,18 @@ class Builder:
         before = self.status.get("before") if isinstance(self.status.get("before"), dict) else {}
         self.bases = [b for b in before.get("bases") or [] if isinstance(b, str)] or None
         self.obs = {}
+        # The before each observation's check is paired with (flowbefore.linked), by observation id.
+        self.paired = {}
 
     def twin(self, frame, case, sid, any_file):
         """The frame of a case with what the same check showed before the change, when there is one: the Before
         pass's check this case names (`before`), else the base branch's recording of the same command (lib/flowcast.py,
-        `flow rec --base`). An unpaired or unreadable before leaves the frame as it is."""
+        `flow rec --base`). An unpaired or unreadable before, or one of another run of the Before pass than the case
+        was paired with, leaves the frame as it is."""
         if not frame:
             return frame
         bid = case.get("before")
-        b = (self.befores or {}).get("befores", {}).get(bid) if bid else None
+        b = flowbefore.linked(self.befores, bid, case.get("before_pass"))
         twin = flowbefore.evidence(self.folder, b, any_file) if b else None
         if twin:
             return with_twin(frame, twin, flowbefore.stale(self.befores["base"], self.bases),
@@ -325,6 +328,7 @@ class Builder:
                 else:
                     frame = back
                 frame = self.twin(frame, case, sid, any_file)
+                self.paired[oid] = flowbefore.linked(self.befores, case.get("before"), case.get("before_pass"))
                 frames = [dict(frame, caption=caption, obs=oid)] if frame else []
                 step = steps[case["step"]] if case["step"] is not None else None
                 self.obs[oid] = {
@@ -712,6 +716,18 @@ class Builder:
                     else "plan"}
         return None
 
+    def pair_about(self, o):
+        """The behaviours an observation's Before is evidence of. A Before pass's check (lib/flowbefore.py) was chosen
+        for some of them: those its before names (`about`, the plan's criteria), else the observation's own only when
+        its scenario shows just one, never every behaviour the scenario shows (a Before of one is not the Was of
+        another). The base branch's recording of the scenario's own command (lib/flowcast.py) is the Was of what the
+        scenario shows."""
+        items = set(o.get("items") or [])
+        if not (o.get("before") or {}).get("before"):
+            return items
+        about = {str(a) for a in (self.paired.get(o.get("id")) or {}).get("about") or []}
+        return about if about else items if len(items) == 1 else set()
+
     def change(self, rows):
         """The change: the few shifts someone who knew the product before would notice, each a Was and a Now, as the
         walkthrough's Client surface part names them (`change`, skills/walkthrough-doc), with the rows that show it.
@@ -738,9 +754,10 @@ class Builder:
             mine = [r for r in rows if shown & set(r["items"])]
             # Where the Was comes from: read in the base branch's code, unless a row that shows the shift has a frame
             # with its Before (a screenshot, a request or a recording of the same check on the old app, lib/flowbefore.py,
-            # or a command recorded on the base branch, lib/flowcast.py) that is not out of date: then the Was was seen
-            # running, and that pair is the shift's own evidence.
+            # or a command recorded on the base branch, lib/flowcast.py) that is not out of date and is about this
+            # shift (pair_about): then the Was was seen running, and that pair is the shift's own evidence.
             seen = next((f for r in mine for o in r.get("obs") or [] if (self.obs.get(o) or {}).get("before")
+                         and self.pair_about(self.obs[o]) & shown
                          for f in self.obs[o]["frames"] if f.get("base") and not f["base"].get("stale")), None)
             shifts.append({"id": sid, "was": said(s.get("was")), "now": now,
                            "was_from": "seen" if seen else "code", "seen": seen,

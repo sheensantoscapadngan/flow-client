@@ -6,13 +6,14 @@ as it finishes, so a run that stops halfway (a crash, a closed laptop) picks up 
 
   1. record     the card's record is kept in the repository's store (`flow record --save`), and its status is
                 kept as status-final.json, which the app shows once the worktree is gone
-  2. app        the app's slot is given back (`flow stack teardown`, per repository): its containers, networks,
+  2. app        the app's slot is given back (`flow stack teardown`, per repository), and each slot the card's base
+                checkouts hold (the Before pass's old app): its containers, networks,
                 named volumes and images by exact name, its seeded data, mocks' state, router entries, https domain
                 and holder line, what it removes counted inside this step; the browser pane's profile for that slot is the app's
                 to clear (`browser`); and what Let Flow set it up started for the card (lib/flowunblock.py cleanup)
   3. scratch    test-run leftovers in the task folder: logs, the browser's output, traces, raw recordings, each
                 video once it has a still beside it, the keys and logins the person gave a test pass (given/,
-                and their unblocked.json entries), and the card's other chats (their transcripts stay); never the
+                and their unblocked.json entries), `flow http`'s cookies and saved values, and the card's other chats (their transcripts stay); never the
                 record, the walkthrough, chat, decisions, findings or the screenshots
   4. worktrees  each repository's worktree and its local branch, but only one Flow made (under
                 <repository>-worktrees/, where Flow puts them), and only with nothing uncommitted and nothing
@@ -46,8 +47,10 @@ STEPS = [("record", "Keeping the record"), ("app", "Removing the stack"), ("scra
 STEP_S = {"record": 20, "app": 40, "scratch": 5, "worktrees": 10}
 # Test-run leftovers in a task folder: whole folders, and files by name.
 # given/: the keys and logins the person gave a test pass (lib/flowscenarios.py unblock), which outlive no card.
-SCRATCH_DIRS = ("logs", "browser-output", "test-results", "playwright-report", "traces", "given")
-SCRATCH_FILES = (".tree-index", ".snapshot-index", ".fix-base-index", ".app-slot.json")
+SCRATCH_DIRS = ("logs", "browser-output", "test-results", "playwright-report", "traces", "given", ".http-sessions")
+# .http-*: the cookies and values `flow http` kept for the card's requests (lib/flowhttp.py), credentials among them.
+SCRATCH_FILES = (".tree-index", ".snapshot-index", ".fix-base-index", ".app-slot.json", ".http-cookies.txt",
+                 ".http-values.json")
 # The card's other chats (lib/flowchats.py CARD_FILE and its lock): they go on Done, their transcripts stay.
 CHATS, CHATS_LOCK = "chats.json", ".chats.lock"
 VIDEO = (".webm", ".mp4", ".mov")
@@ -453,58 +456,14 @@ class Cleanup:
         done = {a.get("worktree") for a in self.rec.get("app") or []}
         for r in self.rec["repos"]:
             main = r.get("main")
-            if r["worktree"] in done or not main or not Path(main).is_dir():
+            if not main or not Path(main).is_dir():
                 continue
-            # `flow stack teardown` removes what the slot made, by exact name, resuming from its own plan after a
-            # crash; its progress lines go out as they come, its result is the last line.
-            errs = tempfile.TemporaryFile(mode="w+")
-            try:
-                p = subprocess.Popen(self.stack_cmd("teardown", "--holder", r["worktree"], "--json"), cwd=main,
-                                     env=self.env, stdout=subprocess.PIPE, stderr=errs, text=True,
-                                     stdin=subprocess.DEVNULL)
-            except OSError as e:
-                raise DoneError("could not give back the app's slot in %s: %s" % (r.get("name"), e))
-            last = ""
-            for line in p.stdout:
-                line = line.strip()
-                if not line:
-                    continue
-                last = line
-                try:
-                    said = json.loads(line)
-                except ValueError:
-                    continue
-                # The stack's own steps count inside "Removing the stack" (3 of 5 containers), not as a second
-                # command in the stream.
-                if isinstance(said, dict) and said.get("event") == "progress":
-                    count = said.get("count") or {}
-                    if self.progress and count.get("of"):
-                        self.progress.count(count.get("done") or 0, count["of"], count.get("unit") or "")
-                    if self.progress and said.get("label"):
-                        self.progress.output(tail=[said["label"]])
-            p.wait()
-            errs.seek(0)
-            err = errs.read()
-            errs.close()
-            said = (err or last).strip()
-            if p.returncode != 0:
-                if "no stack profile" in said:
-                    continue
-                raise DoneError("could not give back the app's slot in %s: %s" % (
-                    r.get("name"), (said.splitlines() or ["flow stack teardown failed"])[-1][:300]))
-            try:
-                got = json.loads(last)
-            except ValueError:
-                got = {}
-            if not isinstance(got, dict) or got.get("event") == "progress":
-                got = {}
-            item = {"worktree": r["worktree"], "stack": got.get("stack"), "slot": got.get("slot"),
-                    "volumes": got.get("volumes") or [], "freed": got.get("freed") or 0}
-            self.rec.setdefault("app", []).append(item)
-            if item["slot"]:
-                self.rec.setdefault("browser", []).append({"stack": item["stack"], "slot": item["slot"],
-                                                           "cleared": None})
-            self.save()
+            # The worktree's slot, then each slot one of the card's base checkouts holds (the Before pass's old app,
+            # lib/flowbefore.py): their data is the card's, and a holder line left behind would name a folder that is
+            # about to go.
+            for holder in [r["worktree"]] + self.checkout_holders(main):
+                if holder not in done and self.teardown(r, main, holder) is not None:
+                    done.add(holder)
         # What Let Flow set it up started outside the slot (lib/flowunblock.py): its containers and clusters, by the
         # card's label and name. Best effort; a run that stops halfway removes the rest on its next go.
         if (self.d / "unblock").is_dir():
@@ -520,6 +479,73 @@ class Cleanup:
             if left:
                 self.rec["test_containers"] = left
                 self.save()
+
+    def checkout_holders(self, main):
+        """The holders of the slots the card's base checkouts hold in this repository's stack (`flow stack ls
+        --holders --json`, which reads the holder file without Docker), there or gone."""
+        import flowbefore
+        try:
+            r = subprocess.run(self.stack_cmd("ls", "--holders", "--json"), cwd=main, env=self.env,
+                               capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+            slots = json.loads(r.stdout).get("slots") if r.returncode == 0 else []
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+            slots = []
+        return [x["worktree"] for x in flowbefore.card_slots(slots or [], None, self.d)["old"]]
+
+    def teardown(self, r, main, holder):
+        """Gives back the slot `holder` holds (`flow stack teardown`); its item, or None when the repository has no
+        stack."""
+        # `flow stack teardown` removes what the slot made, by exact name, resuming from its own plan after a
+        # crash; its progress lines go out as they come, its result is the last line.
+        errs = tempfile.TemporaryFile(mode="w+")
+        try:
+            p = subprocess.Popen(self.stack_cmd("teardown", "--holder", holder, "--json"), cwd=main,
+                                 env=self.env, stdout=subprocess.PIPE, stderr=errs, text=True,
+                                 stdin=subprocess.DEVNULL)
+        except OSError as e:
+            raise DoneError("could not give back the app's slot in %s: %s" % (r.get("name"), e))
+        last = ""
+        for line in p.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            last = line
+            try:
+                said = json.loads(line)
+            except ValueError:
+                continue
+            # The stack's own steps count inside "Removing the stack" (3 of 5 containers), not as a second
+            # command in the stream.
+            if isinstance(said, dict) and said.get("event") == "progress":
+                count = said.get("count") or {}
+                if self.progress and count.get("of"):
+                    self.progress.count(count.get("done") or 0, count["of"], count.get("unit") or "")
+                if self.progress and said.get("label"):
+                    self.progress.output(tail=[said["label"]])
+        p.wait()
+        errs.seek(0)
+        err = errs.read()
+        errs.close()
+        said = (err or last).strip()
+        if p.returncode != 0:
+            if "no stack profile" in said:
+                return None
+            raise DoneError("could not give back the app's slot in %s: %s" % (
+                r.get("name"), (said.splitlines() or ["flow stack teardown failed"])[-1][:300]))
+        try:
+            got = json.loads(last)
+        except ValueError:
+            got = {}
+        if not isinstance(got, dict) or got.get("event") == "progress":
+            got = {}
+        item = {"worktree": holder, "stack": got.get("stack"), "slot": got.get("slot"),
+                "volumes": got.get("volumes") or [], "freed": got.get("freed") or 0}
+        self.rec.setdefault("app", []).append(item)
+        if item["slot"]:
+            self.rec.setdefault("browser", []).append({"stack": item["stack"], "slot": item["slot"],
+                                                       "cleared": None})
+        self.save()
+        return item
 
     # -- 3: test-run leftovers in the task folder
     def step_scratch(self, state):

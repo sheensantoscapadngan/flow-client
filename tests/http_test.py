@@ -181,6 +181,32 @@ def fill_test():
     check(ok, "a name nothing saved is an error that names it")
 
 
+def session_test():
+    print("== each pass has its own session: what one saved is gone for the next")
+    card = TMP / "card"
+    first = fh.new_session(card)
+    fh.Values(card, first).put("token", TOKEN, True)
+    fh.session_files(card, first)[1].write_text("# cookies of the old app\n")
+    check(fh.Values(card, first).values == {"token": TOKEN}, "a pass reads back what it saved")
+    second = fh.new_session(card)
+    values, cookies = fh.session_files(card, second)
+    check(second != first and fh.Values(card, second).values == {} and not cookies.exists()
+          and not (card / fh.SESSIONS / first).exists(),
+          "the next pass starts with no saved values and no cookies, the earlier pass's gone")
+    check(fh.session_files(card) == (card / fh.VALUES, card / fh.COOKIES) and values.parent.parent == card / fh.SESSIONS,
+          "a request with no pass (the person's own) keeps the card's files")
+    for bad in ("../x", "a/b", "", "x" * 65):
+        try:
+            fh.session_files(card, bad) if bad else None
+            ok = not bad
+        except fh.HttpError:
+            ok = True
+        check(ok, "a session name Flow did not make is refused (%r)" % bad[:10])
+    check(fh.folder_for(True) == "before-http" and fh.folder_for(False) == fh.FOLDER
+          and fh.next_name(card, "before-http") == "req-1",
+          "the Before pass's requests have their own folder")
+
+
 def main():
     server, base = serve()
     try:
@@ -188,6 +214,7 @@ def main():
         cap_test(base)
         paths_test()
         fill_test()
+        session_test()
     finally:
         server.shutdown()
         shutil.rmtree(str(TMP), ignore_errors=True)

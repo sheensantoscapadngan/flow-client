@@ -329,6 +329,78 @@ def change_test():
     nothing_raw(page, "with shifts in raw words")
 
 
+def before_pair_test():
+    print("== a Before pass's pair: only with the run of the pass it was paired with, and the Was only of what it is about")
+    import flowbefore  # noqa: E402
+    d, status = task("before-pair")
+    _, page = build(d, status)
+    walk = json.loads((d / "walkthrough.json").read_text())
+    given = fr.section_block(next(x for x in walk["sections"] if x["id"] == "surface"))["change"]
+    # A shift with a row whose scenario shows more than one behaviour, and the scenario's first case.
+    pick = None
+    for sh in shifts(page):
+        for key in sh["rows"]:
+            row = next(r for r in rows(page) if r["key"] == key)
+            o = page["observations"][row["obs"][0]]
+            if o["source"] == "test" and len(o["items"]) > 1:
+                pick = (sh, o)
+                break
+        if pick:
+            break
+    check(pick is not None, "the fixture has a shift shown by a scenario that shows several behaviours")
+    if not pick:
+        return
+    sh, o = pick
+    mine = [p for p in next(g for g in given if g.get("id") == sh["id"])["proves"]]
+    other = [i for i in o["items"] if i not in mine]
+    (d / "before-shots").mkdir(exist_ok=True)
+    (d / "before-shots" / "B1-1-total.png").write_bytes(PNG)
+    text = (d / "test-report.md").read_text()
+    head, body = text.split("```json\n", 1)
+    block, tail = body.split("\n```", 1)
+    data = json.loads(block)
+
+    def link(run):
+        for sc in data["scenarios"]:
+            if sc["id"] == o["scenario"]:
+                target = next((c for c in sc.get("checks") or [] if c.get("id") == o["case"]), sc)
+                target["before"] = "B1"
+                target.pop("before_pass", None)
+                if run:
+                    target["before_pass"] = run
+        (d / "test-report.md").write_text(head + "```json\n" + json.dumps(data, indent=1) + "\n```" + tail)
+
+    def before(run, about):
+        (d / flowbefore.REPORT).write_text("# Before\n\n```json\n%s\n```\n" % json.dumps(
+            {"report": "before", "base": "b" * 40, "pass": run, "befores": [
+                {"id": "B1", "name": "the total", "what": "the total", "seen": "The total showed no tax", "via": "ui",
+                 "shot": "before-shots/B1-1-total.png", "about": about}]}))
+
+    def was_from():
+        _, page = build(d, status)
+        got = next(s for s in shifts(page) if s["id"] == sh["id"])
+        frame = (page["observations"][o["id"]]["frames"] or [{}])[0]
+        return got["was_from"], (frame.get("base") or {}).get("before")
+
+    link("run-1")
+    before("run-1", mine[:1])
+    check(was_from() == ("seen", "B1"), "a Before about one of the shift's behaviours makes its Was seen (%r)"
+          % (was_from(),))
+    if other:
+        before("run-1", other[:1])
+        check(was_from() == ("code", "B1"), "a Before about another behaviour the scenario shows pairs with the check, "
+                                            "but is not this shift's Was (%r)" % (was_from(),))
+    before("run-1", [])
+    check(was_from()[0] == "code", "nor is one that names nothing, from a scenario that shows several behaviours")
+    before("run-2", mine[:1])
+    check(was_from() == ("code", None), "a later run of the pass, whose B1 is another check, is no pair (%r)"
+          % (was_from(),))
+    link("run-2")
+    check(was_from() == ("seen", "B1"), "once the test pass is paired with that run, it pairs again")
+    link(None)
+    check(was_from() == ("code", None), "a link never stamped with a run is no pair with a run's report")
+
+
 def change_seen_test():
     print("== a Was is seen when a row that shows its shift ran a command also recorded on the base branch")
     import flowcast  # noqa: E402
@@ -582,6 +654,7 @@ def main():
         guards_test()
         change_test()
         change_seen_test()
+        before_pair_test()
         change_links_test()
         captions_test()
         fold_pass_test()

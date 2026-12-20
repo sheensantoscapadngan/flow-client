@@ -611,9 +611,69 @@ def api_test():
     check(code == 200 and out == {"mocks": [], "errors": []}, "a card whose app is not running has none")
 
 
+def old_app_test():
+    print("== Try it while the card's look at the old app runs: it waits, then takes the card's slot")
+    import flowbefore
+    flag("slots", "6")  # the earlier tests' worktrees hold the first slots; the old app needs a free one
+    d, wt = task("omega")
+    checkout = d / flowbefore.CHECKOUTS / "abc123def456" / "0a1b2c3d" / "omega"
+    checkout.mkdir(parents=True)
+    git("init", "-q", "-b", "main", cwd=checkout)
+    (checkout / "calc.js").write_text("old\n")
+    git("add", ".", cwd=checkout)
+    git("commit", "-qm", "base", cwd=checkout)
+
+    def stack(*a, cwd=checkout):
+        return subprocess.run([os.environ["FLOW_STACK_BIN"]] + list(a), cwd=str(cwd), capture_output=True, text=True)
+
+    def slot_of(root):
+        rows = json.loads((STACK / "slots.json").read_text())
+        return next((int(n) for n, r in rows.items() if r["worktree"] == str(root)), None)
+
+    def old_app():
+        """The old app, started as the Before pass starts it (bin/flow before_app): in the slot old_app_slot picks."""
+        listing = json.loads(stack("ls", "--json").stdout)["slots"]
+        n = flowbefore.old_app_slot(listing, wt, d)
+        stack("up", "--slot", str(n), "--if-free")
+        return n
+    with flowbefore.running_pass(d):
+        old = old_app()
+        n = len(stack_calls())
+        got = []
+        start = threading.Thread(target=lambda: got.extend(P.act(d, "start", {})))
+        start.start()
+        deadline = time.time() + WAIT
+        while not any("Waiting for the look" in (l.get("text") or "") for l in got) and time.time() < deadline:
+            time.sleep(0.05)
+        waited = any("Waiting for the look" in (l.get("text") or "") for l in got)
+        time.sleep(0.5)
+        check(waited and not [c for c in stack_calls()[n:] if c[:1] == ["up"]] and slot_of(wt) is None
+              and slot_of(checkout) == old and start.is_alive(),
+              "while the pass runs its old app, Try it waits and says so, starting nothing")
+        stack("down", "--slot", str(old))
+    start.join(WAIT)
+    end = got[-1] if got else {}
+    check(end.get("code") == 0 and (end.get("slot") or {}).get("slot") == old and slot_of(wt) == old
+          and stack_calls()[-1] == ["up", "--prefer-slot", str(old)],
+          "once the pass ends, the change's app starts in the slot the old app had, from the baseline (%r)"
+          % stack_calls()[-1:])
+    drain(P.act(d, "stop", {}))
+    # A pass cut short left its old app running: Try it stops it before the change's app starts again.
+    left = old_app()
+    n = len(stack_calls())
+    end = drain(P.act(d, "start", {}))[-1]
+    calls = stack_calls()[n:]
+    check(left and left != old and calls[:1] == [["down", "--slot", str(left)]] and calls[-1] == ["up", "--keep-data"]
+          and end["code"] == 0 and end["slot"]["slot"] == old,
+          "an old app nobody runs a pass for is stopped first, and the change's app starts again in its own slot with "
+          "its data (%r)" % calls)
+    drain(P.act(d, "stop", {}))
+    flag("slots")
+
+
 try:
     for suite in (start_stop_test, web_apps_test, pages_test, home_test, kind_test, concurrency_test, failed_test, stop_test, no_setup_test, busy_test, changed_test, review_test,
-                  route_test, api_test):
+                  route_test, api_test, old_app_test):
         suite()
 finally:
     # Every slot's little server goes, whatever happened.

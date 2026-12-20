@@ -14,7 +14,9 @@ State lives in $FAKE_STACK_DIR: `slots.json` (slot -> worktree, pid, port). File
   pages      JSON: a running slot's `pages` (flow stack's Stack.pages), with {slot} filled in each url
   kind       the profile's `kind` (web, cli, service, agent, job); unset, `ls --json` leaves it out, as before
 It writes `events.jsonl` there: each app it starts, with the worktrees whose apps were running once it had started
-({"ev": "up", "slot", "worktree", "running": [...], "data": "baseline" | "kept"}), and each it stops ({"ev": "down"}).
+({"ev": "up", "slot", "worktree", "running": [...], "data": "baseline" | "kept", "wiped": whose data a baseline start
+replaced, or null}), and each it stops ({"ev": "down"}). Each slot keeps whose data it holds (`data`): the worktree that
+last started it from the baseline. `up` takes --slot N [--if-free] and --prefer-slot N as flow stack's does.
 Slot N serves http://slotN.localhost:<port>, port = $FAKE_STACK_PORT (default 18300) + N. Pages: / (links to a
 settings page, a page that opens in a new window, a mailto: link, an outside page), /settings/members, /help, and
 /outside/<path> which redirects to `http://127.0.0.1:<port>/signed-in` as an outside sign-in would; and an API,
@@ -119,14 +121,16 @@ def main(argv):
     if argv[:1] == ["--serve"]:
         return run_server(int(argv[1]), argv[2], int(argv[3]))
     cmd, rest = (argv[0] if argv else "help"), argv[1:]
-    path, slot, args = os.getcwd(), None, []
+    path, slot, prefer, args = os.getcwd(), None, None, []
     i = 0
     while i < len(rest):
-        if rest[i] in ("--path", "--slot") and i + 1 < len(rest):
+        if rest[i] in ("--path", "--slot", "--prefer-slot") and i + 1 < len(rest):
             if rest[i] == "--path":
                 path = rest[i + 1]
-            else:
+            elif rest[i] == "--slot":
                 slot = int(rest[i + 1])
+            else:
+                prefer = int(rest[i + 1])
             i += 2
             continue
         args.append(rest[i])
@@ -169,9 +173,14 @@ def main(argv):
         return 1
     mine = next((n for n, r in sorted(rows.items()) if r.get("worktree") == root), None)
     if cmd == "up":
+        if slot is not None and "--if-free" in args and running(rows.get(slot)) and rows[slot]["worktree"] != root:
+            say("slot %d is running %s; it is not free" % (slot, rows[slot]["worktree"]))
+            return 1
         if slot is None:
             if mine and (not running(rows[mine]) or rows[mine]["worktree"] == root):
                 slot = mine
+            elif prefer and not running(rows.get(prefer)):
+                slot = prefer
             else:
                 slot = next((n for n in range(1, slots() + 1) if not running(rows.get(n))), None)
         if slot is None:
@@ -205,10 +214,12 @@ def main(argv):
             print("Error response from daemon: something broke", flush=True)
             say(fail or "the app's container exited")
             return 1
+        was = (load().get(slot) or {}).get("data")
+        keep = "--keep-data" in args
         rows = {n: r for n, r in load().items() if r.get("worktree") != root or n == slot}
-        rows[slot] = {"worktree": root, "pid": serve(slot, root), "port": BASE + slot}
+        rows[slot] = {"worktree": root, "pid": serve(slot, root), "port": BASE + slot, "data": was if keep else root}
         save(rows)
-        event(ev="up", slot=slot, worktree=root, data="kept" if "--keep-data" in args else "baseline",
+        event(ev="up", slot=slot, worktree=root, data="kept" if keep else "baseline", wiped=None if keep else was,
               running=[r["worktree"] for n, r in sorted(load().items()) if n != slot and running(r)])
         if "--no-wait" not in args:
             say("waiting for the app (migrations and first-time bundling can take a few minutes)")

@@ -6,7 +6,7 @@ pseudo-terminal of its own, its output passed through as it comes, and kept in t
     read(path)                         a recording read back, tolerantly: {header, events}
     plain(cast)                        what it printed, as plain text (no colours, no cursor moves)
     reader(task_dir, holds=None)       rel path -> the exchange a recording (or a saved request, lib/flowhttp.py) says
-    base_checkout(task_dir, repo, commit, name)   the base commit's checkout `flow rec --base` runs in, made or reused
+    base_checkout(task_dir, repo, commit, name)   the base commit's checkout `flow rec --base` and the Before pass run in
     drop_base_checkouts(task_dir)      removes them, as a card's cleanup removes its other worktrees (lib/flowdone.py)
 
 The file: line 1 the header {version: 2, width, height, duration, command, idle_time_limit, env: {TERM}, flow: {exit,
@@ -24,6 +24,7 @@ Stdlib only; macOS and Linux (pty).
 import codecs
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -49,8 +50,10 @@ MAX_BYTES = 256 * 1024
 MAX_SECONDS = 600
 # A player shortens a pause longer than this (asciicast's idle_time_limit).
 IDLE_LIMIT = 2.0
-# The longest stretch of output with no line end that is held back to be read whole for credentials.
+# The longest stretch of output with no line end that is held back to be read whole for credentials, and the longest a
+# credential's word and value are held together once one of SECRET_WORDS came (a token in a long line of JSON).
 HOLD_MAX = 4096
+HOLD_SECRET_MAX = 64 * 1024
 # The most of a recording file Flow reads back.
 READ_MAX = 4 * 1024 * 1024
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
@@ -82,7 +85,9 @@ class Hider:
     """Credentials hidden in a stream of output, whichever way the terminal splits it: text is let out up to its last
     line end, and the rest waits for the next chunk when it may be (or begin) a credential, so a secret is read whole.
     Anything else is let out at once, so a progress line plays as it was written. A stretch with no line end longer
-    than HOLD_MAX is let out at its last space (a credential has none)."""
+    than HOLD_MAX is let out only up to where a credential word that may still be open begins (forced_cut: the word
+    and the value after it are held together, up to HOLD_SECRET_MAX, so a token in a long line of JSON is never let
+    out half hidden), else up to its last space (a credential has none)."""
 
     def __init__(self):
         self.decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
@@ -92,8 +97,7 @@ class Hider:
         text = self.held + self.decode(data)
         cut = max(text.rfind("\n"), text.rfind("\r"))
         if cut < 0 and len(text) > HOLD_MAX:
-            cut = max(text.rfind(" "), text.rfind("\t"))
-            cut = cut if cut >= 0 else len(text) - 1
+            cut = forced_cut(text)
         out, held = text[:cut + 1], text[cut + 1:]
         if held and not may_hold_secret(held):
             out, held = text, ""
@@ -103,6 +107,20 @@ class Hider:
     def end(self):
         text, self.held = self.held + self.decode(b"", final=True), ""
         return flowscenarios.hide_secrets(text) if text else ""
+
+
+def forced_cut(text):
+    """Where a long stretch with no line end is let out (the index of its last character let out, -1 for none): just
+    before the first credential word of its last HOLD_SECRET_MAX characters, so each word and the value after it
+    (which may hold a credential word of its own, a token's SECRET...) are read whole; else at its last space; else
+    all of it."""
+    low = text.lower()
+    start = max(0, len(text) - HOLD_SECRET_MAX)
+    found = [i for i in (low.find(w, start) for w in SECRET_WORDS) if i >= 0]
+    if found:
+        return min(found) - 1
+    space = max(text.rfind(" "), text.rfind("\t"))
+    return space if space >= 0 else len(text) - 1
 
 
 # ------------------------------------------------------------------------------------------------ recording
@@ -460,17 +478,26 @@ def _git(args, cwd, timeout=60):
     return flowrepos.git(args, cwd, timeout=timeout)
 
 
+def repo_key(repo):
+    """A short key of the repository a checkout belongs to (its shared git folder), so two repositories with the same
+    folder name (a change's own `app` and a linked `app`) never share, or remove, each other's base checkout."""
+    common = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo).stdout.strip()
+    return hashlib.sha1(os.path.realpath(common or str(repo)).encode()).hexdigest()[:8]
+
+
 def base_checkout(task_dir, repo, commit, name):
     """The checkout of `commit` (the base the change starts from) that `flow rec --base` and the Before pass run in: a
     detached worktree of the repository `repo` (any checkout of it) in the card folder,
-    base-checkout/<commit>/<name>. Its folder has the repository's own name, so what knows the repository by its
-    folder (its settings, its stack profile) knows the checkout too. Made once and reused while the base is that
-    commit; a checkout of an earlier base of the same repository goes. Returns (path, made)."""
+    base-checkout/<commit>/<repository key>/<name>. Its folder has the repository's own name, so what knows the
+    repository by its folder (its settings, its stack profile) knows the checkout too; the key (repo_key) keeps two
+    repositories of the same name apart. Made once and reused while the base is that commit; a checkout of an earlier
+    base of the same repository goes. Returns (path, made)."""
     import flowbranches
     root = Path(task_dir) / BASE_DIR
     root.mkdir(parents=True, exist_ok=True)
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", name or "repo").strip("-") or "repo"
-    path = root / commit[:12] / safe
+    key = repo_key(repo)
+    path = root / commit[:12] / key / safe
     with open(str(root / ".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         made = not (path / ".git").exists() or _git(["rev-parse", "HEAD"], path).stdout.strip() != commit
@@ -480,11 +507,12 @@ def base_checkout(task_dir, repo, commit, name):
                 flowbranches.worktree(repo, commit, path)
             except flowbranches.BranchError as e:
                 raise CastError(str(e))
-        for old in root.glob("*/%s" % safe):
-            if old != path and old.is_dir() and re.fullmatch(r"[0-9a-f]{12}", old.parent.name):
+        for old in root.glob("*/%s/%s" % (key, safe)):
+            if old != path and old.is_dir() and re.fullmatch(r"[0-9a-f]{12}", old.parent.parent.name):
                 flowbranches.drop(repo, old)
-                if not any(old.parent.iterdir()):
-                    old.parent.rmdir()
+                for d in (old.parent, old.parent.parent):
+                    if d.is_dir() and not any(d.iterdir()):
+                        d.rmdir()
     return path, made
 
 
@@ -496,7 +524,10 @@ def drop_base_checkouts(task_dir):
     if not root.is_dir():
         return 0
     n = 0
-    for path in sorted(root.glob("*/*")):
+    # base-checkout/<commit>/<key>/<name>, and a checkout made before the key was in its path (<commit>/<name>).
+    found = [p for p in root.glob("*/*/*") if (p / ".git").exists()] + [p for p in root.glob("*/*")
+                                                                         if (p / ".git").exists()]
+    for path in sorted(found):
         if not path.is_dir():
             continue
         common = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path).stdout.strip() \

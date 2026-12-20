@@ -7,6 +7,15 @@ the request and its answer as they were, never as the tester typed them.
     shown(exchange)                  the request and the answer as text, as the page's exchange shows them
     exchange(task_dir, rel)          rel path -> the exchange a saved request says (lib/flowscenarios.py exchanges)
     Values                           what earlier requests saved (`--save name=path`) and {{name}} reads, kept privately
+    new_session(task_dir)            a pass's own cookies and saved values, none carried over from another pass
+    folder_for(before)               where a request is kept: test-http/, or before-http/ in the Before pass
+
+Each pass that sends requests (the Before pass, a test pass, a verify pass) starts a session of its own (bin/flow sets
+FLOW_HTTP_SESSION): its cookies and saved values live in .http-sessions/<session>/, so the old app's session cookie or
+token never reaches the change's app, and a check that no sign-in is refused is really sent with none. A request with
+no session (the person's own `flow http`) uses the card's .http-cookies.txt and .http-values.json. The Before pass's
+requests are kept in before-http/ (FLOW_BEFORE_PASS), apart from the test pass's, so a test of the same name never
+replaces what the old app answered.
 
 The file (JSON): {"http": 1, "method", "url", "request": {"headers": [[name, value]], "body": text | null,
 "cut": bool}, "response": {"status", "reason", "headers": [[name, value]], "body": text, "cut": bool,
@@ -40,6 +49,9 @@ SUFFIX = ".http"
 # reads only a page's suffixes, lib/flowhome.py) and never shown.
 VALUES = ".http-values.json"
 COOKIES = ".http-cookies.txt"
+SESSIONS = ".http-sessions"
+SESSION = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+BEFORE_FOLDER = "before-http"
 VERSION = 1
 # What a file keeps of a request's or a response's body, and how much of a response Flow reads at all, before it cuts
 # it (and says so in the file).
@@ -67,12 +79,40 @@ class HttpError(Exception):
 
 # ------------------------------------------------------------------------------------------------ saved values
 
+def new_session(task_dir):
+    """A fresh session for a pass that starts now: every earlier pass's cookies and values go (one pass drives the
+    card's app at a time, so none is in use), and the new one starts empty. Returns its name."""
+    import shutil
+    import uuid
+    shutil.rmtree(str(Path(task_dir) / SESSIONS), ignore_errors=True)
+    return uuid.uuid4().hex
+
+
+def session_files(task_dir, session=None):
+    """(values file, cookie file) of a pass's session, or the card's own when there is none. A name that is not one
+    Flow makes is refused."""
+    if not session:
+        return Path(task_dir) / VALUES, Path(task_dir) / COOKIES
+    if not SESSION.match(session):
+        raise HttpError("FLOW_HTTP_SESSION is not a session Flow made")
+    d = Path(task_dir) / SESSIONS / session
+    d.mkdir(parents=True, exist_ok=True)
+    os.chmod(str(d), 0o700)
+    return d / "values.json", d / "cookies.txt"
+
+
+def folder_for(before):
+    """Where a request is kept, relative to the card folder: the Before pass's apart from the test pass's."""
+    return BEFORE_FOLDER if before else FOLDER
+
+
 class Values:
     """What `--save name=path` took from earlier answers ({name: value}), and which of them are credentials: kept in
-    the card folder, readable by this user only, so later requests can name them as {{name}}."""
+    the card folder (a pass's session's, session_files), readable by this user only, so later requests can name them
+    as {{name}}."""
 
-    def __init__(self, task_dir):
-        self.path = Path(task_dir) / VALUES
+    def __init__(self, task_dir, session=None):
+        self.path = session_files(task_dir, session)[0]
         try:
             data = json.loads(self.path.read_text())
         except (OSError, ValueError):
@@ -346,9 +386,9 @@ def exchange(task_dir, rel):
     return out
 
 
-def next_name(task_dir):
-    """req-1, req-2, ...: the first name no saved exchange of the card has."""
-    folder = Path(task_dir) / FOLDER
+def next_name(task_dir, folder=FOLDER):
+    """req-1, req-2, ...: the first name no saved exchange in the card's `folder` has."""
+    folder = Path(task_dir) / folder
     n = 1
     while (folder / ("req-%d%s" % (n, SUFFIX))).exists():
         n += 1

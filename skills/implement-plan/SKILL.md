@@ -828,20 +828,22 @@ prompt gives its URLs and the checks to see. See each one as test mode would, on
   Flow's tools are there). Take the one screenshot that shows the check, into the screenshots folder from your prompt
   as `<id>-<n>-<state>.<ext>` (`B1-1-total.png`). Flow gives these steps to the test pass to repeat on the change.
 - `api`: `flow http --as <id>-<what>` ("API checks" above), named in the before's `exchange` as `{"kind": "http",
-  "http": "test-http/<id>-<what>.http"}`.
+  "http": "before-http/<id>-<what>.http"}`: in this pass Flow keeps requests in `before-http/`, as `flow http` says.
 - `cli`: `flow rec --base --as <id>-<what> -- <command>`, from the change's worktree ("Before on the base branch"),
   named as `{"kind": "cli", "cast": "test-casts/<id>-<what>.base.cast"}`.
 - A before has no result: say what was seen, not whether it is right. Create the data a check needs as test mode
-  does. Never edit the checkout, never run the change's code, and never run `flow stack down` or `flow stack reset`.
+  does. Never edit the checkout, never run the change's code, and never run `flow stack up`, `restart`, `down` or
+  `reset`: Flow started the old app and stops it after. If it doesn't answer, say so in the report.
 - A check you could not see stays out of the JSON; say why in the report's text.
 
 Write `before-report.md` to the path in your prompt: one short line per before, then:
 
 ```json
-{"report": "before", "befores": [{"id": "B1", "name": "an order's page shows its total", "what": "the total shows without tax", "seen": "The order's page showed a total of $40.00 and no tax line", "via": "ui", "shot": "before-shots/B1-1-total.png", "about": ["A2"]}, {"id": "B2", "name": "listing orders answers a page", "what": "page 2 answers twenty orders", "seen": "Page 2 answered twenty orders, from order 21 to order 40", "via": "api", "exchange": {"kind": "http", "http": "test-http/B2-page2.http"}, "about": ["A3"]}]}
+{"report": "before", "befores": [{"id": "B1", "name": "an order's page shows its total", "what": "the total shows without tax", "seen": "The order's page showed a total of $40.00 and no tax line", "via": "ui", "shot": "before-shots/B1-1-total.png", "about": ["A2"]}, {"id": "B2", "name": "listing orders answers a page", "what": "page 2 answers twenty orders", "seen": "Page 2 answered twenty orders, from order 21 to order 40", "via": "api", "exchange": {"kind": "http", "http": "before-http/B2-page2.http"}, "about": ["A3"]}]}
 ```
 
-`seen` is the caption under the Before, by "Every line stands alone". Keep each check's id from your prompt.
+`seen` is the caption under the Before, by "Every line stands alone". Keep each check's id and `about` from your
+prompt: a Before counts as the Was of the behaviours its `about` names.
 
 ## Mode: verify
 

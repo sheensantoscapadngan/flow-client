@@ -365,6 +365,12 @@ def check_stack(rest, tool="flow stack", cwd=None):
         return "%s %s changes data shared by every slot" % (tool, rest[0])
     if rest[:1] and rest[0] in ("reset", "down") and not setup and not own_slot_reset(rest, cwd):
         return "%s %s would wipe or stop the slot the user may be testing in by hand" % (tool, rest[0])
+    # The Before pass's agent works on the old app Flow started for it and stops after it: starting an app itself
+    # (from the worktree, the change's) would run a second app of the card, maybe on someone's data.
+    if os.environ.get("FLOW_BEFORE_PASS") and rest[:1] in (["up"], ["restart"]):
+        return ("%s %s starts an app, and the old app is already running for the Before pass: Flow started it from "
+                "the base branch's checkout and stops it after. If it doesn't answer, say so in the report" % (
+                    tool, rest[0]))
     # Fix it with Flow keeps the slot's data unless the person said otherwise: starting a slot without --keep-data
     # resets it to the baseline, which is `flow stack reset`'s to do once they agreed.
     if os.environ.get("FLOW_REPAIR_SLOT") and rest[:1] == ["up"] and "--keep-data" not in rest:
@@ -373,7 +379,7 @@ def check_stack(rest, tool="flow stack", cwd=None):
     if unblock_prefix() and rest[:2] == ["mocks", "add"]:
         return ("%s mocks add changes the repository's stack profile; a setup for one test starts what it needs for "
                 "this card, and proposes a profile change for the person to keep" % tool)
-    for flag in ("--slot", "--path", "--https", "--no-https"):
+    for flag in ("--slot", "--prefer-slot", "--if-free", "--path", "--https", "--no-https"):
         if any(a == flag or a.startswith(flag + "=") for a in rest):
             return "%s %s affects other slots or the shared https domain; flow manages the slot" % (tool, flag)
     return None

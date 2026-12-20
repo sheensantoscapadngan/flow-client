@@ -202,23 +202,30 @@ by itself when that ends. A decision, a mark or an answer is written at once, wh
   command there first. The test pass runs every command-line check through it (skills/implement-plan).
 - `flow http [--as NAME] [-H "NAME: VALUE" ...] [--data TEXT | --data @FILE] [--save NAME=PATH ...] [--max-seconds N]
   METHOD URL`: makes an API test's request itself, prints the answer, and keeps exactly what went and came back in
-  the card's folder (`test-http/NAME.http`) with credentials hidden: authorization and cookie headers, and every
-  value saved with `--save` or filled in from the stack's login (`{{login_email}}`, `{{login_password}}`). A path is
+  the card's folder (`test-http/NAME.http`; the Before pass's in `before-http/`) with credentials hidden:
+  authorization and cookie headers, and every value saved with `--save` or filled in from the stack's login
+  (`{{login_email}}`, `{{login_password}}`). A path is
   sent to the API of the app Flow runs for the card. Redirects are not followed; an answer past 64 KB is cut, and the
   file says so. `--data @FILE` and `--as` take only files in the card's folder or its worktree. A test report's
   exchange that names the file (`"http": "test-http/NAME.http"`) shows what the file holds, never what the tester
   typed. It ends with 0 when an answer came, whatever its status. The test pass and the Before pass send every API
-  check through it (skills/implement-plan).
+  check through it (skills/implement-plan); each pass has its own cookies and saved values, so nothing the old app
+  answered is sent to the change's app. Your own `flow http` keeps the card's.
 - `flow before [task]`: the Before pass now. It chooses, from the plan (a review: the PR and its diff), only the
-  checks of existing behaviour the change alters, and when there are any, stops the change's app, starts the app as
-  it was (the base branch's commit, from `base-checkout/`) in the card's own slot with its data reset to the
-  baseline, sees each check there (screens through the browser, API checks through `flow http`, commands through
-  `flow rec --base`), stops it, and writes `before-report.md`, stamped with that commit. The change's app then starts
-  in the same slot, from the baseline data again, so its own migrations run on data of the old schema. A build runs
-  it by itself beside the code being written, and a review beside its reviews, before the test pass, which waits for
-  it and names on each check the before it repeats; the evidence page shows each such pair as Before and After. A
-  change that only adds behaviour has none, and no app starts. Once the base moves on (`flow update-base`), the
-  befores show as seen on an older base until the next pass. `"before_pass": false` turns the automatic pass off.
+  checks of existing behaviour the change alters, and when there are any, stops the change's app (its data kept),
+  starts the app as it was (the base branch's commit, from `base-checkout/`) on the baseline data in a slot that
+  holds no one's data (never the card's own slot once it has data, nor another card's), sees each check there
+  (screens through the browser, API checks through `flow http`, commands through `flow rec --base`), stops it, and
+  writes `before-report.md`, stamped with that commit and the run. The change's app then starts again in its own slot
+  with its data; on a card that had no app yet, it takes the old app's slot from the baseline, so its own migrations
+  run on data of the old schema. One app of the card runs at a time: Try it and the test pass wait while the old app
+  runs, and stop one a stopped pass left running. A build runs the pass by itself beside the code being written, and
+  a review beside its reviews, before the test pass, which waits for it and names on each check the before it
+  repeats; the evidence page shows each such pair as Before and After, only with that run's before. Run by itself, it
+  leaves a running change's app alone (you may be trying it) and says so. A change that only adds behaviour has none,
+  and no app starts. Stop ends the pass at once, and it runs again next time. Once the base moves on
+  (`flow update-base`), the befores show as seen on an older base until the next pass. `"before_pass": false` turns
+  the automatic pass off.
 - `flow reopen [task] [--later] [--json]`: takes a card that isn't merged out of Done and remakes its worktrees.
   With `--later`, they are remade when work starts on it.
 - `flow delete [task] [--check] [--force] [--yes] [--json]`: deletes a card from this machine at any stage. It tears

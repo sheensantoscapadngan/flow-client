@@ -1133,8 +1133,10 @@ def fake_before():
     for b in plan["befores"]:
         seen = dict(b, seen="On the old app, %s" % b.get("what", "it held"))
         if b.get("via") == "api":
-            flow_http("%s-order" % b["id"], "GET", "/api/orders/42")
-            seen["exchange"] = {"kind": "http", "http": "test-http/%s-order.http" % b["id"]}
+            # Named as `flow http` says it kept it (the Before pass's requests go to before-http/).
+            r = flow_http("%s-order" % b["id"], "GET", "/api/orders/42")
+            kept = re.search(r"kept (\S+\.http)", r.stderr)
+            seen["exchange"] = {"kind": "http", "http": kept.group(1) if kept else "?"}
         else:
             open(os.path.join(shots, "%s-1-total.png" % b["id"]), "wb").write(png_bytes(rgb=(200, 80, 80)))
             seen["shot"] = "before-shots/%s-1-total.png" % b["id"]
@@ -1565,6 +1567,10 @@ def fake_claude():
         # the change alters nothing that exists.
         bump("before-choose")
         open(os.path.join(C, "before-choose-prompt"), "w").write(prompt)
+        if os.environ.get("FAKE_CHOOSE_STARTS_APP"):
+            # The person clicks Try it while the checks are chosen: the change's app starts in that worktree.
+            subprocess.run([os.environ["FLOW_STACK_BIN"], "up", "--keep-data"],
+                           cwd=os.environ["FAKE_CHOOSE_STARTS_APP"], capture_output=True)
         chosen = json.loads(os.environ.get("FAKE_BEFORE") or "[]")
         print("Chose.\n\n```json\n%s\n```" % json.dumps({"befores": chosen,
                                                          "none": None if chosen else "the change only adds a page"}))

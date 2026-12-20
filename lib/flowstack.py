@@ -1990,6 +1990,8 @@ beside the app in every slot.
 Commands:
   up          Start this worktree in a slot (resetting that slot's data) and print its URL.
                 --slot N       use slot N, taking it over from another worktree if needed
+                --if-free      with --slot N: only while slot N runs no other worktree's app
+                --prefer-slot N  take slot N when it isn't running, else choose as usual
                 --keep-data    don't reset the slot's data
                 --build        build images from this worktree's Dockerfiles
                 --no-overlays  don't apply the profile's file overlays
@@ -2004,6 +2006,7 @@ Commands:
   restart     Restart one service of this worktree's slot (default: every service), data kept.
   down        Stop this worktree's slot (or --slot N). Data stays until the next start.
   ls          Show every slot: URL, status and the worktree using it.
+              --holders --json: only the slots a worktree holds, without asking Docker.
   url         Print this worktree's URL (--api for the URL non-browser clients use, --app NAME for one of
               the profile's web_apps, --home for the page the app's browser pane opens).
   logs        flow stack logs [service] [-f]
@@ -2042,14 +2045,21 @@ def worktree_root(stack, path):
     return root
 
 
-def choose_slot(stack, root, opt_slot):
+def choose_slot(stack, root, opt_slot, prefer=None, if_free=False):
+    """The slot `up` starts in: `opt_slot` when given (taken over from whoever runs it, unless `if_free`); else the
+    worktree's own; else `prefer` when it isn't running (a card taking back the slot its Before pass's old app used,
+    bin/flow ensure_slot); else the first slot not running."""
     if opt_slot is not None:
         if not stack.valid(opt_slot):
             raise StackError("no such slot: %s (1-%d)" % (opt_slot, stack.p.slots))
+        if if_free and stack.running(opt_slot) and stack.holder(opt_slot) != root:
+            raise StackError("slot %d is running %s; it is not free" % (opt_slot, stack.holder(opt_slot)))
         return opt_slot
     s = stack.slot_of(root)
     if s and stack.valid(s) and (not stack.running(s) or stack.holder(s) == root):
         return s
+    if prefer is not None and stack.valid(prefer) and not stack.running(prefer):
+        return prefer
     for s in range(1, stack.p.slots + 1):
         if not stack.running(s):
             return s
@@ -2075,13 +2085,13 @@ def slot_lock(stack, slot):
 
 
 @contextlib.contextmanager
-def chosen_slot(stack, root, opt_slot):
+def chosen_slot(stack, root, opt_slot, prefer=None, if_free=False):
     """choose_slot, held (slot_lock): a slot chosen while another command held it is chosen again once that one ends,
     as that command may have taken it for another worktree."""
     while True:
-        slot = choose_slot(stack, root, opt_slot)
+        slot = choose_slot(stack, root, opt_slot, prefer, if_free)
         with slot_lock(stack, slot):
-            if choose_slot(stack, root, opt_slot) == slot:
+            if choose_slot(stack, root, opt_slot, prefer, if_free) == slot:
                 yield slot
                 return
 
@@ -2168,14 +2178,22 @@ def current_images(stack):
 
 
 def cmd_up(stack, path, opt_slot, args):
+    prefer = None
+    if "--prefer-slot" in args:
+        i = args.index("--prefer-slot")
+        if i + 1 >= len(args) or not args[i + 1].isdigit():
+            raise StackError("--prefer-slot takes a number")
+        prefer, args = int(args[i + 1]), args[:i] + args[i + 2:]
     flags = set(args)
-    unknown = flags - {"--https", "--no-https", "--keep-data", "--build", "--no-overlays", "--no-wait"}
+    unknown = flags - {"--https", "--no-https", "--keep-data", "--build", "--no-overlays", "--no-wait", "--if-free"}
     if unknown:
         raise StackError("unknown option for up: %s" % ", ".join(sorted(unknown)))
     if "--https" in flags and "--no-https" in flags:
         raise StackError("--https and --no-https cannot be combined")
+    if "--if-free" in flags and opt_slot is None:
+        raise StackError("--if-free goes with --slot N")
     stack.root = worktree_root(stack, path)
-    with chosen_slot(stack, stack.root, opt_slot) as slot:
+    with chosen_slot(stack, stack.root, opt_slot, prefer, "--if-free" in flags) as slot:
         up_in_slot(stack, slot, flags)
 
 
@@ -2315,7 +2333,14 @@ def cmd_ls(stack, path, opt_slot, args):
     number, url, api, running, worktree (null when none), a running slot's `pages` (its pages beyond the app, for the
     browser pane's tabs: Stack.pages), `reloads` (the profile's "reloads", true unless it says code
     changes need a restart), `kind` and `try_commands` (what Try it opens), and `disk.prunable_images`, the older app
-    images the next build or purge removes."""
+    images the next build or purge removes. `--holders --json` prints only {stack, slots: [{number, worktree, gone}]}
+    for the slots some worktree holds, from the holder file alone: no Docker, for a cleanup that must run without it
+    (lib/flowdone.py)."""
+    if "--holders" in args:
+        print(json.dumps({"stack": stack.p.name, "slots": [
+            {"number": s, "worktree": r, "gone": not Path(r).is_dir()} for s, r in sorted(stack.holders().items())
+            if 1 <= s <= stack.p.slots]}))
+        return
     rows = []
     for s in range(1, stack.p.slots + 1):
         stack.use(s)

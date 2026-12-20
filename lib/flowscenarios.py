@@ -209,10 +209,14 @@ BEFORE_ID = re.compile(r"^B\d{1,4}$")
 
 
 def _before_of(x):
-    """{"before": id} when a check (or a scenario with no checks) names the before it repeats (the Before pass's id,
-    lib/flowbefore.py), else {}: the link is the tester's, written on the check, never guessed from words."""
+    """{"before": id, "before_pass": run} when a check (or a scenario with no checks) names the before it repeats (the
+    Before pass's id, lib/flowbefore.py), else {}: the link is the tester's, written on the check, never guessed from
+    words; `before_pass` is the run of the pass Flow stamped it with (bin/flow stamp_before_links), or None."""
     b = x.get("before") if isinstance(x, dict) else None
-    return {"before": b} if isinstance(b, str) and BEFORE_ID.match(b) else {}
+    if not (isinstance(b, str) and BEFORE_ID.match(b)):
+        return {}
+    run = x.get("before_pass")
+    return {"before": b, "before_pass": run if isinstance(run, str) and run else None}
 
 
 def scenario_facts(sc):
