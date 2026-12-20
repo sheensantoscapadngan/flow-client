@@ -75,7 +75,7 @@ test('a message that changes what’s built, once built: Claude proposes recordi
   await expect(proposal).toContainText('This changes what’s built: Drop the joined column instead of renaming it')
   await expect(proposal.getByTestId('just-discuss')).toBeVisible()
   await expect(page.getByTestId('reopen-plan')).toHaveCount(0)
-  // It is offered once: the tools' Change what’s built steps aside while the proposal shows (QA fresh P9).
+  // It is offered once: the card's Change what’s built steps aside while the proposal shows (QA fresh P9).
   await expect(page.getByTestId('change-what-open')).toHaveCount(0)
   await expect(page.getByTestId('change-plan')).toHaveCount(0)
   await shot('1-plan-change')
@@ -105,7 +105,7 @@ test('Change what’s built from the proposal: a decision, its fix made, no plan
   await expect(page.getByTestId('change-what-open')).toBeVisible({ timeout: 15_000 })
 })
 
-test('Change what’s built is in the chat and in ⌘K, from any tab; Change the plan is not', async () => {
+test('Change what’s built is on the card and in ⌘K, from any tab; Change the plan is not', async () => {
   await page.getByTestId('tab-behaviour').click()
   await page.keyboard.press('ControlOrMeta+k')
   await expect(page.getByTestId('palette')).toContainText('Change what’s built')

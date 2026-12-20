@@ -1,4 +1,5 @@
-// The top bar's `⋯` menu: the actions a card has that are not its next step (View changes).
+// The top bar's `⋯` menu: what a page offers that is rare or can't be undone (Re-plan from scratch, Delete card…); the
+// everyday actions sit on the page itself.
 import { Ellipsis } from 'lucide-react'
 import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { Button } from './button'
@@ -10,7 +11,8 @@ export interface MenuItem {
   onSelect: () => void
   kbd?: string
   testid?: string
-  /** One quiet line under the label: what choosing it means (Open the PR now: what isn't done yet). */
+  /** One quiet line under the label: what choosing it means (Re-plan from scratch: the update that brings Change what’s
+   * built). */
   hint?: string
 }
 

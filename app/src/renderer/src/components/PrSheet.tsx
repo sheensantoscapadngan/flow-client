@@ -6,6 +6,7 @@
 import { ChevronRight } from 'lucide-react'
 import type { PrDetails } from '../../../shared/github'
 import type { CardRepo } from '../../../shared/multi'
+import { HeadLink } from '../ui/card-parts'
 import { Sheet } from './behaviour/Side'
 import { CiChecks, PrDescription } from './PrDetails'
 import { RepoPrStrip } from './RepoChips'
@@ -33,13 +34,8 @@ export function PrSheet({ d, repos, multi, sub, onClose }: {
   )
 }
 
-/** "PR details" beside a card's repository chips (each chip opens its PR on GitHub, issue #12): every PR's description
- * and checks, in one sheet. */
-export function PrDetailsButton({ onOpen }: { onOpen: () => void }) {
-  return (
-    <button type="button" onClick={onOpen} data-testid="repo-prs-open"
-      className="inline-flex h-5 flex-none cursor-pointer items-center gap-0.5 rounded px-1 text-[12px] text-muted outline-none transition-colors duration-150 ease-out hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
-      PR details<ChevronRight className="size-3" aria-hidden />
-    </button>
-  )
+/** "PR details" beside a card's repository chips (each chip opens its PR on GitHub, issue #12), or beside its PR on a
+ * change in one repository: every PR's description and checks, in one sheet. `palette` offers it in ⌘K. */
+export function PrDetailsButton({ onOpen, palette }: { onOpen: () => void; palette?: string }) {
+  return <HeadLink onClick={onOpen} testid="repo-prs-open" palette={palette}>PR details<ChevronRight className="size-3" aria-hidden /></HeadLink>
 }

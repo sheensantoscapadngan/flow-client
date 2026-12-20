@@ -51,8 +51,8 @@ async function openChanges(title: string) {
   await page.getByTestId('nav-build').click()
   await page.getByTestId('tile').filter({ hasText: title }).locator('.tile-title').click()
   await expect(page.getByTestId('head-row')).toBeVisible()
-  await page.getByTestId('more').click()
-  await page.getByTestId('view-changes').click()
+  // View changes is the head row's: its "Changes", or the PR's size where there is one.
+  await page.getByTestId('head-row').getByTestId('view-changes').or(page.getByTestId('head-row').getByTestId('pr-size')).click()
   await expect(page.getByTestId('changes')).toBeVisible()
 }
 

@@ -12,7 +12,7 @@ import { ChevronRight, GitPullRequest, Sparkles, X } from 'lucide-react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChatProposal, PlanChangeProposal, PullRequestProposal, UpdateBaseProposal } from '../../../shared/draft'
 import { REPLAN_OPENING } from '../../../shared/replan'
-import { CHANGE_LABEL, CHANGE_TITLE, canChangeWhatItDoes, isBuilt } from '../../../shared/change'
+import { CHANGE_LABEL, isBuilt } from '../../../shared/change'
 import { couldnt } from '../../../shared/errors'
 import type { PrAddition, TaskStatus } from '../../../shared/types'
 import { flow } from '../api'
@@ -62,37 +62,34 @@ function setProposing(task: string, by: 1 | -1) {
   proposing.set(task, Math.max(0, (proposing.get(task) ?? 0) + by))
   for (const w of proposingWatchers) w()
 }
-function useProposing(task: string): boolean {
+/** Whether a chat's reply on the card is proposing a change now (its offer says what to change). */
+export function useProposing(task: string): boolean {
   return useSyncExternalStore((cb) => (proposingWatchers.add(cb), () => proposingWatchers.delete(cb)), () => (proposing.get(task) ?? 0) > 0)
 }
 
 /**
- * A chat's tools, a quiet row over its box: what waits for the pull request, Change the plan, Change what’s built, and
- * Done discussing on every chat that may edit the code (design.md section 37: each checks its own edits with the rest;
- * there is no Main chat that alone had it). Change the plan and Change what’s built are also ⌘K's (Palette.tsx takes
- * `data-palette` buttons).
+ * A chat's tools, a quiet row over its box: what waits for the pull request, Change the plan, and Done discussing on
+ * every chat that may edit the code (design.md section 37: each checks its own edits with the rest; there is no Main
+ * chat that alone had it). Change the plan is also ⌘K's (Palette.tsx takes `data-palette` buttons). Change what’s built
+ * is beside the card's tabs, in sight from every tab (views/Card.tsx).
  */
-export function ChatTools({ task, s, session, edits, onChanged, onChangeWhat }: { task: string; s: TaskStatus
+export function ChatTools({ task, s, session, edits, onChanged }: { task: string; s: TaskStatus
   /** The chat's session: `chat:<id>`, the Plan chat's `plan`, or, on an engine without chats, the discussion. */
   session: string
   /** The chat has edited the code (CardChat `edits`); null when the engine does not say. */
   edits?: boolean | null
-  onChanged: () => void
-  /** Change what's built, on a built change (components/ChangeWhatItDoes.tsx); null while it is open. */
-  onChangeWhat?: (() => void) | null }) {
+  onChanged: () => void }) {
   const [error, setError] = useState<string | null>(null)
   const [opening, setOpening] = useState(false)
   const waiting = s.pr_additions ?? []
   const proposal = useProposing(task)
   const change = canChangePlan(s) && !proposal
-  // After the build: Change what's built, never Change the plan (design.md section 25).
-  const what = Boolean(onChangeWhat) && canChangeWhatItDoes(s) && !proposal
   // Done discussing on a chat that may edit, whatever the card is doing (testing, in review): Claude names it whenever
   // the discussion is done (bin/flow app_session_line), so it is never missing when the chat says to click it. An
   // engine without chats keeps it on the discussion while the change is tested.
   const done = isChatSession(session) ? edits !== false && Boolean(s.plan?.approved) && !s.replan?.open && s.phase !== 'finished'
     : session === 'discuss' && ['ready_to_test', 'discussing', 'needs_you'].includes(s.phase ?? '')
-  if (!waiting.length && !change && !what && !done && !error) return null
+  if (!waiting.length && !change && !done && !error) return null
   const reopen = async () => {
     setOpening(true)
     setError(null)
@@ -109,11 +106,6 @@ export function ChatTools({ task, s, session, edits, onChanged, onChangeWhat }: 
         {change && (
           <Button variant="ghost" size="sm" className="text-muted" loading={opening} onClick={() => !opening && void reopen()}
             data-testid="change-plan" data-intent="start.reopen-plan" data-palette="Change the plan">Change the plan</Button>
-        )}
-        {what && (
-          <Button variant="ghost" size="sm" className="text-muted" onClick={() => onChangeWhat?.()}
-            title={CHANGE_TITLE}
-            data-testid="change-what-open" data-palette={CHANGE_LABEL}>{CHANGE_LABEL}</Button>
         )}
         {done && <ChatDone task={task} session={session as 'discuss' | `chat:${string}`} onDone={onChanged} />}
       </div>

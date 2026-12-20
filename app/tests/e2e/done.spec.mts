@@ -183,9 +183,7 @@ test('Mark done keeps a worktree with work not pushed until Delete anyway; a don
   await expect(page.getByTestId('primary')).toHaveCount(0)
   await expect(page.getByTestId('stop-run')).toHaveCount(0)
   expect(await paletteOffers('Check the merge')).toBe(0)
-  await page.getByTestId('more').click()
   await expect(page.getByTestId('view-changes')).toHaveCount(0)
-  await page.keyboard.press('Escape')
   await shot('kept')
   // Off the board, in Done · N.
   await page.getByTestId('nav-build').click()

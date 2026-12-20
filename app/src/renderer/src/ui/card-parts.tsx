@@ -39,6 +39,19 @@ export function TabRow<T extends string>({ tabs, current, onPick, right, extra, 
   )
 }
 
+/**
+ * A quiet link in a card's head row, beside what the row says about the change (repo, branch, PR, machine): an
+ * everyday thing to open, like the plan or the changes, in sight without opening ⋯. `palette` offers it in ⌘K.
+ */
+export function HeadLink({ onClick, testid, palette, title, children }: { onClick: () => void; testid: string; palette?: string; title?: string; children: ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} data-testid={testid} data-palette={palette} title={title}
+      className="inline-flex h-5 flex-none cursor-pointer items-center gap-0.5 rounded px-1 text-[12px] text-muted outline-none transition-colors duration-150 ease-out hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+      {children}
+    </button>
+  )
+}
+
 /** A card still loading; with `error`, the banner says why above it (Flow unreachable: P2-11). */
 export function CardSkeleton({ error }: { error?: string | null }) {
   return (

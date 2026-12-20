@@ -370,9 +370,8 @@ test('a card still planning derives its record: open plan questions are decision
   await tab('behaviour').click()
   await expect(page.getByTestId('intended')).toBeVisible()
   for (const none of ['row-proof', 'evidence-item', 'closing-folds', 'tests-fold']) await expect(page.getByTestId(none), none).toHaveCount(0)
-  // ⋯ Read the plan opens the plan document beside the card.
-  await page.getByRole('button', { name: 'More' }).click()
-  await page.getByTestId('read-plan').click()
+  // The head row's Plan opens the plan document beside the card.
+  await page.getByTestId('head-row').getByTestId('read-plan').click()
   await expect(page.getByTestId('plan-sheet')).toBeVisible()
   await page.keyboard.press('Escape')
 })

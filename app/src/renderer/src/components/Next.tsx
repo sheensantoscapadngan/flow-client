@@ -64,7 +64,7 @@ type Act = NextAct | ReviewAct
  * button shows it until Flow answers). Nothing holds the panel's buttons while other work runs on the card (design.md
  * section 43): what runs is listed under the sentence, each with its own Stop, and what waits its turn with Cancel.
  */
-export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, disabled, extra, onStop, onRetry, compact, fix, start, onRetryStart, onDismissStart, flowLine, card, s, toast }: {
+export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, disabled, extra, onStop, onRetry, compact, fix, also, start, onRetryStart, onDismissStart, flowLine, card, s, toast }: {
   view: Omit<NextView, 'primary' | 'secondary' | 'fix'> & { primary: A | null; secondary: A | null }
   onAct: (a: A) => void
   onNote: (n: NextNote) => void
@@ -80,6 +80,9 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
   compact?: boolean
   /** Fix it with Flow (components/Repair.tsx), first of the buttons on a stop whose cause is Flow's own running. */
   fix?: React.ReactNode
+  /** One more way on that the card offers beside the panel's own buttons, quieter than them: Open the PR now while the
+   * work isn't finished, `title` saying what it passes over (shared/prnow.ts). */
+  also?: { act: A; title: string; testid: string } | null
   /** A click whose run has not shown yet (renderer/src/intent.ts startsOf): its own line, or why it failed, until the progress takes over. */
   start?: { action: string; at: number; late: boolean; error?: string | null } | null
   onRetryStart?: () => void
@@ -96,10 +99,10 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
   // line's own clock).
   const now = useNow(Boolean(start && !start.late))
   const busy = start && (start.late || startingPhase(now - start.at) === 'late') ? null : asked
-  const button = (a: A | null, primary: boolean) =>
+  const button = (a: A | null, primary: boolean, own?: { title: string; testid: string }) =>
     a && (
       <Button key={a.label} variant={primary ? 'default' : 'outline'} size="sm" loading={busy === actKey(a)} disabled={disabled}
-        onClick={() => onAct(a)} data-testid={primary ? 'primary' : a.kind === 'stop' ? 'stop-run' : 'next-secondary'}
+        onClick={() => onAct(a)} data-testid={own?.testid ?? (primary ? 'primary' : a.kind === 'stop' ? 'stop-run' : 'next-secondary')} title={own?.title}
         data-intent={a.kind === 'action' ? startKind(a.action) : a.kind === 'keep' ? 'start.keep-plan' : a.kind === 'stop' ? 'stop' : undefined}
         // ⌘K offers what the page offers (design.md section 22): Check the merge, from wherever it shows.
         data-palette={actKey(a) === 'merge-check' ? a.label : undefined}
@@ -123,8 +126,8 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
                     {n.needs && <span aria-hidden className="size-1.5 flex-none rounded-full bg-needs" />}
                     {n.tab || n.act ? (
                       <button type="button" onClick={() => onNote(n)} data-testid="next-note" data-palette={n.act?.label}
-                        // A note that starts something (Open the PR now) spins from the press while it is the one
-                        // starting; nothing holds it while other work runs.
+                        // A note that starts something spins from the press while it is the one starting; nothing holds
+                        // it while other work runs.
                         data-intent={n.act && (n.act as Act).kind === 'action' ? startKind((n.act as Act & { action: string }).action) : undefined}
                         aria-busy={n.act && busy === actKey(n.act as A) ? true : undefined}
                         className={cn('inline-flex min-w-0 cursor-pointer items-center gap-0.5 rounded-sm text-left outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2 disabled:cursor-default disabled:no-underline',
@@ -147,9 +150,10 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
             )}
           </div>
         </div>
-        {(view.primary || view.secondary || fix) && (
+        {(view.primary || view.secondary || fix || also) && (
           <div className="flex max-w-full flex-none flex-wrap items-center gap-2">
             {fix}
+            {also && button(also.act, false, also)}
             {button(view.secondary, false)}
             {button(view.primary, true)}
           </div>

@@ -15,7 +15,7 @@ import { STATUS_MS, taskStatus } from '../resources'
 import { Banner } from '../ui/feedback'
 import { Changes } from '../components/panels'
 import { PrChip } from '../components/PrChip'
-import { PrComments, PrHeaderLine } from '../components/PrDetails'
+import { PrComments, PrHeaderLine, prSized } from '../components/PrDetails'
 import { Avatar } from '../components/TicketCard'
 import { toPrDetails } from '../../../shared/github'
 import { CommentsPanel, OverviewPanel, usePosting, useTogether } from '../components/review'
@@ -23,7 +23,7 @@ import { FindingChoices, Findings, firstOpen, useFindings } from '../components/
 import { Button } from '../ui/button'
 import { Confirm } from '../ui/confirm'
 import { MoreMenu } from '../ui/menu'
-import { CardSkeleton, TabRow } from '../ui/card-parts'
+import { CardSkeleton, HeadLink, TabRow } from '../ui/card-parts'
 import { Page, PageHeader } from '../ui/page'
 import { CardEnd, cardEnded, cardEndLine, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
 import { useDeleteCard } from '../components/DeleteCard'
@@ -391,8 +391,9 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
         <TryItButton task={name} app={app} status={s} pane={pane} offered={!ended && !notRun} />
         {/* A shell in the card's folder, in a panel below the page and the browser pane (Terminal.tsx). */}
         {!ended && <TerminalButton card={name} kind="review" />}
-        <MoreMenu items={ended ? [] : [{ label: 'View changes', onSelect: () => setChanges('all'), testid: 'view-changes' },
-          { label: 'Add a related PR', onSelect: () => setRelating(true), testid: 'add-related-pr' },
+        {/* ⋯ holds only what is rare or can't be undone (design.md section 24): linking a second PR, ending the card
+            or deleting it. View changes is the head row's. */}
+        <MoreMenu items={ended ? [] : [{ label: 'Add a related PR', onSelect: () => setRelating(true), testid: 'add-related-pr' },
           ...(markDone.item ? [markDone.item] : []), ...(deleting.item ? [deleting.item] : [])]} />
       </PageHeader>
       {stale && <Banner className="mb-3" testid="card-offline">{offlineLine(error, 'review')}</Banner>}
@@ -406,7 +407,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           {multi ? (
             <>
               <RepoChips repos={repos} />
-              <PrDetailsButton onOpen={() => setReadPr(true)} />
+              <PrDetailsButton onOpen={() => setReadPr(true)} palette="Read the PR descriptions" />
             </>
           ) : <PrChip pr={pr} />}
           {!multi && v.pr?.owner && v.pr.repo && <span className="flex-none text-[12px] text-muted">{v.pr.owner}/{v.pr.repo}</span>}
@@ -418,6 +419,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           )}
           {/* Who reviewed it, its labels, and its size, which opens View changes. */}
           {details && <PrHeaderLine d={details} onChanges={ended ? undefined : () => setChanges('all')} />}
+          {/* View changes, when the PR's size (which opens it) isn't on the row. */}
+          {!ended && !(details && prSized(details)) && <HeadLink onClick={() => setChanges('all')} testid="view-changes" palette="View changes">Changes</HeadLink>}
           <MachineLabel name={name} />
           {/* ⌘K's Add a finding, from any tab: the Findings tab, the cursor in its box. */}
           {!ended && (

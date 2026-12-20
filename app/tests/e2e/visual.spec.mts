@@ -123,8 +123,7 @@ for (const theme of ['light', 'dark'] as const) {
       await page.locator('.tabs .tab').filter({ hasText: new RegExp(`^${tab}`) }).click()
       await look(`card-finished-${name}`, theme, 1100)
     }
-    await page.getByTestId('more').click()
-    await page.getByTestId('view-changes').click()
+    await page.getByTestId('head-row').getByTestId('view-changes').or(page.getByTestId('head-row').getByTestId('pr-size')).click()
     await look('card-finished-changes', theme, 1100)
     await page.keyboard.press('Escape')
     await page.getByTestId('nav-build').click()

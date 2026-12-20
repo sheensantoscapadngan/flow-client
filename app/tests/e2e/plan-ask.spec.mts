@@ -60,8 +60,7 @@ async function openCard() {
 }
 
 async function openPrNow() {
-  await page.getByTestId('more').click()
-  await page.getByTestId('menu-pr-now').click()
+  await page.getByTestId('next').getByTestId('pr-now').click()
 }
 
 test.describe('Open it anyway', () => {

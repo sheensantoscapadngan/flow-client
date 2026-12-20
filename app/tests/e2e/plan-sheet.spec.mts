@@ -36,7 +36,6 @@ const handle = () => sheet().getByTestId('sheet-resize')
 const width = async () => (await sheet().boundingBox())!.width
 
 async function openPlan() {
-  await page.getByTestId('more').click()
   await page.getByTestId('read-plan').click()
   await expect(sheet()).toBeVisible()
 }

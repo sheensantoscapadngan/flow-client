@@ -97,7 +97,6 @@ test('planning: answer the open decision, the turn streams, the plan panel shows
   await expect(page.locator('[data-testid=turn][data-state=done]').last()).toBeVisible({ timeout: 15000 })
   await page.screenshot({ path: join(shots, '5-conversation.png') })
   await expect(page.getByTestId('primary')).toContainText('Approve plan', { timeout: 5000 })
-  await page.getByTestId('more').click()
   await page.getByTestId('read-plan').click()
   await expect(page.getByTestId('plan-review')).toContainText('Misses the empty list')
   // A settled question is a decision: it lives in Decisions, and the plan links there.

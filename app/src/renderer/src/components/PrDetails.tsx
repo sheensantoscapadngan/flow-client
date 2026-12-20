@@ -75,6 +75,9 @@ function Label({ name, color }: { name: string; color: string | null }) {
   )
 }
 
+/** Whether GitHub gave the PR's size, which the head row shows (and which opens View changes). */
+export const prSized = (d: PrDetails): boolean => d.additions != null && d.deletions != null
+
 /**
  * The PR's line in a card's head row, after its chip (which already shows state, CI and conflicts): who reviewed it,
  * named in words with the decision in their tooltip; its labels; and its size, which opens View changes (`onChanges`)
@@ -83,7 +86,7 @@ function Label({ name, color }: { name: string; color: string | null }) {
 export function PrHeaderLine({ d, onChanges }: { d: PrDetails; onChanges?: () => void }) {
   const people = d.reviews.filter((r) => !r.bot)
   const who = [people.map((r) => r.login).join(', '), (decisionWords(d.reviewDecision) ?? '').toLowerCase()].filter(Boolean).join(' · ')
-  const size = d.additions != null && d.deletions != null
+  const size = prSized(d)
   if (!people.length && !d.labels.length && !size) return null
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1" data-testid="pr-line">
@@ -96,7 +99,7 @@ export function PrHeaderLine({ d, onChanges }: { d: PrDetails; onChanges?: () =>
       )}
       {d.labels.map((l) => <Label key={l.name} name={l.name} color={l.color} />)}
       {size && (onChanges ? (
-        <button type="button" onClick={onChanges} title="View changes" data-testid="pr-size"
+        <button type="button" onClick={onChanges} title="View changes" data-testid="pr-size" data-palette="View changes"
           className="inline-flex h-5 cursor-pointer items-center gap-1.5 rounded px-1 text-[12px] text-muted outline-none transition-colors duration-150 ease-out hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
           <Size d={d} />
         </button>
