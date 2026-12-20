@@ -12,6 +12,7 @@ import { CornerDownLeft, Play, Square, SquareTerminal } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { claudeDriving, SOFTWARE_KINDS, toggleDot, type AppState, type PaneLayout, type SoftwareKind } from '../../../shared/browser'
 import { paneControl, startsOnTry, toTryLine, TRY_TITLE, tryButton, trySuggestions, type TryAsk } from '../../../shared/tryit'
+import { queuedCommandLine } from '../../../shared/waiting'
 import type { TaskStatus } from '../../../shared/types'
 import { plainError } from '../../../shared/errors'
 import { flow } from '../api'
@@ -109,13 +110,20 @@ interface Run {
   error: string | null
 }
 
+/** A command typed while another runs: it runs next, in order (never refused: the box stays open). */
+interface Queued {
+  id: number
+  command: string
+}
+
 interface Store {
   runs: Run[]
   running: boolean
+  queue: Queued[]
   log: Run | null
   logRunning: boolean
   listeners: Set<() => void>
-  snap: { runs: Run[]; running: boolean; log: Run | null; logRunning: boolean }
+  snap: { runs: Run[]; running: boolean; queue: Queued[]; log: Run | null; logRunning: boolean }
 }
 
 // What was run stays when the pane closes or the page changes, as a terminal's scrollback does.
@@ -126,14 +134,14 @@ const MAX_LINES = 2000
 function storeOf(task: string): Store {
   let s = stores.get(task)
   if (!s) {
-    s = { runs: [], running: false, log: null, logRunning: false, listeners: new Set(), snap: { runs: [], running: false, log: null, logRunning: false } }
+    s = { runs: [], running: false, queue: [], log: null, logRunning: false, listeners: new Set(), snap: { runs: [], running: false, queue: [], log: null, logRunning: false } }
     stores.set(task, s)
   }
   return s
 }
 
 function emit(s: Store) {
-  s.snap = { runs: s.runs, running: s.running, log: s.log, logRunning: s.logRunning }
+  s.snap = { runs: s.runs, running: s.running, queue: s.queue, log: s.log, logRunning: s.logRunning }
   for (const l of s.listeners) l()
 }
 
@@ -142,11 +150,24 @@ function useStore(task: string) {
   return useSyncExternalStore((cb) => (s.listeners.add(cb), () => s.listeners.delete(cb)), () => s.snap)
 }
 
-/** Runs a command, or follows the log, streaming its lines into the card's store. */
+/** Takes back a command waiting to run. */
+function unqueue(task: string, id: number) {
+  const s = storeOf(task)
+  s.queue = s.queue.filter((q) => q.id !== id)
+  emit(s)
+}
+
+/** Runs a command, or follows the log, streaming its lines into the card's store. A command asked for while another
+ * runs waits its turn, shown under the output with Cancel, and runs when that one ends. */
 async function run(task: string, ask: TryAsk) {
   const s = storeOf(task)
   const log = 'log' in ask
-  if (log ? s.logRunning : s.running) return
+  if (log && s.logRunning) return
+  if (!log && s.running) {
+    s.queue = [...s.queue, { id: runIds++, command: ask.command }]
+    emit(s)
+    return
+  }
   const r: Run = { id: runIds++, command: log ? 'flow stack logs --follow' : ask.command, lines: [], code: null, stopped: false, error: null }
   const update = (patch: Partial<Run>) => {
     const next = { ...(log ? s.log! : s.runs.find((x) => x.id === r.id)!), ...patch }
@@ -182,6 +203,11 @@ async function run(task: string, ask: TryAsk) {
   else s.running = false
   if (!res.ok) update({ error: res.error ? plainError(res.error) : 'Flow did not answer.' })
   else emit(s)
+  const next = log ? undefined : s.queue[0]
+  if (next) {
+    s.queue = s.queue.slice(1)
+    void run(task, { command: next.command })
+  }
 }
 
 // ------------------------------------------------------------------------------------------------ the pane
@@ -284,7 +310,7 @@ function Terminal({ task, suggestions, hint, placeholder = 'Type a command', sen
   const history = snap.runs.map((r) => r.command)
   const go = (cmd: string) => {
     const c = cmd.trim()
-    if (!c || snap.running) return
+    if (!c) return
     setInput('')
     setBack(null)
     void run(task, { command: send ? send(c) : c })
@@ -296,6 +322,17 @@ function Terminal({ task, suggestions, hint, placeholder = 'Type a command', sen
         {!snap.runs.length && <p className="m-0 font-sans text-[12px] text-muted">{hint}</p>}
         <div className="flex flex-col gap-2">{snap.runs.map((r) => <RunBlock key={r.id} r={r} />)}</div>
       </div>
+      {snap.queue.length > 0 && (
+        <div className="flex flex-none flex-col gap-1 border-t border-border px-3 pt-2 text-[12px]" role="status" data-testid="try-queued">
+          <span className="text-muted">{queuedCommandLine(snap.queue.length)}</span>
+          {snap.queue.map((q) => (
+            <span key={q.id} className="flex min-w-0 items-center gap-2" data-testid="try-queued-item">
+              <span className="min-w-0 truncate font-mono text-text"><span className="text-muted select-none">$ </span>{q.command}</span>
+              <Button variant="link" size="sm" className="h-auto p-0 text-[12px] text-muted" onClick={() => unqueue(task, q.id)} data-testid="try-queued-cancel">Cancel</Button>
+            </span>
+          ))}
+        </div>
+      )}
       {!snap.running && suggestions.length > 0 && (
         <div className="flex flex-none flex-wrap gap-1.5 border-t border-border px-3 pt-2" data-testid="try-suggestions">
           {suggestions.map((c) => (
@@ -305,8 +342,9 @@ function Terminal({ task, suggestions, hint, placeholder = 'Type a command', sen
       )}
       <form className="flex flex-none items-center gap-2 px-3 py-2" onSubmit={(e) => (e.preventDefault(), go(input))}>
         <span className="font-mono text-[12px] text-muted select-none" aria-hidden>$</span>
-        <input ref={box} value={input} onChange={(e) => setInput(e.target.value)} placeholder={snap.running ? 'Running…' : placeholder}
-          aria-label={placeholder} disabled={snap.running} spellCheck={false} autoCapitalize="off" autoCorrect="off"
+        {/* Never refused while a command runs: what is typed runs next (try-queued). */}
+        <input ref={box} value={input} onChange={(e) => setInput(e.target.value)} placeholder={snap.running ? 'Type the next command: it runs when this one ends' : placeholder}
+          aria-label={placeholder} spellCheck={false} autoCapitalize="off" autoCorrect="off"
           onKeyDown={(e) => {
             // ↑ and ↓ go through what was run, as in a shell.
             if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
@@ -320,7 +358,8 @@ function Terminal({ task, suggestions, hint, placeholder = 'Type a command', sen
           className="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-text outline-none placeholder:text-faint disabled:opacity-60"
           data-testid="try-input" />
         {snap.running ? (
-          <Button variant="outline" size="sm" loading={stopping} onClick={() => !stopping && stop()} data-testid="try-stop" data-intent="try.stop"><Square />{stopping ? 'Stopping…' : 'Stop'}</Button>
+          // Not the form's submit: Enter in the box queues the next command, never stops this one.
+          <Button type="button" variant="outline" size="sm" loading={stopping} onClick={() => !stopping && stop()} data-testid="try-stop" data-intent="try.stop"><Square />{stopping ? 'Stopping…' : 'Stop'}</Button>
         ) : (
           <Button variant="ghost" size="sm" type="submit" disabled={!input.trim()} aria-label="Run" data-testid="try-run-button"><CornerDownLeft />Run</Button>
         )}

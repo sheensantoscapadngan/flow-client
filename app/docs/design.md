@@ -6013,7 +6013,8 @@ leaks an engine name.
 - **Gone**: every "already running", "once it ends" and busy 409 refusal (R1–R28 of the owner design); the show-it
   queue files and `started_test`; `CHAT_BUSY`, `REPAIR_WAIT_S`, the stack-setup and PR-now bounded waits; `card_busy`,
   `lock_holder`, `acquire_lock`. A run of the person's own terminal (Try) still answers 409 while their previous
-  command there runs: that is one terminal, not the card.
+  command there runs: that is one terminal, not the card. The app never sends it then: a command typed while one runs
+  waits its turn (below).
 - **Also gone: the last blocks that were not about being busy** (0.4.3, approved by the person). While the plan is
   open to change, discussing and the test pass just work on the code built, and finishing and opening the PR ask once
   instead of refusing (`ask.plan_unapproved`, Open it anyway or Approve the plan first; section 25). An update from
@@ -6024,10 +6025,33 @@ leaks an engine name.
   stay read-only: they are records, not closed chats. Reasons whose code starts `ask.` say what to ask the person
   first; the terminal prints both ways on.
 
+**No button is disabled because other work runs (2026-12-21).** A click is taken at once and waits only for what
+really conflicts with it, said in visible words where it was clicked, with Cancel (a disabled button shows no
+tooltip, so a reason is never only a hover title). A card's requests wait through their intent (`savedLine`); the
+clicks that wait on the app's own reads and runs say so the same way (shared/waiting.ts):
+- **Repair and Fix it with Flow.** Try again clicked while Flow answers goes when the reply ends; Undo stops the reply
+  first (undoing throws its work away), then puts the settings back. Done already waited for the reply the same way.
+- **Merge** clicked while GitHub is asked whether it can merge says "Merging as soon as GitHub says it can." It merges
+  once the check says it can, or says plainly why not ("Not merged: it can't merge yet. It is waiting for an
+  approval."). Mark done needs nothing from that check and goes at once.
+- **Delete card** says what it is checking ("Checking what deleting removes: work not committed or not pushed, and
+  what Flow runs on it…"); a click then waits for the answer, and shows the second confirm first when work would be
+  lost. Only a Flow too old to delete cards leaves the button off, and the confirm says so.
+- **A drafted comment's Post** stays a press while its own post goes up (a spinner, "Posting…"): a second press joins
+  that post, nothing is sent twice. Why a Post can't go (the review moved on, the comment is being drafted again) is
+  said under it.
+- **Try it's terminal** takes typing while a command runs: Enter queues the next command, listed under the output
+  ("Then, when this one ends:") with Cancel, and it runs when the running one ends.
+- **Post replies on a fix not made yet** waits for that fix in the demo data too, as the card's owner does
+  (fixtures-address.ts: saved with `wait.fixes`, posted once the fix is made).
+Real preconditions the person must fix (gh not signed in, a Flow too old) may still leave a button off, always with
+visible words that say what to do.
+
 App tests: `app/tests/unit/intent.test.ts`, `resource.test.ts`, `outbox.test.ts`, `reasons.test.ts`,
-`intents-inventory.test.ts`, `needs.test.ts`, `push.test.ts`; e2e `instant`, `tabs-speed`, `open-speed`, `push` and
-`no-refusal` (on busy demo cards: nothing anywhere says Flow is busy, that something already runs, or to wait until
-it ends; what needs the app is saved with what it waits for and Cancel).
+`click-waits.test.ts`, `intents-inventory.test.ts`, `needs.test.ts`, `push.test.ts`; e2e `instant`, `tabs-speed`,
+`open-speed`, `push` and `no-refusal` (on busy demo cards: nothing anywhere says Flow is busy, that something already
+runs, or to wait until it ends; what needs the app is saved with what it waits for and Cancel); the waits above in
+`fix-with-flow`, `done`, `delete-card`, `review`, `tryit` and `reviewers`.
 
 Tests: `tests/norefuse_test.py` (matrix: what runs together and what waits, from the resources; guard: no way left
 to refuse for being busy, nor the three blocks above; proof: the real engine with stand-in agents: a test pass beside a review's write-up, a

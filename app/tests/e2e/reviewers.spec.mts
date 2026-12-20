@@ -234,6 +234,48 @@ test.describe('a push back the code disagrees with', () => {
   })
 })
 
+// A Post clicked while the fix its replies describe is still being made is taken at once: it waits for that fix, says
+// so where it was clicked with Cancel, and posts once the fix is made, as the card's owner does (lib/flowintent.py
+// post.replies, wait.fixes). The demo holds the fix a few seconds (`__flowNet`, fixtures-net.ts) to see it wait.
+test.describe('a post clicked before its fix is made', () => {
+  test.beforeAll(() => launch('1'))
+  test.afterAll(close)
+
+  test('waits for the fix, with Cancel, then posts', async () => {
+    await openReviewers()
+    await app.evaluate(() => {
+      const g = globalThis as { __flowNet?: Record<string, { delay?: number }> }
+      g.__flowNet = { ...g.__flowNet, fix: { delay: 6000 } }
+    })
+    await thread().focus()
+    await page.keyboard.press('f')
+    await expect(row('fixing')).toHaveCount(1)
+    const post = async () => {
+      await row('fixing').getByTestId('comment-post').click()
+      await page.getByTestId('post-sheet').getByTestId('post-ok').click()
+    }
+    await post()
+    const waiting = page.getByTestId('post-waiting')
+    await expect(waiting).toContainText('Making the 2 fixes first, then posting.')
+    await expect(page.getByTestId('reviewers-error')).toHaveCount(0)
+    // Cancel takes the click back: nothing goes up, and the fix goes on.
+    await waiting.getByTestId('post-waiting-cancel').click()
+    await expect(waiting).toHaveCount(0)
+    await expect(row('fixing')).toHaveCount(1)
+    // Clicked again, it waits again, then posts once the fix is made.
+    await post()
+    await expect(waiting).toContainText('Making the 2 fixes first, then posting.')
+    await expect.poll(posts, { timeout: 20_000 }).toHaveLength(1)
+    const p = await posts()
+    expect(p[0].push).toBe(true)
+    expect(p[0].replies.map((r) => r.key).sort()).toEqual(['PRRT_kwDOa9101-59101', 'PRRT_kwDOa9102-59102'])
+    expect(await fixes()).toHaveLength(1)
+    await expect(waiting).toHaveCount(0, { timeout: 10_000 })
+    await expect(page.getByTestId('reviewers-error')).toHaveCount(0)
+    await expect(row('fixed').first().getByTestId('comment-reply')).toHaveText("Posted: “Done. The CSV export now writes dates in the viewer's timezone, the same as the page.”", { timeout: 10_000 })
+  })
+})
+
 test.describe('signed out of GitHub', () => {
   test.beforeAll(() => launch('signed-out'))
   test.afterAll(close)

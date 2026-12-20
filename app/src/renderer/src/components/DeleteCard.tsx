@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { deleteWords, progressOf, type DeleteCheck } from '../../../shared/done'
 import type { StreamLine } from '../../../shared/types'
 import { plainError } from '../../../shared/errors'
+import { DELETE_CHECKING, DELETE_WAIT, deleteAfterCheck } from '../../../shared/waiting'
 import { flow } from '../api'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -78,6 +79,23 @@ export function DeleteDialog({ name, kind, onClose, onDeleted, toast }: {
     toast(kind === 'review' ? 'Review deleted.' : 'Card deleted.', 'info')
     onDeleted()
   }
+  // Delete clicked while Flow checks what deleting would lose: taken at once, it deletes once the check answers, or
+  // shows the second confirm first when work would be lost (shared/waiting.ts).
+  const [waiting, setWaiting] = useState(false)
+  const answered = check !== undefined || Boolean(askError)
+  useEffect(() => {
+    if (!waiting || !answered) return
+    setWaiting(false)
+    const after = askError ? 'none' : deleteAfterCheck(check)
+    if (after === 'confirm') setLosing(true)
+    else if (after === 'delete') void go(false)
+  }, [waiting, answered]) // eslint-disable-line react-hooks/exhaustive-deps
+  const click = () => {
+    if (run || waiting) return
+    if (!answered) return setWaiting(true)
+    if (check?.pending && !losing) return setLosing(true)
+    void go(losing)
+  }
   const words = check ? deleteWords(check) : null
   const what = kind === 'review' ? 'review' : 'card'
   const title = losing ? 'Delete work not pushed?' : `Delete this ${what}?`
@@ -89,7 +107,7 @@ export function DeleteDialog({ name, kind, onClose, onDeleted, toast }: {
           {askError ? (
             <p className="m-0 text-failed" data-testid="delete-error">Flow couldn’t say what deleting removes: {askError}</p>
           ) : check === undefined ? (
-            <p className="m-0">Checking what it removes…</p>
+            <p className="m-0" data-testid="delete-checking">{DELETE_CHECKING}</p>
           ) : check === null ? (
             <p className="m-0" data-testid="delete-unsupported">The Flow this {what} runs on can’t delete {what}s yet. Update Flow there first.</p>
           ) : losing ? (
@@ -115,14 +133,23 @@ export function DeleteDialog({ name, kind, onClose, onDeleted, toast }: {
               </span>
             </div>
           )}
+          {waiting && (
+            <p className="m-0 flex flex-wrap items-center gap-x-2" role="status" data-testid="delete-waiting">
+              <span className="text-text">{DELETE_WAIT}</span>
+              <Button variant="link" size="sm" className="h-auto p-0 text-[13px]" onClick={() => setWaiting(false)} data-testid="delete-waiting-cancel">Cancel</Button>
+            </p>
+          )}
           {error && <p className="m-0 text-failed" data-testid="delete-failed">{error}</p>}
         </div>
         <div className="flex justify-end gap-2">
           {/* It can't be undone: Cancel has the focus, so Enter never deletes by accident. */}
           <Button variant="ghost" autoFocus onClick={onClose} disabled={Boolean(run)} data-testid="delete-cancel">{error ? 'Close' : 'Cancel'}</Button>
           {/* With work not pushed, the first button only leads to the second confirm; Delete anyway then deletes it. */}
-          <Button variant="default" loading={Boolean(run)} disabled={!check} title={check ? undefined : 'Flow is checking what deleting it would lose first'} data-testid="delete-ok" data-intent="delete"
-            onClick={() => (run ? undefined : check?.pending && !losing ? setLosing(true) : void go(losing))}>
+          {/* Never refused while Flow checks: the click waits for the answer (above). Only a Flow that can't delete
+              cards leaves nothing to do, and the confirm says so. With no answer, a click deletes as `flow delete`
+              does: it still refuses to lose work not pushed without Delete anyway. */}
+          <Button variant="default" loading={Boolean(run)} disabled={check === null} data-testid="delete-ok" data-intent="delete"
+            data-phase={waiting ? 'saved' : undefined} onClick={click}>
             {losing ? 'Delete anyway' : check?.pending ? 'Delete…' : `Delete ${what}`}
           </Button>
         </div>

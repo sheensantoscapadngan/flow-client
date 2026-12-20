@@ -9,13 +9,14 @@
 // the agent says it is fixed, Try again runs the stop's own retry and closes the panel; Done, or closing, leaves the
 // card at its stop. The conversation pieces here (the panel, RepairEnd) take what they are about as props, so another
 // entry (a general help chat) can open the same assistant.
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { chatBusy, toChat } from '../../../shared/chat'
 import { repairStage, repairTask } from '../../../shared/machines'
 import type { FixWithFlow } from '../../../shared/stages'
+import { repairWaitLine } from '../../../shared/waiting'
 import { flow } from '../api'
 import { Button } from '../ui/button'
-import { finishSession, resetSession, sendTurn, sessionLines, useChatSession } from './Chat'
+import { finishSession, resetSession, sendTurn, sessionLines, stopTurn, useChatSession } from './Chat'
 import { InlineAsk, useInlineAsk } from './InlineAsk'
 import { useCardEngine } from './Machines'
 
@@ -129,16 +130,43 @@ function FixWithFlowOffered<A>({ task, fix, says, onTryAgain, disabled }: FixWit
 
 /**
  * Above the box: that the settings were backed up, Undo, and Done; on a card (`card`), Try again once the agent says
- * the stop is fixed.
+ * the stop is fixed. None is ever refused while Flow answers (shared/waiting.ts): Done and Try again go when the reply
+ * ends, and Undo stops the reply first (undoing throws its work away); each says so here, with Cancel.
  */
 function RepairEnd({ task, onEnded, card }: { task: string; onEnded: () => void; card?: { tryAgain: (() => void) | null } }) {
   const snap = useChatSession(task, 'repair')
   const stage = repairStage(snap.lines)
   const [undo, setUndo] = useState<{ busy: boolean; done: boolean; error: string | null }>({ busy: false, done: false, error: null })
-  const busy = snap.running || snap.finishing || chatBusy(toChat(snap.lines))
+  // A click taken while Flow answers or Done's checks run: it goes once they end.
+  const [waiting, setWaiting] = useState<'undo' | 'try' | null>(null)
+  const replying = snap.running || chatBusy(toChat(snap.lines))
+  const busy = replying || snap.finishing
+  const runUndo = async () => {
+    setUndo({ busy: true, done: false, error: null })
+    const r = await flow().repairUndo(task)
+    setUndo({ busy: false, done: r.ok, error: r.ok ? null : r.error ?? 'it did not finish' })
+    if (r.ok) onEnded()
+  }
+  useEffect(() => {
+    if (!waiting || busy) return
+    setWaiting(null)
+    if (waiting === 'undo') void runUndo()
+    else card?.tryAgain?.()
+  }, [waiting, busy]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!stage.started) return null
   const undone = undo.done || stage.undone
   const tryAgain = card?.tryAgain && stage.fixed && !stage.ended ? card.tryAgain : null
+  const clickUndo = () => {
+    if (undo.busy || waiting === 'undo') return
+    if (!busy) return void runUndo()
+    setWaiting('undo')
+    if (snap.running) void stopTurn(task, 'repair')
+  }
+  const clickTry = () => {
+    if (!tryAgain || waiting === 'try') return
+    if (!busy) return tryAgain()
+    setWaiting('try')
+  }
   const line = undo.error ? `Couldn't undo: ${undo.error}`
     : undone ? (card ? "Flow's settings are back as they were before this conversation." : 'Your settings are back as they were before this repair.')
       : stage.ended ? (card ? 'Ended. The card stays where it stopped. Say what is still wrong to start again.' : 'Checked again. Say what is still wrong to start another repair.')
@@ -146,15 +174,17 @@ function RepairEnd({ task, onEnded, card }: { task: string; onEnded: () => void;
           : stage.backup ? (card ? "Flow's settings were backed up first." : 'Your settings were backed up first.') : ''
   return (
     <div className="flex min-h-8 items-center gap-2 pl-3.5" data-testid="repair-end">
-      <span className={undo.error ? 'min-w-0 flex-1 text-[12px] text-failed' : 'min-w-0 flex-1 text-[12px] text-muted'} data-testid="repair-line">{line}</span>
+      {waiting ? (
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 text-[12px] text-muted" role="status" data-testid="repair-waiting" data-waiting={waiting}>
+          <span className="min-w-0">{repairWaitLine(waiting, replying ? 'reply' : 'checks')}</span>
+          <Button variant="link" size="sm" className="h-auto p-0 text-[12px]" onClick={() => setWaiting(null)} data-testid="repair-waiting-cancel">Cancel</Button>
+        </span>
+      ) : (
+        <span className={undo.error ? 'min-w-0 flex-1 text-[12px] text-failed' : 'min-w-0 flex-1 text-[12px] text-muted'} data-testid="repair-line">{line}</span>
+      )}
       {stage.backup && !undone && (
-        <Button variant="ghost" size="sm" loading={undo.busy} disabled={busy} data-testid="repair-undo" title="Put the settings back as they were before this repair"
-          onClick={async () => {
-            setUndo({ busy: true, done: false, error: null })
-            const r = await flow().repairUndo(task)
-            setUndo({ busy: false, done: r.ok, error: r.ok ? null : r.error ?? 'it did not finish' })
-            if (r.ok) onEnded()
-          }}>
+        <Button variant="ghost" size="sm" loading={undo.busy} data-testid="repair-undo" data-phase={waiting === 'undo' ? 'saved' : undefined}
+          title="Put the settings back as they were before this repair" onClick={clickUndo}>
           Undo
         </Button>
       )}
@@ -167,7 +197,7 @@ function RepairEnd({ task, onEnded, card }: { task: string; onEnded: () => void;
         </Button>
       )}
       {tryAgain && (
-        <Button size="sm" disabled={busy} data-testid="repair-try-again" title="Run the step that stopped again" onClick={tryAgain}>
+        <Button size="sm" data-testid="repair-try-again" data-phase={waiting === 'try' ? 'saved' : undefined} title="Run the step that stopped again" onClick={clickTry}>
           Try again
         </Button>
       )}

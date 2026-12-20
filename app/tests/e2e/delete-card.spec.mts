@@ -82,9 +82,37 @@ test('a change still planning: Delete card… in ⋯, a confirm saying what goes
   // Cancel leaves it as it was.
   await dialog().getByTestId('delete-cancel').click()
   await expect(dialog()).toHaveCount(0)
+  // Delete is never refused while Flow checks what deleting removes (design.md section 43): the check is said in
+  // words, and a click waits for it, with Cancel. The demo holds the check a moment (`__flowNet`).
+  type Net = { __flowNet?: Record<string, { delay?: number } | undefined> }
+  const holdCheck = (ms: number) => app.evaluate((_e, d) => {
+    const g = globalThis as Net
+    g.__flowNet = { ...g.__flowNet, deleteCheck: { delay: d } }
+  }, ms)
+  const freeCheck = () => app.evaluate(() => {
+    delete (globalThis as Net).__flowNet!.deleteCheck
+  })
+  await holdCheck(2500)
+  await askToDelete()
+  await expect(dialog().getByTestId('delete-checking')).toHaveText('Checking what deleting removes: work not committed or not pushed, and what Flow runs on it…')
+  await expect(dialog().getByTestId('delete-ok')).toBeEnabled()
+  await dialog().getByTestId('delete-ok').click()
+  await expect(dialog().getByTestId('delete-waiting')).toContainText('Deleting as soon as Flow has checked what it would lose.')
+  await dialog().getByTestId('delete-waiting').getByTestId('delete-waiting-cancel').click()
+  await expect(dialog().getByTestId('delete-waiting')).toHaveCount(0)
+  await freeCheck()
+  // The check answers; the click was taken back, so nothing is deleted until Delete is clicked again.
+  await expect(dialog().getByTestId('delete-goes')).toBeVisible({ timeout: 10_000 })
+  await expect(dialog().getByTestId('delete-progress')).toHaveCount(0)
+  await dialog().getByTestId('delete-cancel').click()
+  await expect(dialog()).toHaveCount(0)
+  // Clicked during the check and left, it deletes once the check says nothing would be lost.
+  await holdCheck(1500)
   await askToDelete()
   await dialog().getByTestId('delete-ok').click()
-  await expect(dialog().getByTestId('delete-progress')).toBeVisible()
+  await expect(dialog().getByTestId('delete-waiting')).toBeVisible()
+  await freeCheck()
+  await expect(dialog().getByTestId('delete-progress')).toBeVisible({ timeout: 10_000 })
   // Gone: back on the board, which no longer has it.
   await expect(dialog()).toHaveCount(0, { timeout: 15_000 })
   await expect(page.getByTestId('toast')).toContainText('Card deleted.')
@@ -97,6 +125,21 @@ test('work not pushed asks again, saying what is lost; Delete anyway deletes it'
   const title = 'Rate limit the login endpoint'
   await open('build', title)
   await expect(page.getByTestId('toast')).toHaveCount(0, { timeout: 15_000 })
+  // Clicked during the check, with work that would be lost: the click waits, then asks first, never deleting it.
+  type Net = { __flowNet?: Record<string, { delay?: number } | undefined> }
+  await app.evaluate(() => {
+    const g = globalThis as Net
+    g.__flowNet = { ...g.__flowNet, deleteCheck: { delay: 1500 } }
+  })
+  await askToDelete()
+  await dialog().getByTestId('delete-ok').click()
+  await expect(dialog().getByTestId('delete-waiting')).toBeVisible()
+  await app.evaluate(() => {
+    delete (globalThis as Net).__flowNet!.deleteCheck
+  })
+  await expect(dialog()).toHaveAttribute('data-step', 'lost', { timeout: 10_000 })
+  await dialog().getByTestId('delete-cancel').click()
+  await expect(dialog()).toHaveCount(0)
   await askToDelete()
   // It is being built: deleting stops the run first.
   await expect(dialog().getByTestId('delete-running')).toHaveText('Flow is working on it (flow run); deleting stops that first.')

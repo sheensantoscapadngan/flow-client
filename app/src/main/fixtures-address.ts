@@ -10,6 +10,8 @@
 // whose proposal is that decision (design.md "Answered once"). Posting records each call on
 // `globalThis.__flowAddressPosts`, which the e2e spec reads: the stand-in of GitHub.
 import { toAddress, toPosted, type AddressDecision, type AddressView } from '../shared/address'
+import type { CardIntent, IntentAnswer, IntentBody, Waits } from '../shared/intent'
+import type { TaskStatus } from '../shared/types'
 
 const CARD = 'report-timezones'
 const PR = 'https://github.com/acme/app/pull/42'
@@ -111,6 +113,9 @@ export class DemoAddress {
   private pushed = false
   /** Fixes an earlier Flow made by itself ("made"), waiting on you to keep or take out; their replies as it drafted them. */
   private made = new Map<string, string>(this.mode === 'made' ? MADE.map((k) => [k, this.threads.find((t) => t.key === k)!.proposal.reply]) : [])
+  /** A Post clicked while a fix its replies describe is not made yet, as the card's owner keeps it (lib/flowintent.py
+   *  post.replies, wait.fixes): saved until each is made, then posted; listed failed when the post fails. */
+  private saved: CardIntent | null = null
   constructor(private speed: number) {}
 
   private get rounds() {
@@ -182,7 +187,68 @@ export class DemoAddress {
     this.made.delete(key)
     this.decisions.set(key, { decision: body.action, note: body.note ?? 'decided in the app', reply: body.action === 'skip' ? '' : body.reply!.trim(),
       status: body.action === 'fix' ? (body.applied ? 'applied' : 'decided') : body.push_back ? 'pushed_back' : 'decided' })
+    // The last fix a waiting Post needs is made: it goes now.
+    this.release()
     return this.view()
+  }
+
+  /** The fixes these replies describe that are not made yet. */
+  private unmade(replies: { key: string }[]) {
+    return replies.filter((r) => this.decisions.get(r.key)?.decision === 'fix' && this.decisions.get(r.key)?.status !== 'applied').length
+  }
+
+  /** Post replies as the card's owner takes it: saved while a fix its replies describe is not made yet (the click makes
+   *  it first), a second Post joining the one that waits (the later reply winning, by thread); null when nothing holds
+   *  it: it posts at once, by its call (main/intents.ts). */
+  intent(name: string, body: IntentBody): IntentAnswer | null {
+    if (!this.has(name) || body.kind !== 'post.replies') return null
+    const replies = (body.args.replies ?? []) as { key: string; text: string }[]
+    const waiting = this.saved?.state === 'saved' ? this.saved : null
+    const all = waiting ? [...new Map([...(waiting.args!.replies as typeof replies), ...replies].map((r) => [r.key, r])).values()] : replies
+    const n = this.unmade(all)
+    if (!n) return null
+    const waits: Waits = { res: 'fixes', behind: null, what: null, n }
+    if (waiting) {
+      waiting.args = { replies: all, push: Boolean(waiting.args!.push) || Boolean(body.args.push) }
+      waiting.waits = waits
+      return { id: waiting.id, state: 'saved', waits, merged: true }
+    }
+    this.saved = { id: body.id, kind: body.kind, args: { ...body.args, replies }, by: 'you', from: 'app', created: new Date().toISOString(), state: 'saved', waits }
+    return { id: body.id, state: 'saved', waits }
+  }
+
+  /** Takes back the waiting Post; null for any other request. */
+  cancel(name: string, id: string): IntentAnswer | null {
+    if (!this.has(name) || this.saved?.id !== id) return null
+    const was = this.saved.state
+    if (was === 'saved' || was === 'failed') this.saved = null
+    return { id, state: was === 'saved' ? 'cancelled' : 'done' }
+  }
+
+  /** The waiting Post goes once nothing it describes is left to make: listed running, then gone once up. */
+  private release() {
+    const i = this.saved
+    const replies = (i?.args?.replies ?? []) as { key: string; text: string }[]
+    if (!i || i.state !== 'saved' || this.unmade(replies)) return
+    i.state = 'running'
+    i.waits = null
+    i.entry = `r-${i.id}`
+    void this.post(replies, Boolean(i.args?.push)).then(() => {
+      if (this.saved === i) this.saved = null
+    }, (e: unknown) => {
+      i.state = 'failed'
+      i.entry = null
+      i.reason = { code: 'failed.engine', fields: { error: String((e as Error)?.message ?? e) } }
+    })
+  }
+
+  /** The card's status with the waiting Post as its owner lists it: the request, and its work while it posts. */
+  over(name: string, s: TaskStatus): TaskStatus {
+    const i = this.saved
+    if (!this.has(name) || !i) return s
+    const entries = i.state === 'running'
+      ? [...(s.entries ?? []), { id: i.entry!, intent: i.id, by: 'you', what: { code: 'running.post' }, where: { kind: 'service' as const } }] : s.entries
+    return { ...s, ...(entries ? { entries } : {}), intents: [...(s.intents ?? []).filter((x) => x.id !== i.id), { ...i }] }
   }
 
   /** The stand-in of a push back: the reply in the person's words, and their reason checked against the code. It holds
@@ -213,7 +279,9 @@ export class DemoAddress {
 
   async post(replies: { key: string; text: string }[], push: boolean) {
     const v = this.view()
-    if (v.held) throw new Error(`Not posting: ${v.held}.`)
+    // As bin/flow post_wait: only a fix these replies describe holds them (a Post clicked before is saved, above).
+    const unmade = this.unmade(replies)
+    if (unmade) throw new Error(`Not posting: waiting for ${unmade === 1 ? 'the fix' : `${unmade} fixes`} to be made.`)
     if (push && v.push?.needs.length) throw new Error(`Not posting: ${v.push.needs.map((n) => `${n.problem} Run: ${n.fix}`).join(' ')}`)
     for (const r of replies) {
       const d = this.decisions.get(r.key)

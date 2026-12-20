@@ -443,10 +443,15 @@ test('comments: edit a draft, then post each one by itself, at once', async () =
     const g = globalThis as unknown as G
     g.__flowPostGate = new Promise<void>((done) => (g.__flowPostOpen = done))
   })
+  const sent = await app.evaluate(() => ((globalThis as unknown as G).__flowCommentPosts ?? []).length)
   await drafts.first().getByTestId('draft-post').click()
   await expect(drafts.first().getByTestId('draft-post')).toHaveAttribute('aria-busy', 'true')
   await expect(drafts.nth(1).getByTestId('draft-post')).toBeEnabled()
   await page.screenshot({ path: join(shots, 'r7-comments.png') })
+  // Its own Post is never a dead button while it goes up: a second press joins that post, nothing is sent twice.
+  await expect(drafts.first().getByTestId('draft-post')).toBeEnabled()
+  await drafts.first().getByTestId('draft-post').click()
+  await expect(drafts.first().getByTestId('draft-post')).toHaveText('Posting…')
   await app.evaluate(() => {
     const g = globalThis as unknown as G
     g.__flowPostGate = undefined
@@ -455,6 +460,7 @@ test('comments: edit a draft, then post each one by itself, at once', async () =
   // Once up it says Posted, with its link on GitHub, where it was.
   await expect(drafts.first().getByTestId('draft-posted')).toContainText('Posted')
   await expect(drafts.first()).toHaveAttribute('data-posted', 'true')
+  expect(await app.evaluate(() => ((globalThis as unknown as G).__flowCommentPosts ?? []).length)).toBe(sent + 1)
   expect(await drafts.first().textContent()).toContain('Could it return 0 when')
   await drafts.first().getByTestId('draft-posted-link').click()
   expect((await opened()).at(-1)).toBe('https://github.com/acme/app/pull/7#pullrequestreview-1')

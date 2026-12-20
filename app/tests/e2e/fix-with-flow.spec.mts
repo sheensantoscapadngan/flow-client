@@ -116,6 +116,35 @@ test("Fix it with Flow on an app that didn't start: the conversation fixes it, T
   await panel().getByTestId('fix-with-flow').click()
   await expect(convo().getByTestId('repair-try-again')).toBeVisible({ timeout: 20_000 })
 
+  // Nothing here is refused while Flow answers (design.md section 43): Try again clicked during a reply says it goes
+  // when the reply ends, with Cancel; Cancel takes the click back. (The demo holds the reply a moment, `__flowNet`.)
+  const holdReply = () => app.evaluate(() => {
+    const g = globalThis as { __flowNet?: Record<string, { delay?: number; times?: number }> }
+    g.__flowNet = { ...g.__flowNet, turn: { delay: 2500, times: 1 } }
+  })
+  const ask = async (text: string) => {
+    await convo().locator('textarea').fill(text)
+    await convo().locator('textarea').press('Enter')
+  }
+  await holdReply()
+  await ask('Is anything else missing?')
+  await expect(convo().getByTestId('repair-try-again')).toBeEnabled()
+  await convo().getByTestId('repair-try-again').click()
+  const waiting = convo().getByTestId('repair-waiting')
+  await expect(waiting).toContainText('Try again: goes when Flow’s reply ends.')
+  await waiting.getByTestId('repair-waiting-cancel').click()
+  await expect(waiting).toHaveCount(0)
+  // Undo during a reply stops it first (undoing throws its work away), then puts the settings back.
+  await holdReply()
+  await ask('And the lockfile?')
+  await expect(convo().getByTestId('repair-undo')).toBeEnabled()
+  await convo().getByTestId('repair-undo').click()
+  await expect(waiting).toContainText('Undo: stopping Flow’s reply first, then putting the settings back.')
+  await waiting.getByTestId('repair-waiting-cancel').click()
+  await expect(waiting).toHaveCount(0)
+  await expect(convo().getByTestId('repair-undo')).toBeVisible()
+  await expect(convo().getByTestId('repair-line')).toHaveText('Fixed, Flow says. Try again runs the step that stopped.', { timeout: 10_000 })
+
   // Try again: the panel closes and the conversation ends (its `done`, as closing does), the tests run; the stop goes
   // and the card carries on.
   await app.evaluate(({ ipcMain }) => {

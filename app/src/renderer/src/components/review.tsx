@@ -349,8 +349,9 @@ export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewCha
               <DraftCard key={d.n} task={task} d={d} v={v} editable={open && !d.stale && !d.posted} redrafting={writing}
                 pick={open && !d.posted && !(key in posting.posted) ? { on: picked.includes(key), can: pickable.has(key) && !st?.busy, set: (on) => pick(key, on) } : null}
                 postedUrl={key in posting.posted ? posting.posted[key] : undefined}
-                // Posting waits only while Flow is still drafting this comment (its words would change).
-                canPost={open && !d.stale && !d.posted && !(st?.busy)} posting={Boolean(st?.busy)}
+                // Posting waits only while Flow is still drafting this comment (its words would change). Never while its
+                // own post goes up: a second press joins that post (intent.ts), so it stays a press, not a dead button.
+                canPost={open && !d.stale && !d.posted} posting={Boolean(st?.busy)}
                 why={!open ? 'Your review has moved on: nothing more goes up from here' : d.stale ? 'It goes up once Flow has drafted it again' : undefined}
                 error={st && !st.busy ? st : null}
                 onPost={() => posting.postDrafts([d], key)}
@@ -501,8 +502,8 @@ function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedU
         ) : !editing && (
           <span className="flex flex-none items-center gap-1">
             {editable && !posting && <Button variant="ghost" size="sm" onClick={edit} data-testid="draft-edit">Edit</Button>}
-            <Button size="sm" loading={posting} disabled={!canPost} onClick={onPost} data-testid="draft-post" data-intent="post.comments"
-              title={why}>{posting ? 'Posting…' : 'Post'}</Button>
+            <Button size="sm" disabled={!canPost} onClick={onPost} data-testid="draft-post" data-intent="post.comments" aria-busy={posting || undefined}
+              data-phase={posting ? 'pending' : undefined}>{posting && <LoaderCircle className="animate-spin" aria-hidden />}{posting ? 'Posting…' : 'Post'}</Button>
           </span>
         )}
       </div>
@@ -518,6 +519,8 @@ function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedU
       ) : (
         <div className="min-w-0 text-[13px] [&_p:last-child]:mb-0" onDoubleClick={() => editable && edit()}><Markdown text={fillBlobLinks(d.body, v.pr)} /></div>
       )}
+      {/* Why Post can't go, said where it is (a disabled button shows no tooltip). */}
+      {!canPost && !posted && why && !editing && <p className="m-0 mt-1.5 text-[12px] text-muted" data-testid="draft-post-held">{why}.</p>}
       {error && (
         <p role="alert" className="m-0 mt-1.5 flex flex-wrap items-center gap-x-2 text-[12px] text-failed" data-testid="draft-post-error">
           <span data-testid="draft-post-why">Couldn't post it: {error.error}</span>

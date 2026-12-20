@@ -107,14 +107,45 @@ test('Merge shows when GitHub says it can, confirms once with the method, cleans
   await expect(next.getByTestId('next-says')).toHaveText('Approved, checks pass, no conflicts.')
   await expect(next.getByTestId('primary')).toHaveText('Merge')
   await expect(next.getByTestId('next-secondary')).toHaveText('Open the pull request')
+  // Merge is never refused while GitHub is asked whether it can merge (design.md section 43): a click then says it
+  // merges as soon as GitHub says it can, with Cancel. The demo holds GitHub's answer a moment (`__flowNet`).
+  type Net = { __flowNet?: Record<string, { delay?: number } | undefined> }
+  await app.evaluate(() => {
+    const g = globalThis as Net
+    g.__flowNet = { ...g.__flowNet, mergeCheck: { delay: 3000 } }
+  })
   await next.getByTestId('primary').click()
+  await expect(dialog().getByTestId('merge-checking')).toHaveText('Checking with GitHub whether it can merge…')
+  await expect(dialog().getByTestId('finish-ok')).toBeEnabled()
+  await dialog().getByTestId('finish-ok').click()
+  await expect(dialog().getByTestId('merge-waiting')).toContainText('Merging as soon as GitHub says it can.')
+  await expect(dialog().getByTestId('finish-ok')).toHaveAttribute('data-phase', 'saved')
+  await dialog().getByTestId('merge-waiting-cancel').click()
+  await expect(dialog().getByTestId('merge-waiting')).toHaveCount(0)
+  await app.evaluate(() => {
+    delete (globalThis as Net).__flowNet!.mergeCheck
+  })
+  // GitHub answers: Cancel took the click back, so nothing merges until it is clicked again.
+  await expect(dialog().getByTestId('merge-method')).toBeVisible({ timeout: 10_000 })
+  await expect(dialog().getByTestId('finish-progress')).toHaveCount(0)
   await expect(dialog()).toHaveAttribute('data-mode', 'merge')
   await expect(dialog()).toContainText('Merges acme/app#42 with your GitHub account')
   await expect(dialog().getByTestId('merge-method')).toHaveValue('squash')
   await expect(dialog()).toContainText('The record stays')
   await shot('merge-confirm')
-  await dialog().getByTestId('merge-method').selectOption('rebase')
+  // Opened again and clicked before GitHub answers, it merges once GitHub says it can.
+  await dialog().getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(dialog()).toHaveCount(0)
+  await app.evaluate(() => {
+    const g = globalThis as Net
+    g.__flowNet = { ...g.__flowNet, mergeCheck: { delay: 2000 } }
+  })
+  await next.getByTestId('primary').click()
   await dialog().getByTestId('finish-ok').click()
+  await expect(dialog().getByTestId('merge-waiting')).toContainText('Merging as soon as GitHub says it can.')
+  await app.evaluate(() => {
+    delete (globalThis as Net).__flowNet!.mergeCheck
+  })
   // The stack's teardown counts what it removes inside its step.
   await expect(dialog().getByTestId('finish-detail')).toContainText(/of 5 containers/)
   await expect(dialog().getByTestId('finish-progress')).toContainText('Removing the stack… 2 of 4')

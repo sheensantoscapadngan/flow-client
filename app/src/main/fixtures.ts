@@ -510,7 +510,8 @@ export class FixtureSource implements DataSource {
   /** A card's status, with its end laid over (FLOW_APP_DEMO_DONE), and an app that didn't start
    * (FLOW_APP_DEMO_NOT_STARTED, fixtures-repair.ts). */
   private status(c: Card): TaskStatus {
-    return this.busyDemo.over(c.name, this.statusEnded(c))
+    // A Post of review comments' replies waiting for the fix it describes (fixtures-address.ts), as the owner lists it.
+    return this.addressDemo.over(c.name, this.busyDemo.over(c.name, this.statusEnded(c)))
   }
 
   private statusEnded(c: Card): TaskStatus {
@@ -1291,11 +1292,11 @@ export class FixtureSource implements DataSource {
    * owner does it. */
   async intent(name: string, body: IntentBody): Promise<IntentAnswer | null> {
     this.card(name)
-    return this.prNowDemo.intent(name, body) ?? this.replayDemo.intent(name, body) ?? this.busyDemo.intent(name, body)
+    return this.prNowDemo.intent(name, body) ?? this.replayDemo.intent(name, body) ?? this.addressDemo.intent(name, body) ?? this.busyDemo.intent(name, body)
   }
 
   async cancelIntent(name: string, id: string): Promise<IntentAnswer> {
-    return this.prNowDemo.cancel(name, id) ?? this.replayDemo.cancel(name, id) ?? this.busyDemo.cancel(name, id)
+    return this.prNowDemo.cancel(name, id) ?? this.replayDemo.cancel(name, id) ?? this.addressDemo.cancel(name, id) ?? this.busyDemo.cancel(name, id)
   }
 
   /** Stop on one thing running; or Take it over: the terminal session the demo's message waits behind ends, and the

@@ -15,6 +15,7 @@ import { useEscape } from '../ui/escape'
 import type { Toast } from '../intent'
 import type { MenuItem } from '../ui/menu'
 import type { RecordSummary } from '../../../shared/record'
+import { MERGE_WAIT, mergeAfterCheck } from '../../../shared/waiting'
 
 type Ending = Pick<TaskSummary, 'name' | 'kind' | 'title' | 'pr' | 'repos' | 'done'>
 
@@ -188,6 +189,24 @@ export function FinishDialog({ t, mode, onClose, onFinished, toast }: {
     onClose()
   }
   const checking = open && mode !== 'force' && !ready && !checkError
+  // Merge clicked while GitHub is asked whether it can merge: taken at once, it merges once the check says it can, or
+  // says plainly why not (shared/waiting.ts). Mark done needs nothing from the check: it goes at once.
+  const [waiting, setWaiting] = useState(false)
+  useEffect(() => {
+    if (!waiting || checking) return
+    setWaiting(false)
+    const after = mergeAfterCheck(ready, checkError, review)
+    if (after.go) void go()
+    else setError(after.why)
+  }, [waiting, checking]) // eslint-disable-line react-hooks/exhaustive-deps
+  const click = () => {
+    if (run || waiting) return
+    if (checking && merging) {
+      setError(null)
+      return setWaiting(true)
+    }
+    void go()
+  }
   const prs = ready?.prs ?? []
   const title = mode === 'force' ? 'Delete anyway?' : merging ? 'Merge and finish?' : 'Mark done?'
   const what = 'Flow then removes its worktree, its branch, its stack and data, and test files. The record stays: behaviours, decisions, findings, the walkthrough, the chat and the evidence.'
@@ -201,8 +220,8 @@ export function FinishDialog({ t, mode, onClose, onFinished, toast }: {
               <p className="m-0">{t.done?.kept}.</p>
               <p className="m-0 text-text">Deleting removes that work for good. Nothing else changes: the record stays.</p>
             </>
-          ) : checking ? (
-            <p className="m-0">Checking whether it can merge…</p>
+          ) : checking && merging ? (
+            <p className="m-0" data-testid="merge-checking">Checking with GitHub whether it can merge…</p>
           ) : merging ? (
             <>
               <p className="m-0">
@@ -238,12 +257,18 @@ export function FinishDialog({ t, mode, onClose, onFinished, toast }: {
               </span>
             </div>
           )}
+          {waiting && (
+            <p className="m-0 flex flex-wrap items-center gap-x-2" role="status" data-testid="merge-waiting">
+              <span className="text-text">{MERGE_WAIT}</span>
+              <Button variant="link" size="sm" className="h-auto p-0 text-[13px]" onClick={() => setWaiting(false)} data-testid="merge-waiting-cancel">Cancel</Button>
+            </p>
+          )}
           {error && <p className="m-0 text-failed" data-testid="finish-error">{error}</p>}
         </div>
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose} disabled={Boolean(run)}>{error ? 'Close' : 'Cancel'}</Button>
-          <Button variant="default" autoFocus loading={Boolean(run)} disabled={checking} title={checking ? 'Checking whether it can merge first' : undefined}
-            onClick={() => !run && void go()} data-testid="finish-ok" data-intent={merging ? 'done.merge' : 'done.mark'}>
+          <Button variant="default" autoFocus loading={Boolean(run)} data-phase={waiting ? 'saved' : undefined}
+            onClick={click} data-testid="finish-ok" data-intent={merging ? 'done.merge' : 'done.mark'}>
             {mode === 'force' ? 'Delete anyway' : merging ? 'Merge' : 'Mark done'}
           </Button>
         </div>
