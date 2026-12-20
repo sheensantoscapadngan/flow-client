@@ -771,7 +771,7 @@ function Current({ task, kind, e, f, change = null, about, onConversation, onBeh
         <AcceptChange other={other} accept={accept} onRecord={() => setSettling('record')} onClose={() => setSettling(null)} onRecorded={() => settle.onRecorded?.()} />
       )}
       {settle && settling === 'record' && (
-        <RecordDecision task={settle.task} session={settle.session} supersedes={d} startOpen
+        <RecordDecision task={settle.task} from="decisions" session={settle.session} supersedes={d} startOpen
           onClose={() => setSettling(null)} onRecorded={() => settle.onRecorded?.()} />
       )}
       <div className="flex min-w-0 items-center gap-2">

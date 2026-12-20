@@ -157,16 +157,39 @@ test('Leave out archived orders: recorded as a decision, its fix waits, then is 
 })
 
 test('Record a decision on the built card: Flow makes the code follow it, said on the decision’s own row', async () => {
+  // Every draft asked of the fixture, to see that the Decisions tab never drafts from a conversation.
+  await app.evaluate(() => {
+    type F = { draftRecord: (n: string, a: Record<string, unknown>) => Promise<unknown> }
+    const g = globalThis as unknown as { __drafts: Record<string, unknown>[]; __flowFixtures: F }
+    g.__drafts = []
+    const f = g.__flowFixtures
+    const draft = f.draftRecord.bind(f)
+    f.draftRecord = async (n, a) => (g.__drafts.push(a), draft(n, a))
+  })
+  const drafts = () => app.evaluate(() => (globalThis as unknown as { __drafts: Record<string, unknown>[] }).__drafts)
   await page.getByTestId('tab-decisions').click()
-  await page.getByTestId('decisions-foot').getByTestId('record-decision-open').click()
-  // The chat settled something else: its fields, to say this one instead.
-  const proposal = page.getByTestId('record-proposal')
+  const foot = page.getByTestId('decisions-foot')
+  // No conversation in view: the box opens at once, nothing read first, and no proposal from the chat.
+  await foot.getByTestId('record-decision-open').click()
+  await expect(foot.getByTestId('record-say-form')).toBeVisible({ timeout: 500 })
+  await expect(foot.getByTestId('record-say-form')).toContainText('Say what was decided, in your own words')
+  await expect(page.getByTestId('record-drafting')).toHaveCount(0)
+  await expect(foot.getByTestId('record-proposal')).toHaveCount(0)
+  expect(await drafts()).toEqual([])
+  // Cancel closes it; it opens again at once.
+  await foot.getByRole('button', { name: 'Cancel' }).click()
+  await expect(foot.getByTestId('record-say-form')).toHaveCount(0)
+  await foot.getByTestId('record-decision-open').click()
+  await expect(foot.getByTestId('record-say-form')).toBeVisible({ timeout: 500 })
+  // In the person's words: Flow drafts the decision from them alone, ready to record.
+  await foot.getByTestId('record-say').fill('Name the file after the shop, because people keep exports from several shops')
+  await foot.getByTestId('record-say-submit').click()
+  const proposal = foot.getByTestId('record-proposal')
   await expect(proposal).toHaveCount(1, { timeout: 10_000 })
-  await proposal.getByTestId('record-proposal-edit').click()
-  const form = page.getByTestId('record-decision-form')
-  await form.getByTestId('decision-question').fill('What is the file called?')
-  await form.getByTestId('decision-chosen').fill('Name the file after the shop')
-  await form.getByTestId('decision-save').click()
+  await expect(proposal.getByTestId('record-proposal-main')).toHaveText('Name the file after the shop')
+  expect((await drafts()).map((a) => a.said ?? null)).toEqual(['Name the file after the shop, because people keep exports from several shops'])
+  await proposal.getByTestId('record-proposal-accept').click()
+  await expect(page.getByTestId('record-drafting')).toHaveCount(0)
   // At once, on its row: Flow is making the code follow it; then done, with nothing else to click.
   const row = page.getByTestId('decisions-changes').getByTestId('decision').filter({ hasText: 'Name the file after the shop' })
   await expect(row.getByTestId('decision-change-status')).toHaveText('Making the code follow this…', { timeout: 2_000 })

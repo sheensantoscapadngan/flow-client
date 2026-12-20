@@ -638,7 +638,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const above = (session: string, edits?: boolean | null) => (
     <>
       {session !== DRAFT_SESSION && (
-        <RecordDecision task={name} session={session} onRecorded={refresh} className="mb-2"
+        <RecordDecision task={name} from="conversation" session={session} onRecorded={refresh} className="mb-2"
           chatProposal={(p, done) => <ChatProposalCard task={name} session={session} p={p} done={done} onChanged={refresh} base={baseName(base)} waiting={updateWaiting(base)}
             built={isBuilt(s) && engine.has('changeWhatItDoes')} onChangeRecorded={afterChange} />} />
       )}
@@ -853,7 +853,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
                   <Button variant="ghost" size="sm" className="text-muted" onClick={() => openChange()} data-testid="decisions-change-what"
                     title={CHANGE_TITLE}>{CHANGE_LABEL}</Button>
                 )}
-                <RecordDecision task={name} session={sess} onRecorded={refresh} visible />
+                <RecordDecision task={name} from="decisions" session={sess} onRecorded={refresh} visible />
               </div>
             </div>
           }

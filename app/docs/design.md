@@ -2164,8 +2164,11 @@ screen. Where it conflicts with an earlier section, it wins.
     downloads are shared outside the org", with "You said “…”" below it, and **Record** and **Not now**.
     Record records it in one click, through the conflict check as ever. Not now hides it until a newer turn.
     A turn that settles nothing (a question, an aside) shows nothing.
-  - **Record a decision** drafts at once and shows the proposal. When nothing was settled it asks for one
-    line: "Say what was decided, in your own words", and drafts from that. No empty fields.
+  - **Record a decision** in a conversation (⌘K while a chat is open) drafts at once and shows the proposal.
+    When nothing was settled it asks for one line: "Say what was decided, in your own words", and drafts from
+    that. No empty fields. On the Decisions tab, where no conversation is in view, it opens that line at once and
+    drafts only from the person's words, never from a conversation: nothing to wait on, and no decision offered
+    that they never meant (`from`, RecordDecision.tsx).
   - **A one-line change.** Under each proposal, a line to change it in your own words ("make it 30 days",
     "this is about the share link, not downloads"). Flow drafts it again, quoting the change.
   - **Edit fields** is folded under the proposal for the rare manual fix, filled from it.

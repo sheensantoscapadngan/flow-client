@@ -20,7 +20,7 @@ function ConversationRecord({ c }: { c: ConversationEnd }) {
   const about = found ? [found.id] : c.about ? [c.about.id] : []
   return (
     // The conversation it ends: the item's own thread when it has one, which is what the draft reads.
-    <RecordDecision task={c.task} session={c.thread ? `thread:${c.thread}` : c.session} quote={c.quote.text} about={about}
+    <RecordDecision task={c.task} from="conversation" session={c.thread ? `thread:${c.thread}` : c.session} quote={c.quote.text} about={about}
       topic={c.about?.statement ?? null} settles={c.about?.question ?? null} />
   )
 }
