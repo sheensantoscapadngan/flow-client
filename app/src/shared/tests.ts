@@ -13,6 +13,8 @@ export interface ScenarioCheck {
   what: string
   result?: string
   actual?: string
+  /** The check the person added that this reports (T2+1): the pass copies its id back, whatever words it uses. */
+  added?: string
 }
 
 /** A request the scenario made to one of the slot's mocks (`flow stack mocks`). */
@@ -199,5 +201,20 @@ function fromAdded(c: AddedCase): TestRow {
     via: c.via ?? null, did: null, steps: (c.steps ?? []).map((text) => ({ text, ms: null })),
     checks: (c.checks ?? []).map((x) => ({ what: x.what, result: 'not-run' as const, actual: null, added: true })),
     mocks: [], shots: [], video: null, proves: c.proves ?? [], decisions: c.decisions ?? []
+  }
+}
+
+const sameWords = (s: string | undefined) => (s ?? '').split(/\s+/).filter(Boolean).join(' ').toLowerCase()
+
+/** The checks the person added to one test: drafts waiting for Keep, and kept ones no run has reported yet. A run
+ * reports one by its id (`added`, copied back by the pass, lib/flowscenarios.py check_reported), or, from a pass that
+ * did not copy it, in the same words. */
+export function addedChecks(test: TaskStatus['test'] | null | undefined, scenario: string): { drafts: AddedCase[]; kept: AddedCase[] } {
+  const mine = (test?.added?.checks ?? []).filter((c) => c.of === scenario && c.what)
+  const reported = test?.scenarios.find((x) => x.id === scenario)?.checks ?? []
+  const ran = (c: AddedCase) => reported.some((r) => r.added === c.id || sameWords(r.what) === sameWords(c.what))
+  return {
+    drafts: mine.filter((c) => c.status === 'draft'),
+    kept: mine.filter((c) => c.status === 'kept' && !ran(c))
   }
 }

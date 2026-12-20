@@ -28,6 +28,9 @@ export interface PageCastFile {
   exit: number | null
   duration: number | null
   cut: CastCut | null
+  /** When the check it shows was seen (its observation's `at`): a retest that writes the same file again is a new
+   * recording to read. */
+  seen?: string | null
 }
 
 /** One picture of what was seen: a screenshot, a request and its answer, a command's output, a terminal recording, or
@@ -61,6 +64,13 @@ export interface PageBefore {
 /** What a Before is called beside its After: said plainly when it was seen on a base the change has since moved on
  * from, so it is never read as current. */
 export const beforeLabel = (b: Pick<PageBefore, 'stale'>): string => (b.stale ? 'Before, on an older base' : 'Before')
+
+/** Whether a frame is drawn as a picture (a screenshot or a video's poster), which opens full size. */
+export const isPicture = (f: PageFrame): boolean => Boolean(f.src) && !(f.kind === 'cast' && f.cast) && !(f.kind === 'exchange' && f.exchange)
+
+/** The pictures of some frames in the order they show, a pair's Before before its After, so each side opens itself. */
+export const picturesOf = (frames: PageFrame[]): PageFrame[] =>
+  frames.flatMap((f) => (f.kind === 'cast' && f.cast ? [] : [...(f.base ? [f.base.frame] : []), { ...f, base: null }])).filter(isPicture)
 
 /** An observation's Before, without its picture (the frame has it). */
 export type PageObsBefore = Omit<PageBefore, 'frame'>
@@ -383,6 +393,15 @@ export function toPage(raw: unknown): Page | null {
   const change = toShifts(o.change, [...working, ...broken])
   const detail: Record<string, PageDetail> = {}
   for (const [id, x] of Object.entries(obj(o.detail))) detail[id] = toDetail(x)
+  // Each recording knows when its check was seen, so one written again by a retest is read again (CastPlayer.tsx).
+  const stamp = (f: PageFrame | null | undefined) => {
+    if (!f?.cast) return
+    const at = observations[f.obs]?.at ?? null
+    f.cast.seen = at
+    if (f.cast.base) f.cast.base.seen = at
+  }
+  for (const f of [...Object.values(observations).flatMap((x) => x.frames), ...working.flatMap((r) => r.frames), ...broken.flatMap((r) => r.frames),
+    ...(action?.frames ?? []), ...change.map((c) => c.seen)]) stamp(f)
   return {
     v,
     headline: strOrNull(obj(o.headline).text),

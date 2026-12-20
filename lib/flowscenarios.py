@@ -543,11 +543,24 @@ def prompt_lines(task_dir, only=None, suite=False):
             lines.append("  - %s" % json.dumps({k: s.get(k) for k in ("id", "name", "via", "steps", "checks", "proves",
                                                                          "decisions")}))
     if checks:
-        lines.append("- Checks the person added to scenarios (check each whenever its scenario runs, and report it in "
-                     "that scenario's `checks` with its own result):")
+        lines.append("- Checks the person added to scenarios (check each whenever its scenario runs `of`, and report "
+                     "it in that scenario's `checks` with its own result and its `added` id copied, whatever words "
+                     "you report it in):")
         for c in checks:
-            lines.append("  - %s: %s" % (c.get("of"), c.get("what")))
+            lines.append("  - %s" % json.dumps({"of": c.get("of"), "added": c.get("id"), "what": c.get("what")}))
     return lines
+
+
+def _same_words(v):
+    return " ".join(str(v or "").split()).lower()
+
+
+def check_reported(check, scenario):
+    """Whether a pass reported a kept check (`check`, an item of kept()[1]) on its scenario (a report's scenario):
+    by the id the pass was asked to copy (`added`), or, from a pass that did not copy it, in the same words."""
+    reported_checks = [c for c in (scenario or {}).get("checks") or [] if isinstance(c, dict)]
+    return any(c.get("added") == check.get("id") for c in reported_checks) or \
+        any(_same_words(c.get("what")) == _same_words(check.get("what")) for c in reported_checks)
 
 
 def view(task_dir):

@@ -93,17 +93,45 @@ export const castOutput = (cast: Pick<Cast, 'events'>): string => cast.events.ma
 const DRAWS = /\x1b\[\?1049h|\x1b\[\d*(?:;\d*)?[Hf]|\x1b\[\d*[AF]|\x1b\[[0-3]?J/
 const ESCAPES = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<>=!]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]|\x1b[=>78DEHMNOZc]/g
 
+/** Whether a character takes two columns in a terminal: East Asian wide and full-width letters, and emoji. */
+const wide = (cp: number) =>
+  (cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) || (cp >= 0xac00 && cp <= 0xd7a3) ||
+  (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe30 && cp <= 0xfe4f) || (cp >= 0xff00 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) ||
+  (cp >= 0x1f300 && cp <= 0x1f64f) || (cp >= 0x1f900 && cp <= 0x1f9ff) || (cp >= 0x20000 && cp <= 0x3fffd)
+/** A character that takes no column of its own: a combining mark, a joiner, a variation selector. */
+const none = (cp: number) => (cp >= 0x300 && cp <= 0x36f) || cp === 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f)
+
+/** The columns a line of output takes as a terminal draws it: a tab moves to the next multiple of 8, a wide character
+ * takes two, and a line written over after a carriage return is as wide as the widest of its writes. */
+export function lineWidth(line: string): number {
+  let widest = 0
+  let col = 0
+  for (const ch of line) {
+    if (ch === '\r') {
+      col = 0
+      continue
+    }
+    const cp = ch.codePointAt(0)!
+    col = ch === '\t' ? (Math.floor(col / 8) + 1) * 8 : col + (none(cp) ? 0 : wide(cp) ? 2 : 1)
+    if (col > widest) widest = col
+  }
+  return widest
+}
+
 /** The terminal a recording's output fills: as many columns as its longest line (at least 20) and as many rows as its
- * lines take, each at most what it ran in; the whole size for a program that draws on the whole screen. */
+ * lines take, each at most what it ran in; the whole size for a program that draws on the whole screen. Counted in one
+ * pass, never by spreading the lines into a call, so a recording of any length can be measured. */
 export function castSize(cast: Pick<Cast, 'width' | 'height' | 'events'>): { cols: number; rows: number } {
   const out = castOutput(cast)
   if (DRAWS.test(out)) return { cols: cast.width, rows: cast.height }
-  // A line written over after a carriage return is as wide as the widest of its writes.
-  const lines = out.replace(ESCAPES, '').replace(/\r\n/g, '\n').split('\n')
-    .map((l) => Math.max(0, ...l.split('\r').map((part) => [...part].length)))
-  const cols = Math.min(cast.width, Math.max(20, ...lines))
-  const rows = lines.reduce((n, len) => n + Math.max(1, Math.ceil(len / cast.width)), 0)
-  return { cols, rows: Math.max(1, Math.min(cast.height, rows)) }
+  let longest = 20
+  let rows = 0
+  for (const l of out.replace(ESCAPES, '').replace(/\r\n/g, '\n').split('\n')) {
+    const len = lineWidth(l)
+    if (len > longest) longest = len
+    rows += Math.max(1, Math.ceil(len / cast.width))
+  }
+  return { cols: Math.min(cast.width, longest), rows: Math.max(1, Math.min(cast.height, rows)) }
 }
 
 /** How long it ran, as a person says it: 0.4 s, 12 s, 2 min 5 s. */

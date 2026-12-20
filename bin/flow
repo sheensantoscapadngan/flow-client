@@ -18459,10 +18459,8 @@ def retest_scope(t, suites):
         return full(because)
     # Whatever the changes: one that failed or has no result yet, and one with a check the person added since it ran.
     by_id = {str(sc["id"]): sc for sc in earlier}
-    seen = {i: {str(c.get("what") or "").lower() for c in sc.get("checks") or [] if isinstance(c, dict)}
-            for i, sc in by_id.items()}
-    checked = {str(c.get("of")) for c in scenarios_lib().kept(t.dir)[1]
-               if str(c.get("what") or "").lower() not in seen.get(str(c.get("of")), set())}
+    fs = scenarios_lib()
+    checked = {str(c.get("of")) for c in fs.kept(t.dir)[1] if not fs.check_reported(c, by_id.get(str(c.get("of"))))}
     scope["must"] = [i for i in ids if (by_id.get(i) or {}).get("result") in (None, "fail") or i in checked]
     return scope
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { testRows } from '../../src/shared/tests'
+import { addedChecks, testRows } from '../../src/shared/tests'
 import { toEvidence } from '../../src/shared/record'
 import type { TaskStatus } from '../../src/shared/types'
 
@@ -102,5 +102,24 @@ describe('results kept from an earlier commit', () => {
   it('the evidence of a kept test says it is from an earlier commit, and a fresh one does not', () => {
     expect(toEvidence({ id: 'test:T1', kind: 'test', fresh: false, kept })?.kept).toEqual({ why: 'only the docs changed.', commit: '1a2b3c4d5e6f' })
     expect(toEvidence({ id: 'test:T1', kind: 'test', fresh: true, kept })).not.toHaveProperty('kept')
+  })
+})
+
+describe('a check the person added, once a run reported it', () => {
+  const kept = { id: 'T1+1', of: 'T1', what: 'No request is sent', status: 'kept' as const }
+  const draft = { id: 'T1+2', of: 'T1', what: 'The total shows', status: 'draft' as const }
+  const test = (checks: { what: string; added?: string; result?: string }[]) =>
+    ({ scenarios: [{ id: 'T1', checks }], added: { scenarios: [], checks: [kept, draft] } }) as unknown as TaskStatus['test']
+
+  it('is reported when the run copied its id back, whatever words the run used', () => {
+    const t = test([{ what: 'The form sent nothing to /orders/42', added: 'T1+1', result: 'pass' }])
+    expect(addedChecks(t, 'T1')).toEqual({ drafts: [draft], kept: [] })
+  })
+
+  it('is reported in the same words from a run that did not copy the id, and waits otherwise', () => {
+    expect(addedChecks(test([{ what: '  no request  is sent ', result: 'pass' }]), 'T1').kept).toEqual([])
+    expect(addedChecks(test([{ what: 'Nothing was sent to the server', result: 'pass' }]), 'T1').kept).toEqual([kept])
+    expect(addedChecks(test([{ what: 'The total shows', added: 'T1+9' }]), 'T1').kept).toEqual([kept])
+    expect(addedChecks(test([]), 'T2')).toEqual({ drafts: [], kept: [] })
   })
 })

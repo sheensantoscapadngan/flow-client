@@ -441,6 +441,20 @@ test('a check the Before pass saw on the old app shows Before beside After: a sc
   await item('scenario:T1').click()
   const frame = pane().locator('[data-testid="frame"][data-pair="true"]').first()
   await expect(frame.getByTestId('pair-caption').first()).toContainText('two emails')
+  // Each side opens itself full size: the Before its own picture, then After next to it in the viewer.
+  const sides = frame.getByTestId('pair-side')
+  const src = (side: number) => sides.nth(side).getByTestId('pair-frame').getAttribute('src')
+  await sides.nth(0).getByTestId('frame-open').click()
+  const viewer = page.getByTestId('media-viewer')
+  await expect(viewer.getByTestId('viewer-image')).toHaveAttribute('src', (await src(0))!)
+  await viewer.getByTestId('viewer-next').click()
+  await expect(viewer.getByTestId('viewer-image')).toHaveAttribute('src', (await src(1))!)
+  await viewer.getByTestId('viewer-close').click()
+  await expect(viewer).toHaveCount(0)
+  await sides.nth(1).getByTestId('frame-open').click()
+  await expect(viewer.getByTestId('viewer-image')).toHaveAttribute('src', (await src(1))!)
+  await viewer.getByTestId('viewer-close').click()
+  await expect(viewer).toHaveCount(0)
   await page.keyboard.press('Escape')
   // An API answer: the old app's beside the change's, each as Flow sent and got it, no credential shown.
   await openCard('review', 'Retry failed card payments')
@@ -515,3 +529,21 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(pane()).toHaveCount(0)
   })
 }
+
+test('a recording clicked keeps the keys for the page: the arrows still move between items, and one Esc closes the pane', async () => {
+  await openCard('build', 'Export orders as JSON from the command line')
+  await page.getByTestId('tab-behaviour').click()
+  await expect(view()).toBeVisible()
+  await item('scenario:T1').click()
+  const body = pane().getByTestId('item-pane-body')
+  await expect(body).toHaveAttribute('data-item', 'scenario:T1')
+  const screen = pane().locator('[data-testid="frame"][data-kind="cast"]').first().getByTestId('cast-screen').first()
+  await expect(screen).toHaveAttribute('data-fitted', 'true')
+  // A click on the terminal gives xterm's hidden input the focus; read-only, it is not where the person types.
+  await screen.click()
+  await expect(pane().locator('.xterm-helper-textarea').first()).toHaveAttribute('readonly', '')
+  await page.keyboard.press('ArrowDown')
+  await expect(body).not.toHaveAttribute('data-item', 'scenario:T1')
+  await page.keyboard.press('Escape')
+  await expect(pane()).toHaveCount(0)
+})

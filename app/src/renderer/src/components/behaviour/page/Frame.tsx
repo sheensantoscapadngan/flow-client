@@ -1,7 +1,7 @@
 // One picture of what was seen on the Behaviour page (shared/page.ts PageFrame): a screenshot, a request and its
 // answer, a command's output, a terminal recording (CastPlayer.tsx), or a video's poster. Key frames by default; a
 // recording plays only in the pane.
-import { beforeLabel, type PageBefore, type PageFrame } from '../../../../../shared/page'
+import { beforeLabel, isPicture, type PageBefore, type PageFrame } from '../../../../../shared/page'
 import { displayText } from '../../../../../shared/display'
 import { fileUrl } from '../../../api'
 import { cn } from '../../../ui/cn'
@@ -13,15 +13,19 @@ const SMALL_LINES = 4
 /** The frame's picture, filling its box: a fixed size from the caller, so the page's layout never waits on an image. A
  * frame with a Before shows the two side by side, Before and After, whatever kind each is; two recordings play
  * together (CastPlayer.tsx). */
-export function FrameView({ task, f, size = 'cell', className }: { task: string; f: PageFrame; size?: 'cell' | 'full'; className?: string }) {
+export function FrameView({ task, f, size = 'cell', className, onOpen }: {
+  task: string; f: PageFrame; size?: 'cell' | 'full'; className?: string
+  /** Each picture opens full size on its own (a pair's Before and After each their own). */
+  onOpen?: (picture: PageFrame) => void
+}) {
   if (f.kind === 'cast' && f.cast) return <CastFrame task={task} f={f} size={size} className={className} />
-  if (f.base) return <PairView task={task} f={f} b={f.base} size={size} className={className} />
-  return <OneFrame task={task} f={f} size={size} className={className} />
+  if (f.base) return <PairView task={task} f={f} b={f.base} size={size} className={className} onOpen={onOpen} />
+  return <OneFrame task={task} f={f} size={size} className={className} onOpen={onOpen} />
 }
 
 /** Before and After side by side, each labelled, and in the pane what is worth knowing about the pair: that the test
  * could not take the same steps (the change altered them on purpose). */
-function PairView({ task, f, b, size, className }: { task: string; f: PageFrame; b: PageBefore; size: 'cell' | 'full'; className?: string }) {
+function PairView({ task, f, b, size, className, onOpen }: { task: string; f: PageFrame; b: PageBefore; size: 'cell' | 'full'; className?: string; onOpen?: (picture: PageFrame) => void }) {
   const sides = [{ label: beforeLabel(b), side: 'before', frame: b.frame }, { label: 'After', side: 'after', frame: { ...f, base: null } }]
   return (
     <div className={cn('flex min-w-0 flex-col overflow-hidden', size === 'cell' && 'size-full', className)} data-testid="frame" data-kind={f.kind} data-pair="true" data-stale={b.stale || undefined}>
@@ -29,7 +33,7 @@ function PairView({ task, f, b, size, className }: { task: string; f: PageFrame;
         {sides.map((s) => (
           <div key={s.side} className="flex min-h-0 min-w-0 flex-col bg-surface" data-testid="pair-side" data-side={s.side}>
             <span className="flex-none truncate border-b border-border px-2 py-0.5 text-[11px] font-medium text-muted" data-testid="pair-label">{s.label}</span>
-            <div className={cn('min-h-0 min-w-0', size === 'cell' && 'flex-1')}><OneFrame task={task} f={s.frame} size={size} testid="pair-frame" /></div>
+            <div className={cn('min-h-0 min-w-0', size === 'cell' && 'flex-1')}><OneFrame task={task} f={s.frame} size={size} testid="pair-frame" onOpen={onOpen} /></div>
             {size === 'full' && s.frame.caption && <span className="px-2 py-1 text-[12px] text-muted" data-testid="pair-caption">{displayText(s.frame.caption)}</span>}
           </div>
         ))}
@@ -40,7 +44,9 @@ function PairView({ task, f, b, size, className }: { task: string; f: PageFrame;
 }
 
 /** One frame of its own kind, without its Before; a side of a pair is not a frame of its own (`testid`). */
-function OneFrame({ task, f, size, className, testid = 'frame' }: { task: string; f: PageFrame; size: 'cell' | 'full'; className?: string; testid?: string }) {
+function OneFrame({ task, f, size, className, testid = 'frame', onOpen }: {
+  task: string; f: PageFrame; size: 'cell' | 'full'; className?: string; testid?: string; onOpen?: (picture: PageFrame) => void
+}) {
   if (f.kind === 'cast' && f.cast) return <CastFrame task={task} f={{ ...f, cast: { ...f.cast, base: null } }} size={size} className={className} />
   if (f.kind === 'exchange' && f.exchange) {
     const x = f.exchange
@@ -60,8 +66,15 @@ function OneFrame({ task, f, size, className, testid = 'frame' }: { task: string
       </div>
     )
   }
-  return (
+  const img = (
     <img src={fileUrl(task, f.src ?? '')} alt={f.caption} loading="lazy" decoding="async" data-testid={testid} data-kind={f.kind}
       className={cn('block bg-surface-2', size === 'cell' ? 'size-full object-cover object-top' : 'h-auto w-full rounded-md border border-border', className)} />
+  )
+  if (!onOpen || !isPicture(f)) return img
+  return (
+    <button type="button" className="block w-full cursor-zoom-in rounded-md p-0 outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+      onClick={() => onOpen(f)} aria-label="Open full size" data-testid="frame-open">
+      {img}
+    </button>
   )
 }
