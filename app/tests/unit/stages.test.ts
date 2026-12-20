@@ -149,12 +149,13 @@ describe('the Next panel', () => {
     expect(waiting.primary).toMatchObject({ kind: 'link', label: 'Open the pull request' })
     const comments = nextView(s, { comments: 3, merge: { ready: true, why: null } })
     expect(comments.state).toBe('needs_you')
-    expect(comments.says).toBe('3 new review comments on your pull request.')
-    expect(comments.primary).toMatchObject({ label: 'Address them', tab: 'decisions' })
-    // None needs you and Flow handled some alone: one quiet line that shows them, and the panel goes on as before.
-    const handled = nextView(s, { handled: 6, merge: { ready: true, why: null } })
-    expect(handled.primary).toEqual({ kind: 'merge', label: 'Merge' })
-    expect(handled.notes).toContainEqual({ text: 'Flow handled 6 comments on the PR', act: { kind: 'comments', label: 'Show' } })
+    expect(comments.says).toBe('3 review comments wait on you.')
+    expect(comments.primary).toMatchObject({ label: 'Go through them', tab: 'decisions' })
+    expect(nextView(s, { comments: 1 }).says).toBe('1 review comment waits on you.')
+    // None waits on you: no line about the comments at all (Flow acts on none by itself), the panel goes on as before.
+    const none = nextView(s, { comments: 0, merge: { ready: true, why: null } })
+    expect(none.primary).toEqual({ kind: 'merge', label: 'Merge' })
+    expect(none.notes.some((n) => /comment/i.test(n.text))).toBe(false)
     expect(nextView(s, { closed: 'merged' }).primary).toEqual({ kind: 'clean', label: 'Clean up' })
   })
 

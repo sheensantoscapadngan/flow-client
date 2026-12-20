@@ -71,10 +71,7 @@ RECENT = 20
 # A round of rework (Progress.set_round) as an event carries it, and how long one usually takes before any has run.
 ROUND_FIELDS = ("kind", "n", "of", "why", "doing", "count", "estimate_s", "estimate_known")
 ROUND_DEFAULTS = {"round-build-building": 600, "round-build-checking": 300, "round-fix-fixing": 600,
-                  "round-fix-reviewing": 600,
-                  # A later round of Flow working through review comments alone (address-auto): new comments came in.
-                  "round-comments-reading": 60, "round-comments-drafting": 300, "round-comments-fixing": 600,
-                  "round-comments-checking": 900}
+                  "round-fix-reviewing": 600}
 
 
 def stamp(t=None):
@@ -617,13 +614,6 @@ STEPS = {
                   ("confirm", "Check what they found against the code", 180,
                    lambda s: bool(s.agents("confirm-findings")), None),
                   ("autofix", "Fix what they found", 600, lambda s: s.reached("autofix"), None)],
-    # Flow working through the review comments on the person's own PR alone (`flow address --auto`), moved by the
-    # command itself; kept on the build card. A later round, for comments that came in meanwhile, is a "comments"
-    # round inside the step it is at (steps never go back).
-    "address-auto": [("reading", "Read the new comments", 60, None, None),
-                     ("drafting", "Decide each one and draft its reply", 300, None, None),
-                     ("fixing", "Make the fixes", 600, None, None),
-                     ("checking", "Check the fixes", 900, None, None)],
     "app": [("building", "Get the app image", 30, None, None),
             ("restoring", "Restore its data", 60, None, None),
             ("starting", "Start it", 60, None, None),

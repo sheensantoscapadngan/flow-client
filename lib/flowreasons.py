@@ -28,7 +28,7 @@ COMMAND_CODES = {"next": "running.other", "update-base": "running.update_base", 
                  "address-prepare": "running.address_prepare", "fix": "running.repair", "repo-chat": "running.chat",
                  "replies": "running.post", "replies-push": "running.post", "pr-now": "running.pr",
                  "draft-comments": "running.comments", "post-comments": "running.post", "reopen-plan": "running.plan",
-                 "keep-plan": "running.plan", "run-code": "running.review", "address-auto": "running.address.round"}
+                 "keep-plan": "running.plan", "run-code": "running.review"}
 
 
 def running_code(command):

@@ -1050,30 +1050,6 @@ def fix_check_steps_test():
     check(json.loads(mine.read_text())["state"] == "done", "and ends done in its own file")
 
 
-def address_auto_steps_test():
-    print("== Flow working through review comments: read, draft, fix, check; later rounds inside the step")
-    history()
-    clock, events = Clock(), []
-    p = fp.Progress("address-auto", fp.STEPS["address-auto"], emit=events.append, clock=clock)
-    check(events[-1]["steps"] == ["Read the new comments", "Decide each one and draft its reply", "Make the fixes",
-                                  "Check the fixes"] and events[-1]["phase"] == "reading", "four steps, from reading")
-    p.reach("drafting")
-    p.count(1, 4, "comments")
-    check(events[-1]["phase"] == "drafting" and events[-1]["count"] == {"done": 1, "of": 4, "unit": "comments"},
-          "drafting says how many comments are drafted")
-    clock.t += 200
-    p.reach("fixing")
-    p.reach("checking")
-    clock.t += 300
-    p.reach("drafting")
-    p.set_round("comments", 2, None, "drafting", of=3, why="new_comments")
-    r = events[-1]["round"]
-    check(events[-1]["phase"] == "checking" and r["kind"] == "comments" and r["n"] == 2 and r["why"] == "new_comments"
-          and r["doing"] == "drafting" and r["estimate_s"] == fp.ROUND_DEFAULTS["round-comments-drafting"],
-          "round 2 for new comments stays in the step it is at, its doing and estimate its own (%r)" % r)
-    p.end("done")
-
-
 def entries_test():
     print("== each command keeps its own progress file beside progress.json: two side by side never hide each other")
     history()
@@ -1099,7 +1075,7 @@ try:
     for suite in (entries_test, estimate_test, progress_test, judge_test, zone_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test, round_test,
                   activity_test, stall_test, detail_activity_test, newest_action_test, lanes_detail_test,
                   resumed_run_test, command_steps_test, light_read_test, latest_shown_test, busy_beside_test,
-                  fix_check_steps_test, address_auto_steps_test):
+                  fix_check_steps_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

@@ -452,6 +452,18 @@ def kinds_test():
           "every action has a kind")
     exported = json.loads((Path(LIB) / "flowintent_kinds.json").read_text())
     check(exported == flowintent.kinds_json(), "lib/flowintent_kinds.json lists every kind as the engine has them")
+    post = flowintent.KINDS["post.replies"]
+    merged = post.merge({"replies": [{"key": "PRRT_1-100", "text": "Done."}, {"key": "PRRT_2-200", "text": "Kept."}],
+                         "push": True},
+                        {"replies": [{"key": "PRRT_2-200", "text": "Kept it as is."}, {"key": "PRRT_3-300", "text": "No."}]})
+    check(merged["replies"] == [{"key": "PRRT_1-100", "text": "Done."}, {"key": "PRRT_2-200", "text": "Kept it as is."},
+                                {"key": "PRRT_3-300", "text": "No."}] and merged["push"] is True,
+          "a second Post while one waits joins it: every reply by thread, the later text winning, pushing if either "
+          "asked (%r)" % merged)
+    push = flowintent.KINDS["address.push_back"]
+    check(push.wants({"key": "PRRT_1-100"}) == {"conversation:address-prepare": "turn"}
+          and push.target({"key": "PRRT_1-100"}) == "push_back:PRRT_1-100" and push.slow,
+          "Push back drafts in the comments' read-ahead conversation, one per thread")
     for name, k in flowintent.KINDS.items():
         if not k.records_only:
             flowres.check_wants(k.wants({"thread": "step:T2", "case": "T2", "session": "discuss", "chat": "a1"}))

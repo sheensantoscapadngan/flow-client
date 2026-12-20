@@ -108,7 +108,7 @@ export function PrHeaderLine({ d, onChanges }: { d: PrDetails; onChanges?: () =>
   )
 }
 
-function OnGithub({ url, label = 'On GitHub' }: { url: string; label?: string }) {
+export function OnGithub({ url, label = 'On GitHub' }: { url: string; label?: string }) {
   return (
     <button type="button" onClick={() => openGithub(url)} className="inline-flex flex-none cursor-pointer items-center gap-1 text-[12px] text-muted hover:text-text">
       {label}<ExternalMark />
@@ -192,7 +192,7 @@ export function CiChecks({ d, className }: { d: PrDetails | null; className?: st
 }
 
 /** The latest comments others left on the PR's conversation, newest last, with the way to all of them on GitHub: a
- * change's Decisions (beside Reviewers said) and a review's Comments. Nothing when there are none. */
+ * review's Comments. Nothing when there are none. */
 export function PrComments({ d, title = 'Latest comments on the pull request', className }: { d: PrDetails | null; title?: string; className?: string }) {
   if (!d?.comments?.latest.length) return null
   return (

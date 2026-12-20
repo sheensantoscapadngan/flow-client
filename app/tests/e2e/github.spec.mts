@@ -124,9 +124,11 @@ test('a build card with a PR: the head row, the description and checks in ⋯, n
   await page.getByTestId('tab-behaviour').click()
   await expect(page.getByTestId('behaviour')).toBeVisible()
   await expect(page.getByTestId('ci-checks')).toHaveCount(0)
-  // What others said on the PR, on Decisions beside Reviewers said.
+  // What others said on the PR: no raw feed on Decisions, only the comments that ask something (none here), and every
+  // comment a click away on GitHub.
   await page.getByTestId('tab-decisions').click()
-  await expect(page.getByTestId('pr-comments').getByTestId('pr-comment')).toContainText('Can archived projects be restored from search?')
+  await expect(page.getByTestId('reviewers-section')).toContainText(/All \d+ on GitHub/)
+  await expect(page.getByTestId('pr-comments')).toHaveCount(0)
   await shot('2-build-card-pr-comments')
   await page.getByTestId('back').click()
 })

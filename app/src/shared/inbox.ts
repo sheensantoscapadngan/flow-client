@@ -82,7 +82,7 @@ export interface Inbox {
   /** GitHub could not be asked just now: \`prs\` are the ones last read, as of \`checked\` (the list only empties when
    *  GitHub says so). */
   stale: boolean
-  /** Your own open PRs a reviewer is waiting on you in (Reviewers said, design.md section 21): the threads whose last
+  /** Your own open PRs a reviewer is waiting on you in (Review comments, design.md section 21): the threads whose last
    *  word is someone else's, and whether changes are requested. */
   mine: MinePr[]
 }

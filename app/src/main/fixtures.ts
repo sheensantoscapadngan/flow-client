@@ -1643,7 +1643,7 @@ export class FixtureSource implements DataSource {
     return { ...i, mine: this.addressDemo.mine().map((m) => ({ url: m.url, waiting: m.waiting, changesRequested: m.changes_requested })) }
   }
 
-  /** Reviewers said (src/main/fixtures-address.ts): review comments on one finished card's PR. */
+  /** Review comments (src/main/fixtures-address.ts): review comments on one finished card's PR. */
   get addressDemo(): DemoAddress {
     return (this.demoAddress ??= new DemoAddress(this.speed))
   }
@@ -1657,6 +1657,10 @@ export class FixtureSource implements DataSource {
   addressRedraft(name: string, key: string, hint: string) {
     if (!this.addressDemo.has(name)) throw new Error('This card has no review comments.')
     return this.addressDemo.redraft(key, hint)
+  }
+  addressPushBack(name: string, key: string, reason: string) {
+    if (!this.addressDemo.has(name)) throw new Error('This card has no review comments.')
+    return this.addressDemo.pushBack(key, reason)
   }
   // Saved for the repository: every demo card shares them, as cards of one repository do.
   private savedLogins: SavedLogin[] = []
@@ -1729,7 +1733,7 @@ export class FixtureSource implements DataSource {
     const c = this.card(name)
     // Fix it on a finding, with the person's line on how to fix it when they gave one (fixedHere shows it after).
     if (key) c.decided.push({ subject: key, choice: 'fix', reason: opts.note?.trim() ?? '' })
-    // Reviewers said's fixes (design.md section 21): made and checked, and no run after; the e2e spec reads what was asked.
+    // Review comments' fixes (design.md section 21): made and checked, and no run after; the e2e spec reads what was asked.
     if (opts.message) (globalThis.__flowFixes ??= []).push({ name, message: opts.message, noNext: Boolean(opts.noNext) })
     const steps = opts.noNext ? ['discuss', 'check'] : ['discuss', 'check', 'next']
     const labels: Record<string, string> = { discuss: 'Make the fixes', check: 'Check the edits', next: 'Go on with the run' }

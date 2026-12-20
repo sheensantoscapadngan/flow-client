@@ -779,7 +779,7 @@ export class ServiceSource implements DataSource {
     const r = await this.request(`${this.t(name)}/address${opts?.fresh ? '?fresh=1' : ''}`)
     if (r.ok) return toAddress(await r.json())
     const why = await r.text()
-    // An engine older than the route (API level 5): no Reviewers said.
+    // An engine older than the route (API level 5): no Review comments.
     if (r.status === 404 && /no such endpoint/.test(why)) return null
     throw new Error(apiError(r.status, why))
   }
@@ -790,6 +790,10 @@ export class ServiceSource implements DataSource {
 
   async addressRedraft(name: string, key: string, hint: string) {
     return toAddress(await this.json(`${this.t(name)}/address/threads/${encodeURIComponent(key)}/redraft`, { method: 'POST', body: JSON.stringify({ hint }) }))
+  }
+
+  async addressPushBack(name: string, key: string, reason: string) {
+    return toAddress(await this.json(`${this.t(name)}/address/threads/${encodeURIComponent(key)}/push-back`, { method: 'POST', body: JSON.stringify({ reason }) }))
   }
 
   async logins(name: string) {

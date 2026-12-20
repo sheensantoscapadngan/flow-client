@@ -6,6 +6,7 @@ import type { IntentKind } from '../../src/shared/intent'
 
 export const INTENT_COVERAGE: Record<IntentKind, 'button' | { why: string }> = {
   'address.decide': 'button',
+  'address.push_back': 'button',
   'address.redraft': 'button',
   'address.undo': 'button',
   'card.create': { why: 'New card streams its own creation; the board tile shows it pending' },

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
-  autoLine, commentsNeed, decidedLine, decisionsFor, handledByFlow, handledLine, fixesToMake, fixMessage, groupsOf, postList, postNote, reviewersChip, reviewersLine, toAddress, toPosted, whereOf
+  answeredState, commentsNeed, commentState, decidedLine, decisionsFor, fixesToMake, fixMessage, groupsOf, postList, postNote, pushBackHolds, reviewersChip, reviewersLine, STATE_WORDS, toAddress, toPosted, whereOf
 } from '../../src/shared/address'
 import { mineFor, toInbox } from '../../src/shared/inbox'
 
-// As GET /api/tasks/<task>/address answers (bin/flow address_view, docs/shapes-record.md "Reviewers said").
+// As GET /api/tasks/<task>/address answers (bin/flow address_view, docs/shapes-record.md "Review comments").
 const thread = (n: number, over: Record<string, unknown> = {}) => ({
   key: `PRRT_${n}-${n}00`, id: `PRRT_${n}`, url: `https://github.com/a/b/pull/7#discussion_r${n}`, path: `src/f${n}.ts`, line: n * 10,
   outdated: false, diff_hunk: '@@ -1 +1 @@', comments: [{ author: n % 2 ? 'lead' : 'sam', body: `comment ${n}`, url: null, created: null }],
@@ -14,7 +14,7 @@ const thread = (n: number, over: Record<string, unknown> = {}) => ({
 const raw = (threads: unknown[], over: Record<string, unknown> = {}) =>
   ({ pr: { number: 7, url: 'https://github.com/a/b/pull/7' }, threads, answered: [], waiting: [], problems: [], held: null, push: null, preparing: false, ...over })
 
-describe('Reviewers said', () => {
+describe('Review comments', () => {
   it('reads the view, leaving out what is not a thread', () => {
     const v = toAddress(raw([thread(1), { nothing: 1 }, thread(2, { proposal: null, decision: { decision: 'fix', status: 'applied', note: 'x' } })],
       { push: { files: ['a.ts', 3], commits: null, needs: [{ problem: 'gh is not signed in to GitHub.', fix: 'gh auth login' }, {}] }, preparing: true }))
@@ -105,58 +105,65 @@ describe('Reviewers said', () => {
     expect(reviewersChip(0, false)).toBeNull()
   })
 
-  it('reads what Flow handled alone, why the rest need you, and its round', () => {
-    const flowFix = { decision: 'fix', status: 'applied', note: 'Flow decided alone: change 1', by: 'flow' }
-    const v = toAddress(raw([thread(1, { decision: flowFix, reply: 'Done.' }), thread(2, { needs_you: 'Goes against your decision to keep the old name' }),
-      thread(3, { decision: { decision: 'reply', note: 'decided in the app' }, reply: 'It stays.' }), thread(4, { decision: { decision: 'skip', by: 'someone' } })],
-    { auto: { status: 'done', running: false, reason: null, finished: '2026-12-15T10:00:00Z' } }))
-    expect(v.threads[0].decision).toMatchObject({ by: 'flow' })
-    expect(v.threads[1].needsYou).toBe('Goes against your decision to keep the old name')
-    // Only "flow" counts as Flow's: anything else is the person's own decision.
-    expect(v.threads[3].decision?.by).toBeNull()
-    expect(handledByFlow(v).map((g) => g.lead.key)).toEqual(['PRRT_1-100'])
-    expect(autoLine(v)).toBeNull()
+  it('reads Flow\'s read of a comment: whether the reviewer is right, its evidence, and a push back checked against the code', () => {
+    const v = toAddress(raw([thread(1, { proposal: { action: 'fix', about: 'Rounds the total', change: 'Round once', reply: 'Done.', brief: '', right: true,
+      evidence: 'cart.ts:12 rounds each line, so the total drifts' } }),
+    thread(2, { proposal: { action: 'reply', about: 'Asks for a cache', change: '', reply: 'It is read once per order, so a cache buys nothing.', brief: '', right: false,
+      evidence: 'orders.ts:30 reads it once', push_back: { reason: 'read once per order', holds: true, objection: null } } }),
+    thread(3, { proposal: { action: 'reply', about: 'Asks for a guard', change: '', reply: 'It cannot be empty.', brief: '', right: true, evidence: '',
+      push_back: { reason: 'it cannot be empty', holds: false, objection: 'checkout.ts:8 passes an empty list when the cart is cleared' } } }),
+    thread(4, { proposal: { action: 'skip', about: 'A thanks', change: '', reply: '', brief: '', right: 'maybe' } })]))
+    const [a, b, c, d] = v.threads.map((t) => t.proposal!)
+    expect([a.right, a.evidence, a.pushBack]).toEqual([true, 'cart.ts:12 rounds each line, so the total drifts', null])
+    expect(b.pushBack).toEqual({ reason: 'read once per order', holds: true, objection: null })
+    expect([pushBackHolds(a), pushBackHolds(b), pushBackHolds(c)]).toEqual([true, true, false])
+    expect(c.pushBack?.objection).toBe('checkout.ts:8 passes an empty list when the cart is cleared')
+    // Anything but a yes or a no reads as "could not tell".
+    expect(d.right).toBeNull()
   })
 
-  it('needs the person only for what waits on their decision, or their own batch still to make or post', () => {
-    const flowFix = { decision: 'fix', status: 'applied', note: 'Flow decided alone', by: 'flow' }
-    const flowReply = { decision: 'reply', note: 'Flow decided alone', by: 'flow' }
+  it('says each comment\'s state from what the person chose, never from Flow alone', () => {
+    const at = (over: Record<string, unknown>, fixing = false) => commentState(toAddress(raw([thread(1, over)])).threads[0], fixing)
+    expect(at({})).toBe('waiting')
+    expect(at({ decision: { decision: 'fix', status: 'decided' } })).toBe('to_fix')
+    expect(at({ decision: { decision: 'fix', status: 'decided' } }, true)).toBe('fixing')
+    expect(at({ decision: { decision: 'fix', status: 'applied' } })).toBe('fixed')
+    expect(at({ decision: { decision: 'reply', status: 'pushed_back' }, reply: 'No.' })).toBe('pushed_back')
+    expect(at({ decision: { decision: 'reply', status: 'decided' }, reply: 'Yes.' })).toBe('answered')
+    expect(at({ decision: { decision: 'skip' } })).toBe('skipped')
+    // A fix an earlier Flow made by itself, before it stopped deciding alone: it waits on the person to keep or take out.
+    expect(at({ made: true, reply: 'Done.' })).toBe('fix_made')
+    // An old decision "by Flow" the engine still sends is not trusted as the person's: only `decision` counts.
+    expect(toAddress(raw([thread(1, { decision: { decision: 'fix', status: 'applied', by: 'flow' } })])).threads[0].decision).not.toHaveProperty('by')
+    const answered = (over: Record<string, unknown>) => answeredState(toAddress(raw([], { answered: [{ key: 'k', text: 'Done.', url: null, ...over }] })).answered[0])
+    expect(answered({ by: 'github' })).toBe('answered_github')
+    expect(answered({ by: 'flow', decision: 'fix', status: 'applied' })).toBe('fixed')
+    expect(answered({ by: 'flow', decision: 'reply', status: 'pushed_back' })).toBe('pushed_back')
+    expect(answered({ by: 'flow', decision: 'reply' })).toBe('answered')
+    expect(Object.keys(STATE_WORDS)).toHaveLength(9)
+    expect([STATE_WORDS.to_fix, STATE_WORDS.fixing, STATE_WORDS.fixed, STATE_WORDS.pushed_back, STATE_WORDS.answered, STATE_WORDS.skipped, STATE_WORDS.answered_github])
+      .toEqual(['To fix', 'Fixing', 'Fixed', 'Pushed back', 'Answered', 'Skipped', 'Answered on GitHub'])
+  })
+
+  it('reads the answered comments with what they were, for their folded rows', () => {
+    const v = toAddress(raw([], { answered: [{ key: 'PRRT_9-900', url: 'https://example.com/r9', text: 'Done.', by: 'flow', author: 'lead', path: 'src/cart.ts',
+      line: 12, said: 'Round once', about: 'Rounds the total', decision: 'fix', status: 'applied' }, { key: 'PRRT_8-800', text: 'Thanks', url: null }] }))
+    expect(v.answered[0]).toMatchObject({ author: 'lead', path: 'src/cart.ts', line: 12, said: 'Round once', about: 'Rounds the total', decision: 'fix', status: 'applied' })
+    expect(v.answered[1]).toMatchObject({ author: null, path: null, line: null, decision: null })
+  })
+
+  it('needs the person for every comment not chosen on, a fix an earlier Flow made, and a reply chosen with no words', () => {
     const same = (lead: number) => ({ proposal: { action: 'fix', about: 'a', change: 'c', reply: 'r', brief: 'b', same_as: `PRRT_${lead}-${lead}00` } })
-    // Two groups need you (one of two comments asking the same thing), one Flow settled alone.
-    const some = commentsNeed(toAddress(raw([thread(1), thread(2, same(1)), thread(3), thread(4, { decision: flowFix, reply: 'r' })],
-      { waiting: ['PRRT_4-400'], auto: { status: 'done', running: false } })))
+    const some = commentsNeed(toAddress(raw([thread(1), thread(2, same(1)), thread(3), thread(4, { decision: { decision: 'reply', status: 'decided' }, reply: 'r' })],
+      { waiting: ['PRRT_4-400'] })))
     expect(some.needs.map((g) => g.lead.key)).toEqual(['PRRT_1-100', 'PRRT_3-300'])
-    expect([some.comments, some.handledComments, some.section]).toEqual([3, 1, true])
-    // Every comment handled by Flow, its replies waiting to post: nothing needs you, so no section; one quiet line.
-    const all = commentsNeed(toAddress(raw([thread(1, { decision: flowFix, reply: 'r1' }), thread(2, { decision: flowReply, reply: 'r2' })],
-      { waiting: ['PRRT_1-100', 'PRRT_2-200'], auto: { status: 'done', running: false } })))
-    expect([all.comments, all.handledComments, all.section]).toEqual([0, 2, false])
-    expect(handledLine(all.handledComments)).toBe('Flow handled 2 comments on the PR')
-    expect(handledLine(1)).toBe('Flow handled 1 comment on the PR')
-    // Your own decisions with a reply still to post keep the section (the batch's Post); skipped ones do not.
-    const mine = { decision: 'reply', note: 'decided in the app' }
-    expect(commentsNeed(toAddress(raw([thread(1, { decision: mine, reply: 'r' })], { waiting: ['PRRT_1-100'] }))).section).toBe(true)
-    expect(commentsNeed(toAddress(raw([thread(1, { decision: { decision: 'skip', note: 'x' } })]))).section).toBe(false)
-    // A fix you decided and not made yet keeps it too.
-    expect(commentsNeed(toAddress(raw([thread(1, { decision: { decision: 'fix', status: 'decided', note: 'x' }, reply: 'r' })]))).section).toBe(true)
-    // While Flow's round runs, only what it already left to you needs you.
-    const running = commentsNeed(toAddress(raw([thread(1), thread(2, { needs_you: 'Asks why' })], { auto: { status: 'reading', running: true } })))
-    expect(running.needs.map((g) => g.lead.key)).toEqual(['PRRT_2-200'])
-    // Decided with no words to post: nothing would go up for it, so it needs the person (in Flow's list, where it shows).
-    const bare = commentsNeed(toAddress(raw([thread(1, { decision: flowFix })], { auto: { status: 'done', running: false } })))
-    expect([bare.comments, bare.handledComments, bare.section]).toEqual([1, 1, true])
-    expect(commentsNeed(null)).toEqual({ needs: [], comments: 0, handled: [], handledComments: 0, section: false })
-  })
-
-  it('says the round\'s step while it runs, and nothing before the first round', () => {
-    const at = (status: string) => autoLine(toAddress(raw([thread(1)], { auto: { status, running: true, reason: null } })))
-    expect(at('reading')).toBe('Flow is reading the comments')
-    expect(at('fixing')).toBe('Flow is making the fixes')
-    expect(at('checking')).toBe('Flow is checking the fixes')
-    expect(autoLine(toAddress(raw([thread(1)])))).toBeNull()
-    // A status flow does not know yet reads as no round.
-    expect(toAddress(raw([thread(1)], { auto: { status: 'dreaming' } })).auto).toBeNull()
-    const waiting = toAddress(raw([thread(1)], { auto: { status: 'waiting', running: false, reason: 'Flow waits for you to commit or stash your own edits first (a.ts).' } }))
-    expect(waiting.auto).toEqual({ status: 'waiting', running: false, reason: 'Flow waits for you to commit or stash your own edits first (a.ts).' })
+    expect(some.comments).toBe(3)
+    // A fix an earlier Flow made by itself waits on the person, its reply kept for when they keep it.
+    expect(commentsNeed(toAddress(raw([thread(1, { made: true, reply: 'Done.' })]))).comments).toBe(1)
+    // Decided with no words to post: nothing would go up for it, so it needs the person.
+    expect(commentsNeed(toAddress(raw([thread(1, { decision: { decision: 'fix', status: 'applied' } })]))).comments).toBe(1)
+    // Skipped, or answered: nothing waits on them.
+    expect(commentsNeed(toAddress(raw([thread(1, { decision: { decision: 'skip' } })]))).comments).toBe(0)
+    expect(commentsNeed(null)).toEqual({ needs: [], comments: 0 })
   })
 })

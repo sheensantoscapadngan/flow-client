@@ -22,7 +22,6 @@ import { onlyChangesPending } from './change'
 import { cardNeeds, nothingNeeded, openOf, planFindingsOpen, questionsOpen } from './open'
 import { afterPrLine, openedEarly, PR_NOW_LABEL, prNowLine, prNowWaiting } from './prnow'
 import { engineLine } from './display'
-import { handledLine } from './address'
 
 // ------------------------------------------------------------------------------------------------ stages
 
@@ -167,8 +166,6 @@ export type NextAct =
   | { kind: 'read'; label: string }
   /** What Flow did bringing in the base branch, with Push and Undo (design.md section 36). */
   | { kind: 'base'; label: string }
-  /** The comments on the PR Flow handled alone, read-only with Undo, when none needs the person (design.md section 21). */
-  | { kind: 'comments'; label: string }
   /** A run was refused because a sign-in ended: sign in again here (the setup checklist's own sign-in), then carry on. */
   | { kind: 'signin'; label: string; tool: 'claude' | 'codex' }
   /** A review that did not finish: its log, under the panel (components/FailedReviews.tsx). */
@@ -217,10 +214,8 @@ export interface NextContext {
   openParts?: { questions: number; choices: number } | null
   conflicts?: number
   /** Comments on the person's own pull request that need them: the one count (shared/open.ts cardNeeds), the engine's
-   * list or, from an engine without it, Reviewers said's (shared/address.ts commentsNeed). */
+   * list or, from an engine without it, Review comments' (shared/address.ts commentsNeed). */
   comments?: number
-  /** None needs them and Flow handled this many alone: one quiet line that shows them. */
-  handled?: number
   /** The PR on GitHub: can it merge now, and if not why (lib/flowmerge.py). */
   merge?: { ready: boolean; why: string | null } | null
   /** The PR merged or closed on GitHub, not cleaned up yet. */
@@ -525,8 +520,6 @@ function notesOf(stage: BuildStage, ctx: NextContext, skip: Set<string>): NextNo
   if (ctx.open && !skip.has('open_decisions'))
     notes.push({ text: ctx.openParts && ctx.openParts.questions + ctx.openParts.choices === ctx.open ? openWords(ctx.openParts)
       : `${plural(ctx.open, 'decision')} ${ctx.open === 1 ? 'is' : 'are'} open`, tab: 'decisions', needs: true })
-  if (ctx.handled)
-    notes.push({ text: handledLine(ctx.handled), act: { kind: 'comments', label: 'Show' } })
   if (ctx.underneath?.database && (stage === 'discussion' || stage === 'in_review'))
     notes.push({ text: 'It changes the database', tab: 'behaviour' })
   if (ctx.underneath?.api && (stage === 'discussion' || stage === 'in_review'))
@@ -654,8 +647,8 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
 
   // Comments on the person's own pull request come first in review: they are what the reviewers are waiting on.
   if (stage === 'in_review' && ctx.comments) {
-    return { ...base, state: 'needs_you', notes, says: `${plural(ctx.comments, 'new review comment')} on your pull request.`,
-      primary: { kind: 'tab', label: 'Address them', tab: 'decisions' }, secondary: prLink(s) }
+    return { ...base, state: 'needs_you', notes, says: `${plural(ctx.comments, 'review comment')} ${ctx.comments === 1 ? 'waits' : 'wait'} on you.`,
+      primary: { kind: 'tab', label: ctx.comments === 1 ? 'Go to it' : 'Go through them', tab: 'decisions' }, secondary: prLink(s) }
   }
 
   if (state === 'needs_you' && blocking.length) {

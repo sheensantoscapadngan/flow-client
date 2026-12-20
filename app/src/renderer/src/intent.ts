@@ -47,7 +47,7 @@ export interface RunOptions {
    * that already shows the result it returns that status unchanged (an added item is not added twice), which is how
    * the overlay goes once Flow's own read shows it. */
   status?: Overlay<TaskStatus>
-  /** The expected result on the comments on the card's PR (Reviewers said). */
+  /** The expected result on the comments on the card's PR (Review comments). */
   address?: Overlay<AddressView | null>
   /** The caller shows the request's line (its reason, Try again, the saved line): no toast for it. */
   line?: boolean

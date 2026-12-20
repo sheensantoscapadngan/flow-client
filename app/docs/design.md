@@ -3317,8 +3317,10 @@ related PRs on reviews, and browser-pane tabs per app.
 
 It has to be very intuitive.
 
-The app's version of `flow address`, `flow replies` and the address-comments skill. Flow drafts, and you confirm.
-Nothing goes to GitHub until you click Post and confirm.
+The app's version of `flow address`, `flow replies` and the address-comments skill. Flow reads and checks every
+comment ahead and suggests what to do; you choose, one comment at a time. Flow never decides a comment, changes the
+code for one, or posts a reply by itself (2026-12-21: "I don't want this thing where it just auto-addresses, because
+this is how scope grows"). Nothing goes to GitHub until you click Post and confirm.
 
 **It shows up by itself.** The Review inbox's query also reads your own open PRs (`mine` in
 docs/shapes-review-inbox.md). There is no polling per card. When reviewers leave comments, the card's Build tile gets
@@ -3326,57 +3328,62 @@ docs/shapes-review-inbox.md). There is no polling per card. When reviewers leave
 includes it. Changes requested with no open thread shows **Changes requested**. A thread you skip stops counting
 there until the reviewer writes in it again.
 
-**Only when it needs you (0.4.3).** One reading of what the comments need, shared/address.ts `commentsNeed`, drives
-the section, the Decisions tab's count and the Next panel, so none says a number another does not. A comment needs the
-person while its thread waits on their decision (while Flow's own round runs, only one it already left to them); the
-section also stays while a batch they decided themselves has a fix to make or a reply to post.
-- **Some need you:** only those show, one at a time; the Next panel's "N new comments on your pull request" and the
-  Decisions tab's count are those comments. What Flow handled by itself folds into one closed line under them, "Flow
-  handled 6 · Show", with each one's change or reply and Undo inside.
-- **None needs you** (Flow handled them all, or every one is decided and answered): the section is gone from
-  Decisions, and the Next panel has one quiet line, "Flow handled 6 comments on the PR · Show", which opens them
-  read-only (`FlowHandledSheet`): Undo still there, and Post n replies and push, since nothing goes to GitHub until
-  the person posts. Undo puts that comment back in the section, needing them.
-- **After posting:** one closed line, "Answered 3 · Waiting on the reviewer · Show", the replies inside.
+**Every comment waits on you (2026-12-21).** One reading of what the comments need, shared/address.ts
+`commentsNeed`, drives the Decisions tab's "Review comments" list, its count and the Next panel, so none says a number
+another does not. A comment needs the person while its thread waits on their choice, or while they chose a fix that is
+not made yet or a reply that is not posted yet. There is no "Flow handled n comments" line and no Undo of Flow's
+decisions: Flow makes none.
+- **Read ahead, never acted on.** When the inbox sees new comments on your PR, Flow starts `flow address --prepare`
+  on the card (lib/flowapi.py `address_prepare_start`): each comment is read against the code and gets Flow's
+  suggestion, so it is ready when you open the list. That read decides nothing, edits nothing and posts nothing.
+- **The list.** Every comment has one row with its state: To fix, Fixing, Fixed, Pushed back, Answered, Skipped,
+  Answered on GitHub, or Fix already made (a fix an earlier Flow made alone, yours to keep or take out). Each row
+  has its own Post, and several can be selected and posted with one confirm; "All n on GitHub" opens the PR's
+  threads.
+- **The Next panel** says "n review comments wait on you", with **Go through them**, which opens the list.
+- **After posting:** the comment moves to the answered list, which says who asked what, where, and what you chose.
 
 The board's chip still counts what GitHub has waiting on the author (the inbox's `mine`), Flow's unposted replies
 included.
 
-**One thread at a time.** Each comment that needs a choice is first on the card's Decisions tab, as "Comments on your
-pull request" (QA 2026-12-13; the `toDecide` slot, `components/address/ReviewersSaid.tsx`). It appears on a card with
-no walkthrough too. Under it, "Latest comments on your pull request": what others last said on the PR's
+**One comment at a time.** Each comment that needs a choice is on the card's Decisions tab, in the "Review comments"
+list (the `toDecide` slot). It appears on a card with no walkthrough too. Under it, "Latest comments on your pull request": what others last said on the PR's
 conversation, not on a line of code, each with Open and "All N on GitHub" (the Pull request tab's until 2026-12-18,
 section 15). They ask nothing, so they have no proposal and no count. A line says who commented and that Claude has a proposal for each, or that Claude is
 still reading them, and the threads follow, one at a time, the first taking the keys:
 - the reviewer's words, unchanged, and "and 1 more saying the same" when other threads ask the same thing (the
   brief's `same_as`; those threads are decided together);
-- **About:** what the thread is about, as a behaviour; **Show the code** opens the diff hunks and Claude's reading;
-- Claude's proposal: **Fix it:** what will be different, with **Reply once it's fixed:**; or **Reply:**; or **Skip
-  it:** with why.
-Each of these moves on: **Accept** (↵), **Adjust** (e: say in a line what to change, and Claude writes the proposal
-again), **Skip** (s), and **Ask** (a: the card's floating Ask, thread `pr:<thread id>`, with the comment quoted).
+- **About:** what the comment asks, in a line; **Show the code** opens the diff hunks and Claude's reading;
+- whether the reviewer is right (`right`: yes, no, or can't tell) and why, citing the code (`evidence`, `path:line`);
+- Flow's suggestion: **Fix it:** the change it would make, described only, with the reply once it is fixed; or
+  **Reply:** the answer it would give; or **Skip it:** with why.
+The person chooses: **Fix it**, **Push back**, **Answer** or **Skip**, and can correct the suggestion in a line first
+(Claude writes it again) or ask about it.
+- **Push back:** the person disagrees with the reviewer and says why in a line. Claude drafts the reply in their
+  words and checks their reason against the code (`push_back` {reason, holds, objection}): when the code goes against
+  them, one plain line says what, at `path:line`. Sending it records their reply with `status: "pushed_back"`.
 
-**Fixes, then posting.** After five decisions, and after the last one, the batch shows what you decided.
-- **Make the fix / Make the n fixes** sends every accepted fix together to the card's discussion. The discussion
-  makes them and checks its own edits (`/fix` with `no_next`: no run after, so nothing is committed or pushed by
-  itself), with the progress line every long command has (`/fix` streams `progress` lines, command `fix`). Then the
-  batch shows **What changed**, as behaviours rather than a diff.
-- **Post n replies and push** is disabled until those fixes are made and checked, and a line says why ("Make the fix
-  first: its reply describes it", "Waiting for the 2 fixes to finish"). A reply that describes a fix only goes out
-  with that fix in what is pushed.
+**Fixes, then posting.** Each choice is acted on at once, per comment.
+- **Fix it** sends the fix to the card's discussion, which makes it and checks its own edits (`/fix` with `no_next`:
+  no run after, so nothing is committed or pushed by itself), with the progress line every long command has.
+- **Post** goes per comment, or for several with one confirm. A reply that describes a fix waits until that fix is
+  made and checked, and a line says why. A second Post while one waits joins it (the `post.replies` intent's merge:
+  the replies by thread, the later text winning, pushing first when either asked).
 - The confirm sheet shows each reply exactly as it will be posted, under the comment it answers, and the files that
   will be committed and pushed. Push uses your own git identity, only to the PR's own branch, never with force. If
   your git identity or gh sign-in is missing, the sheet says so with the command to run (`git config --global
   user.name "Your Name"`, `gh auth login`) and can't post. Flow never sets an identity or signs in for you. Cancel
   sends nothing.
 - Replies never @-mention anyone, unless you typed the mention in an adjustment.
-- After posting, the row folds into **Answered 3 · Waiting on the reviewer · Show**, and the inbox refreshes, so the
-  tile's chip goes.
+- After posting, the comment moves to the answered list, and the inbox refreshes, so the tile's chip goes.
 
 **Engine.** `GET /api/tasks/<id>/address` (`flow address --threads --json`, and `--prepare` in the background for
-proposals not written yet); `POST .../address/threads/<key>` `{action, reply, note, applied}`; `POST
-.../address/threads/<key>/redraft` `{hint}`; `POST .../address/post` `{replies: [{key, text}], push}`, the only GitHub
-write. It posts only the drafts as saved, only for threads still waiting, and only when no fix is unsettled.
+proposals not written yet); `POST .../address/threads/<key>` `{action, reply, note, applied, push_back}`; `POST
+.../address/threads/<key>/redraft` `{hint}`; `POST .../address/threads/<key>/push-back` `{reason}` (`flow address
+--push-back KEY --reason-file F`, intent `address.push_back`); `POST .../address/post` `{replies: [{key, text}],
+push}`, the only GitHub write. Each thread's `proposal` is {action, about, right, evidence, change, reply, same_as,
+needs_you, push_back}; each `answered` entry adds {author, path, line, said, about, decision, status}, kept from when
+the reply went up (the address task's `posted_info`). It posts only the drafts as saved, only for threads still waiting, and only when no fix is unsettled.
 API_LEVEL 5. Since 0.4.3 the reads and the decisions run on the threads the last read of GitHub saved (threads.json,
 `--saved`), GitHub is read again in the background at most once a minute, and `?fresh=1` reads it now (section 42,
 app/docs/shapes-address.md).
@@ -3399,8 +3406,7 @@ with the code at the thread's line when it was drafted beside it (`<brief>.seen.
 
 Demo data: `FLOW_APP_DEMO_REVIEWERS=1` (four threads on "Show reports in the viewer's timezone"), `=signed-out` (the
 same, with gh signed out), `=decided` (a fifth thread restating a finding you dropped; docs/ux/reviewers-decided-*.png),
-`=auto` (Flow handled three alone, one needs you; reviewers-auto-*.png), `=handled` (Flow handled all four: the quiet
-line and its sheet; reviewers-handled-*.png).
+`=made` (an earlier Flow's fix of the two exports, waiting on Keep or Take it out).
 Tests: `tests/run.py` address_app_test, thread_match_test, `tests/inbox_test.py`,
 `app/tests/unit/address.test.ts`, `app/tests/e2e/reviewers.spec.mts`. Shots: `docs/ux/reviewers-*-{light,dark}.png`.
 
@@ -3413,25 +3419,26 @@ note for the reviewers. Both `flow address` (pending_threads) and the inbox's `m
 (`waits_on_author`); comments.md tells Claude the comment is the author's own review. Tests: `tests/run.py`
 address_own_review_test, `tests/inbox_test.py` unit_test, `tests/github_test.py` own_pr_test.
 
-**Flow works through them alone, in sight (0.4.3).** A round (`flow address --auto`) is an entry on the build card's
-registry with its own progress (app/docs/shapes-progress.md `address-auto`): Read the new comments, Decide each one and
-draft its reply ("3 of 4 comments"), Make the fixes, Check the fixes, and a later round for comments that came in
-meanwhile as a `comments` round inside the step it is at. The check of its fixes is an entry of its own beside it,
-with its reviews one by one (`fix-check`). While it runs, every thread stays listed with what Flow decided and its
-draft; only Post waits ("Waiting for Flow to finish working through the comments"). You can decide any thread
-meanwhile: right before each of its own decisions the round reads the decisions again under the notes' lock, and a
-thread you decided or took back is yours (bin/flow `address_decide_flow`), never decided, fixed or counted by Flow.
+**Flow never decides for you (2026-12-21).** The automatic round over the comments (`flow address --auto`, 0.4.3
+to 0.5.4) is gone, with its setting, its progress and its Undo. What it left on a card is settled when the view is
+built, and written back once by the next command that may write (bin/flow `address_flow_left`,
+`address_settle_flow`; the service's read writes nothing):
+- a decision Flow made alone and did not act on (a reply or skip not posted, a fix not made) is a suggestion again,
+  waiting on the person;
+- a fix Flow already made in the code and did not post shows with no decision and `made: true` ("Fix already made"),
+  its reply draft in `reply`: **Keep** records it as the person's fix (decided, applied, with that reply), and **Take it
+  out** (`address.undo`) has the card's discussion take it back out of the code, after which it waits on the person;
+- what was posted stays answered.
 - **A reply that is missing.** A thread decided as a fix or a reply with no reply text (a terminal session that left
   none, a draft lost) gets `reply_missing` and `needs_you` "The reply is missing", and is not among the replies to
   post (bin/flow `address_missing_replies`, local files only, which the card's open list can share).
 - **Answered on GitHub.** A thread you decided and then answered on GitHub yourself (its last comment yours, newer
-  than the one you decided on) leaves the threads and is listed in `answered` with `by: "github"` (Flow's own posts
-  carry `by: "flow"`), from the same read (bin/flow `address_answered_elsewhere`).
+  than the one you decided on) leaves the threads and is listed in `answered` with `by: "github"` (replies posted from
+  Flow carry `by: "flow"`), from the same read (bin/flow `address_answered_elsewhere`).
 - **Post is never refused.** "Post n replies and push" is always clickable while there is something to post. The
   click is a `post.replies` intent the card's owner takes at once and keeps waiting only for what really conflicts
   with committing the worktree and pushing it (bin/flow `post_wait`, lib/flowintent.py `_post_held`): a fix a reply
-  describes that is not made yet (the click makes it first), Flow's own round on the comments, a check of the fixes
-  that runs, or an edit to the code in progress (`code_editing`: a chat or discussion turn that may edit counts only
+  describes that is not made yet (the click makes it first), a check of the fixes that runs, or an edit to the code in progress (`code_editing`: a chat or discussion turn that may edit counts only
   once the code moved from where its turn began, `code_at`; the build and other holders of the code count while they
   hold it). A chat turn that only answers, and a test pass, hold nothing of it. While it waits it says so where it was
   clicked, with Cancel ("Posting · Saved: posts when Flow's reply finishes."). The view's `held` names what it waits
@@ -3444,8 +3451,9 @@ thread you decided or took back is yours (bin/flow `address_decide_flow`), never
   at once (lib/flowinbox.py `Inbox.settle`: it drops what the read no longer finds waiting, never adds, and changes
   nothing when the inbox read GitHub after the read began).
 
-Tests: `tests/run.py` address_progress_test, `tests/progress_test.py` address_auto_steps_test and
-fix_check_steps_test, `tests/inbox_test.py` unit_test.
+Tests: `tests/run.py` address_suggest_test (the guard: reading, preparing and the service's read ahead decide,
+edit and post nothing; push back), address_flow_left_test, `tests/progress_test.py` fix_check_steps_test,
+`tests/inbox_test.py` unit_test.
 
 ## 22. What the terminal does, the app does too (2026-12-13)
 
@@ -6394,8 +6402,8 @@ A review card's status has `open` too (bin/flow `review_open`): each finding che
 the latest follow-up round's), the tests waiting on your step, the replays that broke, and the walkthrough's choices
 and conflicts. A build card's list has a `comment` item per review comment on its PR (`address_open`, from the last
 read of GitHub and the decisions since; threads asking the same thing are one): it needs you while not decided, or
-decided to fix or answer with no reply written; while Flow's own round on them runs, only one the round already left to
-you (section 21). That list is the one count of the comments that need you: the Next panel's "N new review comments",
+decided to fix or answer with no reply written; a fix Flow made alone in an earlier version needs you until you keep it
+or take it out (section 21). That list is the one count of the comments that need you: the Next panel's "N new review comments",
 the Decisions tab's count and "Nothing needed from you" all read it (`shared/open.ts` `commentsOpen`, counting a group's
 comments); an engine without it counts them from the comments as the app read them (`shared/address.ts`
 `commentsNeed`), or the inbox's count before that.

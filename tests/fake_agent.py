@@ -1425,12 +1425,23 @@ def fake_claude():
         hint = re.search(r'corrects it, in their words: "(.*?)"\. Write the thread again', prompt, re.S)
         if hint:
             open(os.path.join(C, "address-redraft-prompts"), "a").write(prompt + "\n---\n")
-        fix = n % 2 == 1 and not hint
+        # Push back: the person's reason, checked against the code (it does not hold when it says "never").
+        pushed = re.search(r'Push back mode: .*?Their reason, in their words: "(.*?)"\. Follow', prompt, re.S)
+        if pushed:
+            open(os.path.join(C, "address-push-back-prompts"), "a").write(prompt + "\n---\n")
+        fix = n % 2 == 1 and not hint and not pushed
         proposal = {"action": "fix" if fix else "reply", "about": "What thread %d asks about the average" % n,
+                    "right": fix, "evidence": "calc.js:%d %s." % (n, "divides by the list's length" if fix else
+                                                                  "matches the old export"),
                     "change": "The average of an empty list is 0." if fix else "",
                     "reply": "Done. The average of an empty list is 0." if fix else
-                    "Kept it as is: %s." % (hint.group(1) if hint else "it matches the old export"),
+                    "Kept it as is: %s." % (hint.group(1) if hint else pushed.group(1) if pushed
+                                            else "it matches the old export"),
                     "same_as": None}
+        if pushed:
+            holds = "never" not in pushed.group(1)
+            proposal["push_back"] = {"reason": pushed.group(1), "holds": holds,
+                                     "objection": None if holds else "calc.js:2 still reaches this with an empty list."}
         if n == 6:
             # The same ask as thread 1, on another line; its draft @-mentions the reviewer, which flow takes out.
             proposal.update(same_as="PRRT_1-100", reply="Done, @lead. Same fix as on line 1.")

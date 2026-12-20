@@ -287,7 +287,7 @@ const api = {
     streamed((id) => ipcRenderer.invoke('try-run', id, name, ask), onLine),
   /** Stops the command, or with `log` the run log it follows. */
   tryStop: (name: string, log?: boolean): Promise<Result & { value?: { result: string } }> => ipcRenderer.invoke('try-stop', name, log),
-  /** Reviewers said: the review comments waiting on you on your PR; `value` null: this Flow cannot list them yet. */
+  /** Review comments: the review comments waiting on you on your PR; `value` null: this Flow cannot list them yet. */
   /** `fresh`: ask GitHub now rather than serve what Flow saved (after posting). */
   address: (name: string, opts?: { fresh?: boolean }): Promise<Result & { value?: AddressView | null }> => ipcRenderer.invoke('address', name, opts),
   addressDecide: (name: string, key: string, body: AddressDecision): Promise<Result & { value?: AddressView }> => ipcRenderer.invoke('address-decide', name, key, body),

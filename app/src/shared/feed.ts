@@ -35,7 +35,7 @@ export const SAFETY_POLL_MS = 30_000
 /** What a running piece of work on a card is (lib/flowres.py registry entry, as flow home sends it: no lock path). */
 export interface RunEntry {
   id: string
-  /** The card's folder name (an address round or a check of fixes runs in a folder of its own, on the card). */
+  /** The card's folder name (posting replies or a check of fixes runs in a folder of its own, on the card). */
   card: string
   folder?: string
   /** A reason code (lib/flowreasons.json `running.*`), worded by the app. */

@@ -1661,10 +1661,10 @@ def address_test():
     check("has no PR" in e.flow("address", expect=1), "flow address on a branch without a PR says so")
 
 
-def address_auto_test():
-    print("== address --auto: Flow settles what needs no judgment, leaves the rest to you, and sends nothing")
-    e = Env("address-auto")
-    e.env.update(FAKE_PR_BRANCH="feature", FAKE_PR_AUTHOR="me", FAKE_THREADS=os.path.join(TMP, "auto-threads.json"))
+def address_card_env(name, threads_file):
+    """A build card on `feature` with its PR open, pushed to a bare remote, for the comments on the person's own PR."""
+    e = Env(name)
+    e.env.update(FAKE_PR_BRANCH="feature", FAKE_PR_AUTHOR="me", FAKE_THREADS=os.path.join(TMP, threads_file))
     e.git("init", "-q", "-b", "main")
     open(e.repo + "/calc.js", "w").write("a\nb\nc\nd\n")
     e.git("add", ".")
@@ -1673,202 +1673,231 @@ def address_auto_test():
     open(e.repo + "/calc.js", "w").write("a\nB\nc\nd\n")
     e.commit("change")
     e.flow("plan", "feature", env={"FAKE_PLAN_ANSWER": "yes"})
+    remote = os.path.join(TMP, name + "-remote.git")
+    subprocess.run(["git", "init", "-q", "--bare", remote], check=True)
+    e.git("remote", "add", "origin", remote)
+    e.git("push", "-qu", "origin", "feature")
+    return e
 
-    def thread(n, comments):
-        return {"id": "PRRT_%d" % n, "isResolved": False, "isOutdated": False, "path": "calc.js", "line": n,
-                "originalLine": n, "comments": {"nodes": [
-                    {"databaseId": n * 100 + i, "author": {"login": who}, "body": body,
-                     "url": "https://github.com/acme/app/pull/7#discussion_r%d" % (n * 100),
-                     "createdAt": "2026-10-01T00:00:00Z", "diffHunk": "@@ -1 +1 @@\n-b\n+B"}
-                    for i, (who, body) in enumerate(comments)]}}
 
-    nodes = [thread(1, [("lead", "an empty list breaks this")]), thread(4, [("lead", "why not keep the old export?")]),
-             thread(6, [("lead", "same here")]), thread(8, [("lead", "rename the export")])]
+def review_thread(n, comments):
+    return {"id": "PRRT_%d" % n, "isResolved": False, "isOutdated": False, "path": "calc.js", "line": n,
+            "originalLine": n, "comments": {"nodes": [
+                {"databaseId": n * 100 + i, "author": {"login": who}, "body": body,
+                 "url": "https://example.com/acme/shop/pull/7#discussion_r%d" % (n * 100 + i),
+                 "createdAt": "2026-10-01T00:00:00Z", "diffHunk": "@@ -1 +1 @@\n-b\n+B"}
+                for i, (who, body) in enumerate(comments)]}}
+
+
+def address_decisions_of(folder):
+    path = os.path.join(folder, "address-notes.md")
+    if not os.path.exists(path):
+        return []
+    return json.loads(re.findall(r"```json\n(.*?)\n```", open(path).read(), re.S)[-1])["decisions"]
+
+
+def address_suggest_test():
+    print("== address: Flow reads and checks each comment ahead and suggests; only the person's choice is acted on")
+    e = address_card_env("address-suggest", "suggest-threads.json")
+    nodes = [review_thread(1, [("dana", "an empty list breaks this")]),
+             review_thread(4, [("lee", "why not keep the old export?\nIt was simpler.")]),
+             review_thread(8, [("dana", "rename the export")])]
     json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
     posts = e.count + "/posted-replies"
-    commits = e.git("rev-list", "--count", "HEAD")
-    folder = e.work + "/address-feature"
+    folder = os.path.join(e.work, "address-feature")
 
     def js(*a, expect=0):
-        return json.loads(e.flow(*a, expect=expect).strip().splitlines()[-1])
-    out = js("address", "--auto", "--json")
-    view = js("address", "--threads", "--json")
-    by = {th["key"]: th for th in view["threads"]}
-    check(sorted(out["handled"]) == ["PRRT_1-100", "PRRT_4-400", "PRRT_6-600"]
-          and out["need"] == {"PRRT_8-800": "Goes against your decision to keep the old export"}
-          and [(by[k]["decision"] or {}).get("by") for k in ("PRRT_1-100", "PRRT_4-400", "PRRT_6-600")] == ["flow"] * 3
-          and by["PRRT_8-800"]["decision"] is None
-          and by["PRRT_8-800"]["needs_you"] == "Goes against your decision to keep the old export",
-          "Flow decides alone each thread that needs no judgment, and the rest wait on you with why")
-    check(by["PRRT_1-100"]["decision"]["status"] == "applied" and by["PRRT_6-600"]["decision"]["status"] == "applied"
-          and "discussed change" in open(e.repo + "/calc.js").read() and view["held"] is None
-          and by["PRRT_4-400"]["reply"].startswith("Kept it as is") and by["PRRT_1-100"]["reply"].startswith("Done."),
-          "the fixes are made through the card's discussion and checked, and every reply is drafted")
-    check(not os.path.exists(posts) and e.git("rev-list", "--count", "HEAD") == commits
-          and view["auto"]["status"] == "done" and not view["auto"]["running"],
-          "nothing is committed, pushed or posted: that waits for the person's one confirmation")
-    against = open(e.count + "/address-brief-against").read()
-    check("plan.md" in against and "/feature/" in against,
-          "each thread is read against the change's plan and recorded decisions")
-    briefs = e.n("address-brief")
-    out = js("address", "--auto", "--json")
-    check(out["handled"] == [] and out["need"] == {} and e.n("address-brief") == briefs,
-          "a second round with no new comment changes nothing and prepares nothing again")
-    out = js("address", "--undo", "PRRT_4-400", "--json")
-    four = next(th for th in out["threads"] if th["key"] == "PRRT_4-400")
-    check(four["decision"] is None and four["reply"] is None and four["needs_you"] == "You took back what Flow decided",
-          "taking back a reply Flow drafted drops the draft, and the thread waits on you")
-    out = e.flow("address", "--undo", "PRRT_8-800", "--json", expect=1)
-    check("nothing to take back" in out, "only what Flow decided alone can be taken back")
-    out = js("address", "--auto", "--json")
-    check(out["handled"] == [] and "PRRT_4-400" not in out["handled"],
-          "a thread you took back is never decided by Flow again")
-    out = js("address", "--undo", "PRRT_1-100", "--json")
-    one = next(th for th in out["threads"] if th["key"] == "PRRT_1-100")
-    check(one["decision"] is None and one["needs_you"] == "You took back what Flow decided"
-          and any("Take back out the fix" in open(f).read()
-                  for f in glob.glob(folder + "/logs/*") + glob.glob(e.work + "/feature/**/*", recursive=True)
-                  if os.path.isfile(f) and f.endswith((".md", ".log", ".json", ".jsonl"))),
-          "taking back a fix Flow made asks the card's discussion to take it back out")
-    nodes.append(thread(10, [("lead", "one more")]))
-    json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
-    open(e.repo + "/mine.txt", "w").write("my own edit\n")
-    out = js("address", "--auto", "--json", expect=3)
-    view = js("address", "--threads", "--json")
-    ten = next(th for th in view["threads"] if th["key"] == "PRRT_10-1000")
-    check(out["status"] == "waiting" and "mine.txt" in out["reason"] and ten["decision"] is None
-          and view["auto"]["status"] == "waiting" and "commit or stash" in view["auto"]["reason"],
-          "with the person's own uncommitted edits, Flow waits and says why")
+        return json.loads([line for line in e.flow(*a, expect=expect).splitlines() if line.startswith("{")][-1])
 
-    # The home service starts a round when the inbox sees new comments on a card's PR, and again after one that waited.
+    def untouched():
+        return (e.git("status", "--porcelain"), e.git("rev-parse", "HEAD"), open(e.repo + "/calc.js").read(),
+                address_decisions_of(folder), os.path.exists(posts))
+    before = untouched()
+    view = js("address", "--threads", "--json")
+    view = js("address", "--prepare", "--saved", "--json")
+    # The home service starts the same read ahead when its inbox sees new comments on the card's PR.
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
     import flowapi
     state = e.state("feature")
-    state.setdefault("stages", {})["pr"] = {"url": "https://github.com/acme/app/pull/7"}
+    state.setdefault("stages", {})["pr"] = {"url": "https://example.com/acme/shop/pull/7"}
     json.dump(state, open(os.path.join(e.work, "feature", "state.json"), "w"))
-    ran = os.path.join(TMP, "auto-started")
-    fake = [sys.executable, "-c", "import sys; open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n'); sys.exit(3)" % ran]
-    mine = {"https://github.com/acme/app/pull/7": {"threads": ["PRRT_12-1200"]}}
-    off = flowapi.Api(fake, e.work, "t", "test", settings=lambda: {"address_auto": False})
-    off.address_auto_start(mine)
-    check(not off._auto_procs and not os.path.exists(ran), "with address_auto off, no round starts")
-    api = flowapi.Api(fake, e.work, "t", "test")
-    api.address_auto_start(mine)
-    api._auto_procs["https://github.com/acme/app/pull/7"].wait()
-    time.sleep(0.2)
-    api.address_auto_start(mine)
-    api._auto_procs["https://github.com/acme/app/pull/7"].wait()
-    check(open(ran).read().splitlines() == ["address --auto", "address --auto"],
-          "new comments on a card's PR start a round, and a round that waited for your edits starts again")
-    api._auto_seen.clear()
-    api._auto_seen["https://github.com/acme/app/pull/7"] = {"PRRT_12-1200"}
-    api.address_auto_start(mine)
-    check(len(open(ran).read().splitlines()) == 2, "comments a round already started on do not start another")
-
-
-def address_progress_test():
-    print("== address --auto: progress on the build card, every thread listed while it runs, and your word stands")
-    e = Env("address-progress")
-    e.env.update(FAKE_PR_BRANCH="feature", FAKE_PR_AUTHOR="me", FAKE_THREADS=os.path.join(TMP, "progress-threads.json"))
-    e.git("init", "-q", "-b", "main")
-    open(e.repo + "/calc.js", "w").write("a\nb\nc\nd\n")
-    e.git("add", ".")
-    e.commit("init")
-    e.git("checkout", "-qb", "feature")
-    open(e.repo + "/calc.js", "w").write("a\nB\nc\nd\n")
-    e.commit("change")
-    e.flow("plan", "feature", env={"FAKE_PLAN_ANSWER": "yes"})
-
-    def thread(n, comments):
-        return {"id": "PRRT_%d" % n, "isResolved": False, "isOutdated": False, "path": "calc.js", "line": n,
-                "originalLine": n, "comments": {"nodes": [
-                    {"databaseId": n * 100 + i, "author": {"login": who}, "body": body,
-                     "url": "https://github.com/acme/app/pull/7#discussion_r%d" % (n * 100 + i),
-                     "createdAt": "2026-10-01T00:00:00Z", "diffHunk": "@@ -1 +1 @@\n-b\n+B"}
-                    for i, (who, body) in enumerate(comments)]}}
-
-    # Odd threads are fixes, even ones replies (the stand-in's briefs).
-    nodes = [thread(1, [("lead", "an empty list breaks this")]), thread(3, [("lead", "and a negative total")]),
-             thread(4, [("lead", "why not keep the old export?")])]
+    nodes.append(review_thread(10, [("lee", "one more")]))
     json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
-    build = os.path.join(e.work, "feature")
-    until = os.path.join(TMP, "progress-drafts-go")
-    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
-    import flowres
-    import flowowner
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=dict(e.env))
+    mine = {"https://example.com/acme/shop/pull/7": {"threads": ["PRRT_10-1000"]}}
+    api.address_prepare_start(mine)
+    proc = api._prepare_procs.get("https://example.com/acme/shop/pull/7")
+    check(proc is not None and proc.wait(timeout=300) == 0, "new comments on a card's PR start the read ahead")
+    api.address_prepare_start(mine)
+    check(api._prepare_procs["https://example.com/acme/shop/pull/7"] is proc,
+          "comments a read already started on do not start another")
+    view = js("address", "--threads", "--saved", "--json")
+    by = {th["key"]: th for th in view["threads"]}
+    check(untouched() == before and all(th["decision"] is None and not th["made"] for th in view["threads"])
+          and not view["waiting"] and "auto" not in view,
+          "reading the threads, preparing them and the service's read ahead decide nothing, change no code and "
+          "post nothing")
+    one = by["PRRT_1-100"]["proposal"] or {}
+    four = by["PRRT_4-400"]["proposal"] or {}
+    check(one.get("action") == "fix" and one.get("right") is True and one.get("evidence", "").startswith("calc.js:1")
+          and one.get("about") and one.get("change") and one.get("reply") and one.get("push_back") is None
+          and four.get("action") == "reply" and four.get("right") is False and four.get("change") == ""
+          and (by["PRRT_10-1000"]["proposal"] or {}).get("action") == "reply",
+          "each thread has Flow's suggestion: what it asks, whether the reviewer is right and why, the choice, the "
+          "change described and the reply drafted (%r)" % one)
+
+    # Push back: the person disagrees and says why; the reply is drafted in their words and the reason checked.
+    reason = os.path.join(TMP, "suggest-reason.txt")
+    open(reason, "w").write("the list is never empty here, the form requires one item")
+    out = js("address", "--push-back", "PRRT_1-100", "--reason-file", reason, "--saved", "--json")
+    pb = (out.get("result") or {}).get("push_back") or {}
+    shown = {th["key"]: th for th in out["threads"]}["PRRT_1-100"]
+    check(out["result"]["action"] == "reply" and "the form requires one item" in out["result"]["reply"]
+          and pb == {"reason": "the list is never empty here, the form requires one item", "holds": False,
+                     "objection": "calc.js:2 still reaches this with an empty list."}
+          and shown["proposal"]["push_back"] == pb and shown["decision"] is None,
+          "a push back drafts the reply in the person's words, and says what in the code goes against them (%r)" % pb)
+    prompt = open(e.count + "/address-push-back-prompts").read()
+    check("Push back mode" in prompt and "the form requires one item" in prompt and "PRRT_1-100" in prompt,
+          "the agent is asked, in the comments' skill, to draft it and check the reason")
+    open(reason, "w").write("the old export is kept for the import script")
+    out = js("address", "--push-back", "PRRT_4-400", "--reason-file", reason, "--saved", "--json")
+    check(out["result"]["push_back"] == {"reason": "the old export is kept for the import script", "holds": True,
+                                         "objection": None},
+          "a reason the code bears out holds, with no objection")
+    check(untouched() == before, "pushing back records nothing, changes no code and posts nothing")
+    reply = os.path.join(TMP, "suggest-reply.txt")
+    open(reply, "w").write(out["result"]["reply"])
+    out = js("address", "--decide", "PRRT_4-400", "--action", "reply", "--push-back", "--reply-file", reply,
+             "--saved", "--json")
+    four = {th["key"]: th for th in out["threads"]}["PRRT_4-400"]
+    check(four["decision"]["decision"] == "reply" and four["decision"]["status"] == "pushed_back"
+          and "by" not in four["decision"] and out["waiting"] == ["PRRT_4-400"] and not os.path.exists(posts),
+          "recording the push back is the person's reply, kept as pushed back, waiting for their Post")
+
+    # Posting it keeps what the thread was about, for the answered list once the thread drops out.
+    confirmed = os.path.join(TMP, "suggest-confirmed.json")
+    json.dump([{"key": "PRRT_4-400", "text": open(reply).read()}], open(confirmed, "w"))
+    out = js("replies", "--only-file", confirmed, "--json")
+    check([p["key"] for p in out["posted"]] == ["PRRT_4-400"], "the person's Post posts it (%r)" % out)
+    nodes = [n for n in nodes if n["id"] != "PRRT_4"]
+    json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
+    view = js("address", "--threads", "--json")
+    answered = next((a for a in view["answered"] if a["key"] == "PRRT_4-400"), {})
+    check(answered.get("by") == "flow" and answered.get("author") == "lee" and answered.get("path") == "calc.js"
+          and answered.get("line") == 4 and answered.get("said") == "why not keep the old export?"
+          and answered.get("about") == "What thread 4 asks about the average"
+          and answered.get("decision") == "reply" and answered.get("status") == "pushed_back",
+          "an answered thread says who asked what, where, and what the person chose (%r)" % answered)
+
+
+def address_flow_left_test():
+    print("== address: what Flow decided alone in an earlier version waits on the person; a fix it made is theirs "
+          "to keep or take out")
+    e = address_card_env("address-left", "left-threads.json")
+    nodes = [review_thread(n, [("dana", "comment %d" % n)]) for n in (1, 3, 4, 5, 6)]
+    json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
+    folder = os.path.join(e.work, "address-feature")
 
     def js(*a, expect=0):
-        return json.loads(e.flow(*a, expect=expect).strip().splitlines()[-1])
-    seen = len(events(e, "feature"))
-    proc = subprocess.Popen([FLOW, "address", "--auto", "--json"], cwd=e.repo, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True,
-                            env=dict(e.env, FAKE_SLOW="address-brief", FAKE_SLOW_UNTIL=until, FAKE_SLOW_SECS="120"))
-    try:
-        deadline = time.time() + 120
-        while time.time() < deadline and not os.path.exists(until + ".started"):
-            time.sleep(0.1)
-        view = js("address", "--threads", "--saved", "--json")
-        entries = [flowowner.with_progress(build, flowowner.public_entry(h)) for h in flowres.holders(build)]
-        rounds = [x for x in entries if (x.get("working") or {}).get("command") == "address-auto"]
-        w = rounds[0]["working"] if rounds else {}
-        check([th["key"] for th in view["threads"]] == ["PRRT_1-100", "PRRT_3-300", "PRRT_4-400"]
-              and view["auto"]["running"] and view["auto"]["started"],
-              "while Flow's round drafts, every thread is listed, and the round says it runs and since when")
-        check(w.get("phase") == "drafting" and w.get("step") == 2 and w.get("of") == 4
-              and (w.get("count") or {}).get("unit") == "comments" and rounds[0]["folder"] == "address-feature",
-              "the round is an entry on the build card with its own progress: drafting, so many comments (%r)"
-              % {k: w.get(k) for k in ("phase", "step", "count")})
-        reply = os.path.join(TMP, "progress-reply.txt")
-        open(reply, "w").write("My own words: the old export stays.")
-        e.flow("address", "--decide", "PRRT_3-300", "--action", "skip", "--saved", "--json")
-        e.flow("address", "--decide", "PRRT_4-400", "--action", "reply", "--reply-file", reply, "--saved", "--json")
-    finally:
-        open(until, "w").write("go")
-        out = proc.communicate(timeout=600)[0]
-    result = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
-    view = js("address", "--threads", "--json")
+        return json.loads([line for line in e.flow(*a, expect=expect).splitlines() if line.startswith("{")][-1])
+    js("address", "--threads", "--json")
+    url = "https://example.com/acme/shop/pull/7#discussion_r%d"
+    flow_made = [
+        {"key": "PRRT_1-100", "thread": "PRRT_1", "url": url % 100, "decision": "fix", "status": "applied",
+         "note": "Flow decided alone: the average of an empty list is 0", "by": "flow", "files": ["calc.js"]},
+        {"key": "PRRT_3-300", "thread": "PRRT_3", "url": url % 300, "decision": "fix", "status": "decided",
+         "note": "Flow decided alone", "by": "flow"},
+        {"key": "PRRT_4-400", "thread": "PRRT_4", "url": url % 400, "decision": "reply", "note": "Flow decided alone",
+         "by": "flow"},
+        {"key": "PRRT_5-500", "thread": "PRRT_5", "url": url % 500, "decision": "fix", "status": "applied",
+         "note": "Flow decided alone: one more fix", "by": "flow"},
+        {"key": "PRRT_6-600", "thread": "PRRT_6", "url": url % 600, "decision": "skip", "note": "Flow decided alone",
+         "by": "flow"},
+        {"key": "PRRT_9-900", "thread": "PRRT_9", "url": url % 900, "decision": "reply", "note": "Flow decided alone",
+         "by": "flow"}]
+    notes = os.path.join(folder, "address-notes.md")
+    open(notes, "w").write("# Address notes\n\n```json\n%s\n```\n" % json.dumps(
+        {"address": "comments", "decisions": flow_made}))
+    replies = [{"key": k, "url": url % (int(k.split("-")[1])), "text": "Flow's draft for %s." % k}
+               for k in ("PRRT_1-100", "PRRT_3-300", "PRRT_4-400", "PRRT_5-500", "PRRT_9-900")]
+    open(os.path.join(folder, "replies.md"), "w").write("# Replies\n\n```json\n%s\n```\n" % json.dumps(
+        {"replies": replies}))
+    state_path = os.path.join(folder, "state.json")
+    state = json.load(open(state_path))
+    state["address"].update(posted=["PRRT_9-900"], undone=["PRRT_2-200"], auto_seen=["PRRT_1-100"])
+    json.dump(state, open(state_path, "w"))
+    open(os.path.join(folder, "auto.json"), "w").write('{"status": "done"}\n')
+    kept = (open(notes).read(), open(state_path).read())
+
+    # The service's read writes nothing, and already shows the new behaviour.
+    view = js("address", "--threads", "--saved", "--json")
     by = {th["key"]: th for th in view["threads"]}
-    check(proc.returncode == 0 and result.get("handled") == ["PRRT_1-100"]
-          and by["PRRT_3-300"]["decision"] == {"decision": "skip", "note": "decided in the app"}
-          and by["PRRT_4-400"]["decision"]["decision"] == "reply" and "by" not in by["PRRT_4-400"]["decision"]
-          and by["PRRT_4-400"]["reply"] == "My own words: the old export stays."
-          and by["PRRT_1-100"]["decision"]["by"] == "flow" and by["PRRT_1-100"]["decision"]["status"] == "applied",
-          "what you decided while the round ran stands; Flow decides and fixes only the rest (%s)" % out[-300:])
-    shown = [x for x in events(e, "feature")[seen:] if x["type"] == "progress"]
-    mine = [x for x in shown if x.get("command") == "address-auto"]
-    phases = []
-    for x in mine:
-        if not phases or phases[-1] != x["phase"]:
-            phases.append(x["phase"])
-    check(phases == ["reading", "drafting", "fixing", "checking"] and mine[-1]["state"] == "done"
-          and len({x["pid"] for x in mine}) == 1,
-          "on the build card the round goes reading, drafting, fixing, checking, then done; the app's reads and "
-          "decisions keep no progress (%r)" % phases)
-    checks = [x for x in shown if x.get("command") == "fix-check"]
-    check(checks and checks[0]["phase"] == "reviews" and checks[-1]["state"] == "done"
-          and any((x.get("detail") or {}).get("unit") == "reviews" for x in checks),
-          "the check of the round's fixes reports its own progress on the build card, review by review")
+    check((open(notes).read(), open(state_path).read()) == kept,
+          "the saved read writes nothing back")
+
+    def shows(view):
+        by = {th["key"]: th for th in view["threads"]}
+        return (by["PRRT_1-100"]["decision"] is None and by["PRRT_1-100"]["made"]
+                and by["PRRT_1-100"]["reply"] == "Flow's draft for PRRT_1-100."
+                and all(by[k]["decision"] is None and not by[k]["made"] for k in ("PRRT_3-300", "PRRT_4-400",
+                                                                                   "PRRT_6-600"))
+                and by["PRRT_4-400"]["reply"] is None and view["waiting"] == []
+                and [a["key"] for a in view["answered"]] == ["PRRT_9-900"])
+    check(shows(view), "a Flow decision not acted on is a suggestion again, a fix Flow made shows as made with its "
+                       "draft, and what was posted stays answered (%r)" % {k: (th["decision"], th["made"], th["reply"])
+                                                                            for k, th in by.items()})
+    view = js("address", "--threads", "--json")
+    state = json.load(open(state_path))["address"]
+    left = {d["key"] for d in address_decisions_of(folder)}
+    check(shows(view) and left == {"PRRT_9-900"} and sorted(state.get("made") or {}) == ["PRRT_1-100", "PRRT_5-500"]
+          and "undone" not in state and "auto_seen" not in state
+          and not os.path.exists(os.path.join(folder, "auto.json")),
+          "a command that may write writes it back once: Flow's decisions and drafts go, its fixes kept as made "
+          "(%r, %r)" % (left, state.get("made")))
+    # Keep: the person's own decision, with the draft.
+    reply = os.path.join(TMP, "left-reply.txt")
+    open(reply, "w").write(by["PRRT_1-100"]["reply"])
+    out = js("address", "--decide", "PRRT_1-100", "--action", "fix", "--applied", "--reply-file", reply, "--saved",
+             "--json")
+    one = {th["key"]: th for th in out["threads"]}["PRRT_1-100"]
+    check(one["decision"] == {"decision": "fix", "note": "decided in the app", "status": "applied"}
+          and not one["made"] and out["waiting"] == ["PRRT_1-100"]
+          and "PRRT_1-100" not in (json.load(open(state_path))["address"].get("made") or {}),
+          "Keep records the fix as the person's decision, its reply waiting for their Post")
+    # Take it out: the card's discussion takes the fix back out of the code, and the thread waits on the person.
+    out = js("address", "--undo", "PRRT_5-500", "--saved", "--json")
+    five = {th["key"]: th for th in out["threads"]}["PRRT_5-500"]
+    check(five["decision"] is None and not five["made"] and five["reply"] is None
+          and any("Take back out the fix" in open(f).read()
+                  for f in glob.glob(folder + "/logs/*") + glob.glob(e.work + "/feature/**/*", recursive=True)
+                  if os.path.isfile(f) and f.endswith((".md", ".log", ".json", ".jsonl"))),
+          "Take it out asks the card's discussion to take the fix back out, and the thread waits on the person")
+    out = e.flow("address", "--undo", "PRRT_4-400", "--saved", "--json", expect=1)
+    check("nothing to take out" in out, "only a fix Flow made alone can be taken out")
 
     # A decided thread whose reply text is gone: it needs you, and the reply is not counted as ready to post.
-    replies = os.path.join(e.work, "address-feature", "replies.md")
-    data = json.loads(re.findall(r"```json\n(.*?)\n```", open(replies).read(), re.S)[-1])
+    open(reply, "w").write("My own words: the old export stays.")
+    js("address", "--decide", "PRRT_4-400", "--action", "reply", "--reply-file", reply, "--saved", "--json")
+    path = os.path.join(folder, "replies.md")
+    data = json.loads(re.findall(r"```json\n(.*?)\n```", open(path).read(), re.S)[-1])
     data["replies"] = [r for r in data["replies"] if r["key"] != "PRRT_4-400"]
-    open(replies, "w").write("# Replies\n\n```json\n%s\n```\n" % json.dumps(data))
+    open(path, "w").write("# Replies\n\n```json\n%s\n```\n" % json.dumps(data))
     view = js("address", "--threads", "--saved", "--json")
     four = next(th for th in view["threads"] if th["key"] == "PRRT_4-400")
-    check(four["reply_missing"] and four["needs_you"] == "The reply is missing" and "PRRT_4-400" not in view["waiting"]
-          and not next(th for th in view["threads"] if th["key"] == "PRRT_1-100")["reply_missing"],
+    check(four["reply_missing"] and four["needs_you"] == "The reply is missing" and "PRRT_4-400" not in view["waiting"],
           "a thread decided with no reply text says the reply is missing, and is not among the replies to post")
     # You answer it on GitHub yourself: the thread no longer waits on you, and shows as answered there.
     nodes[2]["comments"]["nodes"].append({"databaseId": 401, "author": {"login": "me"}, "body": "Answered by hand.",
-                                          "url": "https://github.com/acme/app/pull/7#discussion_r401",
+                                          "url": "https://example.com/acme/shop/pull/7#discussion_r401",
                                           "createdAt": "2026-10-02T00:00:00Z", "diffHunk": ""})
     json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
     view = js("address", "--threads", "--json")
+    answered = next((a for a in view["answered"] if a["key"] == "PRRT_4-400"), {})
     check("PRRT_4-400" not in [th["key"] for th in view["threads"]]
-          and {"key": "PRRT_4-400", "by": "github", "text": "Answered by hand."}.items()
-          <= next((a for a in view["answered"] if a["key"] == "PRRT_4-400"), {}).items(),
-          "a reply you posted on GitHub yourself shows as answered there (%r)" % view["answered"])
+          and {"key": "PRRT_4-400", "by": "github", "text": "Answered by hand.", "author": "dana", "path": "calc.js",
+               "line": 4, "said": "comment 4", "decision": "reply"}.items() <= answered.items(),
+          "a reply you posted on GitHub yourself shows as answered there, with what it answered (%r)" % answered)
 
 
 def post_not_held_test():
@@ -15860,7 +15889,7 @@ def pid_alive(pid):
 
 suites = (before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, post_not_held_test, address_auto_test, address_progress_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
+          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

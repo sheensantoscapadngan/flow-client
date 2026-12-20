@@ -41,7 +41,6 @@ const RUNNING: Record<string, [what: string, line: string]> = {
   'running.before': ['the look at the old app', 'Seeing the app before the change'],
   'running.setup': ['setting up the test Flow couldn’t finish', 'Setting up the test Flow couldn’t finish'],
   'running.thread': ['Flow’s reply in the thread', 'Answering in the thread'],
-  'running.address.round': ['Flow handling the review comments', 'Handling the review comments'],
   'running.address.session': ['a session on the review comments', 'A session on the review comments'],
   'running.address': ['a session on the review comments', 'A session on the review comments'],
   'running.address_prepare': ['drafting the replies', 'Drafting the replies'],

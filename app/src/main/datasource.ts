@@ -311,7 +311,7 @@ export interface DataSource {
    * browser (main/standin-browser.ts); null when the tab is not one of its own. */
   replayStandIn?(name: string, page: string): Promise<{ url: string; html: string } | null>
   /**
-   * Reviewers said (design.md section 21, GET /api/tasks/<id>/address): the review comments waiting on the person on
+   * Review comments (design.md section 21, GET /api/tasks/<id>/address): the review comments waiting on the person on
    * their own PR, each with Claude's proposal; null where flow cannot list them yet (flowops.API_LEVEL below 5).
    */
   address?(name: string, opts?: { fresh?: boolean }): Promise<AddressView | null>
@@ -319,7 +319,11 @@ export interface DataSource {
   addressDecide?(name: string, key: string, body: AddressDecision): Promise<AddressView>
   /** Claude's proposal for a thread again, changed by the person's one-line correction. */
   addressRedraft?(name: string, key: string, hint: string): Promise<AddressView>
-  /** Takes back what Flow decided alone on a thread (a fix it made comes back out of the code); the thread then waits on you. */
+  /** The person disagrees with the reviewer: Claude drafts the reply in their words from `reason` and checks the
+   * reason against the code (the proposal's push_back says whether it holds). */
+  addressPushBack?(name: string, key: string, reason: string): Promise<AddressView>
+  /** Takes back a decision on a thread, or a fix an earlier Flow made by itself (it comes back out of the code); the
+   * thread then waits on you. */
   addressUndo?(name: string, key: string): Promise<AddressView>
   /** The test logins the person saved for the card's repository (flow#6). */
   logins?(name: string): Promise<SavedLogins>

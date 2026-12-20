@@ -16,6 +16,10 @@ comment, its code, and your proposed change, decides, and then you make the fixe
 Never commit, push, or post anything to GitHub. The user reviews the diff, commits, pushes, and then
 `flow replies` posts the replies once they confirm.
 
+Flow never decides a comment for the user. Each comment is read and checked against the code ahead
+(brief mode) so the user can choose quickly, but only the user's choice (fix, reply, push back, or
+skip) is recorded, fixed, or posted.
+
 ## Keep it readable
 
 - **Show, don't paraphrase.** The user reads the reviewer's own words and the real code, the way
@@ -249,17 +253,25 @@ right once both are made, and say in the proposed change, in one sentence, which
 Write that text to the file your prompt names and nothing else there. Do not edit any other file and
 do not read or write the progress file.
 
-In comments mode, end the file with a JSON block for the Flow desktop app, which shows the thread
-to the person with your proposal ready to accept in one click:
+In comments mode, end the file with a JSON block for the Flow desktop app. The app shows the thread
+to the person with your proposal as a suggestion: Flow reads every comment ahead so the person does
+not have to, but it never acts on a proposal by itself. Nothing is fixed, recorded or posted until
+the person chooses Fix it, Push back, Answer or Skip on that thread.
 
 ```json
-{"action": "fix", "about": "The export button stays enabled while an export is running", "change": "The button is disabled until the export finishes, and says Exporting.", "reply": "Done. The button is disabled while an export runs and reads \"Exporting...\".", "same_as": null, "needs_you": null}
+{"action": "fix", "about": "The export button stays enabled while an export is running", "right": true, "evidence": "web/export/ExportButton.tsx:41 enables the button before the export's promise settles.", "change": "The button is disabled until the export finishes, and says Exporting.", "reply": "Done. The button is disabled while an export runs and reads \"Exporting...\".", "same_as": null, "needs_you": null}
 ```
 
-- `action`: the decision you propose, `fix`, `reply`, or `skip`, by the rules of step 1.
-- `about`: what the thread is about, in one plain line a person who has not read the code
-  follows: the behaviour, screen, or rule it concerns, not the file or the function.
-- `change`: for `fix`, what will be different afterwards, in one sentence. Empty otherwise.
+- `action`: the choice you suggest, `fix`, `reply`, or `skip`, by the rules of step 1.
+- `about`: what the comment asks, in one plain line a person who has not read the code follows:
+  the behaviour, screen, or rule it concerns, not the file or the function.
+- `right`: whether the reviewer is right about the code as it is now: `true`, `false`, or `null`
+  when you cannot tell (say what you checked in `evidence`). A comment on something the PR did not
+  cause can be right and still get a `reply`.
+- `evidence`: one or two plain lines saying why, citing the code by `path:line` ("`calc.js:12`
+  already returns 0 for an empty list"). Never a description of code without its place.
+- `change`: for `fix`, what will be different afterwards, in one sentence. Empty otherwise. It
+  describes the change only: you make no change in brief mode.
 - `reply`: the reply as the user would post it (see "Replies"): for `fix`, what it says once the
   fix is made; for `reply`, the answer you propose; empty for `skip`. Write it as the person, never
   claiming more than the proposed change does. Never @-mention anyone in it.
@@ -267,11 +279,9 @@ to the person with your proposal ready to accept in one click:
   behaviour, the same fix, often the same comment left on several lines), when this one does; null
   otherwise. The app handles such threads as one: they get the same decision, and each gets the
   reply, so write this thread's reply so it reads right on its own line.
-- `needs_you`: null when your proposal can be carried out without asking the person; otherwise why
-  it needs them, in one plain line they follow without the code ("Goes against your decision to
-  keep the old field name"). Flow carries out every proposal whose `needs_you` is null on its own:
-  it makes the fix, checks it, and drafts the reply. The person sees it only when they confirm the
-  push and the replies. So set it whenever a person would want a say:
+- `needs_you`: null, or in one plain line they follow without the code, what the person should
+  weigh before choosing ("Goes against your decision to keep the old field name"). The person
+  chooses every thread either way; this line is for the ones where a quick yes would be wrong:
   - the fix goes against a decision the person made or the plan's intended behaviour (your prompt
     names the plan and the recorded decisions: read them; a conflict is two things that cannot
     both hold, as in the check-decision skill);
@@ -282,13 +292,34 @@ to the person with your proposal ready to accept in one click:
   - you cannot tell whether the PR caused it, or whether the comment holds;
   - the reviewer asks something only the person can answer. A "why did you do it this way?" is
     yours to answer only when a recorded decision or the plan gives the reason: quote it in the
-    reply. Otherwise it needs them.
+    reply.
 
-  A clear fix of something the PR caused, a reply declining what predates the PR, a reply showing
-  a claim does not hold, and skipping bot noise need no one: leave it null. to an earlier proposal ("make it a reply, it is
+When your prompt gives the user's correction to an earlier proposal ("make it a reply, it is
 intentional", "fix it, but keep the old name"), read the earlier file it names, and write the
 thread again with the proposal changed to follow the correction. The correction wins over your own
 view; say in the proposed change, in one sentence, if it leaves something the comment asked for.
+
+## Push back mode (unattended)
+
+When your prompt says push back mode, the user disagrees with the reviewer and gives their reason
+in a line. Read the earlier file it names, the thread, and the code, as in brief mode, and write the
+thread again with the same four parts and JSON block, where:
+
+- `action` is `reply`, and `reply` is the answer to the reviewer **in the user's words**: their
+  reason, made clear and complete for someone who has not talked to them, with the code it rests on
+  named when that helps the reviewer. Polite, plain, no more than the reason supports. Keep the
+  user's position even when the code goes against it: the reply is theirs to send or change.
+- `change` is empty: a push back changes no code.
+- `push_back` checks their reason against the code:
+  `{"reason": "<their line, as given>", "holds": true, "objection": null}`.
+  - `holds`: `true` when the code bears the reason out, `false` when something in the code goes
+    against it.
+  - `objection`: when it does not hold, one plain line saying what in the code contradicts them,
+    with its `path:line` ("`calc.js:12` divides by the list's length, so an empty list still
+    throws"); null when it holds.
+- `right` and `evidence` stay your own read of the reviewer's comment.
+
+Write the file and nothing else; record nothing and post nothing.
 
 In a session, the JSON block is for the app: leave it out when you present a prepared thread.
 

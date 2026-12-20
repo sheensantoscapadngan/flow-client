@@ -3,6 +3,10 @@
   "records_only": true,
   "card": true
  },
+ "address.push_back": {
+  "records_only": false,
+  "card": true
+ },
  "address.redraft": {
   "records_only": false,
   "card": true

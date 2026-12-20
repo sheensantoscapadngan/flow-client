@@ -18,8 +18,8 @@ its end. A streamed route (`flow machine add|update --json`) sends the same obje
  round: {kind, n, of, why, doing, count, started, estimate_s, estimate_known}|null, rework: "edits"|"plan"|null}
 ```
 
-- `round` is a round of rework inside the current step (`flow run`, the check of edits and Flow's round over review
-  comments, lib/flowprogress.py `set_round`; for the last, kind `comments`, see below), or null:
+- `round` is a round of rework inside the current step (`flow run` and the check of edits, lib/flowprogress.py
+  `set_round`), or null:
   another build attempt after the simplicity check sent it back (`kind: "build"`, `n` the attempt, 2 or more; `doing`
   "building" or "checking"; `why: "simplicity"`), or a round of the review-fix loop (`kind: "fix"`, `n` the round;
   `doing` "fixing" `count` findings, or "reviewing" `count` fixes). `of` is the most there can be. It belongs to its
@@ -99,22 +99,18 @@ The steps, by command:
 | comments (Post, `flow comments`) | Write a comment for each finding raised (passed at once when the drafts are current), Post the comments |
 | replies (posting replies to reviewers, `flow replies`) | Check each reply still waits, Post the replies |
 | replies-push (Post and push, `flow replies --push`) | Push your fixes, Check each reply still waits, Post the replies |
-| address-auto (Flow working through review comments alone, `flow address --auto` only) | Read the new comments, Decide each one and draft its reply (count: comments), Make the fixes, Check the fixes |
 | fix-check (the check of edits: Done discussing on any chat that may edit, a session's or Fix it's edits) | Review the edits (count: reviews), Check what they found against the code, Fix what they found |
 
-**address-auto** is moved by the round itself (bin/flow `address_auto_progress`). It runs in the address task but
-keeps its progress on the build card, as posting replies does; a later round of the same command, for comments that
-came in while the first ran, is a round of kind `comments` (`why: "new_comments"`, `doing` the step it does: reading,
-drafting, fixing, checking) inside the step it is at, as steps never go back. The app's reads and clicks on the comments
-(`--threads`, `--saved`, `--prepare`, `--decide`, `--redraft`, `--undo`) keep no progress. **fix-check** is kept by
+The app's reads and clicks on review comments (`flow address --threads`, `--saved`, `--prepare`, `--decide`,
+`--redraft`, `--push-back`, `--undo`) keep no progress: Flow reads the comments ahead and never acts on them by itself.
+**fix-check** is kept by
 the check itself (bin/flow `FixCheckProgress`), in its own entry's file only (below): its rounds re-reviewing the
 loop's fixes are `fix` rounds doing `reviewing`, with the reviews listed in `detail` as the reviews step lists them.
 
 Every command keeps its own progress file, `progress/p<pid>.json` in the folder its registry entry names (the address
-task's folder for a round over comments or posting replies), and the entry says where (`progress.file`;
+task's folder for posting replies), and the entry says where (`progress.file`;
 lib/flowowner.py `with_progress` reads it into the entry's `working`). `progress.json` stays the card's lead command's
-for older apps, so two pieces of work on a card, such as Flow's round over the comments and the check of its fixes,
-each show their own.
+for older apps, so two pieces of work on a card, such as posting replies and a check of fixes, each show their own.
 
 The last five move their own steps (bin/flow `progress_to`). Post keeps the file beside the card's own
 (`progress-drafting.json`, status's `drafting`), as drafting does: it runs beside a test pass. Open the PR now and

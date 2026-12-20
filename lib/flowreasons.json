@@ -20,7 +20,6 @@
   "running.before": {"fields": [], "words": "the look at the old app"},
   "running.setup": {"fields": [], "words": "setting up the test Flow couldn't finish"},
   "running.thread": {"fields": [], "words": "Flow's reply in the thread"},
-  "running.address.round": {"fields": ["step"], "words": "Flow handling the review comments"},
   "running.address.session": {"fields": [], "words": "a session on the review comments"},
   "running.address": {"fields": [], "words": "a session on the review comments"},
   "running.address_prepare": {"fields": [], "words": "drafting the replies"},

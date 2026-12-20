@@ -127,11 +127,11 @@ def finished_card_test():
     powers = src[j:src.find("\n\n\n", j)]
     check(j >= 0 and "phase" not in powers and "finished" not in powers,
           "the engine gives a chat edit powers on a finished card too, so the two agree")
-    said = uncommented(open(os.path.join(APP, "renderer", "src", "components", "address", "ReviewersSaid.tsx"),
+    said = uncommented(open(os.path.join(APP, "renderer", "src", "components", "address", "ReviewComments.tsx"),
                             encoding="utf-8").read())
-    posts = [said[said.rfind("<Button", 0, m.start()):m.end()] for m in re.finditer(r'data-testid="post-replies"', said)]
+    posts = [said[said.rfind("<Button", 0, m.start()):m.end()] for m in re.finditer(r'data-testid="(?:post-replies|comment-post|choose-fix|choose-push-back|choose-answer|choose-skip)"', said)]
     check(posts and not any("disabled" in b for b in posts),
-          "Post replies and push is never disabled (%d found)" % len(posts))
+          "Post, and the choices on a review comment, are never disabled (%d found)" % len(posts))
 
 
 for suite in (labels_test, engine_test, finished_card_test):

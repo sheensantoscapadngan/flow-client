@@ -2,7 +2,7 @@
 // again. Each comment is one conversation across rounds: what you said, what the author did (their words, the commits
 // that touched it), what you replied, and where it stands in plain words. The same model reads a review card's
 // follow-up (bin/flow followup's ledger, with each thread as GitHub has it now) and a build card's reviewer threads
-// (Reviewers said: the threads on your own PR). Pure, so the views only draw. A round's new findings are not threads:
+// (Review comments: the threads on your own PR). Pure, so the views only draw. A round's new findings are not threads:
 // they are on the Findings tab, in their round (shared/findings.ts).
 import type { AddressView, ReviewThread } from './address'
 import type { CommitRef, FollowupPoint } from './types'

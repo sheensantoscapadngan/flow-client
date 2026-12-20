@@ -159,6 +159,20 @@ def _merge_show(saved, new):
     return dict(saved, show=list(dict.fromkeys(list(saved.get("show") or []) + list(new.get("show") or []))))
 
 
+def _merge_replies(saved, new):
+    """Replies post per item, several at once: a Post while one waits joins it, the union of the replies by thread
+    (the later text wins), pushing first when either asked to."""
+    by_key = {}
+    for r in list(saved.get("replies") or []) + list(new.get("replies") or []):
+        if isinstance(r, dict) and r.get("key"):
+            by_key[r["key"]] = r
+    out = dict(saved, **new)
+    out["replies"] = list(by_key.values())
+    if saved.get("push") or new.get("push"):
+        out["push"] = True
+    return out
+
+
 def _not_waiting(api, name, args):
     """A step the person was asked for that no longer waits on them (a pass since ran it, or it was marked)."""
     try:
@@ -299,11 +313,15 @@ kind("fix.make", ("POST", "/api/tasks/{card}/fix"), wants={"code": "write", "con
          list(saved.get("keys") or ([saved["key"]] if saved.get("key") else [])) +
          list(new.get("keys") or ([new["key"]] if new.get("key") else []))))))
 kind("post.replies", ("POST", "/api/tasks/{card}/address/post"), wants={"post": "x"}, target=lambda a: "replies",
-     merge=lambda saved, new: new, slow=True, revalidate=_posted_already, held=_post_held)
+     merge=_merge_replies, slow=True, revalidate=_posted_already, held=_post_held)
 kind("post.comments", ("POST", "/api/tasks/{card}/comments/post"), wants={"post": "x"},
      target=lambda a: "comments", merge=lambda saved, new: new, slow=True)
 kind("address.redraft", ("POST", "/api/tasks/{card}/address/threads/{key}/redraft"), path_args=("key",),
      wants={"conversation:address-prepare": "turn"}, target=lambda a: "redraft:" + str(a.get("key")),
+     merge=lambda saved, new: new, slow=True)
+# Push back: the person disagrees with the reviewer; the reply is drafted in their words and their reason checked.
+kind("address.push_back", ("POST", "/api/tasks/{card}/address/threads/{key}/push-back"), path_args=("key",),
+     wants={"conversation:address-prepare": "turn"}, target=lambda a: "push_back:" + str(a.get("key")),
      merge=lambda saved, new: new, slow=True)
 kind("check.edits", ("POST", "/api/tasks/{card}/sessions/discuss/done"), wants={"code": "read"},
      target=lambda a: "check", merge=lambda saved, new: saved)

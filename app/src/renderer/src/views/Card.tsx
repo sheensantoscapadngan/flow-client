@@ -41,7 +41,7 @@ import { useCardFind } from '../components/FindBar'
 import { buildBegun } from '../../../shared/built'
 import { Sheet } from '../components/behaviour/Side'
 import '../components/record/Slots'
-import { FlowHandledSheet, useCommentsNeed } from '../components/address/ReviewersSaid'
+import { useCommentsNeed } from '../components/address/ReviewComments'
 import { Decisions } from '../components/record/Decisions'
 import { RecordDecision } from '../components/record/RecordDecision'
 import { canChangePlan, ChatProposalCard, ChatTools, reopenPlan, useProposing } from '../components/ChatPlan'
@@ -262,13 +262,12 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const summary = useMemo(() => (s ? summarize(s) : null), [s])
   const offer = summary ? endOffer(summary) : ({ kind: 'none' } as const)
   const readiness = useReadiness(name, offer.kind === 'open')
-  // Comments on the person's own PR waiting on them (Reviewers said, design.md section 21): what needs them, as the
+  // Comments on the person's own PR waiting on them (Review comments, design.md section 21): what needs them, as the
   // Decisions tab's section reads it once the comments were read; the inbox's count until then.
   const mine = useMinePr(s?.pr?.url)
   const commentsNeed = useCommentsNeed(name, s)
   // One count wherever it shows: the engine's open list when it lists them (shared/open.ts commentsOpen).
   const commentsLeft = cardNeeds(s, commentsNeed ? commentsNeed.comments : mine?.waiting ?? 0).comments
-  const [handledOpen, setHandledOpen] = useState(false)
   // Finish or Open the PR asked while the plan has changes not approved: which one waits on the person's answer.
   const [planAsk, setPlanAsk] = useState<PlanAsk | null>(null)
   // The risks and points worth raising that need the person: counted with the open decisions, as Decisions lists them.
@@ -540,7 +539,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     conflicts: opened ? conflictsOpen(opened) : record?.summary.conflicts ?? 0,
     openParts: opened ? openParts(opened, choicesLeft) : null,
     comments: commentsLeft,
-    handled: commentsNeed && !commentsNeed.section && !commentsLeft ? commentsNeed.handledComments : 0,
     merge: offer.kind === 'open' && readiness.ready ? { ready: readiness.ready.ready, why: readiness.ready.why } : null,
     closed: offer.kind === 'closed' ? offer.state : null,
     settingUp,
@@ -598,7 +596,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     if (a.kind === 'plan') return setReadPlan(true)
     if (a.kind === 'signin') return setSigningIn(a.tool)
     if (a.kind === 'base') return setBaseOpen(true)
-    if (a.kind === 'comments') return setHandledOpen(true)
     if (a.kind === 'keep') return void run('start.keep-plan', {}, { line: true })
     if (a.kind === 'newcard') return newCard(a.text, a.decision)
     if (a.kind === 'step') return (pick('behaviour'), step.show())
@@ -896,7 +893,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         onAnyway={() => (setPlanAsk(null), void act(planAsk, { anyway: true }))}
         onApprove={() => (setPlanAsk(null), void act('approve'))} />
     )}
-    {handledOpen && <FlowHandledSheet task={name} onClose={() => setHandledOpen(false)} />}
     {readPr && <PrSheet d={pr} repos={repos} multi={multi} sub={title} onClose={() => setReadPr(false)} />}
     {changes && <Changes task={name} own={repos.find((r) => r.primary)?.name} onClose={() => setChanges(false)} round={reviewerSince(pr?.reviews ?? [], s.pr?.head_sha)} />}
     {flowLog && (

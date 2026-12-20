@@ -28,8 +28,8 @@ describe('a click on a review comment, shown at once', () => {
     const made = threadDecided(view([thread(1)]), 'PRRT_1-100', 'fix', 'Done.', true)!
     expect(made.threads[0].decision?.status).toBe('applied')
   })
-  it("takes back Flow's own decision: the thread waits on you, with nothing to post", () => {
-    const v = threadUndone(view([thread(1, { decision: { decision: 'reply', status: 'decided', by: 'flow' }, reply: 'Done.' })], ['PRRT_1-100']), 'PRRT_1-100')!
+  it('takes back a decision: the thread waits on you, with nothing to post', () => {
+    const v = threadUndone(view([thread(1, { decision: { decision: 'reply', status: 'decided' }, reply: 'Done.' })], ['PRRT_1-100']), 'PRRT_1-100')!
     expect(v.threads[0].decision).toBeNull()
     expect(v.waiting).toEqual([])
   })
@@ -46,11 +46,18 @@ describe('a click on a review comment, shown at once', () => {
     const v = view([thread(1, { decision: { decision: 'reply', status: 'decided', note: 'said by Flow' }, reply: 'Thanks.' }), thread(2)], ['PRRT_1-100'])
     expect(threadDecided(v, 'PRRT_1-100', 'reply', 'Thanks.')).toBe(v)
     expect(threadUndone(v, 'PRRT_2-200')).toBe(v)
-    // What it does not show yet is laid: other words, a fix not made yet, Flow's own decision taken as yours.
+    // What it does not show yet is laid: other words, a fix not made yet, a reply that now pushes back.
     expect(threadDecided(v, 'PRRT_1-100', 'reply', 'Thanks, fixed.')).not.toBe(v)
     expect(threadDecided(v, 'PRRT_1-100', 'fix', 'Thanks.', true)).not.toBe(v)
-    const byFlow = view([thread(1, { decision: { decision: 'reply', status: 'decided', by: 'flow' }, reply: 'Thanks.' })])
-    expect(threadDecided(byFlow, 'PRRT_1-100', 'reply', 'Thanks.')!.threads[0].decision?.by).toBeNull()
+    expect(threadDecided(v, 'PRRT_1-100', 'reply', 'Thanks.', false, true)!.threads[0].decision?.status).toBe('pushed_back')
+  })
+  it('a fix an earlier Flow made: Keep makes it the person\'s, Take it out leaves the comment waiting with nothing to post', () => {
+    const v = view([thread(1, { made: true, reply: 'Done.' })], ['PRRT_1-100'])
+    const kept = threadDecided(v, 'PRRT_1-100', 'fix', 'Done.', true)!
+    expect(kept.threads[0]).toMatchObject({ made: false, reply: 'Done.', decision: { decision: 'fix', status: 'applied' } })
+    const out = threadUndone(v, 'PRRT_1-100')!
+    expect(out.threads[0]).toMatchObject({ made: false, decision: null, reply: null })
+    expect(out.waiting).toEqual([])
   })
   it('leaves no view alone', () => {
     expect(threadDecided(null, 'x', 'reply', 'y')).toBeNull()

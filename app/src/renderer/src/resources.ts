@@ -24,7 +24,7 @@ export const walkthrough = createResource<BehaviourRead, { walkthrough: boolean;
   max: 20
 })
 
-/** The comments on the card's own PR (Reviewers said): the engine serves what it saved at once and asks GitHub in
+/** The comments on the card's own PR (Review comments): the engine serves what it saved at once and asks GitHub in
  * the background, at most once a minute. */
 export const address = createResource<AddressView | null>({
   load: async (task) => {

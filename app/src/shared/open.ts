@@ -104,7 +104,7 @@ export function tabCount(o: OpenView, tab: string, choicesLeft = 0): number {
 
 /**
  * The comments on the person's own pull request that need them, from the engine's list (API level 22, `comment`
- * items): each item is a group asking the same thing, counted by its comments, as Reviewers said counts them. Null
+ * items): each item is a group asking the same thing, counted by its comments, as Review comments counts them. Null
  * when the engine lists none (an older one, or a card whose comments were not read yet): the caller counts them then.
  */
 export function commentsOpen(o: OpenView | null): number | null {
@@ -164,7 +164,7 @@ const TABS = ['decisions', 'behaviour', 'findings', 'comments', 'read', 'plan']
 /**
  * The one count of what needs the person, read by the Next panel's sentence (stages.ts), the tab counts, the banner and
  * Your step, so none says what another does not (#84: the summary said nothing was needed while Your step had one).
- * `inboxComments`: the comments on the card's pull request that need the person as the app read them (Reviewers said,
+ * `inboxComments`: the comments on the card's pull request that need the person as the app read them (Review comments,
  * or the inbox's count before that), for an engine that does not list them.
  */
 export function cardNeeds(s: Pick<TaskStatus, 'open' | 'needs_you'> | null | undefined, inboxComments = 0): CardNeeds {

@@ -1,7 +1,9 @@
-// Reviewers said (design.md section 21): the review comments on the person's own PR, as flow home lists them (GET
-// /api/tasks/<task>/address, `flow address` underneath), each with Claude's proposal ready to accept: fix it, reply,
-// or skip. Claude drafts; the person confirms. Fixes are made by the card's discussion, which checks its own edits;
-// replies go to GitHub only from "Post n replies and push". No Node, no DOM: unit-tested.
+// Review comments (design.md section 21): the review comments on the person's own PR that asked for something, as
+// flow home lists them (GET /api/tasks/<task>/address, `flow address` underneath). Flow reads each one ahead and
+// checks it against the code: what it asks, whether the reviewer is right and why, a suggested choice, and for a fix
+// the change it would make, described only. It never decides, edits or posts by itself: the person chooses Fix it,
+// Push back, Answer or Skip, one comment at a time; fixes are made by the card's discussion, which checks its own
+// edits; replies go to GitHub only when the person posts them. No Node, no DOM: unit-tested.
 
 export type AddressAction = 'fix' | 'reply' | 'skip'
 
@@ -24,6 +26,19 @@ export interface ThreadProposal {
   brief: string
   /** An earlier thread asking the same thing: the two are handled as one. */
   sameAs: string | null
+  /** Whether the reviewer is right, as Flow read the code; null when it could not tell. */
+  right: boolean | null
+  /** Why, with the code it rests on (file:line), in a line or two. */
+  evidence: string
+  /** The person pushed back: their reason, Flow's draft in their words is `reply`, and whether the code bears the
+   * reason out (`holds`; `objection` says what in the code says otherwise). */
+  pushBack: PushBack | null
+}
+
+export interface PushBack {
+  reason: string
+  holds: boolean
+  objection: string | null
 }
 
 export interface ReviewThread {
@@ -36,10 +51,13 @@ export interface ReviewThread {
   diffHunk: string
   comments: ThreadComment[]
   proposal: ThreadProposal | null
-  /** Why this undecided thread waits on you, in a line; null when Flow may settle it alone. */
+  /** Why this thread waits on you, in a line (the reply is missing), or null. */
   needsYou: string | null
-  /** `by` is "flow" when Flow decided it alone (`flow address --auto`); you can take that back before posting. */
-  decision: { decision: AddressAction; note: string | null; status: 'decided' | 'applied' | null; by: 'flow' | null } | null
+  /** What the person chose. `status`: a fix decided or applied (made and checked), or a reply that pushed back. */
+  decision: { decision: AddressAction; note: string | null; status: 'decided' | 'applied' | 'pushed_back' | null } | null
+  /** A fix an earlier Flow made in the code by itself, before Flow stopped deciding alone: it waits on the person to
+   * keep it or take it out ("Fix already made"). */
+  made: boolean
   reply: string | null
   posted: boolean
   /** The finding you decided on the change that this thread restates (design.md "Answered once"); null for none. */
@@ -72,18 +90,26 @@ export interface PushView {
   needs: { problem: string; fix: string }[]
 }
 
-/** Flow's latest round of handling the comments alone. `status`: reading, fixing or checking while it runs; then done,
- * waiting (for your own uncommitted edits), failed, or stopped. */
-export interface AutoRound {
-  status: 'reading' | 'fixing' | 'checking' | 'done' | 'waiting' | 'failed' | 'stopped'
-  running: boolean
-  reason: string | null
+/** A reply that went up (Flow's post) or that the person wrote on GitHub themselves, with what the thread was. */
+export interface Answered {
+  key: string
+  url: string | null
+  text: string
+  by: 'flow' | 'github'
+  author: string | null
+  path: string | null
+  line: number | null
+  /** The reviewer's comment, its first line. */
+  said: string | null
+  about: string | null
+  decision: AddressAction | null
+  status: string | null
 }
 
 export interface AddressView {
   pr: { number: number; url: string } | null
   threads: ReviewThread[]
-  answered: { key: string; url: string | null; text: string }[]
+  answered: Answered[]
   /** Threads whose reply is drafted and not posted. */
   waiting: string[]
   /** Why those replies cannot be seen to match GitHub yet (not committed, not pushed). */
@@ -97,8 +123,6 @@ export interface AddressView {
   push: PushView | null
   /** Claude is still reading threads that have no proposal yet. */
   preparing: boolean
-  /** Flow's latest round of handling them alone; null before the first. */
-  auto: AutoRound | null
   /** When the threads were last read from GitHub (ms), null when the engine did not say (before 0.4.3). The engine
    * serves what it saved at once and reads GitHub again in the background, at most once a minute. */
   fetchedAt: number | null
@@ -113,13 +137,17 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const list = (v: unknown): Raw[] => (Array.isArray(v) ? v.filter((x): x is Raw => Boolean(x) && typeof x === 'object') : [])
 const ACTIONS: AddressAction[] = ['fix', 'reply', 'skip']
 const action = (v: unknown): AddressAction | null => (ACTIONS.includes(v as AddressAction) ? (v as AddressAction) : null)
-const AUTO_STATUSES: AutoRound['status'][] = ['reading', 'fixing', 'checking', 'done', 'waiting', 'failed', 'stopped']
 
-function toAuto(v: unknown): AutoRound | null {
+function toPushBack(v: unknown): PushBack | null {
   if (!v || typeof v !== 'object') return null
   const r = v as Raw
-  const status = AUTO_STATUSES.includes(r.status as AutoRound['status']) ? (r.status as AutoRound['status']) : null
-  return status ? { status, running: r.running === true, reason: str(r.reason) || null } : null
+  return str(r.reason) ? { reason: str(r.reason), holds: r.holds !== false, objection: str(r.objection) || null } : null
+}
+
+function toAnswered(a: Raw): Answered {
+  return { key: str(a.key), url: str(a.url) || null, text: str(a.text), by: a.by === 'github' ? 'github' : 'flow',
+    author: str(a.author) || null, path: str(a.path) || null, line: typeof a.line === 'number' ? a.line : null,
+    said: str(a.said) || null, about: str(a.about) || null, decision: action(a.decision), status: str(a.status) || null }
 }
 
 const CHOICES: ThreadDecided['choice'][] = ['fix', 'drop', 'note', 'defer']
@@ -155,10 +183,12 @@ function toThread(r: Raw): ReviewThread | null {
     key, id: str(r.id) || key.replace(/-\d+$/, ''), url: str(r.url), path: str(r.path),
     line: typeof r.line === 'number' ? r.line : null, outdated: r.outdated === true, diffHunk: str(r.diff_hunk),
     comments: list(r.comments).map((c) => ({ author: str(c.author) || 'someone', body: str(c.body), url: str(c.url) || null, created: str(c.created) || null })),
-    proposal: p ? { action: action(p.action), about: str(p.about), change: str(p.change), reply: str(p.reply), brief: str(p.brief), sameAs: str(p.same_as) || null } : null,
+    proposal: p ? { action: action(p.action), about: str(p.about), change: str(p.change), reply: str(p.reply), brief: str(p.brief), sameAs: str(p.same_as) || null,
+      right: typeof p.right === 'boolean' ? p.right : null, evidence: str(p.evidence), pushBack: toPushBack(p.push_back) } : null,
     needsYou: str(r.needs_you) || null,
-    decision: d && action(d.decision) ? { decision: action(d.decision)!, note: str(d.note) || null, status: d.status === 'applied' ? 'applied' : d.status === 'decided' ? 'decided' : null,
-      by: d.by === 'flow' ? 'flow' : null } : null,
+    decision: d && action(d.decision) ? { decision: action(d.decision)!, note: str(d.note) || null,
+      status: d.status === 'applied' || d.status === 'decided' || d.status === 'pushed_back' ? d.status : null } : null,
+    made: r.made === true,
     reply: str(r.reply) || null, posted: r.posted === true, decided: toDecided(r.decided)
   }
 }
@@ -171,7 +201,7 @@ export function toAddress(raw: unknown): AddressView {
   return {
     pr: pr && typeof pr.number === 'number' ? { number: pr.number, url: str(pr.url) } : null,
     threads: list(r.threads).map(toThread).filter((t): t is ReviewThread => t !== null),
-    answered: list(r.answered).map((a) => ({ key: str(a.key), url: str(a.url) || null, text: str(a.text) })).filter((a) => a.key),
+    answered: list(r.answered).map(toAnswered).filter((a) => a.key),
     waiting: Array.isArray(r.waiting) ? r.waiting.filter((k): k is string => typeof k === 'string') : [],
     problems: Array.isArray(r.problems) ? r.problems.filter((k): k is string => typeof k === 'string') : [],
     held: str(r.held) || null,
@@ -182,7 +212,6 @@ export function toAddress(raw: unknown): AddressView {
       needs: list(push.needs).map((n) => ({ problem: str(n.problem), fix: str(n.fix) })).filter((n) => n.problem)
     } : null,
     preparing: r.preparing === true,
-    auto: toAuto(r.auto),
     fetchedAt: typeof r.fetched_at === 'number' ? r.fetched_at * 1000 : null,
     refreshing: r.refreshing === true,
     refreshError: str(r.refresh_error) || null
@@ -231,56 +260,58 @@ export function reviewersLine(v: AddressView): string {
   return `${n} comment${n === 1 ? '' : 's'}${groups < n ? ` in ${groups} thread${groups === 1 ? '' : 's'}` : ''}${names ? ` from ${names}` : ''}`
 }
 
-const AUTO_STEP: Partial<Record<AutoRound['status'], string>> = {
-  reading: 'Flow is reading the comments', fixing: 'Flow is making the fixes', checking: 'Flow is checking the fixes'
-}
-
-/** The groups Flow decided alone, which you can take back before posting. */
-export const handledByFlow = (v: AddressView) => groupsOf(v).filter((g) => decided(g) && g.lead.decision?.by === 'flow')
-
-/** The section's line while Flow handles the comments alone: its step; null when no round runs. */
-export function autoLine(v: AddressView): string | null {
-  const a = v.auto
-  return a?.running ? AUTO_STEP[a.status] ?? 'Flow is handling the comments' : null
-}
-
 /**
  * What the comments on the person's own PR need of them (design.md section 21): one reading for the Decisions tab's
- * section and count and the Next panel, so none says a number another does not. A group needs them while it waits on
- * their decision (while Flow's round runs, only one it already left to them). The section shows only while something
- * needs them: a comment to decide, or a batch they decided themselves with a fix to make or a reply to post. What Flow
- * settled alone is a closed line under it, or, when nothing needs them, one quiet line in the Next panel.
+ * list and count and the Next panel, so none says a number another does not. A group needs them while it waits on
+ * their choice: not chosen yet, a fix an earlier Flow made that they have not kept or taken out, or a reply chosen with
+ * no words.
  */
 export interface CommentsNeed {
-  /** The groups waiting on the person's decision, in order. */
+  /** The groups waiting on the person's choice, in order. */
   needs: ThreadGroup[]
   /** The comments in those groups: what the Next panel and the Decisions tab count. */
   comments: number
-  /** The groups Flow settled alone, which can be taken back before posting. */
-  handled: ThreadGroup[]
-  /** The comments in those groups: "Flow handled 6 comments on the PR". */
-  handledComments: number
-  /** The section shows on the Decisions tab. */
-  section: boolean
 }
 
 const commentsIn = (gs: ThreadGroup[]) => gs.reduce((n, g) => n + threadsOf(g).length, 0)
 
 export function commentsNeed(v: AddressView | null): CommentsNeed {
   const groups = v ? groupsOf(v) : []
-  const running = v?.auto?.running ?? false
-  // A group decided with a reply that has no words still needs them: nothing would go up for it (replyMissing).
-  const waits = (g: ThreadGroup) => !decided(g) || threadsOf(g).some(replyMissing)
-  const needs = groups.filter((g) => running ? !decided(g) && Boolean(g.lead.needsYou) : waits(g))
-  // What Flow settled alone stays listed there, a reply missing in it shown in its row (it needs the person meanwhile).
-  const handled = v ? handledByFlow(v) : []
-  const yours = (t: ReviewThread) => t.decision?.by !== 'flow'
-  const ownBatch = v ? fixesToMake(v).some(yours) || postList(v).some((p) => yours(p.thread)) : false
-  return { needs, comments: commentsIn(needs), handled, handledComments: commentsIn(handled), section: needs.length > 0 || ownBatch }
+  const needs = groups.filter((g) => !decided(g) || threadsOf(g).some((t) => t.made || replyMissing(t)))
+  return { needs, comments: commentsIn(needs) }
 }
 
-/** The quiet line in the Next panel when no comment needs the person and Flow settled some alone. */
-export const handledLine = (n: number) => `Flow handled ${n} comment${n === 1 ? '' : 's'} on the PR`
+/** Where a comment is, as the list shows it on its row (design.md section 21, "Review comments"). */
+export type CommentState = 'waiting' | 'fix_made' | 'to_fix' | 'fixing' | 'fixed' | 'pushed_back' | 'answered' | 'skipped' | 'answered_github'
+
+export const STATE_WORDS: Record<CommentState, string> = {
+  waiting: 'Waiting on you', fix_made: 'Fix already made', to_fix: 'To fix', fixing: 'Fixing', fixed: 'Fixed',
+  pushed_back: 'Pushed back', answered: 'Answered', skipped: 'Skipped', answered_github: 'Answered on GitHub'
+}
+
+/** A thread's state from what the person chose (`fixing`: its fix is being made now). */
+export function commentState(t: ReviewThread, fixing = false): CommentState {
+  if (t.made && !t.decision) return 'fix_made'
+  const d = t.decision
+  if (!d) return 'waiting'
+  if (d.decision === 'skip') return 'skipped'
+  if (d.decision === 'fix') return d.status === 'applied' ? 'fixed' : fixing ? 'fixing' : 'to_fix'
+  return d.status === 'pushed_back' ? 'pushed_back' : 'answered'
+}
+
+/** A reply that went up: by the person on GitHub, else as what they chose. */
+export function answeredState(a: Answered): CommentState {
+  if (a.by === 'github') return 'answered_github'
+  if (a.decision === 'fix') return 'fixed'
+  return a.status === 'pushed_back' ? 'pushed_back' : 'answered'
+}
+
+/** The suggested choice in words, for Flow's read of a comment. */
+export const SUGGEST_WORDS: Record<AddressAction, string> = { fix: 'Fix it', reply: 'Answer', skip: 'Skip' }
+
+/** What a reply that pushes back would post, and whether it may go as it is: the code bears the person's reason out,
+ * or it does not and the reply waits on the person (they post it anyway, or change it). */
+export const pushBackHolds = (p: ThreadProposal | null): boolean => !p?.pushBack || p.pushBack.holds
 
 /** Where a thread is, as a person reads it: `format.ts:42`. */
 export const whereOf = (t: ReviewThread) => `${t.path.split('/').at(-1) ?? t.path}${t.line ? `:${t.line}` : ''}`
@@ -347,6 +378,8 @@ export interface AddressDecision {
   note?: string
   /** A fix is made and checked. */
   applied?: boolean
+  /** A reply that disagrees with the reviewer (status pushed_back). */
+  push_back?: boolean
 }
 
 /** POST /api/tasks/<task>/address/post: what was posted, where it stopped, and drafts whose thread moved on. */
@@ -366,7 +399,7 @@ export function toPosted(raw: unknown): AddressPosted {
   }
 }
 
-/** "Fix it" for Reviewers said: what the discussion is told, and no run resumed after (the person pushes with Post).
+/** "Fix it" for Review comments: what the discussion is told, and no run resumed after (the person pushes with Post).
  * On a finding: `note`, how the person wants it fixed, in their words; kept on the decision, and the fix follows it. */
 export interface FixOptions {
   message?: string

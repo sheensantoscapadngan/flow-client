@@ -11,7 +11,7 @@ side is `src/shared/address.ts` (`toAddress`) and `src/renderer/src/resources.ts
 ## threads.json
 
 In the card's address task folder (`<work>/address-<branch>/threads.json`), written whole (a temporary file, then
-renamed) by every read of GitHub (`address_fetch`: `flow address`, `--threads`, `--auto`'s rounds):
+renamed) by every read of GitHub (`address_fetch`: `flow address`, `--threads`):
 
 ```
 {pr: {number, url, owner, repo, ...as open_pr found it},
@@ -21,13 +21,13 @@ renamed) by every read of GitHub (`address_fetch`: `flow address`, `--threads`, 
 
 Nothing else writes it. A file that is missing or does not parse counts as nothing saved.
 
-## `flow address --threads --saved` (and with `--prepare`, `--decide`, `--redraft`, `--undo`)
+## `flow address --threads --saved` (and with `--prepare`, `--decide`, `--redraft`, `--push-back`, `--undo`)
 
 The app's read without GitHub: the PR and threads come from threads.json, and nothing of a read is written again
-(no `comments.md`, no state save), so it never races a round that `flow address --auto` runs and never asks GitHub.
+(no `comments.md`, no state save), so it never races a read of GitHub in the background and never asks GitHub.
 What is local still runs: the proposals kept while their code stands and the findings the threads restate
 (`address_refresh`), the decisions, and what a push would take (`git status`, `git rev-list`). With nothing saved,
-there are no threads and `fetched_at` is null. A key given to `--decide`, `--redraft` or `--undo` is checked against
+there are no threads and `fetched_at` is null. A key given to `--decide`, `--redraft`, `--push-back` or `--undo` is checked against
 the saved threads.
 
 The JSON view (`address_view`, as without `--saved`) also carries:

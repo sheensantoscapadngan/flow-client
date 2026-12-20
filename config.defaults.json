@@ -46,7 +46,6 @@
   },
   "merge_check_hook": true,
   "walk_lookahead": 3,
-  "address_auto": true,
   "address_batch_size": 5,
   "address_lint_every": 10,
   "ui_patterns": [

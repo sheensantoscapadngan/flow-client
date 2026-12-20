@@ -14,7 +14,7 @@ const view = {
   state: 'ready', says: 'Ready for review.', working: null, primary: null, secondary: null, fix: null,
   notes: [
     { text: '9 behaviours aren’t proven yet', needs: true, tab: 'behaviour' },
-    { text: 'Flow handled 1 comment on the PR', needs: false, tab: 'decisions' },
+    { text: 'It changes the database', needs: false, tab: 'behaviour' },
     { text: 'The base branch moved on', needs: false }
   ]
 } as unknown as NextView

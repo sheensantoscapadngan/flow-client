@@ -1,6 +1,6 @@
 // One review thread as the back-and-forth it is (design.md section 29): who said what, in order, each turn with the
 // round it belongs to, the author's commits where they changed the code, and what is new since your last round. The
-// review card's Comments and the build card's Reviewers said both draw a thread with it.
+// review card's Comments and the build card's Review comments both draw a thread with it.
 import { useState } from 'react'
 import { commitLine, THREAD_STATE_LABEL, THREAD_STATE_TONE, type Conversation, type ThreadState, type Turn } from '../../../shared/rounds'
 import { Badge } from '../ui/badge'

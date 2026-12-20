@@ -900,6 +900,7 @@ class Owner:
 WHAT = {"test.again": "running.test", "test.show": "running.test", "go_ahead": "running.setup",
         "step.unblock": "running.test", "fix.make": "running.chat", "post.replies": "running.post",
         "post.comments": "running.post", "address.redraft": "running.address_prepare",
+        "address.push_back": "running.address_prepare",
         "check.edits": "running.fixes.check", "chat.card_done": "running.fixes.check", "chat.send": "running.chat",
         "chat.card_send": "running.chat", "case.draft": "running.other", "replay.start": "running.replay",
         "repair.send": "running.repair", "done.mark": "running.other", "done.merge": "running.other"}

@@ -87,6 +87,8 @@ export async function legacyIntent(ds: DataSource, card: string, body: IntentBod
       return done(id, await need('addressUndo')(card, str(a.key)))
     case 'address.redraft':
       return done(id, await need('addressRedraft')(card, str(a.key), str(a.hint)))
+    case 'address.push_back':
+      return done(id, await need('addressPushBack')(card, str(a.key), str(a.reason)))
     case 'draft.edit':
       await ds.editDraft(card, Number(a.n), str(a.body))
       return done(id)
@@ -172,7 +174,7 @@ export async function legacyIntent(ds: DataSource, card: string, body: IntentBod
 
 /** A records-only kind's result as the renderer reads it: an address view parsed as the older call parses it. */
 export function parsedResult(kind: string, result: unknown): unknown {
-  if (result && typeof result === 'object' && (kind === 'address.decide' || kind === 'address.undo' || kind === 'address.redraft'))
+  if (result && typeof result === 'object' && (kind === 'address.decide' || kind === 'address.undo' || kind === 'address.redraft' || kind === 'address.push_back'))
     return toAddress(result)
   return result
 }

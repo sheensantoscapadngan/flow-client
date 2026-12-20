@@ -867,23 +867,21 @@ base branch's changes to its snapshot first, so it still reviews only the fixes.
 there is shown with all of the branch's edits to it. Each check lives in
 `~/work/fixes-<branch>-<snapshot>/`.
 
-### Flow handles the comments alone
+### Flow reads the comments ahead; you choose
 
-When the desktop app's inbox sees new comments on your PR, Flow starts `flow address --auto` on the PR's card. You
-can also run it yourself. For each comment, Flow decides whether it needs your judgment:
+When the desktop app's inbox sees new comments on your PR, Flow starts `flow address --prepare` on the PR's card.
+It reads each comment and checks it against the code, then suggests: what the comment asks, whether the reviewer is
+right and why (citing the code), and a choice (fix, reply or skip) with the change described and a reply drafted. It
+never decides a comment, changes the code or posts anything by itself.
 
-- **Flow settles it alone** when the answer is clear. It fixes what the PR caused, declines what predates the PR in
-  a reply that offers a follow-up, answers a claim that does not hold with the evidence, and skips bot noise.
-- **It waits for you** when the fix goes against a decision on the change or its plan. It also waits for a product
-  choice, a fix bigger than the problem, or a change to an API. It waits when it cannot tell whether the PR caused
-  it, when a reviewer answers a reply you posted, and for a question only you can answer.
+On the card's Decisions tab, the **Review comments** list shows them one at a time, and you choose for each: **Fix
+it** (the card's discussion makes the fix and the fixes check reviews it), **Push back** (say in a line why you
+disagree; Flow drafts the reply in your words and says when the code goes against you), **Answer**, or **Skip**.
+Replies go up per comment, or several at once with one confirm, through **Post**.
 
-The fixes go through the card's discussion and the fixes check, as **Fix it** does. Each reply is drafted. Nothing
-is committed, pushed or posted: the card's comments section shows "Handled 9 · 2 need you", the comments that need
-you first, each with why, then what Flow did alone. **Undo** takes back one of Flow's decisions before you post (a
-fix comes back out of the code), and the comment then waits for you. **Post n replies and push** sends the round, as
-before. A round waits while the worktree has uncommitted edits Flow did not make, so its fixes never mix with yours,
-and starts again once you commit. `"address_auto": false` turns it off.
+A card that an earlier Flow worked on alone keeps what it posted. A fix it made and did not post waits for you to
+**Keep** it or **Take it out** (`flow address --undo KEY` has the card's discussion take it back out of the code);
+anything else it decided is a suggestion again.
 
 `flow address` never posts to GitHub and never commits. Progress (`address-notes.md`) and drafts
 (`replies.md`) are saved after every decision, so `flow address` resumes where you stopped.
