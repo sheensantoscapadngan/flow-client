@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourShows, changedSinceLook, claimedFindings, itemAsk, itemLines, lookHash, lookKey, pageItems, pageOf, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page } from '../../src/shared/page'
+import { behaviourShows, changedSinceLook, claimedFindings, isPicture, itemAsk, itemLines, lookHash, lookKey, pageItems, pageOf, picturesOf, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page, type PageFrame } from '../../src/shared/page'
 import { pageDocs } from '../../src/shared/search'
 import { passageKey } from '../../src/shared/record'
 import { findingsModel } from '../../src/shared/findings'
@@ -313,5 +313,19 @@ describe("the page's line for the person's step", () => {
   it('is none when the page has no line for those tests, or there is no page', () => {
     expect(stepPageKey(p, ['T9'])).toBeNull()
     expect(stepPageKey(null, ['H1'])).toBeNull()
+  })
+})
+
+describe('the pictures the pane opens full size', () => {
+  const frame = (o: Partial<PageFrame>): PageFrame => ({ kind: 'shot', src: null, exchange: null, cast: null, caption: '', obs: 'o1', base: null, ...o })
+
+  it("opens each side of a pair as itself, the Before first, and skips what is not a picture", () => {
+    const before = frame({ src: 'test-shots/T1-before.png', caption: 'The empty list before' })
+    const after = frame({ src: 'test-shots/T1-after.png', caption: 'The empty list after', base: { frame: before, stale: false, steps: 'same', before: null } })
+    const plain = frame({ src: 'test-shots/T2.png' })
+    const answer = frame({ kind: 'exchange', src: 'test-shots/T3.txt', exchange: { kind: 'http', request: 'GET /orders/42', response: 'HTTP/1.1 200 OK', status: 200 } as PageFrame['exchange'] })
+    const recording = frame({ kind: 'cast', src: 'test-casts/T4.cast', cast: { src: 'test-casts/T4.cast', exit: 0, duration: 1, cut: null, command: 'shop export', base: null } })
+    expect(picturesOf([after, answer, plain, recording]).map((f) => f.src)).toEqual(['test-shots/T1-before.png', 'test-shots/T1-after.png', 'test-shots/T2.png'])
+    expect([after, answer, recording, frame({})].map(isPicture)).toEqual([true, false, false, false])
   })
 })

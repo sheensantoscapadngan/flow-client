@@ -9,6 +9,7 @@ import { createPortal } from 'react-dom'
 import { barAt, fitView, HIT, nearestBox, partAt, STEP, viewBoxSize, wheelFactor, zoomAt, type Part, type Size, type View } from '../../../../shared/diagram'
 import { Button } from '../../ui/button'
 import { passEscape, useEscape } from '../../ui/escape'
+import { useSplitLayout } from '../splitLayout'
 import { AskToolbar } from '../InlineAsk'
 import { keys } from '../../os'
 
@@ -23,6 +24,8 @@ const HEAD = 44
  */
 function usePageArea(from: RefObject<HTMLElement | null>): DOMRect {
   const [, bump] = useState(0)
+  // The browser pane opened, closed or changed its layout: the page's column is another, watched from then on.
+  const layout = useSplitLayout()
   const el = () => {
     const f = from.current
     const column = f?.closest<HTMLElement>('.browser-left')
@@ -36,7 +39,7 @@ function usePageArea(from: RefObject<HTMLElement | null>): DOMRect {
     window.addEventListener('resize', again)
     return () => (window.removeEventListener('resize', again), watch?.disconnect())
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [from])
+  }, [from, layout])
   return el()?.getBoundingClientRect() ?? new DOMRect(0, 0, window.innerWidth, window.innerHeight)
 }
 

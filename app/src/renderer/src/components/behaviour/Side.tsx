@@ -17,6 +17,7 @@ import { Chat, type Pending } from '../Chat'
 import type { AskKind, Quote } from './context'
 import { useBehaviourSlots } from './slots'
 import { useEscape } from '../../ui/escape'
+import { useSplitLayout } from '../splitLayout'
 import { mod } from '../../os'
 
 const windowWidth = () => window.innerWidth
@@ -48,6 +49,8 @@ function rememberRatio(testid: string, ratio: number | null) {
 function useSheetArea(self: RefObject<HTMLElement | null>) {
   const win = useSyncExternalStore(onResize, windowWidth)
   const [column, setColumn] = useState<{ left: number; right: number } | null>(null)
+  // The pane opened, closed or changed its layout: the column is looked for again (the sheet itself stays).
+  const layout = useSplitLayout()
   useLayoutEffect(() => {
     const host = self.current?.parentElement?.closest<HTMLElement>('.browser-left') ?? null
     if (!host) return setColumn(null)
@@ -60,7 +63,7 @@ function useSheetArea(self: RefObject<HTMLElement | null>) {
     ro.observe(host)
     window.addEventListener('resize', read)
     return () => (ro.disconnect(), window.removeEventListener('resize', read))
-  }, [self])
+  }, [self, layout])
   return sheetArea(column, win)
 }
 
@@ -129,14 +132,15 @@ function useSheetWidth(testid: string, wide: boolean, area: { right: number; spa
  */
 export function Sheet({ title, sub, onClose, actions, children, testid, dismiss, wide = false, onWidth }: { title: ReactNode; sub?: ReactNode; onClose: () => void; actions?: ReactNode; children: ReactNode; testid: string; dismiss?: boolean; wide?: boolean; onWidth?: (px: number) => void }) {
   // Esc in one of its fields (a login being pasted, a check being written, a question) leaves the field; the next closes.
-  useEscape(onClose, true, { fields: 'leave' })
   const self = useRef<HTMLElement>(null)
+  useEscape(onClose, true, { fields: 'leave', el: self })
   const area = useSheetArea(self)
   const { width, edge } = useSheetWidth(testid, wide, area)
   const told = useRef(onWidth)
   told.current = onWidth
-  // How far in from the window's right edge the sheet reaches: the page beside it keeps clear of that.
-  useEffect(() => told.current?.(width + area.right), [width, area.right])
+  // How far in from the window's right edge the sheet reaches: the page beside it keeps clear of that, unless that
+  // would leave the page a sliver (sheetArea `over`): it then keeps its width under the sheet.
+  useEffect(() => told.current?.(area.over ? 0 : width + area.right), [width, area.right, area.over])
   const close = useRef(onClose)
   close.current = onClose
   useEffect(() => {

@@ -5,7 +5,7 @@
 // it. A draft that failed says why on the pane, with Try again. Taken from the old view's test list (0.4.x Tests.tsx).
 import { Loader2, Plus, Sparkles } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import type { AddedCase } from '../../../../shared/tests'
+import { addedChecks, type AddedCase } from '../../../../shared/tests'
 import type { TaskStatus } from '../../../../shared/types'
 import { useIntent, type IntentView } from '../../intent'
 import { Button } from '../../ui/button'
@@ -26,16 +26,6 @@ const removedHere = (id: string) => (s: TaskStatus): TaskStatus => withAdded(s, 
 const draftTarget = (scenario: string) => `check:${scenario}`
 
 const field = 'h-7 w-full min-w-0 rounded-md border border-border bg-bg px-2.5 text-[12px] outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60'
-
-/** The checks the person added to this test: drafts waiting for Keep, and kept ones no run has reported yet. */
-export function addedChecks(test: TaskStatus['test'] | null | undefined, scenario: string): { drafts: AddedCase[]; kept: AddedCase[] } {
-  const mine = (test?.added?.checks ?? []).filter((c) => c.of === scenario && c.what)
-  const reported = new Set((test?.scenarios.find((x) => x.id === scenario)?.checks ?? []).map((c) => c.what?.trim().toLowerCase()))
-  return {
-    drafts: mine.filter((c) => c.status === 'draft'),
-    kept: mine.filter((c) => c.status === 'kept' && !reported.has(c.what!.trim().toLowerCase()))
-  }
-}
 
 export function AlsoCheck({ task, scenario, test }: { task: string; scenario: string; test: TaskStatus['test'] | null | undefined }) {
   const [adding, setAdding] = useState(false)

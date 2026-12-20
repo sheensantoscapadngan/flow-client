@@ -78,10 +78,19 @@ def unit_test():
     fs.keep(d, "T1+1")
     lines = fs.prompt_lines(d)
     check(lines[0].startswith("- Scenarios the person added") and json.loads(lines[1].strip()[2:])["id"] == "H1"
-          and lines[2].startswith("- Checks the person added") and lines[3] == "  - T1: No request is sent"
+          and lines[2].startswith("- Checks the person added")
+          and json.loads(lines[3].strip()[2:]) == {"of": "T1", "added": "T1+1", "what": "No request is sent"}
           and "H2" not in "".join(lines), "kept cases and checks are what the test pass is told to run")
     check(fs.prompt_lines(d, only=["T1"]) == lines[2:] and "small test in the suite copy" in fs.prompt_lines(d, suite=True)[0],
           "a rerun of some scenarios gets only theirs; with no app, each case becomes a test in the suite copy")
+    kept_check = fs.kept(d)[1][0]
+    check(fs.check_reported(kept_check, {"id": "T1", "checks": [{"what": "The form sends nothing to /orders/42", "added": "T1+1",
+                                                           "result": "pass"}]}),
+          "a pass that reports an added check in its own words, with its id copied, has reported it")
+    check(fs.check_reported(kept_check, {"id": "T1", "checks": [{"what": "no request  is sent", "result": "pass"}]})
+          and not fs.check_reported(kept_check, {"id": "T1", "checks": [{"what": "The total shows", "added": "T1+2"}]})
+          and not fs.check_reported(kept_check, None),
+          "without the id, only the same words count; another check, or no run, has not reported it")
     check(refused(fs.keep, d, "H9") == "there is no added case H9 on this card", "an unknown case is refused")
     fs.remove(d, "H1")
     check([s["id"] for s in fs.view(d)["scenarios"]] == ["H2"], "a removed case is off the card")
@@ -182,8 +191,8 @@ def cli_test():
     check([l["user"] for l in first.get("logins", [])] == ["flow-test-admin@example.com", "admin@example.com"]
           and first.get("values", [{}])[0].get("value") == "flow-test-acme",
           "the pass's logins and values are in its report, with a malformed login dropped")
-    check("- Scenarios the person added" in prompt and '"id": "H1"' in prompt and "  - T1: Also check that no request "
-          "is sent" in prompt, "the test pass is told to run the kept case and the added check")
+    check("- Scenarios the person added" in prompt and '"id": "H1"' in prompt and '  - {"of": "T1", "added": "T1+1", '
+          '"what": "Also check that no request is sent"}' in prompt, "the test pass is told to run the kept case and the added check")
     ended = [x for x in events() if x.get("type") == "stage" and x.get("stage") == "test" and x.get("status") == "done"]
     check(ended and ended[-1].get("tested") == {"cases": 2, "again": True, "pass": 1, "fail": 1, "untestable": 0,
                                                 "needs_you": 0},
@@ -195,8 +204,9 @@ def cli_test():
                                                                                           "result": "fail"}
           and h.get("mocks") and h.get("ran_at") and h.get("decisions") == ["plan:Q1"],
           "the case's result, each check's own, its mocks, when it ran and the decision it shows are in status")
-    check({"what": "Also check that no request is sent", "result": "pass"} in scen["T1"].get("checks", []),
-          "the check added to T1 is reported with T1")
+    check({"what": "Checked: Also check that no request is sent", "added": "T1+1", "result": "pass"}
+          in scen["T1"].get("checks", []),
+          "the check added to T1 is reported with T1, in the pass's own words, with the id it was asked to copy")
     stop = next((x for x in s["needs_you"] if x["code"] == "added_test_failed"), {})
     check(stop.get("blocks") is False and stop.get("action") == "discuss" and stop.get("action_label") == "Fix it"
           and stop.get("scenarios") == ["H1"] and stop.get("label", "").startswith("A name with an emoji"),

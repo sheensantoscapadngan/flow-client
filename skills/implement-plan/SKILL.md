@@ -486,7 +486,8 @@ short and concrete:
   - `actual`: the terse detail, when `seen` does not already say it.
   - `id`: `c1`, `c2`, ... within the scenario. A check keeps its id on every pass, as scenarios do, and an id is
     never given to another check.
-  Checks the person added to a scenario (your prompt lists them) go in that scenario's `checks` too.
+  Checks the person added to a scenario (your prompt lists them, each with its `added` id) go in that scenario's
+  `checks` too, each with `added` set to the id it was listed with, whatever words you report it in.
 - `kind`: `change` for a scenario of what the change does, `existing` for one of existing behaviour it must keep
   (the impact review's `regression` list and the "Nothing broke" scenarios).
 - `main`: `true` on the one scenario that is the change's main path end to end, the first of step 1; leave it out on

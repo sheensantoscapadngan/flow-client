@@ -1167,12 +1167,14 @@ def name_befores(scenarios, shots):
 
 def add_checks(scenarios):
     """The checks the person added to scenarios, each passing, in its scenario's `checks`."""
-    found = re.search(r"^- Checks the person added to scenarios [^\n]*\n((?:  - \S+: .*\n?)+)", prompt, re.M)
+    found = re.search(r"^- Checks the person added to scenarios [^\n]*\n((?:  - \{.*\n?)+)", prompt, re.M)
     for line in (found.group(1).splitlines() if found else []):
-        of, what = line.strip()[2:].split(": ", 1)
+        c = json.loads(line.strip()[2:])
         for sc in scenarios:
-            if sc["id"] == of:
-                sc.setdefault("checks", []).append({"what": what, "result": "pass"})
+            if sc["id"] == c["of"]:
+                # In its own words, as a real pass does: the id copied back is what says which check it is.
+                sc.setdefault("checks", []).append({"what": "Checked: %s" % c["what"], "added": c["added"],
+                                                    "result": "pass"})
 
 
 ECHO = ("Done: the total now adds the tax.\n\nCaf\u00e9 \u2713 \u2014 every order on /orders/42 is counted.\n"

@@ -17,6 +17,8 @@ import { openStackSetup } from '../StackSetup'
 
 export interface ShowIt {
   run: ShowRun | null
+  /** The engine reports the run (not only this click's own "Testing…"). */
+  running: boolean
   /** Why nothing can be shown working on this card now (no app to run); null when it can. */
   blocked: ShowWhy | null
   /** Something else holds the card: Show it working waits its turn. */
@@ -96,7 +98,7 @@ export function useShowIt(task: string, s: TaskStatus | null | undefined, scenar
       setFailed({ row: clicked, why: a.reason ? { text: reasonLine(a.reason), fix: null } : showWhy(a.error ?? '') })
     } })
   })
-  return { run, blocked, busy, queued, failed, start }
+  return { run, running: testing, blocked, busy, queued, failed, start }
 }
 
 const link = 'cursor-pointer font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:underline disabled:cursor-default disabled:text-faint disabled:no-underline'
@@ -116,7 +118,7 @@ function WhyLine({ why, task }: { why: ShowWhy; task: string }) {
 export function ShowItSlot({ task, id, fails, show }: { task: string; id: string; fails: boolean; show: ShowIt }) {
   const slot = showSlot(show, id)
   if (slot.kind === 'testing')
-    return <span role="status" className="inline-flex h-7 flex-none items-center gap-1.5 text-[12px] text-muted" data-testid="showing"><Loader2 className="size-3.5 animate-spin" aria-hidden />Testing…</span>
+    return <span role="status" className="inline-flex h-7 flex-none items-center gap-1.5 text-[12px] text-muted" data-testid="showing" data-running={show.running || undefined}><Loader2 className="size-3.5 animate-spin" aria-hidden />Testing…</span>
   if (slot.kind === 'also')
     return <span className="inline-flex h-7 flex-none items-center text-[12px] text-faint" data-testid="showing-also" title="Part of the evidence Flow is gathering">In this run</span>
   if (slot.kind === 'queued')

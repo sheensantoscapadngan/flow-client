@@ -39,11 +39,17 @@ test.afterAll(async () => {
   rmSync(userData, { recursive: true, force: true })
 })
 
+/** The window drawn in `theme`: the page reads it, and has painted since. */
+async function themed(p: Page, theme: 'light' | 'dark') {
+  await p.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark, theme === 'dark')
+  await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+}
+
 async function shot(name: string) {
   for (const theme of ['light', 'dark'] as const) {
     await app.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
     await page.emulateMedia({ colorScheme: theme })
-    await page.waitForTimeout(300)
+    await themed(page, theme)
     const png = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].capturePage()).toPNG().toString('base64'))
     writeFileSync(join(shots, `your-step-${name}-${theme}.png`), Buffer.from(png, 'base64'))
   }
@@ -61,6 +67,22 @@ async function openCard(board: 'build' | 'review', title: string) {
 const LONG = '/acme/reports/average/monthly/breakdown?month=2026-03&team=shop&compare=previous-quarter'
 const item = (id: string) => page.getByTestId('your-step-item').and(page.locator(`[data-id="${id}"]`))
 const toggle = () => page.getByTestId('try-it-header')
+
+/** Waits until the app has read its cards' status `n` more times: what follows is checked on what Flow has said
+ * since, not after a guessed pause. */
+async function statusReads(n: number) {
+  const reads = () => app.evaluate(() => {
+    const f = (globalThis as unknown as { __flowFixtures: { status: (c: unknown) => unknown; __reads?: number } }).__flowFixtures
+    if (f.__reads === undefined) {
+      const status = f.status.bind(f)
+      f.__reads = 0
+      f.status = (c: unknown) => ((f.__reads! += 1), status(c))
+    }
+    return f.__reads
+  })
+  const from = await reads()
+  await expect.poll(reads, { timeout: 20_000 }).toBeGreaterThanOrEqual(from + n)
+}
 
 /** The step's Start at row is one line however long its path: one line high, nothing overflowing, the whole path in
  * its title and its name, and a copy button for it. */
@@ -89,8 +111,8 @@ test('a step Flow can do itself waits for Let Flow do it: Flow never reruns the 
   await expect(page.locator('[data-testid="page-item"][data-key^="scenario:"]').filter({ has: page.getByTestId('unseen-tag') })).toHaveCount(2)
   await expect(item('T2').getByTestId('your-step-why')).toHaveText('Flow can do this step itself.')
   await expect(item('T2').getByTestId('your-step-unblock')).toHaveText('Let Flow do it')
-  // Nothing runs it meanwhile: T2 still waits on its step.
-  await page.waitForTimeout(1500)
+  // Nothing runs it meanwhile: T2 still waits on its step after the app has heard from Flow again, more than once.
+  await statusReads(3)
   await expect(item('T2')).toBeVisible()
   await expect(page.getByTestId('retesting')).toHaveCount(0)
   // The person's click runs it again, and only the inbox step is left.
@@ -237,7 +259,8 @@ test('on a review, a login only the person has: Give Flow one, or check it yours
   await page.keyboard.press('Escape')
   await expect(t1.getByTestId('your-step-unblock')).toBeVisible()
   await expect(panel).not.toContainText(/Claude|Codex/)
-  if (!(await t1.getByTestId('your-step-check').count())) await t1.getByTestId('your-step-manual-toggle').click()
+  // The pane was closed and opened again since "Or check it yourself" was opened: it starts closed again.
+  await t1.getByTestId('your-step-manual-toggle').click()
   await expect(t1.getByTestId('your-step-check')).toHaveText(['The average matches the spreadsheet'])
   // Copy copies the whole path; a click opens it in the pane.
   await t1.getByTestId('your-step-start-copy').click()
@@ -247,6 +270,10 @@ test('on a review, a login only the person has: Give Flow one, or check it yours
   // Away from it first (the address selects itself on focus), so the click is what opens it: the test's pane closes,
   // then opens again.
   await page.keyboard.press('Escape')
+  // The pane shows the step's page and takes typing before the click: a click on it while it still loads is not one
+  // into the field.
+  await expect(address).toHaveAttribute('title', LONG)
+  await expect(address).toBeEditable()
   await address.click()
   await expect(address).toHaveValue(LONG)
   await address.fill('/')

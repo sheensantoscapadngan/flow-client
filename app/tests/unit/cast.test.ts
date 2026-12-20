@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { castOutput, castSize, castTime, parseCast, shortenPauses } from '../../src/shared/cast'
+import { castOutput, castSize, castTime, lineWidth, parseCast, shortenPauses } from '../../src/shared/cast'
 import { toPage } from '../../src/shared/page'
 
 const header = { version: 2, width: 100, height: 30, duration: 4.5, command: './bin/shop orders export', idle_time_limit: 2,
@@ -48,6 +48,28 @@ describe('playing', () => {
     expect(castSize(tall).rows).toBe(30)
     // A progress line written over after a carriage return is as wide as its widest write.
     expect(castSize(parseCast(cast([[0.1, 'o', `${'#'.repeat(40)}\rdone\r\n`]]))!)).toEqual({ cols: 40, rows: 2 })
+  })
+
+  it('measures a recording of any length without failing', () => {
+    // As many blank lines as the recorder keeps at most: one argument per line passed to a call would throw.
+    const blank = { width: 80, height: 24, events: [{ t: 0.1, data: '\r\n'.repeat(131072) }] }
+    expect(castSize(blank)).toEqual({ cols: 20, rows: 24 })
+    const long = { width: 80, height: 24, events: [{ t: 0.1, data: `${'ab\r'.repeat(200000)}\r\n` }] }
+    expect(castSize(long)).toEqual({ cols: 20, rows: 2 })
+  })
+
+  it('counts columns as a terminal draws them: tabs to the next stop of 8, wide characters as two', () => {
+    expect(lineWidth('a\tb')).toBe(9)
+    expect(lineWidth('ok  \tshop/orders\t0.4s')).toBe(28)
+    expect(lineWidth('\t\t')).toBe(16)
+    expect(lineWidth('注文')).toBe(4)
+    expect(lineWidth('done ✅')).toBe(6)
+    expect(lineWidth('e\u0301')).toBe(1)
+    // A line written over keeps the widest write.
+    expect(lineWidth('########\rok')).toBe(8)
+    // Test output laid out with tabs is wide enough for its last column, so no line wraps.
+    const tabs = parseCast(cast([[0.1, 'o', `${'ok\tshop/orders/export\t\t0.412s\r\n'.repeat(3)}`]]))!
+    expect(castSize(tabs)).toEqual({ cols: 46, rows: 4 })
   })
 
   it('draws a program that uses the whole screen at the size it ran in', () => {
