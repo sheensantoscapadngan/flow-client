@@ -626,6 +626,10 @@ design language is the common shadcn/Tailwind one.
   the person (the sidebar's Build and Review counts), that button carries an amber dot, so nothing waiting is hidden
   with it. The choice is kept in the page's storage (`flow.sidebar.hidden`, in the app's user data, as the terminal
   panel's height is), so it holds across restarts. `sidebar.spec.mts`; `docs/ux/sidebar-hidden-*.png`.
+- **⌘K is on screen.** The sidebar starts, above Build, with a quiet search field: a search icon, "Search", and the
+  shortcut on the right (⌘K, Ctrl+K on Linux). It is a button, not an input: clicking it opens the same palette the
+  shortcut does (App.tsx `openPalette`), where the typing happens. With the sidebar hidden it is just its icon in the
+  top bar, beside the button that shows the sidebar, its tooltip naming the shortcut. `sidebar.spec.mts`.
 - **This Mac is one page.** Before setup is done, its body *is* the setup checklist (steps inline, the current
   one expanded); after, the same page shows the grouped checks, folded when fine. Header: one status line and
   "Check again".

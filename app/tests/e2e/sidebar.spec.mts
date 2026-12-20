@@ -1,6 +1,7 @@
 // The sidebar can be hidden (design.md section 5), on demo data: its toggle, ⌘\ and ⌘K hide it and bring it back; hidden,
 // the button that brings it back carries an amber dot while a card needs the person; and it stays hidden after a
-// restart. Views go to docs/ux/sidebar-hidden-{light,dark}.png.
+// restart; and the sidebar's Search (its icon in the top bar while hidden) opens ⌘K's palette. Views go to
+// docs/ux/sidebar-hidden-{light,dark}.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -78,6 +79,43 @@ test('the toggle, ⌘\\ and ⌘K hide the sidebar and bring it back', async () =
   await page.keyboard.type('sidebar')
   await expect(palette().getByTestId('palette-item').first()).toContainText('Show the sidebar')
   await page.keyboard.press('Enter')
+  await expect(sidebar()).toBeVisible()
+})
+
+test('Search at the top of the sidebar opens the palette, and its icon does while the sidebar is hidden', async () => {
+  const search = page.getByTestId('palette-open')
+  await expect(sidebar().getByTestId('palette-open')).toBeVisible()
+  await expect(search).toHaveAccessibleName(`Search (${K('⌘K')})`)
+  await expect(search).toContainText('Search')
+  await expect(search).toContainText(K('⌘K'))
+  // Above Build.
+  const [s, b] = [await search.boundingBox(), await page.getByTestId('nav-build').boundingBox()]
+  expect(s!.y + s!.height).toBeLessThanOrEqual(b!.y)
+
+  // A click opens the palette, ready to type; Esc closes it.
+  await search.click()
+  await expect(palette()).toBeVisible()
+  await expect(page.getByTestId('palette-input')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(palette()).toHaveCount(0)
+  // Enter on it, from the keyboard, too.
+  await search.focus()
+  await page.keyboard.press('Enter')
+  await expect(palette()).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(palette()).toHaveCount(0)
+
+  // Hidden: just its icon in the top bar, beside the button that shows the sidebar, its tooltip naming the key.
+  await page.getByTestId('sidebar-hide').click()
+  await expect(sidebar()).toHaveCount(0)
+  await expect(search).toBeVisible()
+  await expect(search).toHaveText('')
+  await expect(search).toHaveAttribute('title', new RegExp(K('⌘K').replace('+', '\\+')))
+  await search.click()
+  await expect(palette()).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(palette()).toHaveCount(0)
+  await page.getByTestId('sidebar-show').click()
   await expect(sidebar()).toBeVisible()
 })
 
