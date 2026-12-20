@@ -353,7 +353,7 @@ def card_test():
     busy_prompt = prompts(e, "chat")[-1]["prompt"]
     check(code == 200 and res.get("can_edit") is False and "--disallowedTools" in open(e.count + "/chat-turn-args").read()
           and "Something else is changing this code right now" in busy_prompt
-          and "This changes what it does: ..." in busy_prompt,
+          and "This changes what's built: ..." in busy_prompt,
           "while something else holds the card's code, a chat still answers, reading only, and says why (flow#5)")
     holder.end()
     r = e.run("discuss", "--done")
@@ -367,6 +367,13 @@ def card_test():
     code, lines = stream(api, "/api/tasks/TEST-80/chats/%s/done" % out["id"], {})
     check(code == 200 and events(lines, "done") and events(lines, "done")[-1]["outcome"] == "checked"
           and e.n("review-security") > reviews, "POST /chats/<id>/done runs the same check from the chat")
+    # A change made in a chat is checked as a decided fix is: once the check ends well, the run picks up again as after
+    # Fix it (`flow next --resume`: the reviews the edits left stale and the scoped retest), started on its own.
+    resumed = [p for p in api._procs.values() if "--resume" in (p[0].args if isinstance(p[0].args, list) else [])]
+    check(events(lines, "exit")[-1].get("resumed") is True and resumed,
+          "Done discussing in a chat, once its check ends well, picks the run up again as Fix it does")
+    for p, _ in resumed:
+        p.wait(timeout=600)
     r = e.run("chat", "c2", "--done", expect=1)
     check("nothing of it to check" in r.stderr, "a chat that never edited has nothing to check")
 

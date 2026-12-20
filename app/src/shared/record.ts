@@ -145,8 +145,13 @@ export interface RecDecision {
   card: CardLink | null
   /** A recorded decision still being checked against earlier ones (POST /api/decisions runs an agent pass). */
   pending?: boolean
-  /** That check's outcome, for a recorded decision. */
-  check?: { verdict: 'clear' | 'conflict' | 'failed'; error: string | null } | null
+  /** That check's outcome, for a recorded decision; for one made after the build also whether the code already does
+   * it (`already`, so no fix is made), and whether it changes what the change is for (`direction`, held unless the
+   * person chose to make it here anyway, `here`). */
+  check?: { verdict: 'clear' | 'conflict' | 'failed'; error: string | null; already?: string | null; direction?: string | null; here?: boolean } | null
+  /** Recorded after the change was built, about what it does or how it's built: Flow makes the code follow it
+   * (shared/change.ts changeStatus). `plan_edit`: from a hand edit of the plan, Make the code match. */
+  afterBuild?: 'asked' | 'plan_edit'
   /** Where it was made: normally [source]; ["plan", "walkthrough"] once the walkthrough's restatement is folded in. */
   sources?: string[]
   /** The decisions folded into it (a walkthrough decision restating a plan one), still looked up by their ids. */
@@ -535,6 +540,7 @@ export function toDecision(v: unknown, cards = new Map<string, CardLink>()): Rec
     card: toCard(o.card ?? o.task, cards),
     pending: o.pending === true,
     check: toCheck(o.check),
+    ...(o.after_build === 'asked' || o.after_build === 'plan_edit' ? { afterBuild: o.after_build } : {}),
     ...(strs(o.sources).length > 1 ? { sources: strs(o.sources) } : {}),
     ...(arr(o.also).length ? { also: arr(o.also).map(obj).filter((a) => str(a.id)).map((a) => ({ id: str(a.id), source: strOrNull(a.source),
       question: str(a.question), chosen: strOrNull(a.chosen ?? a.choice), why: str(a.why) })) } : {}),
@@ -600,7 +606,9 @@ function toFrom(v: unknown): From | null {
 function toCheck(v: unknown): RecDecision['check'] {
   const o = obj(v)
   const verdict = str(o.verdict)
-  return verdict === 'clear' || verdict === 'conflict' || verdict === 'failed' ? { verdict, error: strOrNull(o.error) } : null
+  if (verdict !== 'clear' && verdict !== 'conflict' && verdict !== 'failed') return null
+  return { verdict, error: strOrNull(o.error), ...(str(o.already) ? { already: str(o.already) } : {}), ...(str(o.direction) ? { direction: str(o.direction) } : {}),
+    ...(o.here ? { here: true } : {}) }
 }
 
 /** A scenario's `exchanges`, tolerantly: entries without a request are dropped, at most four kept (as the engine does). */
@@ -1636,8 +1644,9 @@ export interface DecisionRequest {
   kind?: 'behaviour' | 'build' | 'process'
   /** What it answers, kept however its words change: a walkthrough risk's key (`risk:RK2`, ChangeChoice.subject). */
   subject?: string
-  /** A change in what it does, after the build (Change what it does, shared/change.ts): Flow makes the code follow it
-   * as a fix and brings the plan in line (design.md section 25). */
+  /** A change after the build (Change what's built, shared/change.ts): Flow makes the code follow it as a fix and
+   * brings the plan in line (design.md section 25). On a built change the engine marks any decision about the product
+   * so itself, from whatever path it was recorded. */
   after_build?: 'asked' | 'plan_edit'
   /** Settles a conflict without a new decision (settleConflictRequest): the other fields only describe it. */
   settle_conflict?: { decision: string; with: string; how: 'both' | 'wins'; winner?: string }

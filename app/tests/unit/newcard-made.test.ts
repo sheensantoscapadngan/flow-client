@@ -24,7 +24,7 @@ describe('what waits on the new card', () => {
   it('only the decision Start a new card is for leaves this change; another held stays held', () => {
     const s = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'status', '6-ready-to-test.json'), 'utf8')) as TaskStatus
     const demo = new DemoChange()
-    const ask = (chosen: string) => ({ task: 'orders-csv', question: 'What should it do differently?', chosen, why: '', options: [], settles: null, who: 'user', about: [], after_build: 'asked' }) as never
+    const ask = (chosen: string) => ({ task: 'orders-csv', question: 'What should be different?', chosen, why: '', options: [], settles: null, who: 'user', about: [], after_build: 'asked' }) as never
     demo.record('orders-csv', ask('Export invoices instead of orders'), { id: 'rec:3' }, 0)
     demo.record('orders-csv', ask('Email the invoices to the shop'), { id: 'rec:4' }, 0)
     demo.action('orders-csv', 'change-new-card', 'rec:3')

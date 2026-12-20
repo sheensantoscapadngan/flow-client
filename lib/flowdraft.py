@@ -105,7 +105,7 @@ def build_kinds(state, session, approved=False):
     """What the pass may propose on the person's own change: decisions and evidence always; from any of the card's
     chats (the plan's, the discussion, a chat of its own), what could go on the pull request and bringing its branch up
     to date with its base branch; and, from any conversation on it once the plan is approved and not already open to
-    change (a chat or a thread too: 0.4.3, so "This changes what it does" is offered wherever it is said), a plan
+    change (a chat or a thread too: 0.4.3, so "This changes what's built" is offered wherever it is said), a plan
     change."""
     kinds = ["decision", "evidence"]
     chat = session in ("plan", "discuss") or str(session).startswith("chat:")

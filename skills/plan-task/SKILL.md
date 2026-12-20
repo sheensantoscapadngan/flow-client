@@ -278,7 +278,7 @@ findings the user kept with a reason (those count as answered). In a terminal, `
 
 The user can reopen an approved plan (`flow plan --reopen`, or Change the plan in the app) when they go back to the
 drawing board before anything is built. Once the change is built, nobody changes its plan: a change in what it does is
-a decision (Change what it does, `flow change`), which Flow makes as a fix and brings the plan in line with. Reopening
+a decision (Change what's built, `flow change`), which Flow makes as a fix and brings the plan in line with. Reopening
 a built change's plan is the rare Re-plan from scratch, when the person wants to plan it again. Your prompt then says
 so, where the approved plan is kept, and whether anything is built from it. When their first message only says they want to change it, answer from plan.md
 alone: two or three short lines on what the plan does now, then ask what should change. Otherwise:

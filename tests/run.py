@@ -8141,7 +8141,7 @@ def change_after_build_test():
     # Change what it does: a decision on the record, checked, and a fix to make; nothing about the plan.
     out = as_json("change", "leave out archived orders", "--json")
     points = [p for p in notes_points(folder) if p.get("change_of")]
-    check(out["after_build"] == "asked" and out["question"] == "What should it do differently?"
+    check(out["after_build"] == "asked" and out["question"] == "What should be different?"
           and out["chosen"] == "leave out archived orders" and out["fix"] == "pending"
           and (out.get("check") or {}).get("verdict") == "clear"
           and len(points) == 1 and points[0]["status"] == "pending" and points[0]["change_of"] == out["id"]
@@ -8263,9 +8263,74 @@ def change_after_build_test():
         "from": {"conversation": "discuss", "turn": None, "quote": "show totals with two decimals"}})
     check(code_ == 200 and d.get("fix") == "pending" and d.get("after_build") == "asked"
           and [p for p in notes_points(folder) if p.get("change_of") == d["id"]],
-          "the app's Change what it does records it through POST /api/decisions and makes it a fix")
+          "an older app's Change what it does (the old question, after_build sent) still records it and makes it a fix")
     check(all(a in flowapi.ACTIONS for a in ("change-match", "change-undo", "change-here", "change-new-card")),
           "the app's buttons for a hand edit and a change of direction are actions")
+
+    # Once built, any decision the person records about what it does or how it's built is a change Flow makes true,
+    # whichever way it came: the engine decides it, never the button (bin/flow changes_after_build).
+    def decide(body, env=None):
+        r = subprocess.run([FLOW, "record", "--add-decision", "-", "--json"], cwd=e.repo, input=json.dumps(body),
+                           env=dict(e.env, **(env or {})), capture_output=True, text=True)
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            print("  flow record --add-decision printed no JSON:\n%s" % (r.stdout + r.stderr))
+            return {}
+
+    def pending_of(did):
+        return [p["status"] for p in notes_points(folder) if p.get("change_of") == did]
+
+    base = {"options": [], "why": "", "about": [], "who": "user"}
+    # Record a decision: a question of its own, no after_build sent.
+    rec = decide(dict(base, question="Should the export list archived orders?", chosen="No, leave them out"))
+    check(rec.get("after_build") == "asked" and rec.get("fix") == "pending" and pending_of(rec["id"]) == ["pending"],
+          "Record a decision on a built change is a change after the build: one fix to make (%r)" % rec)
+    # Change the decision before its fix ran: it replaces it (supersedes), and only the newest makes a fix.
+    again = decide(dict(base, question="Should the export list archived orders?", chosen="Yes, but last",
+                        supersedes=rec["id"]))
+    check(again.get("fix") == "pending" and pending_of(again["id"]) == ["pending"] and pending_of(rec["id"]) == [],
+          "Change the decision replaces the earlier one's pending fix with its own: latest wins")
+    # The same question answered again with no supersedes: the newest wins all the same.
+    third = decide(dict(base, question="Should the export list archived orders?", chosen="Yes, first"))
+    check(pending_of(third["id"]) == ["pending"] and pending_of(again["id"]) == [],
+          "the same question answered again drops the earlier pending fix too")
+    # A chat's proposal accepted (the app sends it as the person's, from the chat it was said in).
+    code_, prop = api.route("POST", "/api/decisions", {}, dict(
+        base, task="ABC-140", question="How should totals round?", chosen="Round totals half up", settles=None,
+        **{"from": {"conversation": "chat-c1", "turn": None, "quote": "round half up please"}}))
+    check(code_ == 200 and prop.get("after_build") == "asked" and prop.get("fix") == "pending"
+          and pending_of(prop["id"]) == ["pending"], "a proposal from a chat, accepted, is made the same way")
+    # How it's built: the same path, filed with How it's built's decisions, and its fix says to keep what it does.
+    how = decide(dict(base, question="What should be different?", chosen="Use a background job instead of polling"))
+    point = [p for p in notes_points(folder) if p.get("change_of") == how.get("id")]
+    st = json.loads(e.flow("status", "--json"))
+    filed = next((x for x in st["record"]["decisions"] if x["id"] == how.get("id")), {})
+    check(how.get("kind") == "build" and how.get("fix") == "pending" and point
+          and "Keep what it does" in point[0]["note"] and filed.get("kind") == "build",
+          "a change in how it's built is made the same way, filed as how it's built")
+    # The code already does it: the check says so, and nothing is made.
+    same = decide(dict(base, question="How are blank numbers counted?", chosen="Blank numbers are skipped"),
+                  env={"FAKE_ALREADY": "blank numbers"})
+    check(same.get("fix") == "already" and (same.get("check") or {}).get("already") and pending_of(same["id"]) == [],
+          "a decision the code already follows makes no fix (%r)" % same)
+    out_ = e.flow("change", "skip blank numbers", env={"FAKE_ALREADY": "blank numbers"})
+    check("already does this" in out_, "`flow change` says so too")
+    # It changes what the change is for: held, whichever way it came.
+    turn = decide(dict(base, question="What is it for?", chosen="Make it a different calculator for invoices"),
+                  env={"FAKE_DIRECTION": "different calculator"})
+    st = json.loads(e.flow("status", "--json"))
+    check(turn.get("fix") == "held" and pending_of(turn["id"]) == []
+          and [x for x in st["needs_you"] if x["code"] == "change_of_direction" and turn["id"] in x["decisions"]],
+          "a recorded decision that changes what the change is for is held, as Change what's built's is")
+    # About the work, not the product: recorded as before, never a fix.
+    work = [decide(dict(base, question="Which change should the proof run build?", chosen="This one", kind="process")),
+            decide(dict(base, question="Risk: totals may overflow", options=["Fix it first", "Accept it"],
+                        chosen="Accept it", subject="risk:RK1")),
+            decide(dict(base, question="Which helper does the average use?", chosen="The shared one", who="claude"))]
+    check(all(w.get("id") and not w.get("after_build") and not w.get("fix") and pending_of(w["id"]) == []
+              for w in work),
+          "a decision about the work, a risk's answer, or one Claude made is never a change to make (%r)" % work)
 
 
 def notes_points(folder):
@@ -11356,6 +11421,17 @@ def engine_review_test():
     ds = [ab(1, "Exports list archived members too"), ab(2, "Exports list archived members too")]
     fa.answered_again(ds, {x["id"]: x for x in ds})
     check(ds[0]["superseded_by"] == "rec:2", "2. the same change said again is one (%s)" % ds[0])
+    q = "What should be different?"
+    ds = [ab(1, "Exports list archived members too"), ab(2, "Exports are kept for 30 days")]
+    fa.answered_again(ds, {x["id"]: x for x in ds})
+    check(not ds[0]["superseded_by"], "2. Change what's built's new question is shared the same way (%s)" % ds)
+    # A decision about the product recorded after the build on a question of its own (Record a decision): answered
+    # again, the newest wins, as any other.
+    q = "Should exports list archived members?"
+    ds = [ab(1, "Yes, list them"), ab(2, "No, leave them out")]
+    fa.answered_again(ds, {x["id"]: x for x in ds})
+    check(ds[0]["superseded_by"] == "rec:2",
+          "2. a question of its own answered again after the build: the newest wins (%s)" % ds[0])
 
     # 3. A plan review finding goes under an open question only when it asks the same: never on alike words.
     qs = [{"id": "Q1", "question": "Keep exported files for 30 days or 90 days?"}]

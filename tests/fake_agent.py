@@ -1350,6 +1350,15 @@ def fake_claude():
             d = json.load(open(given.group(1))).get("decision") or {}
             if d.get("after_build") and os.environ["FAKE_DIRECTION"].lower() in (d.get("chosen") or "").lower():
                 verdict["direction"] = "This change averages numbers; this makes it a different change."
+        # A change after the build that the code already does (FAKE_ALREADY: words it contains), and one about how
+        # it's built (words with "background job" or "move it into"): check-decision's "A change after the build".
+        if given and "link-behaviours" not in prompt:
+            d = json.load(open(given.group(1))).get("decision") or {}
+            words = (d.get("chosen") or "").lower()
+            if d.get("after_build"):
+                verdict["kind"] = "build" if re.search(r"background job|move it into", words) else "behaviour"
+                if os.environ.get("FAKE_ALREADY") and os.environ["FAKE_ALREADY"].lower() in words:
+                    verdict["already"] = "The numbers are already averaged that way."
         print("```json\n%s\n```" % json.dumps({"links": []} if "link-behaviours" in prompt else verdict))
         return
     if "discuss-change/SKILL.md" in prompt:
