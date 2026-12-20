@@ -4960,7 +4960,8 @@ answering for the first time get only what This Mac has set, so a Mac with nothi
 [--json] [--repo R]` and `flow lanes set '{...}'` read and change it; the app uses GET/POST `/api/machine/lanes`.
 
 Code: `lib/flowlanes.py`, `bin/flow` (`configured_lanes`, `CUSTOM_LANES`, `cmd_lanes`), `lib/flowapi.py`; app
-`shared/lanes.ts`, `views/Settings.tsx`, `views/settings-open.ts`, `components/Models.tsx` (toolsOnly), demo
+`shared/lanes.ts`, `views/Settings.tsx`, `views/settings-open.ts`, `components/Models.tsx` (toolsOnly),
+`settings-data.ts` (what Settings shows, held for the session: section 42), demo
 `main/fixtures-lanes.ts` from `fixtures/lanes.json`. Tests: `tests/lanes_test.py`, `tests/run.py lanes_run_test`,
 `app/tests/e2e/settings.spec.mts` (docs/ux/lanes-*.png).
 
@@ -5761,6 +5762,10 @@ until the new one lands. `renderer/src/resource.ts` (`useResource`) is the views
 holds the card's resources: its status (`taskStatus`, settled by `steadyStatus`, up to 20 cards kept), its
 walkthrough and plan (`walkthrough`, read again when what it is built from moves), the comments on its PR
 (`address`), its app (`appState`), and its replays (`replay.ts`). `useLastKnown` and Behaviour's own maps are gone.
+Settings' Models, Review lanes and Testing (`renderer/src/settings-data.ts`, per machine) are held by App from the
+session's first read, so Settings opens with them at once; a view that wants a value `fresh` (Settings, a machine's
+AI tools) reads it again each time it opens, behind what is shown. Each of those reads starts a `flow` command in the
+engine, and Models asks every AI tool whether it is signed in: a second or more, never waited on.
 
 The transport is the caller's: a poll is one source. A push from Flow (renderer/src/push.ts) delivers a value with
 `seed(key, value, { rev })`, ignored when its `rev` is older than the value held, or asks for a read with

@@ -91,6 +91,50 @@ describe('resource store', () => {
     expect(r.get('k').value).toBe(2)
   })
 
+  it('reads again for a view that wants it fresh, showing what it holds until the answer lands, and once with a read under way', async () => {
+    vi.useFakeTimers()
+    let n = 0
+    const r = createResource<number>({ load: () => new Promise((done) => setTimeout(() => done(++n), 2000)), active: always })
+    // Held for the session (as App holds Settings' reads), read once.
+    const held = r.want('k', { every: null, arg: undefined })
+    // A page opened while that first read is under way reads nothing more.
+    r.want('k', { every: null, arg: undefined, fresh: true }).release()
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(n).toBe(1)
+    // Opened again later: what was read shows at once, and a read goes out behind it.
+    const page = r.want('k', { every: null, arg: undefined, fresh: true })
+    expect(r.get('k')).toMatchObject({ value: 1, loading: false })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(r.get('k').value).toBe(1)
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(r.get('k').value).toBe(2)
+    // A view that doesn't ask for it fresh reads nothing.
+    page.release()
+    r.want('k', { every: null, arg: undefined }).release()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(n).toBe(2)
+    held.release()
+  })
+
+  it("drops a read that was out when the person's own action answered: the action's answer is the newer one", async () => {
+    vi.useFakeTimers()
+    let stored = 'thorough'
+    const r = createResource<string>({ load: () => { const now = stored; return new Promise((done) => setTimeout(() => done(now), 1000)) }, active: always })
+    r.seed('k', 'thorough')
+    // Opened again: a read goes out behind what is shown, and the person picks Quick before it lands.
+    r.want('k', { every: null, arg: undefined, fresh: true })
+    await vi.advanceTimersByTimeAsync(300)
+    stored = 'quick'
+    r.seed('k', 'quick', { own: true })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(r.get('k').value).toBe('quick')
+    // A read after it is taken as usual.
+    stored = 'standard'
+    void r.refresh('k')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(r.get('k').value).toBe('standard')
+  })
+
   it('reads again when the version moves, showing the old value until the new one lands', async () => {
     vi.useFakeTimers()
     const seen: string[] = []
