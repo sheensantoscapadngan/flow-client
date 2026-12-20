@@ -7,10 +7,8 @@
 export const SHEET_MIN = 400
 /** What a sheet always leaves of the window beside it, so the card under it stays usable. */
 export const PAGE_MIN = 360
-/** The least of the page a sheet in the card's column keeps clear beside it: a row's title still reads and is one click
- * away. A column with less room than this beside the sheet is not squeezed into a sliver: the sheet sits over the
- * page's right side instead. */
-export const PAGE_BESIDE_MIN = 200
+/** Where a sheet with no page around it starts: under the window's top bar. */
+export const TOP_BAR = 40
 /** A sheet that sits beside the page opens this wide. */
 export const SHEET_NARROW = 480
 /** One arrow key press on the sheet's edge. */
@@ -39,15 +37,18 @@ export function readSheetRatio(raw: string | null | undefined): number | null {
 }
 
 /**
- * Where a sheet sits: on the right edge of the card's column, never over what is beside it (the browser pane, open
- * beside the card). `column` is that column's left and right on the window (null: the card has the window to itself);
- * `right` is how far the sheet's right edge is from the window's, `span` the width the sheet sizes itself in. In a
- * column too narrow for the sheet and PAGE_BESIDE_MIN of the page beside it, the page keeps its own width under the
- * sheet (`over`) rather than shrink to a sliver; the sheet still never covers the browser pane.
+ * Where a sheet sits: in the card's own area, never over what is beside it or below it. `column` is the card's column
+ * beside the browser pane, its left and right on the window (null: the card has the window's width, or the pane fills
+ * the window); `page` is the top and bottom of the area the card scrolls in, under the top bar and above the terminals
+ * panel docked at the card's foot (null: no page around the sheet, which then takes the window under the top bar).
+ * `right` is how far the sheet's right edge is from the window's, `span` the width the sheet sizes itself in, `top`
+ * where it starts and `bottom` how far its foot is from the window's.
  */
-export function sheetArea(column: { left: number; right: number } | null, win: number): { right: number; span: number; over: boolean } {
-  if (!column || !(column.right > column.left)) return { right: 0, span: win, over: false }
-  const right = Math.min(win, Math.max(0, column.right))
-  const span = Math.round(right - Math.max(0, column.left))
-  return { right: Math.round(win - right), span, over: span < SHEET_MIN + PAGE_BESIDE_MIN }
+export function sheetArea(column: { left: number; right: number } | null, page: { top: number; bottom: number } | null,
+  win: { width: number; height: number }): { right: number; span: number; top: number; bottom: number } {
+  const top = page ? Math.round(Math.max(0, page.top)) : TOP_BAR
+  const bottom = page ? Math.round(Math.max(0, win.height - page.bottom)) : 0
+  if (!column || !(column.right > column.left)) return { right: 0, span: win.width, top, bottom }
+  const right = Math.min(win.width, Math.max(0, column.right))
+  return { right: Math.round(win.width - right), span: Math.round(right - Math.max(0, column.left)), top, bottom }
 }

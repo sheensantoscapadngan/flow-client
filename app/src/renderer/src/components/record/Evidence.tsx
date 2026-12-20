@@ -1,6 +1,6 @@
 // What the Behaviour page (behaviour/page/EvidencePage.tsx and ItemPane.tsx) needs of its card to act on what it shows:
 // Test again, Show it working, the step only the person can do, and on a review the choices for a finding a seen failure
-// shows. The page itself is the engine's (`record.page`); this only carries the card's actions to its pane.
+// shows. The page itself is the engine's (`record.page`); this only carries the card's actions to an item's detail.
 import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import { scenariosFor, type CardRecord } from '../../../../shared/record'
 import type { TaskStatus } from '../../../../shared/types'
@@ -17,7 +17,7 @@ export interface ProofSetup {
   built?: boolean
   /** Test again (Retest.tsx) on a row's tests; null where the card cannot test now. */
   retest?: Retest | null
-  /** Your step (YourStep.tsx): the tests Flow couldn't finish, each in the pane of what waits on it. */
+  /** Your step (YourStep.tsx): the tests Flow couldn't finish, each in the detail of what waits on it. */
   steps?: StepSetup | null
   /** On a review, a finding's Comment on it, Drop it and Ask (Findings.tsx FindingChoices): what a broken row of the
    * Behaviour page offers for the finding its seen failure shows (behaviour/page/ItemPane.tsx). */

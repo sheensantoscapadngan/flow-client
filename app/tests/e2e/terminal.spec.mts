@@ -195,6 +195,53 @@ test('the pane\'s "+" New terminal opens one in the panel; it closes at its prom
   await expect(tab('Terminal 2')).toHaveCount(0)
 })
 
+test('a sheet on the card ends where the terminals panel starts, beside the browser pane or not', async () => {
+  const sheet = page.getByTestId('plan-sheet')
+  const column = page.locator('.browser-left')
+  /** The sheet's foot is at or above the panel's top: it never runs down over the terminals. */
+  const above = async () => {
+    const [s, p] = [(await sheet.boundingBox())!, (await panel().boundingBox())!]
+    return s.y + s.height - p.y
+  }
+  const readPlan = async () => {
+    await page.getByTestId('more').click()
+    await page.getByTestId('read-plan').click()
+    await expect(sheet).toBeVisible()
+  }
+  // Beside the browser pane: on the card's column, and above the panel.
+  await expect(pane()).toBeVisible()
+  await readPlan()
+  expect(await above()).toBeLessThanOrEqual(1)
+  const [s, c] = [(await sheet.boundingBox())!, (await column.boundingBox())!]
+  expect(s.x + s.width).toBeLessThanOrEqual(c.x + c.width + 1)
+  // The panel dragged taller: the sheet follows it up.
+  const before = (await panel().boundingBox())!
+  const edge = (await panel().getByTestId('terminal-panel-resize').boundingBox())!
+  await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2 - 120, { steps: 6 })
+  await page.mouse.up()
+  await expect.poll(async () => (await panel().boundingBox())!.y).toBeLessThan(before.y - 60)
+  await expect.poll(above).toBeLessThanOrEqual(1)
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+  // The card alone: the sheet still ends where the panel starts.
+  await page.keyboard.press('ControlOrMeta+b')
+  await expect(pane()).toHaveCount(0)
+  await readPlan()
+  expect(await above()).toBeLessThanOrEqual(1)
+  // The panel hidden: the sheet runs down to the window's foot.
+  await button().click()
+  await expect(panel()).toHaveCount(0)
+  await expect.poll(async () => { const b = (await sheet.boundingBox())!; return Math.round(b.y + b.height) }).toBe(900)
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+  await button().click()
+  await expect(panel()).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+b')
+  await expect(pane()).toBeVisible()
+})
+
 test('hidden, left and reloaded, the terminals come back with what they showed, still running', async () => {
   // Hidden and shown again: the same terminal.
   await button().click()

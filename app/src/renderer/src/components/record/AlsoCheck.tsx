@@ -1,4 +1,4 @@
-// "Also check that…" at the bottom of a row's pane on the Behaviour page (behaviour/page/ItemPane.tsx): the person says
+// "Also check that…" at the bottom of a row's detail on the Behaviour page (behaviour/page/ItemPane.tsx): the person says
 // in their own words one more thing the row's test should check, and Flow (skills/draft-scenario, the `case.draft`
 // request with `check_of`) turns it into one check on that test. The words show at once as "Drafting…"; the draft
 // comes back as "Also check: …" with Keep and Not now; kept, it says it is checked on the next run until a run reports

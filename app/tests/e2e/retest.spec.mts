@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { openItem } from '../helpers/item.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = process.env.FLOW_APP_UX_SHOTS || join(root, 'docs', 'ux')
@@ -91,10 +92,10 @@ test('Test everything again, in the Next panel, runs every test, then is offered
 })
 
 test('a single Test again asked while the card is busy waits its turn, and Cancel takes it back', async () => {
-  await pageItem('scenario:T3').click()
+  await openItem(page, 'scenario:T3')
   await pane().getByTestId('test-again').click()
   await expect(pane().getByTestId('retesting')).toBeVisible({ timeout: 5000 })
-  await pageItem('scenario:T4').click()
+  await openItem(page, 'scenario:T4')
   await pane().getByTestId('test-again').click()
   const waiting = pane().getByTestId('retest-queued')
   await expect(waiting).toContainText('Up next')
@@ -102,9 +103,9 @@ test('a single Test again asked while the card is busy waits its turn, and Cance
   await expect(pane().getByTestId('retest-queued')).toHaveCount(0)
   await expect(pane().getByTestId('test-again')).toBeVisible()
   // Cancelled, it never ran: nothing starts once the card is free.
-  await pageItem('scenario:T3').click()
+  await openItem(page, 'scenario:T3')
   await expect(pane().getByTestId('retesting')).toHaveCount(0, { timeout: 15_000 })
-  await pageItem('scenario:T4').click()
+  await openItem(page, 'scenario:T4')
   await page.waitForTimeout(2500)
   await expect(pane().getByTestId('retesting')).toHaveCount(0)
   await page.keyboard.press('Escape')

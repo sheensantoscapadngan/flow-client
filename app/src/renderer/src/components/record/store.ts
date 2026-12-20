@@ -96,7 +96,7 @@ const jumpListeners = new Set<() => void>()
 const jumped = () => jumpListeners.forEach((l) => l())
 
 /** The page's scrolling area around an element. */
-function scroller(el: Element): HTMLElement {
+export function scroller(el: Element): HTMLElement {
   for (let p = el.parentElement; p; p = p.parentElement) {
     const o = getComputedStyle(p).overflowY
     if ((o === 'auto' || o === 'scroll') && p.scrollHeight > p.clientHeight) return p

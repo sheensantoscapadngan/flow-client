@@ -1,5 +1,5 @@
-// The Behaviour view's slide-overs, over the card's right edge so the page stays in view: a conversation about a
-// part of the change (the card's own chat, with the part quoted), and the code behind a `</>` reference.
+// The Behaviour view's slide-overs, over the right edge of the card's page so the page stays in view: a conversation
+// about a part of the change (the card's own chat, with the part quoted), and the code behind a `</>` reference.
 import { ExternalLink, FileCode, MessageSquarePlus, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { anchorWords, fileDiff, plain, type CodeRef, type CommentAbout, type CommentDraft, type FileAt } from '../../../../shared/behaviour'
@@ -42,30 +42,37 @@ function rememberRatio(testid: string, ratio: number | null) {
 }
 
 /**
- * The card's column the sheet sits on (shared/sheet.ts sheetArea): with the browser pane open beside the card, the
- * sheet keeps to the card's side of it, followed as the pane is resized. The column is BrowserPane.tsx's
- * `.browser-left`; without one the card has the window.
+ * The card's area the sheet sits in (shared/sheet.ts sheetArea): with the browser pane open beside the card, the
+ * card's column (BrowserPane.tsx's `.browser-left`), followed as the pane is resized; top to bottom, the area the card
+ * scrolls in (that column, else App.tsx's `.content`), so a terminals panel docked at the card's foot is never under
+ * the sheet, followed as it opens, closes and is resized.
  */
 function useSheetArea(self: RefObject<HTMLElement | null>) {
   const win = useSyncExternalStore(onResize, windowWidth)
-  const [column, setColumn] = useState<{ left: number; right: number } | null>(null)
+  const [box, setBox] = useState<Box>({ column: null, page: null, height: window.innerHeight })
   // The pane opened, closed or changed its layout: the column is looked for again (the sheet itself stays).
   const layout = useSplitLayout()
   useLayoutEffect(() => {
-    const host = self.current?.parentElement?.closest<HTMLElement>('.browser-left') ?? null
-    if (!host) return setColumn(null)
+    const from = self.current?.parentElement
+    const column = from?.closest<HTMLElement>('.browser-left') ?? null
+    const content = from?.closest<HTMLElement>('.content') ?? null
     const read = () => {
-      const r = host.getBoundingClientRect()
-      setColumn((c) => (c && c.left === r.left && c.right === r.right ? c : { left: r.left, right: r.right }))
+      // A hidden column (the pane filling the window) is no column.
+      const c = column && column.clientWidth > 0 ? column.getBoundingClientRect() : null
+      const p = (c ? column : content)?.getBoundingClientRect() ?? null
+      const next: Box = { column: c && { left: c.left, right: c.right }, page: p && { top: p.top, bottom: p.bottom }, height: window.innerHeight }
+      setBox((b) => (JSON.stringify(b) === JSON.stringify(next) ? b : next))
     }
     read()
     const ro = new ResizeObserver(read)
-    ro.observe(host)
+    for (const el of [column, content]) if (el) ro.observe(el)
     window.addEventListener('resize', read)
     return () => (ro.disconnect(), window.removeEventListener('resize', read))
   }, [self, layout])
-  return sheetArea(column, win)
+  return sheetArea(box.column, box.page, { width: win, height: box.height })
 }
+
+type Box = { column: { left: number; right: number } | null; page: { top: number; bottom: number } | null; height: number }
 
 /**
  * A sheet's width (shared/sheet.ts) in the room it has (`span`, the card's column), and its left edge, which drags it
@@ -121,26 +128,20 @@ function useSheetWidth(testid: string, wide: boolean, area: { right: number; spa
 }
 
 /**
- * A slide-over on the window's right edge. `wide`: a sheet one reads (the plan, the code) opens at half the window;
+ * A slide-over on the right edge of the card's page. `wide`: a sheet one reads (the plan, the code) opens at half the window;
  * one that sits beside the page it is about (a quoted part) opens narrow, so the part stays in view. Either resizes by
  * its left edge, and keeps the width chosen. `dismiss`: a layer the person opened only to read (a behaviour's history)
  * also closes on a click on the page outside it, takes focus when it opens and gives it back when it closes; Esc
  * closes every sheet (an overlay the person opens is fine when one step dismisses it), but Esc in one of its fields
- * only leaves the field. It sits on the card's column, beside the browser pane when that is open, never over it.
- * `onWidth`: told how far in from the window's right edge the sheet reaches as it opens and resizes, for a page that
- * keeps itself beside the sheet rather than under it.
+ * only leaves the field. It sits in the card's area: on its column, beside the browser pane when that is open, never
+ * over it, and above the terminals panel when that is open, never over it.
  */
-export function Sheet({ title, sub, onClose, actions, children, testid, dismiss, wide = false, onWidth }: { title: ReactNode; sub?: ReactNode; onClose: () => void; actions?: ReactNode; children: ReactNode; testid: string; dismiss?: boolean; wide?: boolean; onWidth?: (px: number) => void }) {
+export function Sheet({ title, sub, onClose, actions, children, testid, dismiss, wide = false }: { title: ReactNode; sub?: ReactNode; onClose: () => void; actions?: ReactNode; children: ReactNode; testid: string; dismiss?: boolean; wide?: boolean }) {
   // Esc in one of its fields (a login being pasted, a check being written, a question) leaves the field; the next closes.
   const self = useRef<HTMLElement>(null)
   useEscape(onClose, true, { fields: 'leave', el: self })
   const area = useSheetArea(self)
   const { width, edge } = useSheetWidth(testid, wide, area)
-  const told = useRef(onWidth)
-  told.current = onWidth
-  // How far in from the window's right edge the sheet reaches: the page beside it keeps clear of that, unless that
-  // would leave the page a sliver (sheetArea `over`): it then keeps its width under the sheet.
-  useEffect(() => told.current?.(area.over ? 0 : width + area.right), [width, area.right, area.over])
   const close = useRef(onClose)
   close.current = onClose
   useEffect(() => {
@@ -161,8 +162,8 @@ export function Sheet({ title, sub, onClose, actions, children, testid, dismiss,
   }, [dismiss])
   return (
     <aside ref={self} tabIndex={dismiss ? -1 : undefined} role="dialog" aria-label={typeof title === 'string' ? title : undefined} data-testid={testid}
-      style={{ width, right: area.right }}
-      className="sheet outline-none fixed top-10 right-0 bottom-0 z-30 flex min-w-0 flex-col border-l border-border-strong bg-surface-raised shadow-[var(--shadow-raised)]">
+      style={{ width, right: area.right, top: area.top, bottom: area.bottom }}
+      className="sheet outline-none fixed z-30 flex min-w-0 flex-col border-l border-border-strong bg-surface-raised shadow-[var(--shadow-raised)]">
       {edge}
       <div className="flex h-11 flex-none items-center gap-2 border-b border-border px-4">
         <div className="min-w-0 flex-1">

@@ -264,8 +264,8 @@ export function cardDocs(input: CardFindInput): FindDoc[] {
 
 /**
  * The Behaviour page's words (0.5.0): The change (else its headline), then each item in the page's order (seen working, doesn't work,
- * never seen running, the checks on existing behaviour) with everything its pane shows: what was seen and expected,
- * each check, and what the change says of it. Going to one opens it in the pane (`page:<key>`, EvidencePage.tsx).
+ * never seen running, the checks on existing behaviour) with everything its detail shows: what was seen and expected,
+ * each check, and what the change says of it. Going to one opens its detail (`page:<key>`, EvidencePage.tsx).
  */
 export function pageDocs(page: Page, group: string): FindDoc[] {
   // The change leads where it is; the headline only stands in for it on a page with no shifts.

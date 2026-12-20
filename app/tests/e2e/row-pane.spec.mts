@@ -1,5 +1,6 @@
-// A row's pane on the Behaviour page (behaviour/page/ItemPane.tsx), and what it does since the evidence page replaced
-// the old Behaviour view: Replay it on a test with a browser recording, which opens beside the pane, never under it;
+// A row's detail on the Behaviour page (behaviour/page/ItemPane.tsx), shown in the page's place in the card's column,
+// and what it does since the evidence page replaced the old Behaviour view: Replay it on a test with a browser
+// recording, which opens in the browser pane beside the card, the detail staying in the card's column;
 // "Also check that…", a check in the person's words that Flow drafts onto the row's test; Show it working, which
 // answers its click at once; See what it needs, which opens the pane on the step; and Esc in one of the pane's fields,
 // which leaves the field, never closing the pane under it. Opening or closing the browser pane never rebuilds the card:
@@ -58,10 +59,13 @@ async function openRow(key: string) {
   await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', key)
 }
 
-/** The pane's box and the browser pane's never overlap: the pane keeps to the card's side. */
+/** The item's detail is in the card's own column, beside the browser pane, never over it. */
 async function besideBrowser() {
+  await expect(page.locator('.browser-left').getByTestId('item-pane')).toHaveCount(1)
   const a = (await pane().boundingBox())!
+  const column = (await page.locator('.browser-left').boundingBox())!
   const b = (await browser().boundingBox())!
+  expect(a.x + a.width).toBeLessThanOrEqual(column.x + column.width + 1)
   expect(a.x + a.width).toBeLessThanOrEqual(b.x + 1)
 }
 

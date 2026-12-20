@@ -66,7 +66,7 @@ export function useYourStep(task: string, s: TaskStatus | null | undefined, pane
   const groups = useMemo(() => stepGroups(steps, s?.test?.steps), [steps, s])
   const show = () => {
     setAt((n) => n + 1)
-    // Behaviour opens at the step's line, its pane open on Your step (EvidencePage takes the focus as it shows).
+    // Behaviour opens on the step's line, its detail showing Your step (EvidencePage takes the focus as it shows).
     const key = stepPageKey(pageOf(s), steps.map((x) => x.id))
     if (key) setFocus(task, pageEntity(key))
     // The card in sight first: the pane alone (or its sheet) would hide the step.
