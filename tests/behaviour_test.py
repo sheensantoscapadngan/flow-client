@@ -619,6 +619,13 @@ def compatibility_test():
     block = {"part": "rules", "rules": []}
     text = "No rule changes.\n\n```json\n%s\n```\n" % json.dumps(block)
     check(flow.part_data("rules", text) == ("No rule changes.\n", block), "a part's own block is taken off and read")
+    surface = {"part": "surface", "summary": "1 changed screen", "change": [{"id": "SH1", "was": "a", "now": "b",
+                                                                             "proves": ["S1"]}], "screens": []}
+    check(flow.part_data("surface", json.dumps(surface) + "\n") == ("", surface)
+          and flow.part_data("surface", "  " + json.dumps(surface))[1] == surface
+          and flow.part_data("flows", json.dumps(surface))[1] is None
+          and flow.part_data("surface", json.dumps({"part": "rules", "rules": []}))[1] is None,
+          "a part written as its JSON alone, with no fence, is read as its block (0.5.3: most parts are JSON only)")
     check(flow.part_data("flows", "```json\n{\"rules\": []}\n```\n")[1] is None
           and flow.part_data("rules", "x\n```json\n{not json\n```\n")[1] is None,
           "only Contract, Rules and Feel carry a block, and a broken block leaves the part as written")

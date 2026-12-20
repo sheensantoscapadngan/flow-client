@@ -9237,6 +9237,14 @@ def part_data(key, text):
     """A part's Markdown without the JSON block it ends with, and that block; (text, None) for a part that has none,
     such as one written before the block existed. Only the block's own shape counts, never a contract's example."""
     marker = DOC_DATA_PARTS.get(key)
+    if marker and text.lstrip().startswith("{"):
+        # A part that is its JSON alone (since 0.5.3 most parts have no prose), written without the fence around it.
+        try:
+            whole = json.loads(text)
+        except ValueError:
+            whole = None
+        if isinstance(whole, dict) and (whole.get("part") == key or marker in whole):
+            return "", whole
     i = text.rfind("```json") if marker else -1
     m = re.match(r"```json[ \t]*\n(.*?)\n```\s*$", text[i:], re.S) if i >= 0 else None
     try:
