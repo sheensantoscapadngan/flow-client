@@ -311,6 +311,7 @@ export function secondaryAction(s: TaskStatus): { label: string; action: 'stop';
   const what = runs(s)[0]?.command
   if (!what || s.phase === 'discussing' || what === 'finish' || what === 'pr') return null
   if (what === 'merge-check') return { label: 'Stop', action: 'stop', title: 'Stop the merge check?', body: 'Check the merge runs it again.' }
+  if (what === 'test') return { label: 'Stop', action: 'stop', title: 'Stop testing?', body: 'Try again runs the tests again.' }
   if (what === 'update-base') return { label: 'Stop', action: 'stop', title: 'Stop the update?', body: 'The branch goes back to where it was.' }
   // Sending the plan for review, before the plan is approved (the run it goes on to holds the same lock: Stop building).
   if (what === 'approve' && s.phase === 'planning') return { label: 'Stop', action: 'stop', title: 'Stop the plan review?', body: 'The plan stays as it is. Send it for review again when you’re ready.' }

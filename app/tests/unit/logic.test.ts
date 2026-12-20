@@ -82,6 +82,10 @@ describe('the one primary button', () => {
     // Once approved, approve's lock is the run's: Stop building.
     expect(secondaryAction({ ...approving, phase: 'building' })).toMatchObject({ title: 'Stop building?' })
   })
+  it('while a test pass runs, Stop says it stops the tests', () => {
+    const testing = { ...status('4-building'), running: [{ lock: 'run', command: 'test', pid: 1 }] }
+    expect(secondaryAction(testing)).toMatchObject({ label: 'Stop', title: 'Stop testing?' })
+  })
   it('sends an answered plan to review, and shows Finish busy while it runs', () => {
     const s = status('1-planning-open-decision')
     s.needs_you = []

@@ -1913,6 +1913,114 @@ def fix_check_owed_test():
           "once the edits are gone, the next turn that changes nothing settles the check (%s)" % r.stderr[-300:])
 
 
+def card_print(e, task):
+    """What a read ahead must leave as it found it: every file of the card's folder (content), the repository's refs,
+    and its hooks. Logs aside: the command writing its own log is not a write to the card."""
+    files = {}
+    top = os.path.join(e.work, task)
+    for root, dirs, names in os.walk(top):
+        dirs[:] = sorted(d for d in dirs if d != "logs")
+        for n in names:
+            if not n.endswith(".lock"):
+                p = os.path.join(root, n)
+                files[os.path.relpath(p, top)] = open(p, "rb").read()
+    hooks = os.path.join(e.repo, ".git", "hooks")
+    return {"files": files, "refs": e.git("for-each-ref"),
+            "hooks": {n: open(os.path.join(hooks, n), "rb").read() for n in sorted(os.listdir(hooks))}}
+
+
+def quiet_print(e, task, limit=120):
+    """card_print once the background work a command left (the words pass after a test pass: record --plain) is done
+    and the card has stood still for two seconds, so what changes next is the command under test's doing."""
+    import fcntl
+    lock = os.path.join(e.work, task, ".plain.lock")
+    if os.path.exists(lock):
+        with open(lock) as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+    end, last = time.time() + limit, None
+    while time.time() < end:
+        now = card_print(e, task)
+        if now == last:
+            return now
+        last = now
+        time.sleep(2)
+    return last
+
+
+def read_ahead_test():
+    print("== a turn read ahead (started before the person sends) reads only: the card, refs and hooks as they were")
+    e = Env("read-ahead")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("a\nb\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    e.flow("plan", "feature", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve", "--no-run")
+    r = subprocess.run([FLOW, "chat", "--new", "--turn", "--message", "what does the total do?"], cwd=e.repo,
+                       env=e.env, capture_output=True, text=True)
+    chats = json.load(open(os.path.join(e.work, "feature", "chats.json")))
+    cid = next(iter(chats.get("chats") or chats)) if isinstance(chats, dict) else chats[0]["id"]
+    cid = cid["id"] if isinstance(cid, dict) else cid
+    # The merge hooks once, as any command installs them: a read ahead never has to.
+    e.flow("status", "--json")
+    before = card_print(e, "feature")
+    check(not e.state("feature").get("fix_check"), "the card owes no check of edits to start with")
+    for argv in (["chat", cid, "--turn"], ["discuss", "--turn"]):
+        # No message comes (flow home closing, the app never sent): the command ends after reading ahead.
+        r = subprocess.run([FLOW] + argv, cwd=e.repo, env=dict(e.env, FLOW_TURN_AWAIT="1"), input="",
+                           capture_output=True, text=True, timeout=FLOW_TIMEOUT_S)
+        after = card_print(e, "feature")
+        changed = sorted(k for k in set(before["files"]) | set(after["files"])
+                         if before["files"].get(k) != after["files"].get(k))
+        check(r.returncode == 0 and "reading ahead failed" not in r.stderr,
+              "flow %s read ahead without failing (%s)" % (argv[0], r.stderr[-300:]))
+        check(changed == [] and after["refs"] == before["refs"] and after["hooks"] == before["hooks"],
+              "flow %s, read ahead and ended with no message, wrote nothing: files %s, refs %s, hooks %s"
+              % (argv[0], changed, after["refs"] != before["refs"], after["hooks"] != before["hooks"]))
+    # Sent: the turn does what the read ahead left to it, under the code's lock, as a turn started with its message.
+    r = subprocess.run([FLOW, "chat", cid, "--turn"], cwd=e.repo, env=dict(e.env, FLOW_TURN_AWAIT="1"),
+                       input=json.dumps({"args": ["--message", "rename the total"], "env": {}}) + "\n",
+                       capture_output=True, text=True, timeout=FLOW_TIMEOUT_S)
+    check(r.returncode == 0 and e.state("feature").get("fix_check") is None,
+          "a prepared turn that only talked began its check of edits and settled it (%s)" % r.stderr[-300:])
+    r = subprocess.run([FLOW, "chat", cid, "--turn"], cwd=e.repo,
+                       env=dict(e.env, FLOW_TURN_AWAIT="1", FAKE_CHAT_EDIT="1"),
+                       input=json.dumps({"args": ["--message", "rename the total"], "env": {}}) + "\n",
+                       capture_output=True, text=True, timeout=FLOW_TIMEOUT_S)
+    owed = json.loads(e.flow("status", "--json"))["fix_check"]
+    check(r.returncode == 0 and owed["owed"] and owed["files"] == ["calc.js"],
+          "a prepared turn that edited leaves the check owed from where its message came (%r %s)"
+          % (owed, r.stderr[-300:]))
+
+
+def concurrent_trees_test():
+    print("== the worktree's tree, read by many commands of one card at once: each with an index of its own")
+    e = Env("trees")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("a\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    e.flow("plan", "feature", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve", "--no-run")
+    for i in range(40):
+        open(os.path.join(e.repo, "f%d.txt" % i), "w").write("x%d\n" % i)
+    code = ("import sys, runpy; sys.argv=['flow']; g=runpy.run_path(%r, run_name='flow_lib'); t=g['Task']();"
+            "print(g['snapshot'](t, 'race-%%s' %% sys.argv[1] if len(sys.argv) > 1 else 'race')['commit'],"
+            " g['worktree_tree'](t))" % FLOW)
+    procs = [subprocess.Popen([sys.executable, "-c", code.replace("sys.argv=['flow']", "sys.argv=['flow', %r]" % str(i))],
+                              cwd=e.repo, env=e.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+             for i in range(6)]
+    outs = [p.communicate(timeout=120) for p in procs]
+    trees = {o[0].split()[-1] for o in outs if o[0].strip()}
+    check(all(p.returncode == 0 for p in procs) and len(trees) == 1,
+          "six snapshots and trees of one card at the same moment all succeed and agree (%s)"
+          % "; ".join(o[1].strip()[-200:] for o in outs if o[1].strip()))
+    leftover = [n for n in os.listdir(os.path.join(e.work, "feature")) if "index" in n]
+    check(leftover == [], "no scratch index is left in the card's folder (%s)" % leftover)
+
+
 def address_own_review_test():
     print("== address: your own review on a repository only you can push to")
     e = Env("address-own")
@@ -7945,6 +8053,15 @@ def thread_decide_test():
     title = status["findings"]["open"][0]["title"]
     check(not status["findings"]["open"][0]["thread"] and not status["findings"]["open"][0]["pending_fix"],
           "an open finding says it has no thread and no pending fix yet")
+    # A finding's thread read ahead, with no message coming, writes nothing (read_ahead_test has the other turns).
+    before = quiet_print(e, "TEST-62")
+    r = subprocess.run([FLOW, "thread", key, "--turn"], cwd=e.repo, env=dict(e.env, FLOW_TURN_AWAIT="1"), input="",
+                       capture_output=True, text=True, timeout=FLOW_TIMEOUT_S)
+    after = card_print(e, "TEST-62")
+    check(r.returncode == 0 and "reading ahead" not in r.stderr and after == before,
+          "a finding's thread read ahead writes nothing (%s %s)" % (sorted(k for k in after["files"] if
+                                                                           before["files"].get(k) != after["files"][k]),
+                                                                    r.stderr[-200:]))
     r = subprocess.run([FLOW, "thread", key, "--turn", "--message", "does this hold?"], cwd=e.repo, env=e.env,
                        capture_output=True, text=True)
     lines = ndjson(r.stdout)
@@ -15619,7 +15736,7 @@ def pid_alive(pid):
 
 suites = (before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, address_auto_test, address_progress_test, fix_check_owed_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
+          address_app_test, address_auto_test, address_progress_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

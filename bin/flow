@@ -221,6 +221,11 @@ class Refusal(FlowError):
         FlowError.__init__(self, message or own)
 
 
+class ReadAheadWrite(RuntimeError):
+    """A turn read ahead (prepared_turn, before the person sends) reached a write: never a FlowError, so nothing reads
+    it as the card's trouble; the turn reads, and writes, once its message comes."""
+
+
 class ReadOutsideCard(RuntimeError):
     """A read inside the service reached code that depends on the process's working directory (bin/flow EngineReads):
     never a FlowError, so nothing reads it as a card's own trouble; the service reads that card through the command."""
@@ -721,7 +726,8 @@ class Task:
             print("note: could not keep the approved plan's scope (%s)" % e, file=sys.stderr)
         if links and linked(self):
             check_links(self)
-        prepared("merge_hooks", lambda: ensure_merge_hooks(self))
+        if not reading_ahead():
+            ensure_merge_hooks(self)
 
     def init(self, ticket):
         for d in (self.dir, self.pending, self.logs):
@@ -792,6 +798,8 @@ class Task:
         if getattr(READING, "on", False):
             # A read never writes the card's state (EngineReads): it fails, and the service reads through the command.
             raise ReadOutsideCard("a read inside the service tried to save %s's state" % self.dir.name)
+        if reading_ahead():
+            raise ReadAheadWrite("%s's state" % self.dir.name)
         with open(str(self.dir / ".state.lock"), "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             disk = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
@@ -2424,16 +2432,14 @@ def slot_view(t):
 # --------------------------------------------------------------------------------------- snapshots
 
 def snapshot_tree(t, worktree, label):
-    index = t.dir / ".snapshot-index"
-    env = dict(os.environ, GIT_INDEX_FILE=str(index))
-    sh(["git", "read-tree", "HEAD"], cwd=str(worktree), env=env)
-    sh(["git", "add", "-A", "--", "."], cwd=str(worktree), env=env)
-    tree = sh(["git", "write-tree"], cwd=str(worktree), env=env).strip()
+    if reading_ahead():
+        # A snapshot is a write (a commit and a ref, and the state that names them): it belongs to the turn.
+        raise ReadAheadWrite("a snapshot of %s" % worktree)
+    tree = tree_of(worktree)
     head = sh(["git", "rev-parse", "HEAD"], cwd=str(worktree)).strip()
     commit = sh(["git", "commit-tree", tree, "-p", head, "-m", "flow snapshot: %s" % label], cwd=str(worktree)).strip()
     ref = "refs/flow/%s/%s" % (t.dir.name, label)
     sh(["git", "update-ref", ref, commit], cwd=str(worktree))
-    index.unlink()
     return {"ref": ref, "commit": commit, "head": head}
 
 
@@ -3259,6 +3265,8 @@ def notes_lib():
 def notes_locked(t):
     """The card's notes lock (lib/flownotes.py locked), for a short write of a notes file, the record or plan.md
     beside a turn that works on its own staged copy: milliseconds, never the length of a turn."""
+    if reading_ahead():
+        raise ReadAheadWrite("%s's notes" % t.dir.name)
     return notes_lib().locked(t.p("discuss-notes.md"))
 
 
@@ -5067,6 +5075,16 @@ def toplevel():
     return sh(["git", "rev-parse", "--show-toplevel"], check=False).strip()
 
 
+def reading_ahead():
+    """Whether this is a prepared turn command still reading ahead, before the person's message: it reads only. What
+    a turn writes (its state, a snapshot and its ref, the notes, findings.md, hooks) waits for the message, and then
+    runs as a turn started with its message runs it, under the turn's hold on the card's code. Several are read ahead
+    at once (one per open conversation, all as the app starts), and most never get a message; a write here would run
+    unserialized, and for a message that may never come. Task.save, snapshot_tree, notes_locked and
+    write_findings_file refuse (ReadAheadWrite), and prepared_turn then leaves the reading to the turn."""
+    return PREPARED is not None and PREPARED["phase"] == "warm"
+
+
 def prepared(name, fn):
     """One of a turn's reads (its findings, the thread's opening...): `fn()`, except in a prepared turn command, which
     does it while it waits and keeps it, and then uses what it kept when the card and the code are as they were
@@ -5085,13 +5103,13 @@ def prepared(name, fn):
 def warm_turn(t, args):
     """The reads a prepared turn command makes while it waits: the ones its handler makes first, through prepared."""
     if args.command == "discuss" and t.kind == "build":
-        sync_notes(t)
-        prepared("fix_check", lambda: begin_fix_check(t))
+        # Not sync_notes nor begin_fix_check: both write (reading_ahead), so the turn does them, then checks that what
+        # was read here still holds (prepared_recheck).
         prepared("turn_findings", lambda: turn_findings(t))
         prepared("decidable", lambda: decidable_findings(t))
     elif args.command == "thread" and not unblock_lib().scenario_of(args.key):
         target = prepared("thread_target", lambda: thread_target(t, args.key))
-        prepared("chat_findings", lambda: chat_findings(t))
+        prepared("cached_findings", lambda: cached_findings(t))
         prepared("diff_hash", lambda: t.diff_hash(fresh=True))
         # A first message's reads, for a thread not started yet and for one started over (--new, which the message
         # brings): its pass's part, or its opening.
@@ -5104,7 +5122,6 @@ def warm_turn(t, args):
             prepared("thread_opening", lambda: thread_opening(t, *target))
     elif args.command == "chat" and getattr(args, "id", None):
         if chat_powers(t) == "edit":
-            prepared("fix_check", lambda: begin_fix_check(t))
             prepared("turn_findings", lambda: turn_findings(t))
         prepared("decidable", lambda: decidable_findings(t))
     conv = live_conversation(t, args)
@@ -5148,7 +5165,8 @@ def prepared_turn(parser, args, kind):
                 progress_lib(), attach_lib(), runners_lib(), briefs_lib()
                 PREPARED["stamp"] = turn_stamp(t, code_stamp(t))
     except Exception as e:  # noqa: BLE001 - reading ahead never fails the turn: it reads again
-        print("flow: reading ahead failed (%s); the turn reads when it starts" % e, file=sys.stderr)
+        what = "reading ahead reached a write (%s)" % e if isinstance(e, ReadAheadWrite) else "reading ahead failed (%s)" % e
+        print("flow: %s; the turn reads when it starts" % what, file=sys.stderr)
         PREPARED.update(values={}, stamp=None)
     got = take_message()
     if got is None:
@@ -5163,6 +5181,15 @@ def prepared_turn(parser, args, kind):
     if not PREPARED["valid"]:
         PREPARED.update(values={}, task=None)
     return parser.parse_args(sys.argv[1:] + [str(a) for a in got.get("args") or []])
+
+
+def prepared_recheck():
+    """After a turn's own first writes (sync_notes): what was read ahead stays in use only while the card is still as
+    it was read (turn_stamp), those writes included."""
+    p = PREPARED
+    if p and p["phase"] == "turn" and p["valid"] and p["task"] is not None \
+            and turn_stamp(p["task"], p["values"].get("code_stamp")) != p["stamp"]:
+        p.update(valid=False, values={k: v for k, v in p["values"].items() if k == "code_stamp"})
 
 
 def take_message():
@@ -10704,6 +10731,7 @@ def cmd_discuss(t, args):
         # The fixes the person's answers elsewhere call for go in before this turn reads the notes.
         with timed("sync_notes"):
             sync_notes(t)
+            prepared_recheck()
     if review and not t.p("pr-context.md").exists():
         raise FlowError("run `flow review` first so the change is checked out and its context fetched")
     checking, meanwhile = None, []
@@ -10860,7 +10888,7 @@ def chat_findings(t):
     one (an agent, minutes, while the person waits on their message). Left alone while a review or a build runs: it
     writes its own."""
     if not others(t, *FINDINGS_WRITERS):
-        write_findings_file(t, cached_findings(t))
+        write_findings_file(t, prepared("cached_findings", lambda: cached_findings(t)))
 
 
 def decidable_findings(t):
@@ -13136,8 +13164,6 @@ def cmd_thread(t, args):
             info["opened"] = (words or "")[:4000]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(info, indent=1) + "\n")
-    with timed("findings"):
-        prepared("chat_findings", lambda: chat_findings(t))
     stream = TurnStream(t, "thread", info["session_id"])
     with timed("code"):
         before = prepared("diff_hash", lambda: t.diff_hash(fresh=True))
@@ -13154,8 +13180,11 @@ def cmd_thread(t, args):
         prompt = opening + "\n\nThe user: " + (words or ATTACHED_ONLY)
     else:
         prompt = words or ATTACHED_ONLY
+    # findings.md is written while the agent starts (what was read ahead, else read now): never before the person's
+    # message reaches it.
     code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown=words,
-                    label="thread-%s" % path.stem, extra=THREAD_TOOLS, attachments=attached, answered=True)
+                    label="thread-%s" % path.stem, extra=THREAD_TOOLS, attachments=attached, answered=True,
+                    meanwhile=[("findings", lambda: chat_findings(t))])
     if t.diff_hash(fresh=True) != before:
         stream.flow("warning", message="the code changed during this thread turn; flow reviews such edits only in a "
                                        "discussion")
@@ -14505,29 +14534,35 @@ def snapshot_review_findings(t, review):
 # dropped: no limit, setting, or merge lets edits through unreviewed. flow finish never edits code, so it needs no
 # check of its own.
 
-def tree_of(worktree, t):
+@contextlib.contextmanager
+def scratch_index(worktree=None, tree=None):
+    """The environment for git commands on an index of this call's own (GIT_INDEX_FILE), never the worktree's real
+    one: in a private temporary folder, removed after, so any number of commands, of one card or many, can use one at
+    the same moment. It starts as a copy of `worktree`'s real index (its file times make `git add -A` hash only what
+    changed: a tenth of a second on a large repository, where starting from HEAD hashes every file), as `tree` read
+    in, or empty."""
+    with tempfile.TemporaryDirectory(prefix="flow-index-") as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
+        if tree:
+            sh(["git", "read-tree", tree], cwd=str(worktree), env=env)
+        elif worktree is not None:
+            real = sh(["git", "rev-parse", "--path-format=absolute", "--git-path", "index"], cwd=str(worktree)).strip()
+            if os.path.exists(real):
+                shutil.copyfile(real, env["GIT_INDEX_FILE"])
+            else:
+                sh(["git", "read-tree", "HEAD"], cwd=str(worktree), env=env)
+        yield env
+
+
+def tree_of(worktree):
     """The tree of a worktree as it is now, untracked files included, without touching its index."""
-    index = t.dir / ".tree-index"
-    env = dict(os.environ, GIT_INDEX_FILE=str(index))
-    try:
-        sh(["git", "read-tree", "HEAD"], cwd=str(worktree), env=env)
+    with scratch_index(worktree) as env:
         sh(["git", "add", "-A", "--", "."], cwd=str(worktree), env=env)
         return sh(["git", "write-tree"], cwd=str(worktree), env=env).strip()
-    finally:
-        if index.exists():
-            index.unlink()
 
 
 def worktree_tree(t):
-    index = t.dir / ".tree-index"
-    env = dict(os.environ, GIT_INDEX_FILE=str(index))
-    try:
-        sh(["git", "read-tree", "HEAD"], cwd=str(t.worktree), env=env)
-        sh(["git", "add", "-A", "--", "."], cwd=str(t.worktree), env=env)
-        return sh(["git", "write-tree"], cwd=str(t.worktree), env=env).strip()
-    finally:
-        if index.exists():
-            index.unlink()
+    return tree_of(t.worktree)
 
 
 def own_build_task(t):
@@ -14822,10 +14857,7 @@ def fix_check_base(t, worktree, checkpoint, merged, name=""):
     if conflicts:
         # A conflicted file takes the base branch's copy, so the diff shows all of the branch's edits to it: the
         # check may read more than the fixes there, never less.
-        index = t.dir / ".fix-base-index"
-        env = dict(os.environ, GIT_INDEX_FILE=str(index))
-        try:
-            sh(["git", "read-tree", tree], cwd=wt, env=env)
+        with scratch_index(wt, tree=tree) as env:
             for path in sorted(set(conflicts)):
                 entry = sh(["git", "ls-tree", merged, "--", path], cwd=wt).strip()
                 if entry:
@@ -14835,9 +14867,6 @@ def fix_check_base(t, worktree, checkpoint, merged, name=""):
                 else:
                     sh(["git", "update-index", "--force-remove", "--", path], cwd=wt, env=env)
             tree = sh(["git", "write-tree"], cwd=wt, env=env).strip()
-        finally:
-            if index.exists():
-                index.unlink()
     # Fixed identity and dates make the same replay the same commit, so a resumed check keeps its rework history.
     env = dict(os.environ, GIT_AUTHOR_NAME="flow", GIT_AUTHOR_EMAIL="flow@localhost", GIT_COMMITTER_NAME="flow",
                GIT_COMMITTER_EMAIL="flow@localhost", GIT_AUTHOR_DATE="1970-01-01T00:00:00Z",
@@ -14935,7 +14964,7 @@ def check_fixes(t, origin, sources, watch):
                                         sh(["git", "merge-base", "HEAD", places[n]["base_ref"]],
                                            cwd=places[n]["worktree"]).strip(), n)
                       for n, s_ in base_links.items() if n in places}
-        links_same = all(tree_of(places[n]["worktree"], t) == sh(["git", "rev-parse", c + "^{tree}"],
+        links_same = all(tree_of(places[n]["worktree"]) == sh(["git", "rev-parse", c + "^{tree}"],
                                                                    cwd=places[n]["worktree"]).strip()
                          for n, c in link_bases.items())
         if links_same and worktree_tree(t) == sh(["git", "rev-parse", diff_base + "^{tree}"],
@@ -17432,7 +17461,7 @@ def ready_data(t, page=None):
 
 def code_trees(t):
     """The worktree and each linked worktree as trees, untracked files included."""
-    return [worktree_tree(t)] + [tree_of(l["worktree"], t) for l in linked(t)]
+    return [worktree_tree(t)] + [tree_of(l["worktree"]) for l in linked(t)]
 
 
 def snapshot_trees(t, snap):
@@ -17662,7 +17691,9 @@ def pr_now_left(t, locks, findings, points, stops=()):
             left.append("%d review%s still running" % (n, "" if n == 1 else "s") if n else "reviews still running")
         else:
             left.append(words[what])
-    if t.state.get("fix_check") and "the check of fixes" not in running:
+    # Owed by the one rule the status and the gates use (pending_fix_check): a check a review of the code as it is now
+    # has covered is not left, whatever state.json still holds.
+    if pending_fix_check(t) and "the check of fixes" not in running:
         left.append("the check of fixes not finished")
     pending = [p for p in points if pending_change(p)]
     fixing = {p.get("finding") for p in pending}
@@ -18463,20 +18494,10 @@ RETEST_FILES_SHOWN = 80
 def test_code(t):
     """The code a test pass runs on, for a later pass to diff against: the worktree's tree (untracked files included)
     and its commit. None when git cannot say."""
-    # An index of its own: a chat or a check may be reading the worktree's tree at the same moment (tree_of).
-    index = t.dir / ".test-tree-index"
-    env = dict(os.environ, GIT_INDEX_FILE=str(index))
-    wt = str(t.worktree)
     try:
-        sh(["git", "read-tree", "HEAD"], cwd=wt, env=env)
-        sh(["git", "add", "-A", "--", "."], cwd=wt, env=env)
-        return {"tree": sh(["git", "write-tree"], cwd=wt, env=env).strip(),
-                "head": sh(["git", "rev-parse", "HEAD"], cwd=wt).strip()}
+        return {"tree": worktree_tree(t), "head": sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip()}
     except FlowError:
         return None
-    finally:
-        if index.exists():
-            index.unlink()
 
 
 def retest_scope(t, suites):
@@ -21941,6 +21962,8 @@ def findings_lines(t, findings, level="##"):
 
 
 def write_findings_file(t, findings, stale=None, folded=None):
+    if reading_ahead():
+        raise ReadAheadWrite("%s's findings.md" % t.dir.name)
     stale = stale_findings(t) if stale is None else stale
     folded = folded_findings(t) if folded is None else folded
     # One that restates a finding already decided (`same_as`) is not triaged again: its earlier decision stands, with
