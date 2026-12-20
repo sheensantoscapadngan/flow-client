@@ -1,9 +1,11 @@
-// Change what it does (design.md section 25), on demo data (FLOW_APP_DEMO_CHANGE=1, fixtures-change.ts): "Export orders
-// as CSV" for the shop acme is built. Nobody changes its plan now: the chat's tools, ⋯ and ⌘K offer Change what it does,
+// Change what's built (design.md section 25), on demo data (FLOW_APP_DEMO_CHANGE=1, fixtures-change.ts): "Export orders
+// as CSV" for the shop acme is built. Nobody changes its plan now: the chat's tools, ⋯ and ⌘K offer Change what's built,
 // never Change the plan. The person says "Leave out archived orders"; Flow records it as a decision, and its fix waits,
-// then is made, with the plan brought in line, and the stage never goes back. A change that changes what the change is
-// for (invoices, in the demo) suggests a new card, which opens New change holding its words. Re-planning from scratch stays, rare,
-// in ⋯. Saved in light and dark, and in a narrow window, to docs/ux/change-what-it-does-*.png.
+// then is made, with the plan brought in line, and the stage never goes back. Any other decision recorded on the built
+// card (Record a decision, a proposal accepted) is made the same way, its row saying where it stands; one the code
+// already follows (CSV, in the demo) makes nothing. A change that changes what the change is for (invoices, in the demo)
+// suggests a new card, which opens New change holding its words. Re-planning from scratch stays, rare, in ⋯. Saved in
+// light and dark, and in a narrow window, to docs/ux/change-what-it-does-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -57,24 +59,24 @@ const panel = () => page.getByTestId('change-what')
 const step = (id: string) => page.locator(`[data-testid=step][data-step=${id}]`)
 const noSideways = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 
-test('built: Change what it does is offered, never Change the plan', async () => {
+test('built: Change what’s built is offered, never Change the plan', async () => {
   await page.getByTestId('nav-build').click()
   await page.getByTestId('tile').filter({ hasText: 'Export orders as CSV' }).locator('.tile-title').click()
   await expect(page.getByTestId('change-title')).toHaveText('Export orders as CSV')
   await page.getByTestId('tab-conversation').click()
   await expect(page.getByTestId('chat')).toBeVisible()
   await expect(page.getByTestId('change-plan')).toHaveCount(0)
-  await expect(page.getByTestId('change-what-open')).toHaveText('Change what it does')
-  // ⋯: Change what it does, and the rare Re-plan from scratch; no Change the plan.
+  await expect(page.getByTestId('change-what-open')).toHaveText('Change what’s built')
+  // ⋯: Change what’s built, and the rare Re-plan from scratch; no Change the plan.
   await page.getByTestId('more').click()
-  await expect(page.getByTestId('menu-change-what')).toHaveText('Change what it does')
+  await expect(page.getByTestId('menu-change-what')).toHaveText('Change what’s built')
   await expect(page.getByTestId('menu-replan')).toHaveText('Re-plan from scratch')
   await expect(page.getByRole('menuitem', { name: 'Change the plan' })).toHaveCount(0)
   await page.keyboard.press('Escape')
   // ⌘K from another tab: the same.
   await page.getByTestId('tab-behaviour').click()
   await page.keyboard.press('ControlOrMeta+k')
-  await expect(page.getByTestId('palette')).toContainText('Change what it does')
+  await expect(page.getByTestId('palette')).toContainText('Change what’s built')
   await expect(page.getByTestId('palette')).not.toContainText('Change the plan')
   await page.keyboard.press('Escape')
   await page.getByTestId('tab-conversation').click()
@@ -84,22 +86,22 @@ test('every chat, the Decisions tab and ⌘K on the Chat tab offer it; a chat th
   // A new chat of its own has it in its tools too (79.14: it was only in the Main chat).
   await page.getByTestId('chat-new').click()
   await expect(page.getByTestId('chat-chip').last()).toHaveAttribute('data-active', 'true')
-  await expect(page.getByTestId('change-what-open')).toHaveText('Change what it does')
+  await expect(page.getByTestId('change-what-open')).toHaveText('Change what’s built')
   // Said in that chat, it is offered under the reply, in one click.
   await page.getByTestId('composer-input').fill('Leave out archived orders, they only clutter the file')
   await page.getByTestId('composer-input').press('Enter')
   await expect(page.getByTestId('turn').last()).toHaveAttribute('data-state', 'done', { timeout: 20_000 })
   const offer = page.locator('[data-testid=chat-proposal][data-kind=behaviour_change]')
-  await expect(offer).toContainText('This changes what it does', { timeout: 10_000 })
-  await expect(offer.getByTestId('change-what-proposal')).toHaveText('Change what it does')
+  await expect(offer).toContainText('This changes what’s built', { timeout: 10_000 })
+  await expect(offer.getByTestId('change-what-proposal')).toHaveText('Change what’s built')
   await offer.getByTestId('just-discuss').click()
   await expect(offer).toHaveCount(0)
   // ⌘K on the Chat tab, not only on the others.
   await page.keyboard.press('ControlOrMeta+k')
   await page.getByTestId('palette-input').fill('change what')
-  await expect(page.getByTestId('palette-item').filter({ hasText: 'Change what it does' })).toHaveCount(1)
+  await expect(page.getByTestId('palette-item').filter({ hasText: 'Change what’s built' })).toHaveCount(1)
   await page.keyboard.press('Escape')
-  // The Decisions tab's foot: Change what it does and Record a decision, both in sight; the first opens there.
+  // The Decisions tab's foot: Change what’s built and Record a decision, both in sight; the first opens there.
   await page.getByTestId('tab-decisions').click()
   const foot = page.getByTestId('decisions-foot')
   await expect(foot.getByTestId('decisions-change-what')).toBeVisible()
@@ -120,6 +122,8 @@ test('Leave out archived orders: recorded as a decision, its fix waits, then is 
   await page.getByTestId('change-what-open').click()
   await expect(panel()).toHaveAttribute('data-state', 'asking')
   await expect(page.getByTestId('change-what-box')).toBeFocused()
+  // One question for both kinds of change: an example of each.
+  await expect(page.getByTestId('change-what-box')).toHaveAttribute('placeholder', /Leave out archived orders.*background job instead of polling/)
   await page.getByTestId('change-what-box').fill('Leave out archived orders')
   await expect(panel()).toContainText('Nothing is planned or approved again.')
   await shoot('ask')
@@ -143,12 +147,45 @@ test('Leave out archived orders: recorded as a decision, its fix waits, then is 
   await expect(step('discussion')).toHaveAttribute('data-status', before ?? 'now')
   await expect(step('planning')).toHaveAttribute('data-status', 'done')
   await shoot('made')
-  // It is a decision on the record, on Decisions.
+  // It is a decision on the record, on Decisions, its row saying the same.
   await page.getByTestId('tab-decisions').click()
-  await expect(page.getByText('Leave out archived orders').first()).toBeVisible({ timeout: 10_000 })
+  const row = page.getByTestId('decisions-changes').getByTestId('decision').filter({ hasText: 'Leave out archived orders' })
+  await expect(row.getByTestId('decision-change-status')).toHaveText('Done', { timeout: 10_000 })
   await page.getByTestId('tab-conversation').click()
   await page.getByTestId('change-what-close').click()
   await expect(panel()).toHaveCount(0)
+})
+
+test('Record a decision on the built card: Flow makes the code follow it, said on the decision’s own row', async () => {
+  await page.getByTestId('tab-decisions').click()
+  await page.getByTestId('decisions-foot').getByTestId('record-decision-open').click()
+  // The chat settled something else: its fields, to say this one instead.
+  const proposal = page.getByTestId('record-proposal')
+  await expect(proposal).toHaveCount(1, { timeout: 10_000 })
+  await proposal.getByTestId('record-proposal-edit').click()
+  const form = page.getByTestId('record-decision-form')
+  await form.getByTestId('decision-question').fill('What is the file called?')
+  await form.getByTestId('decision-chosen').fill('Name the file after the shop')
+  await form.getByTestId('decision-save').click()
+  // At once, on its row: Flow is making the code follow it; then done, with nothing else to click.
+  const row = page.getByTestId('decisions-changes').getByTestId('decision').filter({ hasText: 'Name the file after the shop' })
+  await expect(row.getByTestId('decision-change-status')).toHaveText('Making the code follow this…', { timeout: 2_000 })
+  await expect(row.getByTestId('decision-change-status')).toHaveText('Done', { timeout: 30_000 })
+  await shoot('row')
+  await page.getByTestId('tab-conversation').click()
+})
+
+test('a change the code already makes: nothing is rebuilt, and the row says so', async () => {
+  await page.getByTestId('change-what-open').click()
+  await page.getByTestId('change-what-box').fill('Write the orders as CSV')
+  await page.getByTestId('change-what-box').press('Enter')
+  await expect(panel()).toHaveAttribute('data-state', 'already', { timeout: 10_000 })
+  await expect(page.getByTestId('change-what-says')).toHaveText('The code already does this.')
+  await page.getByTestId('change-what-close').click()
+  await page.getByTestId('tab-decisions').click()
+  const row = page.getByTestId('decisions-changes').getByTestId('decision').filter({ hasText: 'Write the orders as CSV' })
+  await expect(row.getByTestId('decision-change-status')).toHaveText('The code already does this')
+  await page.getByTestId('tab-conversation').click()
 })
 
 test('a change that changes what the change is for suggests a new card, which opens New change with its words', async () => {

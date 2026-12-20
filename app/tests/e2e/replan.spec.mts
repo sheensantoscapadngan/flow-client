@@ -64,7 +64,7 @@ test('before: in Discussion, with a test step waiting for the person', async () 
 })
 
 test('Re-plan from scratch: what was built stays ticked, the banner says what to do, and Claude asks what should change', async () => {
-  // Built, so the chat offers Change what it does, never Change the plan; re-planning is the rare way, in ⋯.
+  // Built, so the chat offers Change what’s built, never Change the plan; re-planning is the rare way, in ⋯.
   await expect(page.getByTestId('change-plan')).toHaveCount(0)
   await expect(page.getByTestId('change-what-open')).toBeVisible()
   await page.getByTestId('more').click()

@@ -112,12 +112,15 @@ when the newest turn holds it, never for ordinary back and forth:
 
 **A plan change** (`plan_change`, only when listed) is the person's newest message asking for something the
 approved plan does not say: dropping part of the change, a different approach, a new behaviour. Claude's reply
-usually says "This changes the plan", or "This changes what it does" once the change is built. `summary` says what
+usually says "This changes the plan", or "This changes what's built" once the change is built. `summary` says what
 would change, in a short sentence in the person's terms ("Drop the v2 half and keep v1 only"); `quote` and `turn` are
 the person's words, as for a decision. When `card.built` is true, nobody changes the plan any more: the person's
-confirmation records it as a decision that Flow makes as a fix. Then `summary` says what it should do from now on,
-as that decision would read ("Leave out archived orders"), never "change the plan to...". Not for a question about the
-change, a small fix inside the plan, or a point Claude can simply make on the branch.
+confirmation records it as a decision that Flow makes as a fix. Then it is either kind of change, and both are a
+plan change: one in what it does ("skip the archived ones") or one in how it's built, a different approach that
+leaves what it does as it is ("can we do this with a background job instead of polling?", "move this into the orders
+service"). `summary` says what should hold from now on, as that decision would read ("Leave out archived orders",
+"Use a background job instead of polling"), never "change the plan to..." or "the person wants...". Not for a
+question about the change, a small fix inside the plan, or a point Claude can simply make on the branch.
 
 **Bring in the base branch** (`update_base`, only when listed) is the person's newest message asking to bring the
 change up to date with its base branch: "update this against main", "merge main in", "rebase on main", "fix the

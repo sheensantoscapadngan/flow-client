@@ -429,16 +429,20 @@ def decision_key(d):
     return hashlib.sha1(json.dumps([d.get("question"), d.get("chosen"), d.get("why")]).encode()).hexdigest()[:12]
 
 
-def set_check(task_dir, decision_id, check, conflicts=(), details=(), key=None, replaces=()):
-    """Keeps the conflict check's outcome: check {at, verdict: clear|conflict|failed, error?}, and `replaces`, the
-    card's earlier decisions it found this one answers again (build_decisions supersedes them). On a recorded decision
-    it is kept on the decision; for a decision made elsewhere, in `checks` under its id with its `key`."""
+def set_check(task_dir, decision_id, check, conflicts=(), details=(), key=None, replaces=(), kind=None):
+    """Keeps the conflict check's outcome: check {at, verdict: clear|conflict|failed, error?, direction?, already?},
+    and `replaces`, the card's earlier decisions it found this one answers again (build_decisions supersedes them). On
+    a recorded decision it is kept on the decision, with `kind` when the check filed it (behaviour or build: a change
+    after the build about how it's built goes with How it's built's decisions); for a decision made elsewhere, in
+    `checks` under its id with its `key`."""
     def change(data):
         outcome = {"check": check, "conflicts": list(conflicts), "conflict_details": list(details),
                    "replaces": list(replaces)}
         for d in data["decisions"]:
             if d.get("id") == decision_id:
                 d.update(outcome)
+                if kind in ("behaviour", "build"):
+                    d["kind"] = kind
                 return d
         data["checks"][decision_id] = dict(outcome, key=key)
         return data["checks"][decision_id]
@@ -831,9 +835,20 @@ CHANGE_CHOICES = {"Raise": ({"Raise it", "Drop it"}, {"Comment on it", "Drop it"
 # raising's key in its block (`raise:RP1`), kept the same way; and a fault the Behaviour page does not show
 # (`fault:DC2`, the walkthrough row or behaviour that states it; lib/flowattention.py faults).
 ANSWER_SUBJECT = re.compile(r"^(?:(?:risk|raise):[A-Z]{1,3}\d{1,4}|fault:[A-Z]{1,3}\d{1,4})$")
-# How a decision made after the build came (add_decision's `after_build`): the person said what it should do instead
-# (Change what it does), or edited plan.md by hand and chose Make the code match.
+# How a decision made after the build came (add_decision's `after_build`): the person decided something about what it
+# does or how it's built, from any path (Change what's built, Record a decision, Change the decision, a proposal from a
+# chat accepted: bin/flow sets it on every decision about the product once the change is built), or edited plan.md by
+# hand and chose Make the code match.
 AFTER_BUILD = ("asked", "plan_edit")
+# The question Change what's built records under (bin/flow CHANGE_QUESTION), first, and the ones it used before, still
+# read as changes after the build on records that have them.
+CHANGE_QUESTIONS = ("What should be different?", "What should it do differently?")
+
+
+def is_change_question(question):
+    """Whether a decision's question is Change what's built's shared one (now or as an older Flow asked it)."""
+    q = " ".join(str(question or "").split()).lower()
+    return any(q == x.lower() for x in CHANGE_QUESTIONS)
 
 
 def is_change_choice(d):

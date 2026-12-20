@@ -779,7 +779,7 @@ def bundled(root):
 # and undo).
 # 19, with what came with it: Open the PR now (the pr-now action, `flow pr --now`), with `pr_now` in a build card's
 # status: what it passes over while it is offered, and what still runs once it opened the PR (an older flow has
-# neither, so the app offers nothing); Change what it does after the build (`after_build` on POST /api/decisions, and
+# neither, so the app offers nothing); Change what's built after the build (`after_build` on POST /api/decisions, and
 # the change-* actions taking an optional `decision`); Keep both and This one wins on a decision conflict
 # (`settle_conflict` on POST /api/decisions); and `reached` on /api/tasks items, the furthest stage a card reached.
 # 20: a review's drafted comments posted one at a time (POST /api/tasks/<task>/comments/post, `flow comments

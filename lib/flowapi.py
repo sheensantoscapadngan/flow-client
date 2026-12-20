@@ -62,7 +62,7 @@ ACTIONS = {"approve": ["approve"], "run": ["run"], "test": ["test"], "finish": [
            "reopen-plan": ["plan", "--reopen", "--open-only"], "keep-plan": ["plan", "--keep"],
            # After the build (design.md section 25): a hand edit of the plan's criteria made into a decision and a fix
            # (Make the code match), or put back (Undo my edit); a change that changes what the change is for, made
-           # here anyway or left for a new change. Change what it does itself is POST /api/decisions (after_build).
+           # here anyway or left for a new change. Change what's built itself is POST /api/decisions.
            "change-match": ["change", "--match-plan"], "change-undo": ["change", "--undo-plan-edit"],
            "change-here": ["change", "--here"], "change-new-card": ["change", "--new-card"],
            # The plan revised with the person's answers to the plan review's findings, then reviewed again (design.md
@@ -985,7 +985,8 @@ class Api:
         # waits for a check of the edits already running. A turn that finds the code taken answers reading only
         # (bin/flow chat_turn), so the person is never turned away.
         if what == "done":
-            return 200, self.stream(["chat", cid, "--done"], wt, name, self.app_log(d, "chat-done"))
+            return 200, self.then_resume(name, d, self.stream(["chat", cid, "--done"], wt, name,
+                                                              self.app_log(d, "chat-done")))
         attached = self.turn_attachments(d, body)
         pane = self.chat_browser_up(d, body, chat.get("session_id"))
         msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
@@ -2762,7 +2763,24 @@ class Api:
         d = self.task_dir(name)
         wt = self.worktree(d)
         # Waits for a turn or a check still running, said once in the stream; never refused.
-        return self.stream([kind, "--done"], wt, name, self.app_log(d, "%s-done" % kind))
+        lines = self.stream([kind, "--done"], wt, name, self.app_log(d, "%s-done" % kind))
+        return self.then_resume(name, d, lines) if kind == "discuss" else lines
+
+    def then_resume(self, name, d, lines):
+        """Done discussing on the person's own change: once the check of the edits made in the chat ends well, the run
+        picks up again as it does after the fixes Fix it makes (`flow next --resume`: the reviews the edits left stale
+        and the retest scoped to them), so a change made in a chat is checked just as one made from a decision.
+        Started detached, so Done answers when the check ends; the exit line says `resumed`."""
+        for line in lines:
+            if line.get("type") == "flow" and line.get("event") == "exit" and not line.get("code") \
+                    and not line.get("stopped") and (self.task_state(d).get("kind") or "build") == "build":
+                try:
+                    self.start(name, "next", ["--resume"])
+                    line = dict(line, resumed=True)
+                except (ApiError, OSError) as e:
+                    print("flow home: the run did not pick up again after the check: %s" % e, file=sys.stderr,
+                          flush=True)
+            yield line
 
     def app_log(self, d, what):
         return d / "logs" / ("app-%s-%s.log" % (what, time.strftime("%Y%m%d-%H%M%S")))

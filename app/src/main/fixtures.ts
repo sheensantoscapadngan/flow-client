@@ -65,7 +65,8 @@ import { DemoTests } from './fixtures-tests'
 import { DemoTrust } from './fixtures-trust'
 import { DemoFailed } from './fixtures-failed'
 import { DemoPlanReview } from './fixtures-planreview'
-import { CHANGE_CARD, changeCardOn, DemoChange } from './fixtures-change'
+import { CHANGE_CARD, changeCardOn, DemoChange, madeAfterBuild } from './fixtures-change'
+import { isBuilt } from '../shared/change'
 import { DemoPrNow, PR_NOW_CARD, prNowCardOn } from './fixtures-prnow'
 import { DemoSteps } from './fixtures-step'
 import { goAhead } from '../shared/unblock'
@@ -2036,10 +2037,12 @@ export class FixtureSource implements DataSource {
       c.riskFixes = [...(c.riskFixes ?? []).filter((r) => r !== risk), ...(fix ? [risk] : [])]
       if (fix) return { recorded: true, decision: { ...decision, fix: 'pending' } }
     }
-    // A change in what it does after the build: a fix to make, or held as a change of direction (fixtures-change.ts).
-    if (c.kind === 'build' && d.after_build) {
+    // Made after the build, from any path: a fix to make, none when the code already does it, or held as a change of
+    // direction (fixtures-change.ts).
+    if (c.kind === 'build') {
       const s = await this.task(c.name)
-      return { recorded: true, decision: this.changeDemo.record(c.name, d, decision, (s.discuss?.points ?? []).filter((p) => !p.change_of).length) }
+      if (madeAfterBuild(d, isBuilt(s)))
+        return { recorded: true, decision: this.changeDemo.record(c.name, d, decision, (s.discuss?.points ?? []).filter((p) => !p.change_of).length) }
     }
     return { recorded: true, decision }
   }

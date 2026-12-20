@@ -406,7 +406,7 @@ function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string
     case 'decision_conflict':
       return { says: `${many(undefined) === 1 ? 'A decision goes' : `${many(undefined)} decisions go`} against one made before.`, act: conflictAt(n.items?.[0]?.key ?? n.decisions?.[0]) }
     case 'fixes_pending':
-      // Only changes in what it does, decided after the build (shared/change.ts): said as such, made the same way.
+      // Only changes decided after the build (shared/change.ts): said as such, made the same way.
       if (onlyChangesPending(s, n)) return { says: "What you changed after the build isn't made yet.", act: { kind: 'fix', label: 'Make it now' } }
       return { says: "Fixes you decided on aren't made yet.", act: { kind: 'fix', label: 'Make the fixes' } }
     case 'rework_alarm':
@@ -561,7 +561,8 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
   const state = nextState(s)
   const plain = ctx.plainError ?? ((t: string) => t)
   // The fix of a change the person decided after the build, and nothing else waiting to be made, is Flow's to make
-  // (Change what it does starts it): a quiet note with Make it now, never what the card waits on (Card.tsx blockingStop).
+  // (a decision made after the build starts it): a quiet note with Make it now, never what the card waits on
+  // (Card.tsx blockingStop).
   const flowMakes = (n: NeedsYou) => n.code === 'fixes_pending' && onlyChangesPending(s, n)
   // A decision not followed is said from the record (ctx.notFollowed), with its evidence and its two ways on.
   const blocking = (s.needs_you ?? []).filter((n) => n.blocks !== false && !flowMakes(n) && !(n.code === 'decision_not_followed' && ctx.notFollowed?.length))

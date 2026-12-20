@@ -1,10 +1,14 @@
-// Change what it does on the demo data (design.md section 25): after a change is built, nobody changes its plan. A
-// change in what it does, recorded with `after_build` (POST /api/decisions), is a decision whose fix is a pending
-// `change` point in the card's notes (`change_of`), as bin/flow sync_change_fixes writes it: the card says it isn't made
-// yet, its fixes are due when nothing serious waits, and Make the fixes makes it (fixtures.ts fix). A change whose words
-// name invoices change what the change is for in the demo: held, with Start a new card or Make it here anyway
-// (bin/flow change_of_direction_stop). FLOW_APP_DEMO_CHANGE=1 adds the built card "Export orders as CSV", for the shop
-// acme. All of it invented demo data.
+// Changes after the build on the demo data (design.md section 25): after a change is built, nobody changes its plan.
+// Any decision the person records about the product on a built card (Change what's built, Record a decision, Change
+// the decision, a chat's proposal accepted) is made after the build, as bin/flow changes_after_build marks it: a decision
+// whose fix is a pending `change` point in the card's notes (`change_of`), as bin/flow sync_change_fixes writes it. The
+// card says it isn't made yet, its fixes are due when nothing serious waits, and Make the fixes makes it (fixtures.ts
+// fix). A newer decision replacing one drops its fix not made yet (latest wins). In the demo, words that name invoices
+// change what the change is for (held, with Start a new card or Make it here anyway: bin/flow change_of_direction_stop);
+// words that ask for CSV say what the export already does (the check's `already`: no fix); words that name a
+// background job are about how it's built (`kind: build`). FLOW_APP_DEMO_CHANGE=1 adds the built card "Export orders
+// as CSV", for the shop acme. All of it invented demo data.
+import { aboutTheProduct } from '../shared/change'
 import type { DecisionRequest } from '../shared/record'
 import type { DiscussPoint, NeedsYou, TaskStatus } from '../shared/types'
 
@@ -23,22 +27,37 @@ interface Change {
 }
 
 const DIRECTION = 'This change exports orders as a file; this makes it a different change.'
+const ALREADY = 'The export already writes the orders as CSV.'
+
+/** Whether a decision recorded now is a change after the build, as the engine decides it: on a built card, any about
+ * the product (whatever the app sent), or one the app sent with `after_build`. */
+export const madeAfterBuild = (d: DecisionRequest, built: boolean): boolean => Boolean(d.after_build) || (built && aboutTheProduct(d))
 
 export class DemoChange {
   private changes = new Map<string, Change[]>()
+  /** The decisions as the card's record keeps them, by id: Make it here anyway marks their check. */
+  private stored = new Map<string, Record<string, unknown>>()
 
   private of(name: string): Change[] {
     if (!this.changes.has(name)) this.changes.set(name, [])
     return this.changes.get(name)!
   }
 
-  /** A decision recorded with `after_build`: kept with its fix, which waits when it changes what the change is for.
-   * Answers the decision as the engine returns it, with `fix`. */
+  /** A decision made after the build: marked so on the record (`decision`, as stored, is updated in place), checked
+   * (held when it changes what the change is for, no fix when the code already does it, filed under how it's built
+   * when it is about that), and kept with its fix. A newer one replacing an earlier one drops that one's fix not made
+   * yet. Answers the decision as the engine returns it, with `fix`. */
   record(name: string, d: DecisionRequest, decision: Record<string, unknown>, points: number): Record<string, unknown> {
     const list = this.of(name)
     const held = /\binvoices\b/i.test(d.chosen)
-    list.push({ id: String(decision.id), point: `D${points + list.length + 1}`, text: d.chosen, made: false, held, moved: false })
-    return { ...decision, after_build: d.after_build, check: { ...(decision.check as object), ...(held ? { direction: DIRECTION } : {}) }, fix: held ? 'held' : 'pending' }
+    const already = !held && /\bCSV\b/i.test(d.chosen)
+    Object.assign(decision, { after_build: d.after_build ?? 'asked',
+      check: { ...(decision.check as object), ...(held ? { direction: DIRECTION } : {}), ...(already ? { already: ALREADY } : {}) },
+      ...(/\bbackground job\b/i.test(d.chosen) ? { kind: 'build' } : {}) })
+    this.stored.set(`${name}\0${String(decision.id)}`, decision)
+    for (const c of list) if (d.supersedes && c.id === d.supersedes && !c.made) c.moved = true
+    if (!already) list.push({ id: String(decision.id), point: `D${points + list.length + 1}`, text: d.chosen, made: false, held, moved: false })
+    return { ...decision, fix: held ? 'held' : already ? 'already' : 'pending' }
   }
 
   /** Whether a fix made now makes a change in what it does (the demo takes a moment longer for it). */
@@ -56,7 +75,13 @@ export class DemoChange {
   action(name: string, action: string, decision?: string): boolean {
     const these = this.of(name).filter((c) => !decision || c.id === decision)
     if (action === 'change-here') {
-      for (const c of these) c.held = false
+      for (const c of these) {
+        if (c.held) {
+          const d = this.stored.get(`${name}\0${c.id}`)
+          if (d) d.check = { ...(d.check as object), here: new Date().toISOString() }
+        }
+        c.held = false
+      }
       return true
     }
     if (action === 'change-new-card') {

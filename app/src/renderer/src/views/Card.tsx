@@ -47,7 +47,7 @@ import { RecordDecision } from '../components/record/RecordDecision'
 import { canChangePlan, ChatProposalCard, ChatTools, reopenPlan } from '../components/ChatPlan'
 import { PlanUnapprovedAsk, ReplanBanner, ReplanStarts } from '../components/Replan'
 import { ChangeWhatItDoes, type ChangeRecorded } from '../components/ChangeWhatItDoes'
-import { CHANGE_LABEL, canChangeWhatItDoes, isBuilt, onlyChangesPending, REPLAN_LABEL } from '../../../shared/change'
+import { CHANGE_LABEL, CHANGE_TITLE, canChangeWhatItDoes, isBuilt, newChangeFixes, onlyChangesPending, REPLAN_LABEL } from '../../../shared/change'
 import { openNewCard } from './newcard-open'
 import { asksFirst, REPLAN_PLACEHOLDER, type PlanAsk } from '../../../shared/replan'
 import { TryItButton } from '../components/TryIt'
@@ -135,7 +135,7 @@ const TABS: { id: TabId; label: string }[] = [
 ]
 
 /** A stop that holds the card up (a stop that does not block, like "flow cannot test this app yet", only shows). The
- *  fix of a change the person just asked for after the build (Change what it does, design.md section 25) is Flow's to
+ *  fix of a change the person just asked for after the build (Change what’s built, design.md section 25) is Flow's to
  *  make, not a place to send them: the card stays where they asked. */
 const blockingStop = (s: TaskStatus) => s.needs_you?.find((n) => n.blocks !== false && !(n.code === 'fixes_pending' && onlyChangesPending(s, n)))
 
@@ -246,7 +246,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // The pull request one click away (PrSheet.tsx): "Read the PR description" in ⋯, or the head row's PR details on a
   // card across repositories.
   const [readPr, setReadPr] = useState(false)
-  // Change what it does, open over the chat's box (design.md section 25), with words to start from when given.
+  // Change what’s built, open over the chat's box (design.md section 25), with words to start from when given.
   const [changeWhat, setChangeWhat] = useState<{ text: string; done?: ChangeRecorded } | null>(null)
   const [renameError, setRenameError] = useState<string | null>(null)
   const proving = useProving(s, toast)
@@ -359,18 +359,25 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     [name, run]
   )
 
-  // A change in what it does, recorded (design.md section 25): the decision is the approval, so its fix starts as a
-  // finding's does, once every serious finding is decided (fixes_due); while Flow is busy, once its work ends. A change
-  // of direction makes no fix until the person says where it goes.
-  const afterChange = useCallback(async (c: ChangeRecorded) => {
+  // Change what's built, recorded: its panel says how the fix goes. Starting the fix is the card's, for every path.
+  const afterChange = useCallback((c: ChangeRecorded) => {
     setChangeWhat((w) => (w ? { ...w, done: c } : w))
-    // Due now (an older Flow said `waiting` while it was busy: the fix is still due, and starts when the code is free).
-    if (c.fix === 'pending' || c.fix === 'waiting') {
-      const now = await flow().task(name).catch(() => null)
-      if (now?.findings?.fixes_due) void fix(null)
-    }
     refresh()
-  }, [name, fix, refresh])
+  }, [refresh])
+  // A decision recorded after the build, from any path (Change what's built, Record a decision, Change the decision,
+  // a chat's proposal accepted), is the approval of its fix (design.md section 25): the fix starts as a finding's does,
+  // once every serious finding is decided (fixes_due), and Flow makes it when the code is free. Once per decision the
+  // card sees newly waiting; one already waiting when the card opened is the Next panel's Make it now.
+  const startFixes = useRef<Set<string> | null>(null)
+  useEffect(() => {
+    if (!s) return
+    const fresh = newChangeFixes(s, startFixes.current)
+    if (startFixes.current === null) startFixes.current = new Set(fresh)
+    else {
+      fresh.forEach((id) => startFixes.current!.add(id))
+      if (fresh.length && s.findings?.fixes_due) void fix(null)
+    }
+  }, [s, fix])
 
   if (!s || !primary)
     return (
@@ -564,7 +571,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       refresh()
     }))
   }
-  // After the build, Change what it does is the way to change it; planning it again from scratch stays, rare, in ⋯. A
+  // After the build, Change what’s built is the way to change it; planning it again from scratch stays, rare, in ⋯. A
   // Flow too old for it would record a plain decision and make nothing: there, only planning it again is offered.
   const changeable = !ended && canChangeWhatItDoes(s)
   const changing = changeable && engine.has('changeWhatItDoes')
@@ -620,23 +627,23 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // How Flow's latest round of its own went, a quiet line in the Next panel that opens What Flow did.
   const roundLine = ended ? null : flowRoundLine(discussTurns)
 
-  // Change what it does (design.md section 25), open over a chat's box or at the Decisions tab's foot.
+  // Change what’s built (design.md section 25), open over a chat's box or at the Decisions tab's foot.
   const changeBox = changeWhat && changing ? (
     <ChangeWhatItDoes task={name} s={s} initial={changeWhat.text} onClose={() => setChangeWhat(null)}
-      done={changeWhat.done ?? null} onRecorded={(c) => void afterChange(c)} onNewCard={newCard}
+      done={changeWhat.done ?? null} onRecorded={afterChange} onNewCard={newCard}
       onHere={() => {
         setChangeWhat((w) => (w?.done ? { ...w, done: { ...w.done, fix: 'pending' } } : w))
         void run('start.change-here', {}, { line: true })
       }} />
   ) : null
   // Over every chat's box (design.md section 37): what the chat proposed (a decision, a note for the pull request, a
-  // change in what it does), Change what it does, and its tools (Done discussing on a chat that may edit).
+  // change after the build), Change what’s built, and its tools (Done discussing on a chat that may edit).
   const above = (session: string, edits?: boolean | null) => (
     <>
       {session !== DRAFT_SESSION && (
         <RecordDecision task={name} session={session} onRecorded={refresh} className="mb-2"
           chatProposal={(p, done) => <ChatProposalCard task={name} session={session} p={p} done={done} onChanged={refresh} base={baseName(base)} waiting={updateWaiting(base)}
-            built={isBuilt(s) && engine.has('changeWhatItDoes')} onChangeRecorded={(c) => void afterChange(c)} />} />
+            built={isBuilt(s) && engine.has('changeWhatItDoes')} onChangeRecorded={afterChange} />} />
       )}
       {changeBox}
       <ChatTools task={name} s={s} session={session} edits={edits} onChanged={refresh} onChangeWhat={changeWhat || !changing ? null : () => openChange()} />
@@ -661,7 +668,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     if (e.session === 'plan')
       return (
         <Chat key="plan" task={name} session="plan" pending={planOpen ? pending : null} bare links={refs} onLink={chatLink} choose={chooseHost}
-          closed={finishedLine ?? (e.readOnly ? 'The plan is approved, so this chat is closed. To change what it does, use Change what it does in any chat.' : undefined)}
+          closed={finishedLine ?? (e.readOnly ? `The plan is approved, so this chat is closed. To change what’s built, use ${CHANGE_LABEL} in any chat.` : undefined)}
           marks={{ approved: Boolean(s.plan?.approved) && !s.replan?.open, approvedAt: timeOf(s.stages?.find((x) => x.name === 'approve')?.finished),
             replanOpen: Boolean(s.replan?.open), replanAt: timeOf(s.replan?.at) }}
           aboveComposer={<>{above('plan')}<ReplanStarts s={s} onPick={(message) => setPending({ message, nonce: nonce++, send: false })} /></>}
@@ -694,7 +701,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         <MoreMenu items={[
           ...(ended ? [] : [{ label: 'Rename', onSelect: () => setRenaming(true), testid: 'menu-rename' }]),
           ...(s.plan?.exists || ticket ? [{ label: 'Read the plan', onSelect: () => setReadPlan(true), testid: 'read-plan' }] : []),
-          // Built (design.md section 25): what it does changes by a decision; re-planning from scratch is the rare way back.
+          // Built (design.md section 25): what's built changes by a decision; re-planning from scratch is the rare way back.
           ...(changing ? [{ label: CHANGE_LABEL, onSelect: () => openChange(), testid: 'menu-change-what' }] : []),
           ...(changeable ? [{ label: REPLAN_LABEL, onSelect: replanFromScratch, testid: 'menu-replan',
             ...(changing ? {} : { hint: `${CHANGE_LABEL}: ${updateToUse(engine.machine)}` }) }] : []),
@@ -797,7 +804,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       {!chat && !ended && canChangePlan(s) && (
         <button type="button" hidden data-palette="Change the plan" onClick={() => (pick('conversation'), void reopenPlan(name).then(refresh))} />
       )}
-      {/* ⌘K's Change what it does from every tab, the Chat's included, once it is built. */}
+      {/* ⌘K's Change what’s built from every tab, the Chat's included, once it is built. */}
       {changing && <button type="button" hidden data-palette={CHANGE_LABEL} onClick={() => openChange()} />}
       {/* ⌘K's What Flow did, once Flow has done anything of its own here (the Next panel's line and ⋯ open it too). */}
       {flowTurns > 0 && <button type="button" hidden data-palette={FLOW_LOG} onClick={() => setFlowLog(true)} />}
@@ -841,15 +848,15 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
               // only when the notice above offers no way to make them, so it shows once (shared/deciding.ts).
               onFixNow={!(s.running ?? []).length && !s.findings?.fixes_due && fixNowOnList(ended ? null : next)
                 ? () => void fix(null) : undefined} /></RunGate> : undefined}
-          // Change what it does and Record a decision, visible at the tab's foot (design.md section 25); Change what it
-          // does opens here, over them.
+          // Change what’s built and Record a decision, visible at the tab's foot (design.md section 25); Change what’s
+          // built opens here, over them.
           footer={
             <div className="flex flex-col gap-2" data-testid="decisions-foot">
               {changeWhat && changing && changeBox}
               <div className="flex flex-wrap items-start gap-1">
                 {changing && !changeWhat && (
                   <Button variant="ghost" size="sm" className="text-muted" onClick={() => openChange()} data-testid="decisions-change-what"
-                    title="Say what it should do differently: Flow makes the code do it and brings the plan in line">{CHANGE_LABEL}</Button>
+                    title={CHANGE_TITLE}>{CHANGE_LABEL}</Button>
                 )}
                 <RecordDecision task={name} session={sess} onRecorded={refresh} visible />
               </div>
