@@ -13,6 +13,8 @@ import type { MachineEntry } from '../../../shared/machines'
 import type { TestingSettings } from '../../../shared/unblock'
 import type { TaskSummary } from '../../../shared/types'
 import { flow } from '../api'
+import { useResource } from '../resource'
+import { lanes as lanesRead, reposKey, testing as testingRead, THIS_MAC } from '../settings-data'
 import { useMachines } from '../components/Machines'
 import { PANEL, Section } from '../components/MachinePage'
 import { ModelsSection } from '../components/Models'
@@ -138,14 +140,9 @@ export function Settings({ tasks }: { tasks: TaskSummary[] | undefined }) {
  * container) before it becomes the person's step. Hidden when This Mac's Flow is too old to have it.
  */
 function TestingSection({ onSaved }: { onSaved: (testing: TestingSettings) => void }) {
-  const [value, setValue] = useState<TestingSettings | null>(null)
+  const value = useResource(testingRead, THIS_MAC, { every: null, arg: undefined, fresh: true }).value
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let alive = true
-    flow().testing(null).then((r) => alive && r.ok && r.value && setValue(r.value), () => {})
-    return () => { alive = false }
-  }, [])
   if (!value) return null
   const toggle = async (patch: Partial<TestingSettings>) => {
     setSaving(true)
@@ -153,7 +150,7 @@ function TestingSection({ onSaved }: { onSaved: (testing: TestingSettings) => vo
     const r = await flow().setTesting(null, { ...value, ...patch })
     setSaving(false)
     if (r.ok && r.value) {
-      setValue(r.value)
+      testingRead.seed(THIS_MAC, r.value, { own: true })
       onSaved(r.value)
     } else setError(r.error ?? 'That was not saved.')
   }
@@ -181,23 +178,14 @@ function TestingSection({ onSaved }: { onSaved: (testing: TestingSettings) => vo
 /** Review lanes: for every repository or one, a preset or lanes picked one by one, and lanes of one's own. */
 function LanesSection({ tasks, onSaved }: { tasks: TaskSummary[] | undefined; onSaved: (view: LanesView) => void }) {
   const repos = useMemo(() => laneRepos(tasks ?? []), [tasks])
-  const repoKey = repos.join('\n')
-  const [view, setView] = useState<LanesView | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  // What was last read shows at once (settings-data.ts, held by App for the same repositories), read again behind it.
+  const read = useResource(lanesRead, THIS_MAC, { every: null, arg: repos, version: reposKey(repos), fresh: true })
+  const view = read.value ?? null
+  const error = view ? null : read.error
   const [scope, setScope] = useState<LaneScope>('default')
   const [saving, setSaving] = useState(false)
   const [rowError, setRowError] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
-  useEffect(() => {
-    let alive = true
-    flow().lanes(null, repos).then((r) => {
-      if (!alive) return
-      if (r.ok && r.value) setView(r.value)
-      else setError(r.error ?? 'Flow did not answer.')
-    }, (e) => alive && setError(String(e)))
-    return () => { alive = false }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repoKey])
 
   const save = async (patch: LanesPatch) => {
     setSaving(true)
@@ -205,7 +193,7 @@ function LanesSection({ tasks, onSaved }: { tasks: TaskSummary[] | undefined; on
     const r = await flow().setLanes(null, patch, repos)
     setSaving(false)
     if (r.ok && r.value) {
-      setView(r.value)
+      lanesRead.seed(THIS_MAC, r.value, { own: true })
       onSaved(r.value)
       return true
     }

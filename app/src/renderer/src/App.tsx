@@ -24,6 +24,8 @@ import { Card, type CardNav } from './views/Card'
 import { Machine, shownChecks } from './views/Machine'
 import { ReviewCard } from './views/ReviewCard'
 import { Settings, useSettingsEverywhere } from './views/Settings'
+import { useSettingsHeld } from './settings-data'
+import { laneRepos } from '../../shared/lanes'
 import { setSettingsOpener } from './views/settings-open'
 import { PendingMade, setNewCardOpener } from './views/newcard-open'
 import { rememberMachines, setMachineOpener, useMachines } from './components/Machines'
@@ -197,6 +199,9 @@ export function App() {
   const inbox = useInbox(setupDone && machine?.source !== 'none')
   // Every linked machine on This Mac's Models and Review lanes, without opening Settings (design.md section 34).
   useSettingsEverywhere(setupDone && Boolean(machine) && machine?.source !== 'none' && machine?.source !== 'fixtures')
+  // This Mac's Settings, read once Flow answers and held for the session: Settings shows them at once on every open.
+  const laneRepoList = useMemo(() => laneRepos(tasks ?? []), [tasks])
+  useSettingsHeld(setupDone && Boolean(machine) && machine?.source !== 'none', laneRepoList)
   const waiting = waitingTiles(inbox.inbox, tasks).length
   // The same inbox says which of your own PRs have reviewers waiting on you (design.md section 21): a card reads it.
   useEffect(() => publishInbox(inbox.inbox, inbox.refresh), [inbox.inbox, inbox.refresh])

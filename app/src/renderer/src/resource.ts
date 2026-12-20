@@ -13,11 +13,11 @@ export interface UseResource<T> extends ResourceState<T> {
 }
 
 export function useResource<T, A = void>(res: Resource<T, A>, key: string,
-  o: { every: number | null; arg: A; version?: string; on?: boolean }): UseResource<T> {
+  o: { every: number | null; arg: A; version?: string; on?: boolean; fresh?: boolean }): UseResource<T> {
   const listen = useCallback((l: () => void) => res.listen(key, l), [res, key])
   const state = useSyncExternalStore(listen, () => res.get(key))
   const on = o.on ?? true
-  const want = { every: o.every, arg: o.arg, version: o.version }
+  const want = { every: o.every, arg: o.arg, version: o.version, fresh: o.fresh }
   const wantRef = useRef(want)
   wantRef.current = want
   const handle = useRef<ReturnType<Resource<T, A>['want']> | null>(null)

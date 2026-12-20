@@ -69,10 +69,14 @@ export interface Want<A = void> {
   arg: A
   /** What makes the value worth reading again: a new one reads at once, the old value shown until it lands. */
   version?: string
+  /** Read again when this view starts, the value held shown until the answer lands (a page opened again, such as
+   * Settings, shows what was last read at once and catches up quietly). A read already under way counts. */
+  fresh?: boolean
 }
 
 export interface SeedOptions {
-  /** The answer to the person's own action: shown without "Updated just now". */
+  /** The answer to the person's own action: shown without "Updated just now", and newer than any read already under
+   * way, whose answer is dropped (a page shown at once can be clicked while its read is still out). */
   own?: boolean
   /** The engine's revision it was built at (a push's `rev`): ignored when older than the one held. */
   rev?: number
@@ -136,6 +140,8 @@ interface Entry<T, A> {
   real: T | undefined
   /** The engine's revision of `real`, when it says. */
   rev: number | undefined
+  /** Answers to the person's own actions seeded so far: a read that started before the last one is older than it. */
+  owned: number
   /** The clicks' overlays, in the order they were laid, each with its hold's timer. */
   intents: Map<string, { apply: Overlay<T>; timer: ReturnType<typeof setTimeout> }>
 }
@@ -160,7 +166,7 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
     }
     e = { state: EMPTY as ResourceState<T>, listeners: new Set(), baseListeners: new Set(), wants: new Set(), lives: new Set(), poll: null,
       every: undefined, arg: undefined, version: undefined, shownVersion: undefined, flight: null, again: false, since: {},
-      real: undefined, rev: undefined, intents: new Map() }
+      real: undefined, rev: undefined, owned: 0, intents: new Map() }
     entries.set(key, e)
     evict()
     return e
@@ -184,6 +190,7 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
 
   async function once(key: string, e: Entry<T, A>) {
     const version = e.version
+    const owned = e.owned
     if (e.state.value === undefined && !e.state.loading) set(e, { ...e.state, loading: true })
     let next: T
     try {
@@ -193,6 +200,8 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
       set(e, { ...e.state, error: why, failures: e.state.failures + 1, loading: false })
       throw err
     }
+    // An action's own answer came in while this read was out: it is the newer one.
+    if (e.owned !== owned) return
     e.shownVersion = version
     accept(e, next, false)
   }
@@ -329,7 +338,8 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
       // A new poll reads at once (its first tick); otherwise read now when there is nothing to show or it moved.
       const first = e.state.value === undefined && !e.flight
       repoll(key, e, !polling)
-      if (!(e.poll && !polling) && (first || (moved && e.shownVersion !== e.version))) void run(key, e).catch(() => {})
+      const stale = moved && e.shownVersion !== e.version
+      if (!(e.poll && !polling) && (first || stale || (w.fresh && !e.flight))) void run(key, e).catch(() => {})
       return {
         update(next) {
           if (!e.wants.has(mine)) return
@@ -351,7 +361,9 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
     },
     refresh: (key) => run(key, entry(key)).catch(() => {}),
     seed(key, value, o) {
-      accept(entry(key), value, Boolean(o?.own), o?.rev)
+      const e = entry(key)
+      if (o?.own) e.owned++
+      accept(e, value, Boolean(o?.own), o?.rev)
     },
     overlay(key, id, apply, o) {
       overlay(entry(key), id, apply, o?.holdMs ?? opts.holdMs ?? HOLD_MS)

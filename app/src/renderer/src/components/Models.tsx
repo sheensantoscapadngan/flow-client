@@ -7,6 +7,8 @@ import { ChevronDown } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { changed, MIX, patchFor, roleRow, toolLine, toolOptions, type ModelSpec, type ModelsPatch, type ModelsView, type RoleRow, type ToolId } from '../../../shared/models'
 import { flow } from '../api'
+import { useResource } from '../resource'
+import { models, settingKey } from '../settings-data'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { PANEL, Section, StatusMark } from './MachinePage'
@@ -21,19 +23,13 @@ export function ModelsSection({ machine, where, onSetUp, onSaved, toolsOnly, onS
   machine: string | null; where: string; onSetUp?: () => void; onSaved?: (view: ModelsView) => void
   toolsOnly?: boolean; onSettings?: () => void
 }) {
-  const [view, setView] = useState<ModelsView | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  // What was last read shows at once (settings-data.ts), and each open reads it again behind it.
+  const key = settingKey(machine)
+  const read = useResource(models, key, { every: null, arg: undefined, fresh: true })
+  const view = read.value ?? null
+  const error = view ? null : read.error
   const [saving, setSaving] = useState<string | null>(null)
   const [rowError, setRowError] = useState<{ id: string; text: string } | null>(null)
-  useEffect(() => {
-    let alive = true
-    flow().models(machine).then((r) => {
-      if (!alive) return
-      if (r.ok && r.value) setView(r.value)
-      else setError(r.error ?? 'Flow did not answer.')
-    }, (e) => alive && setError(String(e)))
-    return () => { alive = false }
-  }, [machine])
 
   const save = useCallback(async (id: string, patch: ModelsPatch) => {
     setSaving(id)
@@ -41,11 +37,11 @@ export function ModelsSection({ machine, where, onSetUp, onSaved, toolsOnly, onS
     const r = await flow().setModels(machine, patch)
     setSaving(null)
     if (r.ok && r.value) {
-      setView(r.value)
+      models.seed(key, r.value, { own: true })
       onSaved?.(r.value)
     } else setRowError({ id, text: r.error ?? 'That was not saved.' })
     return r.ok
-  }, [machine, onSaved])
+  }, [machine, key, onSaved])
 
   // A Flow there that has no models yet says so once; one that can't be asked at all shows nothing.
   if (error) {

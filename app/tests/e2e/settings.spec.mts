@@ -238,3 +238,66 @@ test('Settings\' Review lanes: a preset for every repository, one repository its
     rmSync(userData, { recursive: true, force: true })
   }
 })
+
+// Settings shows what was last read at once (design.md section 42): Models and Review lanes are held from the session's
+// first read, so opening Settings never waits on a read, however slow it is (the engine starts a `flow` command per
+// read, and Models asks each AI tool whether it is signed in). Each open reads again behind them, and what that read
+// brings shows in place, moving nothing.
+test('Settings shows Models and Review lanes at once while a slow read catches up behind them', async () => {
+  const { app, page, userData } = await launch()
+  type Hook = { delay?: number; change?: string }
+  const net = (method: string, hook: Hook | null) => app.evaluate((_e, [m, h]) => {
+    const g = globalThis as { __flowNet?: Record<string, unknown> }
+    g.__flowNet ??= {}
+    if (!h) return void delete g.__flowNet[m as string]
+    const { change, ...rest } = h as Hook
+    g.__flowNet[m as string] = { ...rest, ...(change ? { change: new Function(`return (${change})`)() } : {}) }
+  }, [method, hook] as const)
+  const calls = (method: string) => app.evaluate((_e, m) => (globalThis as { __flowNetCalls?: Record<string, number> }).__flowNetCalls?.[m] ?? 0, method)
+  // Far below the slow read: shown from what is held, never from the read.
+  const SLOW = 5000
+  const AT_ONCE = { timeout: 1500 }
+  try {
+    await expect(page.getByTestId('nav-build')).toBeVisible()
+    // The session's first reads go out once Flow answers, before Settings is ever opened.
+    for (const m of ['models', 'lanes', 'testing']) await expect.poll(() => calls(m)).toBeGreaterThan(0)
+    await page.waitForTimeout(500)
+    // From now on every read of them takes seconds, and the lanes' next answer renames one.
+    await net('models', { delay: SLOW })
+    await net('testing', { delay: SLOW })
+    await net('lanes', { delay: SLOW, change: "(v) => ({ ...v, lanes: v.lanes.map((l) => l.id === 'review-security' ? { ...l, name: 'Security and secrets' } : l) })" })
+    const before = { models: await calls('models'), lanes: await calls('lanes') }
+
+    await page.getByTestId('nav-settings').click()
+    const models = page.getByTestId('models')
+    const lanes = page.getByTestId('lanes')
+    const security = lanes.locator('[data-testid=lane][data-lane=review-security]')
+    await expect(models.getByTestId('models-tool')).toHaveText(['Claude Code', 'Codex'], AT_ONCE)
+    await expect(models.getByTestId('models-role')).toHaveCount(6, AT_ONCE)
+    await expect(lanes.getByTestId('lanes-scope')).toHaveValue('default', AT_ONCE)
+    await expect(lanes.locator('[data-testid=lanes-preset][aria-checked=true]')).toHaveText('Thorough', AT_ONCE)
+    await expect(lanes.getByTestId('lane')).toHaveCount(12, AT_ONCE)
+    await expect(page.getByTestId('testing-auto-setup')).toBeVisible(AT_ONCE)
+    // A read went out behind them; while it runs, what was read shows.
+    await expect.poll(() => calls('models')).toBeGreaterThan(before.models)
+    await expect.poll(() => calls('lanes')).toBeGreaterThan(before.lanes)
+    await expect(security).toContainText('Security')
+    await expect(security).not.toContainText('Security and secrets')
+    const boxes = async () => Promise.all([models.boundingBox(), lanes.boundingBox()])
+    const shown = await boxes()
+    // It lands in place: its answer shows, and nothing moved.
+    await expect(security).toContainText('Security and secrets', { timeout: SLOW + 5000 })
+    expect(await boxes()).toEqual(shown)
+
+    // Away and back: at once again, from what the last read brought.
+    await net('lanes', { delay: SLOW })
+    await page.getByTestId('nav-build').click()
+    await expect(page.getByTestId('settings')).toHaveCount(0)
+    await page.getByTestId('nav-settings').click()
+    await expect(models.getByTestId('models-role')).toHaveCount(6, AT_ONCE)
+    await expect(security).toContainText('Security and secrets', AT_ONCE)
+  } finally {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
