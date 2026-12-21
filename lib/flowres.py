@@ -188,21 +188,104 @@ FIXES = re.compile(r"^fixes-(.+)-[0-9a-f]{7,40}(@[A-Za-z0-9._-]+)?$")
 SINCE = re.compile(r"^(review-.+)-since-[0-9a-f]{7,40}(@[A-Za-z0-9._-]+)?$")
 
 
-def card_of(folder):
-    """The card a task folder's work belongs to: `address-<b>` and `fixes-<b>-<sha>` are the build card `<b>`'s,
-    `review-<b>-since-<sha>` the review `review-<b>`'s (when that card is there); any other folder is its own."""
-    folder = Path(folder)
-    for pattern in (ADDRESS, FIXES, SINCE):
+def _state(folder):
+    try:
+        state = json.loads((Path(folder) / "state.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
+# A card's helper folders by name, each with what its state says when it is one: a build card for a branch named
+# `address-x`, or a review of a branch named `x-since-<sha>`, has the same name and is a card of its own.
+HELPERS = ((ADDRESS, lambda s: s.get("kind") == "address"),
+           (FIXES, lambda s: s.get("kind") == "fixes"),
+           (SINCE, lambda s: s.get("kind") == "review" and bool((s.get("review") or {}).get("since"))))
+
+
+def _helper(folder):
+    """(which helper, the name's match, its state) when `folder` is a card's helper folder, else None. A folder with
+    no state yet (a command's first claim comes before it is written) is taken by its name."""
+    for n, (pattern, is_one) in enumerate(HELPERS):
         m = pattern.match(folder.name)
         if m:
-            card = folder.with_name(m.group(1) + (m.group(2) or ""))
-            if (card / "state.json").exists():
+            state = _state(folder)
+            return (n, m, state) if state is None or is_one(state) else None
+    return None
+
+
+def is_helper(folder):
+    """Whether a task folder is a card's helper folder (a `flow address` or fixes task, a follow-up round's review),
+    with or without its card."""
+    return _helper(Path(folder)) is not None
+
+
+def _same_change(state, other):
+    """Whether two task folders' states are of one change: the same branch, in the same repository where both say."""
+    return state.get("branch") == other.get("branch") and (
+        not state.get("repo") or not other.get("repo") or state["repo"] == other["repo"])
+
+
+def card_of(folder):
+    """The card a task folder's work belongs to: `address-<b>` and `fixes-<b>-<sha>` are the build card `<b>`'s,
+    `review-<b>-since-<sha>` the review `review-<b>`'s (when that card is there, for the same branch); any other
+    folder is its own."""
+    folder = Path(folder)
+    found = _helper(folder)
+    if found:
+        _, m, state = found
+        for name in dict.fromkeys((m.group(1) + (m.group(2) or ""), m.group(1))):
+            card = folder.with_name(name)
+            if not (card / "state.json").exists():
+                continue
+            other = _state(card)
+            if state is None or other is None or _same_change(state, other):
                 return card
-            if m.group(2):
-                card = folder.with_name(m.group(1))
-                if (card / "state.json").exists():
-                    return card
     return folder
+
+
+def shown_on(folder):
+    """The folder whose card a person sees `folder`'s work on: its card (card_of), and for helper folders left
+    without their card, the newest of those of the same change, so a PR is one card however many rounds it had."""
+    folder = Path(folder)
+    card = card_of(folder)
+    found = _helper(folder) if card == folder else None
+    return _orphans(folder, found[0])[-1] if found else card
+
+
+def _orphans(folder, which):
+    """`folder` and the other helper folders of its kind for the same change (repository and branch) that have no
+    card either, oldest first."""
+    state = _state(folder) or {}
+    same = (state.get("repo"), state.get("branch"))
+    out = [((state.get("created") or ""), folder.name, folder)]
+    try:
+        names = os.listdir(str(folder.parent))
+    except OSError:
+        names = []
+    for n in names:
+        f = folder.parent / n
+        if n == folder.name or not HELPERS[which][0].match(n):
+            continue
+        other = _state(f)
+        if other is not None and (other.get("repo"), other.get("branch")) == same and _helper(f) \
+                and card_of(f) == f:
+            out.append(((other.get("created") or ""), n, f))
+    return [f for _, _, f in sorted(out, key=lambda x: x[:2])]
+
+
+def cards(work_dir):
+    """The cards in a work folder, as {the card's folder: its helper folders}: every folder with a state.json is a
+    card or belongs to one (shown_on). Everything that lists cards lists these, so a helper folder is never a card."""
+    work = Path(work_dir)
+    out = {}
+    for state_file in sorted(work.glob("*/state.json")) if work.is_dir() else []:
+        folder = state_file.parent
+        card = shown_on(folder)
+        out.setdefault(card, [])
+        if card != folder:
+            out[card].append(folder)
+    return out
 
 
 def profile_scope(cache_dir, repo):

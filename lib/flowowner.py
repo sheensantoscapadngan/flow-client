@@ -831,8 +831,7 @@ class Owner:
             return
         if time.time() - self._board_at >= BOARD_EVERY:
             self._board_at = time.time()
-            work = self.api.work
-            names = sorted(p.parent.name for p in work.glob("*/state.json")) if work.is_dir() else []
+            names = [f.parent.name for f in self.api.cards()]
             if self._board_seen is not None and names != self._board_seen:
                 with self._lock:
                     self.board_due = True

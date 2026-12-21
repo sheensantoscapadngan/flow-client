@@ -32,6 +32,10 @@ defaults to `~/work`, overridable by `FLOW_WORK_DIR` and the `work_dir` setting)
 `review-<branch>`, address tasks in `address-<branch>`, checks of fixes in `fixes-<branch>-<snapshot>`. A
 same-named branch in another repository gets `<branch>@<repo>`.
 
+Address tasks, checks of fixes and a follow-up round's review (`review-<branch>-since-<sha>`) are a card's helper
+folders: they belong to the build or review card of their branch and are never listed as cards
+(lib/flowres.py `cards`; design.md section 3, One card per change).
+
 **Consequence for the app:** every flow command must run with its cwd inside the task's worktree, on the
 task's branch. Starting a card therefore means creating a branch and a worktree first.
 

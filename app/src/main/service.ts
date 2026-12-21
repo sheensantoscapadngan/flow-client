@@ -254,8 +254,9 @@ export class ServiceSource implements DataSource {
         })
     )
     tilesListed(mem, new Set(list.map((x) => String(x.name))))
-    // A follow-up's scoped review (review-<branch>-since-<sha>) is listed on its own, but its status is the review's:
-    // one card per task.
+    // Flow lists a card's helper folders (a follow-up round's review, its address and fixes tasks) as part of the card,
+    // never beside it (lib/flowres.py cards). An older Flow on another machine listed a round's folder apart and
+    // answered its status as the review's: still one card per name.
     const seen = new Set<string>()
     return items.filter((x): x is TaskSummary => Boolean(x) && !seen.has(x!.name) && Boolean(seen.add(x!.name)))
   }
