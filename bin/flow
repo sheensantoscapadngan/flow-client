@@ -143,31 +143,42 @@ REWORK_ALARM_ROUNDS = CONFIG.get("rework_alarm_rounds", 2)
 # Reviews of fixes read a small diff, so they run at a lower effort than the reviews of the whole change
 # ("codex_fix_effort", applied in lib/flowrunners.py resolve).
 
-GATE = {"skill": "simplicity-gate", "file": "review-simplicity.md", "prefix": "SIM"}
+# Each lens says what makes it relevant to a change in one rule, `when` (a TRIGGERS key; none: every change), and
+# `lens_skip` is the one place that reads it. A lens whose rule finds nothing is not run. `full` marks a lens a review
+# of a whole change runs whatever its rule finds (patterns miss things, and a first review reads everything once): its
+# rule then decides only in a follow-up round, whose review covers just the author's new commits. `lists`: the prompt
+# lists what the rule found, and the lens reviews only that. `hint` names another rule whose matches the prompt gets
+# as a hint, never as the reason to run or not.
+GATE = {"skill": "simplicity-gate", "file": "review-simplicity.md", "prefix": "SIM", "when": "code", "full": True}
 REVIEWS = {
+    # The bug review reads every change at full depth, in a round too: it has no rule.
     "review-bugs": {"agent": "claude", "file": "review-bugs.md", "prefix": "BUG"},
     # A second open review by another model, with no checklist: the skill reviews each look only at their own area.
     "review-bugs-codex": {"agent": "codex", "file": "review-bugs-codex.md", "prefix": "CDX"},
-    "review-security": {"agent": "codex", "skill": "review-security", "file": "review-security.md", "prefix": "SEC"},
-    "review-conventions": {"agent": "codex", "skill": "review-conventions", "file": "review-conventions.md", "prefix": "CON"},
+    "review-security": {"agent": "codex", "skill": "review-security", "file": "review-security.md", "prefix": "SEC",
+                        "when": "product", "full": True},
+    "review-conventions": {"agent": "codex", "skill": "review-conventions", "file": "review-conventions.md", "prefix": "CON",
+                           "when": "code", "full": True},
     "review-impact": {"agent": "codex", "skill": "review-impact", "file": "review-impact.md", "prefix": "IMP"},
-    "review-usability": {"agent": "codex", "skill": "review-usability", "file": "review-usability.md", "prefix": "UX"},
-    "review-robustness": {"agent": "codex", "skill": "review-robustness", "file": "review-robustness.md", "prefix": "ROB"},
+    "review-usability": {"agent": "codex", "skill": "review-usability", "file": "review-usability.md", "prefix": "UX",
+                         "when": "surface", "full": True},
+    "review-robustness": {"agent": "codex", "skill": "review-robustness", "file": "review-robustness.md", "prefix": "ROB",
+                          "when": "product", "full": True},
     "review-maintainability": {"agent": "codex", "skill": "review-maintainability", "file": "review-maintainability.md",
-                               "prefix": "QUA"},
-    # Runs on every change, with web search on, and decides itself whether the change touches an outside system:
-    # pattern triggers missed SDK and driver calls and typed calls. Lines matching "integration_triggers" or
-    # "integration_doc_triggers" are passed to it as a hint only.
+                               "prefix": "QUA", "when": "code", "full": True},
+    # Runs with web search on, and decides itself whether the change touches an outside system: pattern triggers
+    # missed SDK and driver calls and typed calls, so lines matching "integration_triggers" or
+    # "integration_doc_triggers" are passed to it as a hint only. What it reads is the product's code and the docs.
     "review-integration": {"agent": "codex", "skill": "review-integration", "file": "review-integration.md",
-                           "prefix": "INT", "web": True, "hint": "outbound"},
+                           "prefix": "INT", "web": True, "when": "surface", "full": True, "hint": "outbound"},
     # Runs only when the diff has text users read (config "user_text_paths" and "user_text_lines").
     # On Claude, which reviews writing better than Codex.
     "review-writing": {"agent": "claude", "skill": "review-writing", "file": "review-writing.md", "prefix": "WRT",
-                    "only_when": "user_text"},
+                       "when": "user_text", "lists": True},
     # Runs only when the change spans linked worktrees. Every other review then runs once per repository, so each
     # repository gets a full-depth review of its own, and this one checks only where the repositories meet.
     "review-cross-repo": {"agent": "claude", "skill": "review-cross-repo", "file": "review-cross-repo.md",
-                          "prefix": "XR", "only_when": "linked", "whole_change": True},
+                          "prefix": "XR", "when": "linked", "lists": True, "whole_change": True},
 }
 
 
@@ -1918,6 +1929,19 @@ def wait_all(procs, on_done=None):
             CHILDREN.remove(proc)
 
 
+def wait_quiet(procs):
+    """wait_all for agents started in a thread beside the command's own: it waits and records when each ended, and
+    prints nothing, so the table wait_all draws for the others stays whole."""
+    procs = [p for p, _ in procs]
+    while any(p.poll() is None for p in procs):
+        time.sleep(1)
+    for proc in procs:
+        if PROC_INFO[proc]["end"] is None:
+            PROC_INFO[proc]["end"] = time.time()
+        if proc in CHILDREN:
+            CHILDREN.remove(proc)
+
+
 def interactive(t, cmd, label="session"):
     """A Claude session in this terminal. Only Claude Code holds a terminal session Flow names up front and resumes
     later, so a step whose role is on another tool runs here on Claude, with a note that says so."""
@@ -2550,6 +2574,19 @@ def full_review_note():
 
 
 def fresh(t, name):
+    """Whether a stage's work is current: it ran on the inputs as they are now (own_fresh), or, for a review lane on a
+    card reviewing someone else's PR, a follow-up round reviewed every commit since its report up to the code as it
+    is now (round_covers), so the lane is not owed again for that code."""
+    st = t.state["stages"].get(name, {})
+    if st.get("status") != "done":
+        return False
+    now_inputs = current_inputs(t, name)
+    return same_inputs(st.get("inputs"), now_inputs) or same_inputs((st.get("covered") or {}).get("inputs"), now_inputs)
+
+
+def own_fresh(t, name):
+    """Whether a stage's own report is of the inputs as they are now: what fresh() says, without what a follow-up
+    round covered since (the report itself is then of the code before the round)."""
     st = t.state["stages"].get(name, {})
     return st.get("status") == "done" and same_inputs(st.get("inputs"), current_inputs(t, name))
 
@@ -3427,7 +3464,7 @@ def split_stage(t, name):
 
 
 def review_count(t):
-    return len([r for r in card_reviews(t) if STAGE_SPECS[r].get("only_when") != "linked" or linked(t)])
+    return len([r for r in card_reviews(t) if STAGE_SPECS[r].get("when") != "linked" or linked(t)])
 
 
 def failure_lib():
@@ -3937,15 +3974,51 @@ def user_text(t):
                     if f in keep and any(re.search(p, line) for p in file_settings(t, f).get("user_text_lines", []))]
 
 
-# Detectors for stages with "only_when" (skipped when nothing matches) or "hint" (always run; the matches are a hint):
-# what the prompt lists, and why an "only_when" stage is skipped.
+def changed_files(t, *but):
+    """The change's files outside the manifest groups `but`, generated ones left out."""
+    return [f["path"] for f in t.manifest() if f["group"] not in but and not f["skim"]]
+
+
+# What makes a review lens relevant to a change, by the name its `when` gives (STAGE_SPECS): what in the change it
+# looks at, what the prompt calls that, and why the lens is not run when there is none.
 TRIGGERS = {
     "outbound": (outside_systems, "Added lines that call outside systems or tell readers to run outside tools",
                  "the change adds no outbound calls and no docs instructions for outside tools"),
     "user_text": (user_text, "Changed files and added lines with text users read", "the change adds no text users read"),
     "linked": (lambda t: ["%s: %s" % (l["name"], l["worktree"]) for l in linked(t)], "Linked repositories",
                "the change is in one repository"),
+    # Code of any kind, tests included: what the simplicity, conventions and maintainability lenses read.
+    "code": (lambda t: changed_files(t, "Docs"), "Changed code", "the change touches no code"),
+    # Code the product runs: what can be attacked or can fail in production.
+    "product": (lambda t: changed_files(t, "Docs", "Tests"), "Changed code the product runs",
+                "the change touches no code the product runs"),
+    # What people, clients and outside systems meet: the product's code and its docs.
+    "surface": (lambda t: changed_files(t, "Tests"), "Changed files people or clients meet",
+                "the change touches only tests"),
 }
+
+
+def round_review(t):
+    """The follow-up round whose review of the author's new commits this task is (cmd_followup), or None."""
+    return ((getattr(t, "state", None) or {}).get("review") or {}).get("round")
+
+
+def lens_skip(t, name, matches):
+    """Why review lens `name` is not run on this change, or None when it runs: the one place a lens's rule is read.
+    `matches` holds what each rule found ({rule: [...]}, lens_matches). A lens with no rule always runs. One whose
+    rule found nothing is not relevant, unless it is one a review of a whole change runs regardless (`full`): then its
+    rule decides only in a follow-up round, which reviews just the new commits (round_review)."""
+    spec = STAGE_SPECS[name]
+    rule = spec.get("when")
+    if not rule or matches[rule] or (spec.get("full") and not round_review(t)):
+        return None
+    return TRIGGERS[rule][2]
+
+
+def lens_matches(t, names):
+    """What each rule these lenses name (`when`, `hint`) finds in the change: {rule: [what it found]}."""
+    return {rule: TRIGGERS[rule][0](t)
+            for rule in {STAGE_SPECS[n].get(key) for n in names for key in ("when", "hint")} if rule}
 
 
 def skip_review(t, name, why):
@@ -3962,10 +4035,11 @@ def ui_files(t):
 
 
 @holds_while(READ_CODE, "reviews")
-def run_reviews(t, names, delta_ok=True):
+def run_reviews(t, names, delta_ok=True, on_report=None):
     """Runs the stages in parallel. With linked worktrees, each stage runs once per repository (see `split_stage`)
     and its runs are merged into one report. A skill review that leaves files of its scope out of `files_reviewed`
-    is run once more for just those files; if it still leaves any out, the stage fails."""
+    is run once more for just those files; if it still leaves any out, the stage fails. `on_report(name)` is called
+    as each stage's report is in (or the stage is found not relevant), while the others still run."""
     keep_settled(t)
     if t.kind == "build" and not isinstance(t.state.get("lanes"), list):
         t.state["lanes"] = report_stages(t)
@@ -3979,17 +4053,19 @@ def run_reviews(t, names, delta_ok=True):
         print("Review-fix round %d changed %d file%s; these reviews look at only those fixes: %s." % (
             delta["round"], len(delta["files"]), "" if len(delta["files"]) == 1 else "s",
             ", ".join(n for n in names if in_delta(n))))
-    matches = {w: TRIGGERS[w][0](t) for w in {STAGE_SPECS[n].get("only_when") or STAGE_SPECS[n].get("hint")
-                                              for n in names} if w}
-    for name in [n for n in names if STAGE_SPECS[n].get("only_when") and not matches[STAGE_SPECS[n]["only_when"]]]:
-        why = TRIGGERS[STAGE_SPECS[name]["only_when"]][2]
-        skip_review(t, name, why)
-        if STAGE_SPECS[name]["only_when"] != "linked":
-            print("Skipping %s: %s." % (name, why))
-    names = [n for n in names if not (STAGE_SPECS[n].get("only_when") and not matches[STAGE_SPECS[n]["only_when"]])]
+    matches = lens_matches(t, names)
+    skips = {n: lens_skip(t, n, matches) for n in names}
+    for name in [n for n in names if skips[n]]:
+        skip_review(t, name, skips[name])
+        if STAGE_SPECS[name]["when"] != "linked":
+            print("Skipping %s: %s." % (name, skips[name]))
+        if on_report:
+            on_report(name)
+    names = [n for n in names if not skips[n]]
     jobs = []
     for name in names:
-        found = matches.get(STAGE_SPECS[name].get("only_when"))
+        # A lens that reviews what its rule found (`lists`) runs only in the repositories that have some.
+        found = matches.get(STAGE_SPECS[name].get("when")) if STAGE_SPECS[name].get("lists") else None
         if not split_stage(t, name):
             jobs.append((name, None))
             continue
@@ -4054,12 +4130,12 @@ def run_reviews(t, names, delta_ok=True):
             else:
                 previous = out.with_name(out.name[:-3] + ".partial.md")
                 extra = []
-                if spec.get("only_when"):
-                    found = [f for f in matches[spec["only_when"]] if scope is None or scope_of(t, f) == scope]
-                    if in_delta(name) and spec["only_when"] == "user_text":
+                if spec.get("lists"):
+                    found = [f for f in matches[spec["when"]] if scope is None or scope_of(t, f) == scope]
+                    if in_delta(name) and spec["when"] == "user_text":
                         found = delta["user_text"]
                     extra = ["- %s (up to 40 of %d):\n  - %s"
-                             % (TRIGGERS[spec["only_when"]][1], len(found), "\n  - ".join(found[:40]))]
+                             % (TRIGGERS[spec["when"]][1], len(found), "\n  - ".join(found[:40]))]
                 elif spec.get("hint"):
                     found = [f for f in matches[spec["hint"]] if scope is None or scope_of(t, f) == scope]
                     extra = ["- %s, found by pattern; a hint, not a complete list (up to 40 of %d):%s"
@@ -4142,6 +4218,8 @@ def run_reviews(t, names, delta_ok=True):
             if name == "gate":
                 st.update({"verdict": data["verdict"], "accepted": False})
             t.save()
+            if on_report:
+                on_report(name)
 
         wait_all(list(procs.values()), on_done=record)
         jobs = [j for j in gaps if j not in retried]
@@ -9735,9 +9813,11 @@ def followup_review_base(t, checkpoint, base_ref, n, worktree=None, tag=""):
     return commit, None
 
 
-def review_round(review_task, result):
-    """The round's review, in the background: the gate and every review on the author's own changes, with their
-    findings confirmed against the code, as `flow review --since` would."""
+def review_round(review_task, result, steps):
+    """The round's review, in the background: the gate and each review the round's changes call for (lens_skip) on the
+    author's own changes, with their findings confirmed against the code. What a review found is checked as soon as
+    its report is in (EarlyConfirmation), so one slow review holds up only its own findings. `steps` (RoundSteps) is
+    told as the reviews and the confirmation end."""
     try:
         review_task.write_manifest()
         if not review_task.manifest():
@@ -9745,11 +9825,15 @@ def review_round(review_task, result):
             return
         stale = [n for n in report_stages(review_task) if not fresh(review_task, n)]
         if stale:
+            early = EarlyConfirmation(review_task)
             try:
-                run_reviews(review_task, stale)
+                run_reviews(review_task, stale, on_report=early.report)
             except FlowError as e:
                 # The reviews that finished still count: their findings are confirmed and shown beside the error.
                 result["error"] = str(e)
+            finally:
+                steps.done("reviews")
+                early.finish()
         findings = collect_findings(review_task)
         write_findings_file(review_task, findings)
         result["findings"] = findings
@@ -9757,6 +9841,45 @@ def review_round(review_task, result):
         result["error"] = str(e)
     except Exception as e:  # the round's verdicts and walkthrough are still worth having
         result["error"] = "the review stopped: %r" % e
+    finally:
+        steps.done("reviews")
+        steps.done("confirm")
+
+
+def note_current(t, head=None, lanes=None):
+    """Keeps which of the card's review lanes are current, and for which commit: the ones current for the code as it
+    is now (fresh), as a review leaves them, or the `lanes` a follow-up round kept current for its `head`
+    (round_covers). The next round reads it for the commit it starts from (lanes_reviewed), wherever the worktree
+    is by then."""
+    t.state["review"]["current"] = {
+        "head": head or sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip(),
+        "lanes": [n for n in report_stages(t) if fresh(t, n)] if lanes is None else list(lanes)}
+
+
+def lanes_reviewed(t, commit):
+    """The card's review lanes that were current for `commit` (note_current): what a follow-up round starting from it
+    keeps current by reviewing the commits after it. A card reviewed before Flow kept this has none on record, so it
+    is read from the stages while the worktree is still at that commit."""
+    known = t.state["review"].get("current") or {}
+    if known.get("head") != commit and sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip() == commit:
+        note_current(t)
+        t.save()
+        known = t.state["review"]["current"]
+    return list(known.get("lanes") or []) if known.get("head") == commit else []
+
+
+def round_covers(t, n, head, review_task, lanes):
+    """A follow-up round reviewed every commit from the code these `lanes` were current for up to `head`, so each of
+    them whose review of those commits finished (or was not relevant to them, lens_skip) is current for `head` too:
+    the card's stage says so (`covered`, which fresh() reads), and a later `flow review` or Run their code does not
+    run it again. Its own report stays the one of the earlier code (own_fresh, on_current_code). A lane that was
+    already behind, or whose review of the round did not finish, is left as it is: still owed. Returns the lanes
+    covered."""
+    done = [name for name in lanes if name in t.state["stages"]
+            and (review_task.state["stages"].get(name) or {}).get("status") == "done"]
+    for name in done:
+        t.stage(name)["covered"] = {"round": n, "head": head, "inputs": current_inputs(t, name)}
+    return done
 
 
 def followup_ledger(t, rounds_done, threads=(), pr_author=None, reviews=(), review_dirs=()):
@@ -10092,6 +10215,7 @@ def cmd_followup(t, args):
     # The card says how far the round is: checking the new commits, then trying them end to end (the scenarios they
     # could affect, with the count).
     start_progress(t, "followup")
+    steps = RoundSteps()
     fu = review.setdefault("followup", {"round": 0})
     forced = getattr(args, "force", False) and fu.get("round")
     if forced:
@@ -10102,6 +10226,11 @@ def cmd_followup(t, args):
     pr = fetch_pr(t, str(review["pr"]["number"]))
     if not pr:
         raise FlowError("could not read PR #%s from GitHub" % review["pr"]["number"])
+    # The lanes current for the code the round starts from, which it keeps current (round_covers): read before the
+    # code moves, for a card with none on record.
+    current = lanes_reviewed(t, checkpoint)
+    review = t.state["review"]
+    fu = review.setdefault("followup", {"round": 0})
     with step(t, WRITE_CODE, "running.followup"):
         update_to_pr_head(t, pr)
     sh(["git", "fetch", "origin", pr["baseRefName"]], cwd=str(t.worktree), check=False)
@@ -10120,6 +10249,31 @@ def cmd_followup(t, args):
     n = fu["round"] + 1
     rdir = t.p("followup") / ("round-%d" % n)
     rdir.mkdir(parents=True, exist_ok=True)
+    # The round starts here. The PR as GitHub has it now is kept first, so whether Flow may run its code is judged by
+    # who wrote it as of this round, never by what the first review saw; and when it may not, the card says so now,
+    # with Run their code, rather than after the reviews: allowed at any point before the round gets to its
+    # end-to-end pass, this same round runs it (queue_pass, pass_trust).
+    note_pr(t, pr)
+    note_pr_context(t, pr)
+    testing = not getattr(args, "no_test", False)
+    withheld = testing and not code_trust(t)["allowed"]
+    if withheld:
+        t.state["review"]["not_run"] = {"round": n, "at": now()}
+    else:
+        t.state["review"].pop("not_run", None)
+    if testing:
+        queue_pass(t)
+    else:
+        t.save()
+        steps.skip("test", "This round was started without its end-to-end pass.")
+    if withheld:
+        emit(t, "needs_you", **untrusted_stop(t))
+        print("NOT RUN yet: %s The round reviews the code; `flow review --run-code` before it gets to its end-to-end "
+              "pass has this round run it." % code_trust(t)["why"])
+    # The saves above took the card's state from disk: these are read from it again.
+    review = t.state["review"]
+    fu = review["followup"]
+    link_marks = fu.setdefault("links", {})
     base_ref = review.get("base_ref") or "origin/" + pr["baseRefName"]
     if subprocess.run(["git", "rev-parse", "--verify", "-q", base_ref], cwd=str(t.worktree),
                       capture_output=True).returncode != 0:
@@ -10172,6 +10326,8 @@ def cmd_followup(t, args):
     review_task.init_review()
     write_context(review_task, pr)
     review_task.state["selected"] = configured_lanes(t)
+    # The review of one round's new commits: each lens runs when what they touch calls for it (lens_skip).
+    review_task.state["review"]["round"] = n
     # The round's review covers each linked repository's own new commits too, against its own replayed base.
     review_task.state["linked"] = [dict(link, since=m["base"]) for link in linked(t)
                                    for name, m in moved.items() if link["name"] == name]
@@ -10181,7 +10337,8 @@ def cmd_followup(t, args):
     if base_note:
         print("note: %s." % base_note)
     review_result = {}
-    reviewer = threading.Thread(target=review_round, args=(review_task, review_result), daemon=True)
+    progress_beside(review_task)
+    reviewer = threading.Thread(target=review_round, args=(review_task, review_result, steps), daemon=True)
     reviewer.start()
     print("Reviewing this round's changes in the background (gate + %d reviews)." % review_count(t))
 
@@ -10219,11 +10376,15 @@ def cmd_followup(t, args):
         builder.run_jobs([("followup-revise", prompt("Part: revise the follow-up assessment, following the skill's "
                                                      "Follow-up revision section. The assessment: %s. Codex's check "
                                                      "of it: %s. %s" % (assessment, check, common)), assessment, False)])
+    steps.done("check")
     if plan:
         updates = plan_updates(plan, assessment)
         if updates:
             print("Updating %d part%s of the walkthrough..." % (len(updates), "" if len(updates) == 1 else "s"))
             builder.run_jobs(updates)
+    elif old_dir is None:
+        for phase in ("doc", "doc-check"):
+            steps.skip(phase, "This review has no walkthrough yet.")
     points = doc_followup_points(assessment) or {"points": [], "other_changes": []}
 
     by_id = {p["id"]: p for p in ledger["points"]}
@@ -10255,9 +10416,13 @@ def cmd_followup(t, args):
     refreshed = plan is not None
     if refreshed:
         finish_refresh(t, builder, plan)
+    steps.done("doc")
+    reviewer.join()
+    review = t.state["review"]
+    fu = review["followup"]
+    link_marks = fu.setdefault("links", {})
     if old_dir is not None:
         fu["doc_dir"] = str(doc_paths(t)[1])
-    reviewer.join()
     findings = review_result.get("findings") or []
     (rdir / "findings.json").write_text(json.dumps(findings, indent=1))
     if review_result.get("error"):
@@ -10269,15 +10434,21 @@ def cmd_followup(t, args):
                                             "link_from": {name: m["from"] for name, m in moved.items()},
                                             "doc_from": str(old_dir) if old_dir else None,
                                             "review_dir": str(review_task.dir), "review_since": review_task.since,
-                                            "review_error": review_result.get("error")}]
+                                            "review_error": review_result.get("error"),
+                                            "current": current,
+                                            "covered": round_covers(t, n, head, review_task, current)}]
     fu.update({"round": n, "checkpoint": head})
+    note_current(t, head, fu["rounds"][-1]["covered"])
     for name, m in moved.items():
         link_marks[name] = m["to"]
     fu["rounds"][-1]["needs"] = sum(1 for p in ledger["points"] if p["status"] in FOLLOWUP_OPEN + ("pushed-back",))
     t.save()
     # After the round is saved: the test pass saves the task too, which replaces t.state and so `fu` with it.
     failing = followup_test(t, args)
+    steps.done("test")
     t.state["review"]["followup"]["rounds"][-1]["test_failed"] = [f["scenario"] for f in failing]
+    # From here the test stage says whether the pass was held back (code_withheld).
+    t.state["review"].pop("not_run", None)
     t.save()
     # The round's findings that restate one you already decided or posted get `same_as` (match_earlier).
     same_as_later(t)
@@ -10286,6 +10457,7 @@ def cmd_followup(t, args):
         builder.finish()
     else:
         assemble_doc(t)
+    steps.done("doc-check")
     counts = {}
     for p in ledger["points"]:
         counts[p["status"]] = counts.get(p["status"], 0) + 1
@@ -10308,7 +10480,10 @@ def followup_test(t, args):
     run (no slot) leaves a note instead of failing the round; one that has to wait for the app waits its turn."""
     if getattr(args, "no_test", False):
         return []
-    if not fresh(t, "test"):
+    if fresh(t, "test"):
+        # No pass is ahead of this round any more (allow_code).
+        pass_trust(t)
+    else:
         try:
             # Only the scenarios the author's new commits could affect run again (retest_scope).
             run_test(t, narrow=True)
@@ -10322,6 +10497,10 @@ def undo_followup_round(t, fu):
     started from, so the round runs again from scratch."""
     last = fu["rounds"].pop()
     n = last["round"]
+    # What the round kept current is owed to its rerun again (round_covers).
+    for name in last.get("covered") or []:
+        t.stage(name).pop("covered", None)
+    note_current(t, last["from"], last.get("current") or [])
     rdir = t.p("followup") / ("round-%d" % n)
     doc_from = last.get("doc_from")
     if not doc_from and (rdir / "before" / "overview.md").exists():
@@ -18292,13 +18471,16 @@ def fetch_pr(t, target):
                              "--jq", ".[] | {user: .user.login, path, line, body}"],
                             cwd=str(t.worktree), capture_output=True, text=True)
     pr["inline_comments"] = [json.loads(line) for line in inline.stdout.splitlines() if line.strip()]
-    pr["association"] = pr_author(owner, repo, number, str(t.worktree)).get("association")
+    pr["association"] = pr_author(owner, repo, number, str(t.worktree),
+                                  login=(pr.get("author") or {}).get("login")).get("association")
     return pr
 
 
-def pr_author(owner, repo, number, cwd):
+def pr_author(owner, repo, number, cwd, login=None):
     """{author, association} of a PR: its author's login and how GitHub relates them to the repository (OWNER,
-    MEMBER, COLLABORATOR, CONTRIBUTOR, FIRST_TIME_CONTRIBUTOR, FIRST_TIMER, NONE); {} when GitHub cannot be read."""
+    MEMBER, COLLABORATOR, CONTRIBUTOR, FIRST_TIME_CONTRIBUTOR, FIRST_TIMER, NONE); {} when GitHub cannot be read. An
+    author GitHub does not list as one of the repository's own on the PR is looked up in the organisation that owns
+    it (org_member), by `login` when the PR itself could not be read."""
     r = subprocess.run(["gh", "api", "repos/%s/%s/pulls/%s" % (owner, repo, number), "--jq",
                         "{author: .user.login, association: .author_association}"], cwd=cwd, capture_output=True,
                        text=True)
@@ -18306,8 +18488,25 @@ def pr_author(owner, repo, number, cwd):
         found = json.loads(r.stdout) if r.returncode == 0 else {}
     except ValueError:
         return {}
-    return {k: v for k, v in found.items() if k in ("author", "association") and isinstance(v, str) and v} \
+    found = {k: v for k, v in found.items() if k in ("author", "association") and isinstance(v, str) and v} \
         if isinstance(found, dict) else {}
+    author = found.get("author") or login
+    if author and found.get("association") not in trust_lib().TRUSTED and org_member(owner, author, cwd):
+        found.update(author=author, association="MEMBER")
+    return found
+
+
+def org_member(org, login, cwd):
+    """Whether GitHub says `login` is a member of the organisation `org`, asked directly. A PR's own
+    `author_association` leaves out a member who keeps their membership private, and comes back empty when the PR
+    could not be read; this asks the organisation, which answers for private members too when the person asking is
+    a member of it themselves. Someone outside the organisation is only ever told about public members: then a
+    private membership cannot be known, and the author stays unconfirmed. False for a repository owned by a person."""
+    if not re.match(r"^[A-Za-z0-9-]+$", org or "") or not re.match(r"^[A-Za-z0-9-]+(\[bot\])?$", login or ""):
+        return False
+    r = subprocess.run(["gh", "api", "--silent", "orgs/%s/members/%s" % (org, login)], cwd=cwd, capture_output=True,
+                       text=True)
+    return r.returncode == 0
 
 
 def trust_lib():
@@ -18323,11 +18522,20 @@ def code_trust(t):
     return trust_lib().verdict(t.state if t and t.state else {})
 
 
+def code_withheld(t):
+    """Whether Flow is holding back from running this card's code and the card says so: it may not run it
+    (code_trust), and a pass was skipped for that, or a follow-up round that would have run one has started
+    (`not_run`, set as the round starts, since who wrote the PR is known then)."""
+    review = (t.state or {}).get("review") or {}
+    skipped = (t.state["stages"].get("test") or {}).get("skipped_code") == trust_lib().SKIPPED
+    return (skipped or bool(review.get("not_run"))) and not code_trust(t)["allowed"]
+
+
 def untrusted_stop(t):
     """The stop a review card shows while Flow has not run its PR's code: the reason, and Run their code. It does not
     hold the review, which goes on from the code alone."""
     return {"code": trust_lib().SKIPPED, "title": code_trust(t)["why"] or "Flow hasn't run this PR's code",
-            "detail": "Flow reviewed the code without running it. Run their code to test it end to end.",
+            "detail": "Flow reviews this PR's code without running it. Run their code to test it end to end.",
             "action": "run-code", "action_label": "Run their code", "blocks": False}
 
 
@@ -18371,6 +18579,27 @@ def update_to_pr_head(t, pr):
         restart_slot_backend(str(t.worktree))
 
 
+def note_pr(t, pr):
+    """Keeps the PR as GitHub has it now on the card: who wrote it and how GitHub relates them to the repository
+    (which decides whether Flow runs its code, lib/flowtrust.py). Every command that fetches the PR keeps it (a
+    review, a follow-up round), so none judges the author by what an earlier one saw."""
+    review = t.state["review"]
+    review["pr"] = dict({k: pr[k] for k in ("number", "url", "owner", "repo", "baseRefName")},
+                        title=pr.get("title"), author=(pr.get("author") or {}).get("login"),
+                        state=pr.get("state"), isDraft=pr.get("isDraft"), headRefName=pr.get("headRefName"),
+                        association=pr.get("association"))
+
+
+def note_pr_context(t, pr):
+    """Keeps the hash of what the PR's reviews take as its author's intent (its title, description and base), which
+    their freshness is judged by (current_inputs): by a review as it starts, and by a follow-up round once it has
+    reviewed the new commits with the PR as it reads now."""
+    review = t.state["review"]
+    review["context_hash"] = short_hash(("%s\n%s\n%s%s" % (pr["title"], pr.get("body") or "", pr["baseRefName"],
+                                                         "\nblind" if review.get("blind") else "")
+                                         + ("\nat " + review["at"] if review.get("at") else "")).encode())
+
+
 def write_context(t, pr):
     review = t.state["review"]
     if pr:
@@ -18407,13 +18636,8 @@ def write_context(t, pr):
                 "that commit. Do not read the PR on GitHub, its later commits, or `%s` history after that commit: "
                 "they can contain the fixes." % (review["at"], "origin/" + pr["baseRefName"]), ""]
                if review.get("at") else []))
-        review["pr"] = dict({k: pr[k] for k in ("number", "url", "owner", "repo", "baseRefName")},
-                            title=pr.get("title"), author=(pr.get("author") or {}).get("login"),
-                            state=pr.get("state"), isDraft=pr.get("isDraft"), headRefName=pr.get("headRefName"),
-                            association=pr.get("association"))
-        review["context_hash"] = short_hash(("%s\n%s\n%s%s" % (pr["title"], pr.get("body") or "", pr["baseRefName"],
-                                                             "\nblind" if review.get("blind") else "")
-                                             + ("\nat " + review["at"] if review.get("at") else "")).encode())
+        note_pr(t, pr)
+        note_pr_context(t, pr)
         t.state["ticket"] = "PR #%d" % pr["number"]
     else:
         log = sh(["git", "log", "--format=- %h %s%n%b", "%s..HEAD" % t.base()], cwd=str(t.worktree))
@@ -18751,6 +18975,37 @@ def stopped_said_line(t, progress, only=None):
             "rest again." % ", ".join("%s %s" % (i, r) for i, r in results.items()))
 
 
+def queue_pass(t):
+    """This command runs the end-to-end pass when it gets to it: said on the stage as the command starts, so the
+    card's progress waits for the pass (flowprogress Snap.waiting) and a Run their code given meanwhile knows this
+    command will honour it (allow_code)."""
+    t.stage("test").update(queued_at=now(), queued_by=os.getpid(), trust_checked=None)
+    t.save()
+
+
+def pass_trust(t):
+    """Whether Flow may run this card's code in the pass about to start (code_trust), decided once per pass. The
+    card's state is read again first, so a Run their code given while this command did its earlier work counts; and
+    the stage is marked decided in that same save, so one given later knows this command no longer waits for it and
+    runs the pass itself (allow_code)."""
+    t.stage("test")["trust_checked"] = now()
+    t.save()
+    return code_trust(t)
+
+
+def allow_code(t):
+    """Records that the person allows this PR's code to run (lib/flowtrust.py), at once and whatever else runs on
+    the card: it is a record. Returns the entry of a review or follow-up round running on the card that has an
+    end-to-end pass still ahead of it (queue_pass) and has not yet decided whether it may run (pass_trust): that
+    command runs the pass, so nothing else has to. None when no command will."""
+    t.state["review"]["run_code"] = {"at": now()}
+    t.save()
+    st = t.state["stages"].get("test") or {}
+    if not st.get("queued_at") or st.get("trust_checked"):
+        return None
+    return next((e for e in others(t, "review", "followup") if str(e.get("pid")) == str(st.get("queued_by"))), None)
+
+
 @holds_while(TEST_WANTS, "test")
 def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     """The end-to-end pass: Claude sets up the slot and exercises the change once the code has settled. Failing
@@ -18770,7 +19025,8 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
         print("Nothing to run: every test waits on you, because its replay broke.")
         return
     t.write_manifest()
-    trust = code_trust(t)
+    # Asked as the pass starts, so a Run their code given at any point before it counts (pass_trust).
+    trust = pass_trust(t)
     if not trust["allowed"]:
         # Someone else's PR whose author Flow does not trust: reviewed from the code alone until the person allows it.
         if only:
@@ -18781,7 +19037,10 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
                    "failed": [], "inputs": current_inputs(t, "test"), "finished": now(), "scenario_diffs": {},
                    "suite_only": False, "has_app": None, "tested": None})
         t.save()
-        emit(t, "needs_you", **untrusted_stop(t))
+        progress_skip("test", trust["why"])
+        if not (t.state.get("review") or {}).get("not_run"):
+            # A follow-up round said so as it started (cmd_followup): once per command.
+            emit(t, "needs_you", **untrusted_stop(t))
         return
     # The repository's stack profile may have been written by its setup while this step waited for it (profile).
     _REPO_SETTINGS.clear()
@@ -18805,6 +19064,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
                    "inputs": current_inputs(t, "test"), "finished": now(), "scenario_diffs": {}, "suite_only": False,
                    "has_app": None, "tested": None})
         t.save()
+        progress_skip("test", "Not tested end to end: %s." % why.rstrip("."))
         stop = no_stack_stop() if code == "no_stack" else app_not_started_stop(t)
         emit(t, "needs_you", **stop)
         if stop["blocks"]:
@@ -18847,7 +19107,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     impact = t.p(REVIEWS["review-impact"]["file"])
     if not impact.exists():
         regression = "- No impact review: work out what the change can reach yourself."
-    elif fresh(t, "review-impact"):
+    elif own_fresh(t, "review-impact"):
         regression = "- Impact review of the current code, whose `regression` list%s this pass covers: %s" % (
             "" if t.kind == "review" else " and `suites`", impact)
     else:
@@ -21619,17 +21879,18 @@ def usable_checks(path, candidates):
     return result
 
 
-def write_merged_confirmation(out, checks):
+def write_merged_confirmation(out, checks, why="Checks merged with a retry for the candidates the first report left out:"):
     """Ends the first report with one JSON block holding every candidate's check, so the saved report reads like a
-    single agent's. The first report's other fields are kept."""
+    single agent's. The first report's other fields are kept. `why` says where the checks came from."""
     text = out.read_text() if out.exists() else ""
     try:
         data = last_json(out) if text else {}
     except FlowError:
         data = {}
     data = dict(data if isinstance(data, dict) else {}, checks=checks)
-    out.write_text(text.rstrip() + "\n\nChecks merged with a retry for the candidates the first report left out:\n\n"
-                   "```json\n%s\n```\n" % json.dumps(data, indent=1))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text((text.rstrip() + "\n\n" if text.strip() else "# Finding confirmation\n\n")
+                   + "%s\n\n```json\n%s\n```\n" % (why, json.dumps(data, indent=1)))
 
 
 def collect_findings(t):
@@ -21673,6 +21934,190 @@ def possible_repeats(candidates):
     return out
 
 
+# Checks made while other reviews of the same run were still going (confirm_early), in the confirmations folder.
+EARLY_CHECKS = "early.json"
+
+
+def candidate_print(f):
+    """One candidate as a review reported it: a check made of it holds only while it reads the same."""
+    return short_hash(json.dumps(f, sort_keys=True).encode())
+
+
+def early_checks(t):
+    """{candidate_print: check} for the candidates already checked against the code as it is now, while the rest of
+    the reviews still ran (confirm_early). Empty once the code is another."""
+    try:
+        data = json.loads((t.p("finding-confirmations") / EARLY_CHECKS).read_text())
+    except (OSError, ValueError):
+        return {}
+    checks = data.get("checks") if isinstance(data, dict) and data.get("diff") == t.diff_hash() else None
+    return checks if isinstance(checks, dict) else {}
+
+
+def confirm_early(t):
+    """Checks the candidates of the reviews that have finished, while the others still run, and keeps each check by
+    its candidate (early_checks), so one slow review holds up only its own candidates: confirmed_findings then
+    checks just what is left. Returns how many it checked. Each call takes every candidate not checked yet in one
+    run, so reviews that finish while a check runs share the next one."""
+    candidates = collect_candidates(t)
+    known = early_checks(t)
+    todo = [f for f in candidates if candidate_print(f) not in known]
+    if not todo:
+        return 0
+    print("Checking what %s found against the code while the other reviews run..."
+          % ", ".join(dict.fromkeys(review_name(f["review"]) for f in todo)))
+    good, out = check_candidates(t, todo, candidates, quiet=True)
+    if out.exists():
+        out.unlink()
+    path = t.p("finding-confirmations") / EARLY_CHECKS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    known = dict(early_checks(t), **{candidate_print(f): good[f["id"]] for f in todo})
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"diff": t.diff_hash(), "checks": known}, indent=1))
+    os.replace(str(tmp), str(path))
+    return len(todo)
+
+
+class EarlyConfirmation:
+    """Confirms a run's candidates as its reviews finish (confirm_early), in a thread beside them: `report(name)` says
+    a review's report is in (run_reviews' on_report), and `finish()` waits for the check under way. A failed early
+    check costs nothing: what it left is checked with the rest at the end, where a failure is reported."""
+
+    def __init__(self, t):
+        self.t, self.due, self.over = t, threading.Event(), False
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
+
+    def report(self, _name=None):
+        self.due.set()
+
+    def loop(self):
+        while True:
+            self.due.wait()
+            if self.over:
+                return
+            self.due.clear()
+            try:
+                confirm_early(self.t)
+            except Exception as e:  # noqa: BLE001 - the final check covers whatever this one left
+                print("note: an early check of the findings did not finish (%s); they are checked with the rest."
+                      % str(e).splitlines()[0][:200])
+
+    def finish(self):
+        self.over = True
+        self.due.set()
+        self.thread.join()
+
+
+def confirmation_body(t, source, candidates):
+    """What a confirmation run is told about the candidates in `source`: where the reports are, whose change it is,
+    and what is already decided or already said."""
+    body = ("Check every candidate in %s against the current code and the review scope. "
+            "The raw reports are %s. Do not edit code or ask the user for decisions. "
+            "Return only the confirmation report described by the skill; flow saves it.%s"
+            % (source, ", ".join(str(t.p(STAGE_SPECS[n]["file"])) for n in dict.fromkeys(f["review"] for f in candidates)),
+               "" if t.kind == "review" else
+               " These are fixes the user made to someone else's PR, their own edits checked like fixes to "
+               "their own change: %s says what they were for, in place of pr-context.md. Give each candidate an "
+               "origin, as the skill says, judged against the snapshot taken before the edits (%s): a problem the "
+               "PR already had is the author's, so it is `pre_existing`."
+               % (t.p("fix-context.md"), t.base()) if t.on_pr() else
+               " These are fixes to the user's own change: %s says what they were for, in place of "
+               "pr-context.md. Give each candidate an origin, as the skill says, judged against the branch's base "
+               "commit %s, not the snapshot taken before the fixes: a problem the branch added before these fixes "
+               "is `introduced`, never `pre_existing`." % (t.p("fix-context.md"), t.pr_base()) if t.kind == "fixes" else
+               " This is the user's own change, built by flow from an approved "
+               "plan: %s states the intent, in place of pr-context.md, and the \"Found, not fixed\" section "
+               "of %s lists problems the implementer saw and left out of scope. Give each candidate an origin, "
+               "as the skill says." % (t.p("plan.md"), t.p("deviations.md"))))
+    if t.p("test-report.md").exists():
+        # Which failing tests show each problem, by id (attach_scenarios reads the ids, as of this check).
+        body += "\n\nThe end-to-end test report: %s." % t.p("test-report.md")
+    # Written here, by the run that reads it, never by a status read (confirmation_inputs).
+    earlier = earlier_decisions(t, candidates)
+    if earlier:
+        body += ("\n\nThe user already decided points on this PR (in earlier review rounds, discussions, answered "
+                 "PR threads, or checks of fixes): %s. Mark a candidate that makes one of those points "
+                 "`already_decided`, as the skill says." % earlier)
+    if full_review_covered(t):
+        body += ("\n\nThe PR's lines from before %s already had a full review, so \"Predates this round\" applies."
+                 % t.since)
+    delta = delta_round(t)
+    if delta:
+        body += ("\n\nThese candidates come from reviews of one review-fix round's fixes, so this is their review "
+                 "scope; a candidate about code the fixes did not change predates it:\n%s"
+                 % delta_scope_line(t, delta))
+    if fix_mode(t):
+        # Fresh reviews of fixes always find one more case; this bar is what lets the loop end.
+        body += ("\n\nThe candidates come from a review of fixes to the user's own change, so the skill's "
+                 "\"Findings about fixes\" section applies: give a `raise_on_fix` to each `valid` candidate that "
+                 "shows one of its three cases. flow lists every other candidate for the user instead of fixing it.")
+    return body
+
+
+def check_candidates(t, todo, candidates, quiet=False):
+    """One confirmation run over `todo`, some or all of the run's `candidates`, with one more run for whatever it
+    left out. Returns ({id: check} for every one of `todo`, the report's path in .pending, for the caller to keep or
+    remove); raises when a candidate has no check even after the retry. `quiet`: beside other agents, so it waits
+    without drawing their progress table over theirs."""
+    t.write_manifest()
+    token = str(uuid.uuid4())
+    source = t.pending / ("confirmation-%s.json" % token)
+    out = t.pending / ("confirmation-%s.md" % token)
+    retry_source = t.pending / ("confirmation-%s-retry.json" % token)
+    retry_out = t.pending / ("confirmation-%s-retry.md" % token)
+    every = t.pending / ("confirmation-%s-all.json" % token)
+    wait = wait_quiet if quiet else wait_all
+    source.write_text(json.dumps(todo))
+    body = confirmation_body(t, source, todo)
+    asked = {f["id"] for f in todo}
+    if len(candidates) > len(todo):
+        # The rest were checked already, or will be once their reviews end: named only so a repeat can point at them.
+        every.write_text(json.dumps([f for f in candidates if f["id"] not in asked]))
+        body += ("\n\nThe same reviews raised other candidates, in %s, which are checked apart from these: check only "
+                 "the ones in %s. A `same_as` may still name one of the others." % (every, source))
+    repeats = [g for g in possible_repeats(candidates) if asked & set(g)]
+    if repeats:
+        body += ("\n\nThese candidates sit close together or share most of their words, so settle each group "
+                 "under \"Folding repeats\" (a group may hold one problem, several, or none): %s."
+                 % "; ".join(", ".join(g) for g in repeats))
+    try:
+        proc, log = claude_exec(t, "confirm-findings", unattended_prompt(t, "confirm-findings", body), out,
+                                reads_only=True)
+        wait([(proc, log)])
+        good = usable_checks(out, todo) if proc.returncode == 0 else {}
+        missing = [f for f in todo if f["id"] not in good]
+        if missing:
+            # An agent sometimes leaves a candidate out or returns no report; one more agent checks just those,
+            # so a slip costs a short retry instead of stopping the run.
+            print("The check did not finish; running it once more..." if not good else
+                  "The check left out %d of %d candidates (%s); checking those again..."
+                  % (len(missing), len(todo), ", ".join(f["id"] for f in missing)))
+            retry_source.write_text(json.dumps(missing))
+            retry_body = body.replace(str(source), str(retry_source), 1) + (
+                "\n\nAn earlier check already covered every other candidate; check only the ones in %s. A "
+                "`same_as` may still name one of the others, in %s." % (retry_source, source))
+            proc, log = claude_exec(t, "confirm-findings-retry",
+                                    unattended_prompt(t, "confirm-findings", retry_body), retry_out,
+                                    reads_only=True)
+            wait([(proc, log)])
+            if proc.returncode == 0:
+                good.update(usable_checks(retry_out, missing))
+            missing = [f for f in todo if f["id"] not in good]
+            if missing:
+                if out.exists():
+                    out.unlink()
+                raise FlowError("finding confirmation failed: it left out %s even after a retry, so no unconfirmed "
+                                "findings will be shown; rerun to try again. See %s"
+                                % (", ".join(f["id"] for f in missing), log))
+            write_merged_confirmation(out, [good[f["id"]] for f in todo])
+        return good, out
+    finally:
+        for path in (source, retry_source, retry_out, every):
+            if path.exists():
+                path.unlink()
+
+
 def confirmed_findings(t):
     candidates = collect_candidates(t)
     if not candidates:
@@ -21681,96 +22126,27 @@ def confirmed_findings(t):
     key = cache.stem
     checked_now = not cache.exists()
     if checked_now:
-        print("Checking review candidates against the code before presenting findings...")
-        t.write_manifest()
-        token = str(uuid.uuid4())
-        source = t.pending / ("confirmation-%s.json" % token)
-        out = t.pending / ("confirmation-%s.md" % token)
-        source.write_text(json.dumps(candidates))
-        body = ("Check every candidate in %s against the current code and the review scope. "
-                "The raw reports are %s. Do not edit code or ask the user for decisions. "
-                "Return only the confirmation report described by the skill; flow saves it.%s"
-                % (source, ", ".join(str(t.p(f)) for f in report_files(t)),
-                   "" if t.kind == "review" else
-                   " These are fixes the user made to someone else's PR, their own edits checked like fixes to "
-                   "their own change: %s says what they were for, in place of pr-context.md. Give each candidate an "
-                   "origin, as the skill says, judged against the snapshot taken before the edits (%s): a problem the "
-                   "PR already had is the author's, so it is `pre_existing`."
-                   % (t.p("fix-context.md"), t.base()) if t.on_pr() else
-                   " These are fixes to the user's own change: %s says what they were for, in place of "
-                   "pr-context.md. Give each candidate an origin, as the skill says, judged against the branch's base "
-                   "commit %s, not the snapshot taken before the fixes: a problem the branch added before these fixes "
-                   "is `introduced`, never `pre_existing`." % (t.p("fix-context.md"), t.pr_base()) if t.kind == "fixes" else
-                   " This is the user's own change, built by flow from an approved "
-                   "plan: %s states the intent, in place of pr-context.md, and the \"Found, not fixed\" section "
-                   "of %s lists problems the implementer saw and left out of scope. Give each candidate an origin, "
-                   "as the skill says." % (t.p("plan.md"), t.p("deviations.md"))))
-        if t.p("test-report.md").exists():
-            # Which failing tests show each problem, by id (attach_scenarios reads the ids, as of this check).
-            body += "\n\nThe end-to-end test report: %s." % t.p("test-report.md")
-        # Written here, by the run that reads it, never by a status read (confirmation_inputs).
-        earlier = earlier_decisions(t, candidates)
-        if earlier:
-            body += ("\n\nThe user already decided points on this PR (in earlier review rounds, discussions, answered "
-                     "PR threads, or checks of fixes): %s. Mark a candidate that makes one of those points "
-                     "`already_decided`, as the skill says." % earlier)
-        if full_review_covered(t):
-            body += ("\n\nThe PR's lines from before %s already had a full review, so \"Predates this round\" applies."
-                     % t.since)
-        delta = delta_round(t)
-        if delta:
-            body += ("\n\nThese candidates come from reviews of one review-fix round's fixes, so this is their review "
-                     "scope; a candidate about code the fixes did not change predates it:\n%s"
-                     % delta_scope_line(t, delta))
-        if fix_mode(t):
-            # Fresh reviews of fixes always find one more case; this bar is what lets the loop end.
-            body += ("\n\nThe candidates come from a review of fixes to the user's own change, so the skill's "
-                     "\"Findings about fixes\" section applies: give a `raise_on_fix` to each `valid` candidate that "
-                     "shows one of its three cases. flow lists every other candidate for the user instead of fixing it.")
-        repeats = possible_repeats(candidates)
-        if repeats:
-            body += ("\n\nThese candidates sit close together or share most of their words, so settle each group "
-                     "under \"Folding repeats\" (a group may hold one problem, several, or none): %s."
-                     % "; ".join(", ".join(g) for g in repeats))
-        retry_source = t.pending / ("confirmation-%s-retry.json" % token)
-        retry_out = t.pending / ("confirmation-%s-retry.md" % token)
+        # What was checked while the other reviews still ran (confirm_early) stands; only the rest is checked now.
+        early = early_checks(t)
+        good = {f["id"]: early[candidate_print(f)] for f in candidates if candidate_print(f) in early}
+        todo = [f for f in candidates if f["id"] not in good]
+        out = t.pending / ("confirmation-%s.md" % uuid.uuid4())
         try:
-            proc, log = claude_exec(t, "confirm-findings", unattended_prompt(t, "confirm-findings", body), out,
-                                    reads_only=True)
-            wait_all([(proc, log)])
-            good = usable_checks(out, candidates) if proc.returncode == 0 else {}
-            missing = [f for f in candidates if f["id"] not in good]
-            if missing:
-                # An agent sometimes leaves a candidate out or returns no report; one more agent checks just those,
-                # so a slip costs a short retry instead of stopping the run.
-                print("The check did not finish; running it once more..." if not good else
-                      "The check left out %d of %d candidates (%s); checking those again..."
-                      % (len(missing), len(candidates), ", ".join(f["id"] for f in missing)))
-                retry_source.write_text(json.dumps(missing))
-                retry_body = body.replace(str(source), str(retry_source), 1) + (
-                    "\n\nAn earlier check already covered every other candidate; check only the ones in %s. A "
-                    "`same_as` may still name one of the others, in %s." % (retry_source, source))
-                proc, log = claude_exec(t, "confirm-findings-retry",
-                                        unattended_prompt(t, "confirm-findings", retry_body), retry_out,
-                                        reads_only=True)
-                wait_all([(proc, log)])
-                if proc.returncode == 0:
-                    good.update(usable_checks(retry_out, missing))
-                missing = [f for f in candidates if f["id"] not in good]
-                if missing:
-                    raise FlowError("finding confirmation failed: it left out %s even after a retry, so no unconfirmed "
-                                    "findings will be shown; rerun to try again. See %s"
-                                    % (", ".join(f["id"] for f in missing), log))
-                write_merged_confirmation(out, [good[f["id"]] for f in candidates])
+            if todo:
+                print("Checking review candidates against the code before presenting findings...")
+                checked, out = check_candidates(t, todo, candidates)
+                good.update(checked)
+            if len(todo) < len(candidates):
+                write_merged_confirmation(out, [good[f["id"]] for f in candidates],
+                                          "Checks made as each review finished, in one list:")
             t.diff_hash(fresh=True)
             if confirmation_key(t, candidates) != key:
                 raise FlowError("code or reports changed during confirmation; rerun to check the current candidates")
             cache.parent.mkdir(parents=True, exist_ok=True)
             os.replace(str(out), str(cache))
         finally:
-            for path in (source, out, retry_source, retry_out):
-                if path.exists():
-                    path.unlink()
+            if out.exists():
+                out.unlink()
     checks = confirmation_checks(cache, candidates)
     shown = [dict(f, confirmation_verdict=checks[f["id"]]["verdict"], confirmation_evidence=checks[f["id"]]["evidence"],
                   confirmation_kind=checks[f["id"]].get("kind"), confirmation_origin=checks[f["id"]].get("origin"),
@@ -23064,7 +23440,52 @@ def checkout_at(top, target, commit):
     return sha
 
 
+def doc_after_test(t):
+    """What a test pass that ran by itself owes the walkthrough (run_their_code): only what is written from its
+    results. The Feel part comes from the report's timings and states, and walkthrough.json links the pass; every
+    other part stays as written. A card with no walkthrough for this code gets none here."""
+    outline, folder = doc_paths(t)
+    if not outline.exists() or not folder.is_dir():
+        return
+    with step(t, WALKTHROUGH, "writeup"):
+        DocBuilder(t).feel()
+        assemble_doc(t)
+
+
+def run_their_code(t, args):
+    """Run their code on a card already reviewed: what was left out for lack of permission, and nothing else. The
+    approval is recorded at once; a review or round running on the card that has not yet got to its end-to-end pass
+    runs it there (allow_code), and otherwise this runs the pass now on the code as reviewed, then updates what is
+    written from test results (doc_after_test). The reviews are never run again here: where they are of older code,
+    this says so and leaves starting them to the person."""
+    runner = allow_code(t)
+    print("Flow runs this PR's code from now on, as you allowed: the test pass, and the slot its app runs in.")
+    if runner:
+        print("The %s running on this card tries it end to end when it gets there; nothing else is started."
+              % ("follow-up round" if runner.get("command") == "followup" else "review"))
+        return 0
+    start_progress(t, "run-code")
+    t._diff_hash = None
+    run_test(t, narrow=True)
+    doc_after_test(t)
+    behind = [n for n in report_stages(t) if not fresh(t, n)]
+    if behind:
+        notify("The reviews on this card are of older code (%s). Nothing was reviewed again; `flow review` does "
+               "that when you want it." % ", ".join(review_name(n) for n in behind), t, "notice", code="reviews_behind")
+    show_findings(t)
+    keep_record(t)
+    same_as_later(t)
+    end_progress("done")
+    return 0
+
+
 def cmd_review(_t, args):
+    if getattr(args, "run_code", False) and not (args.target or args.since or args.only or args.force or args.full
+                                                 or args.light or args.blind or getattr(args, "at", None)):
+        # Allowing the code on a card already reviewed is not a review (run_their_code).
+        card = Task(kind="review")
+        if card.state and (card.state.get("review") or {}).get("head") and card.state["review"].get("pr"):
+            return run_their_code(card, args)
     top = sh(["git", "rev-parse", "--show-toplevel"]).strip()
     for since in dict.fromkeys([None, args.since]):
         try:
@@ -23167,8 +23588,7 @@ def cmd_review(_t, args):
         # Queued before the reviews run: the progress strip waits for this pass before the walkthrough step
         # (flowprogress Snap.waiting), so the moment between the last review ending and the pass starting can't
         # tick "Try it end to end" done.
-        t.stage("test")["queued_at"] = now()
-        t.save()
+        queue_pass(t)
     # The Before pass sees what the PR alters on the app as it was, beside the reviews, before the PR's code is started
     # for the test pass, which waits for it (finish_before): never two apps of a card at once.
     before = start_before(t) if tests_now else None
@@ -23185,6 +23605,10 @@ def cmd_review(_t, args):
         raise
     finally:
         join_before(before)
+        if not t.since:
+            # What a follow-up round starting from this commit keeps current (lanes_reviewed).
+            note_current(t)
+            t.save()
         summary = show_findings(t)
     if doc:
         # The write-up: only the walkthrough is held now, so a test pass or a go ahead runs beside it.
@@ -26991,7 +27415,7 @@ def review_status(t, out, locks):
         stops.append(no_stack_stop(t))
     if app_not_started_now(t):
         stops.append(app_not_started_stop(t))
-    if (t.state["stages"].get("test") or {}).get("skipped_code") == trust_lib().SKIPPED and not code_trust(t)["allowed"]:
+    if code_withheld(t):
         stops.append(untrusted_stop(t))
     if added_failed_stop(t):
         stops.append(added_failed_stop(t))
@@ -28259,6 +28683,16 @@ def progress_lib():
     return flowprogress
 
 
+# Task folders whose review stages the running command's progress shows as its own (progress_beside).
+PROGRESS_BESIDE = []
+
+
+def progress_beside(task):
+    """The running command's progress also reads `task`'s review stages: a follow-up round's reviews of the new
+    commits run in a task of their own, and the card shows each of them under the round's review step."""
+    PROGRESS_BESIDE.append(task.dir)
+
+
 def start_progress(t, command):
     """Keeps `t`'s progress.json and its progress events current while `command` runs (when it is a long one)."""
     global PROGRESS
@@ -28302,7 +28736,15 @@ def start_progress(t, command):
             return {}
 
     def stages():
-        return saved().get("stages") or {}
+        found = dict(saved().get("stages") or {})
+        for folder in PROGRESS_BESIDE:
+            # A follow-up round's reviews run in a task of their own: its review stages are this command's.
+            try:
+                theirs = json.loads((folder / "state.json").read_text()).get("stages") or {}
+            except (OSError, ValueError):
+                continue
+            found.update({n: v for n, v in theirs.items() if n in STAGE_SPECS})
+        return found
 
     def lanes():
         # The lanes this change's reviews run (report_stages): state.json keeps every lane's stage, the ones that are
@@ -28344,6 +28786,42 @@ def progress_to(command, phase):
         PROGRESS.progress.reach(phase)
     except Exception:  # noqa: BLE001 - progress never fails the command
         pass
+
+
+def progress_skip(phase, why):
+    """The running command does not do its step `phase`, and why in plain words: its progress says so (flowprogress
+    Progress.skip), so the card shows the step as skipped with its reason, never as running or done. Never fails the
+    command."""
+    if PROGRESS is None:
+        return
+    try:
+        PROGRESS.progress.skip(phase, why)
+    except Exception:  # noqa: BLE001 - progress never fails the command
+        pass
+
+
+class RoundSteps:
+    """A follow-up round's steps on the card (lib/flowprogress.py STEPS["followup"]), moved by what the round has
+    finished: the step shown is the earliest whose work is not over. Parts of a round run side by side (its reviews
+    beside the check of your comments, the walkthrough's check beside the test pass), so this is what keeps the card
+    on work that is running: never on a step that is over, and never on one the round skipped. `done` and `skip` are
+    called from the round's own threads as each piece of work ends."""
+
+    def __init__(self):
+        self.lock, self.over = threading.Lock(), set()
+        self.phases = [s[0] for s in progress_lib().steps_for("followup")]
+
+    def done(self, phase):
+        with self.lock:
+            self.over.add(phase)
+            now_at = next((p for p in self.phases if p not in self.over), None)
+            if now_at:
+                progress_to("followup", now_at)
+
+    def skip(self, phase, why):
+        """The round does not do this step, and why, in a sentence a person reads on the card."""
+        progress_skip(phase, why)
+        self.done(phase)
 
 
 def progress_command(args):

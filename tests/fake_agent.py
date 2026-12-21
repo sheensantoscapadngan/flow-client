@@ -516,6 +516,15 @@ def fake_gh():
             sys.exit(1)
         print(json.dumps({"author": os.environ.get("FAKE_PR_AUTHOR", "teammate"), "association": association}))
         sys.exit(0)
+    if args[0] == "api" and any(re.search(r"^orgs/[^/]+/members/[^/]+$", a) for a in args):
+        # Whether a login is a member of the organisation, private members too: only the ones FAKE_ORG_MEMBERS names
+        # (comma-separated), as GitHub answers 404 for everyone else.
+        login = next(a for a in args if a.startswith("orgs/")).rsplit("/", 1)[1]
+        open(os.path.join(C, "gh-org-members"), "a").write(login + "\n")
+        if login in os.environ.get("FAKE_ORG_MEMBERS", "").split(","):
+            sys.exit(0)
+        print("gh: Not Found (HTTP 404)", file=sys.stderr)
+        sys.exit(1)
     if args[:2] == ["pr", "create"]:
         print("https://github.com/acme/app/pull/42")
         sys.exit(0)

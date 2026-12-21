@@ -605,7 +605,7 @@ function RunTheirCode({ why, busy, onRun }: { why: string; busy: boolean; onRun:
     <div className="mb-4 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border border-border bg-surface-2 px-4 py-3" data-testid="run-code" data-intent-region="">
       <span className="min-w-0 flex-1 basis-[260px] text-[13px]">
         <span data-testid="run-code-why">{why}</span>{' '}
-        <span className="text-muted">Flow reviewed it from the code alone. Running their code starts their app and tests it, now and after each of their pushes.</span>
+        <span className="text-muted">Flow reviews it from the code alone. Running their code starts their app and tests it, now and after each of their pushes.</span>
       </span>
       <Button variant="outline" size="sm" className="flex-none" loading={busy} onClick={onRun} data-testid="run-code-button" data-intent="start.run-code">Run their code</Button>
     </div>

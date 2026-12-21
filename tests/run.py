@@ -7219,6 +7219,270 @@ def browser_test():
             e.flow("home", "stop")
 
 
+def round_env(name, **env):
+    """A review card on a teammate's PR with one comment posted, ready for follow-up rounds: `push` adds a commit by
+    the author to the files given."""
+    e = Env(name)
+    e.env.update(FAKE_PR_BRANCH="feature", **env)
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("".join("%d\n" % i for i in range(1, 11)))
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "a").write("two\n")
+    e.commit("change")
+    return e
+
+
+def round_posted(e):
+    """One comment of yours on the PR, as posting leaves it, so a round has a point to follow up."""
+    path = os.path.join(e.work, "review-feature", "state.json")
+    st = json.load(open(path))
+    st["review"].setdefault("posted_comments", []).append("SEC-9|calc.js|3")
+    json.dump(st, open(path, "w"))
+    threads = e.count + "/threads.json"
+    json.dump([{"id": "T9", "isResolved": False, "isOutdated": False, "path": "calc.js", "line": 4, "originalLine": 3,
+                "comments": {"nodes": [{"databaseId": 1, "author": {"login": "reviewer"}, "body": "Check the total.",
+                                        "url": "https://github.com/acme/app/pull/7#discussion_r9", "createdAt": "t",
+                                        "diffHunk": ""}]}}], open(threads, "w"))
+    e.env["FAKE_THREADS"] = threads
+
+
+def round_push(e, *files):
+    for f in files:
+        os.makedirs(os.path.dirname(os.path.join(e.repo, f)) or e.repo, exist_ok=True)
+        open(os.path.join(e.repo, f), "a").write("more for %s\n" % f)
+    e.git("add", ".")
+    e.commit("author pushes " + ", ".join(files))
+
+
+def round_task(e, n):
+    """The state of the task that holds round n's reviews of the new commits."""
+    return json.load(open(os.path.join(e.state("review-feature")["review"]["followup"]["rounds"][n - 1]["review_dir"],
+                                       "state.json")))
+
+
+def round_progress(e, since=0, command="followup"):
+    return [x for x in events(e, "review-feature")[since:] if x["type"] == "progress" and x["command"] == command]
+
+
+ROUND_STEPS = ["Check your comments", "Review the new commits", "Confirm findings", "Update the walkthrough",
+               "Try it end to end", "Check the walkthrough"]
+ROUND_COUNTS = ("simplicity-gate", "review-bugs", "review-security", "review-impact", "confirm-findings", "doc-outline",
+                "doc-chapter", "test")
+
+
+def round_owes_test():
+    print("== follow-up round: the card's reviews stay current for the commits a round reviewed, and its steps name the work")
+    e = round_env("round-owes")
+    e.flow("review", "--yes", "--no-triage")
+    round_posted(e)
+    check(e.n("review-bugs") == 1 and e.n("test") == 1, "the first review runs every review and the test pass")
+    round_push(e, "calc.js")
+    seen = len(events(e, "review-feature"))
+    out = e.flow("followup")
+    head = e.git("rev-parse", "HEAD")
+    st = e.state("review-feature")
+    lanes = [n for n in st["selected"]]
+    covered = {n: (st["stages"][n].get("covered") or {}) for n in lanes}
+    check("Round 1: 1 new commit" in out and e.n("review-bugs") == 2 and e.n("test") == 2,
+          "a round reviews the new commits once and tries them end to end (%r)" % out[-300:])
+    check(lanes and all(c.get("head") == head and c.get("round") == 1 for c in covered.values())
+          and st["review"]["followup"]["rounds"][0]["covered"] == lanes
+          and st["review"]["current"] == {"head": head, "lanes": lanes},
+          "each review lane that was current before the round is current for the round's head after it (%r)"
+          % {n: c.get("head") for n, c in covered.items()})
+    prog = round_progress(e, seen)
+    walked = [x["label"] for i, x in enumerate(prog) if i == 0 or x["label"] != prog[i - 1]["label"]]
+    check(prog and prog[0]["steps"] == ROUND_STEPS and prog[0]["label"] == "Check your comments"
+          and walked == sorted(set(walked), key=ROUND_STEPS.index) and "Try it end to end" in walked
+          and prog[-1]["state"] == "done" and prog[-1]["skipped"] == [],
+          "the round's steps name its work in order, and none is skipped when all of it ran (%r)" % walked)
+    check(any(x["label"] == "Review the new commits" and x.get("detail") for x in prog),
+          "the review step lists the round's own reviews (%r)"
+          % [x.get("detail") for x in prog if x["label"] == "Review the new commits"][:1])
+    before = {k: e.n(k) for k in ROUND_COUNTS}
+    out = e.flow("review", "--yes", "--no-triage")
+    check({k: e.n(k) for k in ROUND_COUNTS} == before,
+          "a review of the same head after the round redoes none of it: no review, no check of findings, no "
+          "walkthrough part, no test pass (%r)" % {k: e.n(k) - v for k, v in before.items() if e.n(k) != v})
+
+    # Which lenses a round runs follows what its commits touch.
+    def lenses(n):
+        stages = round_task(e, n)["stages"]
+        return {name for name, x in stages.items() if x.get("status") == "done" and not x.get("skipped")
+                and (name.startswith("review-") or name == "gate")}
+
+    def left_out(n):
+        stages = round_task(e, n)["stages"]
+        return {name: x["skipped"] for name, x in stages.items() if x.get("skipped")}
+    round_push(e, "docs/guide.md")
+    seen = len(events(e, "review-feature"))
+    e.flow("followup", "--no-test")
+    ran, skipped = lenses(2), left_out(2)
+    check({"review-bugs", "review-impact", "review-usability", "review-writing"} <= ran
+          and not {"gate", "review-conventions", "review-maintainability", "review-security", "review-robustness"} & ran
+          and skipped.get("gate") == "the change touches no code"
+          and skipped.get("review-security") == "the change touches no code the product runs",
+          "a round whose commits touch only docs runs the lenses that read docs, and says why each other one is not "
+          "relevant (%r, %r)" % (sorted(ran), skipped))
+    prog = round_progress(e, seen)
+    check(prog[-1]["skipped"] == [{"step": 5, "why": "This round was started without its end-to-end pass."}]
+          and not any(x["label"] == "Try it end to end" for x in prog),
+          "a round started without its end-to-end pass shows that step skipped, with why, and is never on it (%r)"
+          % prog[-1]["skipped"])
+    st = e.state("review-feature")
+    check(all((st["stages"][n].get("covered") or {}).get("round") == 2 for n in lanes),
+          "a lens a round found not relevant to its commits is current for them too")
+    round_push(e, "tests/calc.test.js")
+    e.flow("followup", "--no-test")
+    ran, skipped = lenses(3), left_out(3)
+    check({"gate", "review-bugs", "review-conventions", "review-maintainability", "review-impact"} <= ran
+          and not {"review-security", "review-robustness", "review-usability"} & ran
+          and skipped.get("review-usability") == "the change touches only tests",
+          "a round whose commits touch only tests runs the lenses that read code, not the ones about the product "
+          "(%r, %r)" % (sorted(ran), skipped))
+    round_push(e, "calc.js")
+    e.flow("followup", "--no-test")
+    ran = lenses(4)
+    check({"gate", "review-bugs", "review-conventions", "review-maintainability", "review-impact", "review-security",
+           "review-robustness", "review-usability"} <= ran,
+          "a round whose commits touch the product's code runs every lens about code (%r)" % sorted(ran))
+    e2 = Env("round-full-docs")
+    e2.env["FAKE_PR_BRANCH"] = "feature"
+    e2.git("init", "-q", "-b", "main")
+    open(e2.repo + "/calc.js", "w").write("one\n")
+    e2.git("add", ".")
+    e2.commit("init")
+    e2.git("checkout", "-qb", "feature")
+    os.makedirs(e2.repo + "/docs")
+    open(e2.repo + "/docs/guide.md", "w").write("A guide.\n")
+    e2.git("add", ".")
+    e2.commit("guide")
+    out = e2.flow("review", "--yes", "--no-triage", "--no-test", "--no-doc")
+    check(e2.n("simplicity-gate") == 1 and e2.n("review-security") == 1 and e2.n("review-maintainability") == 1,
+          "a review of a whole change still runs every lens: only a round goes by what its commits touch (%r)" % out[-300:])
+
+
+def round_code_test():
+    print("== follow-up round: whose code it runs is asked as it starts, and Run their code is honoured by the round")
+    outsider = {"FAKE_PR_ASSOCIATION": "CONTRIBUTOR", "FAKE_PR_AUTHOR": "outsider"}
+    why = "outsider isn't a member of this repository, so Flow hasn't run their code."
+    stops = lambda d: [s for s in d["needs_you"] if s["code"] == "untrusted_author"]
+    status = lambda e: json.loads(e.flow("status", "--json"))
+
+    def wait(what, secs=60):
+        end = time.time() + secs
+        while time.time() < end:
+            if what():
+                return True
+            time.sleep(0.2)
+        return False
+
+    # The first review saw a member; by the round, GitHub says otherwise.
+    e = round_env("round-code")
+    e.flow("review", "--yes", "--no-triage")
+    round_posted(e)
+    check(e.n("test") == 1 and not stops(status(e)), "a member's PR is tested by its first review")
+    round_push(e, "calc.js")
+    go = e.count + "/go"
+    seen = len(events(e, "review-feature"))
+    p = subprocess.Popen([FLOW, "followup"], cwd=e.repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         env=dict(e.env, FAKE_SLOW="review-security", FAKE_SLOW_UNTIL=go, FAKE_SLOW_SECS="120", **outsider))
+    try:
+        told = wait(lambda: any(x["type"] == "needs_you" and x.get("code") == "untrusted_author"
+                                for x in events(e, "review-feature")[seen:]))
+        early = [x["type"] for x in events(e, "review-feature")[seen:]]
+        d = status(e)
+        check(told and stops(d) and stops(d)[0]["title"] == why and stops(d)[0]["action"] == "run-code"
+              and e.n("test") == 1 and d["run_code"]["authors"] == ["outsider"],
+              "the round says as it starts that it won't run this author's code, with Run their code, judged by who "
+              "wrote the PR now (%r)" % (stops(d) or early[:8]))
+        check(wait(lambda: e.n("followup-assess") == 1 and e.n("confirm-findings") >= 2),
+              "the findings of the reviews that are in are checked while a slow review still runs (%d checks)"
+              % e.n("confirm-findings"))
+        reviews = e.n("review-bugs")
+        t0 = time.time()
+        out = e.flow("review", "--run-code", "--yes", "--no-triage", env=outsider)
+        check("as you allowed" in out and "follow-up round running on this card tries it end to end" in out
+              and time.time() - t0 < 20 and e.n("test") == 1 and e.n("review-bugs") == reviews and p.poll() is None,
+              "Run their code given while the round runs is recorded at once and starts nothing of its own (%r)" % out[-300:])
+        check(not stops(status(e)), "and the card stops asking")
+    finally:
+        open(go, "w").write("go")
+        out, _ = p.communicate(timeout=FLOW_TIMEOUT_S)
+    d = status(e)
+    prog = round_progress(e, seen)
+    check(p.returncode == 0 and e.n("test") == 2 and e.n("review-bugs") == reviews and not stops(d)
+          and d["test"]["skipped_code"] is None and prog[-1]["skipped"] == [] and prog[-1]["state"] == "done"
+          and any(x["label"] == "Try it end to end" for x in prog),
+          "the same round runs the end-to-end pass, with no second review behind it (%r)" % out[-300:])
+    check(not [x for x in events(e, "review-feature")[seen:] if x["type"] == "progress" and x["command"] == "review"],
+          "and no review ran because of it")
+
+    # Not allowed: the round's pass is skipped, the card says so, and Run their code afterwards does only that.
+    e = round_env("round-skipped", **outsider)
+    e.flow("review", "--yes", "--no-triage")
+    round_posted(e)
+    round_push(e, "calc.js")
+    seen = len(events(e, "review-feature"))
+    out = e.flow("followup")
+    d = status(e)
+    prog = round_progress(e, seen)
+    check(e.n("test") == 0 and stops(d) and prog[-1]["skipped"] == [{"step": 5, "why": why}]
+          and prog[-1]["state"] == "done" and prog[-1]["label"] == "Check the walkthrough",
+          "a round that may not run the code shows its end-to-end step skipped with the reason, and ends on the "
+          "walkthrough's check under its own name (%r, %r)" % (prog[-1]["skipped"], prog[-1]["label"]))
+    told = [x for x in events(e, "review-feature")[seen:] if x["type"] == "needs_you" and x.get("code") == "untrusted_author"]
+    first_review = next((i for i, x in enumerate(events(e, "review-feature")[seen:])
+                         if x["type"] == "stage" and x.get("status") == "done"), None)
+    check(len(told) == 1 and "NOT RUN yet" in out
+          and events(e, "review-feature")[seen:].index(told[0]) < (first_review if first_review is not None else 10 ** 9),
+          "it says so once, as the round starts, before any of its work is done (%d)" % len(told))
+    before = {k: e.n(k) for k in ROUND_COUNTS}
+    seen = len(events(e, "review-feature"))
+    out = e.flow("review", "--run-code", "--yes", "--no-triage")
+    d = status(e)
+    after = {k: e.n(k) for k in ROUND_COUNTS}
+    check(after == dict(before, test=1) and "as you allowed" in out and not stops(d) and d["run_code"]["by"] == "you"
+          and d["test"]["skipped_code"] is None,
+          "Run their code after a round records the approval and runs the end-to-end pass alone: no review, no check "
+          "of findings, no walkthrough part written again (%r)" % {k: after[k] - before[k] for k in after if after[k] != before[k]})
+    prog = round_progress(e, seen, "run-code")
+    check(prog and prog[0]["steps"] == ["Try it end to end"] and prog[-1]["state"] == "done"
+          and not round_progress(e, seen, "review"),
+          "and its progress is that one step (%r)" % [(x["label"], x["state"]) for x in prog][-2:])
+    check(json.load(open(os.path.join(e.work, "review-feature", "walkthrough.json"))).get("tests"),
+          "the walkthrough links the pass that ran")
+    before = {k: e.n(k) for k in ROUND_COUNTS}
+    e.flow("review", "--yes", "--no-triage")
+    check({k: e.n(k) for k in ROUND_COUNTS} == before, "and a review after that still has nothing to redo (%r)"
+          % {k: e.n(k) - v for k, v in before.items() if e.n(k) != v})
+    st = e.state("review-feature")
+    st["stages"]["review-security"]["status"] = "failed"
+    json.dump(st, open(os.path.join(e.work, "review-feature", "state.json"), "w"))
+    out = e.flow("review", "--run-code", "--yes", "--no-triage")
+    check("are of older code" in out and "Nothing was reviewed again" in out and e.n("review-security") == before["review-security"],
+          "where a review is owed, Run their code says so and leaves starting it to you (%r)" % out[-300:])
+
+    # A member GitHub does not list on the PR.
+    e = round_env("round-private-member", FAKE_PR_ASSOCIATION="CONTRIBUTOR", FAKE_PR_AUTHOR="quiet-member",
+                  FAKE_ORG_MEMBERS="quiet-member")
+    e.flow("review", "--yes", "--no-triage", "--no-doc")
+    d = status(e)
+    check(e.n("test") == 1 and d["run_code"]["allowed"] and d["run_code"]["by"] == "member" and not stops(d)
+          and "quiet-member" in open(e.count + "/gh-org-members").read(),
+          "an author GitHub does not list as a member on the PR is looked up in the organisation, and a member's "
+          "code runs (%r)" % d["run_code"])
+    e = round_env("round-unknown-member", FAKE_PR_ASSOCIATION="", FAKE_PR_AUTHOR="quiet-member",
+                  FAKE_ORG_MEMBERS="quiet-member")
+    e.flow("review", "--yes", "--no-triage", "--no-doc")
+    d = status(e)
+    check(e.n("test") == 1 and d["run_code"]["allowed"],
+          "and so is one whose PR could not be read for it (%r)" % d["run_code"])
+
+
 def run_code_test():
     print("== someone else's PR: Flow runs its code only for the repository's members, or once you allow it")
 
@@ -15887,7 +16151,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, round_owes_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])

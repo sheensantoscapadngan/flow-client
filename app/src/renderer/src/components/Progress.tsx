@@ -8,9 +8,9 @@
 // long it has been quiet, amber, with Stop; far past its usual time (the engine's `late`), a line says so beside the
 // Next panel's Stop, and nothing stops it by itself; stopped, it says so, with Retry. Before a run shows, StartingLine says the
 // click's own words ("Starting the build…").
-import { Check, ChevronRight, LoaderCircle } from 'lucide-react'
+import { Check, ChevronRight, LoaderCircle, Minus } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { active, activityLine, clock, countWords, duration, fraction, insideList, insideWords, lateLine, latestAction, progressLine, recentActions, stallLine, stepList, tellsActivity, timing, whenWords, type Working } from '../../../shared/progress'
+import { active, activityLine, clock, countWords, duration, fraction, insideList, insideWords, lateLine, latestAction, progressLine, recentActions, stallLine, stepList, tellsActivity, timing, whenWords, type StepState, type Working } from '../../../shared/progress'
 import { startingPhase, startingWords } from '../../../shared/starting'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -96,11 +96,14 @@ export function ProgressLine({ w, onStop, onRetry, className, named = true }: {
                 <li key={i} className="flex flex-col" data-testid="progress-step" data-state={s.state}>
                   <div className="flex min-h-6 items-center gap-2 text-[12px]">
                     <StepMark state={s.state} tone={w.state} />
-                    <span className={cn('min-w-0 flex-1 truncate', s.state === 'next' && 'text-muted')}>
+                    <span className={cn('min-w-0 flex-1 truncate', (s.state === 'next' || s.state === 'skipped') && 'text-muted')}>
                       {s.label}{current && w.count && !summary ? ` (${countWords(w.count)})` : ''}
                     </span>
                     {took != null && <span className="flex-none text-muted tabular-nums">{duration(took)}{current ? ' so far' : ''}</span>}
+                    {s.state === 'skipped' && <span className="flex-none text-muted">Skipped</span>}
                   </div>
+                  {/* Why it was skipped, in words on the card (never only on hover). */}
+                  {s.why && <p className="m-0 mb-0.5 ml-[22px] text-[12px] text-muted" data-testid="progress-skipped-why">{s.why}</p>}
                   {summary && <p className="m-0 mb-0.5 ml-[22px] text-[12px] text-muted" data-testid="progress-inside">{summary}</p>}
                   {inside.length > 0 && (
                     <ul className="m-0 mb-1 ml-[22px] flex list-none flex-col p-0" data-testid="progress-inside-list">
@@ -223,7 +226,8 @@ export function StartingLine({ start, onRetry, onDismiss, className }: {
   )
 }
 
-function StepMark({ state, tone }: { state: 'done' | 'current' | 'next'; tone: Working['state'] }) {
+function StepMark({ state, tone }: { state: StepState; tone: Working['state'] }) {
+  if (state === 'skipped') return <span className="flex size-3.5 flex-none items-center justify-center rounded-full border border-border-strong text-muted [&_svg]:size-2.5" aria-label="Skipped"><Minus strokeWidth={3} /></span>
   if (state === 'done') return <span className="flex size-3.5 flex-none items-center justify-center rounded-full bg-ready text-bg [&_svg]:size-2.5" aria-label="Done"><Check strokeWidth={3} /></span>
   if (state === 'current')
     return <span className={cn('size-3.5 flex-none rounded-full border-2', tone === 'stalled' ? 'border-needs' : tone === 'stopped' ? 'border-failed' : 'border-running')} aria-label="Now" />

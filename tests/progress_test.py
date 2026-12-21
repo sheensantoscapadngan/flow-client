@@ -1071,11 +1071,47 @@ def entries_test():
     check(not (d / fp.entry_file(999992)).exists(), "a gone command's file is pruned after a day")
 
 
+def skipped_step_test():
+    print("== a step the command does not do is skipped with its reason, never running or done; no guess at what is left")
+    history()
+    events = []
+    p = fp.Progress("followup", fp.STEPS["followup"], emit=events.append, repo="acme/app", clock=Clock())
+    labels = ["Check your comments", "Review the new commits", "Confirm findings", "Update the walkthrough",
+              "Try it end to end", "Check the walkthrough"]
+    check(events[0]["steps"] == labels and events[0]["skipped"] == [] and events[0]["later_known"] is False,
+          "a follow-up round's steps name its work, and with no earlier round the time of the ones ahead is not known")
+    why = "tester isn't a member of this repository, so Flow hasn't run their code."
+    p.reach("doc")
+    before = len(events)
+    p.skip("test", why)
+    p.skip("test", why)
+    check(len(events) == before + 1 and events[-1]["skipped"] == [{"step": 5, "why": why}] and events[-1]["step"] == 4,
+          "skipping a step says so once, with why, and leaves the step that runs where it is")
+    check(events[-1]["later_s"] == p.estimates[5], "what is left no longer counts the skipped step")
+    p.reach("test")
+    check(events[-1]["step"] == 4, "the command never moves onto a step it skipped")
+    p.reach("doc-check")
+    check(events[-1]["step"] == 6 and events[-1]["label"] == "Check the walkthrough"
+          and events[-1]["skipped"] == [{"step": 5, "why": why}],
+          "it moves past it to the next step, and the skip stays said")
+    p.skip("nowhere", "no such step")
+    p.end("done")
+    check(events[-1]["state"] == "done" and len(events[-1]["skipped"]) == 1, "a phase it does not have skips nothing")
+    history(*[{"command": "followup", "phase": s[0], "repo": "acme/app", "s": 60} for s in fp.STEPS["followup"]])
+    p = fp.Progress("followup", fp.STEPS["followup"], repo="acme/app", clock=Clock())
+    check(p.event()["later_known"] is True and p.event()["estimate_known"] is True,
+          "once every step ahead has run before, what is left is known")
+    p.end("stopped")
+    history()
+    check([s[1] for s in fp.STEPS["run-code"]] == ["Try it end to end"],
+          "Run their code on a card already reviewed is the end-to-end pass alone")
+
+
 try:
     for suite in (entries_test, estimate_test, progress_test, judge_test, zone_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test, round_test,
                   activity_test, stall_test, detail_activity_test, newest_action_test, lanes_detail_test,
                   resumed_run_test, command_steps_test, light_read_test, latest_shown_test, busy_beside_test,
-                  fix_check_steps_test):
+                  fix_check_steps_test, skipped_step_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

@@ -189,8 +189,13 @@ Each round:
    so the round sees how the author resolved it and nothing else the merge brought in. Git older than
    2.38 replays it in a throwaway worktree, since it lacks `git merge-tree --write-tree`, and compares
    conflicted files against the base branch's copy instead.
-2. **Reviews** those changes in the background with the gate and every review, each finding confirmed
-   against the code, as `flow review --since` would. They land in their own scope; raise them with
+2. **Reviews** those changes in the background, each finding confirmed against the code as soon as
+   its review is in. The bug reviews and the impact review always run; each other review runs when the
+   new commits touch what it reads (commits that touch only docs get no simplicity, conventions,
+   maintainability, security or robustness review; commits that touch only tests get no security,
+   robustness or usability review), and the round names each one it left out with why. When the round
+   ends, the card's reviews count as current for the PR's new head, so `flow review` afterwards has
+   nothing to redo. They land in their own scope; raise them with
    `flow triage --since <id>` and `flow comments --since <id>` (the command prints the id). If a review
    fails, the findings of the others are still confirmed and kept, and the round's page names the one
    that did not finish; `--force` runs the round again.
@@ -215,7 +220,10 @@ it, in `followup/round-N/`.
 Each round also tests the author's new code end to end, the way `flow test` does, once the round's review is
 done, so the round's page and the walkthrough show the test pass on the code as it is now. Failing scenarios are
 counted in the round's summary and become findings for `flow triage`. A pass that is already current is reused,
-one that cannot run (no free slot) leaves a note, and `flow followup --no-test` skips it.
+one that cannot run (no free slot) leaves a note, and `flow followup --no-test` skips it. On a PR whose
+author flow does not trust, the round says so as it starts; `flow review --run-code` at any point before
+the round gets to its pass has that same round run it. After the round, `flow review --run-code` records
+your approval and runs just the pass: the reviews already done are kept.
 
 ### Talking it through: `flow discuss`
 
