@@ -74,6 +74,7 @@ import { lastStep } from '../../../shared/retest'
 import { proveError } from '../../../shared/record'
 import { goToNextUnread, useReadRounds } from '../components/record/ReadMark'
 import { FailedReviews } from '../components/FailedReviews'
+import { LogView } from '../components/LogView'
 import { failedReviews } from '../../../shared/failed'
 
 // The one Chat, as on a change; Behaviour (design.md section 17), under "The author says", each of the author's
@@ -164,6 +165,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const readiness = useReadiness(name, offer.kind === 'open')
   // Every click is a request that shows its result at once (intent.ts): the panel's starts show starting from the
   // press, and nothing on the review waits for other work to finish first (design.md section 43).
+  // The log of the last attempt that did not finish, under the panel (shared/attempt.ts): See what it did.
+  const [attemptLog, setAttemptLog] = useState<string | null>(null)
   const intents = useIntent(name, toast)
   const starts = startsOf(intents.all)
   const { busy: starting, start, retry: retryStart, dismiss: dismissStart } = starts
@@ -343,6 +346,9 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
     go(a)
   }
   const onNote = (n: NextNote) => {
+    // The last attempt that did not finish: its log; and its command started again (Carry on, Start over).
+    if (n.act?.kind === 'attempt') return setAttemptLog(attemptLog === n.act.log ? null : n.act.log)
+    if (n.act?.kind === 'again') return void run(startKind(n.act.action), { args: n.act.args }, { line: true })
     if (n.act?.kind === 'read') return nextUnread()
     // A case you added that fails: the finding it shows, opened and marked; its test on Behaviour when no finding has it.
     if (n.focus?.startsWith('scenario:')) {
@@ -448,7 +454,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           busy={starting} start={start} onRetryStart={retryStart} onDismissStart={dismissStart}
           fix={next.fix ? <FixWithFlowButton task={name} fix={next.fix} says={next.says} onTryAgain={onAct} disabled={stale} /> : null}
           onRetry={shown.working?.command === 'review' ? () => act('review') : undefined}
-          extra={failed && failLog ? <FailedReviews task={name} reviews={failed} /> : noStack ? (
+          extra={failed && failLog ? <FailedReviews task={name} reviews={failed} /> : attemptLog ? <LogView task={name} log={attemptLog} testid="attempt-log" /> : noStack ? (
             <NoStackReview name={name} title={noStack.title}
               onSetUp={() => {
                 openStackSetup(name)

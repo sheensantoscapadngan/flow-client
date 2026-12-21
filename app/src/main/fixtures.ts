@@ -66,6 +66,7 @@ import { DemoTests } from './fixtures-tests'
 import { DemoTrust } from './fixtures-trust'
 import { DemoFailed } from './fixtures-failed'
 import { DemoPlanReview } from './fixtures-planreview'
+import { DemoStopped } from './fixtures-stopped'
 import { CHANGE_CARD, changeCardOn, DemoChange, madeAfterBuild } from './fixtures-change'
 import { isBuilt } from '../shared/change'
 import { DemoPrNow, PR_NOW_CARD, prNowCardOn } from './fixtures-prnow'
@@ -466,6 +467,8 @@ export class FixtureSource implements DataSource {
   private trust = new DemoTrust()
   /** Reviews whose security and usability reviews did not finish, until Try again (FLOW_APP_DEMO_REVIEW_FAILED). */
   private failedReviews = new DemoFailed()
+  /** A review the person stops, then starts again (src/main/fixtures-stopped.ts): none unless FLOW_APP_DEMO_REVIEW_RUNNING. */
+  private stoppedDemo = new DemoStopped()
   /** Plans the plan review asked to change, each finding answered on its row (FLOW_APP_DEMO_PLAN_REVIEW, fixtures-planreview.ts). */
   private planReview = new DemoPlanReview()
   /** Changes in what a built card does, each a decision made as a fix (fixtures-change.ts). */
@@ -538,7 +541,7 @@ export class FixtureSource implements DataSource {
   }
 
   private statusOf(c: Card): TaskStatus {
-    const s = c.kind === 'review' ? this.failedReviews.over(c.name, this.trust.over(c.name, c.author ?? 'priya', this.withRecord(c, this.overlay(c, this.reviewStatus(c)))))
+    const s = c.kind === 'review' ? this.stoppedDemo.over(c.name, this.failedReviews.over(c.name, this.trust.over(c.name, c.author ?? 'priya', this.withRecord(c, this.overlay(c, this.reviewStatus(c))))))
       : this.withRecord(c, this.changeDemo.over(c.name, this.planReview.over(c.name, this.planning(c, this.overlay(c, this.buildStatus(c))))))
     // Each thread's turns, as `flow status` counts them from threads/*.json.
     const threads = Object.fromEntries(Object.entries(c.transcript).filter(([k]) => k.startsWith('thread:'))
@@ -1422,6 +1425,9 @@ export class FixtureSource implements DataSource {
   }
 
   private reviewAction(c: Card, action: ActionName, opts?: ActionOptions) {
+    // The person's own Stop of a running review, and the review started again after it (fixtures-stopped.ts).
+    if (action === 'stop' && this.stoppedDemo.stop(c.name)) return
+    if (action === 'review' && this.stoppedDemo.again(c.name, Boolean(opts?.args?.includes('--force')), 6000 / this.speed)) return
     if (this.later.has(c.name) && c.at === RAT['6-waiting'] && (action === 'draft' || action === 'post') && !c.busy) {
       // The later comment (fixtures-later.ts): drafted after a moment, then posted as a new review.
       if (action === 'post') {

@@ -8812,11 +8812,8 @@ class DocBuilder:
             return {}
 
     def current(self, key):
-        """Whether a part is written and its skill's instructions for it are unchanged since. A part written before
-        flow kept track counts as out of date, so a rerun writes it under the skill as it reads now."""
-        stem = Path(brief_name(key)).stem
-        return stem not in self.again and (self.dir / brief_name(key)).exists() \
-            and doc_sig_current(stem, self.skill_sigs().get(stem))
+        """Whether a part is written and current (doc_part_current), and not one this build writes again."""
+        return Path(brief_name(key)).stem not in self.again and doc_part_current(self.dir, key, self.skill_sigs())
 
     def build(self):
         try:
@@ -9317,6 +9314,14 @@ DISPUTED = "**Disputed:**"
 # tests and the screenshots' placements. An older card's folder can still hold them; they are left alone, never
 # written, checked, carried, cut or read.
 DOC_GONE = ("overview", "testing", "illustrations")
+
+
+def doc_part_current(folder, key, sigs):
+    """Whether a part is written in a version's folder and its skill's instructions for it are unchanged since
+    (`sigs`: the folder's DOC_SKILL_SIGS). A part written before flow kept track counts as out of date, so a rerun
+    writes it under the skill as it reads now."""
+    stem = Path(brief_name(key)).stem
+    return (Path(folder) / brief_name(key)).exists() and doc_sig_current(stem, sigs.get(stem))
 
 
 def doc_parts(folder):
@@ -10097,6 +10102,7 @@ def review_round(review_task, result, steps):
         if not review_task.manifest():
             result["findings"] = []
             return
+        carried_on(review_task, "review")
         stale = [n for n in report_stages(review_task) if not fresh(review_task, n)]
         if stale:
             early = EarlyConfirmation(review_task)
@@ -24411,7 +24417,7 @@ def cmd_review(_t, args):
     if not only:
         t.state["review"]["light"] = bool(light)
     t.save()
-    start_progress(t, "review")
+    start_progress(t, "review", over=args.force)
     lanes = t.state["selected"]
     print("Reviewing %s (%s%s)." % (pr["url"] if pr else "branch %s, no PR" % t.branch,
                                     "only: %s" % ", ".join(only) if only
@@ -26181,6 +26187,112 @@ RESTARTABLE = ("approve", "run", "test", "finish", "merge-check", "doc", "review
                "run-code")
 
 
+# The flag that makes a restartable command do all of its work again where a plain start carries on, for the ones
+# that have one that destroys nothing (the earlier results are archived, or stay until new ones replace them): what
+# Start over adds (lib/flowapi.py ACTION_ARGS takes each). A build has none: starting its code over puts the working
+# tree back (`flow run --restart`), which is the terminal's to ask for.
+START_OVER = {"review": "--force", "test": "--again", "doc": "--force", "finish": "--again", "merge-check": "--again"}
+# A restartable command with no rule of its own below does all of its work again when started again.
+AGAIN = {"mode": "again"}
+
+
+def carry_on(t, command):
+    """What `command`, started again, keeps of work already finished for the code as it is: {mode: "carry_on"} with
+    {done, of, unit} where it is counted, or AGAIN when it does everything again. Counted by the rule the command
+    itself skips work by, never a rule of its own: a review or a build keeps each stage that is fresh(); a test pass
+    that stopped part-way on this code continues from its progress file (run_test same_code); the walkthrough keeps
+    each part written for this code (doc_part_current); a merge check keeps each merge checked. The others (final
+    checks, an update from the base branch) are one piece of work; a follow-up round says what it keeps once it runs
+    (carried_on)."""
+    done = names = unit = None
+    if command == "review" or command in ("run", "approve"):
+        # A lane the change does not call for (skip_review) is no review to count, as on the progress line.
+        names = [n for n in report_stages(t) if not (fresh(t, n) and (t.state["stages"].get(n) or {}).get("skipped"))]
+        names = names if command == "review" else ["implement"] + names + ["test"]
+        done, unit = [n for n in names if fresh(t, n)], "reviews" if command == "review" else "steps"
+    elif command in ("test", "run-code"):
+        st, progress, fs = t.state["stages"].get("test") or {}, t.p("test-progress.md"), scenarios_lib()
+        if st.get("status") != "done" and progress.exists() and st.get("progress_inputs") == current_inputs(t, "test"):
+            # The pass continues from its progress file; how far it had got is known where its tests are listed (a
+            # review's pass picks its own).
+            n = fs.counted(progress, test_expected(t, None), said=fs.reported(t.p(fs.REPORTED), st.get("reported")))
+            return {"mode": "carry_on", "done": n[0], "of": n[1], "unit": "tests"} if n and n[0] else {"mode": "carry_on"}
+    elif command == "doc":
+        outline, folder = doc_paths(t)
+        if outline.exists():
+            try:
+                sigs = json.loads((folder / DOC_SKILL_SIGS).read_text())
+            except (OSError, ValueError):
+                sigs = {}
+            names = [k for k, _ in DOC_SECTIONS if k not in DOC_AFTER_TEST] \
+                + [g["id"] for g in walk_outline_groups(outline)]
+            done, unit = [k for k in names if doc_part_current(folder, k, sigs)], "parts"
+    elif command == "merge-check":
+        names = base_merges(t)
+        done, unit = [m for m in names if (merge_checks(t).get(m) or {}).get("status") == "done"], "merges"
+    if not done:
+        return AGAIN
+    return {"mode": "carry_on", "done": len(done), "of": len(names), "unit": unit}
+
+
+def resumed_as(t, command, over=False):
+    """For a restartable command starting now whose last attempt on this card did not finish: what it does about that
+    attempt's work, which its progress says from its first event ("Carrying on: 6 of 10 reviews were done", or
+    starting again from the beginning: `over`, the person's Start over, or nothing of it holds for the code as it
+    is). None when its last attempt finished, or it has none. Never fails the command."""
+    if command not in RESTARTABLE or t is None or not t.state:
+        return None
+    try:
+        last = next((w for w in progress_lib().attempts(t.dir) if w["command"] == command), None)
+        if not last or last.get("state") == "done" or last.get("pid") == os.getpid():
+            return None
+        return AGAIN if over else carry_on(t, command)
+    except Exception:  # noqa: BLE001 - what it says of the last attempt never fails the command
+        return None
+
+
+def carried_on(t, command):
+    """Says what the running command keeps of its last attempt once only the command can know it: a follow-up
+    round's reviews are in a task of their own (`t`), counted as `command`'s are (carry_on). Only for a run that
+    follows an attempt that did not finish (resumed_as). Never fails the command."""
+    p = PROGRESS.progress if PROGRESS is not None else None
+    if p is None or not p.resumed:
+        return
+    try:
+        p.resumed = carry_on(t, command)
+    except Exception:  # noqa: BLE001 - as resumed_as
+        pass
+
+
+def last_view(t, out):
+    """The card's last attempt that did not finish, for the one quiet line that says what became of it, or None:
+    {command, why, error, at, ran_s, log, resume, start_over}. `why` is "you" (the person stopped it: a fact noted
+    where the stop was carried out, flowprogress.note_stop), "interrupted" (its process ended part-way) or "failed"
+    (it ended on an error, `error`). `ran_s`: how long it had run; `log`: its log on the card, when the service kept
+    one; `resume`: what starting it again keeps (carry_on); `start_over`: the flag that does all of it again, when
+    it has one. Each command's latest run only, so an attempt is said until the same command runs again; and not the
+    attempt the card's stop already says (`next.stopped`)."""
+    if not t.state or [l for l in out.get("running") or [] if l["command"] not in CHAT_LOCKS]:
+        return None
+    fp = progress_lib()
+    stopped = (out.get("next") or {}).get("stopped") or {}
+    for w in fp.attempts(t.dir):
+        why = "you" if w.get("chosen") else "interrupted" if w.get("state") == "stopped" else \
+            "failed" if w.get("state") == "failed" and w.get("error") else None
+        if not why or w["command"] not in RESTARTABLE or w["command"] == stopped.get("command"):
+            continue
+        at = (w.get("chosen") or {}).get("at") or w.get("last_output")
+        began, ended = fp.seconds(w.get("command_started")), fp.seconds(at)
+        try:
+            resume = carry_on(t, w["command"])
+        except Exception:  # noqa: BLE001 - a card that cannot be read for it starts again; the line never fails status
+            resume = AGAIN
+        return {"command": w["command"], "why": why,
+                "error": str(w["error"]).splitlines()[0][:300] if why == "failed" else None, "at": at, "ran_s": int(max(0, ended - began)) if began and ended else None, "log": w.get("log"),
+                "resume": resume, "start_over": START_OVER.get(w["command"]) if resume != AGAIN else None}
+    return None
+
+
 def signin_peers(t, sig):
     """The other cards in this flow's work folder stopped on the same tool's sign-in (their state's `signin_stop`),
     first stopped first: [{name, title, at}]. Read only for a card stopped so itself, from the cards' state files."""
@@ -26208,9 +26320,18 @@ def stage_command(t, name):
     return {"test": "test", "finish": "finish"}.get(name, "review" if t.kind == "review" else "run")
 
 
+def stage_stop_chosen(t, name):
+    """Whether a stage left running by a process that is gone was stopped by the person (flowprogress.note_stop, for
+    the process that ran it)."""
+    st = t.state["stages"].get(name) or {}
+    runner = st.get("runner") if isinstance(st.get("runner"), dict) else {}
+    return bool(runner.get("pid") and progress_lib().stop_noted(t.dir, runner["pid"], st.get("started")))
+
+
 def stopped_view(t, out):
     """Why the card's last command stopped before it finished, while nothing runs now, or None.
-    `why` is "interrupted" (its process ended part-way: Flow quit, the Mac slept, or Stop), "failed" (it ended on an
+    `why` is "interrupted" (its process ended part-way: Flow quit or the Mac slept; never the person's own Stop,
+    which is no stop of the card's: its progress carries `chosen`, and last_view says it), "failed" (it ended on an
     error, `error`) or "signin_expired" (an agent was refused because Claude's or Codex's sign-in ended: `tool`, and
     `error` is the line it ended on). `action` is the command that starts it again. Final checks that ran and found
     problems did not stop: they ask the person (the verify_failed stop)."""
@@ -26232,10 +26353,11 @@ def stopped_view(t, out):
         elif peers:
             out_sig["others"] = len(peers)
         return out_sig
-    if w.get("state") == "stopped" and w.get("command"):
+    if w.get("state") == "stopped" and w.get("command") and not w.get("chosen"):
         cmd = w["command"]
         return {"command": cmd, "why": "interrupted", "error": None, "action": cmd if cmd in RESTARTABLE else None}
-    dead = next((s["name"] for s in out.get("stages") or [] if s.get("status") == "stopped"), None)
+    dead = next((s["name"] for s in out.get("stages") or [] if s.get("status") == "stopped"
+                 and not stage_stop_chosen(t, s["name"])), None)
     if dead:
         # A stage left running by a process that is gone (shown_status), and no progress of it to say so (it was
         # cleared, or another command's took its place): interrupted all the same, and started again the same way.
@@ -26273,11 +26395,13 @@ def next_state(t, out):
 
 
 def with_next(t, out):
-    """`next` with what the app's Next panel needs beside the step and its reason: `state`, and `stopped`."""
+    """`next` with what the app's Next panel needs beside the step and its reason: `state`, `stopped`, and `last`
+    (the last attempt that did not finish, last_view)."""
     if not t.state:
         return out
     out["next"]["stopped"] = stopped_view(t, out)
     out["next"]["state"] = next_state(t, out)
+    out["next"]["last"] = last_view(t, out)
     return out
 
 
@@ -29607,8 +29731,9 @@ def progress_beside(task):
     PROGRESS_BESIDE.append(task.dir)
 
 
-def start_progress(t, command):
-    """Keeps `t`'s progress.json and its progress events current while `command` runs (when it is a long one)."""
+def start_progress(t, command, over=False):
+    """Keeps `t`'s progress.json and its progress events current while `command` runs (when it is a long one).
+    `over`: the person asked for all of its work again (its START_OVER flag), so it keeps nothing of a last attempt."""
     global PROGRESS
     fp = progress_lib()
     # The command's own entry on the card's registry is in the folder it runs in (lib/flowres.py: an address task's
@@ -29687,16 +29812,18 @@ def start_progress(t, command):
                          names={stage: spec["lane"]["name"] for stage, spec in CUSTOM_LANES.items()}, lanes=lanes,
                          # A re-check of a change already in Discussion says so from its first event (rework_of).
                          rework=rework_of(t) if command == "run" else None,
+                         resumed=resumed_as(t, command, over), log=os.environ.get("FLOW_LOG") or None,
                          # Each write is reported, so the open card shows the step or the agents' latest action at
                          # once rather than at flow home's next look (lib/flowclient.py: never slows the command).
                          wrote=lambda: owner_report(t, {"type": "progress"}), helped=helped)
     return PROGRESS
 
 
-def end_progress(state):
+def end_progress(state, error=None):
+    """Ends the running command's progress as `state`; `error`: what a failed one ended on, in a line."""
     global PROGRESS
     if PROGRESS is not None:
-        PROGRESS.end(state)
+        PROGRESS.end(state, error)
         PROGRESS = None
 
 
@@ -29746,6 +29873,12 @@ class RoundSteps:
         """The round does not do this step, and why, in a sentence a person reads on the card."""
         progress_skip(phase, why)
         self.done(phase)
+
+
+def starts_over(args):
+    """Whether the command was asked to do all of its work again (its START_OVER flag)."""
+    flag = START_OVER.get(args.command)
+    return bool(flag and getattr(args, flag.lstrip("-").replace("-", "_"), False))
 
 
 def progress_command(args):
@@ -32992,10 +33125,24 @@ def cmd_version(argv):
     return 0
 
 
+# Set once a SIGTERM stopped this command: not a Ctrl+C typed at it (note_own_stop).
+TERMINATED = []
+
+
 def stop_on_sigterm(signum, frame):
     """SIGTERM as Ctrl+C (main): once, so a second one cannot interrupt the stop itself."""
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    TERMINATED.append(signum)
     raise KeyboardInterrupt
+
+
+def note_own_stop():
+    """A Ctrl+C typed at this command in a terminal is the person's own stop, noted as the app notes its Stop and
+    Cancel before it stops a command (flowprogress.note_stop): the one fact that tells a stop someone chose from an
+    end nobody did. A SIGTERM (Flow quitting, the machine shutting down) or an interrupt with no terminal is not
+    known to be theirs, and is not noted."""
+    if PROGRESS is not None and not TERMINATED and sys.stdin is not None and sys.stdin.isatty():
+        progress_lib().note_stop(PROGRESS.task_dir, os.getpid())
 
 
 def main():
@@ -33439,7 +33586,7 @@ def main():
             emit(t, "command", command=args.command, status="start", pid=os.getpid())
         # A setup's Done only checks for the profile: not long, and not how long setting up takes.
         if not (args.command == "stack-init" and getattr(args, "done", False)) and not quick:
-            start_progress(t, progress_command(args))
+            start_progress(t, progress_command(args), over=starts_over(args))
         if args.command in RESTARTABLE or args.command == "next":
             clear_signin_stop(t)
         code = handlers[args.command](t, args)
@@ -33455,7 +33602,8 @@ def main():
         return code
     except FlowError as e:
         refused = note_signins(t, running_as(), True)
-        end_progress("failed")
+        # A refusal is an answer, not an attempt that failed: only an error is what the attempt ended on.
+        end_progress("failed", None if isinstance(e, Refusal) else str(e).strip()[:2000] or None)
         if args.command in EVENT_COMMANDS and not owned:
             emit(t, "command", command=args.command, status="exit", code=1, error=str(e)[:2000],
                  **({"signin_expired": refused} if refused else {}))
@@ -33485,6 +33633,7 @@ def main():
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
+        note_own_stop()
         end_progress("stopped")
         if args.command in EVENT_COMMANDS:
             emit(t, "command", command=args.command, status="exit", code=130, error="interrupted")

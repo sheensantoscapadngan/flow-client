@@ -74,7 +74,25 @@ A read-only snapshot computed by flow (never starts an agent), one JSON object:
     `stopped`.
   - `stopped`: `{command, why, error, action}` when the last command stopped before it finished, else null. `why` is
     `interrupted` (its process ended part-way: its progress says so, or a stage is left `stopped`) or `failed` (it
-    ended on an error). `action` starts it again.
+    ended on an error). `action` starts it again. Never a stop the person chose: that is no stop of the card's.
+  - `last`: the card's last attempt that did not finish, when `stopped` does not already say it, else null:
+    `{command, why, error, at, ran_s, log, resume, start_over}`. `why` is `you` (the person stopped it), `interrupted`
+    or `failed` (with `error`). Who stopped it is a fact, never read from words or timing: where a stop the person
+    chose is carried out, it is noted for the process first (`lib/flowprogress.py` `note_stop`, a file beside the
+    command's own progress: `lib/flowapi.py` `interrupt` for Stop on the card, the pane or a row and Cancel on a
+    running request; `bin/flow` `note_own_stop` for Ctrl+C typed in a terminal), so it holds for a process killed
+    before it could say how it ended. A read of that command's progress then carries `chosen: {by, at}` (its `state`
+    stays `stopped` or `failed`, which is all an older app reads). A SIGTERM nobody noted (Flow quitting, the
+    machine shutting down), a killed process and an interrupt with no terminal are not the person's. `resume` is
+    what starting it again keeps (`carry_on`: `{mode: carry_on, done, of, unit}`, or `{mode: again}`), counted by
+    the rule the command itself skips work by (`fresh()` for a review's or a build's stages, the stopped pass's
+    results on the same code for a test pass, the parts written for this code for the walkthrough, the merges
+    checked for a merge check); `start_over` is the flag that does all of it again, for the commands that have one
+    that destroys nothing (`START_OVER`: `flow review --force` archives the earlier results, `flow test --again`,
+    `flow doc --force`, `flow finish --again`, `flow merge-check --again`). A command started after an attempt of
+    it that did not finish says which it does from its first progress event (`resumed`, the same shape). Each
+    command's latest run only (its own progress file, kept a day), so the attempt is said until the same command
+    runs again.
 - `phase`: the card's column, derived in flow: `planning | approved | building | needs_you |
   ready_to_test | discussing | finishing | finished`.
 - `running`: lock holders (`{command, pid}`), so the app knows a run is live.
@@ -3833,7 +3851,24 @@ the PR now, below) show as skipped, a dashed circle with a dash.
 - **stopped:** a command that ended before finishing (`next.stopped`: `interrupted` when its process is gone,
   `failed` when final checks ended on an error) says what stopped and why, with **Try again** and, when it failed,
   **Ask Claude**. Final checks that found problems are a needs-you stop instead, with **See what failed**. Never
-  Finish and Try again together.
+  Finish and Try again together. Only a stop nobody chose: Flow quit, the machine slept, a process was killed, an
+  error, a sign-in that ended.
+
+**A stop the person chose is not a stop of the card's** (`next.last`, section 1; shared/attempt.ts). After Stop (on
+the card, the pane or a row), Cancel on a running request, or Ctrl+C in a terminal, the panel is back at the stage's
+ordinary next step, in its ordinary tone, and the card counts as needing the person nowhere it did not before (its
+progress reads as over, like one that finished: no bar, no "Stopped before it finished"). What became of the attempt
+is one quiet line under the sentence, "You stopped the last review after 12 min", which opens its log under the
+panel (**See what it did**, the log view a failed review's Show details uses). A second line says what starting it
+again keeps, with the ways to: "6 of 10 reviews were done" with **Carry on** and **Start over** (the command's own
+flag for all of its work again, where it has one that destroys nothing), "It carries on from where it stopped" where
+that is not counted, or "Starting it again starts from the beginning" with **Start again** when nothing of it holds
+for the code as it is. The run that follows says which it is doing, under its sentence: "Carrying on: 6 of 10
+reviews were done" or "Starting again from the beginning". The same lines carry a failed or interrupted attempt the
+card no longer alerts on ("The last test pass failed: …", "The last build stopped before finishing"), so past
+attempts have one home. Nothing the stopped work wrote is removed by the stop or by starting again. Demo:
+`FLOW_APP_DEMO_REVIEW_RUNNING=<card>` (src/main/fixtures-stopped.ts); tests: tests/unit/attempt.test.ts,
+tests/e2e/stopped.spec.mts, and the engine's `person_stop_test`.
 
 **Open the PR now** (shared/prnow.ts, `flow pr --now`, the `pr-now` action, API level 19). On a built change with no
 PR yet, whenever something still runs or waits on the person (reviews, a round of fixes, tests, the check of fixes,

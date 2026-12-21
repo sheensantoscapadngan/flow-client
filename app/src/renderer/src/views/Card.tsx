@@ -102,6 +102,7 @@ import { baseLine, baseName, toBase, updateWaiting } from '../../../shared/base'
 import { BaseLineView, BaseNote, UpdateSheet } from '../components/BaseUpdate'
 import { mod } from '../os'
 import { FailedReviews } from '../components/FailedReviews'
+import { LogView } from '../components/LogView'
 import { failedReviews } from '../../../shared/failed'
 
 export interface CardNav {
@@ -221,6 +222,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const [confirmStop, setConfirmStop] = useState(false)
   // Show details on a review that did not finish (failed below).
   const [details, setDetails] = useState(false)
+  // The log of the last attempt that did not finish, under the panel (shared/attempt.ts): See what it did.
+  const [attemptLog, setAttemptLog] = useState<string | null>(null)
   const [changes, setChanges] = useState(false)
   // The browser pane (Try it, ⌘T): this branch's app beside the conversation.
   const pane = usePaneLayout(name)
@@ -597,6 +600,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   }
   const onAct = (a: NextAct) => {
     if (a.kind === 'details') return setDetails(!details)
+    if (a.kind === 'attempt') return setAttemptLog(attemptLog === a.log ? null : a.log)
+    if (a.kind === 'again') return void run(startKind(a.action), { args: a.args }, { line: true })
     if (a.kind === 'stop') return setConfirmStop(true)
     if (a.kind === 'merge') return setEnding('merge')
     if (a.kind === 'clean') return setEnding('done')
@@ -785,7 +790,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           also={prNow ? { act: { kind: 'action', label: PR_NOW_LABEL, action: 'pr-now' }, title: prNow, testid: 'pr-now' } : null}
           flowLine={roundLine ? { text: roundLine, onOpen: () => setFlowLog(true) } : null}
           fix={next.fix ? <FixWithFlowButton task={name} fix={next.fix} says={next.says} onTryAgain={onAct} disabled={stale} /> : null}
-          extra={failed && details ? <FailedReviews task={name} reviews={failed} /> : signingIn && next.state === 'stopped' ? (
+          extra={failed && details ? <FailedReviews task={name} reviews={failed} /> : attemptLog ? <LogView task={name} log={attemptLog} testid="attempt-log" />
+            : signingIn && next.state === 'stopped' ? (
             // Signed in: the step that was refused runs again by itself.
             <SignInAgain tool={signingIn} onDone={() => (setSigningIn(null), next.secondary?.kind === 'action' && go(next.secondary))} />
           ) : s.stack_setup?.left.length && s.phase !== 'finished' ? <SetupLeft left={s.stack_setup.left} />

@@ -26,7 +26,7 @@ export function useNow(on: boolean, ms = 1000): number {
   return now
 }
 
-const FILL: Record<Working['state'], string> = { running: 'bg-running', stalled: 'bg-needs', stopped: 'bg-failed', done: 'bg-ready', failed: 'bg-failed' }
+const FILL: Record<Working['state'], string> = { running: 'bg-running', stalled: 'bg-needs', stopped: 'bg-failed', done: 'bg-ready', failed: 'bg-failed', cancelled: 'bg-ready' }
 
 /** A thin bar: how far along the whole command is. */
 export function ProgressBar({ w, now, className, testid = 'progress-bar' }: { w: Working; now?: number; className?: string; testid?: string }) {

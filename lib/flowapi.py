@@ -251,11 +251,15 @@ def gone_within(holders, wait):
         time.sleep(0.1)
 
 
-def interrupt(holders, wait):
+def interrupt(holders, wait, chose=None):
     """Stops each holder's process as Ctrl+C would (SIGINT), then SIGTERM, to its process group when it leads one,
     for one that is still there after `wait` seconds (a command under nohup ignores SIGINT). An ApiError when one
-    outlives both."""
+    outlives both. `chose`: the card's folder when the person chose this stop (their Stop on the card, the pane or a
+    row, or Cancel on a running request): noted for each process first (flowprogress.note_stop), which is what tells
+    it from an end nobody chose (Flow quit, the machine slept, an error). The one place a card's work is stopped."""
     for h in holders:
+        if chose is not None:
+            flowprogress.note_stop(chose, h["pid"])
         try:
             os.kill(h["pid"], signal.SIGINT)
         except OSError:
@@ -740,8 +744,14 @@ class Api:
         log = Path(log) if log else self.app_log(d, what)
         log.parent.mkdir(parents=True, exist_ok=True)
         deadline = flowprogress.LIMITS[kind]["deadline_s"]
+        try:
+            shown = str(log.relative_to(d)) if d is not None else log.name
+        except ValueError:
+            shown = log.name
         with open(str(log), "a") as out:
-            proc = subprocess.Popen(self.flow_cmd + list(args), cwd=str(cwd), env=dict(self.command_env(name), **(env or {})),
+            # FLOW_LOG: the command's progress names its log, so the card can open what an attempt got through.
+            proc = subprocess.Popen(self.flow_cmd + list(args), cwd=str(cwd),
+                                    env=dict(self.command_env(name), FLOW_LOG=shown, **(env or {})),
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if capture else out,
                                     stderr=subprocess.PIPE if capture else subprocess.STDOUT, universal_newlines=True,
                                     start_new_session=True)
@@ -772,10 +782,6 @@ class Api:
             return subprocess.CompletedProcess(proc.args, proc.returncode, printed or "", (errors or "") + (
                 "\nflow: the check %s" % error if error else ""))
 
-        try:
-            shown = str(log.relative_to(d)) if d is not None else log.name
-        except ValueError:
-            shown = log.name
         record("start", log=shown, **({"deadline_s": deadline} if deadline else {}))
         if capture:
             return finish()
@@ -2467,7 +2473,7 @@ class Api:
         holders = self.stoppable(d)
         if not holders:
             return {"stopped": [], "result": "not running"}
-        interrupt(holders, wait)
+        interrupt(holders, wait, chose=d)
         return {"stopped": [h["command"] for h in holders], "result": "stopped"}
 
     def stoppable(self, d):

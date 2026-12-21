@@ -171,8 +171,11 @@ class Progress:
     is called once progress.json was written (a command tells flow home, which pushes it to the app at once)."""
 
     def __init__(self, command, steps, emit=None, repo=None, path=None, pid=None, clock=time.time, first=1,
-                 rework=None, also=(), wrote=None):
+                 rework=None, also=(), wrote=None, resumed=None, log=None):
         self.command, self.emit, self.repo, self.wrote = command, emit, repo, wrote
+        # What this attempt keeps of an earlier one that did not finish (bin/flow resumed_as), the log the service
+        # keeps of it (FLOW_LOG), and the error it ended on (end): facts of the attempt, known where they are set.
+        self.resumed, self.log, self.error = resumed, log, None
         # The files kept current besides `path`: the command's own entry's (entry_file), which nothing else writes.
         self.also = [Path(p) for p in also]
         self.steps = [(x, x, 60) if isinstance(x, str) else tuple(x[:3]) for x in steps]
@@ -225,7 +228,8 @@ class Progress:
                 "last_output": stamp(self.last_output),
                 "pid": self.pid, "state": self.state,
                 "round": dict({k: r[k] for k in ROUND_FIELDS}, started=stamp(r["began"])) if r else None,
-                "rework": self.rework}
+                "rework": self.rework,
+                **{k: v for k, v in (("resumed", self.resumed), ("log", self.log), ("error", self.error)) if v}}
 
     def _changed(self):
         self.moved = self.clock()
@@ -417,10 +421,11 @@ class Progress:
                 self.alone_since = since
                 self._write()
 
-    def end(self, state="done", spans=None):
+    def end(self, state="done", spans=None, error=None):
         with self.lock:
             if self.state != "running":
                 return
+            self.error = error
             if state == "done":
                 self._close(self.clock(), spans or {})
             # The round shows how the command ended inside it; only a finished one is kept for estimates.
@@ -698,7 +703,7 @@ class Ticker:
     folders, whose newest file is the last output."""
 
     def __init__(self, command, task_dir, logs, pending, stages, procs, emit, repo=None, clock=time.time, name=FILE,
-                 names=None, rework=None, lanes=None, also=(), wrote=None, helped=None):
+                 names=None, rework=None, lanes=None, also=(), wrote=None, helped=None, resumed=None, log=None):
         self.rules = steps_for(command)
         # helped() -> whether anything works for the command besides itself now: an agent or a live turn it waits on,
         # a process it started, or a turn it waits for (bin/flow start_progress). The last time it said so.
@@ -712,7 +717,7 @@ class Ticker:
         self.started = 0
         self.progress = Progress(command, self.rules, emit=emit, repo=repo,
                                  path=self.task_dir / name if name else None, clock=clock, rework=rework, also=also,
-                                 wrote=wrote)
+                                 wrote=wrote, resumed=resumed, log=log)
         # A count the command knows itself, by step (flow test: the scenarios its progress file has results for):
         # count_from(phase) -> (done, of, unit) | None, for a step whose rule has no count of its own.
         self.count_from = None
@@ -820,14 +825,14 @@ class Ticker:
             except Exception:  # noqa: BLE001 - progress never fails the command
                 pass
 
-    def end(self, state):
+    def end(self, state, error=None):
         self.stop_event.set()
         self.poke()
         try:
             spans = self.spans(self.snap())
         except Exception:  # noqa: BLE001 - progress never fails the command
             spans = {}
-        self.progress.end(state, spans)
+        self.progress.end(state, spans, error)
 
 
 def latest_file(folders):
@@ -1123,11 +1128,70 @@ def text_of(line):
 
 def read(task_dir, now=None, is_alive=alive, name=FILE):
     """The task's current progress as judge() says it, or None when no command has kept one. `name`: DRAFTING_FILE
-    for the comments' drafting."""
+    for the comments' drafting. A command that did not finish because the person stopped it (stop_noted) carries
+    `chosen` {by, at}: the fact that tells its end from one nobody chose (its `state` stays as the command or judge()
+    left it, stopped or failed, which is all an app from before this reads)."""
     try:
-        return judge(json.loads((Path(task_dir) / name).read_text()), now=now, is_alive=is_alive)
+        w = judge(json.loads((Path(task_dir) / name).read_text()), now=now, is_alive=is_alive)
     except (OSError, ValueError):
         return None
+    if w and w.get("state") in ("stopped", "failed"):
+        chose = stop_noted(task_dir, w.get("pid"), w.get("command_started"))
+        if chose:
+            w["chosen"] = chose
+    return w
+
+
+# ------------------------------------------------------------------------------------------------ a stop someone chose
+
+def stop_file(pid):
+    """Where a stop the person chose is noted for the command of process `pid`, beside its own progress."""
+    return "%s/stop-p%d.json" % (ENTRY_DIR, int(pid))
+
+
+def note_stop(task_dir, pid, by="you", now=None):
+    """Records that the person chose to stop the command of process `pid` on this card, and when: written where the
+    stop is carried out (lib/flowapi.py interrupt for the app's Stop and Cancel, bin/flow main for Ctrl+C in a
+    terminal), before the process is told, so it holds even for a process that never gets to write how it ended.
+    Never fails the stop."""
+    try:
+        path = Path(task_dir) / stop_file(pid)
+        path.parent.mkdir(exist_ok=True)
+        tmp = Path(str(path) + ".tmp")
+        tmp.write_text(json.dumps({"by": by, "at": stamp(now)}) + "\n")
+        os.replace(str(tmp), str(path))
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def stop_noted(task_dir, pid, since):
+    """{by, at} when the person chose to stop the work process `pid` began at `since` (note_stop), else None. A note
+    from before the work began is another process's that had the same number."""
+    try:
+        note = json.loads((Path(task_dir) / stop_file(pid)).read_text())
+    except (OSError, ValueError, TypeError):
+        return None
+    at, began = seconds(note.get("at")) if isinstance(note, dict) else None, seconds(since)
+    if not at or not began or at < began:
+        return None
+    return {"by": str(note.get("by") or "you"), "at": note["at"]}
+
+
+def attempts(task_dir, now=None, is_alive=alive):
+    """Each command's latest run on the card, newest first, as read() says it: the commands' own progress files, kept
+    ENTRY_KEEP_S after they end. What a card says of a last attempt that did not finish comes from here."""
+    latest = {}
+    try:
+        names = os.listdir(str(Path(task_dir) / ENTRY_DIR))
+    except OSError:
+        return []
+    for n in names:
+        if not re.match(r"^p\d+\.json$", n):
+            continue
+        w = read(task_dir, now, is_alive, name="%s/%s" % (ENTRY_DIR, n))
+        if w and (w.get("command_started") or "") >= (latest.get(w["command"], {}).get("command_started") or ""):
+            latest[w["command"]] = w
+    return sorted(latest.values(), key=lambda w: w.get("command_started") or "", reverse=True)
 
 
 def entry_file(pid=None):
@@ -1151,7 +1215,7 @@ def prune_entries(task_dir, now=None):
     except OSError:
         return
     for n in names:
-        m = re.match(r"^p(\d+)\.json$", n)
+        m = re.match(r"^(?:stop-)?p(\d+)\.json$", n)
         if not m or alive(m.group(1)):
             continue
         try:

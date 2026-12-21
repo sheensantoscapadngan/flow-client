@@ -1071,6 +1071,52 @@ def entries_test():
     check(not (d / fp.entry_file(999992)).exists(), "a gone command's file is pruned after a day")
 
 
+def chosen_stop_test():
+    print("== a stop the person chose is a fact noted for the process, read with its progress; an end nobody chose has none")
+    history()
+    d = card("chosen")
+    (d / fp.ENTRY_DIR).mkdir()
+    gone = lambda pid: False  # noqa: E731
+    clock = Clock()
+    p = fp.Progress("review", ["context", "reviews"], path=d / fp.FILE, also=[d / fp.entry_file(999981)], pid=999981,
+                    clock=clock, resumed={"mode": "carry_on", "done": 2, "of": 5, "unit": "reviews"}, log="logs/app-review.log")
+    first = json.loads((d / fp.FILE).read_text())
+    check(first.get("resumed") == {"mode": "carry_on", "done": 2, "of": 5, "unit": "reviews"}
+          and first.get("log") == "logs/app-review.log" and "error" not in first,
+          "a run says what it keeps of the attempt before and names its log from its first write")
+    check(fp.stop_noted(d, 999981, first["command_started"]) is None, "nothing noted: nobody chose a stop")
+    w = fp.read(d, now=clock.t, is_alive=gone)
+    check(w["state"] == "stopped" and "chosen" not in w, "its process gone with no note: stopped, nobody's choice")
+    fp.note_stop(d, 999981, now=clock.t + 60)
+    w = fp.read(d, now=clock.t + 61, is_alive=gone)
+    check(w["state"] == "stopped" and w.get("chosen", {}).get("by") == "you" and w["chosen"]["at"] == fp.stamp(clock.t + 60),
+          "noted before the process was told: the same read carries who chose it and when, though it never said how it ended")
+    clock.t += 61
+    p.end("stopped")
+    check(fp.read(d, is_alive=gone).get("chosen", {}).get("by") == "you"
+          and fp.read(d, is_alive=gone, name=fp.entry_file(999981)).get("chosen"),
+          "and so does one that ended cleanly as stopped, in the card's progress and in its own")
+    # A note older than the work is another process's that had the same number.
+    later = fp.Progress("review", ["context", "reviews"], path=d / fp.FILE, also=[d / fp.entry_file(999981)], pid=999981,
+                        clock=Clock(clock.t + 3600))
+    later.end("failed", error="the tool could not start")
+    w = fp.read(d, is_alive=gone)
+    check(w["state"] == "failed" and w.get("error") == "the tool could not start" and "chosen" not in w,
+          "a note from before the work began is not about it; a failed run keeps the error it ended on")
+    done = fp.Progress("test", ["setup"], path=None, also=[d / fp.entry_file(999982)], pid=999982, clock=Clock(clock.t + 10))
+    fp.note_stop(d, 999982, now=clock.t + 20)
+    done.end("done")
+    check("chosen" not in fp.read(d, is_alive=gone, name=fp.entry_file(999982)), "a command that finished was not stopped")
+    got = fp.attempts(d, is_alive=gone)
+    check([(w["command"], w["state"]) for w in got] == [("review", "failed"), ("test", "done")],
+          "attempts() gives each command's latest run, newest first (%r)" % [(w["command"], w["state"]) for w in got])
+    for f in (fp.entry_file(999982), fp.stop_file(999982)):
+        os.utime(str(d / f), (time.time() - fp.ENTRY_KEEP_S - 5,) * 2)
+    fp.prune_entries(d)
+    check(not (d / fp.stop_file(999982)).exists() and (d / fp.stop_file(999981)).exists(),
+          "a gone command's note is pruned with its progress, after a day")
+
+
 def skipped_step_test():
     print("== a step the command does not do is skipped with its reason, never running or done; no guess at what is left")
     history()
@@ -1111,7 +1157,7 @@ try:
     for suite in (entries_test, estimate_test, progress_test, judge_test, zone_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test, round_test,
                   activity_test, stall_test, detail_activity_test, newest_action_test, lanes_detail_test,
                   resumed_run_test, command_steps_test, light_read_test, latest_shown_test, busy_beside_test,
-                  fix_check_steps_test, skipped_step_test):
+                  fix_check_steps_test, chosen_stop_test, skipped_step_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

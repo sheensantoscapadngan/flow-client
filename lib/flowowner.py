@@ -329,7 +329,7 @@ class Owner:
         if entry is None and w is not None and w.pid:
             entry = {"pid": w.pid}
         if entry is not None:
-            threading.Thread(target=interrupt, args=([entry],), daemon=True).start()
+            threading.Thread(target=interrupt, args=([entry], c.dir), daemon=True).start()
             return True
         return w is not None and not flowintent.KINDS[w.intent["kind"]].slow
 
@@ -387,7 +387,7 @@ class Owner:
                 w.pid = pid
                 w.proc = self.api.proc_of(pid) if pid else None
                 if w.cancelled and pid:
-                    threading.Thread(target=interrupt, args=([{"pid": pid}],), daemon=True).start()
+                    threading.Thread(target=interrupt, args=([{"pid": pid}], c.dir), daemon=True).start()
                 if w.proc is not None:
                     w.code = w.proc.wait()
                 elif pid:
@@ -471,7 +471,7 @@ class Owner:
             entry = {"pid": work.pid, "stop": {"confirm": False}}
         if (entry.get("stop") or {}).get("confirm") and not confirm:
             raise flowreasons.Refusal("failed.bad_request")
-        threading.Thread(target=interrupt, args=([entry],), daemon=True).start()
+        threading.Thread(target=interrupt, args=([entry], c.dir), daemon=True).start()
         return {"stopping": True}
 
     def _stop_all(self, c, intent):
@@ -905,12 +905,13 @@ WHAT = {"test.again": "running.test", "test.show": "running.test", "go_ahead": "
         "repair.send": "running.repair", "done.mark": "running.other", "done.merge": "running.other"}
 
 
-def interrupt(entries, wait=5.0):
-    """Stops the processes behind entries as the card's Stop does (flowapi.interrupt), in the background."""
+def interrupt(entries, chose, wait=5.0):
+    """Stops the processes behind entries as the card's Stop does (flowapi.interrupt), in the background: the
+    person's own stop of work on the card in folder `chose` (a row's Stop, Cancel on a running request)."""
     import flowapi
     try:
         flowapi.interrupt([{"pid": int(e["pid"]), "command": e.get("command") or "flow"} for e in entries
-                           if e.get("pid")], wait)
+                           if e.get("pid")], wait, chose=chose)
     except Exception:  # noqa: BLE001 - one that outlives both signals is still on the card, and says so there
         pass
 

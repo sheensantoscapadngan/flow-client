@@ -33,8 +33,12 @@ export interface Working {
   skipped: { step: number; why: string }[]
   lastOutput: string | null
   pid: number | null
-  /** running | stalled (nothing written for a while, the process alive) | stopped (the process gone) | done | failed. */
-  state: 'running' | 'stalled' | 'stopped' | 'done' | 'failed'
+  /** running | stalled (nothing written for a while, the process alive) | stopped (the process gone) | done | failed |
+   * cancelled (it did not finish because the person stopped it: the engine's `chosen`, a fact noted where the stop was
+   * carried out; over like done, never an alert). */
+  state: 'running' | 'stalled' | 'stopped' | 'done' | 'failed' | 'cancelled'
+  /** On a run that follows an attempt that did not finish: what it keeps of it (bin/flow resumed_as). */
+  resumed?: Resume | null
   /** The last lines its agents wrote, newest last (status only). */
   output: string[]
   /** When this was written (an event's `at`). */
@@ -53,6 +57,24 @@ export interface Working {
   activity?: Activity | null
   actions?: Action[]
   lastActivity?: string | null
+}
+
+/** What starting a command again keeps of its last attempt (bin/flow carry_on): it carries on, with how much was done
+ * where that is counted, or does all of it again (the code moved on, nothing holds, or the person's Start over). */
+export interface Resume {
+  mode: 'carry_on' | 'again'
+  done?: number
+  of?: number
+  unit?: string
+}
+
+export function toResume(v: unknown): Resume | null {
+  if (!v || typeof v !== 'object') return null
+  const x = v as Raw
+  if (x.mode !== 'carry_on' && x.mode !== 'again') return null
+  const done = num(x.done)
+  const of = num(x.of)
+  return { mode: x.mode, ...(x.mode === 'carry_on' && done && of && str(x.unit) ? { done, of, unit: String(x.unit) } : {}) }
 }
 
 /** One thing an agent did, in plain words: "Editing orders.ts", "Running the tests". */
@@ -145,7 +167,9 @@ export function toWorking(v: unknown): Working | null {
     }),
     ...(x.late === true ? { late: true, usual: num(x.usual_s) } : {}),
     lastOutput: str(x.last_output), pid: num(x.pid),
-    state: (STATES as readonly string[]).includes(String(x.state)) ? (x.state as Working['state']) : 'running',
+    // A stop the person chose (the engine's `chosen`) is over, whatever state its command ended in.
+    state: x.chosen && x.state !== 'done' ? 'cancelled' : (STATES as readonly string[]).includes(String(x.state)) ? (x.state as Working['state']) : 'running',
+    resumed: toResume(x.resumed),
     output: Array.isArray(x.output) ? x.output.map(String).slice(-40) : [],
     at: str(x.at),
     took: Array.isArray(x.took) ? x.took.map((t) => Number(t) || 0) : [],

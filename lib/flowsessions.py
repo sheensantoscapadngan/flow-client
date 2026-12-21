@@ -44,7 +44,7 @@ SOCKET_NAME = "sessions.sock"
 # The environment variables that make two processes different: the ones Flow's guard and Claude read.
 ENV_PREFIXES = ("FLOW_", "ANTHROPIC_", "CLAUDE_", "IS_SANDBOX")
 ENV_SKIP = ("FLOW_INTENT", "FLOW_INTENT_AT", "FLOW_BY", "FLOW_OWNER_CALL", "FLOW_SESSIONS_SOCK", "FLOW_TERMINAL",
-            "FLOW_NO_UPDATE_NOTICE", "FLOW_TURN_AWAIT")
+            "FLOW_NO_UPDATE_NOTICE", "FLOW_TURN_AWAIT", "FLOW_LOG")
 EXIT_STOPPED = 130
 # Where a card keeps how to start each of its conversations' processes again (Manager.remember), so the first warm
 # after flow home restarts still works; never a value whose name looks like a secret (those come from flow home's own
