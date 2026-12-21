@@ -27,7 +27,9 @@
         "gemini": [
           "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
         ]
-      }
+      },
+      "ran": null,
+      "newer": null
     },
     {
       "id": "build",
@@ -45,7 +47,7 @@
       "mixed": null,
       "recommended": {
         "runner": "claude",
-        "model": "claude-opus-5-5",
+        "model": "opus",
         "effort": "high"
       },
       "warnings": {
@@ -58,7 +60,9 @@
           "Gemini CLI can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
           "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
         ]
-      }
+      },
+      "ran": null,
+      "newer": null
     },
     {
       "id": "testing",
@@ -76,7 +80,7 @@
       "mixed": null,
       "recommended": {
         "runner": "claude",
-        "model": "claude-opus-5-5",
+        "model": "opus",
         "effort": "medium"
       },
       "warnings": {
@@ -89,7 +93,9 @@
           "Gemini CLI can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
           "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
         ]
-      }
+      },
+      "ran": null,
+      "newer": null
     },
     {
       "id": "plan_review",
@@ -107,14 +113,20 @@
       "mixed": null,
       "recommended": {
         "runner": "claude",
-        "model": "claude-fable-5-2",
+        "model": "fable",
         "effort": null
       },
       "warnings": {
         "claude": [],
         "codex": [],
         "gemini": []
-      }
+      },
+      "ran": {
+        "runner": "claude",
+        "asked": "fable",
+        "model": "claude-fable-5-2"
+      },
+      "newer": null
     },
     {
       "id": "code_review",
@@ -142,7 +154,9 @@
         "claude": [],
         "codex": [],
         "gemini": []
-      }
+      },
+      "ran": null,
+      "newer": null
     },
     {
       "id": "writeups",
@@ -160,7 +174,7 @@
       "mixed": null,
       "recommended": {
         "runner": "claude",
-        "model": "claude-sonnet-5-5",
+        "model": "sonnet",
         "effort": null
       },
       "warnings": {
@@ -171,7 +185,13 @@
         "gemini": [
           "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
         ]
-      }
+      },
+      "ran": {
+        "runner": "claude",
+        "asked": "sonnet",
+        "model": "claude-sonnet-5-5"
+      },
+      "newer": null
     }
   ],
   "tools": [
@@ -197,14 +217,67 @@
         "xhigh",
         "max"
       ],
-      "models": [
-        "claude-opus-5-5",
-        "claude-sonnet-5-5",
-        "claude-haiku-5-5",
-        "claude-fable-5-2"
-      ],
       "installed": true,
-      "signed_in": true
+      "signed_in": true,
+      "models": [
+        "opus",
+        "sonnet",
+        "haiku",
+        "fable",
+        "claude-opus-5",
+        "claude-sonnet-5"
+      ],
+      "offers": [
+        {
+          "id": "opus",
+          "name": "Opus 5.5",
+          "resolves": "claude-opus-5-5",
+          "moving": true,
+          "next": null,
+          "hidden": false
+        },
+        {
+          "id": "sonnet",
+          "name": "Sonnet 5.5",
+          "resolves": "claude-sonnet-5-5",
+          "moving": true,
+          "next": null,
+          "hidden": false
+        },
+        {
+          "id": "haiku",
+          "name": "Haiku 5.5",
+          "resolves": "claude-haiku-5-5",
+          "moving": true,
+          "next": null,
+          "hidden": false
+        },
+        {
+          "id": "fable",
+          "name": "Fable 5.2",
+          "resolves": "claude-fable-5-2",
+          "moving": true,
+          "next": null,
+          "hidden": false
+        },
+        {
+          "id": "claude-opus-5",
+          "name": "Opus 5",
+          "resolves": "claude-opus-5",
+          "moving": false,
+          "next": null,
+          "hidden": false
+        },
+        {
+          "id": "claude-sonnet-5",
+          "name": "Sonnet 5",
+          "resolves": "claude-sonnet-5",
+          "moving": false,
+          "next": null,
+          "hidden": false
+        }
+      ],
+      "models_from": "tool"
     },
     {
       "id": "codex",
@@ -225,9 +298,31 @@
         "high",
         "xhigh"
       ],
-      "models": [],
       "installed": true,
-      "signed_in": true
+      "signed_in": true,
+      "models": [
+        "gpt-5.5",
+        "gpt-5.5-mini"
+      ],
+      "offers": [
+        {
+          "id": "gpt-5.5",
+          "name": "GPT-5.5",
+          "resolves": null,
+          "moving": false,
+          "next": null,
+          "hidden": false
+        },
+        {
+          "id": "gpt-5.5-mini",
+          "name": "GPT-5.5 mini",
+          "resolves": null,
+          "moving": false,
+          "next": null,
+          "hidden": false
+        }
+      ],
+      "models_from": "tool"
     },
     {
       "id": "gemini",
@@ -241,9 +336,49 @@
         "web"
       ],
       "efforts": [],
-      "models": [],
       "installed": false,
-      "signed_in": false
+      "signed_in": false,
+      "models": [
+        "auto",
+        "pro",
+        "flash",
+        "flash-lite"
+      ],
+      "offers": [
+        {
+          "id": "auto",
+          "name": null,
+          "resolves": null,
+          "moving": true,
+          "next": null,
+          "hidden": false
+        },
+        {
+          "id": "pro",
+          "name": null,
+          "resolves": null,
+          "moving": true,
+          "next": null,
+          "hidden": false
+        },
+        {
+          "id": "flash",
+          "name": null,
+          "resolves": null,
+          "moving": true,
+          "next": null,
+          "hidden": false
+        },
+        {
+          "id": "flash-lite",
+          "name": null,
+          "resolves": null,
+          "moving": true,
+          "next": null,
+          "hidden": false
+        }
+      ],
+      "models_from": "fallback"
     }
   ],
   "used": [

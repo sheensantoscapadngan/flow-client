@@ -77,7 +77,7 @@ test("Settings' Models: six roles as Flow runs them today, a tool per role, Use 
     // runs so.
     await expect(models.getByTestId('models-recommend')).toHaveCount(0)
     await expect(role('default').getByTestId('models-use-recommended')).toHaveCount(0)
-    await expect(role('build').getByTestId('models-use-recommended')).toHaveAttribute('title', 'Sets Claude Code · claude-opus-5-5 · high. The strongest model you have: it writes the code.')
+    await expect(role('build').getByTestId('models-use-recommended')).toHaveAttribute('title', 'Sets Claude Code · opus · high. The strongest model you have: it writes the code.')
     await expect(role('build').getByTestId('models-effort').locator('option').first()).toHaveText('Claude Code decides')
     // Only tools set up here can be chosen.
     const options = role('build').getByTestId('models-tool-select').locator('option')
@@ -89,16 +89,16 @@ test("Settings' Models: six roles as Flow runs them today, a tool per role, Use 
     // Use recommended sets the role, at once: the tool, its model and effort show as chosen.
     await role('build').getByTestId('models-use-recommended').click()
     await expect(role('build')).toHaveAttribute('data-set', 'claude')
-    await expect(role('build').getByTestId('models-model')).toHaveValue('claude-opus-5-5')
+    await expect(role('build').getByTestId('models-model')).toHaveValue('opus')
     await expect(role('build').getByTestId('models-effort')).toHaveValue('high')
     await expect(role('build').getByTestId('models-use-recommended')).toHaveCount(0)
     await expect(role('build').getByTestId('models-reset')).toHaveText('Reset')
     // Testing, unset, runs as Building now does; its medium effort comes only from its own Use recommended.
     await expect(role('testing')).not.toHaveAttribute('data-set')
-    await expect(role('testing').getByTestId('models-model')).toHaveValue('claude-opus-5-5')
+    await expect(role('testing').getByTestId('models-model')).toHaveValue('opus')
     await expect(role('testing').getByTestId('models-effort')).toHaveValue('high')
     await expect(role('testing').getByTestId('models-use-recommended')).toHaveAttribute('title',
-      /^Sets Claude Code · claude-opus-5-5 · medium\. It mostly drives the browser and records what it sees, so medium effort is enough and costs less; put it back to high if its verdicts look wrong\.$/)
+      /^Sets Claude Code · opus · medium\. It mostly drives the browser and records what it sees, so medium effort is enough and costs less; put it back to high if its verdicts look wrong\.$/)
     await role('testing').getByTestId('models-use-recommended').click()
     await expect(role('testing')).toHaveAttribute('data-set', 'claude')
     await expect(role('testing').getByTestId('models-effort')).toHaveValue('medium')
@@ -110,12 +110,16 @@ test("Settings' Models: six roles as Flow runs them today, a tool per role, Use 
     await expect(suggestions.first()).toBeVisible()
     expect(await suggestions.first().evaluate((el) => getComputedStyle(el).fontWeight)).toBe('400')
     await shot(app, page, 'model-list')
-    await suggestions.filter({ hasText: 'claude-sonnet-5-5' }).click()
+    // They are what the tool itself offers: its moving names first, each with the exact model it stands for today.
+    await expect(suggestions).toHaveText(['opusfollows the newest · now claude-opus-5-5', 'sonnetfollows the newest · now claude-sonnet-5-5',
+      'haikufollows the newest · now claude-haiku-5-5', 'fablefollows the newest · now claude-fable-5-2', 'claude-opus-5Opus 5', 'claude-sonnet-5Sonnet 5'])
+    await role('build').locator('[data-testid=models-model-option][data-model=sonnet]').click()
     await expect(role('build').getByTestId('models-model-list')).toHaveCount(0)
-    await expect(role('build').getByTestId('models-model')).toHaveValue('claude-sonnet-5-5')
+    await expect(role('build').getByTestId('models-model')).toHaveValue('sonnet')
+    await expect(role('build').getByTestId('models-check')).toHaveText('Claude Code accepted sonnet: today it runs as claude-sonnet-5-5.')
     await page.keyboard.press('Tab')
     await role('build').getByTestId('models-use-recommended').click()
-    await expect(role('build').getByTestId('models-model')).toHaveValue('claude-opus-5-5')
+    await expect(role('build').getByTestId('models-model')).toHaveValue('opus')
     // Another tool for Code review: Codex, its model typed freely and its own efforts.
     await role('code_review').getByTestId('models-tool-select').selectOption('codex')
     await expect(role('code_review')).toHaveAttribute('data-set', 'codex')
@@ -164,6 +168,54 @@ test("Settings' Models: six roles as Flow runs them today, a tool per role, Use 
     // Set up opens that machine's setup.
     await there.getByTestId('models-set-up').click()
     await expect(page.getByTestId('machine-setup')).toBeVisible()
+  } finally {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+test("Settings' Models follow the tool: a typed model is checked with it and saved only when accepted, a row says what it last ran on, and an exact model says when the tool has another", async () => {
+  const { app, page, userData } = await launch()
+  try {
+    await expect(page.getByTestId('nav-build')).toBeVisible()
+    await page.keyboard.press('ControlOrMeta+,')
+    const models = page.getByTestId('models')
+    const role = (id: string) => models.locator(`[data-testid=models-role][data-role=${id}]`)
+    // Plan review runs on Claude Code's moving name; the row says the exact model its last run reported.
+    await expect(role('plan_review').getByTestId('models-model')).toHaveValue('fable')
+    await expect(role('plan_review').getByTestId('models-ran')).toHaveText('Last ran on claude-fable-5-2')
+    await expect(role('build').getByTestId('models-ran')).toHaveCount(0)
+    await expect(models.getByTestId('models-newer')).toHaveCount(0)
+
+    // A typed model the tool doesn't offer: said in plain words, and not saved (the row is still Flow's choice).
+    const field = role('build').getByTestId('models-model')
+    await field.fill('claude-typo-9')
+    await field.press('Enter')
+    await expect(role('build').getByTestId('models-check')).toHaveAttribute('data-state', 'unknown')
+    await expect(role('build').getByTestId('models-check')).toHaveText("Claude Code doesn't offer a model named claude-typo-9 to this account. Check the spelling, or pick one it offers. Not saved.")
+    await expect(role('build')).not.toHaveAttribute('data-set')
+    await expect(role('build').getByTestId('models-reset')).toHaveCount(0)
+    await shot(app, page, 'check-unknown')
+    // One the tool knows but the plan doesn't include: not saved either.
+    await field.fill('claude-opus-lab')
+    await field.press('Enter')
+    await expect(role('build').getByTestId('models-check')).toHaveText("Claude Code knows claude-opus-lab, but it isn't available on your plan. Not saved.")
+    await expect(role('build')).not.toHaveAttribute('data-set')
+    // Any model the tool accepts can be typed: accepted, it is saved, and offered from then on.
+    await field.fill('claude-opus-4-9')
+    await field.press('Enter')
+    await expect(role('build').getByTestId('models-check')).toHaveText('Claude Code accepted claude-opus-4-9.')
+    await expect(role('build')).toHaveAttribute('data-set', 'claude')
+    await expect(field).toHaveValue('claude-opus-4-9')
+    // An exact model in a family the tool has moved on in: one quiet line, and nothing changes until Switch to it.
+    await expect(role('build').getByTestId('models-newer')).toHaveText('Claude Code now offers Opus 5.5.Switch to it')
+    await expect(field).toHaveValue('claude-opus-4-9')
+    await shot(app, page, 'newer')
+    await role('build').getByTestId('models-newer-switch').click()
+    await expect(field).toHaveValue('opus')
+    await expect(role('build').getByTestId('models-newer')).toHaveCount(0)
+    await field.click()
+    await expect(role('build').locator('[data-testid=models-model-option][data-model=claude-opus-4-9]')).toBeVisible()
   } finally {
     await closeApp(app)
     rmSync(userData, { recursive: true, force: true })

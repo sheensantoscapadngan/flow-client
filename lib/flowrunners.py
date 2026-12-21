@@ -2,12 +2,12 @@
 
 Roles. A person picks a tool (and optionally a model and effort) per role, in machine.json's "agents":
 
-    "agents": {"default": {"runner": "claude", "model": "claude-opus-5-5", "effort": "high"},
+    "agents": {"default": {"runner": "claude", "model": "opus", "effort": "high"},
                "build": {"runner": "codex"},
-               "testing": {"runner": "claude", "model": "claude-opus-5-5", "effort": "medium"},
-               "plan_review": {"runner": "claude", "model": "claude-fable-5-2"},
+               "testing": {"runner": "claude", "model": "opus", "effort": "medium"},
+               "plan_review": {"runner": "claude", "model": "fable"},
                "code_review": {"runner": "codex", "model": "...", "effort": "high"},
-               "writeups": {"runner": "claude", "model": "claude-sonnet-5-5"},
+               "writeups": {"runner": "claude", "model": "sonnet"},
                "stages": {"review-writing": {"runner": "claude"}}}
 
 and which tools they use at all in "agent_tools" (["claude", "codex"]). ROLES below is the one table of roles: the
@@ -24,8 +24,10 @@ session it started, and says when the tool refused the content. A new tool (say 
 - name, title, env (the variable that overrides its binary) and binary
 - caps: which of CAPS it has. A step that needs a capability the chosen tool lacks runs on a tool that has it, with a
   `fallback` event noting it; Flow never refuses the step.
-- efforts: the effort levels its CLI takes ([] when it has none); models: known model ids to suggest ([] when only
-  the CLI's own default is known)
+- efforts: the effort levels its CLI takes ([] when it has none)
+- models, which Flow never lists itself (lib/flowmodels.py): ask_models(timeout) -> what the tool offers, asked of
+  the tool ([entry], or None when it has no way to say); fallback_models: the entries used only when it can't be
+  asked; probe_command(model) -> the smallest real run that shows whether it accepts a model
 - command(run) -> Command: the argv, stdin and environment for one run (see Run for what a run asks for)
 - events(line, state) -> [event]: one line of its output as Claude-shaped events ({"type": "system"|"assistant"|
   "user"|"result", ...}); `state` is a dict the adapter keeps across one run's lines
@@ -41,15 +43,17 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 TOOLS = ("claude", "codex", "gemini")
 
 # The roles, in the order the Models page shows them. `stages`: the label prefixes a role covers (the longest prefix
 # across every role wins, so "plan-review" is Plan review though "plan" is Building). `recommend`: what "Use
-# recommended" picks, per tool: a model id, or None for the tool's own default; "second" picks another tool than the
-# one Building uses. `needs`: capabilities its steps may need. `follows`: for a role split from others, the role
-# each of its stage prefixes runs as while it is unset.
+# recommended" picks, per tool: the tool's own moving name for a family ("opus": the newest Opus the day the tool has
+# it, never an exact version, which would need a Flow release to move), or None for the tool's own default; "second"
+# picks another tool than the one Building uses. `needs`: capabilities its steps may need. `follows`: for a role split
+# from others, the role each of its stage prefixes runs as while it is unset.
 ROLES = [
     {"id": "default", "label": "Default", "hint": "Chat and anything not listed below.",
      "stages": [], "tip": "Your everyday model.",
@@ -57,7 +61,7 @@ ROLES = [
     {"id": "build", "label": "Building", "hint": "Planning with you, building, review fixes, the final check.",
      "stages": ["plan", "implement", "autofix", "finish"],
      "tip": "The strongest model you have: it writes the code.",
-     "recommend": {"tool": "primary", "claude": {"model": "claude-opus-5-5", "effort": "high"}},
+     "recommend": {"tool": "primary", "claude": {"model": "opus", "effort": "high"}},
      "needs": ["terminal", "browser"]},
     # Testing was split from Building (the test pass) and Write-ups (setting up a replay) in 0.5.3. `follows`: while
     # Testing is unset, each of its steps runs on what the role it came from is set to (tool, model and effort), so a
@@ -69,22 +73,22 @@ ROLES = [
      "stages": ["test", "before-", "replay-setup"],
      "tip": "It mostly drives the browser and records what it sees, so medium effort is enough and costs less; "
             "put it back to high if its verdicts look wrong.",
-     "recommend": {"tool": "primary", "claude": {"model": "claude-opus-5-5", "effort": "medium"}},
+     "recommend": {"tool": "primary", "claude": {"model": "opus", "effort": "medium"}},
      "needs": ["terminal", "browser"], "follows": {"test": "build", "before-": "build", "replay-setup": "writeups"}},
     {"id": "plan_review", "label": "Plan review", "hint": "Checks each plan before anything is built.",
      "stages": ["plan-review"],
      "tip": "The strongest model you have: plan review catches design mistakes before anything is built.",
-     "recommend": {"tool": "primary", "claude": {"model": "claude-fable-5-2"}}},
+     "recommend": {"tool": "primary", "claude": {"model": "fable"}}},
     {"id": "code_review", "label": "Code review", "hint": "Every review of a change, and the check of what they find.",
      "stages": ["gate", "review-", "confirm-findings", "merge-check", "doc-check", "triage-brief"],
      "tip": "A second tool catches different mistakes than the one that built it.",
-     "recommend": {"tool": "second", "claude": {"model": "claude-opus-5-5"}},
+     "recommend": {"tool": "second", "claude": {"model": "opus"}},
      "mix": True},
     {"id": "writeups", "label": "Write-ups", "hint": "The walkthrough, drafted comments and records, wording passes.",
      "stages": ["doc-", "followup-", "writing-", "comment-drafts", "comment-revise", "check-decision-draft",
                 "check-decision-scenario"],
      "tip": "A lighter model is fine here: write-ups run often.",
-     "recommend": {"tool": "primary", "claude": {"model": "claude-sonnet-5-5"}}},
+     "recommend": {"tool": "primary", "claude": {"model": "sonnet"}}},
 ]
 ROLE_IDS = [r["id"] for r in ROLES]
 # The tools a person who never said uses: Flow's mix as it always was.
@@ -262,11 +266,17 @@ class Command:
         self.stdout_result, self.events, self.watch = stdout_result, events, watch
 
 
+def model_entry(mid, name=None, resolves=None, moving=False, next=None, hidden=False):
+    """One model a tool offers (lib/flowmodels.py says what each field means)."""
+    return {"id": mid, "name": name, "resolves": resolves, "moving": bool(moving), "next": next, "hidden": bool(hidden)}
+
+
 class Runner:
     name = title = env = binary = None
     caps = frozenset()
     efforts = []
-    models = []
+    # Used only when the tool can't be asked what it offers (ask_models gave nothing): see lib/flowmodels.py.
+    fallback_models = []
 
     def bin(self):
         return os.environ.get(self.env, self.binary)
@@ -294,9 +304,17 @@ class Runner:
     def refused(self, text):
         return False
 
+    def ask_models(self, timeout):
+        """What the tool offers, asked of the tool itself: [model entry] (lib/flowmodels.py), or None when it has no
+        way to say or didn't answer."""
+        return None
+
+    def probe_command(self, model):
+        """The smallest real run that shows whether the tool accepts `model`: one word asked, one word answered."""
+        raise NotImplementedError
+
     def describe(self):
-        return {"id": self.name, "title": self.title, "caps": sorted(self.caps), "efforts": self.efforts,
-                "models": self.models}
+        return {"id": self.name, "title": self.title, "caps": sorted(self.caps), "efforts": self.efforts}
 
 
 class Claude(Runner):
@@ -304,10 +322,44 @@ class Claude(Runner):
     name, title, env, binary = "claude", "Claude Code", "FLOW_CLAUDE_BIN", "claude"
     caps = frozenset(CAPS) - {"sandbox"}
     efforts = ["low", "medium", "high", "xhigh", "max"]
-    models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]
+    # Claude Code's own moving names (`claude --help`, --model: "an alias for the latest model"): they never go stale.
+    fallback_models = [model_entry(m, moving=True) for m in ("opus", "sonnet", "haiku", "fable")]
 
     def model_args(self, run):
         return (["--model", run.model] if run.model else []) + (["--effort", run.effort] if run.effort else [])
+
+    def ask_models(self, timeout):
+        """The models the signed-in account can use, from Claude Code's answer to the Agent SDK's `initialize`
+        request (what its supportedModels() reads): each with what `--model` takes (`value`), its name, and the exact
+        model a moving name stands for today (`resolvedModel`, Claude Code 2.1.197 and later). No model is called.
+        --safe-mode leaves the person's hooks and plugins out of it."""
+        ask = json.dumps({"type": "control_request", "request_id": "flow-models", "request": {"subtype": "initialize"}})
+        r = subprocess.run([self.bin(), "-p", "--safe-mode", "--no-session-persistence", "--input-format",
+                            "stream-json", "--output-format", "stream-json", "--verbose"], input=ask + "\n",
+                           capture_output=True, text=True, timeout=timeout, cwd=tempfile.gettempdir())
+        for line in r.stdout.splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            answer = ev.get("response") if isinstance(ev, dict) and ev.get("type") == "control_response" else None
+            listed = ((answer or {}).get("response") or {}).get("models")
+            if isinstance(listed, list):
+                # "default" is the model field left empty, which Flow already has.
+                # A Claude Code from before `resolvedModel` still has its moving names: the fallback's.
+                names = {m["id"] for m in self.fallback_models}
+                return [model_entry(m["value"], name=m.get("displayName"), resolves=m.get("resolvedModel"),
+                                    moving=m["value"] in names or m.get("resolvedModel") not in (None, m["value"]))
+                        for m in listed if isinstance(m, dict) and isinstance(m.get("value"), str)
+                        and m["value"] != "default"] or None
+        return None
+
+    def probe_command(self, model):
+        # No tools and a one-line system prompt: a few tokens. A model the account can't use is refused, never
+        # quietly swapped for another (CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK).
+        return Command([self.bin(), "-p", "--model", model, "--safe-mode", "--no-session-persistence", "--tools", "",
+                        "--system-prompt", "Reply with the word ok.", "--output-format", "stream-json", "--verbose",
+                        "ok"], env={"CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "1"})
 
     def command(self, run):
         if run.allow is not None:
@@ -424,7 +476,29 @@ class Codex(Runner):
     name, title, env, binary = "codex", "Codex", "FLOW_CODEX_BIN", "codex"
     caps = frozenset({"resume", "fork", "stream", "sandbox", "browser", "images", "web", "read_only"})
     efforts = ["low", "medium", "high", "xhigh"]
-    models = []
+    # Codex has no moving names: a model left out is its own recommended one, which moves with Codex. These are what
+    # `codex debug models` offered when this was written, for a Codex too old to be asked.
+    fallback_models = [model_entry(m) for m in ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna")]
+
+    def ask_models(self, timeout):
+        """Codex's catalog (`codex debug models`, refreshed for the signed-in account): each model's slug and name,
+        in Codex's own order; the ones it hides are kept as hidden (a retiring model, with the one Codex says
+        replaces it: `upgrade`)."""
+        r = subprocess.run([self.bin(), "debug", "models"], capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL)
+        catalog = json.loads(r.stdout) if r.returncode == 0 else None
+        listed = catalog.get("models") if isinstance(catalog, dict) else None
+        if not isinstance(listed, list):
+            return None
+        listed = [m for m in listed if isinstance(m, dict) and isinstance(m.get("slug"), str)]
+        listed.sort(key=lambda m: m.get("priority") if isinstance(m.get("priority"), (int, float)) else 1e9)
+        return [model_entry(m["slug"], name=m.get("display_name"), hidden=m.get("visibility") != "list",
+                            next=(m.get("upgrade") or {}).get("model") if isinstance(m.get("upgrade"), dict) else None)
+                for m in listed] or None
+
+    def probe_command(self, model):
+        return Command([self.bin(), "exec", "--json", "-m", model, "-s", "read-only", "--skip-git-repo-check", "-"],
+                       stdin="Reply with the word ok.")
 
     def model_args(self, run):
         model, effort = run.model, run.effort
@@ -570,7 +644,13 @@ class Gemini(Runner):
     name, title, env, binary = "gemini", "Gemini CLI", "FLOW_GEMINI_BIN", "gemini"
     caps = frozenset({"resume", "stream", "browser", "images", "web", "read_only"})
     efforts = []
-    models = []
+    # Gemini CLI has no way to list its models; these are its documented moving names (`-m`: auto, pro, flash,
+    # flash-lite).
+    fallback_models = [model_entry(m, moving=True) for m in ("auto", "pro", "flash", "flash-lite")]
+
+    def probe_command(self, model):
+        return Command([self.bin(), "--output-format", "stream-json", "--approval-mode", "default", "-m", model,
+                        "-p", "Reply with the word ok."], stdin="")
 
     def command(self, run):
         prompt = run.prompt + "".join("\n@%s" % p for p in run.images)

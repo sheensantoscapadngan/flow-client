@@ -245,6 +245,64 @@ if kind == "claude" and args[-2:] == ["--input-format", "stream-json"]:
     with open(os.path.join(C, "stream-input.jsonl"), "a") as f:
         f.write(json.dumps({"args": args, "role": msg["message"]["role"], "type": msg["type"], "content": blocks}) + "\n")
     prompt = "\n".join(b["text"] for b in blocks if b["type"] == "text")
+# Models (lib/flowmodels.py). FAKE_MODELS says what the stand-ins offer when asked, as JSON: {"claude": [the entries
+# Claude Code answers the Agent SDK's initialize request with: {value, resolvedModel, displayName}], "codex": [the
+# catalog `codex debug models` prints: {slug, display_name, visibility, priority, upgrade}]}. Without it neither can be
+# asked, as a CLI too old to say. FAKE_MODEL_REJECT names the models (comma-separated) a stand-in refuses in the real
+# CLIs' own words; any other model is accepted, and Claude reports the exact model a moving name stands for.
+OFFERED = json.loads(os.environ.get("FAKE_MODELS") or "{}")
+REJECTED = [m for m in os.environ.get("FAKE_MODEL_REJECT", "").split(",") if m]
+ASKED_MODEL = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--model", "-m")), None)
+if kind == "claude" and "--safe-mode" in args and "--input-format" in args and "--model" not in args:
+    if "claude" not in OFFERED:
+        sys.exit("error: unknown option '--safe-mode'")
+    sys.stdin.read()
+    print(json.dumps({"type": "control_response", "response": {"subtype": "success", "request_id": "flow-models",
+                                                               "response": {"models": OFFERED["claude"]}}}))
+    sys.exit(0)
+if kind == "codex" and args[:2] == ["debug", "models"]:
+    if "codex" not in OFFERED:
+        sys.exit("error: unrecognized subcommand 'models'")
+    print(json.dumps({"models": OFFERED["codex"]}))
+    sys.exit(0)
+if kind == "claude" and ASKED_MODEL in REJECTED:
+    words = "There's an issue with the selected model (%s). It may not exist or you may not have access to it." % ASKED_MODEL
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": "stand-in-session", "model": ASKED_MODEL}))
+    print(json.dumps({"type": "assistant", "error": "model_not_found", "message": {
+        "role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": words}]}}))
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 404,
+                      "result": words, "modelUsage": {}}))
+    sys.exit(1)
+if kind == "codex" and ASKED_MODEL in REJECTED:
+    words = "The '%s' model is not supported when using Codex with a ChatGPT account." % ASKED_MODEL
+    if "--json" in args:
+        print(json.dumps({"type": "thread.started", "thread_id": "stand-in-thread"}))
+        print(json.dumps({"type": "error", "message": words}))
+        print(json.dumps({"type": "turn.failed", "error": {"message": words}}))
+    else:
+        sys.stderr.write("ERROR: %s\n" % words)
+    sys.exit(1)
+if kind == "gemini" and ASKED_MODEL in REJECTED:
+    print(json.dumps({"type": "init", "session_id": "stand-in-session", "model": ASKED_MODEL}))
+    print(json.dumps({"type": "result", "status": "error", "error": {
+        "type": "api", "message": "models/%s is not found for API version v1beta" % ASKED_MODEL}}))
+    sys.exit(1)
+if not os.environ.get("FAKE_AUTH") and (
+        "--safe-mode" in args and kind == "claude" or kind in ("codex", "gemini") and "Reply with the word ok." in prompt):
+    # The check of one model (flowmodels.probe): one word asked, one word answered, nothing counted.
+    if kind == "claude":
+        runs_as = next((m.get("resolvedModel") for m in OFFERED.get("claude") or [] if m.get("value") == ASKED_MODEL),
+                       None) or ("%s-stand-in-1" % ASKED_MODEL if ASKED_MODEL in ("opus", "sonnet") else ASKED_MODEL)
+        print(json.dumps({"type": "system", "subtype": "init", "session_id": "stand-in-session", "model": runs_as}))
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok"}))
+    elif kind == "codex":
+        print(json.dumps({"type": "thread.started", "thread_id": "stand-in-thread"}))
+        print(json.dumps({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "ok"}}))
+        print(json.dumps({"type": "turn.completed", "usage": {}}))
+    else:
+        print(json.dumps({"type": "init", "session_id": "stand-in-session", "model": ASKED_MODEL}))
+        print(json.dumps({"type": "result", "status": "success", "stats": {}}))
+    sys.exit(0)
 # Sign-ins (lib/flowsignin.py): `claude auth status` says signed in, until FAKE_LOGIN_EXPIRES (as Claude Code 2.1 does).
 # FAKE_AUTH=claude-warn makes Claude print its warning that the sign-in ends soon (on stderr, as Claude Code does) and
 # go on; claude-ended or codex-ended makes that agent end at once on the error its CLI gives once a sign-in has ended;

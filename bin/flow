@@ -1788,8 +1788,12 @@ def spawn(t, cmd, label, stdin_prompt=None, out_file=None, live=False, cwd=None,
         cmd, cwd=str(cwd or t.worktree), env=dict(t.env(), **(env or {})), stdout=stdout, stderr=stderr, stdin=stdin,
         universal_newlines=live)
     CHILDREN.append(proc)
+    # `said`: the model the run reports and whether its tool refused the one asked for (note_models reads it).
+    said = models_lib().Reported(agent)
+    if activity is not None:
+        activity.watch = said.event
     PROC_INFO[proc] = {"label": label, "agent": runners_lib().runner(agent).title.split()[0], "runner": agent,
-                       "log": log, "start": time.time(), "end": None}
+                       "log": log, "start": time.time(), "end": None, "said": said, "asked": None}
     if live:
         reader = threading.Thread(target=pump_stream, args=(proc.stdout, fh, convert, activity, tap), daemon=True)
         reader.start()
@@ -1809,6 +1813,12 @@ def runners_lib():
         sys.path.insert(0, str(ROOT / "lib"))
     import flowrunners
     return flowrunners
+
+
+def models_lib():
+    runners_lib()
+    import flowmodels
+    return flowmodels
 
 
 # Flow run as root on Linux (a cloud server's default user): Claude Code refuses --dangerously-skip-permissions as
@@ -1975,6 +1985,7 @@ def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, re
                       live=mode == "live", cwd=cwd, agent=r.name, env=dict(cmd.env or {}, **(env or {})),
                       convert=None if claude or not (cmd.events or cmd.watch == "events") else r.events,
                       watch=cmd.watch, tap=tap)
+    PROC_INFO[proc].update(asked=choice["model"], effort=choice["effort"])
     if session_id and not claude:
         session_started(t, session_id, r.name, log)
     return proc, log
@@ -5623,7 +5634,7 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     name, native = (choice.runner, None) if first else session_owner(t, session_id)
     if name != choice.runner:
         # The person chose another tool since this conversation started: it carries on where it lives.
-        choice = fr.Choice(runner=name, model=None, effort=None)
+        choice = fr.Choice(runner=name, model=None, effort=None, role=choice["role"])
     r = fr.runner(name)
     claude = name == "claude"
     card = getattr(t, "dir", None) is not None
@@ -5691,6 +5702,7 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     log = log_path(t, step)
     stopped = False
     state = {"model": choice["model"]}
+    reported = models_lib().Reported(name)  # the exact model that answers, and whether the tool refuses the one asked for
     said = []  # Claude's own last words on a failed run (its result line): a refused sign-in says so there, not on stderr
     seen = {"first_event": None, "first_text": None, "browser": False, "text": []}
     told_answered = False
@@ -5749,6 +5761,7 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
                     continue
                 for ev in evs:
                     turn_seen(seen, ev)
+                    reported.event(ev)
                     if isinstance(ev, dict) and ev.get("type") == "result" and ev.get("is_error") \
                             and isinstance(ev.get("result"), str):
                         said[:] = [ev["result"]]
@@ -5807,8 +5820,18 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
         return run_turn(t, kind, session_id, told, False, stream, label=given["label"], extra=given["extra"],
                         env=given["env"], files=given["files"], browser=more, continued=True,
                         answered=given["answered"])
-    refused = turn_signin(name, said, log) if code != 0 else None
-    if refused:
+    unaccepted = code != 0 and reported.rejected and choice["model"]
+    models_lib().note_runs(stack_dirs()[0].parent, [{
+        "role": choice["role"], "runner": name, "asked": choice["model"], "model": reported.model,
+        "ok": code == 0 and not reported.rejected}])
+    refused = turn_signin(name, said, log) if code != 0 and not unaccepted else None
+    if unaccepted:
+        # The tool refused the model this conversation's role is set to: said plainly, with the role and the model,
+        # and where to choose another (the card's own stop offers the switch in one click, stopped_view).
+        stream.flow("error", message="%s. Choose another in Settings, under Models, then send your message again."
+                    % models_lib().refused_words(name, fr.role(choice["role"])["label"], choice["model"]),
+                    log=str(log), model={"role": choice["role"], "tool": name, "model": choice["model"]})
+    elif refused:
         # Not signed in, or the sign-in ended: say so plainly, with which tool; the app adds which machine and the way to
         # sign in there. doctor and the app's banner learn it too (signins.json), as from any other refused run.
         stream.flow("error", message="%s isn't signed in on this machine. Sign in, then send your message again."
@@ -26232,6 +26255,9 @@ def stopped_view(t, out):
         elif peers:
             out_sig["others"] = len(peers)
         return out_sig
+    refused = model_stop_view(t)
+    if refused:
+        return refused
     if w.get("state") == "stopped" and w.get("command"):
         cmd = w["command"]
         return {"command": cmd, "why": "interrupted", "error": None, "action": cmd if cmd in RESTARTABLE else None}
@@ -29843,10 +29869,67 @@ def note_signins(t, command, failed):
 
 
 def clear_signin_stop(t):
-    """A command starting again on the card ends its sign-in stop: the next run says whether the sign-in holds now."""
-    if t is not None and t.state and t.state.get("signin_stop"):
+    """A command starting again on the card ends its sign-in stop and its refused-model stop: the next run says
+    whether the sign-in, and the model, hold now."""
+    if t is not None and t.state and (t.state.get("signin_stop") or t.state.get("model_stop")):
         t.state.pop("signin_stop", None)
+        t.state.pop("model_stop", None)
         t.save()
+
+
+def note_models(t, command, failed):
+    """After a command: which exact model each of its agents ran on goes to this machine's models.json (the Models
+    page says it, lib/flowmodels.py), with the models their tools accepted. A command that failed because a tool
+    refused the model a role is set to is the card's stop until it is started again or the role is set to another
+    (stopped_view: `model`, with the model to switch to). Never fails."""
+    try:
+        fm, fr = models_lib(), runners_lib()
+        runs, refused = [], None
+        for proc, info in list(PROC_INFO.items()):
+            said, code = info.get("said"), proc.returncode
+            if said is None:
+                continue
+            rejected = said.rejected
+            if not rejected and code not in (0, None) and info.get("log"):
+                # A tool whose events say nothing of it (Codex's own words, on stderr): the line it ended on.
+                rejected = failure_lib().cause(signin_lib().tail_text(info["log"]), info["runner"])[0] == "model"
+            run = {"role": fr.role_of(info["label"]), "runner": info["runner"], "asked": info.get("asked"),
+                   "model": said.model, "ok": code == 0 and not rejected, "label": info["label"],
+                   "effort": info.get("effort")}
+            runs.append(run)
+            if rejected and run["asked"] and refused is None:
+                refused = run
+        fm.note_runs(stack_dirs()[0].parent, runs)
+    except Exception:  # noqa: BLE001 - what ran is a note; it never fails the command
+        return None
+    if not (failed and refused and t is not None and t.state):
+        return None
+    t.state["model_stop"] = {"command": command, "role": refused["role"], "label": refused["label"],
+                             "tool": refused["runner"], "model": refused["asked"], "effort": refused["effort"],
+                             "at": now()}
+    t.save()
+    return refused
+
+
+def model_stop_view(t):
+    """The card's refused-model stop as its panel shows it, or None once the role is set to something else: the plain
+    reason naming the role and the model, and what the role would switch to (lib/flowmodels.py switch)."""
+    ms = t.state.get("model_stop") if t.state else None
+    if not (isinstance(ms, dict) and ms.get("command") and ms.get("model")):
+        return None
+    fm, fr = models_lib(), runners_lib()
+    # Still what that step would run on (as a step made for Claude or as a second opinion): a role since set to
+    # another model has nothing left to switch.
+    settings = machine_settings()
+    now_on = [fr.resolve(settings, ms.get("label") or "", builtin=b) for b in ("claude", "codex")]
+    if ms.get("tool") not in fr.TOOLS or not any((c.runner, c["model"]) == (ms["tool"], ms["model"]) for c in now_on):
+        return None
+    cmd, role = ms["command"], fr.role(ms["role"] if ms.get("role") in fr.ROLE_IDS else "default")
+    to = fm.switch(stack_dirs()[0].parent, ms["tool"], ms["model"], ms.get("effort"))
+    return {"command": cmd, "why": "failed", "error": fm.refused_words(ms["tool"], role["label"], ms["model"]),
+            "action": cmd if cmd in RESTARTABLE else "run" if cmd == "next" else None,
+            "model": {"role": role["id"], "label": role["label"], "tool": ms["tool"], "model": ms["model"],
+                      "switch": to["spec"], "to": to["words"]}}
 
 
 MACHINES_USAGE = """Usage: flow machines [--json]
@@ -32492,6 +32575,8 @@ def cmd_delete(argv):
 
 MODELS_USAGE = """Usage: flow models [--json]
        flow models set '<json>' [--json]
+       flow models check '{"runner": "...", "model": "..."}' [--json]
+       flow models refresh [<tool>...] [--json]
 
 Which AI tool runs each part of Flow's work on this machine (design.md section 33). Six roles: default (chat and
 anything not listed), build (planning, building, review fixes, the final check), testing (the test pass, the Before
@@ -32503,6 +32588,11 @@ replay setup as writeups) did before it was split from them, and code_review lef
 `set` takes {"roles": {"<role>": {...} | null}, "tools": ["claude", "codex", ...]}: null puts a role back to its
 default, and "tools" says which AI tools you use (setup and doctor ask only for those). It writes machine.json's
 "agents" and "agent_tools"; nothing else changes. With --json, both print the Models page's view.
+
+Flow keeps no list of models: each tool is asked what it offers (`refresh`, also done behind the page when its answer
+is some hours old), and a model can be the tool's own moving name ("opus": the newest Opus the day the tool has it) or
+any id the tool takes. `check` says whether a tool accepts a model: at once when the tool lists it, else with one
+small real run (accepted, not offered to this account, or not available on your plan).
 """
 
 
@@ -32519,7 +32609,27 @@ def write_machine_settings(change):
 
 
 def models_view(settings):
-    return runners_lib().view(settings, ops().agent_tool_status(settings))
+    """The Models page, from what is kept; a tool whose answer has grown old is asked again behind it."""
+    fm, state_dir = models_lib(), stack_dirs()[0].parent
+    ask_models_behind(state_dir)
+    return fm.view(settings, ops().agent_tool_status(settings), state_dir)
+
+
+def ask_models_behind(state_dir):
+    """Starts `flow models refresh` on its own for the tools whose answer is old (lib/flowmodels.py stale): the page
+    shows what is kept now and the new answer the next time it is read. Never waits, never fails."""
+    fm = models_lib()
+    try:
+        data = fm.load(state_dir)
+        due = [x for x in runners_lib().TOOLS if runners_lib().runner(x).installed() and fm.stale(state_dir, x, data=data)]
+        if not due:
+            return
+        fm.mark_asked(state_dir, due)
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "models", "refresh"] + due,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError:
+        pass
 
 
 def cmd_models(argv):
@@ -32529,6 +32639,28 @@ def cmd_models(argv):
         print(MODELS_USAGE)
         return 0
     settings = machine_settings()
+    if argv[:1] == ["refresh"]:
+        # Asks the tools (all, or the ones named) what they offer now, and keeps their answers.
+        asked = models_lib().refresh(stack_dirs()[0].parent, [x for x in argv[1:] if x in fr.TOOLS] or None)
+        if "--json" in argv:
+            print(json.dumps(asked))
+        else:
+            for name, n in asked.items():
+                print("%-12s %s" % (fr.runner(name).title, "%d models" % n if n else "couldn't be asked"))
+        return 0
+    if argv[:1] == ["check"]:
+        words = [a for a in argv[1:] if a != "--json"]
+        try:
+            ask = json.loads(words[0]) if words else None
+        except ValueError:
+            ask = None
+        if not (isinstance(ask, dict) and ask.get("runner") in fr.TOOLS and isinstance(ask.get("model"), str)
+                and ask["model"].strip()):
+            print('flow models check: give {"runner": one of %s, "model": "..."}' % ", ".join(fr.TOOLS), file=sys.stderr)
+            return 2
+        result = models_lib().probe(stack_dirs()[0].parent, ask["runner"], ask["model"].strip())
+        print(json.dumps(result, indent=2) if "--json" in argv else result["says"])
+        return 0 if "--json" in argv or result["outcome"] == models_lib().ACCEPTED else 1
     if argv[:1] == ["set"]:
         words = [a for a in argv[1:] if a != "--json"]
         try:
@@ -33444,6 +33576,7 @@ def main():
             clear_signin_stop(t)
         code = handlers[args.command](t, args)
         refused = note_signins(t, running_as(), bool(code))
+        note_models(t, running_as(), bool(code))
         end_progress("failed" if code else "done")
         # The furthest stage the card reached, which its stage strip shows: a command that moves the change only ever
         # raises it. A read (status, the app's polls) never writes it.
@@ -33455,6 +33588,7 @@ def main():
         return code
     except FlowError as e:
         refused = note_signins(t, running_as(), True)
+        unaccepted = note_models(t, running_as(), True)
         end_progress("failed")
         if args.command in EVENT_COMMANDS and not owned:
             emit(t, "command", command=args.command, status="exit", code=1, error=str(e)[:2000],
@@ -33463,6 +33597,11 @@ def main():
         if isinstance(e, Refusal):
             # For the service: the reason as its code, which the app words (flowapi.flow_error reads it).
             print("flow-reason: %s" % json.dumps({"code": e.code, "fields": e.fields}), file=sys.stderr)
+        if unaccepted:
+            print("flow: %s. Set it to another model (Settings, under Models, in the app; or `flow models set`), then "
+                  "run `flow %s` again." % (models_lib().refused_words(
+                      unaccepted["runner"], runners_lib().role(unaccepted["role"])["label"], unaccepted["asked"]),
+                      args.command), file=sys.stderr)
         if refused:
             print("flow: %s's sign-in on this machine has ended. Sign in again (`%s`), then run `flow %s` again to carry "
                   "on." % (refused.capitalize(), "claude auth login" if refused == "claude" else "codex login",

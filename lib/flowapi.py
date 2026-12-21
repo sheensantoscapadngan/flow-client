@@ -923,6 +923,25 @@ class Api:
         except ValueError:
             raise ApiError(500, "flow models answered in an unexpected form")
 
+    def model_check(self, ask):
+        """POST /api/machine/models/check {"runner", "model"}: whether that tool accepts that model here (`flow models
+        check`, lib/flowmodels.py probe): {runner, model, outcome, says, runs_as}. A model the tool lists is answered at
+        once; any other takes one small real run."""
+        if not (isinstance(ask, dict) and isinstance(ask.get("runner"), str) and isinstance(ask.get("model"), str)):
+            raise ApiError(400, "send {\"runner\": \"...\", \"model\": \"...\"}")
+        argv = ["models", "check", json.dumps({"runner": ask["runner"], "model": ask["model"]}), "--json"]
+        try:
+            r = subprocess.run(self.flow_cmd + argv, env=self.command_env(), capture_output=True, text=True, timeout=150)
+        except subprocess.TimeoutExpired:
+            raise ApiError(500, "The check took too long. Try again.")
+        if r.returncode != 0:
+            raise ApiError(400 if r.returncode == 2 else 500,
+                           (r.stderr or r.stdout).strip().replace("flow models check: ", "")[-300:] or "flow models failed")
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            raise ApiError(500, "flow models answered in an unexpected form")
+
     def testing(self, patch=None):
         """GET /api/machine/testing: how Flow tests here, {auto_setup}: whether it sets up a blocked test by itself after
         a test pass (lib/flowunblock.py, machine.json `auto_setup`), on unless set false; it stops once set up, and the
@@ -5283,6 +5302,8 @@ class Api:
             return 200, self.lanes(body if method == "POST" else None, query.get("repo") or [])
         if parts == ["machine", "models"] and method in ("GET", "POST"):
             return 200, self.models(body if method == "POST" else None)
+        if parts == ["machine", "models", "check"] and method == "POST":
+            return 200, self.model_check(body)
         if parts == ["machine", "testing"] and method in ("GET", "POST"):
             return 200, self.testing(body if method == "POST" else None)
         if method == "GET" and parts == ["tasks"]:

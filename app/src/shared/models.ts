@@ -1,7 +1,8 @@
 // Which AI runs what on a machine (design.md section 33): the Models section of a machine's page, from
 // `flow models --json` there (GET /api/machine/models). The roles, their words and what "Use recommended" picks all
 // come from the engine's one table (lib/flowrunners.py ROLES); this file only turns them into what each row shows and
-// what a change sends back. Pure, for the tests.
+// what a change sends back. The models to choose from come from each tool, asked by the engine (lib/flowmodels.py):
+// Flow keeps no list of its own, here or there. Pure, for the tests.
 
 export type ToolId = 'claude' | 'codex' | 'gemini'
 
@@ -29,6 +30,42 @@ export interface ModelsRole {
   recommended: ModelSpec | null
   /** Per tool: what it can't do for this role's steps, in plain lines. */
   warnings: Partial<Record<ToolId, string[]>>
+  /** The role's last run, while it is still set as it was then: the exact model the tool reported (null when the
+   * tool reports none). Absent from an older engine. */
+  ran?: { runner: ToolId; asked?: string | null; model?: string | null } | null
+  /** The person chose an exact model, and the tool now has another for that family: what to move to (`model`: the
+   * family's moving name, or the model the tool says replaces it) and its name. */
+  newer?: { model: string; name: string; resolves?: string | null } | null
+}
+
+/** On a card's stop (bin/flow model_stop_view): the run's tool refused the model a role is set to. `switch`: the
+ * role's setting on its family's current model (the tool's moving name, or its own default), in `to`'s words. */
+export interface RefusedModel {
+  role: string
+  label: string
+  tool: ToolId
+  model: string
+  to: string
+  switch: ModelSpec
+}
+
+/** One model a tool offers (lib/flowmodels.py): `moving` follows the newest of its family, and `resolves` is the exact
+ * model it stands for today, when the tool says. */
+export interface ModelOffer {
+  id: string
+  name?: string | null
+  resolves?: string | null
+  moving?: boolean
+}
+
+/** Whether a tool accepts a model (`flow models check`): `says` is the plain line; `runs_as` the exact model a moving
+ * name runs as today. `unchecked`: the check never got an answer (not signed in, no network), no verdict on the model. */
+export interface ModelCheck {
+  runner: ToolId
+  model: string
+  outcome: 'accepted' | 'unknown' | 'unavailable' | 'unchecked'
+  says: string
+  runs_as?: string | null
 }
 
 export interface ModelsTool {
@@ -36,8 +73,12 @@ export interface ModelsTool {
   title: string
   caps: string[]
   efforts: string[]
-  /** Model ids to suggest (the field takes any). */
+  /** The models the tool offers, as ids (the field takes any the tool accepts). */
   models: string[]
+  /** The same with each one's name and what a moving name stands for today. Absent from an older engine. */
+  offers?: ModelOffer[]
+  /** `tool`: asked of the tool itself; `fallback`: it couldn't be asked, so Flow's own short list. */
+  models_from?: 'tool' | 'fallback'
   installed?: boolean
   signed_in?: boolean
   used?: boolean
@@ -110,8 +151,14 @@ export interface RoleRow {
   mix: string | null
   /** The efforts the chosen tool takes (none: no effort picker). */
   efforts: string[]
-  /** Model ids to suggest for the chosen tool. */
+  /** The models the chosen tool offers, as ids. */
   suggestions: string[]
+  /** Beside a suggestion: what a moving name stands for today, else the tool's own name for it. */
+  notes: Record<string, string>
+  /** "Last ran on claude-opus-5-5": the exact model the tool reported, when the field doesn't already say it. */
+  ran: string | null
+  /** The tool has another model for the family of the one chosen: the line, and what Switch sets. */
+  newer: { says: string; spec: ModelSpec } | null
   /** The recommendation, when it differs from what is set. */
   recommend: { words: string; tip: string; spec: ModelSpec } | null
   /** What the chosen tool can't do for these steps. */
@@ -139,12 +186,27 @@ export function roleRow(r: ModelsRole, view: ModelsView): RoleRow {
     mix: r.mix && pair ? pair.map((id) => view.tools.find((t) => t.id === id)?.title ?? id).join(' and ') : null,
     efforts: mixing ? [] : tool?.efforts ?? [],
     suggestions: mixing ? [] : tool?.models ?? [],
+    notes: mixing ? {} : Object.fromEntries((tool?.offers ?? []).map((m) => [m.id, offerNote(m)]).filter(([, note]) => note)),
+    ran: !mixing && r.ran?.model && r.ran.model !== shown.model ? `Last ran on ${r.ran.model}` : null,
+    newer: r.set && r.newer ? { says: `${tool?.title ?? r.set.runner} now offers ${r.newer.name}.`, spec: { ...r.set, model: r.newer.model } } : null,
     // Nothing to recommend when it is already that: set so, or unset and running so today.
     recommend: r.recommended && !same(r.recommended, r.set ?? (r.mixed && r.mixed.length > 1 ? null : r.effective))
       ? { words: specWords(r.recommended, view), tip: r.tip, spec: r.recommended } : null,
     warnings: runs ? r.warnings[runs] ?? [] : [],
     notSetUp: runs && !ready(view.tools.find((t) => t.id === runs)) ? runs : null
   }
+}
+
+/** Beside a model in the list: "follows the newest · now claude-opus-5-5" for a moving name, else the tool's name. */
+export function offerNote(m: ModelOffer): string {
+  if (m.moving) return m.resolves ? `follows the newest · now ${m.resolves}` : 'follows the newest'
+  return m.name && m.name !== m.id ? m.name : ''
+}
+
+/** What a typed model's check shows under its row. Only an accepted model is saved; the rest say so. */
+export function checkLine(c: ModelCheck): { text: string; tone: 'muted' | 'needs'; saved: boolean; again: boolean } {
+  const saved = c.outcome === 'accepted'
+  return { text: saved ? c.says : `${c.says} Not saved.`, tone: saved ? 'muted' : 'needs', saved, again: c.outcome === 'unchecked' }
 }
 
 /** What a change to one row sends: the role's new setting (null when back to Flow's choice), and, when it names a
@@ -187,6 +249,29 @@ export function preChecked(tools: Partial<Record<ToolId, { installed?: boolean; 
   const order: ToolId[] = ['claude', 'codex', 'gemini']
   const have = order.filter((t) => tools?.[t]?.installed && tools?.[t]?.signed_in)
   return have.length ? have : ['claude', 'codex']
+}
+
+/** A stop on a refused model, as the card's panel says it: the reason naming the tool, the model and the role, and the
+ * one click that switches the role and starts the same step again (`action`, when the step can be started again). */
+export function refusedModelStop(m: RefusedModel, what: string, action: string | null): { says: string; act: SwitchModelAct } {
+  const tool = AI_TOOLS.find((t) => t.id === m.tool)?.title ?? m.tool
+  return {
+    says: `${what} stopped: ${tool} no longer accepts ${m.model}, the model ${m.label} is set to.`,
+    act: { kind: 'model', label: `Switch ${m.label} to ${m.to}${action ? ' and try again' : ''}`, doing: `Switching ${m.label} to ${m.to}…`,
+      role: m.role, spec: m.switch, then: action }
+  }
+}
+
+/** The panel's button for a refused model: set the role to `spec`, then start the step again. */
+export interface SwitchModelAct {
+  kind: 'model'
+  label: string
+  /** Said at once on the click, while the setting is saved. */
+  doing: string
+  role: string
+  spec: ModelSpec
+  /** The step to start again once the role is switched; null when it can't be started from here. */
+  then: string | null
 }
 
 /** The tools setup asks about, in the words it shows them in. */

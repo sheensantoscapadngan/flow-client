@@ -99,8 +99,8 @@ def view_test():
               "gemini": {"installed": False, "signed_in": False}}
     v = fr.view(dict(DEFAULTS), status)
     rows = {r["id"]: r for r in v["roles"]}
-    check(rows["plan_review"]["recommended"] == {"runner": "claude", "model": "claude-fable-5-2", "effort": None}
-          and rows["writeups"]["recommended"]["model"] == "claude-sonnet-5-5"
+    check(rows["plan_review"]["recommended"] == {"runner": "claude", "model": "fable", "effort": None}
+          and rows["writeups"]["recommended"]["model"] == "sonnet"
           and rows["code_review"]["recommended"]["runner"] == "codex",
           "Use recommended: the strongest model for plan review, a lighter one for write-ups, a second tool for reviews")
     only_codex = fr.view(dict(DEFAULTS, agent_tools=["codex"]), dict(status, claude={"installed": False, "signed_in": False}))
@@ -317,7 +317,7 @@ def testing_role_test():
     check("test" not in fr.role("build")["stages"] and "replay-setup" not in fr.role("writeups")["stages"],
           "Building no longer has the test pass, nor Write-ups the replay setup")
     t = fr.role("testing")
-    check(t["recommend"]["claude"] == {"model": "claude-opus-5-5", "effort": "medium"} and "medium" in t["tip"]
+    check(t["recommend"]["claude"] == {"model": "opus", "effort": "medium"} and "medium" in t["tip"]
           and t["needs"] == fr.role("build")["needs"] == ["terminal", "browser"],
           "recommended: Opus at medium effort, with why; it needs what the test pass needs (the browser, and Terminal "
           "for an interactive pass)")
@@ -348,10 +348,10 @@ def existing_machine_test():
     status = {"claude": {"installed": True, "signed_in": True}, "codex": {"installed": True, "signed_in": True}}
     row = {r["id"]: r for r in fr.view(dict(DEFAULTS, **plain), status)["roles"]}["testing"]
     check(row["set"] is None and row["effective"]["runner"] == "claude" and row["effective"]["effort"] is None
-          and row["recommended"] == {"runner": "claude", "model": "claude-opus-5-5", "effort": "medium"},
+          and row["recommended"] == {"runner": "claude", "model": "opus", "effort": "medium"},
           "the Models page shows what runs, and offers medium only as Use recommended")
     check(fr.apply_patch(plain["agents"], {"testing": row["recommended"]}) == {
-        "build": {"runner": "claude"}, "testing": {"runner": "claude", "model": "claude-opus-5-5", "effort": "medium"}},
+        "build": {"runner": "claude"}, "testing": {"runner": "claude", "model": "opus", "effort": "medium"}},
           "Use recommended sets Testing alone")
 
 

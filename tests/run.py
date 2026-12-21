@@ -6547,6 +6547,53 @@ def signin_test():
     os.remove(state)
 
 
+def model_stop_test():
+    print("== models: a refused model stops the card with the role, the model and a switch; what ran is kept")
+    e = Env("model-stop")
+    kept = os.path.join(HOME, ".local", "state", "flow", "models.json")
+    if os.path.exists(kept):
+        os.remove(kept)
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-90")
+    offered = {"FAKE_MODELS": json.dumps({"claude": [
+        {"value": "opus", "resolvedModel": "claude-opus-7-1", "displayName": "Opus 7.1"}]})}
+    row = lambda rid, env=None: next(r for r in json.loads(e.flow("models", "--json", env=env))["roles"] if r["id"] == rid)  # noqa: E731
+    with machine_settings({"agents": {"build": {"runner": "claude", "model": "claude-opus-6-2", "effort": "high"}}}):
+        check("Claude Code" in e.flow("models", "refresh", "claude", env=offered)
+              and row("build")["newer"] == {"model": "opus", "name": "Opus 7.1", "resolves": "claude-opus-7-1"}
+              and row("build")["set"]["model"] == "claude-opus-6-2",
+              "a machine set to an exact model keeps it, and its Models page says what the tool has now for that family")
+        said = json.loads(e.flow("models", "check", json.dumps({"runner": "claude", "model": "claude-typo-1"}), "--json",
+                                 env={"FAKE_MODEL_REJECT": "claude-typo-1"}))
+        check(said["outcome"] == "unknown" and "claude-typo-1" in said["says"]
+              and e.flow("models", "check", '{"runner": "claude", "model": "opus"}').strip()
+              == "Claude Code accepted opus: today it runs as claude-opus-7-1.",
+              "`flow models check` says whether the tool accepts a model, in plain words")
+        e.flow("plan", "TEST-90", env={"FAKE_PLAN_ANSWER": "yes"})
+        e.flow("approve")
+        out = e.flow("run", env={"FAKE_MODEL_REJECT": "claude-opus-6-2"}, expect=1)
+        st = status_json(e)["next"]
+        want = "Claude Code no longer accepts claude-opus-6-2, the model Building is set to"
+        check(want in out and st["state"] == "stopped" and st["stopped"]["why"] == "failed"
+              and st["stopped"]["error"] == want and st["stopped"]["action"] == "run"
+              and st["stopped"]["model"] == {"role": "build", "label": "Building", "tool": "claude",
+                                             "model": "claude-opus-6-2", "to": "Opus 7.1",
+                                             "switch": {"runner": "claude", "model": "opus", "effort": "high"}},
+              "a run whose tool refuses the role's model stops with a plain reason naming the role and the model, and "
+              "the family's current model to switch to")
+        e.flow("models", "set", json.dumps({"roles": {"build": st["stopped"]["model"]["switch"]}}))
+        check("model" not in (status_json(e)["next"].get("stopped") or {}),
+              "once the role is switched, the card no longer says its model is refused")
+        e.flow("run")
+        ran = row("build")["ran"]
+        check(e.state("TEST-90")["stages"]["implement"]["status"] == "done" and not e.state("TEST-90").get("model_stop")
+              and ran["runner"] == "claude" and ran["asked"] == "opus" and ran["model"] == "stand-in",
+              "the run carries on on the moving name, and the Models page says the exact model that answered")
+
+
 def status_json_test():
     print("== status --json: the whole task as data, at every phase of a build")
     e = Env("status-json")
@@ -16983,7 +17030,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, round_owes_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, round_owes_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test, round_card_test)
 selected = set(sys.argv[1:])

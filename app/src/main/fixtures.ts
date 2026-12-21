@@ -50,7 +50,7 @@ import { DemoRepair } from './fixtures-repair'
 import { DemoLanes } from './fixtures-lanes'
 import { DemoModels } from './fixtures-models'
 import type { LanesPatch } from '../shared/lanes'
-import type { ModelsPatch } from '../shared/models'
+import type { ModelsPatch, ToolId } from '../shared/models'
 import { DemoProgress } from './fixtures-progress'
 import { forwardDemo, withReached } from './fixtures-forward'
 import { ChatDemo, DemoPending } from './fixtures-chat'
@@ -820,6 +820,10 @@ export class FixtureSource implements DataSource {
 
   async setModels(machine: string | null, patch: ModelsPatch) {
     return (this.demoModels ??= new DemoModels(this.dir)).set(machine, patch)
+  }
+
+  async checkModel(machine: string | null, runner: ToolId, model: string) {
+    return (this.demoModels ??= new DemoModels(this.dir)).check(machine, runner, model)
   }
 
   // How the demo tests (Settings, Testing): Flow sets up a blocked test by itself, the same on every demo machine.

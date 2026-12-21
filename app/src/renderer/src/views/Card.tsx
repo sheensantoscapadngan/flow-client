@@ -83,6 +83,7 @@ import { useCardPush } from '../push'
 import { useLiveProgress } from '../live'
 import { besideWork } from '../../../shared/review'
 import { MachineLabel, runsOn, useCardEngine } from '../components/Machines'
+import { switchModel } from '../components/Models'
 import { updateToUse } from '../../../shared/fleet'
 import { SignInAgain } from '../components/SignInAgain'
 import { InlineAsk } from '../components/InlineAsk'
@@ -602,6 +603,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     if (a.kind === 'clean') return setEnding('done')
     if (a.kind === 'plan') return setReadPlan(true)
     if (a.kind === 'signin') return setSigningIn(a.tool)
+    if (a.kind === 'model') return void switchModel(runsOn(name), a, toast).then((ok) => ok && a.then && go({ kind: 'action', label: a.label, action: a.then as 'run' }))
     if (a.kind === 'base') return setBaseOpen(true)
     if (a.kind === 'keep') return void run('start.keep-plan', {}, { line: true })
     if (a.kind === 'newcard') return newCard(a.text, a.decision)
