@@ -391,6 +391,17 @@ def flow_error(r):
     return "\n".join(lines[start:]).replace("flow: ", "", 1)[-500:]
 
 
+def address_prs_read(view):
+    """The PRs on a card a read of its review threads reached (`flow address --threads`: its `prs`, without the ones it
+    could not read; an engine before them lists the card's own `pr` alone), each as {url, repo}: `repo` what its
+    threads carry (none for the card's own, a linked repository's name)."""
+    prs = [p for p in view.get("prs") or [] if isinstance(p, dict)]
+    if not prs:
+        return [{"url": (view.get("pr") or {}).get("url"), "repo": None}]
+    return [{"url": p.get("url"), "repo": None if p.get("primary") else p.get("name")}
+            for p in prs if p.get("url") and not p.get("error")]
+
+
 def legacy_intent(method, parts, body):
     """The intent an older route stands for, when the app asks for intents (X-Flow-Intents: 1): (card, kind, args), or
     None for a route that is not one. Its args are the route's body, with what its path named."""
@@ -3324,17 +3335,21 @@ class Api:
         return out
 
     def build_cards_by_pr(self):
-        """{PR url (lowercased): task} for every card building your own change that has opened its PR."""
+        """{PR url (lowercased): task} for every PR on a card building your own change: its own, once opened, and each
+        linked repository's (the card's `linked`, as `flow link` and `flow pr` record them)."""
         out = {}
         for f in self.work.glob("*/state.json") if self.work.is_dir() else []:
             try:
                 state = json.loads(f.read_text())
             except (OSError, ValueError):
                 continue
-            url = (((state.get("stages") or {}).get("pr") or {}).get("url")
-                   if state.get("kind", "build") == "build" else None)
-            if url:
-                out[url.lower()] = f.parent.name
+            if state.get("kind", "build") != "build":
+                continue
+            urls = [((state.get("stages") or {}).get("pr") or {}).get("url")]
+            urls += [(link.get("pr") or {}).get("url") for link in state.get("linked") or [] if isinstance(link, dict)]
+            for url in urls:
+                if isinstance(url, str) and url:
+                    out[url.lower()] = f.parent.name
         return out
 
     def address_prepare_start(self, mine):
@@ -3352,7 +3367,8 @@ class Api:
                 keys = {k for k in m.get("threads") or [] if k and k not in skipped}
                 if not name or not keys - seen.get(url, set()):
                     continue
-                if procs.get(url) and procs[url].poll() is None:
+                # One read per card, whichever of its PRs it started for: it reads every PR on the card.
+                if any(p.poll() is None for u, p in procs.items() if cards.get(u) == name):
                     continue
                 try:
                     d = self.task_dir(name)
@@ -5015,8 +5031,10 @@ class Api:
                 self._address_errors.pop(name, None)
                 self._cache.pop(("address", name), None)
             if isinstance(out.get("threads"), list):
-                self.address_settle(((out.get("pr") or {}).get("url")),
-                                    [th.get("key") for th in out["threads"] if not th.get("posted")], began)
+                # Each PR on the card the read reached: what it found still waiting there.
+                for pr in address_prs_read(out):
+                    self.address_settle(pr.get("url"), [th.get("key") for th in out["threads"] if not th.get("posted")
+                                                        and (th.get("repo") or None) == pr.get("repo")], began)
             return out
         return self.single_flight(("address-net", name), read)
 
@@ -5139,8 +5157,8 @@ class Api:
     def address_post(self, name, body):
         """POST /api/tasks/<task>/address/post {replies: [{key, text}], push?}: posts exactly these replies on their
         threads, as the person read them (`flow replies`); with `push`, first commits the fixes as the person and pushes
-        them to the PR's branch. The only route here that writes to GitHub; the app calls it only from the person's
-        click on Post. {posted: [{key, url}], failed, stale}."""
+        them to each PR's own branch, PR by PR in its repository's worktree. The only route here that writes to GitHub;
+        the app calls it only from the person's click on Post. {posted: [{key, url}], failed, stale, prs: [per PR]}."""
         replies = (body or {}).get("replies")
         if not isinstance(replies, list) or not replies or not all(
                 isinstance(r, dict) and isinstance(r.get("key"), str) and isinstance(r.get("text"), str) for r in replies):
@@ -5155,16 +5173,22 @@ class Api:
         # What went up waits on the person no more: the inbox's count drops now, not at its next refresh.
         posted = [p.get("key") for p in out.get("posted") or [] if isinstance(p, dict) and p.get("key")]
         if posted:
-            self.address_settle(self.address_pr_url(name), None, began, gone=posted)
+            for url in self.address_pr_urls(name):
+                self.address_settle(url, None, began, gone=posted)
         return out
 
-    def address_pr_url(self, name):
-        """The card's PR as its address task last read it (state.json `address.pr.url`), or None."""
+    def address_pr_urls(self, name):
+        """The PRs on the card as its address task last read them (threads.json `prs`, else state.json
+        `address.pr`): their URLs."""
         try:
             folder = self.address_folder(name, self.task_dir(name))
-            return json.loads((folder / "state.json").read_text())["address"]["pr"]["url"] if folder else None
-        except (OSError, ValueError, KeyError, TypeError, ApiError):
-            return None
+            if folder is None:
+                return []
+            saved = json.loads((folder / ADDRESS_THREADS).read_text())
+            urls = [p.get("url") for p in saved.get("prs") or [] if isinstance(p, dict) and p.get("url")]
+            return urls or [json.loads((folder / "state.json").read_text())["address"]["pr"]["url"]]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, ApiError):
+            return []
 
     def flow_record(self, args, wt, name):
         """Runs `flow record ARGS --json` in the task's worktree and gives back the JSON it printed."""

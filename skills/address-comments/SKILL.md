@@ -50,6 +50,11 @@ comment was written, and every comment with its screenshots. Skip `decided` thre
 `updated` thread, the earlier decision is in the progress file under the same `thread` id: say what
 was decided and what the new comment adds.
 
+A change can span repositories, each with its own PR. A thread on a linked repository's PR has a
+**Repository** line naming that repository, its worktree and how to see what its PR introduced: read,
+check and fix its code in that worktree, never the card's own, and name its files `<repo>:<path>`, as
+the thread's heading does. Its reply goes to its own PR.
+
 ## Understanding a thread
 
 - **Look at every screenshot** with the Read tool before forming a view. Reviewers often point at UI

@@ -7,14 +7,19 @@
 // review was left on an earlier commit, so View changes offers "Since sam's review"; "made", the same as an earlier
 // Flow left it when it still acted alone: it made the two exports' fix, which waits on you to keep or take out ("Fix
 // already made"); "decided", the same with a fifth thread from sam that restates a finding you dropped on the card,
-// whose proposal is that decision (design.md "Answered once"). Posting records each call on
-// `globalThis.__flowAddressPosts`, which the e2e spec reads: the stand-in of GitHub.
+// whose proposal is that decision (design.md "Answered once"); "linked", the same card across two repositories (design.md
+// section 20): the app's PR and the api's, whose PR has two threads from rio of its own. Posting records each call on
+// `globalThis.__flowAddressPosts` (one per PR the call posted to, the replies that went up), which the e2e spec reads: the stand-in of GitHub;
+// a key on `globalThis.__flowAddressRefuse` is a reply GitHub refuses.
 import { toAddress, toPosted, type AddressDecision, type AddressView } from '../shared/address'
 import type { CardIntent, IntentAnswer, IntentBody, Waits } from '../shared/intent'
 import type { TaskStatus } from '../shared/types'
 
 const CARD = 'report-timezones'
 const PR = 'https://github.com/acme/app/pull/42'
+/** The linked repository's PR, in the "linked" mode. */
+const API = 'api'
+const API_PR = 'https://github.com/acme/api/pull/18'
 /** The commit sam reviewed, before the change's last push (the "rounds" mode). */
 export const SAM_REVIEWED = '3f9d0c4be1a27e58d6c3b0a9f1e2d4c5b6a7e8f9'
 const YOU = 'demo-person'
@@ -44,6 +49,8 @@ interface Proposal {
 
 interface DemoThread {
   key: string
+  /** The linked repository whose PR it is on; none for the card's own. */
+  repo?: string
   path: string
   line: number
   who: string
@@ -82,6 +89,25 @@ const THREADS: DemoThread[] = [
       right: true, evidence: 'Header.tsx:8 never reassigns `title`, but the repository\'s lint does not ask for const.' } }
 ]
 
+/** The "linked" mode's threads on the api's PR. */
+const API_THREADS: DemoThread[] = [
+  { key: 'PRRT_kwDOa9106-59106', repo: API, path: 'handlers/reports.go', line: 31, who: 'rio',
+    said: 'The CSV endpoint still writes dates in UTC. The page converts them, the download doesn\'t.',
+    hunk: '@@ -29,4 +29,5 @@ func ReportCSV(w http.ResponseWriter, r *http.Request) {\n-\tday := row.At.UTC().Format("2006-01-02")\n+\tday := row.At.UTC().Format(time.DateOnly)',
+    proposal: { action: 'fix', about: 'The dates in the API\'s CSV download, for viewers ahead of UTC',
+      change: 'The CSV endpoint writes each date in the zone the request names, as the page does.',
+      reply: 'Done. The CSV endpoint now writes dates in the viewer\'s timezone.',
+      brief: 'The endpoint formats in UTC at handlers/reports.go:31; the app now sends the viewer\'s zone.', same_as: null,
+      right: true, evidence: 'api:reports.go:31 formats in UTC whatever the request asks.' } },
+  { key: 'PRRT_kwDOa9107-59107', repo: API, path: 'handlers/reports.go', line: 58, who: 'rio',
+    said: 'Should the zone be a query parameter rather than a header?',
+    hunk: '@@ -56,3 +56,4 @@\n+\tzone := r.Header.Get("X-Timezone")',
+    proposal: { action: 'reply', about: 'How the API is told the viewer\'s timezone', change: '',
+      reply: 'A header keeps the report URLs the same for everyone, so they still cache; the zone only changes how dates are written.',
+      brief: 'Report URLs are cached by path and query; a header leaves the cache key alone.', same_as: null,
+      right: null, evidence: 'The cache keys on the URL (api:cache.go:20), so a query parameter would split it per zone.' } }
+]
+
 /** The "decided" mode's fifth thread: sam restates a finding you dropped on the card, its code as it was then, so its
  *  proposal is your decision (written by Flow, no draft) and it needs nobody. */
 const DECIDED_READ = 'Archived accounts still appear in the export list'
@@ -99,14 +125,16 @@ type Decision = { decision: 'fix' | 'reply' | 'skip'; note: string; status?: 'de
 
 declare global {
   // eslint-disable-next-line no-var
-  var __flowAddressPosts: { replies: { key: string; text: string }[]; push: boolean }[] | undefined
+  var __flowAddressPosts: { replies: { key: string; text: string }[]; push: boolean; pr?: string }[] | undefined
   // eslint-disable-next-line no-var
   var __flowFixes: { name: string; message: string; noNext: boolean }[] | undefined
+  // eslint-disable-next-line no-var
+  var __flowAddressRefuse: string[] | undefined
 }
 
 export class DemoAddress {
   mode = process.env.FLOW_APP_DEMO_REVIEWERS ?? ''
-  private threads: DemoThread[] = this.mode === 'decided' ? [...THREADS, DECIDED_THREAD] : THREADS
+  private threads: DemoThread[] = this.mode === 'decided' ? [...THREADS, DECIDED_THREAD] : this.mode === 'linked' ? [...THREADS, ...API_THREADS] : THREADS
   private decisions = new Map<string, Decision>()
   private proposals = new Map<string, Proposal>(this.threads.map((t) => [t.key, { ...(this.rounds && t.key === 'PRRT_kwDOa9103-59103' ? ROUND_TWO_PROPOSAL : t.proposal) }]))
   private posted = new Set<string>()
@@ -132,11 +160,28 @@ export class DemoAddress {
     return this.rounds ? reviews.map((r) => (r.login === 'sam' ? { ...r, commit: SAM_REVIEWED } : r)) : reviews
   }
 
-  /** What the inbox's `mine` says of the PR: threads whose last word is the reviewer's. */
-  mine(): { url: string; key: string; waiting: number; changes_requested: boolean }[] {
-    const waiting = this.threads.filter((t) => !this.posted.has(t.key) && this.decisions.get(t.key)?.decision !== 'skip').length
-    return this.mode && waiting ? [{ url: PR, key: 'acme/app#42', waiting, changes_requested: false }] : []
+  /** The card's repositories as status gives them (`repos`), in the "linked" mode only: the app's and the api's, each
+   *  with its PR. */
+  repos(s: TaskStatus): Partial<TaskStatus> {
+    if (this.mode !== 'linked') return {}
+    const at = (repo: string) => `/Users/demo/src/${repo}-worktrees/${CARD}`
+    return { repos: [
+      { name: 'app', repo: 'acme/app', worktree: s.task?.worktree ?? at('app'), branch: CARD, base: 'main', primary: true, pr: s.pr },
+      { name: API, repo: 'acme/api', worktree: at(API), branch: CARD, base: 'main', primary: false,
+        pr: { url: API_PR, number: 18, title: 'Reports: dates in the viewer\'s timezone', state: 'open', source: 'github' } }
+    ] }
   }
+
+  /** What the inbox's `mine` says of each PR: threads whose last word is the reviewer's. */
+  mine(): { url: string; key: string; waiting: number; changes_requested: boolean }[] {
+    const waiting = (repo?: string) => this.threads.filter((t) => t.repo === repo && !this.posted.has(t.key) && this.decisions.get(t.key)?.decision !== 'skip').length
+    const out = [{ url: PR, key: 'acme/app#42', waiting: waiting(), changes_requested: false },
+      { url: API_PR, key: 'acme/api#18', waiting: waiting(API), changes_requested: false }]
+    return this.mode ? out.filter((m) => m.waiting) : []
+  }
+
+  /** A thread's PR. */
+  private prOf = (t: DemoThread) => (t.repo ? API_PR : PR)
 
   view(): AddressView {
     const live = this.threads.filter((t) => !this.posted.has(t.key))
@@ -145,25 +190,26 @@ export class DemoAddress {
     const fixed = this.threads.filter((t) => this.decisions.get(t.key)?.status === 'applied' || this.made.has(t.key))
     const said = (t: DemoThread) => {
       const d = this.decisions.get(t.key)
-      return { author: t.who, path: t.path, line: t.line, said: t.said.split('\n')[0], about: this.proposals.get(t.key)?.about ?? null,
+      return { author: t.who, repo: t.repo ?? null, path: t.path, line: t.line, said: t.said.split('\n')[0], about: this.proposals.get(t.key)?.about ?? null,
         decision: d?.decision ?? null, status: d?.status ?? null }
     }
     return toAddress({
       pr: { number: 42, url: PR },
+      prs: [{ name: 'app', primary: true, url: PR, error: null }, ...(this.mode === 'linked' ? [{ name: API, primary: false, url: API_PR, error: null }] : [])],
       threads: live.map((t) => {
         const d = this.decisions.get(t.key)
-        return { key: t.key, id: t.key.replace(/-\d+$/, ''), url: `${PR}#discussion_r${t.key.slice(-4)}`, path: t.path, line: t.line,
-          outdated: false, diff_hunk: t.hunk, comments: [{ author: t.who, body: t.said, url: `${PR}#discussion_r${t.key.slice(-4)}`, created: '2026-12-12T09:00:00Z' },
+        return { key: t.key, id: t.key.replace(/-\d+$/, ''), url: `${this.prOf(t)}#discussion_r${t.key.slice(-4)}`, repo: t.repo ?? null, path: t.path, line: t.line,
+          outdated: false, diff_hunk: t.hunk, comments: [{ author: t.who, body: t.said, url: `${this.prOf(t)}#discussion_r${t.key.slice(-4)}`, created: '2026-12-12T09:00:00Z' },
             ...(this.rounds && t.key === 'PRRT_kwDOa9103-59103' ? ROUND_TWO.map((c, i) => ({ ...c, url: `${PR}#discussion_r${t.key.slice(-4)}${i + 1}`, created: `2026-12-13T0${i + 9}:00:00Z` })) : [])],
           proposal: this.proposals.get(t.key), decision: d ? { decision: d.decision, note: d.note, status: d.status ?? 'decided' } : null,
           made: !d && this.made.has(t.key), reply: d?.reply || (!d && this.made.get(t.key)) || null, posted: false,
           decided: t === DECIDED_THREAD && !d ? DECIDED : null }
       }),
-      answered: this.threads.filter((t) => this.posted.has(t.key)).map((t) => ({ key: t.key, url: `${PR}#discussion_r${t.key.slice(-4)}`,
+      answered: this.threads.filter((t) => this.posted.has(t.key)).map((t) => ({ key: t.key, url: `${this.prOf(t)}#discussion_r${t.key.slice(-4)}`,
         text: this.decisions.get(t.key)?.reply ?? '', by: 'flow', ...said(t) })),
       waiting, problems: [], held: unmade ? `Waiting for ${unmade} fix${unmade === 1 ? '' : 'es'} to be made` : null,
       push: waiting.length ? {
-        files: this.pushed ? [] : [...new Set(fixed.map((t) => t.path))], commits: 0,
+        files: this.pushed ? [] : [...new Set(fixed.map((t) => (t.repo ? `${t.repo}:${t.path}` : t.path)))], commits: 0,
         needs: this.mode === 'signed-out' ? [{ problem: 'gh is not signed in to GitHub.', fix: 'gh auth login' }] : []
       } : null,
       preparing: false
@@ -288,9 +334,24 @@ export class DemoAddress {
       if (!d || d.reply !== r.text.trim()) throw new Error(`the reply to ${r.key} changed since you read it; read it again before posting`)
     }
     await sleep(600 / this.speed)
-    ;(globalThis.__flowAddressPosts ??= []).push({ replies, push })
     if (push) this.pushed = true
-    for (const r of replies) this.posted.add(r.key)
-    return toPosted({ posted: replies.map((r) => ({ key: r.key, url: `${PR}#discussion_r9${r.key.slice(-3)}` })), failed: null, stale: [] })
+    // As bin/flow confirmed_replies: each PR's replies go on their own, and a reply GitHub refuses stops only its PR's.
+    const prs = [{ name: 'app', repo: undefined as string | undefined, url: PR }, { name: API, repo: API, url: API_PR }].map((pr) => {
+      const mine = replies.filter((r) => this.threads.find((t) => t.key === r.key)?.repo === pr.repo)
+      const posted: { key: string; url: string }[] = []
+      let failed: { key: string; error: string } | null = null
+      for (const r of mine) {
+        if (globalThis.__flowAddressRefuse?.includes(r.key)) {
+          failed = { key: r.key, error: 'GitHub did not take it: the thread was resolved.' }
+          break
+        }
+        this.posted.add(r.key)
+        posted.push({ key: r.key, url: `${pr.url}#discussion_r9${r.key.slice(-3)}` })
+      }
+      const up = mine.filter((r) => this.posted.has(r.key))
+      if (up.length) (globalThis.__flowAddressPosts ??= []).push({ replies: up, push, ...(this.mode === 'linked' ? { pr: pr.url } : {}) })
+      return { name: pr.name, primary: !pr.repo, url: pr.url, posted, failed, stale: [], n: mine.length }
+    }).filter((p) => p.n)
+    return toPosted({ posted: prs.flatMap((p) => p.posted), failed: prs.find((p) => p.failed)?.failed ?? null, stale: [], prs })
   }
 }

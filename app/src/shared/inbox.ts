@@ -93,10 +93,29 @@ export interface MinePr {
   changesRequested: boolean
 }
 
-/** What the inbox says of a card's PR, by its URL; null when no reviewer waits on you there. */
-export function mineFor(inbox: Inbox | null | undefined, url: string | null | undefined): MinePr | null {
-  if (!inbox || !url) return null
-  return inbox.mine.find((m) => m.url.toLowerCase() === url.toLowerCase()) ?? null
+/** A card as the inbox reads it: its own PR and, on a card across repositories, its repositories, each with its PR
+ * (status's or a tile's `repos`, design.md section 20). */
+export interface CardPrs {
+  pr?: { url?: string | null } | null
+  repos?: unknown
+}
+
+/** Every PR of a card, by URL, each once: its own first, then each linked repository's. */
+export function cardPrUrls(card: CardPrs | null | undefined): string[] {
+  const repos = Array.isArray(card?.repos) ? (card.repos as { pr?: { url?: unknown } | null }[]) : []
+  const urls = [card?.pr?.url, ...repos.map((r) => r?.pr?.url)].filter((u): u is string => typeof u === 'string' && Boolean(u))
+  return [...new Map(urls.map((u) => [u.toLowerCase(), u])).values()]
+}
+
+/** What the inbox says of a card's PRs together: the threads waiting on the person on every one of them (a card
+ * across repositories has one per repository), and changes requested on any; null when no reviewer waits on you on
+ * any. */
+export function mineFor(inbox: Inbox | null | undefined, card: CardPrs | null | undefined): MinePr | null {
+  if (!inbox) return null
+  const urls = new Set(cardPrUrls(card).map((u) => u.toLowerCase()))
+  const found = inbox.mine.filter((m) => urls.has(m.url.toLowerCase()))
+  if (!found.length) return null
+  return { url: found[0].url, waiting: found.reduce((n, m) => n + m.waiting, 0), changesRequested: found.some((m) => m.changesRequested) }
 }
 
 /** What a PR can change under the screens (skills/glance-pr), in the order a reviewer signs off on them. */

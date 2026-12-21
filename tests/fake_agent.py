@@ -465,12 +465,20 @@ def fake_gh():
         if fields["thread"] == os.environ.get("FAKE_POST_FAIL"):
             print("GraphQL: Could not resolve to a node", file=sys.stderr)
             sys.exit(1)
-        open(os.path.join(C, "posted-replies"), "a").write(json.dumps(fields) + "\n")
+        # Where it was posted from: the worktree of the repository whose PR the thread is on.
+        open(os.path.join(C, "posted-replies"), "a").write(json.dumps(dict(fields, worktree=git(
+            "rev-parse", "--show-toplevel"))) + "\n")
         print(json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {
             "url": "https://github.com/acme/app/pull/7#discussion_r9%s" % fields["thread"].split("_")[-1]}}}}))
         sys.exit(0)
     if args[:2] == ["api", "graphql"]:
-        nodes = json.load(open(os.environ["FAKE_THREADS"]))
+        # Each repository's PR has its own threads: FAKE_THREADS_<NAME> (`api` reads FAKE_THREADS_API) when set, and
+        # FAKE_THREADS_FAIL=<name> makes reading that one fail.
+        repo = next((a.split("=", 1)[1] for a in args if a.startswith("repo=")), "")
+        if repo and os.environ.get("FAKE_THREADS_FAIL") == repo:
+            print("gh: Could not resolve to a Repository (HTTP 502)", file=sys.stderr)
+            sys.exit(1)
+        nodes = json.load(open(os.environ.get("FAKE_THREADS_" + repo.upper()) or os.environ["FAKE_THREADS"]))
         print(json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
             "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}}}))
         sys.exit(0)

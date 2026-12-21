@@ -61,7 +61,7 @@ async function shot(name: string) {
   await page.emulateMedia({ colorScheme: 'light' })
 }
 
-const posts = () => app.evaluate(() => (globalThis as { __flowAddressPosts?: { replies: { key: string; text: string }[]; push: boolean }[] }).__flowAddressPosts ?? [])
+const posts = () => app.evaluate(() => (globalThis as { __flowAddressPosts?: { replies: { key: string; text: string }[]; push: boolean; pr?: string }[] }).__flowAddressPosts ?? [])
 const fixes = () => app.evaluate(() => (globalThis as { __flowFixes?: { name: string; message: string; noNext: boolean }[] }).__flowFixes ?? [])
 const tile = () => page.getByTestId('tile').filter({ hasText: TITLE })
 const item = () => page.locator('[data-testid="needs-item"][data-needs="reviewers"]')
@@ -364,5 +364,75 @@ test.describe('taking out a fix an earlier Flow made', () => {
     await expect(thread().getByTestId('thread-said')).toContainText('A report run at 11pm in Sydney')
     await needYou(4)
     expect(await posts()).toEqual([])
+  })
+})
+
+// "linked": the card spans the app and its api (design.md section 20), each with its PR; the api's has two comments
+// from rio. Both PRs' comments are the card's: counted together on the board and the Next panel, gone through in one
+// list, each linked one named by its repository as findings name its files. A fix on the api's PR is made in its own
+// worktree, and a post across the two goes PR by PR: what GitHub refuses on one says so, and the other's replies go up.
+test.describe('a card across two repositories', () => {
+  test.beforeAll(() => launch('linked'))
+  test.afterAll(close)
+
+  test('the comments on both PRs, each named by its repository, fixed and posted PR by PR', async () => {
+    await page.getByTestId('nav-build').click()
+    await expect(tile().getByTestId('tile-reviewers')).toHaveText('6 comments to address')
+    await openReviewers(6)
+    await expect(page.getByTestId('reviewers-line')).toHaveText('6 comments wait on you')
+    await expect(thread().getByTestId('thread-at')).toHaveText('1 of 5')
+    await expect(thread().getByTestId('thread-where')).toHaveText('lead on format.ts:42')
+
+    // The card's own: the exports' fix, then the settings question and the bot's nit skipped.
+    await thread().focus()
+    await page.keyboard.press('Enter')
+    for (const n of [2, 3]) {
+      await expect(thread().getByTestId('thread-at')).toHaveText(`${n} of 5`)
+      await thread().focus()
+      await page.keyboard.press('s')
+    }
+
+    // The api's: named by its repository, its code too.
+    await expect(thread().getByTestId('thread-at')).toHaveText('4 of 5')
+    await expect(thread().getByTestId('thread-where')).toHaveText('rio on api:reports.go:31')
+    await thread().getByTestId('thread-code').click()
+    await expect(thread().getByTestId('thread-hunks')).toContainText('api:handlers/reports.go:31')
+    await thread().focus()
+    await page.keyboard.press('f')
+    await expect(thread().getByTestId('thread-at')).toHaveText('5 of 5')
+    await expect(thread().getByTestId('thread-where')).toHaveText('rio on api:reports.go:58')
+    await thread().focus()
+    await page.keyboard.press('Enter')
+    await expect(thread()).toHaveCount(0)
+    await expect(row('fixed')).toHaveCount(2, { timeout: 15_000 })
+    await expect(row('fixed').getByTestId('comment-who')).toHaveText(['lead on format.ts:42', 'rio on api:reports.go:31'])
+    // The api's fix is told to the discussion as in that repository, to be made in its own worktree.
+    const f = await fixes()
+    expect(f).toHaveLength(2)
+    expect(f[1].message).toContain('api:handlers/reports.go:31')
+    expect(f[1].message).toContain('make its fix in its own worktree')
+    expect(f[0].message).not.toContain('api:')
+
+    // One post across both PRs. GitHub refuses the api's answer: it says so, and the app's replies and the api's fix went up.
+    await app.evaluate(() => {
+      (globalThis as { __flowAddressRefuse?: string[] }).__flowAddressRefuse = ['PRRT_kwDOa9107-59107']
+    })
+    await row('fixed').first().getByTestId('comment-pick').check()
+    await row('fixed').nth(1).getByTestId('comment-pick').check()
+    await row('answered').getByTestId('comment-pick').check()
+    await page.getByTestId('post-picked').getByTestId('post-replies').click()
+    const sheet = page.getByTestId('post-sheet')
+    await expect(sheet.getByTestId('post-item')).toHaveCount(4)
+    await expect(sheet.getByTestId('post-push')).toContainText("pushed to each PR's own branch: format.ts, pdf.ts, api:reports.go")
+    await sheet.getByTestId('post-ok').click()
+    await expect(page.getByTestId('reviewers-error')).toContainText('post the reply on api:reports.go:58')
+    await expect(page.getByTestId('reviewers-error')).toContainText('2 replies on app’s PR and 1 on api’s PR went up.')
+    const p = await posts()
+    expect(p.map((x) => [x.pr, x.replies.map((r) => r.key)])).toEqual([
+      ['https://github.com/acme/app/pull/42', ['PRRT_kwDOa9101-59101', 'PRRT_kwDOa9102-59102']],
+      ['https://github.com/acme/api/pull/18', ['PRRT_kwDOa9106-59106']]
+    ])
+    await expect(row('fixed')).toHaveCount(3)
+    await expect(row('answered').getByTestId('comment-reply')).toHaveText(/^Reply: /)
   })
 })

@@ -89,12 +89,12 @@ export function Board({ kind, tasks, offline, onRetry, onOpen, onNew, inbox, rev
   const shown = mine && onMachine(mine, filter, list ?? [])
   // Reviewers waiting on your PR is your turn too: "3 comments to address" on the tile, at the top with those needing you.
   const said = (t: TaskSummary) => {
-    const m = mineFor(reviewers, t.pr?.url)
+    const m = mineFor(reviewers, t)
     return m ? reviewersChip(m.waiting, m.changesRequested) : null
   }
   // A review in Your turn waits on the person by its column's meaning, so its tile says so as a change's does (QA fresh P3).
   const needs = (t: TaskSummary) => t.needsYou > 0 || (kind === 'review' && columnOf(t) === 'your_turn')
-  const yours = (t: TaskSummary) => needs(t) || (mineFor(reviewers, t.pr?.url)?.waiting ?? 0) > 0
+  const yours = (t: TaskSummary) => needs(t) || (mineFor(reviewers, t)?.waiting ?? 0) > 0
   const order = (list: TaskSummary[]) =>
     // By the moment each was made: a card on another machine carries its zone (main/machinetime.ts), this Mac's none.
     [...list].sort((a, b) => Number(yours(b)) - Number(yours(a)) || (Date.parse(b.created ?? '') || 0) - (Date.parse(a.created ?? '') || 0))

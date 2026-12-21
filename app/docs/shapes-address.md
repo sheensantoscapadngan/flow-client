@@ -14,12 +14,16 @@ In the card's address task folder (`<work>/address-<branch>/threads.json`), writ
 renamed) by every read of GitHub (`address_fetch`: `flow address`, `--threads`):
 
 ```
-{pr: {number, url, owner, repo, ...as open_pr found it},
- threads: [the threads waiting on the person, after pending_threads and download_images, as address_fetch has them],
+{pr: {number, url, owner, repo, ...as open_pr found it: the card's own PR},
+ prs: [every PR on the card, its own first (card_prs): {name, primary, error, number, url, owner, repo}],
+ threads: [the threads waiting on the person, after pending_threads and download_images, as address_fetch has them;
+           a linked repository's carry `repo`, its name],
  fetched_at: seconds since the epoch, when GitHub was read}
 ```
 
-Nothing else writes it. A file that is missing or does not parse counts as nothing saved.
+Nothing else writes it. A file that is missing or does not parse counts as nothing saved. One written before `prs`
+(a card with one PR) reads as `prs: [the card's own PR]`, its threads the card's own (`address_saved`). A linked PR
+whose read failed has `error` (plain words), and its threads are those its last read found.
 
 ## `flow address --threads --saved` (and with `--prepare`, `--decide`, `--redraft`, `--push-back`, `--undo`)
 
@@ -32,6 +36,9 @@ the saved threads.
 
 The JSON view (`address_view`, as without `--saved`) also carries:
 
+- `prs`: the PRs on the card as threads.json has them ({name, primary, url, error}); each thread's `repo` is null
+  for the card's own PR and the linked repository's name for the others, and `push.files` names a linked
+  repository's files `<repo>:<path>`;
 - `fetched_at`: when the threads were read from GitHub (seconds), null when never;
 - `folder`: the address task's folder name, which the service keeps to find threads.json.
 
@@ -56,7 +63,8 @@ threads with `--saved` when there are any, so Accept and Skip cost no GitHub cal
 
 ## In the app
 
-`toAddress` maps them to `fetchedAt` (ms), `refreshing` and `refreshError`. The section's quiet freshness line
+`toAddress` maps them to `fetchedAt` (ms), `refreshing` and `refreshError`, and `prs` and each thread's `repo` as they
+are. The section's quiet freshness line
 (`ui/feedback.tsx` `Freshness`) says "Updated just now" for a few seconds after a background read changed the list,
 and "Couldn't check for new comments just now · as of 2m ago" while reads fail (two in a row, or `refreshError`).
 The threads stay listed; nothing is red.

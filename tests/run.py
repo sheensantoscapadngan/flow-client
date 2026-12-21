@@ -2122,6 +2122,203 @@ def concurrent_trees_test():
     check(leftover == [], "no scratch index is left in the card's folder (%s)" % leftover)
 
 
+def linked_card_env(name):
+    """A build card on `feature` across two repositories, its PR open in each: its own (acme/app#7, the stand-in's)
+    and a linked worktree of acme/api on `feature` (#12), each pushed to a bare remote of its own."""
+    e = address_card_env(name, name + "-threads.json")
+    e.flow("approve", "--no-run")
+    api = os.path.realpath(os.path.join(TMP, name, "api"))
+    os.makedirs(api)
+    g = lambda *a: subprocess.run(["git"] + list(a), cwd=api, env=e.env, capture_output=True, text=True,  # noqa: E731
+                                  check=True).stdout.strip()
+    g("init", "-q", "-b", "main")
+    open(api + "/handler.go", "w").write("one\ntwo\nthree\nfour\nfive\n")
+    g("add", ".")
+    g("commit", "-qm", "init")
+    remote = os.path.join(TMP, name + "-api.git")
+    subprocess.run(["git", "init", "-q", "--bare", remote], check=True)
+    # GitHub names it acme/api; pushes go to the bare remote.
+    g("remote", "add", "origin", "https://github.com/acme/api.git")
+    g("config", "remote.origin.pushurl", remote)
+    g("checkout", "-qb", "feature")
+    open(api + "/handler.go", "w").write("one\nTWO\nthree\nfour\nfive\n")
+    g("commit", "-qam", "api side")
+    g("push", "-qu", "origin", "feature")
+    json.dump({"acme/api": {"12": {"title": "API: the average of an empty list", "body": "", "base": "main",
+                                   "branch": "feature", "draft": False}}}, open(e.count + "/gh-prs.json", "w"))
+    e.flow("link", api)
+    e.env["FAKE_THREADS_API"] = os.path.join(TMP, name + "-api-threads.json")
+    return e, api, g, remote
+
+
+def api_thread(n, comments, line=2):
+    """A review thread on the linked acme/api PR: GitHub's own node id, as unlike the card's own PR's as GitHub's."""
+    return {"id": "PRRT_kwapi_%d" % n, "isResolved": False, "isOutdated": False, "path": "handler.go", "line": line,
+            "originalLine": line, "comments": {"nodes": [
+                {"databaseId": n * 100 + i, "author": {"login": who}, "body": body,
+                 "url": "https://example.com/acme/api/pull/12#discussion_r%d" % (n * 100 + i),
+                 "createdAt": "2026-10-01T00:00:00Z", "diffHunk": "@@ -1 +1 @@\n-two\n+TWO"}
+                for i, (who, body) in enumerate(comments)]}}
+
+
+def address_linked_test():
+    print("== address across repositories: the comments on every PR on the card, each handled in its own repository")
+    e, api, g, remote = linked_card_env("address-linked")
+    # The same comment ids on both PRs: only GitHub's node ids tell the threads apart, and they do.
+    json.dump([review_thread(1, [("dana", "an empty list breaks this")])], open(e.env["FAKE_THREADS"], "w"))
+    json.dump([api_thread(1, [("lee", "the handler should reject an empty list")])],
+              open(e.env["FAKE_THREADS_API"], "w"))
+    folder = os.path.join(e.work, "address-feature")
+    posts = e.count + "/posted-replies"
+
+    def js(*a, env=None, expect=0):
+        return json.loads([l for l in e.flow(*a, env=env, expect=expect).splitlines() if l.startswith("{")][-1])
+    view = js("address", "--threads", "--json")
+    by = {th["key"]: th for th in view["threads"]}
+    check(sorted(by) == ["PRRT_1-100", "PRRT_kwapi_1-100"] and by["PRRT_1-100"]["repo"] is None
+          and by["PRRT_kwapi_1-100"]["repo"] == "api" and by["PRRT_kwapi_1-100"]["path"] == "handler.go"
+          and [(p["name"], p["primary"], p["url"]) for p in view["prs"]]
+          == [("repo", True, "https://github.com/acme/app/pull/7"), ("api", False, "https://github.com/acme/api/pull/12")],
+          "the threads of both PRs on the card are listed, each with its repository and a key of its own (%r)"
+          % [(th["key"], th["repo"]) for th in view["threads"]])
+    comments = open(folder + "/comments.md").read()
+    check("## 2. api:handler.go:2" in comments and "worktree, %s, never this one" % api in comments,
+          "the comments file names the linked thread's repository and the worktree its code is read and fixed in")
+    e.flow("address", "--prepare")
+    seen = json.load(open(folder + "/address-briefs/threads/PRRT_kwapi_1-100.md.seen.json"))
+    check(e.n("address-brief") == 2 and seen["path"] == "api:handler.go" and "TWO" in json.dumps(seen["code"]),
+          "Flow reads ahead the linked thread against the linked worktree's own code (%r)" % seen)
+
+    # Fix it on the linked thread: the fix is made in the linked worktree, then pushed there, to its own PR.
+    reply = os.path.join(TMP, "linked-reply.txt")
+    open(reply, "w").write("Done. An empty list is refused now.")
+    js("address", "--decide", "PRRT_kwapi_1-100", "--action", "fix", "--reply-file", reply, "--json")
+    open(api + "/handler.go", "a").write("six\n")
+    out = js("address", "--decide", "PRRT_kwapi_1-100", "--action", "fix", "--reply-file", reply, "--applied", "--json")
+    open(e.repo + "/notes.txt", "w").write("work in progress on the card's own side\n")
+    check(out["waiting"] == ["PRRT_kwapi_1-100"] and out["push"]["files"] == ["api:handler.go"],
+          "what the post would push is the linked repository's fix, named by its repository (%r)" % out["push"])
+    confirmed = os.path.join(TMP, "linked-confirmed.json")
+    json.dump([{"key": "PRRT_kwapi_1-100", "text": open(reply).read()}], open(confirmed, "w"))
+    out = js("replies", "--only-file", confirmed, "--push", "--json")
+    sent = [json.loads(l) for l in open(posts)]
+    pushed = subprocess.run(["git", "--git-dir", remote, "log", "-1", "--format=%s", "feature"], capture_output=True,
+                            text=True).stdout.strip()
+    check(pushed == "Address review comments" and not g("status", "--porcelain")
+          and "notes.txt" in e.git("status", "--porcelain")
+          and [(x["thread"], x["worktree"]) for x in sent] == [("PRRT_kwapi_1", api)]
+          and [(p["name"], [x["key"] for x in p["posted"]]) for p in out["prs"]] == [("api", ["PRRT_kwapi_1-100"])],
+          "the linked fix is committed and pushed in the linked worktree, the card's own left alone, and its reply "
+          "posted on the linked PR (%r)" % out)
+    os.remove(e.repo + "/notes.txt")
+
+    # Two replies, one per PR, one of which GitHub refuses: the other still goes up, and each PR says how it went.
+    nodes = [review_thread(1, [("dana", "an empty list breaks this")]), review_thread(3, [("dana", "rename it")])]
+    json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
+    json.dump([api_thread(1, [("lee", "the handler should reject an empty list"), ("me", open(reply).read())]),
+               api_thread(4, [("lee", "log the refusal")], line=4)], open(e.env["FAKE_THREADS_API"], "w"))
+    js("address", "--threads", "--json")
+    open(reply, "w").write("Renamed.")
+    js("address", "--decide", "PRRT_3-300", "--action", "reply", "--reply-file", reply, "--json")
+    open(reply, "w").write("Kept: the caller logs it.")
+    js("address", "--decide", "PRRT_kwapi_4-400", "--action", "reply", "--reply-file", reply, "--json")
+    json.dump([{"key": "PRRT_kwapi_4-400", "text": "Kept: the caller logs it."}, {"key": "PRRT_3-300", "text": "Renamed."}],
+              open(confirmed, "w"))
+    out = js("replies", "--only-file", confirmed, "--json", env={"FAKE_POST_FAIL": "PRRT_kwapi_4"}, expect=1)
+    sent = [json.loads(l) for l in open(posts)]
+    rows = {p["name"]: p for p in out["prs"]}
+    check([(x["thread"], x["worktree"]) for x in sent[1:]] == [("PRRT_3", os.path.realpath(e.repo))]
+          and [x["key"] for x in rows["repo"]["posted"]] == ["PRRT_3-300"] and rows["api"]["posted"] == []
+          and rows["api"]["failed"]["key"] == "PRRT_kwapi_4-400" and out["failed"]["key"] == "PRRT_kwapi_4-400",
+          "a reply refused on one PR stops nothing on the other, and each PR says what went up (%r)" % out["prs"])
+    nodes[1]["comments"]["nodes"].append({"databaseId": 399, "author": {"login": "me"}, "body": "Renamed.", "url": "x",
+                                          "createdAt": "2026-10-03T00:00:00Z", "diffHunk": ""})
+    json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
+
+    # A linked PR that cannot be read just now keeps the threads its last read found, and says so; the other is read.
+    view = js("address", "--threads", "--json", env={"FAKE_THREADS_FAIL": "api"})
+    keys = sorted(th["key"] for th in view["threads"])
+    check(keys == ["PRRT_1-100", "PRRT_kwapi_4-400"] and view["prs"][1]["error"] and not view["prs"][0]["error"],
+          "a linked PR that fails to read keeps its threads, says why, and the card's own is read again (%r)" % keys)
+    json.dump([{"key": "PRRT_kwapi_4-400", "text": "Kept: the caller logs it."}], open(confirmed, "w"))
+    said = e.flow("replies", "--only-file", confirmed, "--json", env={"FAKE_THREADS_FAIL": "api"}, expect=1)
+    check("repo=api" in said and len([json.loads(l) for l in open(posts)]) == 2,
+          "its reply waits, said, while that PR cannot be read (%r)" % said[-300:])
+
+    # Per worktree: an edit in progress in the linked repository holds a post to it, never one to the card's own.
+    json.dump([review_thread(1, [("dana", "an empty list breaks this")]), review_thread(5, [("dana", "a comment")])],
+              open(e.env["FAKE_THREADS"], "w"))
+    json.dump([api_thread(6, [("lee", "a question")])], open(e.env["FAKE_THREADS_API"], "w"))
+    js("address", "--threads", "--json")
+    open(reply, "w").write("It is.")
+    js("address", "--decide", "PRRT_5-500", "--action", "reply", "--reply-file", reply, "--json")
+    waits = lambda: json.loads(e.flow("replies", "--waits", "--json").splitlines()[-1])["wait"]  # noqa: E731
+    holders = os.path.join(e.work, "feature", ".res", "holders")
+
+    def turn_holds_code():
+        for name in os.listdir(holders) if os.path.isdir(holders) else []:
+            try:
+                h = json.load(open(os.path.join(holders, name)))
+            except (OSError, ValueError):
+                continue
+            if (h.get("holds") or {}).get("code") == "write" and h.get("code_at_repos"):
+                return True
+        return False
+    turn = subprocess.Popen([FLOW, "chat", "--new", "--turn", "--message", "what does the handler do?"], cwd=e.repo,
+                            env=dict(e.env, FAKE_TURN_SLEEP="60"), stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.time() + 60
+        while time.time() < deadline and not turn_holds_code():
+            time.sleep(0.1)
+        check(turn_holds_code(), "a turn that may edit keeps where each repository's code was as it began")
+        open(api + "/handler.go", "a").write("seven\n")
+        check(waits() is None, "editing the linked repository holds no post to the card's own PR (%r)" % waits())
+        open(reply, "w").write("It does.")
+        js("address", "--decide", "PRRT_kwapi_6-600", "--action", "reply", "--reply-file", reply, "--json")
+        w = waits()
+        check(w and w["code"] == "wait.entry" and w["what"]["code"] == "running.chat",
+              "it holds a post that goes to the linked PR, naming the edit (%r)" % w)
+    finally:
+        turn.kill()
+        turn.wait()
+
+
+def address_old_saved_test():
+    print("== address: what an earlier Flow saved for a card with one PR still reads, decides and posts")
+    e = address_card_env("address-old", "old-threads.json")
+    nodes = [review_thread(1, [("dana", "an empty list breaks this")])]
+    json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
+    e.flow("address", "--threads", "--json")
+    folder = os.path.join(e.work, "address-feature")
+    saved = json.load(open(folder + "/threads.json"))
+    # As 0.5.5 saved it: the card's own PR alone, and threads that carry no repository.
+    old = {"pr": saved["pr"], "threads": [{k: v for k, v in th.items() if k != "repo"} for th in saved["threads"]],
+           "fetched_at": saved["fetched_at"]}
+    json.dump(old, open(folder + "/threads.json", "w"))
+    state = json.load(open(folder + "/state.json"))
+    state["address"].pop("prs", None)
+    json.dump(state, open(folder + "/state.json", "w"))
+
+    def js(*a):
+        return json.loads([l for l in e.flow(*a).splitlines() if l.startswith("{")][-1])
+    view = js("address", "--threads", "--saved", "--json")
+    check([th["key"] for th in view["threads"]] == ["PRRT_1-100"] and view["threads"][0]["repo"] is None
+          and [(p["primary"], p["url"]) for p in view["prs"]] == [(True, "https://github.com/acme/app/pull/7")],
+          "the saved threads read as the card's own PR's (%r)" % view.get("prs"))
+    reply = os.path.join(TMP, "old-reply.txt")
+    open(reply, "w").write("It is never empty here.")
+    out = js("address", "--decide", "PRRT_1-100", "--action", "reply", "--reply-file", reply, "--saved", "--json")
+    check(out["waiting"] == ["PRRT_1-100"] and out["problems"] == [] and out["held"] is None,
+          "a decision on one of them is kept and its reply waits, as before")
+    confirmed = os.path.join(TMP, "old-confirmed.json")
+    json.dump([{"key": "PRRT_1-100", "text": "It is never empty here."}], open(confirmed, "w"))
+    out = js("replies", "--only-file", confirmed, "--json")
+    check([p["key"] for p in out["posted"]] == ["PRRT_1-100"] and out["failed"] is None
+          and [(p["primary"], [x["key"] for x in p["posted"]]) for p in out["prs"]] == [(True, ["PRRT_1-100"])],
+          "and it posts on the card's own PR (%r)" % out)
+
+
 def address_own_review_test():
     print("== address: your own review on a repository only you can push to")
     e = Env("address-own")
@@ -2325,7 +2522,7 @@ def address_app_test():
                                  {"replies": shown[1:], "push": True})
             sent = [json.loads(l) for l in open(posts)]
             check(code == 200 and [p["key"] for p in out["posted"]] == ["PRRT_4-400"] and len(sent) == 2
-                  and sent[1] == {"thread": "PRRT_4", "body": "Kept it as is: the old export stays for the API's clients."},
+                  and (sent[1]["thread"], sent[1]["body"]) == ("PRRT_4", "Kept it as is: the old export stays for the API's clients."),
                   "POST /api/tasks/<task>/address/post posts exactly the confirmed replies on their threads")
             nodes[2]["comments"]["nodes"].append({"databaseId": 499, "author": {"login": "me"}, "body": sent[1]["body"],
                                                   "url": "x", "createdAt": "2026-10-03T00:00:00Z", "diffHunk": ""})
@@ -15887,7 +16084,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])

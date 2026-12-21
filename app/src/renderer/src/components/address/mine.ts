@@ -1,8 +1,8 @@
 // The inbox's word on the person's own PRs (design.md section 21), for the views that are not the board: App keeps the
 // inbox current (one background refresh in flow home, no polling per card) and publishes it here; a card reads its
-// own PR's line, and asks for a refresh after posting.
+// PRs' lines (each linked repository's too), and asks for a refresh after posting.
 import { useSyncExternalStore } from 'react'
-import { mineFor, type Inbox, type MinePr } from '../../../../shared/inbox'
+import { mineFor, type CardPrs, type Inbox, type MinePr } from '../../../../shared/inbox'
 
 let inbox: Inbox | null = null
 let refresh: () => void = () => {}
@@ -15,10 +15,10 @@ export function publishInbox(next: Inbox | null, again: () => void) {
   listeners.forEach((l) => l())
 }
 
-/** What the inbox says of the PR at `url`: its threads waiting on the person, and changes requested. */
-export function useMinePr(url: string | null | undefined): MinePr | null {
+/** What the inbox says of a card's PRs: their threads waiting on the person, and changes requested (mineFor). */
+export function useMinePr(card: CardPrs | null | undefined): MinePr | null {
   const now = useSyncExternalStore((l) => (listeners.add(l), () => listeners.delete(l)), () => inbox)
-  return mineFor(now, url)
+  return mineFor(now, card)
 }
 
 export const refreshInbox = () => refresh()

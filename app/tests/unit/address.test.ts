@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
-  answeredState, commentsNeed, commentState, decidedLine, decisionsFor, fixesToMake, fixMessage, groupsOf, postList, postNote, pushBackHolds, reviewersChip, reviewersLine, STATE_WORDS, toAddress, toPosted, whereOf
+  answeredState, commentsNeed, commentState, decidedLine, decisionsFor, fileOf, fixesToMake, fixMessage, groupsOf, postedElsewhere, postFailures, postList, postNote,
+  pushBackHolds, pushFile, reviewersChip, reviewersLine, STATE_WORDS, toAddress, toPosted, whereOf
 } from '../../src/shared/address'
-import { mineFor, toInbox } from '../../src/shared/inbox'
+import { cardPrUrls, mineFor, toInbox } from '../../src/shared/inbox'
 
 // As GET /api/tasks/<task>/address answers (bin/flow address_view, docs/shapes-record.md "Review comments").
 const thread = (n: number, over: Record<string, unknown> = {}) => ({
@@ -91,12 +92,13 @@ describe('Review comments', () => {
 
   it('reads what was posted', () => {
     expect(toPosted({ posted: [{ key: 'k', url: 'u' }, {}], failed: { key: 'j' }, stale: ['s', 1] }))
-      .toEqual({ posted: [{ key: 'k', url: 'u' }], failed: { key: 'j', error: 'GitHub did not take it.' }, stale: ['s'] })
+      .toEqual({ posted: [{ key: 'k', url: 'u' }], failed: { key: 'j', error: 'GitHub did not take it.' }, stale: ['s'], prs: [] })
   })
 
   it('puts your own PR with reviewers waiting on the Build board', () => {
     const i = toInbox({ prs: [], mine: [{ url: 'https://github.com/A/B/pull/7', waiting: 3, changes_requested: false }, { url: 'https://github.com/a/b/pull/8', waiting: 0, changes_requested: true }] })
-    expect(mineFor(i, 'https://github.com/a/b/pull/7')).toEqual({ url: 'https://github.com/A/B/pull/7', waiting: 3, changesRequested: false })
+    expect(mineFor(i, { pr: { url: 'https://github.com/a/b/pull/7' } })).toEqual({ url: 'https://github.com/A/B/pull/7', waiting: 3, changesRequested: false })
+    expect(mineFor(i, { pr: null })).toBeNull()
     expect(mineFor(i, null)).toBeNull()
     expect(toInbox({}).mine).toEqual([])
     expect(reviewersChip(3, false)).toBe('3 comments to address')
@@ -165,5 +167,68 @@ describe('Review comments', () => {
     // Skipped, or answered: nothing waits on them.
     expect(commentsNeed(toAddress(raw([thread(1, { decision: { decision: 'skip' } })]))).comments).toBe(0)
     expect(commentsNeed(null)).toEqual({ needs: [], comments: 0 })
+  })
+})
+
+// A card across repositories (design.md sections 20 and 21): its linked repositories' PRs are its PRs too, their
+// comments listed with the card's own, each named by its repository, counted together, and posted to PR by PR.
+describe('Review comments on a card across repositories', () => {
+  const api = (n: number, over: Record<string, unknown> = {}) =>
+    thread(n, { key: `PRRT_kwapi_${n}-${n}00`, id: `PRRT_kwapi_${n}`, url: `https://github.com/acme/api/pull/12#discussion_r${n}`, repo: 'api', path: 'handlers/orders.go', ...over })
+
+  it('names a linked repository\'s thread by its repository, as findings name its files, and the card\'s own as before', () => {
+    const v = toAddress(raw([thread(1), api(3)], { prs: [{ name: 'shop', primary: true, url: 'https://github.com/acme/shop/pull/7', error: null },
+      { name: 'api', primary: false, url: 'https://github.com/acme/api/pull/12', error: 'acme/api\'s PR 12 could not be read' }, 'x'] }))
+    expect(v.threads.map((t) => t.repo)).toEqual([null, 'api'])
+    expect(whereOf(v.threads[0])).toBe('f1.ts:10')
+    expect(whereOf(v.threads[1])).toBe('api:orders.go:30')
+    expect(fileOf(v.threads[1])).toBe('api:handlers/orders.go')
+    // What a post pushes, named the same way on the confirm sheet.
+    expect(['src/reports/format.ts', 'api:handlers/orders.go', 'README.md', 'api:go.mod'].map(pushFile)).toEqual(['format.ts', 'api:orders.go', 'README.md', 'api:go.mod'])
+    expect(v.prs.map((p) => [p.name, p.primary, Boolean(p.error)])).toEqual([['shop', true, false], ['api', false, true]])
+    // An engine before PRs were listed: one card's own PR, nothing named by a repository.
+    expect(toAddress(raw([thread(1)])).prs).toEqual([])
+    expect(toAddress(raw([thread(1)])).threads[0].repo).toBeNull()
+    // A reply already posted keeps its repository on its row.
+    expect(whereOf(toAddress(raw([], { answered: [{ key: 'k', text: 't', repo: 'api', path: 'handlers/orders.go', line: 4 }] })).answered[0])).toBe('api:orders.go:4')
+  })
+
+  it('tells the discussion which fix is in the linked repository, to make it in that worktree', () => {
+    const v = toAddress(raw([thread(1), api(3)]))
+    const m = fixMessage(v.threads)
+    expect(m).toContain('2. api:handlers/orders.go:30, lead’s comment.')
+    expect(m).toContain('A file named `<repository>:<path>` is in that linked repository: make its fix in its own worktree.')
+    expect(fixMessage([v.threads[0]])).not.toContain('linked repository')
+  })
+
+  it('counts the comments waiting on you on every PR of the card, once each', () => {
+    const i = toInbox({ prs: [], mine: [{ url: 'https://github.com/acme/shop/pull/7', waiting: 4, changes_requested: false },
+      { url: 'https://github.com/acme/api/pull/12', waiting: 2, changes_requested: true }, { url: 'https://github.com/acme/web/pull/3', waiting: 5, changes_requested: false }] })
+    // As status has them (each repository's PR in full) and as a tile has them (toCardRepos): either reads.
+    const card = { pr: { url: 'https://github.com/acme/shop/pull/7' }, repos: [{ name: 'shop', pr: { url: 'https://github.com/acme/shop/pull/7' } },
+      { name: 'api', pr: { url: 'https://github.com/ACME/api/pull/12' } }, { name: 'docs', pr: null }] }
+    expect(cardPrUrls(card)).toEqual(['https://github.com/acme/shop/pull/7', 'https://github.com/ACME/api/pull/12'])
+    expect(mineFor(i, card)).toEqual({ url: 'https://github.com/acme/shop/pull/7', waiting: 6, changesRequested: true })
+    // Only the linked PR has comments: the card still counts them.
+    expect(mineFor(i, { pr: { url: 'https://github.com/acme/shop/pull/9' }, repos: card.repos.slice(1) })?.waiting).toBe(2)
+    expect(reviewersChip(mineFor(i, card)!.waiting, false)).toBe('6 comments to address')
+  })
+
+  it('says per PR what a post did: what GitHub refused on one, and what went up on the other', () => {
+    const p = toPosted({ posted: [{ key: 'PRRT_1-100', url: 'u' }], failed: { key: 'PRRT_kwapi_3-300', error: 'GitHub did not take it.' }, stale: [],
+      prs: [{ name: 'shop', primary: true, posted: [{ key: 'PRRT_1-100', url: 'u' }], failed: null },
+        { name: 'api', primary: false, posted: [], failed: { key: 'PRRT_kwapi_3-300', error: 'GitHub did not take it.' } }] })
+    expect(p.prs.map((x) => [x.name, x.posted.length, x.failed?.key ?? null])).toEqual([['shop', 1, null], ['api', 0, 'PRRT_kwapi_3-300']])
+    expect(postFailures(p)).toEqual([{ key: 'PRRT_kwapi_3-300', error: 'GitHub did not take it.' }])
+    expect(postedElsewhere(p)).toBe('1 reply on shop’s PR went up.')
+    // Each PR that stopped says so, and what went up before it stopped is said too.
+    const both = toPosted({ ...p, prs: [{ ...p.prs[0], posted: [{ key: 'a' }, { key: 'b' }] }, { ...p.prs[1], posted: [{ key: 'c' }] }]
+      .map((x) => ({ ...x, failed: { key: `${x.name}-k`, error: 'no' } })) })
+    expect(postFailures(both).map((f) => f.key)).toEqual(['shop-k', 'api-k'])
+    expect(postedElsewhere(both)).toBe('2 replies on shop’s PR and 1 on api’s PR went up.')
+    expect(postedElsewhere(toPosted({ ...p, prs: p.prs.map((x) => ({ ...x, posted: [] })) }))).toBeNull()
+    expect(postedElsewhere(toPosted({ posted: [], failed: null, stale: [], prs: [{ name: 'shop', posted: [{ key: 'k' }] }] }))).toBeNull()
+    // An engine before posting PR by PR: its one failure still reads.
+    expect(postFailures(toPosted({ posted: [], failed: { key: 'k', error: 'e' }, stale: [] }))).toEqual([{ key: 'k', error: 'e' }])
   })
 })
