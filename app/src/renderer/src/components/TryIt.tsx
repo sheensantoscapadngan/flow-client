@@ -9,9 +9,9 @@
 // since it is the engine that runs it. It has no TTY and sends no input: a program that asks a question sees the end
 // of its input, and full-screen programs (an editor, a pager) are not for this pane.
 import { CornerDownLeft, Play, Square, SquareTerminal } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { claudeDriving, SOFTWARE_KINDS, toggleDot, type AppState, type PaneLayout, type SoftwareKind } from '../../../shared/browser'
-import { paneControl, startsOnTry, toTryLine, TRY_TITLE, tryButton, trySuggestions, type TryAsk } from '../../../shared/tryit'
+import { heldNow, paneControl, startsOnTry, toTryLine, TRY_TITLE, tryButton, trySuggestions, type TryAsk, type TryHeld } from '../../../shared/tryit'
 import { queuedCommandLine } from '../../../shared/waiting'
 import type { TaskStatus } from '../../../shared/types'
 import { plainError } from '../../../shared/errors'
@@ -33,24 +33,29 @@ export function tryIt(task: string) {
 }
 
 /**
- * The top bar's one control for the pane (shared/tryit.ts paneControl). Try it when there is something to try:
- * "Try it", then its state in a word (Running, Starting with how far along, Not set up, Flow is testing). Closed, it
- * starts the software when it should and opens the pane; open, it is pressed and closes it. Otherwise a quiet Browser
- * toggle while the pane still has a use (it is open, or Claude's browser is testing in it), or nothing. ⌘T anywhere on
- * the page, ⌘B too (it opened and closed the pane before there was one button), and ⌘K (a `data-palette` button).
+ * The top bar's one control for the pane (shared/tryit.ts paneControl). Try it on every card that has not ended:
+ * "Try it", then its state in a word (Running, Starting with how far along, Not set up, Flow is testing; Not built yet
+ * or Not allowed yet while something is still missing, `held`). It is never hidden or disabled for that: closed, it
+ * starts the software when it should and opens the pane, or opens it to say why there is nothing to try yet and how
+ * to go on; open, it is pressed and closes it. On a card that has ended, a quiet Browser toggle while the pane still has a use
+ * (it is open, or Claude's browser is testing in it), or nothing. ⌘T anywhere on the page, ⌘B too (it opened and
+ * closed the pane before there was one button), and ⌘K (a `data-palette` button).
  */
-export function TryItButton({ task, app, status, pane, offered }: {
+export function TryItButton({ task, app, status, pane, live, held = null }: {
   task: string
   app: ReturnType<typeof useAppState>
   status: TaskStatus | null
   pane: { layout: PaneLayout; toggle: () => void }
-  /** Something to try (offersTry on a change; a review until it ends). */
-  offered: boolean
+  /** The card has not ended. */
+  live: boolean
+  /** Why there is nothing to try yet (shared/tryit.ts tryHeld); the pane says it in full (BrowserPane's `held`). */
+  held?: TryHeld | null
 }) {
   const open = pane.layout !== 'closed'
   const testing = claudeDriving(status, true) && app.app?.state === 'running'
-  const control = paneControl(offered, open, testing)
-  const click = control === 'try' && !open ? () => tryIt(task) : pane.toggle
+  const control = paneControl(live, open, testing)
+  // Closed, with something to try: the pane opens and starts it. With nothing to try yet, it opens to say why.
+  const click = control === 'try' && !open && !heldNow(held, app.app) ? () => tryIt(task) : pane.toggle
   // ⌘T and ⌘B do what the button on screen does. Opening or closing the pane mounts a new button (BrowserSplit wraps
   // the card only while the pane is open), so the keys are taken and handed over in the commit that swaps them, not
   // in a passive effect: React may run those well after the commit, and until then the old button's listener answered
@@ -73,14 +78,14 @@ export function TryItButton({ task, app, status, pane, offered }: {
   }, [control])
   if (control === 'browser') return <BrowserToggle layout={pane.layout} onClick={pane.toggle} dot={toggleDot(app.app?.state ?? null, testing)} />
   if (control !== 'try') return null
-  const b = tryButton(app.app, false, testing)
+  const b = tryButton(app.app, testing, held)
   const working = b.state === 'starting' && app.busy?.working ? app.busy.working : null
   const close = `Close the ${TRY_TITLE[app.app?.kind ?? 'web'].toLowerCase()}`
   const dot = b.state === 'running' ? 'bg-ready' : b.state === 'failed' ? 'bg-failed'
     : b.state === 'starting' || b.state === 'testing' ? 'bg-running animate-[pulse_2s_ease-in-out_infinite]' : null
   return (
     <Button variant="outline" size="sm" onClick={click} data-testid="try-it-header" data-state={b.state} aria-pressed={open}
-      data-palette={open ? close : 'Try it'} kbd="⌘T" title={open ? close : 'Open it beside the page, started if it isn’t running'}
+      data-palette={open ? close : 'Try it'} kbd="⌘T" title={open ? close : 'Open it beside the page'}
       className={cn(working && 'relative overflow-hidden', open && 'border-border-strong bg-surface-2 hover:bg-surface-2')}>
       <Play strokeWidth={1.75} />Try it
       {b.words && (
@@ -213,7 +218,13 @@ async function run(task: string, ask: TryAsk) {
 // ------------------------------------------------------------------------------------------------ the pane
 
 /** Try it's pane for anything but a web UI: what fits the kind, under a toolbar that names it. */
-export function TryPane({ task, status, app: appState }: { task: string; status: TaskStatus | null; app: ReturnType<typeof useAppState> }) {
+export function TryPane({ task, status, app: appState, held }: {
+  task: string
+  status: TaskStatus | null
+  app: ReturnType<typeof useAppState>
+  /** Why there is nothing to try yet, in place of the terminal or the log (BrowserPane's `held`, while it shows). */
+  held?: ReactNode
+}) {
   const { app } = appState
   const kind: SoftwareKind = app?.kind ?? 'cli'
   return (
@@ -222,9 +233,11 @@ export function TryPane({ task, status, app: appState }: { task: string; status:
         <SquareTerminal className="size-3.5 text-muted" strokeWidth={1.75} />
         <span className="text-xs font-medium text-text">{TRY_TITLE[kind]}</span>
         <span className="flex-1" />
-        {startsOnTry(kind) && <SoftwareState app={appState} />}
+        {startsOnTry(kind) && !held && <SoftwareState app={appState} />}
       </div>
-      {app?.state === 'no_setup' ? (
+      {held ? (
+        <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto bg-bg px-4 pt-16">{held}</div>
+      ) : app?.state === 'no_setup' ? (
         <div className="flex min-h-0 flex-1 items-center justify-center p-6"><NoStack task={task} onReady={() => void appState.act('start')} /></div>
       ) : kind === 'cli' ? (
         <Terminal task={task} suggestions={trySuggestions(status?.plan?.scenarios as { how?: string | null }[] | undefined, app?.tryCommands ?? [])}

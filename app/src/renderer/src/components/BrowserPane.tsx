@@ -16,7 +16,7 @@ import {
   type OpenDetail, type PaneRequest, type Route, type Suggestion
 } from '../../../shared/pane-model'
 import type { LiveFrame, LiveStatus, TaskStatus } from '../../../shared/types'
-import { startsByItself, TRY_TITLE } from '../../../shared/tryit'
+import { heldNow, mayStart, startsByItself, TRY_TITLE, type TryHeld } from '../../../shared/tryit'
 import { flow } from '../api'
 import { ask as askFlow } from '../ask'
 import { useResource } from '../resource'
@@ -421,12 +421,30 @@ export interface PaneProps {
   /** A review the person started, whose PR's code Flow may run: the pane starts its app by itself when it is not
    * running, instead of offering Run this PR (shared/tryit.ts startsByItself). */
   runsItself?: boolean
+  /** There is nothing to try yet (shared/tryit.ts tryHeld): why, shown where the app would be while it is not running
+   * or starting, with the way on when there is one. A PR's code Flow may not run yet is started by nothing here
+   * (mayStart), whatever opened the pane. */
+  held?: PaneHeld | null
+}
+
+/** What the pane says while there is nothing to try yet: a title, why in a line, and the way on (Run their code). */
+export interface PaneHeld {
+  state: TryHeld
+  title: string
+  line: ReactNode
+  action?: ReactNode
+}
+
+function HeldNote({ held }: { held: PaneHeld }) {
+  return <Empty title={held.title} line={held.line} testid="try-held">{held.action}</Empty>
 }
 
 const RESET: Partial<Tab> = { src: null, partition: null, base: null, url: '', wc: null, title: '', favicon: null, back: false, forward: false, failed: null, next: undefined }
 
-export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: appState, overlay, layout, onLayout, runsItself = false }: PaneProps) {
+export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: appState, overlay, layout, onLayout, runsItself = false, held: heldBy = null }: PaneProps) {
   const { app, busy, act } = appState
+  // What holds Try it back, while it shows (never over an app that runs or starts anyway).
+  const held = heldBy && heldNow(heldBy.state, app) ? heldBy : null
   const asSheet = useSheet()
   // A card across repositories: an app tab per repository's app (none of this for a card of one).
   const { apps: appTabs } = useAppTabs(task, app)
@@ -687,13 +705,14 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   }, [wanted]) // eslint-disable-line react-hooks/exhaustive-deps
   const startedFor = useRef<number | null>(null)
   useEffect(() => {
-    if (!waiting || !app || busy || driving) return
+    // A PR's code Flow may not run yet starts for nothing, whatever asked: the pane says why instead.
+    if (!waiting || !app || busy || driving || !mayStart(heldBy?.state)) return
     // Try it starts the software; a CLI's terminal runs it itself (design.md section 26).
     if (['none', 'stopped', 'failed'].includes(app.state) && startedFor.current !== waiting.n && startsOnTry(app.kind)) {
       startedFor.current = waiting.n
       void act(kind === 'review' ? 'run-pr' : 'start')
     }
-  }, [waiting, app, busy, driving, act, kind])
+  }, [waiting, app, busy, driving, act, kind, heldBy?.state])
   // A review the person started runs its PR's app by itself: no Run this PR to press (shared/tryit.ts startsByItself).
   // Once while the pane shows the card, until it runs, so a start that fails or is stopped shows that, with its button,
   // instead of starting over and over.
@@ -871,7 +890,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   // Anything but a web UI opens Try it's own pane: a terminal, a run log, a job's output (TryIt.tsx). With files or
   // pages opened beside it, it is the first tab.
   const tryPane = ownPane(app) && !driving
-  if (tryPane && !extra) return <TryPane task={task} status={status} app={appState} />
+  if (tryPane && !extra) return <TryPane task={task} status={status} app={appState} held={held && <HeldNote held={held} />} />
 
   return (
     <div ref={root} className="relative flex min-h-0 flex-1 flex-col border-l border-border bg-surface" data-testid="browser-pane" data-state={app?.state ?? 'loading'}>
@@ -983,13 +1002,13 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
         {live ? (
           <LiveView task={task} taken={taken} onTaken={setTaken} onPath={setLivePath} base={appTab?.base ?? null} driving={who === 'flow'} />
         ) : onApp && tryPane ? (
-          <div className="absolute inset-0 flex [&>[data-testid=try-pane]]:border-l-0"><TryPane task={task} status={status} app={appState} /></div>
+          <div className="absolute inset-0 flex [&>[data-testid=try-pane]]:border-l-0"><TryPane task={task} status={status} app={appState} held={held && <HeldNote held={held} />} /></div>
         ) : tab?.kind === 'new' ? (
           <NewTabPage items={items} marked={marked} onPick={choose} />
         ) : tab?.kind === 'page' && !tab.src && !tab.failed ? (
           <Centered><Loader2 className="size-4 animate-spin text-muted" aria-label="Loading" /></Centered>
         ) : !tab || (onApp && !appUp) ? (
-          <AppEmpty task={task} app={app} kind={kind} busy={busy} act={act} onStop={stop} onLog={() => setLogOpen(true)} onOpenCard={onOpenCard} selfStart={startingItself} />
+          <AppEmpty task={task} app={app} kind={kind} busy={busy} act={act} onStop={stop} onLog={() => setLogOpen(true)} onOpenCard={onOpenCard} selfStart={startingItself} held={held} />
         ) : null}
         {!live && tab?.failed && (
           <Centered>
@@ -1036,7 +1055,7 @@ function Empty({ title, line, children, testid }: { title: string; line?: ReactN
   )
 }
 
-function AppEmpty({ task, app, kind, busy, act, onStop, onLog, onOpenCard, selfStart = false }: {
+function AppEmpty({ task, app, kind, busy, act, onStop, onLog, onOpenCard, selfStart = false, held = null }: {
   task: string
   app: AppState | null
   kind: 'build' | 'review'
@@ -1047,6 +1066,8 @@ function AppEmpty({ task, app, kind, busy, act, onStop, onLog, onOpenCard, selfS
   onOpenCard?: (task: string, kind: 'build' | 'review') => void
   /** It starts by itself now (a review the person started): its steps, never a Run this PR to press first. */
   selfStart?: boolean
+  /** There is nothing to try yet: said in place of the app's own states, none of which can be acted on meanwhile. */
+  held?: PaneHeld | null
 }) {
   const [tick, setTick] = useState(0)
   // Setting up how the repo runs stays on screen until the app starts, whatever the app's state does meanwhile.
@@ -1072,6 +1093,7 @@ function AppEmpty({ task, app, kind, busy, act, onStop, onLog, onOpenCard, selfS
         </div>
       </Centered>
     )
+  if (held) return <Centered><HeldNote held={held} /></Centered>
   const startAction = kind === 'review' ? 'run-pr' : 'start'
   if (settingUp && app.state !== 'starting' && app.state !== 'running') return <StackSetup task={task} onReady={() => void act(startAction)} />
   switch (selfStart ? 'starting' : app.state) {

@@ -217,6 +217,11 @@ export function caughtUp(s: TaskStatus | undefined, id: string, phase: IntentPha
 export const savedIntents = (s: Pick<TaskStatus, 'intents'> | undefined): CardIntent[] =>
   (s?.intents ?? []).filter((i) => i.state === 'saved')
 
+/** The saved request of one kind, when the card has one waiting: what offers that action says so with Cancel in place
+ * of offering it again (Run their code saved behind a running round). */
+export const savedOf = (s: Pick<TaskStatus, 'intents'> | undefined, kind: IntentKind): CardIntent | null =>
+  savedIntents(s).find((i) => i.kind === kind) ?? null
+
 /** What runs on the card now (the registry), the person's work before Flow's own: Flow's work on the change (a review,
  * a follow-up, a test pass), never its reply in a conversation, which that conversation shows and stops itself
  * (shared/running.ts isReply). A reservation the owner keeps while a request starts is its pending entry, not a second

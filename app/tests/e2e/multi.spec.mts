@@ -166,10 +166,10 @@ test('the browser pane has a tab per running app; the CLI runs against the app a
 
 test("a repository with several web apps has a tab for each, by the app's name", async () => {
   await openCard('Show an empty state on the invoices page')
-  // Still being planned: nothing to try, so the pane opens as a page on the card opens it (openInPane), and a quiet
-  // Browser button closes it.
+  // Still being planned: nothing of it to try yet, so the pane opens as a page on the card opens it (openInPane), and
+  // Try it, pressed, closes it.
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('flow:open-in-pane', { detail: { task: 'invoices-empty-state', path: '/' } })))
-  await expect(page.getByTestId('browser-toggle')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByTestId('try-it-header')).toHaveAttribute('aria-pressed', 'true')
   await expect(pane()).toHaveAttribute('data-state', 'running', { timeout: 10_000 })
   const tabs = pane().locator('[data-testid=pane-tab][data-kind=app]')
   await expect(tabs).toHaveText(['shop', 'admin'])
@@ -185,8 +185,8 @@ test("a repository with several web apps has a tab for each, by the app's name",
   expect(await pane().evaluate((el) => (el as HTMLElement).innerText)).not.toMatch(/localhost|:\d{4}/)
   await shot('pane-web-apps')
   await tabs.first().click()
-  await page.getByTestId('browser-toggle').click()
-  await expect(page.getByTestId('browser-toggle')).toHaveCount(0)
+  await page.getByTestId('try-it-header').click()
+  await expect(page.getByTestId('try-it-header')).toHaveAttribute('aria-pressed', 'false')
 })
 
 /** The demo card across repositories on its Behaviour tab, with the browser pane closed. */

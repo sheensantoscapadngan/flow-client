@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { toAppState } from '../../src/shared/browser'
-import { offersTry, paneControl, startsByItself, startsOnTry, toTryLine, tryButton, trySuggestions } from '../../src/shared/tryit'
+import { heldNow, mayStart, paneControl, startsByItself, startsOnTry, toTryLine, tryButton, tryHeld, trySuggestions } from '../../src/shared/tryit'
 import { ChatDemo, chatDraft, demoKind, DemoPending } from '../../src/main/fixtures-chat'
 import { REPLAN_OPENING } from '../../src/shared/replan'
 import type { StreamLine, TaskStatus } from '../../src/shared/types'
@@ -13,33 +13,67 @@ describe('Try it', () => {
     expect(toAppState({ state: 'none', kind: 'robot' }).kind).toBe('web')
   })
 
-  it('says running, starting or not set up, and is hidden on finished work', () => {
-    const app = (state: string, kind = 'web') => toAppState({ state, url: 'http://x', kind })
-    expect(tryButton(app('running'), false)).toMatchObject({ hidden: false, state: 'running', words: 'Running' })
-    expect(tryButton(app('starting'), false)).toMatchObject({ state: 'starting', words: 'Starting' })
-    expect(tryButton(app('no_setup'), false)).toMatchObject({ state: 'not_set_up', words: 'Not set up' })
-    expect(tryButton(app('none'), false)).toMatchObject({ state: 'ready', words: null })
-    expect(tryButton(app('running', 'cli'), false).words).toBeNull()
-    expect(tryButton(app('running'), true).hidden).toBe(true)
+  const app = (state: string, kind = 'web') => toAppState({ state, url: 'http://x', kind })
+
+  it('says running, starting, not set up or that it did not start', () => {
+    expect(tryButton(app('running'))).toEqual({ state: 'running', words: 'Running' })
+    expect(tryButton(app('starting'))).toMatchObject({ state: 'starting', words: 'Starting' })
+    expect(tryButton(app('no_setup'))).toMatchObject({ state: 'not_set_up', words: 'Not set up' })
+    expect(tryButton(app('none'))).toMatchObject({ state: 'ready', words: null })
+    expect(tryButton(app('running', 'cli')).words).toBeNull()
+    expect(tryButton(null)).toEqual({ state: 'loading', words: null })
     // What the Browser button's dot said: Claude's browser in it.
-    expect(tryButton(app('running'), false, true)).toMatchObject({ state: 'testing', words: 'Flow is testing' })
-    expect(tryButton(app('failed'), false)).toMatchObject({ state: 'failed', words: "Didn't start" })
+    expect(tryButton(app('running'), true)).toMatchObject({ state: 'testing', words: 'Flow is testing' })
+    expect(tryButton(app('failed'))).toMatchObject({ state: 'failed', words: "Didn't start" })
   })
 
-  it('is the one control for the pane: a quiet Browser toggle only while the pane has a use without Try it', () => {
+  it('is the one control for the pane on every card that has not ended; after, a quiet Browser toggle only while the pane has a use', () => {
     expect(paneControl(true, false, false)).toBe('try')
     expect(paneControl(true, true, true)).toBe('try')
-    // Planned or being built: Claude's browser testing, or a step to do in the app left the pane open.
+    // A finished card: Claude's browser still in the pane, or the pane left open.
     expect(paneControl(false, false, true)).toBe('browser')
     expect(paneControl(false, true, false)).toBe('browser')
     expect(paneControl(false, false, false)).toBeNull()
   })
 
-  it('is offered once the change is built, until it is merged: Discussion and In review, never before the build', () => {
-    expect(offersTry('planning')).toBe(false)
-    expect(offersTry('building')).toBe(false)
-    expect(offersTry('discussion')).toBe(true)
-    expect(offersTry('in_review')).toBe(true)
+  it('knows what is still missing: a change not built yet, a review whose code Flow may not run yet', () => {
+    expect(tryHeld({ kind: 'build', stage: 'planning' })).toBe('not_built')
+    expect(tryHeld({ kind: 'build', stage: 'building' })).toBe('not_built')
+    expect(tryHeld({ kind: 'build', stage: 'discussion' })).toBeNull()
+    expect(tryHeld({ kind: 'build', stage: 'in_review' })).toBeNull()
+    expect(tryHeld({ kind: 'review', codeNotRun: true })).toBe('not_allowed')
+    expect(tryHeld({ kind: 'review', codeNotRun: false })).toBeNull()
+  })
+
+  it('is never hidden for what is missing: it says which in a word or two', () => {
+    // A PR's code Flow may not run: whatever the app could not do meanwhile.
+    for (const state of ['none', 'stopped', 'failed', 'no_setup', 'busy']) {
+      expect(tryButton(app(state), false, 'not_allowed'), state).toEqual({ state: 'not_allowed', words: 'Not allowed yet' })
+      expect(heldNow('not_allowed', app(state)), state).toBe(true)
+    }
+    expect(tryButton(app('starting'), false, 'not_allowed')).toMatchObject({ state: 'starting' })
+    expect(tryButton(app('running'), false, 'not_allowed')).toMatchObject({ state: 'running' })
+    expect(heldNow('not_allowed', app('starting'))).toBe(false)
+    // A change not built yet: while its app is idle. Started for a step to do in it, or by Flow's own test pass, the
+    // app says how it is, with its own way on (Retry, setting it up).
+    for (const state of ['none', 'stopped']) {
+      expect(tryButton(app(state), false, 'not_built'), state).toEqual({ state: 'not_built', words: 'Not built yet' })
+      expect(heldNow('not_built', app(state)), state).toBe(true)
+    }
+    expect(tryButton(app('running'), false, 'not_built')).toMatchObject({ state: 'running', words: 'Running' })
+    expect(tryButton(app('running'), true, 'not_built')).toMatchObject({ state: 'testing' })
+    expect(tryButton(app('failed'), false, 'not_built')).toMatchObject({ state: 'failed' })
+    expect(tryButton(app('no_setup'), false, 'not_built')).toMatchObject({ state: 'not_set_up' })
+    for (const state of ['running', 'starting', 'failed', 'no_setup', 'busy']) expect(heldNow('not_built', app(state)), state).toBe(false)
+    expect(heldNow(null, app('none'))).toBe(false)
+    // A change not built yet still starts its app for a step to do in it; a PR's code not allowed yet, for nothing.
+    expect(mayStart('not_built')).toBe(true)
+    expect(mayStart('not_allowed')).toBe(false)
+    expect(mayStart(null)).toBe(true)
+    // Nothing known of the app yet: loading, as ever, and nothing starts by the button meanwhile.
+    expect(tryButton(null, false, 'not_allowed')).toEqual({ state: 'loading', words: null })
+    expect(heldNow('not_built', null)).toBe(true)
+    expect(heldNow('not_allowed', null)).toBe(true)
   })
 
   it("starts the software on Try it, except a CLI's, which its terminal runs", () => {

@@ -103,13 +103,13 @@ const openCard = async (title: string, board: 'build' | 'review' = 'build') => {
 const pane = () => page.getByTestId('browser-pane')
 
 /** Each card remembers its own pane. A card with something to try opens it with Try it, which starts it; one without
- * (planned, or being built) has the pane once something on the card opens it, as a step to do in the app does
- * (openInPane, the event below), and then a quiet Browser toggle to close it. */
+ * yet (planned, or being built) has its app started once something on the card opens it, as a step to do in the app
+ * does (openInPane, the event below), and Try it, pressed, closes it. */
 async function openPane(task?: string) {
   if (task) {
     await page.evaluate((t) => window.dispatchEvent(new CustomEvent('flow:open-in-pane', { detail: { task: t, path: '/' } })), task)
-    await expect(page.getByTestId('try-it-header')).toHaveCount(0)
-    await expect(page.getByTestId('browser-toggle')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('browser-toggle')).toHaveCount(0)
+    await expect(page.getByTestId('try-it-header')).toHaveAttribute('aria-pressed', 'true')
   } else {
     const tryIt = page.getByTestId('try-it-header')
     if ((await tryIt.getAttribute('aria-pressed')) !== 'true') await tryIt.click()

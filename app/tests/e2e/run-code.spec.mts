@@ -1,9 +1,10 @@
 // Someone else's PR whose author is not a member of the repository (lib/flowtrust.py): Flow reviews it by reading the
 // code and does not run it until the person allows it once for that PR. On demo data (FLOW_APP_DEMO_UNTRUSTED,
 // fixtures-trust.ts) "Retry failed card payments" is priya's PR and priya is not a member: the Next panel says so in a
-// line that leads to Behaviour, where one button, Run their code, allows it; Try it waits for it too. After the click
-// the card reads as any other, and the test pass runs. "Fix average" is a member's PR and never asks. Shots in light
-// and dark.
+// line that leads to Behaviour, where one button, Run their code, allows it. Try it is in the top bar all the same,
+// never hidden or disabled: it says Not allowed yet, and the pane it opens (⌘T and ⌘B too) says why and offers the same
+// Run their code, starting nothing until then. After the click the card reads as any other, and the test pass runs.
+// "Fix average" is a member's PR and never asks. Shots in light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -63,9 +64,37 @@ test("a non-member's PR is reviewed without running it, and Run their code allow
   const note = page.getByTestId('next').getByTestId('next-note').filter({ hasText: "priya isn't a member of this repository" })
   await expect(note).toHaveText(why.replace(/\.$/, ''))
   await expect(page.getByTestId('next').getByTestId('primary')).toHaveText('Read them')
-  // Nothing of theirs runs from here either: no Try it until it is allowed.
-  await expect(page.getByTestId('try-it-header')).toHaveCount(0)
+  // Try it is there, saying why it has nothing to show yet in a word or two, and it takes the click.
+  const tryIt = page.getByTestId('try-it-header')
+  await expect(tryIt).toBeEnabled()
+  await expect(tryIt).toHaveAttribute('data-state', 'not_allowed')
+  await expect(tryIt).toHaveText(/^Try it\s*·\s*Not allowed yet/)
   await shot('1-next')
+  // The pane it opens says why their code has not run and offers Run their code; nothing of theirs starts meanwhile.
+  await tryIt.click()
+  const held = page.getByTestId('browser-pane').getByTestId('try-held')
+  await expect(held).toContainText('Not allowed yet')
+  await expect(held).toContainText(why)
+  await expect(held.getByTestId('run-code-button')).toHaveText('Run their code')
+  await expect(tryIt).toHaveAttribute('aria-pressed', 'true')
+  await page.waitForTimeout(800)
+  await expect(page.getByTestId('browser-pane')).toHaveAttribute('data-state', /^(none|stopped)$/)
+  await expect(page.getByTestId('app-starting')).toHaveCount(0)
+  await shot('1b-pane')
+  // The keys keep working: ⌘T closes it, ⌘B opens it again, and something else on the card that opens the pane
+  // (a page in the app) starts nothing either.
+  await page.keyboard.press('ControlOrMeta+t')
+  await expect(page.getByTestId('browser-pane')).toHaveCount(0)
+  await page.keyboard.press('ControlOrMeta+b')
+  await expect(held).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+b')
+  await expect(page.getByTestId('browser-pane')).toHaveCount(0)
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('flow:open-in-pane', { detail: { task: 'review-billing-retries', path: '/' } })))
+  await expect(held).toBeVisible()
+  await page.waitForTimeout(800)
+  await expect(page.getByTestId('browser-pane')).toHaveAttribute('data-state', /^(none|stopped)$/)
+  await page.keyboard.press('ControlOrMeta+t')
+  await expect(page.getByTestId('browser-pane')).toHaveCount(0)
 
   await note.click()
   // Behaviour, where the proof is (the Evidence tab joined it, 2026-12-18): Run their code is at its top.
@@ -77,11 +106,17 @@ test("a non-member's PR is reviewed without running it, and Run their code allow
   await expect(page.getByTestId('run-code-button')).toHaveCount(1)
   await shot('2-behaviour')
 
-  await panel.getByTestId('run-code-button').click()
+  // Allowed from the pane, the same action as the notice's: the notice goes, and the pane has the app to show.
+  await tryIt.click()
+  await held.getByTestId('run-code-button').click()
   await expect(page.getByTestId('run-code')).toHaveCount(0, { timeout: 10_000 })
+  await expect(held).toHaveCount(0)
   await expect(page.getByTestId('next').getByTestId('next-note').filter({ hasText: 'member of this repository' })).toHaveCount(0)
-  await expect(page.getByTestId('try-it-header')).toBeVisible()
+  await expect(tryIt).not.toHaveAttribute('data-state', 'not_allowed')
+  await expect(page.getByTestId('browser-pane')).toHaveAttribute('data-state', /^(starting|running)$/, { timeout: 15_000 })
   await shot('3-allowed')
+  await page.keyboard.press('ControlOrMeta+t')
+  await expect(page.getByTestId('browser-pane')).toHaveCount(0)
 })
 
 test("a member's PR never asks", async () => {

@@ -147,13 +147,13 @@ test('the top bar, closed and open, light and dark', async () => {
     await tryIt().click()
     await expect(page.getByTestId('browser-pane')).toHaveCount(0)
   }
-  // Nothing to try yet, and something on the card opened the pane (Do the step, Open in the app): the quiet Browser
-  // toggle, to close it again.
+  // Nothing to try yet (a change still being planned): Try it is there all the same, saying so, and something on the
+  // card that opens the pane (Do the step, Open in the app) starts the app as it does on any card; the same button
+  // closes it again. No Browser button beside it.
   await open('Rate limit the login endpoint')
   await expect(page.getByTestId('browser-toggle')).toHaveCount(0)
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('flow:open-in-pane', { detail: { task: 'login-rate-limit', path: '/' } })))
-  await expect(page.getByTestId('browser-toggle')).toHaveAttribute('aria-pressed', 'true')
-  await expect(tryIt()).toHaveCount(0)
+  await expect(tryIt()).toHaveAttribute('data-state', 'not_built')
+  await expect(page.getByTestId('try-it-state')).toHaveText(/Not built yet/)
   await page.mouse.move(400, 500)
   for (const theme of ['light', 'dark'] as const) {
     await app.evaluate(({ nativeTheme }, t) => {
@@ -161,10 +161,14 @@ test('the top bar, closed and open, light and dark', async () => {
     }, theme)
     await page.emulateMedia({ colorScheme: theme })
     await page.waitForTimeout(150)
-    await bar.screenshot({ path: join(shots, `topbar-${theme}-browser.png`) })
+    await bar.screenshot({ path: join(shots, `topbar-${theme}-not-built.png`) })
   }
-  await page.getByTestId('browser-toggle').click()
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('flow:open-in-pane', { detail: { task: 'login-rate-limit', path: '/' } })))
+  await expect(tryIt()).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByTestId('browser-toggle')).toHaveCount(0)
+  await expect(page.getByTestId('try-it-state')).toContainText('Running', { timeout: 10_000 })
+  await tryIt().click()
+  await expect(tryIt()).toHaveAttribute('aria-pressed', 'false')
   await expect(page.getByTestId('browser-pane')).toHaveCount(0)
   await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'system'))
   await page.emulateMedia({ colorScheme: 'light' })
@@ -192,19 +196,38 @@ test('a job, on a review: its output and the mock cluster', async () => {
   await page.keyboard.press('ControlOrMeta+b')
 })
 
-test('a web UI opens in the browser pane, In review too; a change not built yet has no Try it', async () => {
+test('a web UI opens in the browser pane, In review too; a change not built yet says so on Try it and in the pane it opens', async () => {
   await open('Show reports in the viewer’s timezone')
   await tryIt().click()
   await expect(page.getByTestId('browser-pane')).toBeVisible()
   await expect(page.getByTestId('try-pane')).toHaveCount(0)
   await page.keyboard.press('ControlOrMeta+b')
-  for (const title of ['Add retries to webhook delivery', 'Rate limit the login endpoint']) {
-    await open(title)
-    await expect(page.getByTestId('stepper')).toBeVisible()
-    await expect(tryIt()).toHaveCount(0)
-    // Nothing to try and nothing in the pane: no Browser button either.
-    await expect(page.getByTestId('browser-toggle')).toHaveCount(0)
-  }
+  // Planned, or being built: the button is never hidden for that. It says Not built yet, and a click (⌘T and ⌘B too)
+  // opens the pane, which says why and starts nothing by itself; the app as it is now can still be started from there.
+  await open('Add retries to webhook delivery')
+  await expect(page.getByTestId('stepper')).toBeVisible()
+  await expect(tryIt()).toBeEnabled()
+  await expect(tryIt()).toHaveAttribute('data-state', 'not_built')
+  await expect(tryIt()).toHaveText(/^Try it\s*·\s*Not built yet/)
+  await expect(page.getByTestId('browser-toggle')).toHaveCount(0)
+  await tryIt().click()
+  const held = page.getByTestId('browser-pane').getByTestId('try-held')
+  await expect(held).toContainText('Not built yet')
+  await expect(held).toContainText('Flow hasn’t built this change, so there is nothing of it to try yet.')
+  await expect(tryIt()).toHaveAttribute('aria-pressed', 'true')
+  await page.waitForTimeout(600)
+  await expect(page.getByTestId('browser-pane')).toHaveAttribute('data-state', /^(none|stopped)$/)
+  await expect(tryIt()).toHaveAttribute('data-state', 'not_built')
+  await shot('5-not-built')
+  await page.keyboard.press('ControlOrMeta+t')
+  await expect(page.getByTestId('browser-pane')).toHaveCount(0)
+  await page.keyboard.press('ControlOrMeta+b')
+  await expect(held).toBeVisible()
+  await held.getByTestId('start-app').click()
+  await expect(page.getByTestId('try-it-state')).toContainText(/Starting|Running/, { timeout: 10_000 })
+  await expect(held).toHaveCount(0)
+  await page.keyboard.press('ControlOrMeta+b')
+  await expect(page.getByTestId('browser-pane')).toHaveCount(0)
 })
 
 test('⌘K and New change open over the pane, which is a sheet over the change at 1100 wide', async () => {

@@ -22,44 +22,74 @@ export function toTryLine(l: Record<string, unknown>): TryLine | null {
   return null
 }
 
-export type TryState = 'loading' | 'running' | 'testing' |'starting' | 'not_set_up' | 'failed' | 'busy' | 'ready'
+export type TryState = 'loading' | 'running' | 'testing' |'starting' | 'not_set_up' | 'failed' | 'busy' | 'ready' | TryHeld
 
-/** Whether a change has something to try: once it is built, from Discussion until it is merged, In review too, when a
- * reviewer's comment most needs checking (QA fresh P2). Its stack stays until the change is done (lib/flowdone.py). */
-export const offersTry = (stage: BuildStage) => stage === 'discussion' || stage === 'in_review'
+/**
+ * Why there is nothing to try yet on a card that has not ended. The button is there all the same (it is never hidden
+ * or disabled for something still missing): it says which in a word or two, and the pane it opens says why, with the
+ * way on when there is one.
+ * `not_built`: a change Flow has not built yet (there is something to try from Discussion until it is merged, In
+ * review too, when a reviewer's comment most needs checking, QA fresh P2; its stack stays until the change is done,
+ * lib/flowdone.py). `not_allowed`: a review whose PR's code Flow may not run until Run their code (lib/flowtrust.py).
+ */
+export type TryHeld = 'not_built' | 'not_allowed'
+
+export function tryHeld(card: { kind: 'build'; stage: BuildStage } | { kind: 'review'; codeNotRun: boolean }): TryHeld | null {
+  if (card.kind === 'review') return card.codeNotRun ? 'not_allowed' : null
+  return card.stage === 'discussion' || card.stage === 'in_review' ? null : 'not_built'
+}
+
+const HELD_WORDS: Record<TryHeld, string> = { not_built: 'Not built yet', not_allowed: 'Not allowed yet' }
+
+/** Whether what holds Try it back shows now, on the button and in the pane, in place of the app's own state. A PR's
+ * code that may not run: whenever the app is not running or starting anyway (one started while it was still allowed),
+ * since nothing else can be done about it meanwhile. A change not built yet: only while the app is idle; one that
+ * runs, starts, failed to start or has no setup (Flow's own test pass starts it, and so does a step to do in the app)
+ * says that, with its own way on. */
+export function heldNow(held: TryHeld | null | undefined, app: AppState | null): held is TryHeld {
+  if (!held) return false
+  if (held === 'not_allowed') return app?.state !== 'running' && app?.state !== 'starting'
+  return !app || app.state === 'none' || app.state === 'stopped'
+}
+
+/** Whether the card's app may be started at all meanwhile. A change not built yet has nothing of its own to try, but
+ * its app still starts for what needs it (a step to do in the app, a page a chat opens); a PR's code Flow may not run
+ * starts for nothing until Run their code. */
+export const mayStart = (held: TryHeld | null | undefined): boolean => held !== 'not_allowed'
 
 /**
  * The top bar's one control for the pane (2026-12-14: a Try it beside a Browser button did the same thing).
- * `try`: Try it, whenever there is something to try. Otherwise `browser`, a quiet toggle, only while the pane still
- * has a use: it is open (a step to do in the app opened it, or it was left open) or Claude's browser is testing in it.
- * Otherwise nothing. ⌘T and ⌘B do what the control does.
+ * `try`: Try it, on every card that has not ended (`live`), whatever is still missing (TryHeld). On a card that has
+ * ended, `browser`, a quiet toggle, only while the pane still has a use: it is open (a step to do in the app opened it,
+ * or it was left open) or Claude's browser is testing in it; otherwise nothing. ⌘T and ⌘B do what the control does.
  */
-export function paneControl(offered: boolean, open: boolean, testing: boolean): 'try' | 'browser' | null {
-  if (offered) return 'try'
+export function paneControl(live: boolean, open: boolean, testing: boolean): 'try' | 'browser' | null {
+  if (live) return 'try'
   return open || testing ? 'browser' : null
 }
 
-/** The button: hidden when there is nothing to try; otherwise its state, in a word or two after "Try it", with a dot
- * for the ones worth a glance (green running; pulsing while it starts or Claude tests in it; red when it failed). */
-export function tryButton(app: AppState | null, hidden: boolean, testing = false): { hidden: boolean; state: TryState; words: string | null } {
-  if (hidden) return { hidden: true, state: 'ready', words: null }
-  if (!app) return { hidden: false, state: 'loading', words: null }
+/** The button: its state, in a word or two after "Try it", with a dot for the ones worth a glance (green running;
+ * pulsing while it starts or Claude tests in it; red when it failed). What holds it back (`held`) is said in place of
+ * the app's own state, which can't change until that is settled. */
+export function tryButton(app: AppState | null, testing = false, held: TryHeld | null = null): { state: TryState; words: string | null } {
+  if (!app) return { state: 'loading', words: null }
+  if (heldNow(held, app)) return { state: held, words: HELD_WORDS[held] }
   switch (app.state) {
     case 'running':
       // Claude's browser is in it: the person's own look waits until Claude finishes (the pane says so).
-      if (testing && app.kind === 'web') return { hidden: false, state: 'testing', words: 'Flow is testing' }
+      if (testing && app.kind === 'web') return { state: 'testing', words: 'Flow is testing' }
       // A CLI has no app to keep running: its stack (a database, mocks) running is not news.
-      return { hidden: false, state: 'running', words: app.kind === 'cli' ? null : 'Running' }
+      return { state: 'running', words: app.kind === 'cli' ? null : 'Running' }
     case 'starting':
-      return { hidden: false, state: 'starting', words: 'Starting' }
+      return { state: 'starting', words: 'Starting' }
     case 'no_setup':
-      return { hidden: false, state: 'not_set_up', words: 'Not set up' }
+      return { state: 'not_set_up', words: 'Not set up' }
     case 'failed':
-      return { hidden: false, state: 'failed', words: "Didn't start" }
+      return { state: 'failed', words: "Didn't start" }
     case 'busy':
-      return { hidden: false, state: 'busy', words: 'Others running' }
+      return { state: 'busy', words: 'Others running' }
     default:
-      return { hidden: false, state: 'ready', words: null }
+      return { state: 'ready', words: null }
   }
 }
 

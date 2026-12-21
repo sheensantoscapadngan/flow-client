@@ -1,13 +1,14 @@
 // A review card, the same anatomy as a build card (design.md section 24): the PR's title as the heading, a head row
 // (PR, repo, author), the labelled stepper and the Next panel, then the tabs that have something in them.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { codeNotRun, runs, summarize } from '../../../shared/logic'
 import { replying } from '../../../shared/running'
 import { commentsFree, defaultReviewTab, drafting, draftsDueKey, prRef, reviewSecondary, reviewTabNow, reviewView, togetherReady, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
 import { REVIEW_STAGES, reviewNextView, reviewStage, steps, type NextNote, type ReviewAct } from '../../../shared/stages'
 import { endOffer } from '../../../shared/done'
 import type { ActionName } from '../../../shared/types'
-import { startKind } from '../../../shared/intent'
+import { savedLine, savedOf, startKind, type CardIntent } from '../../../shared/intent'
+import { tryHeld } from '../../../shared/tryit'
 import { openOf, tabCount } from '../../../shared/open'
 import { recordOnlyNeeds } from '../../../shared/attention'
 import { flow, usePrRefresh } from '../api'
@@ -31,7 +32,7 @@ import { useDeleteCard } from '../components/DeleteCard'
 import { NextPanel, Stepper } from '../components/Next'
 import { FixHost, FixWithFlowButton } from '../components/Repair'
 import type { Toast } from '../intent'
-import { startsOf, stopWork, useIntent } from '../intent'
+import { cancelRequest, startsOf, stopWork, useIntent } from '../intent'
 import { useCardPush } from '../push'
 import { useLiveProgress } from '../live'
 import { besideWork } from '../../../shared/review'
@@ -283,6 +284,9 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const runTests = async (ids: string[] | null) => void (await retest?.start(ids))
   // Someone else's PR Flow has not run (lib/flowtrust.py): nothing of it runs until Run their code.
   const notRun = ended ? null : codeNotRun(s)
+  // Run their code, the same wherever it is offered (Behaviour's notice, the pane Try it opens): the button, or the
+  // approval already saved behind what runs, with Cancel.
+  const runCode = notRun ? <RunCodeAction saved={savedOf(s, 'start.run-code')} busy={starting === 'run-code'} onRun={() => act('run-code')} onCancel={(id) => cancelRequest(name, id)} /> : null
   const pr = prRef(v.pr)
   const repos = toCardRepos(s.repos)
   const multi = spansRepos(repos)
@@ -380,8 +384,11 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   return (
     <BrowserSplit layout={pane.layout} ratio={pane.ratio} onLayout={pane.set}
       pane={<BrowserPane task={name} layout={pane.layout} onLayout={(l) => pane.set({ layout: l })} kind="review" status={s} app={app}
-        // You started this review: its pane runs the PR's app itself, unless Flow may not run their code yet.
+        // You started this review: its pane runs the PR's app itself, unless Flow may not run their code yet: then it
+        // says why, with Run their code.
         runsItself={!ended && !notRun}
+        held={notRun ? { state: 'not_allowed', title: 'Not allowed yet',
+          line: `${notRun} Run their code to start their app here and test it, now and after each of their pushes.`, action: runCode } : null}
         onCapture={(file, path) => {
           // "Add what you saw" waiting for a screenshot takes it; otherwise it becomes a finding of your own.
           if (!offerShot(name, file, path)) setShot({ file, path })
@@ -390,7 +397,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
     <Page narrow={!chat} className={cn('review-card @container/card', chat && 'flex h-full flex-col px-0 pb-0')}>
       {/* The top bar: where the page is, then its tools. The title is the page's heading; here it only says where. */}
       <PageHeader back={{ label: 'Review', onClick: onBack }} crumb onTitle={pane.covered ? pane.showCard : undefined} title={<span data-testid="crumb" title={title}>{title}</span>}>
-        <TryItButton task={name} app={app} status={s} pane={pane} offered={!ended && !notRun} />
+        <TryItButton task={name} app={app} status={s} pane={pane} live={!ended} held={tryHeld({ kind: 'review', codeNotRun: Boolean(notRun) })} />
         {/* A shell in the card's folder, in a panel below the page and the browser pane (Terminal.tsx). */}
         {!ended && <TerminalButton card={name} kind="review" />}
         {/* ⋯ holds only what is rare or can't be undone (design.md section 24): linking a second PR, ending the card
@@ -504,7 +511,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           chat stay outside. */}
       {/* Flow has not run their code: why, and Run their code, at the top of Behaviour. */}
       {current === 'read' && notRun && (
-        <RunTheirCode why={notRun} busy={starting === 'run-code'} onRun={() => act('run-code')} />
+        <RunTheirCode why={notRun} action={runCode} />
       )}
       {/* A step only the person can do never waits for the run: while the run still holds Behaviour, its steps show above
           the wait; once Behaviour shows, each is in the row it proves. */}
@@ -602,16 +609,29 @@ function useNotNeeded(name: string): [boolean, (v: boolean) => void] {
 
 /** Flow has not run someone else's PR (lib/flowtrust.py): why, in one line, and the one button that allows it for
  * this PR. After it, Flow tests the PR now, and again whenever the person asks (Test again). */
-function RunTheirCode({ why, busy, onRun }: { why: string; busy: boolean; onRun: () => void }) {
+function RunTheirCode({ why, action }: { why: string; action: ReactNode }) {
   return (
     <div className="mb-4 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border border-border bg-surface-2 px-4 py-3" data-testid="run-code" data-intent-region="">
       <span className="min-w-0 flex-1 basis-[260px] text-[13px]">
         <span data-testid="run-code-why">{why}</span>{' '}
         <span className="text-muted">Flow reviewed it from the code alone. Running their code starts their app and tests it, now and after each of their pushes.</span>
       </span>
-      <Button variant="outline" size="sm" className="flex-none" loading={busy} onClick={onRun} data-testid="run-code-button" data-intent="start.run-code">Run their code</Button>
+      {action}
     </div>
   )
+}
+
+/** Run their code: the button, spinning from the press; or, once the approval is saved behind what runs on the card
+ * (a round in progress), what it waits for, with Cancel. */
+function RunCodeAction({ saved, busy, onRun, onCancel }: { saved: CardIntent | null; busy: boolean; onRun: () => void; onCancel: (id: string) => void }) {
+  if (saved)
+    return (
+      <span className="inline-flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[12px] text-muted" role="status" data-testid="run-code-saved" data-intent-region="">
+        <span className="min-w-0">{savedLine(saved.kind, saved.waits)}</span>
+        <Button variant="link" size="sm" className="h-auto p-0 text-[12px] text-muted" onClick={() => onCancel(saved.id)} data-testid="run-code-cancel" data-intent="intent.cancel">Cancel</Button>
+      </span>
+    )
+  return <Button variant="outline" size="sm" className="flex-none" loading={busy} onClick={onRun} data-testid="run-code-button" data-intent="start.run-code">Run their code</Button>
 }
 
 /** No way to run the app, on a review: set it up in the pane, or say the review does without. A line

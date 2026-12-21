@@ -398,8 +398,9 @@ slot, Try it, setting up how it runs) only when GitHub lists the PR's author as 
 collaborator (`author_association`; every PR on a card across repositories counts). Anyone else's PR, or one whose
 author GitHub cannot say, is reviewed by reading the code: its test pass is skipped as `untrusted_author`, the Next
 panel says why in one line ("priya isn't a member of this repository, so Flow hasn't run their code"), and the top
-of Behaviour has the one button, Run their code (`flow review --run-code`, the `run-code` action). The person allows it once for
-that PR: the test pass runs then, and after each later push of the author's by itself. Until then its reviews only
+of Behaviour has the one button, Run their code (`flow review --run-code`, the `run-code` action). Try it stays in the
+top bar, saying "Not allowed yet", and the pane it opens says why and offers the same Run their code (section 26). The
+person allows it once for that PR: the test pass runs then, and after each later push of the author's by itself. Until then its reviews only
 read (Claude under permission rules, Codex without the config.toml that would trust the PR's own); a trusted PR's keep
 every tool they use. `run_code` in the status says which (lib/flowtrust.py). Build cards are unchanged.
 
@@ -4088,10 +4089,25 @@ Tests: `tests/replan_test.py`, `tests/draft_test.py` (kinds, PR additions, kept 
 
 ## 26. Try it
 
-**Try it** is one labelled button in the header, with ⌘T, and it is in ⌘K. A change offers it once there is something
-to try: from Discussion until it is merged, In review too, since its stack stays until the change is done; never while
-it is planned or built (QA fresh P2). A review offers it until it is done. There is no second Try it on a tab. Beside the label it says the state in a word: Running,
-Starting (with how far along), Not set up, Didn't start. It opens what fits the software, which the stack profile
+**Try it** is one labelled button in the header, with ⌘T, and it is in ⌘K. It is there on every change and every
+review until the card ends. There is no second Try it on a tab. Beside the label it says the state in a word: Running,
+Starting (with how far along), Not set up, Didn't start.
+
+**Never hidden for what is missing** (`tryHeld`, `heldNow`, `tryButton` in shared/tryit.ts, the one place that decides).
+When there is nothing to try yet the button stays, clickable, and says which in a word or two; the pane it opens (⌘T
+and ⌘B too) says why, with the way on:
+- **Not built yet:** a change has something of its own to try from Discussion until it is merged (In review too, since
+  its stack stays until the change is done; QA fresh P2). While it is planned or built, the button opens the pane
+  without starting anything, and the pane says Flow hasn't built it, with **Start it as it is** for the app as it
+  stands. Something on the card that needs the app (a step to do in it, a page a chat opens) starts it as before, and
+  an app that runs, starts or failed to start says that instead.
+- **Not allowed yet:** a review whose PR's code Flow may not run (section 6, `run_code`). The pane says why their code
+  has not run and offers **Run their code**, the same action as the notice at the top of Behaviour; nothing starts their
+  app meanwhile, whatever opened the pane (`mayStart`). When that approval is already saved behind a round that runs,
+  both places say what it waits for with Cancel instead of offering the button again (`savedOf`, shared/intent.ts).
+  Once allowed, the pane starts the app by itself, as on any review.
+
+It opens what fits the software, which the stack profile
 says (`kind` in stack.json, STACK.md; stack-init sets it; a profile without one is `web`):
 - **web:** the browser pane, as before.
 - **cli:** a terminal in the change's worktree. It suggests commands from the profile's `try_commands` and the
@@ -4109,10 +4125,10 @@ opens the pane; open, it looks pressed and closes it (⌘K names it "Close the b
 does what it does, and so does ⌘B, which used to open and close the Browser; ⌘B no longer goes through the layouts.
 What the Browser's dot said is in Try it's state word, with the dot beside it: green Running, pulsing Starting or
 Claude is testing (Claude's browser is in the pane), red Didn't start. Filling the window is the pane's own button
-("Fill the window" / "Back beside the page"), or Esc to come back. Where there is nothing to try (a change being
-planned or built, a finished one) the top bar has a quiet **Browser** toggle only while the pane still has a use:
-Claude's browser is testing in it, or something on the card opened it (Do the step, Open in the app, a pane left open),
-so it can be closed again (`paneControl` in shared/tryit.ts). Otherwise there is no pane button at all.
+("Fill the window" / "Back beside the page"), or Esc to come back. On a finished card there is nothing left to try,
+and the top bar has a quiet **Browser** toggle only while the pane still has a use: Claude's browser is testing in it,
+or the pane was left open, so it can be closed again (`paneControl` in shared/tryit.ts). Otherwise a finished card has
+no pane button at all.
 
 **The terminal button beside it.** Right after Try it sits the card's terminal button (section 39): an icon at Try it's
 size, which shows and hides the card's own terminals in a panel below the page and the pane, so the software in the

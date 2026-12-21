@@ -4,7 +4,7 @@
 // request no longer needed is dropped and said once.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IntentAnswer, IntentBody } from '../../src/shared/intent'
-import { caughtUp, ownerSays, runningEntries, savedLine, withPending, withSaved } from '../../src/shared/intent'
+import { caughtUp, ownerSays, runningEntries, savedLine, savedOf, withPending, withSaved } from '../../src/shared/intent'
 import type { TaskStatus } from '../../src/shared/types'
 
 type Answer = (body: IntentBody) => Promise<IntentAnswer>
@@ -367,6 +367,15 @@ describe('the shapes', () => {
     expect(ownerSays({ rev: 2, intents: [] } as unknown as TaskStatus, 'c-1', 3)).toBeNull()
     expect(ownerSays({ rev: 4, intents: [], entries: [{ id: 'w-1', intent: 'c-1' }] } as unknown as TaskStatus, 'c-1', 3)).toBeNull()
     expect(ownerSays({ rev: 4 } as unknown as TaskStatus, 'c-1', 3)).toBeNull()
+  })
+  it('finds the saved request of a kind, for what offers that action to say so with Cancel', () => {
+    const s = { intents: [{ id: 'c-1', kind: 'start.run-code', state: 'saved', waits: { res: 'code', what: { code: 'running.followup' } } },
+      { id: 'c-2', kind: 'start.run-code', state: 'failed' }, { id: 'c-3', kind: 'test.again', state: 'saved' }] } as unknown as TaskStatus
+    expect(savedOf(s, 'start.run-code')?.id).toBe('c-1')
+    expect(savedLine('start.run-code', savedOf(s, 'start.run-code')!.waits)).toBe('Starting their code · Saved: starts when the review of the new commits finishes.')
+    expect(savedOf(s, 'start.followup')).toBeNull()
+    expect(savedOf({ intents: [{ id: 'c-2', kind: 'start.run-code', state: 'running' }] } as unknown as TaskStatus, 'start.run-code')).toBeNull()
+    expect(savedOf(undefined, 'start.run-code')).toBeNull()
   })
   it('lists the person’s work before Flow’s own', () => {
     expect(runningEntries({ entries: [{ id: 'a', by: 'flow' }, { id: 'b', by: 'you' }] } as TaskStatus).map((e) => e.id)).toEqual(['b', 'a'])

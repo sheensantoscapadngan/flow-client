@@ -53,7 +53,7 @@ import { openNewCard } from './newcard-open'
 import { asksFirst, REPLAN_PLACEHOLDER, type PlanAsk } from '../../../shared/replan'
 import { TryItButton } from '../components/TryIt'
 import { TerminalButton } from '../components/Terminal'
-import { offersTry } from '../../../shared/tryit'
+import { tryHeld } from '../../../shared/tryit'
 import { timeOf } from '../../../shared/timeline'
 import { DecidedBeforeHint, FromRecord, recordQuery, recordRepos } from '../components/record/Earlier'
 import { offerShot, setFocus as focusEntity, useCardRecord, type OpenView, type RecordView } from '../components/record/store'
@@ -68,6 +68,7 @@ import { hasDetails, toPrDetails } from '../../../shared/github'
 import { ticketRef, toTicket } from '../../../shared/tickets'
 import { isGithubUrl, prRef } from '../../../shared/review'
 import { Confirm } from '../ui/confirm'
+import { Play } from 'lucide-react'
 import { Button } from '../ui/button'
 import { MoreMenu } from '../ui/menu'
 import { CardSkeleton, HeadLink, RepoBranch, TabRow } from '../ui/card-parts'
@@ -526,6 +527,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // Where it is (one mapping for the board and this page): the furthest stage it reached, which never goes back
   // (shared/stages.ts shownStage), the plan reopened included; the Next panel says what is redone inside it.
   const stage = shownStage(s)
+  // Nothing to try until the change is built: Try it says so, and so does the pane it opens.
+  const held = ended ? null : tryHeld({ kind: 'build', stage })
   const counts = record ? behaviourCount(record) : null
   // A behaviour whose test is the person's to try (Your step: one Flow couldn't run, or a step only they can do).
   const stepIds = new Set(step.steps.map((x) => x.id))
@@ -685,6 +688,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   return (
     <BrowserSplit layout={pane.layout} ratio={pane.ratio} onLayout={pane.set}
       pane={<BrowserPane task={name} layout={pane.layout} onLayout={(l) => pane.set({ layout: l })} kind="build" status={s} app={app}
+        held={held && { state: held, title: 'Not built yet', line: 'Flow hasn’t built this change, so there is nothing of it to try yet. The app can be started as it is now.',
+          action: <Button variant="outline" size="sm" loading={app.busy != null} onClick={() => void app.act('start')} data-testid="start-app"><Play strokeWidth={1.75} />Start it as it is</Button> }}
         onCapture={(shot, path) => {
           // "Add what you saw" waiting for a screenshot takes it; otherwise it goes to the chat's composer, where
           // the person says what is wrong and sends it.
@@ -695,8 +700,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     <Page narrow={!chat} className={chat ? '@container/card flex h-full flex-col px-0 pb-0' : '@container/card'}>
       {/* The top bar: where the page is, then its actions. The name is the page's heading; here it only says where. */}
       <PageHeader back={{ label: 'Build', onClick: onBack }} crumb onTitle={pane.covered ? pane.showCard : undefined} title={<span data-testid="crumb" title={title}>{title}</span>}>
-        {/* Something to try once it is built, until it is merged (QA fresh P2); the one button for the pane. */}
-        <TryItButton task={name} app={app} status={s} pane={pane} offered={!ended && offersTry(stage)} />
+        {/* The one button for the pane, there until the card ends: before the change is built it says so, and so does
+            the pane it opens (shared/tryit.ts tryHeld). */}
+        <TryItButton task={name} app={app} status={s} pane={pane} live={!ended} held={held} />
         {/* A shell in the card's folder, in a panel below the page and the browser pane (Terminal.tsx). */}
         {!ended && <TerminalButton card={name} kind="build" />}
         {/* ⋯ holds only what is rare or can't be undone (design.md section 24); the everyday actions are on the card

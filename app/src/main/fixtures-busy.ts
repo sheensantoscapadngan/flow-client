@@ -12,6 +12,8 @@ export const busyOn = () => process.env.FLOW_APP_DEMO_BUSY === '1'
 
 /** The kinds that need the card's app (lib/flowintent.py: their wants hold `app`): saved behind the test pass. */
 const NEEDS_APP = new Set(['test.again', 'test.show', 'step.unblock', 'go_ahead', 'replay.start', 'start.test'])
+/** The kinds that write the code, which the test pass reads meanwhile (Run their code): saved behind it too. */
+const WRITES_CODE = new Set(['start.run-code'])
 
 /** How long the demo's test pass has left, from the app's start. */
 const TEST_ETA_S = 360
@@ -85,13 +87,14 @@ export class DemoBusy {
     if (!busyOn()) return null
     const b = this.of(card)
     if (body.kind === 'intent.cancel') return this.cancel(card, String(body.args.intent ?? ''))
-    if (!b.test || !NEEDS_APP.has(body.kind)) return null
+    const res = NEEDS_APP.has(body.kind) ? 'app' : WRITES_CODE.has(body.kind) ? 'code' : null
+    if (!b.test || !res) return null
     const same = b.saved.find((i) => i.kind === body.kind)
-    const waits = { res: 'app', behind: `w-${card}-test`, what: { code: 'running.test' }, eta_s: TEST_ETA_S }
+    const waits = { res, behind: `w-${card}-test`, what: { code: 'running.test' }, eta_s: TEST_ETA_S }
     b.rev++
     if (same) return { id: same.id, state: 'saved', waits, merged: true, rev: b.rev }
     b.saved.push({ id: body.id, kind: body.kind, args: body.args, by: 'you', from: 'app', created: iso(Date.now()), state: 'saved', waits,
-      reason: { code: 'wait.app', fields: { what: 'running.test', eta_s: TEST_ETA_S } } })
+      reason: { code: `wait.${res}`, fields: { what: 'running.test', eta_s: TEST_ETA_S } } })
     return { id: body.id, state: 'saved', waits, rev: b.rev }
   }
 
