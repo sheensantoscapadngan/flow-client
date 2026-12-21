@@ -48,6 +48,14 @@ describe('words are the app’s', () => {
     for (const why of ['signin', 'permission', 'rejected', 'other', undefined]) for (const forge of ['github', undefined]) clean(say({ why, forge }))
   })
 
+  it('says why a pull request’s review comments could not be read, never gh’s words', () => {
+    const say = (why?: string) => reasonLine({ code: 'failed.threads_unread', fields: { why } })
+    expect(say('signin')).toBe('GitHub wouldn’t show the review comments: sign in to GitHub again, then try again.')
+    expect(say('limit')).toContain('limiting requests')
+    expect(say('network')).toContain('couldn’t be reached')
+    for (const why of ['signin', 'limit', 'network', 'other', undefined]) clean(say(why))
+  })
+
   it('says a code it does not know as Flow couldn’t do it, never the code', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     expect(reasonLine({ code: 'failed.something_new' })).toBe(UNKNOWN_REASON)

@@ -231,4 +231,15 @@ describe('Review comments on a card across repositories', () => {
     // An engine before posting PR by PR: its one failure still reads.
     expect(postFailures(toPosted({ posted: [], failed: { key: 'k', error: 'e' }, stale: [] }))).toEqual([{ key: 'k', error: 'e' }])
   })
+
+  it('says a PR whose comments GitHub would not give in the app’s words, never the command it ran', () => {
+    const raw = 'gh api graphql -f query=query($owner: String!) -f repo=api failed: HTTP 502'
+    const unread = (why: string) => ({ key: 'k', error: raw, reason: { code: 'failed.threads_unread', fields: { why } } })
+    const said = (why: string) => postFailures(toPosted({ posted: [], failed: null, stale: [], prs: [{ name: 'api', failed: unread(why) }] }))[0].error
+    expect(said('network')).toBe('GitHub couldn’t be reached to read the review comments. Try again.')
+    expect(said('signin')).toContain('sign in to GitHub again')
+    for (const why of ['network', 'signin', 'limit', 'other']) expect(said(why)).not.toMatch(/graphql|query|repo=/)
+    // A reason this app does not know keeps the engine's sentence.
+    expect(toPosted({ failed: { key: 'k', error: 'Not posting yet.', reason: { code: 'failed.something_new' } } }).failed?.error).toBe('Not posting yet.')
+  })
 })

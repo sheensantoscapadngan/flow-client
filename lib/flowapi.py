@@ -4918,9 +4918,13 @@ class Api:
         except (ValueError, IndexError):
             pass
         if r.returncode != 0 and not (isinstance(out, dict) and out.get("failed")):
-            why = (r.stderr or r.stdout).strip().splitlines()
+            # With its reason code when it refused with one (GitHub would not give the PR's threads), which the app
+            # words; the code's own line is never the words.
+            found = flow_reason(r)
+            why = [l for l in (r.stderr or r.stdout).strip().splitlines() if not l.startswith(REASON_LINE)]
             why = (why[-1] if why else "flow %s failed" % args[0]).replace("flow: ", "", 1)[-500:]
-            raise ApiError(409 if why.startswith("Not posting") or "changed since you read it" in why else 400, why)
+            raise ApiError(409 if why.startswith("Not posting") or "changed since you read it" in why else 400, why,
+                           found["code"] if found else None, fields=found.get("fields") if found else None)
         if not isinstance(out, dict):
             raise ApiError(500, "flow %s printed no JSON: %s" % (args[0], r.stdout[-300:]))
         return out

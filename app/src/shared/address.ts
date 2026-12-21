@@ -4,6 +4,7 @@
 // the change it would make, described only. It never decides, edits or posts by itself: the person chooses Fix it,
 // Push back, Answer or Skip, one comment at a time; fixes are made by the card's discussion, which checks its own
 // edits; replies go to GitHub only when the person posts them. No Node, no DOM: unit-tested.
+import { isReason, reasonLine } from './reasons'
 
 export type AddressAction = 'fix' | 'reply' | 'skip'
 
@@ -434,7 +435,11 @@ export interface AddressPosted {
 const toPostedList = (v: unknown) => list(v).map((p) => ({ key: str(p.key), url: str(p.url) || null })).filter((p) => p.key)
 const toFailed = (v: unknown): Failed => {
   const f = v && typeof v === 'object' ? (v as Raw) : null
-  return f ? { key: str(f.key), error: str(f.error) || 'GitHub did not take it.' } : null
+  if (!f) return null
+  // A refusal with a reason code (GitHub would not give the PR's threads) is worded by the app, never the engine.
+  const reason = f.reason as { code?: unknown; fields?: Record<string, unknown> } | null | undefined
+  const worded = reason && isReason(reason.code) ? reasonLine({ code: reason.code, fields: reason.fields ?? {} }) : ''
+  return { key: str(f.key), error: worded || str(f.error) || 'GitHub did not take it.' }
 }
 
 export function toPosted(raw: unknown): AddressPosted {

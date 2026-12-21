@@ -14637,12 +14637,42 @@ def repo_of_thread(repos, th):
     return next((r for r in repos if thread_name(r) == (th.get("repo") or None)), None)
 
 
+# Why GitHub did not give a PR's review threads, from what gh printed, first match wins: the sign-in gh wants renewed,
+# GitHub limiting requests, or GitHub not reached (no network, or an error of its own).
+THREADS_UNREAD = (
+    ("signin", re.compile(r"gh auth login|HTTP 401|Bad credentials|authentication|re-?authori[sz]e|single sign-on|"
+                          r"\bSSO\b|\bSAML\b", re.I),
+     "GitHub would not show the review comments on %s: sign in to GitHub again (`gh auth login`), then try again"),
+    ("limit", re.compile(r"rate limit|HTTP 429|abuse detection", re.I),
+     "GitHub is limiting requests just now, so the review comments on %s could not be read; try again in a few "
+     "minutes"),
+    ("network", re.compile(r"error connecting|could not resolve host|no such host|timed? ?out|connection re(?:set|fused)|"
+                           r"network is unreachable|HTTP 5\d\d", re.I),
+     "GitHub could not be reached to read the review comments on %s; try again"),
+    ("other", re.compile(""), "the review comments on %s could not be read from GitHub just now; try again"),
+)
+
+
+def threads_unread(pr, said):
+    """The refusal for a PR whose review threads GitHub did not give: why (signin, limit, network, other) from what gh
+    said, as a reason code the app words (failed.threads_unread) and one plain sentence for the terminal. Never gh's
+    own words, which name the query it was sent."""
+    why, _, words = next(x for x in THREADS_UNREAD if x[1].search(said or ""))
+    return Refusal("failed.threads_unread", words % (pr.get("url") or "the pull request"), why=why)
+
+
 def fetch_threads(t, pr, worktree=None):
+    """Every review thread on a PR, as GitHub has them now. A read GitHub does not answer, or answers with something
+    else, stops with threads_unread."""
     nodes, after = [], None
     while True:
         cmd = ["gh", "api", "graphql", "-f", "query=" + ADDRESS_QUERY, "-f", "owner=" + pr["owner"],
                "-f", "repo=" + pr["repo"], "-F", "number=%d" % pr["number"]] + (["-f", "after=" + after] if after else [])
-        page = json.loads(sh(cmd, cwd=str(worktree or t.worktree)))["data"]["repository"]["pullRequest"]["reviewThreads"]
+        try:
+            page = json.loads(sh(cmd, cwd=str(worktree or t.worktree)))["data"]["repository"]["pullRequest"]["reviewThreads"]
+        except (FlowError, ValueError, KeyError, TypeError) as e:
+            # What gh printed follows the command it ran (sh), which holds the query: only gh's words are read.
+            raise threads_unread(pr, str(e).split(" failed:\n", 1)[-1] if isinstance(e, FlowError) else "")
         nodes += page["nodes"]
         if not page["pageInfo"]["hasNextPage"]:
             return nodes
@@ -15694,10 +15724,10 @@ def address_fetch(t, prs):
         if p.get("pr"):
             try:
                 nodes = fetch_threads(t, p["pr"], p["worktree"])
-            except (FlowError, ValueError, KeyError, TypeError) as e:
+            except FlowError as e:
                 if p["primary"]:
                     raise
-                p["error"] = ("the review threads of %s's PR could not be read: %s" % (p["name"], e)).splitlines()[0]
+                p["error"] = str(e).splitlines()[0]
             else:
                 found = pending_threads(t, p["pr"], nodes, name)
                 threads += found
@@ -16819,6 +16849,9 @@ def confirmed_replies(t, args):
                 step(p, replies, one)
             except FlowError as e:
                 one["failed"] = {"key": replies[0]["key"], "error": str(e)}
+                if isinstance(e, Refusal):
+                    # For the app, which words the reason itself (as it does the command's own refusal).
+                    one["failed"]["reason"] = {"code": e.code, "fields": e.fields}
                 refused.append(e)
 
     def push(p, replies, one):

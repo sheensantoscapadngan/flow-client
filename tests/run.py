@@ -2283,8 +2283,24 @@ def address_linked_test():
           "a linked PR that fails to read keeps its threads, says why, and the card's own is read again (%r)" % keys)
     json.dump([{"key": "PRRT_kwapi_4-400", "text": "Kept: the caller logs it."}], open(confirmed, "w"))
     said = e.flow("replies", "--only-file", confirmed, "--json", env={"FAKE_THREADS_FAIL": "api"}, expect=1)
-    check("repo=api" in said and len([json.loads(l) for l in open(posts)]) == 2,
+    check("https://github.com/acme/api/pull/12" in said and len([json.loads(l) for l in open(posts)]) == 2,
           "its reply waits, said, while that PR cannot be read (%r)" % said[-300:])
+    check("flow: GitHub could not be reached to read the review comments on" in said and "graphql" not in said
+          and "repo=api" not in said
+          and 'flow-reason: {"code": "failed.threads_unread", "fields": {"why": "network"}}' in said,
+          "said in plain words with why as a reason code, never the command sent to GitHub (%r)" % said[-400:])
+    # With a reply for the card's own PR too: that one goes up, and the unread PR's says why the same way.
+    open(reply, "w").write("It no longer does.")
+    js("address", "--decide", "PRRT_1-100", "--action", "reply", "--reply-file", reply, "--json",
+       env={"FAKE_THREADS_FAIL": "api"})
+    json.dump([{"key": "PRRT_kwapi_4-400", "text": "Kept: the caller logs it."},
+               {"key": "PRRT_1-100", "text": "It no longer does."}], open(confirmed, "w"))
+    out = js("replies", "--only-file", confirmed, "--json", env={"FAKE_THREADS_FAIL": "api"}, expect=1)
+    rows = {p["name"]: p for p in out["prs"]}
+    check([x["key"] for x in rows["repo"]["posted"]] == ["PRRT_1-100"]
+          and rows["api"]["failed"].get("reason") == {"code": "failed.threads_unread", "fields": {"why": "network"}}
+          and "graphql" not in rows["api"]["failed"]["error"],
+          "beside a PR that posts, the unread PR's failure carries the same reason and plain words (%r)" % rows["api"])
 
     # Per worktree: an edit in progress in the linked repository holds a post to it, never one to the card's own.
     json.dump([review_thread(1, [("dana", "an empty list breaks this")]), review_thread(5, [("dana", "a comment")])],

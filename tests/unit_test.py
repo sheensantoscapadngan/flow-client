@@ -2071,6 +2071,44 @@ def finding_thread_buttons_test():
     check(flow.last_reply(TMP / "missing.jsonl") == "", "a missing transcript reads as no reply")
 
 
+def threads_unread_test():
+    print("== a PR whose review threads GitHub does not give says why as a reason code, never the command gh ran")
+    flow = load_flow()
+    pr = {"owner": "acme", "repo": "shop", "number": 42, "url": "https://github.com/acme/shop/pull/42"}
+    sent = "gh api graphql -f query=%s -f owner=acme -f repo=shop -F number=42 failed:\n" % flow.ADDRESS_QUERY
+    real = flow.sh
+    try:
+        for said, why in (("error connecting to api.github.com", "network"),
+                          ("gh: Could not resolve to a Repository (HTTP 502)", "network"),
+                          ("To get started with GitHub CLI, please run:  gh auth login", "signin"),
+                          ("gh: Bad credentials (HTTP 401)", "signin"),
+                          ("gh: API rate limit exceeded for user ID 1.", "limit"),
+                          ("gh: something new", "other")):
+            def refuse(*a, **k):
+                raise flow.FlowError(sent + said)
+            flow.sh = refuse
+            try:
+                flow.fetch_threads(None, pr, "/tmp")
+                raised = None
+            except flow.FlowError as e:
+                raised = e
+            check(isinstance(raised, flow.Refusal) and raised.code == "failed.threads_unread"
+                  and raised.fields == {"why": why}, "%r is failed.threads_unread, why %s (%r)"
+                  % (said, why, getattr(raised, "fields", raised)))
+            check(pr["url"] in str(raised) and "graphql" not in str(raised) and "query" not in str(raised)
+                  and said not in str(raised), "its words name the PR, never what gh was sent or said (%s)" % raised)
+        flow.sh = lambda *a, **k: "<html>Bad gateway</html>"
+        try:
+            flow.fetch_threads(None, pr, "/tmp")
+            raised = None
+        except flow.FlowError as e:
+            raised = e
+        check(isinstance(raised, flow.Refusal) and raised.fields == {"why": "other"},
+              "an answer that is not GitHub's is the same refusal (%r)" % raised)
+    finally:
+        flow.sh = real
+
+
 def push_refused_test():
     print("== a push the git host refuses says why as a reason code, never git's own words")
     flow = load_flow()
@@ -2129,7 +2167,7 @@ def run_out(fn):
 
 try:
     for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, no_ids_test, stop_labels_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test, walkthrough_keys_test,
-              doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test, finding_thread_buttons_test, decision_skills_test, answered_decisions_test, push_refused_test):
+              doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test, finding_thread_buttons_test, decision_skills_test, answered_decisions_test, push_refused_test, threads_unread_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

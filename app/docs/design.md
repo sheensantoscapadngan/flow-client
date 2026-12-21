@@ -3585,6 +3585,12 @@ address work sees the linked worktrees too: their code, their diff, the fix chec
   as on a card with one PR. The answer says per PR what went up and what did not (`prs`), and the app says both: "Couldn't
   post the reply on api:orders.go:58: … 2 replies on shop's PR went up." The confirm sheet names the linked files
   `api:orders.go` and says the fixes go to each PR's own branch.
+- **A PR GitHub will not give is said in the app's words.** Every read of a PR's threads goes through
+  `fetch_threads`; when GitHub does not answer it, the read stops with the reason code `failed.threads_unread` and why
+  (`signin`, `limit`, `network`, `other`, from what `gh` printed), never the command `gh` was sent or what it said back.
+  A post carries it per PR (`prs[].failed.reason`) and, when no PR could go, as the click's own refusal (on a card with
+  one PR too); the app writes the sentence (shared/reasons.ts): "Couldn't post the reply on api:orders.go:58: GitHub
+  couldn't be reached to read the review comments. Try again."
 - **Waits per worktree.** A post waits only for what conflicts in the repositories whose PRs it answers
   (`post_wait`): a turn editing only another repository of the card, or edits owed their check only there, hold it
   not (`code_editing` with each repository's part of the code's fingerprint, `code_at_repos`; `edits_since_check`

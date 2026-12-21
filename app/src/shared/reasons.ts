@@ -122,6 +122,8 @@ const WORDS: Record<string, (f: Fields) => string> = {
   'failed.stopped': () => 'Stopped.',
   // A push the git host refused (bin/flow push_for_pr): why, in the app's words, never git's own.
   'failed.push_refused': (f) => pushRefused(f),
+  // A pull request's review comments GitHub did not give (bin/flow fetch_threads): why, never gh's own words.
+  'failed.threads_unread': (f) => threadsUnread(f),
   'failed.engine': () => UNKNOWN_REASON,
   // The app's own, for a request the main process could not get to Flow (the outbox gave up).
   'failed.offline': () => 'Couldn’t reach Flow. Try again.'
@@ -142,6 +144,20 @@ function pushRefused(f: Fields): string {
       return `${host} turned the push down: the branch there has changes this one doesn’t, or a rule there refused it.`
     default:
       return `The branch couldn’t be pushed to ${github ? 'GitHub' : 'its remote'}. Try again; if it keeps failing, push it from a terminal to see why.`
+  }
+}
+
+/** Why a pull request's review comments could not be read from GitHub, as the person can act on it. */
+function threadsUnread(f: Fields): string {
+  switch (f.why) {
+    case 'signin':
+      return 'GitHub wouldn’t show the review comments: sign in to GitHub again, then try again.'
+    case 'limit':
+      return 'GitHub is limiting requests just now, so the review comments couldn’t be read. Try again in a few minutes.'
+    case 'network':
+      return 'GitHub couldn’t be reached to read the review comments. Try again.'
+    default:
+      return 'The review comments couldn’t be read from GitHub just now. Try again.'
   }
 }
 
