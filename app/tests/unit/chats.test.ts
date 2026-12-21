@@ -70,6 +70,16 @@ describe("a card's chats", () => {
     expect(cardStrip({ kind: 'review', planning: false, planned: false, earlier: false }, chatStrip([])).open[0].title).toBe(NEW_CHAT_TITLE)
   })
 
+  it('marks the chat Flow is answering in, whichever it is: the plan, a review\'s own chat, a chat of the card\'s own', () => {
+    const review = (discuss: boolean) => cardStrip({ kind: 'review', planning: false, planned: false, earlier: false, replying: { plan: false, discuss } },
+      chatStrip([chat('c1', { running: true }), chat('c2')]))
+    expect(review(true).open.map((c) => [c.id, c.running])).toEqual([[REVIEW_CHAT, true], ['c1', true], ['c2', false]])
+    expect(review(false).open.map((c) => [c.id, c.running])).toEqual([[REVIEW_CHAT, false], ['c1', true], ['c2', false]])
+    const planning = (plan: boolean) => cardStrip({ ...build({ planning: true }), replying: { plan, discuss: false } }, chatStrip([chat('c1')]))
+    expect(planning(true).open.map((c) => [c.id, c.running])).toEqual([[PLAN_CHAT, true], ['c1', false]])
+    expect(planning(false).open[0].running).toBe(false)
+  })
+
   it('shows a conversation opened to read, else the chat picked while it is open, else the first open chat, else the box alone', () => {
     const strip = cardStrip(build({ earlier: true }), chatStrip([chat('c1'), chat('c2', { closed: true })]))
     expect(currentChat('c1', strip)).toBe('c1')

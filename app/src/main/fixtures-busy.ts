@@ -3,6 +3,7 @@
 // holds the app), each with progress that moves with the clock. What the person asks for that needs the app (Test
 // again, Show it working, Go ahead, Give it to Flow, a replay) is saved until the test pass is done, as the owner
 // saves it, with what it waits for and Cancel; everything else is done at once, beside both. Stop on an entry ends it.
+// Flow's reply in a chat is listed too while it runs, as the owner lists a conversation's turn.
 // The timing and no-refusal guards (instant, tabs-speed, open-speed, no-refusal specs) run on these cards.
 import type { CardIntent, IntentAnswer, IntentBody, RegistryEntry } from '../shared/intent'
 import type { TaskStatus } from '../shared/types'
@@ -23,7 +24,12 @@ interface Busy {
   saved: CardIntent[]
   rev: number
   applied: string[]
+  /** The conversations Flow is answering in now (a session: `discuss`, `plan`, `chat:<id>`, `thread:<key>`). */
+  turns: string[]
 }
+
+/** A turn's running code, as the engine names each conversation's (bin/flow hold). */
+const turnCode = (session: string) => (session === 'discuss' || session === 'plan' ? `running.${session}` : session.startsWith('thread:') ? 'running.thread' : 'running.chat')
 
 export class DemoBusy {
   private cards = new Map<string, Busy>()
@@ -31,7 +37,7 @@ export class DemoBusy {
 
   private of(card: string): Busy {
     let b = this.cards.get(card)
-    if (!b) this.cards.set(card, (b = { writeup: true, test: true, saved: [], rev: 1, applied: [] }))
+    if (!b) this.cards.set(card, (b = { writeup: true, test: true, saved: [], rev: 1, applied: [], turns: [] }))
     return b
   }
 
@@ -56,7 +62,22 @@ export class DemoBusy {
       entries.push({ id: `w-${card}-test`, what: { code: 'running.test' }, holds: { code: 'read', app: 'drive' }, by: 'you',
         started: iso(this.began), where: { kind: 'service' }, stop: { how: 'signal', confirm: false },
         working: this.working('test', 'test', 'Try it end to end', TEST_ETA_S, 1, 1) })
+    for (const session of b.turns)
+      entries.push({ id: `w-${card}-turn-${session}`, what: { code: turnCode(session) }, holds: { [`conversation:${session.replace(':', '-')}`]: 'turn' }, by: 'you',
+        started: iso(this.began), where: { kind: 'service' }, stop: { how: 'signal', confirm: false } })
     return { ...s, entries, intents: b.saved.map((i) => ({ ...i })), applied: [...b.applied], rev: b.rev }
+  }
+
+  /** Flow's reply in one of the card's conversations: listed while it runs. Returns what ends it. */
+  turn(card: string, session: string): () => void {
+    if (!busyOn()) return () => {}
+    const b = this.of(card)
+    b.turns = [...b.turns, session]
+    b.rev++
+    return () => {
+      b.turns = b.turns.filter((x) => x !== session)
+      b.rev++
+    }
   }
 
   /** A request on a busy card: saved when it needs the app while the test pass runs; null for one done as usual. */

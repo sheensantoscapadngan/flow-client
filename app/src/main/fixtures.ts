@@ -949,9 +949,12 @@ export class FixtureSource implements DataSource {
     // A card's chat asked to do something in the app drives Flow's browser (fixtures-chat-browser.ts).
     const drives = session === 'discuss' || session.startsWith('chat:')
       ? browserTurn(this.dir, message, opts?.at, (c.transcript[session] ?? []).length) : null
+    // On a busy demo card the reply is on the card's registry while it runs, as the owner lists it (fixtures-busy.ts).
+    const listed = this.busyDemo.turn(name, session)
     try {
       await this.turnOn(c, session, message, attachments, onLine, drives ?? (finished ? this.chatsDemo.reply(c.kind, planning, message) : null))
     } finally {
+      listed()
       finished?.()
     }
   }

@@ -290,6 +290,9 @@ export interface StripPlace {
   earlier: boolean
   /** A review's own chat: its first message, which titles it. */
   reviewFirst?: string | null
+  /** Flow's reply runs now in the plan's conversation, or in the card's main one (a review's own chat): the card's
+   * registry says so (shared/running.ts replying). A chat of the card's own says it itself (CardChat `running`). */
+  replying?: { plan: boolean; discuss: boolean }
 }
 
 const own = (c: CardChat): StripChat => ({ id: c.id, title: c.title, session: chatSession(c.id), own: true, running: c.running, readOnly: false, edits: c.edits })
@@ -300,10 +303,10 @@ const own = (c: CardChat): StripChat => ({ id: c.id, title: c.title, session: ch
  * message, then the others. No "Main".
  */
 export function cardStrip(place: StripPlace, chats: { open: CardChat[]; closed: CardChat[] }): { open: StripChat[]; closed: StripChat[] } {
-  const plan: StripChat = { id: PLAN_CHAT, title: PLAN_TITLE, session: 'plan', own: false, running: false, readOnly: !place.planning }
+  const plan: StripChat = { id: PLAN_CHAT, title: PLAN_TITLE, session: 'plan', own: false, running: Boolean(place.replying?.plan), readOnly: !place.planning }
   const earlier: StripChat = { id: EARLIER_CHAT, title: EARLIER_TITLE, session: 'discuss', own: false, running: false, readOnly: true }
   if (place.kind === 'review') {
-    const review: StripChat = { id: REVIEW_CHAT, title: place.reviewFirst ? titleFrom(place.reviewFirst) : NEW_CHAT_TITLE, session: 'discuss', own: false, running: false, readOnly: false }
+    const review: StripChat = { id: REVIEW_CHAT, title: place.reviewFirst ? titleFrom(place.reviewFirst) : NEW_CHAT_TITLE, session: 'discuss', own: false, running: Boolean(place.replying?.discuss), readOnly: false }
     return { open: [review, ...chats.open.map(own)], closed: chats.closed.map(own) }
   }
   return {

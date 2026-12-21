@@ -7,6 +7,7 @@
 // the engine's status has caught up with a click (`caughtUp`), so the overlay goes and nothing flashes back.
 import KIND_FILE from '../../../lib/flowintent_kinds.json'
 import { waitLine, type Reason } from './reasons'
+import { isReply } from './running'
 import type { TaskStatus } from './types'
 
 /** Every kind of request, as the engine knows them. */
@@ -216,11 +217,13 @@ export function caughtUp(s: TaskStatus | undefined, id: string, phase: IntentPha
 export const savedIntents = (s: Pick<TaskStatus, 'intents'> | undefined): CardIntent[] =>
   (s?.intents ?? []).filter((i) => i.state === 'saved')
 
-/** What runs on the card now (the registry), the person's work before Flow's own. A reservation the owner keeps while
- * a request starts is its pending entry, not a second one; the place a saved request keeps in line (a reservation that
- * waits) is not running at all: the saved request's own row says it. One row per request. */
+/** What runs on the card now (the registry), the person's work before Flow's own: Flow's work on the change (a review,
+ * a follow-up, a test pass), never its reply in a conversation, which that conversation shows and stops itself
+ * (shared/running.ts isReply). A reservation the owner keeps while a request starts is its pending entry, not a second
+ * one; the place a saved request keeps in line (a reservation that waits) is not running at all: the saved request's
+ * own row says it. One row per request. */
 export function runningEntries(s: Pick<TaskStatus, 'entries'> | undefined): RegistryEntry[] {
-  const all = (s?.entries ?? []).filter((e) => !(e.reserve && e.waits))
+  const all = (s?.entries ?? []).filter((e) => !(e.reserve && e.waits) && !isReply(e))
   const real = new Set(all.filter((e) => !e.pending && !e.reserve).map((e) => e.intent).filter(Boolean))
   return all.filter((e) => !(e.pending && real.has(e.intent)) && !(e.reserve && all.some((x) => x !== e && x.intent && x.intent === e.intent && !x.reserve)))
     .sort((a, b) => (a.by === 'flow' ? 1 : 0) - (b.by === 'flow' ? 1 : 0))

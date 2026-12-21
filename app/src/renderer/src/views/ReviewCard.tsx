@@ -2,6 +2,7 @@
 // (PR, repo, author), the labelled stepper and the Next panel, then the tabs that have something in them.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { codeNotRun, runs, summarize } from '../../../shared/logic'
+import { replying } from '../../../shared/running'
 import { commentsFree, defaultReviewTab, drafting, draftsDueKey, prRef, reviewSecondary, reviewTabNow, reviewView, togetherReady, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
 import { REVIEW_STAGES, reviewNextView, reviewStage, steps, type NextNote, type ReviewAct } from '../../../shared/stages'
 import { endOffer } from '../../../shared/done'
@@ -206,7 +207,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   // The chats (design.md section 37): the review's own (its discussion) first, titled by its first message, then the
   // others; no Main chat. Something sent to the chat from elsewhere (a step's walk) goes to the review's own.
   const reviewFirst = useChatSession(name, 'discuss').lines.find((l) => l.type === 'user_message' || (l.type === 'flow' && l.event === 'turn_start' && l.text))
-  const chats = useCardChats(name, s, { kind: 'review', planning: false, planned: false, earlier: false, reviewFirst: reviewFirst ? String(reviewFirst.text ?? '') : null }, toast)
+  const chats = useCardChats(name, s, { kind: 'review', planning: false, planned: false, earlier: false, reviewFirst: reviewFirst ? String(reviewFirst.text ?? '') : null,
+    replying: { plan: false, discuss: replying(s, 'discuss') } }, toast)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => void (pending && chats.pick(REVIEW_CHAT)), [pending])
   const [shot, setShot] = useState<{ file: File; path: string } | null>(null)

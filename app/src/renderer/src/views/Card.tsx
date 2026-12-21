@@ -3,6 +3,7 @@
 // that have something in them, for the detail.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { chatSession, DECISION_STOPS, primaryAction, repoName, runs, secondaryAction, summarize, type Primary, type TabId, untestedNoStack } from '../../../shared/logic'
+import { replying } from '../../../shared/running'
 import type { ActionOptions, DecisionChoice, TaskStatus } from '../../../shared/types'
 import { couldnt, offlineLine } from '../../../shared/errors'
 import { reasonLine } from '../../../shared/reasons'
@@ -303,7 +304,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // The chats (design.md section 37): the plan's conversation is the chat Plan while the plan is open, then the
   // person's own chats; there is no Main chat.
   const planOpen = Boolean(s && (s.replan?.open || (s.phase ?? 'planning') === 'planning' || s.plan?.approved === false))
-  const chats = useCardChats(name, s, { kind: 'build', planning: planOpen, planned: Boolean(s?.plan?.exists), earlier: discussTurns.some(personsTurn) }, toast)
+  const chats = useCardChats(name, s, { kind: 'build', planning: planOpen, planned: Boolean(s?.plan?.exists), earlier: discussTurns.some(personsTurn),
+    replying: { plan: replying(s, 'plan'), discuss: false } }, toast)
   // Something sent to the chat from elsewhere (Walk me through it, a step, the Next panel's question) goes to the Plan
   // chat while the plan is open, else to a new chat, so it is seen.
   // eslint-disable-next-line react-hooks/exhaustive-deps

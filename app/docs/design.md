@@ -5998,6 +5998,11 @@ What needs the person and what runs are told apart (shared/open.ts `cardNeeds`: 
 the person's pull request, the tests waiting on their step). The Next panel's sentence is the first thing that needs
 the person even while work runs; what runs is listed under it ("Also running: writing up the review · about 19 min
 left · Stop"), each entry with its own Stop, and each saved request with Cancel (components/Next.tsx `WorkList`).
+The list is Flow's work on the change (a review, a follow-up, a test pass), on a change and a review alike. Flow's
+reply in a conversation (a chat, the plan's, a thread's) is never a row there, whatever the card's registry lists
+(shared/running.ts `isReply`, applied in shared/intent.ts `runningEntries`, the one place that decides the list): the
+conversation shows its own reply and stops it (Stop in its box, or Esc), and a chat Flow is answering in while another
+is open has a dot on its name in the chat list, the plan's chat and a review's own chat included (`replying`).
 "Nothing needed from you" is said only when nothing is. Your step lists the tests the same list names, so the
 panel and Your step never disagree. The comments on the person's PR read "4 new review comments on your pull
 request", and the open decisions say what they are ("2 plan questions and 1 walkthrough choice to answer"), so the

@@ -10,6 +10,23 @@ const CHAT_COMMANDS = new Set(['plan', 'discuss', 'thread', 'chat'])
 
 export const runs = (s: Pick<TaskStatus, 'running'>) => (s.running ?? []).filter((r) => !CHAT_COMMANDS.has(r.command))
 
+/** The same turns as the card's registry names them (an entry's `what`, lib/flowreasons.json), and the conversation
+ * each is a turn of. */
+const REPLY: Record<string, 'plan' | 'discuss' | 'thread' | 'chat'> = {
+  'running.plan': 'plan', 'running.discuss': 'discuss', 'running.thread': 'thread', 'running.chat': 'chat'
+}
+
+type Entry = { what?: { code?: string } | null; pending?: boolean; reserve?: boolean }
+
+/** Whether a registry entry is Flow's reply in a conversation, not a run of the card: the conversation shows it and
+ * stops it (the chat's own Stop), so the card's progress panel never lists it (shared/intent.ts runningEntries). */
+export const isReply = (e: Entry): boolean => (e.what?.code ?? '') in REPLY
+
+/** Whether Flow's reply runs now in the card's plan conversation or its main one (a review's own chat): the dot on
+ * that chat in the card's chat list. A click's own entry and a place kept in line are not a reply running yet. */
+export const replying = (s: Pick<TaskStatus, 'entries'> | undefined, conversation: 'plan' | 'discuss'): boolean =>
+  (s?.entries ?? []).some((e) => !e.pending && !e.reserve && REPLY[e.what?.code ?? ''] === conversation)
+
 /**
  * Has an action flow accepted shown up yet: a run holds the task's lock, or the card moved on from `where` (what it
  * looked like at the click) to `now`. A stop has arrived when nothing runs.

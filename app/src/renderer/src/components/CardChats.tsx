@@ -243,6 +243,8 @@ function ClosedMenu({ closed, ended, onOpen }: { closed: StripChat[]; ended?: bo
           {closed.map((c) => (
             <button key={c.id} role="menuitem" type="button" data-testid="chat-closed-item" data-id={c.id} onClick={() => (setOpen(false), onOpen(c))}
               className="flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] text-text outline-none hover:bg-hover focus-visible:bg-hover">
+              {/* A chat closed while Flow still answers in it: said here, and stopped once it is opened. */}
+              {c.running && <span className="size-1.5 flex-none animate-pulse rounded-full bg-running" aria-label="Working" data-testid="chat-running" />}
               <span className="min-w-0 flex-1 truncate">{c.title}</span>
               <span className="flex-none text-[11px] text-muted">{c.own && !ended ? 'Reopen' : 'Read'}</span>
             </button>
