@@ -9,7 +9,7 @@ import { besideDocRun, onlyDocRuns } from './autodoc'
 import { asRework, commandWords, retestWords, runWords, toWorking, type Working } from './progress'
 import { lastLine, resumedLine, resumeLine, toLast } from './attempt'
 import type { Primary, TabId } from './logic'
-import { autoReviewSoon, drafting, draftsDueKey, newToDecide, reviewPrimary, triageCounts, triageLeft, type ReviewPhase, type ReviewPrimary, type ReviewView } from './review'
+import { autoReviewSoon, drafting, draftsDueKey, newToDecide, REVIEW_AGAIN, reviewPrimary, triageCounts, triageLeft, type ReviewPhase, type ReviewPrimary, type ReviewView } from './review'
 import { currentRound, reviewConversations, sinceLine, stateCounts } from './rounds'
 import { changingView } from './replan'
 import { stopOnceText, stopText } from './signins'
@@ -24,7 +24,7 @@ import { cardNeeds, nothingNeeded, openOf, planFindingsOpen, questionsOpen } fro
 import { afterPrLine, openedEarly, PR_NOW_LABEL, prNowLine, prNowWaiting } from './prnow'
 import { engineLine } from './display'
 import { refusedModelStop, type RefusedModel, type SwitchModelAct } from './models'
-import { owesOf, testsOnly, testsOnlyNote } from './owes'
+import { reviewsOwed, testsOnly, testsOnlyNote } from './owes'
 
 // ------------------------------------------------------------------------------------------------ stages
 
@@ -922,7 +922,8 @@ function reviewStepView(s: TaskStatus, v: ReviewView, ctx: {
     return { ...base, state: x?.working && stops.filter((n) => n.blocks !== false && n.code !== 'decision_not_followed').length === 1 ? 'running' : 'needs_you', notes, says: x?.says ?? 'Flow needs you before it can go on.', primary: x?.act ?? null, secondary: x?.second ?? null,
       ...fixStop(holding, x?.act) }
   }
-  const out = reviewStageView(v, primary, author, ctx.merge, ctx.findings ?? null, owesOf(s)?.reviews_changed === true)
+  const stage = reviewStageView(v, primary, author, ctx.merge, ctx.findings ?? null)
+  const out = reviewsOwedView(s, v, stage) ?? stage
   // The findings are what you post; reading is the person's own tool, never a step before posting (design.md section
   // 28): how far it is stays a quiet line with the way to the next unread.
   const r = ctx.read
@@ -980,9 +981,36 @@ function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number], s: Task
   }
 }
 
+type ReviewStageView = Pick<ReviewNextView, 'state' | 'says' | 'primary'> & { secondary?: ReviewAct | null }
+
+/**
+ * The panel offers what the card owes (shared/owes.ts), for the reviews: null when they are current, once your review
+ * is up (the author's commits are then a follow-up round's), and from an engine with no account.
+ *  - Each finished, on code that changed since: said as that, never "didn't finish", with Review again. What they
+ *    confirmed stays listed and decidable (design.md section 32), so past the Review step the step's own sentence and
+ *    button stay beside it.
+ *  - One never finished for this code: at the Review step that is the sentence. After a stop the person chose it is
+ *    the ordinary next step, with no word of failure (the quiet line under it says what became of the attempt and
+ *    what starting again keeps, withLast). Past that step it is said only where the step would otherwise say the
+ *    review is done; a review that failed has its own stop.
+ */
+function reviewsOwedView(s: TaskStatus, v: ReviewView, at: ReviewStageView): ReviewStageView | null {
+  const why = reviewsOwed(s)
+  const posted = v.posted.length > 0 || v.drafts.some((d) => d.posted)
+  if (!why || posted || !['reviewing', 'ready_to_read', 'triage', 'comments'].includes(v.stage)) return null
+  const again: ReviewAct = { kind: 'action', label: REVIEW_AGAIN, action: 'review' }
+  if (why === 'older') {
+    const says = "The code changed since Flow's review, so the review is of older code."
+    return at.primary && v.stage !== 'reviewing' ? { state: 'needs_you', says: `${says} ${at.says}`, primary: again, secondary: at.primary } : { state: 'needs_you', says, primary: again }
+  }
+  if (v.stage !== 'reviewing' && (at.primary || v.stage === 'comments')) return null
+  const l = toLast((s.next as EngineNext | undefined)?.last)
+  return { state: 'needs_you', says: l?.why === 'you' && l.command === 'review' ? "Flow's review isn't finished yet." : "Flow's review didn't finish.", primary: again }
+}
+
 /** A review's sentence and buttons at its step, once nothing holds it. */
 function reviewStageView(v: ReviewView, primary: ReviewAct | null, author: string, merge?: { ready: boolean; canMerge?: boolean } | null,
-  found: Tally | null = null, reviewedOlder = false): Pick<ReviewNextView, 'state' | 'says' | 'primary'> & { secondary?: ReviewAct | null } {
+  found: Tally | null = null): ReviewStageView {
   // Go through findings opens the Findings tab at the first one not decided (ReviewCard).
   const through: ReviewAct = { kind: 'tab', label: 'Go through findings', tab: 'decisions' }
   // Once your review is up, what came after it (a case you added that fails, a round's own findings) is new to decide.
@@ -992,8 +1020,8 @@ function reviewStageView(v: ReviewView, primary: ReviewAct | null, author: strin
   const sincePosted = `${news === 1 ? '1 new finding' : `${news} new findings`} since you posted.`
   switch (v.stage) {
     case 'reviewing':
-      // Every review finished, on code that changed since (the engine's account, shared/owes.ts): never "didn't finish".
-      return { state: 'needs_you', says: reviewedOlder ? "The code changed since Flow's review, so the review is of older code." : "Flow's review didn't finish.", primary }
+      // What an engine with no account of what the card owes leaves to say (reviewsOwedView says it otherwise).
+      return { state: 'needs_you', says: "Flow's review didn't finish.", primary }
     case 'ready_to_read':
     case 'triage': {
       if (posted && news > 0) return { state: 'needs_you', says: sincePosted, primary: them }

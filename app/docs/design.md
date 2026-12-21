@@ -87,7 +87,8 @@ A read-only snapshot computed by flow (never starts an agent), one JSON object:
     what starting it again keeps (`carry_on`: `{mode: carry_on, done, of, unit}`, or `{mode: again}`), counted by
     the rule the command itself skips work by (`fresh()` for a review's or a build's stages, the stopped pass's
     results on the same code for a test pass, the parts written for this code for the walkthrough, the merges
-    checked for a merge check); `start_over` is the flag that does all of it again, for the commands that have one
+    checked for a merge check, and for a follow-up round the reviews of its own task that finished, while the pull
+    request has no commit the card has not: `round_attempt`); `start_over` is the flag that does all of it again, for the commands that have one
     that destroys nothing (`START_OVER`: `flow review --force` archives the earlier results, `flow test --again`,
     `flow doc --force`, `flow finish --again`, `flow merge-check --again`). A command started after an attempt of
     it that did not finish says which it does from its first progress event (`resumed`, the same shape). Each
@@ -4099,7 +4100,14 @@ before it) and `scopes` (what a pass can be narrowed to). The app reads it and w
 - **Nothing is owed while a pass-running command holds the card**, on a light review, and once the stop for a
   missing setup was set aside (Not needed for this review).
 - **"Flow's review didn't finish" is only said of a review that did not finish.** When every review finished and the
-  code changed since, the panel says "The code changed since Flow's review, so the review is of older code." A
+  code changed since, the panel says "The code changed since Flow's review, so the review is of older code." with
+  **Review again** (`reviewsOwedView`, from the account's `reviews` and `reviews_changed`). Such a card is not
+  reviewing: what its reviews confirmed stays listed and decidable (section 32), so its phase is where it was
+  (bin/flow `review_phase`: reviewing is a review running, or a card none of whose reviews ever finished), and past
+  the Review step the step's own sentence and button stay beside Review again. After a stop the person chose, a
+  review that has not finished is the ordinary next step, "Flow's review isn't finished yet.", with the quiet line
+  that says what became of the attempt; and the panel never says the review is ready, or every finding decided,
+  while one of its reviews has not finished. A
   linked repository this change does not touch is no change: it is left out of the code's fingerprint (bin/flow
   `_hash_code`, `DIFF_HASH_V` 3; fingerprints saved by the version before are carried over once, so nothing goes
   stale by the upgrade).

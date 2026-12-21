@@ -144,6 +144,32 @@ describe('the Next panel on a review', () => {
     expect(changed.primary).toMatchObject({ kind: 'action', action: 'review', label: REVIEW_AGAIN })
   })
 
+  it('past the Review step, reviews of older code are offered first and the step stays beside them', () => {
+    // The findings they confirmed stay listed and decidable, so the card is where it was, never back at reviewing.
+    const base = review('2-ready-to-read')
+    const plain = next(base)
+    const v = next({ ...base, owes: owes({ reviews: ['security', 'impact'], reviews_changed: true }) })
+    expect(v.says).toBe(`The code changed since Flow's review, so the review is of older code. ${plain.says}`)
+    expect(v.primary).toEqual({ kind: 'action', action: 'review', label: REVIEW_AGAIN })
+    expect(v.secondary).toEqual(plain.primary)
+    expect(v.state).toBe('needs_you')
+    // Once your review is up, the author's commits are a follow-up round's: the panel is the round's.
+    const posted = review('6-waiting')
+    expect(next({ ...posted, owes: owes({ reviews: ['security'], reviews_changed: true }) })).toEqual(next(posted))
+    // With comments drafted and none up yet, the drafts stay the button beside it.
+    const drafted = next({ ...review('5-comments'), owes: owes({ reviews: ['security'], reviews_changed: true }) })
+    expect(drafted).toMatchObject({ primary: { label: REVIEW_AGAIN }, secondary: next(review('5-comments')).primary })
+  })
+
+  it('never says the review is ready, or every finding decided, while one of its reviews has not finished', () => {
+    const base = review('2-ready-to-read')
+    const none = { ...base, findings: { ...base.findings!, open: [] }, triage: { ...base.triage!, groups: (base.triage?.groups ?? []).map((g) => ({ ...g, keys: [], by_likelihood: [] })), undecided: [] } } as TaskStatus
+    if (next(none).says !== "Flow's review is ready. It found nothing to raise.") throw new Error(`the fixture no longer reads as a review that found nothing: ${next(none).says}`)
+    const v = next({ ...none, owes: owes({ reviews: ['security'] }) })
+    expect(v.says).toBe("Flow's review didn't finish.")
+    expect(v.primary).toEqual({ kind: 'action', action: 'review', label: REVIEW_AGAIN })
+  })
+
   it('says what Review again runs again and that decisions on findings are kept, with no time figure', () => {
     const both = reviewAgainSays({ owes: owes({ reviews: ['security', 'impact'] }) })
     expect(both.runs).toBe('Flow runs the 2 reviews that are not current for this code again, then the end-to-end tests, and writes the walkthrough again for the code as it is.')

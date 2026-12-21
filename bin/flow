@@ -26724,9 +26724,12 @@ def carry_on(t, command):
     itself skips work by, never a rule of its own: a review or a build keeps each stage that is fresh(); a test pass
     that stopped part-way on this code continues from its progress file (run_test same_code); the walkthrough keeps
     each part written for this code (doc_part_current); a merge check keeps each merge checked. The others (final
-    checks, an update from the base branch) are one piece of work; a follow-up round says what it keeps once it runs
-    (carried_on)."""
+    checks, an update from the base branch) are one piece of work. A follow-up round's reviews are in a task of their
+    own: counted there (round_attempt), as the round itself says once it runs (carried_on)."""
     done = names = unit = None
+    if command == "followup":
+        attempt = round_attempt(t)
+        return carry_on(attempt, "review") if attempt is not None else AGAIN
     if command == "review" or command in ("run", "approve"):
         # A lane the change does not call for (skip_review) is no review to count, as on the progress line.
         names = [n for n in report_stages(t) if not (fresh(t, n) and (t.state["stages"].get(n) or {}).get("skipped"))]
@@ -26755,6 +26758,31 @@ def carry_on(t, command):
     if not done:
         return AGAIN
     return {"mode": "carry_on", "done": len(done), "of": len(names), "unit": unit}
+
+
+def round_attempt(t):
+    """The task that holds the reviews of the follow-up round the card would run next, when an attempt of that round
+    got as far as starting them and they are still of the commits the round would review; else None. A round's
+    reviews are in a folder of their own beside the card's, named for the commit the round compares against, with the
+    round's number in its state (cmd_followup). Once the pull request has commits the card's worktree does not, the
+    round reviews other changes and nothing of the attempt holds. Read only: nothing is written."""
+    fu = (t.state.get("review") or {}).get("followup") or {}
+    n = (fu.get("round") or 0) + 1
+    known = pr_view(t).get("head_sha")
+    if known and known != sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip():
+        return None
+    found = []
+    for path in t.dir.parent.glob("%s-since-*/state.json" % t.dir.name):
+        try:
+            state = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(state, dict) and (state.get("review") or {}).get("round") == n:
+            found.append(path)
+    if not found:
+        return None
+    attempt = Task.at(max(found, key=lambda p: p.stat().st_mtime).parent)
+    return attempt if attempt.state else None
 
 
 def resumed_as(t, command, over=False):
@@ -28631,7 +28659,12 @@ def review_phase(t, stops, locks, triage, comments, followup):
     # Once your review is up, a follow-up round leaves the first review's reports on older code: the review is in its
     # rounds then, not reviewing again.
     posted = bool(comments["posted"])
-    if commands & {"review", "ui", "doc"} or not posted and not any(fresh(t, n) for n in report_stages(t)):
+    # Reviewing is a review running, or a card none of whose reviews ever finished (stopped or failed on its first
+    # run: the review is still its next step). Reviews that finished on code that changed since are not that: what
+    # they confirmed stays listed and decidable (earlier_confirmed), the card is where it was, and that the reviews
+    # are owed again is said by the card's account of what it owes (card_owes `reviews`).
+    if commands & {"review", "ui", "doc"} or not posted and not any(
+            (t.state["stages"].get(n) or {}).get("finished") for n in report_stages(t)):
         return "reviewing"
     if stops:
         return "needs_you"

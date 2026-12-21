@@ -66,6 +66,17 @@ export function owedSays(t: OwedTest): string {
   }
 }
 
+/**
+ * Why the card owes reviews, or null when every review is current: each of them finished, on code that changed since
+ * (`older`), or one of them never finished for this code (`unfinished`: stopped or failed part-way). An engine with
+ * no account says nothing here.
+ */
+export function reviewsOwed(s: Pick<TaskStatus, 'owes'> | null | undefined): 'older' | 'unfinished' | null {
+  const o = owesOf(s)
+  if (!o || !o.reviews.length) return null
+  return o.reviews_changed ? 'older' : 'unfinished'
+}
+
 /** One way to run the tests: every one (`ids` null), or just these. */
 export interface RunScope {
   id: 'all' | 'failing' | 'unseen'

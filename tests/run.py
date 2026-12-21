@@ -8014,6 +8014,99 @@ ROUND_COUNTS = ("simplicity-gate", "review-bugs", "review-security", "review-imp
                 "doc-chapter", "test")
 
 
+def round_stop_test():
+    print("== a follow-up round the person stopped: the card says what starting it again keeps, as the round then does")
+    e = round_env("round-stop")
+    e.flow("review", "--yes", "--no-triage", "--no-test")
+    round_posted(e)
+    round_push(e, "calc.js")
+    main = "review-feature"
+    task = os.path.join(e.work, main)
+    held = os.path.join(TMP, "round-stop-never")
+    slow = dict(e.env, FAKE_SLOW="review-impact", FAKE_SLOW_UNTIL=held, FAKE_SLOW_SECS="300")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=slow)
+    lanes = [n for n in e.state(main)["selected"]]
+    ran = lambda: {n: e.n("simplicity-gate" if n == "gate" else n) for n in lanes}  # noqa: E731
+
+    def round_stages():
+        """The stages of the task that holds the round's reviews, once the round has made it."""
+        for path in glob.glob(task + "-since-*/state.json"):
+            try:
+                state = json.load(open(path))
+            except (OSError, ValueError):
+                continue
+            if (state.get("review") or {}).get("round") == 1:
+                return state["stages"]
+        return {}
+
+    def finished():
+        return [n for n, st in round_stages().items() if n in lanes and st.get("status") == "done" and not st.get("skipped")]
+
+    def all_but_one():
+        stages = round_stages()
+        mine = [n for n in lanes if n in stages and not stages[n].get("skipped")]
+        return len(mine) > 1 and [n for n in mine if stages[n].get("status") != "done"] == ["review-impact"]
+    try:
+        before, impact = ran(), e.n("review-impact")
+        pid = api.start(main, "followup", ["--no-test"])["pid"]
+        check(wait_for(lambda: e.n("review-impact") > impact and all_but_one(), 180),
+              "the round is mid-way: each of its reviews in but the one held")
+        done = len(finished())
+        check(api.stop(main)["result"] == "stopped" and wait_for(lambda: not flowapi.flowpid.alive(pid), 30),
+              "Stop stops the round")
+        d = status_json(e)
+        last = d["next"].get("last") or {}
+        check(d["next"]["stopped"] is None and last.get("command") == "followup" and last.get("why") == "you",
+              "the person's stop of a round is no stop of the card's, and the attempt says who stopped it (%r)" % d["next"])
+        check(done >= 1 and last.get("resume") == {"mode": "carry_on", "done": done, "of": done + 1, "unit": "reviews"}
+              and last.get("start_over") is None,
+              "it says what starting the round again keeps: each of the round's reviews that finished (%r)"
+              % last.get("resume"))
+        check(not e.state(main)["review"].get("followup", {}).get("rounds"), "no round is on record for the attempt")
+
+        mid, seen = ran(), len(events(e, main))
+        open(held, "w").write("go\n")
+        e.flow("followup", "--no-test")
+        os.remove(held)
+        after = ran()
+        check(after["review-impact"] == mid["review-impact"] + 1 and all(after[n] == mid[n] for n in lanes if n != "review-impact"),
+              "started again, the round runs only the review that was cut off (%r)"
+              % {n: after[n] - mid[n] for n in lanes if after[n] != mid[n]})
+        said = [x.get("resumed") for x in round_progress(e, seen) if x.get("resumed")]
+        check(said and all(x == last["resume"] for x in said),
+              "and says what it keeps as the card said it would, from its first event (%r)" % said[:1])
+        d = status_json(e)
+        check(d["next"].get("last") is None and len(e.state(main)["review"]["followup"]["rounds"]) == 1,
+              "once the round finishes, nothing is said of the attempt before")
+
+        # The author pushes after a stop: the round then reviews other changes, so nothing of the attempt holds.
+        round_push(e, "calc.js")
+        impact = e.n("review-impact")
+        stages_of = lambda n: next((json.load(open(p))["stages"] for p in glob.glob(task + "-since-*/state.json")  # noqa: E731
+                                    if (json.load(open(p)).get("review") or {}).get("round") == n), {})
+        pid = api.start(main, "followup", ["--no-test"])["pid"]
+        check(wait_for(lambda: e.n("review-impact") > impact and any(
+            st.get("status") == "done" and not st.get("skipped") for st in stages_of(2).values()), 180),
+            "a second round is mid-way")
+        api.stop(main)
+        wait_for(lambda: not flowapi.flowpid.alive(pid), 30)
+        check(status_json(e)["next"]["last"]["resume"]["mode"] == "carry_on", "stopped, it would carry on")
+        # What the service last read of the pull request (its cached lookup): a head the card's worktree is not at.
+        pr_cache = os.path.join(task, ".pr.json")
+        cached = json.load(open(pr_cache)) if os.path.exists(pr_cache) else {}
+        cached["pr"] = dict(cached.get("pr") or {"url": e.state(main)["review"]["pr"].get("url")}, headRefOid="f" * 40)
+        json.dump(cached, open(pr_cache, "w"))
+        last = status_json(e)["next"]["last"]
+        check(last["command"] == "followup" and last["resume"] == {"mode": "again"},
+              "once the pull request has commits the card has not, starting the round again starts from the beginning "
+              "(%r)" % last["resume"])
+    finally:
+        open(held, "w").write("go\n")
+        api.stop(main)
+
+
 def round_owes_test():
     print("== follow-up round: the card's reviews stay current for the commits a round reviewed, and its steps name the work")
     e = round_env("round-owes")
@@ -17763,6 +17856,9 @@ def tests_alone_test():
     d = status(e)
     check(d["owes"]["reviews"] and d["owes"]["reviews_changed"] and d["owes"]["test"]["why"] == "older_code",
           "code that moved on owes the reviews and the pass, and says the reviews finished on the code before (%r)" % (owed(d),))
+    check(d["phase"] != "reviewing" and not d["running"],
+          "reviews of older code with nothing running do not read as reviewing: the card is where it was, and owes "
+          "them (%r)" % d["phase"])
     e.flow("review", "--yes", "--no-triage", "--no-test")
     d = status(e)
     check(owed(d) == ([], "older_code", None) and d["owes"]["scopes"]["unseen"] == ["T1", "T2"] and d["phase"] != "reviewing",
@@ -18045,7 +18141,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])

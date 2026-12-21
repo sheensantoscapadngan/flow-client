@@ -142,6 +142,32 @@ describe('a stop the person chose, on a review', () => {
     expect(view(d.over('review-fix-average', base)).notes).toEqual([{ text: 'Carrying on: 6 of 10 reviews were done' }])
   })
 
+  it('stopped on its first run, the review is the ordinary next step: no word of failure, the quiet line under it', () => {
+    const first = status('1-reviewing', 'review/status')
+    const d = demo()
+    d.stop('review-fix-average')
+    const stopped = { ...d.over('review-fix-average', first), owes: { reviews: ['security', 'impact', 'usability', 'writing'], reviews_changed: false, test: null, scopes: { all: 0, failing: [], unseen: [] } } } as TaskStatus
+    const v = view(stopped)
+    if (reviewView(stopped).stage !== 'reviewing') throw new Error('the fixture no longer reads as a review at its first step')
+    expect({ state: v.state, says: v.says, primary: v.primary }).toEqual({ state: 'needs_you', says: "Flow's review isn't finished yet.", primary: { kind: 'action', label: 'Review again', action: 'review' } })
+    expect(v.says).not.toContain("didn't finish")
+    expect(v.notes.map((n) => n.text)).toEqual(['You stopped the last review after 12 min', '6 of 10 reviews were done'])
+    // An attempt nobody stopped that the card no longer alerts on did not finish, and says so.
+    const failed = { ...stopped, working: null, next: { ...stopped.next!, last: { ...(stopped.next!.last as object), why: 'interrupted' } } } as TaskStatus
+    expect(view(failed).says).toBe("Flow's review didn't finish.")
+  })
+
+  it('a follow-up round the person stopped says what starting it again keeps, with no Start over of its own', () => {
+    const d = demo()
+    d.stop('review-fix-average')
+    const s = d.over('review-fix-average', base)
+    const round = { ...s, next: { ...s.next!, last: { ...(s.next!.last as object), command: 'followup', resume: { mode: 'carry_on', done: 3, of: 4, unit: 'reviews' }, start_over: null } } } as TaskStatus
+    expect(view(round).notes.slice(view(base).notes.length)).toEqual([
+      { text: 'You stopped the last check of the new commits after 12 min', act: { kind: 'attempt', label: 'See what it did', log: 'logs/app-review-20261217-101500.log' } },
+      { text: '3 of 4 reviews were done', act: { kind: 'again', label: 'Carry on', action: 'followup', args: [] } }
+    ])
+  })
+
   it('Start over says it starts from the beginning', () => {
     const d = demo()
     d.stop('review-fix-average')
