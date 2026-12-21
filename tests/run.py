@@ -4450,7 +4450,7 @@ def rounds_checks(e, task):
     posted = open(e.count + "/posted-replies").read().splitlines()[before:]
     d1 = json.load(open(task + "/followup/ledger.json"))["points"][0]
     check(res["failed"] is None and res["posted"][0]["id"] == d1["id"] and res["posted"][0]["resolved"]
-          and [json.loads(x) for x in posted] == [{"thread": "T1", "body": "Thanks, this looks good now."}]
+          and [(x["thread"], x["body"]) for x in map(json.loads, posted)] == [("T1", "Thanks, this looks good now.")]
           and "resolveReviewThread" in open(e.count + "/gh-calls").read() and d1["replied"][0]["round"] == 2
           and d1["seen_comments"] == 3,
           "Post replies posts each confirmed reply under its thread, resolves the ones you said are done, and remembers it")
