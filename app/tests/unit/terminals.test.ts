@@ -349,7 +349,12 @@ describe('with the real helper', () => {
   let state: string
   const started: Terminals[] = []
   const fakeBin = join(import.meta.dirname, '..', 'helpers', 'fake-ssh')
-  const env = () => ({ PATH: `${fakeBin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: dir, SHELL: '/bin/sh', LANG: 'C', ENV: '', FAKE_SSH_DIR: state })
+  // The helper keeps no compiled copy of itself: the system's Python would write one under this HOME while the folder
+  // is being removed at the end.
+  const env = () => ({
+    PATH: `${fakeBin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: dir, SHELL: '/bin/sh', LANG: 'C', ENV: '', FAKE_SSH_DIR: state,
+    PYTHONDONTWRITEBYTECODE: '1'
+  })
 
   beforeAll(() => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), 'flow-terminals-')))
