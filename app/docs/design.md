@@ -1176,7 +1176,7 @@ ticket wherever a card appears, without the user opening GitHub or Linear to fin
 
   | It showed | Now |
   |---|---|
-  | The description, on a review | The top of Behaviour, "The author says": in full with the size and View changes before Flow has read the PR (above the run's wait), two lines once Flow's own summary is under it, opened in place. |
+  | The description, on a review | The top of Behaviour, "The author says": collapsed to a few lines, opened in place (the choice is kept for every review), with the size and View changes under it before Flow has read the PR (above the run's wait). |
   | The description, on a change | "PR details" in the head row (Flow wrote it from the card), a sheet with its author, labels and checks. |
   | The checks, one per CI job | Only in that pull request sheet (0.4.3: they are GitHub's to run, and Behaviour shows behaviours only). A failing check opens the list, failing and running first, each with its log; the passing ones are a click further. The head row's PR chip still marks failing checks. |
   | The latest comments by others | A change's Decisions, under Reviewers said ("Latest comments on your pull request"); a review's Comments, under the threads. |
@@ -4827,11 +4827,14 @@ remember the last tab; Flow's reviews finishing leaves the page where it is). Th
 open on the Pull request tab, which went with that tab (section 15): Behaviour now always has something to read, so
 landing there is never an empty wait.
 - **"The author says"** is the top of Behaviour: the PR's description, the claims its rows are checked against.
-- **Before Flow has read the PR** it is there in full, with the PR's size and View changes and its checks on GitHub,
-  above the run's waiting state ("Flow is reviewing the change").
-- **Once Flow's own summary is there** (the walkthrough's headline, under it) it folds to two lines of its words
-  without the Markdown (`descriptionGist`, shared/github.ts), opened in place with Read all; the size is the head row's
-  and the checks are on the header line of what it does.
+- **Collapsed by default**, before Flow has read the PR and after: a few lines of its words without the Markdown
+  (`descriptionGist`, `authorWords`, shared/github.ts), opened in place with Read all and folded back with Show less,
+  so a long description never pushes the card's own content down. Whether it is open is the person's choice, kept for
+  every review and across restarts (`flow.authorSaysOpen` in the window's storage, as the sidebar's is). A description
+  with no words to preview (only an image, say) shows as it is.
+- **Before Flow has read the PR** the PR's size and View changes are under it, above the run's waiting state ("Flow is
+  reviewing the change"); once Flow's own summary is there, the size is the head row's and the checks are on the
+  header line of what it does.
 - The author, reviewers, labels and size are the head row's; the size opens View changes. The #7 chip
   opens the PR on GitHub (issue #12). The rounds line is on Comments.
 

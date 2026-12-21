@@ -143,6 +143,9 @@ test('a review card: Behaviour first, the author\'s words above Flow\'s wait, no
   const says = page.getByTestId('author-says')
   await expect(says).toContainText('The author says')
   await expect(says.getByTestId('author-words')).toBeVisible()
+  // Collapsed until the person opens it, also before Flow has read the PR: a few lines, with Read all.
+  await expect(says.locator('[data-folded]')).toHaveAttribute('data-folded', 'true')
+  await expect(says.getByTestId('author-words-toggle')).toHaveText('Read all')
   await expect(says.getByTestId('pr-size-line')).toContainText('View changes')
   await expect(page.getByTestId('run-gate')).toBeVisible()
   expect((await says.boundingBox())!.y).toBeLessThan((await page.getByTestId('run-gate').boundingBox())!.y)

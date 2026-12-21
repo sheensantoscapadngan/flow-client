@@ -72,7 +72,7 @@ const theme = async (t: 'light' | 'dark') => {
 }
 
 // A review opens on Behaviour (2026-12-18; on its Pull request tab from 2026-12-14 until that tab went): the author's
-// words at its top, two lines once Flow's own summary is under them.
+// words at its top, collapsed to a few lines until the person opens them, a choice kept for every review.
 test('a review opens on Behaviour under the author\'s words; the size opens the diff; the PR chip opens it on GitHub', async () => {
   await page.getByText('Fix average').click()
   await expect(page.getByTestId('stepper').locator('[data-step=your_turn]')).toHaveAttribute('data-status', 'needs')
@@ -82,13 +82,33 @@ test('a review opens on Behaviour under the author\'s words; the size opens the 
   await expect(page.locator('.tabs .tab.active')).toHaveText(/^Behaviour/)
   const says = page.getByTestId('author-says')
   await expect(says).toContainText('The author says')
-  // Flow's summary is there: two lines of the author's words, opened in place.
+  // Collapsed by default: a few lines of the author's words, opened in place.
   await expect(says.locator('[data-folded]')).toHaveAttribute('data-folded', 'true')
   await expect(says.getByTestId('author-words-gist')).toHaveText(/^Round half up in average, and a title helper/)
+  await expect(says.getByTestId('author-words-toggle')).toHaveText('Read all')
+  const folded = (await says.boundingBox())!.height
   await says.getByTestId('author-words-toggle').click()
   await expect(says.locator('[data-folded]')).toHaveAttribute('data-folded', 'false')
   await expect(says.getByTestId('author-words')).toContainText('Closes ENG-131.')
+  await expect(says.getByTestId('author-words-toggle')).toHaveText('Show less')
+  expect((await says.boundingBox())!.height).toBeGreaterThan(folded)
+  // The choice is the person's, for every review and across restarts: another review opens with it open, also after
+  // the window loads again; collapsed again, it stays collapsed there too.
+  await page.getByTestId('back').click()
+  await page.getByText('Add filters to search').click()
+  await expect(says.locator('[data-folded]')).toHaveAttribute('data-folded', 'false')
+  await page.reload()
+  await expect(page.getByTestId('board')).toBeVisible({ timeout: 15_000 })
+  await page.getByTestId('nav-review').click()
+  await page.getByText('Fix average').click()
+  await expect(says.locator('[data-folded]')).toHaveAttribute('data-folded', 'false')
   await says.getByTestId('author-words-toggle').click()
+  await expect(says.locator('[data-folded]')).toHaveAttribute('data-folded', 'true')
+  await page.getByTestId('back').click()
+  await page.getByText('Add filters to search').click()
+  await expect(says.locator('[data-folded]')).toHaveAttribute('data-folded', 'true')
+  await page.getByTestId('back').click()
+  await page.getByText('Fix average').click()
   // Under them, the evidence page: what the change does (The change, Was and Now), then what was seen running.
   await expect(page.getByTestId('read').getByTestId('the-change')).toBeVisible()
   await expect(page.getByTestId('read').getByTestId('count-strip')).toBeVisible()

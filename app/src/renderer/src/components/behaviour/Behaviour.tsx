@@ -23,7 +23,7 @@ import { reviewReading } from '../../../../shared/stages'
 import { behaviourShows, pageOf } from '../../../../shared/page'
 import { docWriting } from '../../../../shared/built'
 import { cardRecord, passageKey, passagePreface, type CardRecord } from '../../../../shared/record'
-import { descriptionGist, toPrDetails } from '../../../../shared/github'
+import { AUTHOR_OPEN_KEY, authorWords, readAuthorOpen, storeAuthorOpen, toPrDetails } from '../../../../shared/github'
 import type { TaskStatus } from '../../../../shared/types'
 import { flow } from '../../api'
 import { useResource } from '../../resource'
@@ -302,43 +302,66 @@ function ReviewReading({ s }: { s: TaskStatus }) {
   )
 }
 
+/** Whether "The author says" is open: the person's last choice on any review, kept across restarts (collapsed until
+ * they open it once). */
+function useAuthorOpen(): [boolean, (open: boolean) => void] {
+  const [open, setOpen] = useState(() => {
+    try {
+      return readAuthorOpen(localStorage.getItem(AUTHOR_OPEN_KEY))
+    } catch {
+      return false
+    }
+  })
+  return [open, (next: boolean) => {
+    setOpen(next)
+    try {
+      const v = storeAuthorOpen(next)
+      if (v == null) localStorage.removeItem(AUTHOR_OPEN_KEY)
+      else localStorage.setItem(AUTHOR_OPEN_KEY, v)
+    } catch {
+      // Not kept: it holds for as long as the card is open.
+    }
+  }]
+}
+
 /**
  * "The author says" (design.md section 32): the PR's description at the top of a review's Behaviour, the claims its rows
- * are checked against, with the view's highlight-to-ask. Before Flow has read the PR it is there in full with the PR's
- * size and View changes (`onChanges`), above the run's wait, so the tab is never only a wait. Once Flow has read it
- * (its page, under it) it folds to two lines, opened in place. The PR's checks on GitHub are
- * not on Behaviour (0.4.3).
+ * are checked against, with the view's highlight-to-ask. Collapsed by default, before Flow has read the PR and after:
+ * a few lines of its words, opened in place with Read all, so a long description never pushes the card's own content
+ * down. Open or collapsed is the person's choice, kept for every review (useAuthorOpen). Before Flow has read the PR
+ * the PR's size and View changes (`onChanges`) are under it, above the run's wait, so the tab is never only a wait.
+ * The PR's checks on GitHub are not on Behaviour (0.4.3).
  */
 export function AuthorSays({ s, onChanges }: { s: TaskStatus; onChanges?: () => void }) {
   const d = toPrDetails(s.pr)
   const body = d?.body.trim() ?? ''
   const summary = hasWalkthrough(s) === true
-  const [open, setOpen] = useState(false)
-  const folded = summary && !open
-  const gist = useMemo(() => (folded ? descriptionGist(body) : ''), [folded, body])
+  const [open, setOpen] = useAuthorOpen()
+  const words = useMemo(() => authorWords(body, open), [body, open])
+  const folds = words.kind === 'preview' || (words.kind === 'full' && words.folds)
   const size = d && d.additions != null && d.deletions != null
     ? `+${d.additions} −${d.deletions}${d.changedFiles != null ? ` in ${d.changedFiles} ${d.changedFiles === 1 ? 'file' : 'files'}` : ''}` : null
   return (
     <Shell task={s.task?.name ?? ''} kind="review" session="discuss" w={null} ended={cardEnded(s)} testid="author-says">
-      <section className="mb-5" data-folded={summary ? String(folded) : undefined}>
+      <section className="mb-5" data-folded={folds ? String(words.kind === 'preview') : undefined}>
         <div className="mb-2 text-[12px] font-medium text-muted">The author says</div>
         {!d ? (
           <p className="m-0 text-[13px] text-muted" data-testid="pr-loading">{s.pr?.url ? 'Getting the pull request from GitHub…' : 'No pull request yet.'}</p>
-        ) : !body ? (
+        ) : words.kind === 'none' ? (
           <p className="m-0 text-[13px] text-muted" data-testid="author-words-none">The author left the PR description empty.</p>
-        ) : folded ? (
-          <button type="button" onClick={() => setOpen(true)} data-testid="author-words" data-part="PR description" title="Read all of it"
+        ) : words.kind === 'preview' ? (
+          <button type="button" onClick={() => setOpen(true)} data-testid="author-words" data-part="PR description" aria-expanded={false}
             className="w-full cursor-pointer rounded-[10px] border border-border px-4 py-2 text-left text-[13px] outline-none transition-colors duration-150 hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60">
-            <span className="line-clamp-2" data-testid="author-words-gist">{gist}</span>
+            <span className="line-clamp-3" data-testid="author-words-gist">{words.gist}</span>
           </button>
         ) : (
           <div className="rounded-[10px] border border-border px-4 py-1" data-part="PR description" data-testid="author-words">
             <Md text={body} where="PR description" />
           </div>
         )}
-        {(summary && body) || (!summary && size) ? (
+        {folds || (!summary && size) ? (
           <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted">
-            {summary && body && (
+            {folds && (
               <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} data-testid="author-words-toggle"
                 className="inline-flex cursor-pointer items-center gap-1 rounded-sm outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
                 {open ? 'Show less' : 'Read all'}

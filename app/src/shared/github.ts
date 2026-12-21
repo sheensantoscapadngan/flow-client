@@ -146,8 +146,8 @@ export function hasDetails(d: PrDetails | null): boolean {
 }
 
 /**
- * A PR description's words without its Markdown, for "The author says" folded to two lines once Flow's own summary is
- * there: headings (a template's "Summary", "Testing") go whole; list, quote and emphasis marks, images, HTML comments
+ * A PR description's words without its Markdown, for the preview "The author says" shows while it is collapsed
+ * (authorWords): headings (a template's "Summary", "Testing") go whole; list, quote and emphasis marks, images, HTML comments
  * and code blocks go; a link keeps its text and a code span its words; a list item ends with a full stop. What is left
  * is one run of text.
  */
@@ -170,6 +170,27 @@ export function descriptionGist(body: string): string {
     .replace(/`([^`]*)`/g, '$1')
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+/** Where the app keeps whether "The author says" is open: one choice for every review, kept across restarts. */
+export const AUTHOR_OPEN_KEY = 'flow.authorSaysOpen'
+/** The kept choice as stored (`'1'` open); collapsed when nothing was chosen yet or it can't be read. */
+export const readAuthorOpen = (stored: string | null | undefined): boolean => stored === '1'
+export const storeAuthorOpen = (open: boolean): string | null => (open ? '1' : null)
+
+/**
+ * What "The author says" shows of a PR description: collapsed (the default, and what the person last chose on any
+ * review) its first words without the Markdown, as a few lines to open; open, all of it, with a way to fold it back.
+ * `none`: the author left it empty. A description with no words to preview (only headings, images or code) is shown as
+ * it is: there is nothing shorter to fold it to.
+ */
+export type AuthorWords = { kind: 'none' } | { kind: 'preview'; gist: string } | { kind: 'full'; folds: boolean }
+
+export function authorWords(body: string, open: boolean): AuthorWords {
+  if (!body.trim()) return { kind: 'none' }
+  const gist = descriptionGist(body)
+  if (!gist) return { kind: 'full', folds: false }
+  return open ? { kind: 'full', folds: true } : { kind: 'preview', gist }
 }
 
 export function ciWords(c: PrDetails['checks']): string | null {

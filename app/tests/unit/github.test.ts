@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { descriptionGist, finishedDetail, reviewersLine, toPrDetails } from '../../src/shared/github'
+import { authorWords, descriptionGist, finishedDetail, readAuthorOpen, reviewersLine, storeAuthorOpen, toPrDetails } from '../../src/shared/github'
 
 describe('a finished card in words', () => {
   const pr = (extra: object) => toPrDetails({ url: 'https://github.com/acme/app/pull/42', number: 42, state: 'open', ...extra })
@@ -29,7 +29,30 @@ describe('who reviewed, in words beside their faces (QA fresh P5)', () => {
   })
 })
 
-describe('"The author says" in two lines: the description without its Markdown', () => {
+describe('"The author says": collapsed by default, a few lines of its words, the choice kept', () => {
+  const body = '## Summary\nAdds **scheduled** rotation.\n\n- Admins set an interval.\n\n## Testing\nRan `npm test`.'
+  it('collapsed, shows the first words without the Markdown; open, all of it with a way to fold it back', () => {
+    expect(authorWords(body, false)).toEqual({ kind: 'preview', gist: 'Adds scheduled rotation. Admins set an interval. Ran npm test.' })
+    expect(authorWords(body, true)).toEqual({ kind: 'full', folds: true })
+  })
+  it('says the author left it empty, open or not', () => {
+    expect(authorWords('', false)).toEqual({ kind: 'none' })
+    expect(authorWords('  \n', true)).toEqual({ kind: 'none' })
+  })
+  it('shows a description with no words to preview as it is, with nothing to fold', () => {
+    expect(authorWords('![screen](https://example.com/a.png)', false)).toEqual({ kind: 'full', folds: false })
+    expect(authorWords('![screen](https://example.com/a.png)', true)).toEqual({ kind: 'full', folds: false })
+  })
+  it('is collapsed until the person opens it once, and reads back what it stored', () => {
+    expect(readAuthorOpen(null)).toBe(false)
+    expect(readAuthorOpen(undefined)).toBe(false)
+    expect(readAuthorOpen('anything else')).toBe(false)
+    expect(readAuthorOpen(storeAuthorOpen(true))).toBe(true)
+    expect(readAuthorOpen(storeAuthorOpen(false))).toBe(false)
+  })
+})
+
+describe('"The author says" collapsed: the description without its Markdown', () => {
   it('keeps the words, drops headings, marks, comments, images and code blocks, and keeps a link\'s text and a code span\'s words', () => {
     const body = [
       '## Summary',
