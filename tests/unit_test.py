@@ -1069,6 +1069,8 @@ def doc_part_failure_test():
         b.began = {}
         # The person's own run on code with no version before it: nothing to give way to, nothing carried.
         b.force, b.auto, b.yielded, b.code, b.carried = False, False, None, None, False
+        # Nor planned again: no outline to write again, no part to write again whatever it says now.
+        b.replan, b.again = False, set()
         b.prompt = lambda body: body
 
         class Done:
