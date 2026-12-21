@@ -141,7 +141,7 @@ def walkthrough_test():
           and {"rules", "feel"} <= set(open(e.count + "/doc-check-keys").read().split()),
           "Codex checks Rules and Feel against the code, like every other part")
     prompt = open(e.count + "/doc-feel-prompt").read() if os.path.exists(e.count + "/doc-feel-prompt") else ""
-    check(e.n("doc-feel") == 1 and task + "/test-report.md" in prompt and task + "/test-videos" in prompt
+    check(e.n("doc-feel") == 1 and task + "/test-record.json" in prompt and task + "/test-videos" in prompt
           and e.n("doc-rules") == 1,
           "Feel is written once, after the test pass, from its report and videos")
     tests = {s["id"]: s for s in record.get("tests", [])}

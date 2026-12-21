@@ -58,7 +58,7 @@ NOT_IDS = {"S3", "R2"}
 INTERNAL_NAME = re.compile(
     r"\b(?:(?:plan-review|review_fix_loop|followup|rec|note|risk|raise|triage|deviation|merge|step):[\w@-]+"
     r"|(?:plan_review|review_fix_loop|merge-check|pr_now|ready_to_test|needs_you|fixes_pending|code_review)\b"
-    r"|(?:plan|findings|deviations|test-report|walkthrough|finish-report|discuss-notes|ui-feedback|progress|state"
+    r"|(?:plan|findings|deviations|test-report|test-record|walkthrough|finish-report|discuss-notes|ui-feedback|progress|state"
     r"|implement-report)\.(?:md|json|jsonl)\b|autofix/round-\d+"
     r"|flow (?:plan|approve|run|review|finish|followup|record|triage|walk|doc|findings|pr|stack|doctor|fix|address"
     r"|discuss|ui|comments|status|revise-plan|retest)\b|FLOW_[A-Z0-9_]+"

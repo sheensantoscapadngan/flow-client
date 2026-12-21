@@ -1,8 +1,12 @@
 // The evidence-led Behaviour page (0.5.0, issue #85; design 4.9 and 4.10): what the change does, shown by what was
 // seen running. The change first (0.5.3): the few shifts someone who knew the product before would notice, each a Was
 // and a Now, once; with none yet (an older walkthrough), a sentence for what it does and for whom. One strip of counts; the change in action as its key
-// frames; a grid of what was seen working; a list of what doesn't work, each with what was seen and what was expected;
-// one line for what was never seen running, which opens in place; one line for existing behaviour that still works.
+// frames; what needs the person first: a list of what doesn't work, each with what was seen and what was expected, then
+// a grid of what was seen working, the rows whose code changed since they were last seen before the current ones (one
+// quiet line each, "Last seen working on a1b2c3d. Changed since."); one line for what was never seen running, which
+// opens in place; one line for existing behaviour that still works; and, last, one closed line for what the change no
+// longer does ("3 no longer in this PR"), each with why. The page is the story of what the change does, never a log of
+// what the last test pass ran: a row stays for as long as the change does it, whatever the passes since reran.
 // A row is a title and what was seen; everything else (every frame, the recording, each check, before and after, the
 // code, the finding's choices) is in its detail (ItemPane.tsx), read from the page already in hand, which a click shows
 // in the page's place in the card's column; back, the page is as it was: scrolled where it was, its groups opened as
@@ -17,7 +21,7 @@
 // its detail, its line unfolded for the way back when it is in a folded group, and the words are marked where they show.
 import { ChevronRight, Play } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { changedSinceLook, lookHash, lookKey, pageEntity, pageItems, seenOnLine, shiftMark, shiftNumber, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
+import { changedSinceLook, goneKey, goneLine, lookHash, lookKey, pageEntity, pageItems, rowSeenOn, shiftMark, shiftNumber, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
 import { displayText } from '../../../../../shared/display'
 import type { CardRecord } from '../../../../../shared/record'
 import { cn } from '../../../ui/cn'
@@ -27,7 +31,7 @@ import { peekFocus, scroller, takeFocus, watchFocus } from '../../record/store'
 import { FrameView } from './Frame'
 import { ItemPane } from './ItemPane'
 
-export function EvidencePage({ task, page, record, ended }: { task: string; page: Page; record: CardRecord | null; ended: boolean }) {
+export function EvidencePage({ task, page, record, ended, pr }: { task: string; page: Page; record: CardRecord | null; ended: boolean; pr: boolean }) {
   const items = useMemo(() => pageItems(page), [page])
   // The item opened, or last opened and marked on the page (`detail` false: back on the page).
   const [open, setOpen] = useState<{ key: string; watch: boolean; detail: boolean } | null>(null)
@@ -46,8 +50,8 @@ export function EvidencePage({ task, page, record, ended }: { task: string; page
     if (marks[lookKey(row)] !== hash) void look.current({ key: lookKey(row), hash }, true)
   }, [detail, rows, marks, page])
   // The page's own state, kept while an item is open: which folded groups are open (and the shift shown, below).
-  const [unfolded, setUnfolded] = useState<{ unseen: boolean; unchanged: boolean }>({ unseen: false, unchanged: false })
-  const unfold = useCallback((group: 'unseen' | 'unchanged', on = true) => setUnfolded((u) => (u[group] === on ? u : { ...u, [group]: on })), [])
+  const [unfolded, setUnfolded] = useState<{ unseen: boolean; unchanged: boolean; gone: boolean }>({ unseen: false, unchanged: false, gone: false })
+  const unfold = useCallback((group: 'unseen' | 'unchanged' | 'gone', on = true) => setUnfolded((u) => (u[group] === on ? u : { ...u, [group]: on })), [])
   // Where the page was scrolled when an item opened, for the way back (the detail scrolls the same column).
   const self = useRef<HTMLDivElement>(null)
   const scrolled = useRef<{ box: HTMLElement; top: number } | null>(null)
@@ -152,24 +156,6 @@ export function EvidencePage({ task, page, record, ended }: { task: string; page
           </ol>
         </section>
       )}
-      {page.working.length > 0 && (
-        <section data-group="working" data-testid="seen-grid">
-          <GroupHead text={`Seen working · ${page.working.length}`} />
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
-            {page.working.map((r) => (
-              <button key={r.key} type="button" onClick={() => openItem(r.key)} data-testid="page-item" data-key={r.key} data-entity={pageEntity(r.key)} data-open={at?.key === r.key || undefined} data-shift={lit(r)}
-                className={cn('flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-[10px] border border-border bg-surface p-0 text-left outline-none transition-[border-color,opacity] duration-150 hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/60',
-                  (at?.key === r.key || lit(r) === 'on') && 'border-ring', lit(r) === 'off' && 'opacity-50')}>
-                <span className="block aspect-[16/10] w-full overflow-hidden border-b border-border"><Cover task={task} f={r.frames[0] ?? null} /></span>
-                <span className="flex min-h-[3.5rem] flex-col gap-1 px-2.5 py-2">
-                  <span className="line-clamp-2 text-[13px] leading-snug" data-testid="item-title">{displayText(r.title)}</span>
-                  <Marks row={r} changed={changed(r)} shows={shiftMark(page, r)} />
-                </span>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
       {page.broken.length > 0 && (
         <section data-group="broken" data-testid="broken-list">
           <GroupHead text={`Doesn't work · ${page.broken.length}`} tone="failed" />
@@ -194,8 +180,27 @@ export function EvidencePage({ task, page, record, ended }: { task: string; page
           </div>
         </section>
       )}
+      {page.working.length > 0 && (
+        <section data-group="working" data-testid="seen-grid">
+          <GroupHead text={`Seen working · ${page.working.length}`} />
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
+            {page.working.map((r) => (
+              <button key={r.key} type="button" onClick={() => openItem(r.key)} data-testid="page-item" data-key={r.key} data-entity={pageEntity(r.key)} data-open={at?.key === r.key || undefined} data-shift={lit(r)}
+                className={cn('flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-[10px] border border-border bg-surface p-0 text-left outline-none transition-[border-color,opacity] duration-150 hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/60',
+                  (at?.key === r.key || lit(r) === 'on') && 'border-ring', lit(r) === 'off' && 'opacity-50')}>
+                <span className="block aspect-[16/10] w-full overflow-hidden border-b border-border"><Cover task={task} f={r.frames[0] ?? null} /></span>
+                <span className="flex min-h-[3.5rem] flex-col gap-1 px-2.5 py-2">
+                  <span className="line-clamp-2 text-[13px] leading-snug" data-testid="item-title">{displayText(r.title)}</span>
+                  <Marks row={r} changed={changed(r)} shows={shiftMark(page, r)} />
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
       {page.unseen.length > 0 && <NeverSeen page={page} open={at?.key ?? null} onOpen={openItem} shown={unfolded.unseen} onToggle={() => unfold('unseen', !unfolded.unseen)} />}
       {page.unchanged.items.length > 0 && <Unchanged page={page} open={at?.key ?? null} onOpen={openItem} shown={unfolded.unchanged} onToggle={() => unfold('unchanged', !unfolded.unchanged)} />}
+      {page.gone.length > 0 && <Gone page={page} pr={pr} open={at?.key ?? null} onOpen={openItem} shown={unfolded.gone} onToggle={() => unfold('gone', !unfolded.gone)} />}
       </>)}
     </div>
   )
@@ -210,16 +215,17 @@ function Cover({ task, f }: { task: string; f: PageFrame | null }) {
   return f ? <FrameView task={task} f={f} /> : <span className="block size-full bg-surface-2" aria-hidden />
 }
 
-/** What a row says besides its words: the shift of The change it shows, the commit it was seen on when the code has
- * changed since (shared/page.ts seenOnLine), and its results changed since the person looked. */
+/** What a row says besides its words: the shift of The change it shows, that it was last seen on an earlier commit
+ * when code it rests on changed since (shared/page.ts seenOnLine; a current row has no such mark), and its results
+ * changed since the person looked. */
 function Marks({ row, changed, shows }: { row: PageRow; changed: boolean; shows: string | null }) {
-  const seenOn = seenOnLine(row)
+  const seenOn = rowSeenOn(row)
   if (!seenOn && !changed && !shows) return null
   return (
     <span className="flex flex-wrap gap-x-2 text-[11px]">
       {shows && <span className="text-muted" data-testid="item-shift">{shows}</span>}
       {changed && <span className="font-medium text-needs" data-testid="changed-since-look">Changed since you looked</span>}
-      {seenOn && <span className="text-muted" data-testid="item-older">{seenOn}</span>}
+      {seenOn && <span className="text-needs" data-testid="item-older">{seenOn}</span>}
     </span>
   )
 }
@@ -312,6 +318,32 @@ function Unchanged({ page, open, onOpen, shown, onToggle }: { page: Page; open: 
                   className={cn('flex w-full min-w-0 cursor-pointer items-baseline gap-2 rounded-md px-1.5 py-1 text-left text-[13px] outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60', open === key && 'bg-hover')}>
                   <span className="min-w-0 flex-1" data-testid="item-title">{displayText(o.caption)}</span>
                   <span className={cn('flex-none text-[11px]', o.result === 'works' ? 'text-muted' : 'text-failed')}>{o.result === 'works' ? 'Works' : "Doesn't work"}</span>
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+/** "3 no longer in this PR": one closed line at the foot of the page, for what the change did once and no longer does.
+ * It opens to each with why; a click shows what was last seen of it, which stays in the card's record. */
+function Gone({ page, pr, open, onOpen, shown, onToggle }: { page: Page; pr: boolean; open: string | null; onOpen: (key: string) => void; shown: boolean; onToggle: () => void }) {
+  return (
+    <section data-testid="gone" className="border-t border-border pt-1">
+      <Line open={shown} onToggle={onToggle} testid="gone-toggle" text={goneLine(page.gone.length, pr)} />
+      {shown && (
+        <ul className="m-0 flex list-none flex-col p-0 pb-1 pl-5" data-testid="gone-list">
+          {page.gone.map((g) => {
+            const key = goneKey(g)
+            return (
+              <li key={key}>
+                <button type="button" onClick={() => onOpen(key)} data-testid="page-item" data-key={key} data-entity={pageEntity(key)} data-open={open === key || undefined}
+                  className={cn('flex w-full min-w-0 cursor-pointer flex-col rounded-md px-1.5 py-1 text-left text-[13px] outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60', open === key && 'bg-hover')}>
+                  <span data-testid="item-title">{displayText(g.title)}</span>
+                  <span className="text-[12px] text-muted" data-testid="gone-why">{displayText(g.why)}</span>
                 </button>
               </li>
             )

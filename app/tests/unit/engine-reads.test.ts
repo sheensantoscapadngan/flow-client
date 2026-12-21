@@ -21,7 +21,8 @@ const walkthrough = readFileSync(join(reviewTask, 'walkthrough.json'), 'utf8')
 const READS = [
   'plan.md', // behaviour.ts, panels.tsx "Show full plan"
   'plan-review.md', // panels.tsx "Read the whole review"
-  'test-report.md', // TestLogins.tsx
+  'test-record.json', // TestLogins.tsx
+  'test-report.md', // TestLogins.tsx, on a card from before the test record
   'logs/discuss-turn-20260101-100000.log', // LogView.tsx
   'test-shots/T1-1-export.png', // YourStep.tsx, Frame.tsx, ItemPane.tsx, Md.tsx, Followed.tsx
   'test-videos/T1.webm', // YourStep.tsx, ItemPane.tsx, Followed.tsx
@@ -40,6 +41,7 @@ beforeAll(async () => {
     'plan.md': '# Export the orders\n',
     'plan-review.md': '# The plan, reviewed\n',
     'test-report.md': '# Test report\n',
+    'test-record.json': '{"v": 1, "scenarios": []}\n',
     'events.jsonl': '{"type":"command"}\n',
     'logs/discuss-turn-20260101-100000.log': 'a turn\n',
     'test-shots/T1-1-export.png': PNG,

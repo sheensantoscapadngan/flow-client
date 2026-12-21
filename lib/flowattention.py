@@ -129,7 +129,7 @@ def keep(task_dir, name, found, asked=()):
 # Where a card's decisions come from, in its task folder: when one changed since the passes last looked (`asked`),
 # they may have something new to answer (`pending`).
 SOURCES = ("plan.md", "deviations.md", "discuss-notes.md", "triage-notes.md", "walkthrough.json", fr.RECORD_FILE,
-           "test-report.md")
+           "test-report.md", "test-record.json")
 ASKED_STAMP = "decisions-asked"
 
 

@@ -191,6 +191,28 @@ describe('the one behaviour count', () => {
   })
 })
 
+describe('what the change no longer does (lib/flowrecord.py `gone`)', () => {
+  const r = toRecord(members)!
+  const first = r.behaviours.find((b) => behaviourCount({ behaviours: [b], evidence: r.evidence }).behaviours === 1)!
+  const raw = JSON.parse(JSON.stringify(members)) as { behaviours: { id: string; gone?: string }[]; evidence: { id: string; gone?: object }[] }
+
+  it('counts for nothing: the count everything reads is one behaviour shorter', () => {
+    raw.behaviours.find((b) => b.id === first.id)!.gone = 'The code it went through is no longer part of this change.'
+    const left = toRecord(raw)!
+    expect(left.behaviours.find((b) => b.id === first.id)!.gone).toBe('The code it went through is no longer part of this change.')
+    expect(behaviourCount(left).behaviours).toBe(behaviourCount(r).behaviours - 1)
+    expect(left.behaviours.find((b) => b.id === first.id)).toBeDefined()
+  })
+
+  it('proves no behaviour once its test left the change, and stays in the record', () => {
+    const one = { behaviours: [{ ...r.behaviours[0], id: 'X', evidence: ['e'] }], evidence: [{ ...r.evidence[0], id: 'e', fresh: true, result: 'holds' as const }] }
+    expect(behaviourCount(one)).toMatchObject({ behaviours: 1, proven: 1 })
+    const gone = { ...one, evidence: [{ ...one.evidence[0], gone: true }] }
+    expect(behaviourCount(gone)).toMatchObject({ behaviours: 1, proven: 0, notProven: 1 })
+    expect(gone.evidence).toHaveLength(1)
+  })
+})
+
 describe('one behaviour per fact (the proof card, as lib/flowrecord.py builds it)', () => {
   const proof = toRecord(read('record/proof.json'))!
 

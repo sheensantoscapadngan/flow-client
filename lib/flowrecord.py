@@ -657,8 +657,10 @@ def flow_headings(section):
 
 
 def test_scenarios(task_dir):
-    data = last_block(Path(task_dir) / "test-report.md")
-    return [s for s in data.get("scenarios") or [] if isinstance(s, dict) and s.get("id")]
+    """Every test of the card with its last result: the card's record of proof (lib/flowproof.py), never one pass's
+    report."""
+    import flowproof
+    return flowproof.scenarios(task_dir)
 
 
 # ---------------------------------------------------------------------------------------------- matching facts
@@ -1173,6 +1175,9 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests=No
                     # A replay of it couldn't do a step, and the person has not acted yet (bin/flow test_view,
                     # lib/flowplay.py callout): its proof counts as out of date meanwhile (evidence_state).
                     **({"replay_broke": view["replay_broke"]} if isinstance(view.get("replay_broke"), dict) else {}),
+                    # The change no longer does what it showed (bin/flow test_view, lib/flowproof.py gone): its proof
+                    # stays, off the story.
+                    **({"gone": view["gone"]} if isinstance(view.get("gone"), dict) else {}),
                     # Kept from an earlier pass by one that reran only what the changes could affect: why, and the
                     # commit it ran on (bin/flow test_view), with when it ran rather than when the last pass ended.
                     **({"kept": view["kept"], "at": view.get("ran_at") or test_at}
@@ -2002,13 +2007,20 @@ def build(task_dir, status, diff_hash=None, head=None, rests=None, asks=None):
                for a in d.get("about") or []}
     out = []
     for b in behaviours:
-        ev = list({e["id"]: e for f in [b["id"]] + (b.get("facets") or []) for e in proves.get(f, [])}.values())
+        every = list({e["id"]: e for f in [b["id"]] + (b.get("facets") or []) for e in proves.get(f, [])}.values())
+        # A test the change no longer does proves nothing of it now (lib/flowproof.py gone): its evidence stays in
+        # the record and counts for no behaviour.
+        ev = [e for e in every if not e.get("gone")]
         item = {k: v for k, v in b.items() if not k.startswith("_")}
         item.update({"status": behaviour_status(b, ev, dropped, built or b["id"] in delivered or bool(b.get("facets"))),
                      "_state": evidence_state(ev),
                      "decisions": shaped.get(b["id"], []), "evidence": [e["id"] for e in ev],
                      "criteria": b.get("criteria") or []})
         item["why_not"], item["why_not_refs"] = why_not(b, item["status"], ev)
+        # Something the change did that only such tests showed has left the change with them (the plan's own
+        # criteria never do: one not delivered is a gap). Gone is off the story and out of every count, never erased.
+        if b["origin"] == "built" and len(every) > len(ev) and not any(seen_running(e) for e in ev):
+            item["gone"] = next(e["gone"].get("why") for e in every if e.get("gone"))
         if b["origin"] == "intended" and b.get("kind") == "criterion":
             item["delivered_by"] = [x["id"] for x in behaviours if b["id"] in (x.get("criteria") or [])
                                     and x["origin"] == "built"]
@@ -2020,7 +2032,7 @@ def build(task_dir, status, diff_hash=None, head=None, rests=None, asks=None):
     # Each conflict counted once, however many decisions name it (conflict_groups).
     conflicts = conflict_groups(decisions)
     standalone = [b for b in out if not b.get("shows") and not b.get("context")]
-    counted = [b for b in standalone if b["origin"] != "threatened" and b["status"] != "dropped"]
+    counted = [b for b in standalone if b["origin"] != "threatened" and b["status"] != "dropped" and not b.get("gone")]
     summary = {"decisions": sum(1 for d in decisions if d["status"] == "current"),
                "open": sum(1 for d in decisions if d["status"] == "open"),
                "behaviours": len(counted), "proven": sum(1 for b in counted if b["status"] == "proven"),

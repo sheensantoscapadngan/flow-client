@@ -20,7 +20,7 @@ const PATHS = [
   'test-videos/T1.webm', 'before-videos/B1.mp4', 'test-casts/T2.cast',
   'attachments/20260101-100000-ab12-screen.png', 'attachments/20260101-100000-ab12-notes.txt', 'attachments/20260101-100000-ab12-screen',
   'logs/discuss-turn-1.log', 'logs/old/discuss-turn-1.log', 'app.log', '.app-logs/run.log',
-  'walkthrough.json', 'state.json', 'events.jsonl', 'page-inputs.json', 'followup/ledger.json', 'test-http/T3-orders.http',
+  'walkthrough.json', 'state.json', 'events.jsonl', 'page-inputs.json', 'test-record.json', 'followup/test-record.json', 'followup/ledger.json', 'test-http/T3-orders.http',
   'prompts/review.txt', 'base-checkout/README.md', 'base-checkout/docs/shot.png', '.md', 'notes'
 ]
 
@@ -53,6 +53,8 @@ describe('the files route', () => {
     expect(engine['test-report.md']).toBe(true)
     expect(engine['logs/discuss-turn-1.log']).toBe(true)
     expect(engine['walkthrough.json']).toBe(false)
+    // The card's test record is the one data file a page reads, and only at the top of the folder.
+    expect([engine['test-record.json'], engine['followup/test-record.json']]).toEqual([true, false])
     expect(engine['state.json']).toBe(false)
   })
 

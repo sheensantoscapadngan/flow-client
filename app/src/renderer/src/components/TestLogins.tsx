@@ -1,6 +1,6 @@
 // The browser pane's Test logins (design.md section 16): the test accounts the person saved for the card's repository,
 // to fill into the page in one click and for Flow's tests to sign in with (flow#6, `flow logins`), and the throwaway
-// accounts and values Flow's tests used on this change's own app, read from test-report.md's JSON block
+// accounts and values Flow's tests used on this change's own app, read from the card's test record (test-record.json)
 // (shared/test-logins.ts).
 import { Check, Copy, Eye, EyeOff, KeyRound, LogIn, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -20,8 +20,10 @@ export function useTestAccess(task: string, status: TaskStatus | null): TestAcce
   useEffect(() => {
     if (!pass) return setAccess(null)
     let alive = true
-    fetch(fileUrl(task, 'test-report.md'))
-      .then((r) => (r.ok ? r.text() : null))
+    // The card's record of proof holds what every pass used; a card from before it has only its last report.
+    const read = (name: string) => fetch(fileUrl(task, name)).then((r) => (r.ok ? r.text() : null), () => null)
+    read('test-record.json')
+      .then((t) => t ?? read('test-report.md'))
       .then((t) => alive && setAccess(testAccess(t)), () => alive && setAccess(null))
     return () => {
       alive = false

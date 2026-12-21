@@ -73,6 +73,9 @@ export interface RecBehaviour {
   context?: boolean
   /** Why it is not proven, in plain words, and the evidence that says so (the record's `why_not`). */
   whyNot?: { text: string; refs: string[] }
+  /** The change no longer does it (lib/flowrecord.py `gone`: only tests that left the change showed it), and why. Off
+   * the story and out of every count; the Behaviour page's closed line has what was last seen of it. */
+  gone?: string
   /** What the walkthrough says the change does to it: new, changed, removed or kept (a rule the change keeps). */
   change?: string
   /** Where the code says it: `path:line` references from the walkthrough (lib/flowrecord.py code_refs). */
@@ -256,6 +259,8 @@ export interface RecEvidence {
   /** A test result kept from an earlier commit by a pass that reran only what the changes could affect: why the changes
    * don't reach it, and the commit it ran on. */
   kept?: KeptResult
+  /** A test the change no longer does (lib/flowproof.py gone): it stays in the record and proves no behaviour. */
+  gone?: boolean
   /** The test scenario it is (T1), for a scenario. */
   scenario: string | null
   /** A CI check's page. */
@@ -443,7 +448,8 @@ export function toBehaviour(v: unknown, cards = new Map<string, CardLink>()): Re
     ...(str(o.screen).trim() ? { screen: str(o.screen).trim() } : {}),
     ...(str(o.where).trim() ? { where: str(o.where).trim() } : {}),
     ...(situation ? { situation } : {}),
-    ...(toWhyNot(o.why_not, o.why_not_refs) ? { whyNot: toWhyNot(o.why_not, o.why_not_refs)! } : {})
+    ...(toWhyNot(o.why_not, o.why_not_refs) ? { whyNot: toWhyNot(o.why_not, o.why_not_refs)! } : {}),
+    ...(str(o.gone).trim() ? { gone: str(o.gone).trim() } : {})
   }
 }
 
@@ -644,6 +650,7 @@ export function toEvidence(v: unknown, cards = new Map<string, CardLink>()): Rec
     // Kept by a scoped pass: from an older engine, out of date; from one that says what results rest on, current (`older`).
     ...(o.kept && typeof o.kept === 'object' && (o.fresh === false || o.older === true) ? { kept: { why: strOrNull(obj(o.kept).why), commit: strOrNull(obj(o.kept).commit) } } : {}),
     ...(o.older === true && o.fresh !== false ? { older: true } : {}),
+    ...(o.gone && typeof o.gone === 'object' ? { gone: true } : {}),
     scenario: strOrNull(o.scenario) ??(kind === 'scenario' ? /\bT\d+\b/.exec(id)?.[0] ?? null : null),
     url: strOrNull(o.url),
     card: toCard(o.card ?? o.task, cards),
@@ -929,9 +936,11 @@ export function evidenceState(items: RecEvidence[]): EvidenceState {
 
 type Entities = Pick<CardRecord, 'behaviours' | 'decisions' | 'evidence'>
 
+/** A behaviour's proof. A test the change no longer does proves nothing of it now: it stays in the record, under the
+ * Behaviour page's closed line, and counts for no behaviour (the engine's rule, lib/flowrecord.py build). */
 function evidenceFor(r: Pick<CardRecord, 'evidence'>, b: Pick<RecBehaviour, 'id' | 'evidence' | 'refs'>): RecEvidence[] {
   const ids = new Set([b.id, ...b.refs])
-  return r.evidence.filter((e) => b.evidence.includes(e.id) || e.proves.some((p) => ids.has(p)))
+  return r.evidence.filter((e) => !e.gone && (b.evidence.includes(e.id) || e.proves.some((p) => ids.has(p))))
 }
 
 export function decisionsFor(r: Pick<CardRecord, 'decisions'>, b: Pick<RecBehaviour, 'id' | 'decisions' | 'refs'>): RecDecision[] {
@@ -966,7 +975,7 @@ export function facetsOf(r: Pick<CardRecord, 'behaviours'>, b: Pick<RecBehaviour
   return r.behaviours.filter((x) => x.id !== b.id && (ids.has(x.id) || (x.shows ?? []).includes(b.id)))
 }
 
-const live = (b: RecBehaviour) => b.status !== 'dropped'
+const live = (b: RecBehaviour) => b.status !== 'dropped' && !b.gone
 
 const UNCHANGED_WORDS = /^(?:unchanged|same|no change|nothing changes|still the same)\b|\bas before\b/i
 const wordsOf = (t: string | null | undefined) => (t ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()

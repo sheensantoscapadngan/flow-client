@@ -1118,13 +1118,17 @@ def _changed(e, ctx):
 
 
 def test_rests_on(e, x, ctx):
-    """A test's result rests on the code it ran on ({id, diff, since: the tree it ran on, or the tree of the pass that
-    kept it}): the same code (its diff hash), or every file changed since is no app code. A result a pass kept because
-    the changes could not reach it rests on that pass's code (`since` is that pass's), so it counts as current."""
+    """A test's result rests on the code it ran on ({id, diff, since: the tree it ran on, files: the files of the
+    changed parts its path went through}): the same code (its diff hash), or no file it went through changed since;
+    one with no record of them rests on the app's code as a whole (lib/flowproof.py reaches). Worked out from the
+    code alone: a pass that judged the changes could not reach it does not make it current."""
     if e.get("diff") and e.get("diff") == ctx.get("diff"):
         return True
-    files = _changed(e, ctx)
-    return None if files is None else not app_code(files)
+    changed = _changed(e, ctx)
+    if changed is None:
+        return None
+    import flowproof
+    return not flowproof.reaches(e.get("files"), changed)
 
 
 # A failing test's finding (bin/flow scenario_findings) is titled by its scenario: "T3 Sign in with SSO fails end to

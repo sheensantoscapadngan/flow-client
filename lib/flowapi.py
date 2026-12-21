@@ -4908,7 +4908,7 @@ class Api:
     def scenario_mark(self, name, case, body):
         """POST /api/tasks/<task>/scenarios/<id>/mark {result: pass|fail|skip, saw?}: the person did the step a scenario
         was waiting on (`needs-you`) and says how it went, or says it can't be proven right now (`flow test --mark`); answers {marked}, the scenario as
-        test-report.md now has it."""
+        the card's test record now has it."""
         d = self.task_dir(name)
         body = body if isinstance(body, dict) else {}
         if not re.match(r"^[A-Z]+\d+$", case or ""):
@@ -4942,7 +4942,7 @@ class Api:
         body = body if isinstance(body, dict) else {}
         also = body.get("scenarios") if isinstance(body.get("scenarios"), list) else []
         cases = list(dict.fromkeys([case] + [str(x) for x in also]))
-        report = flowrecord.last_block(d / "test-report.md").get("scenarios") or []
+        report = flowrecord.test_scenarios(d)
         for c in cases:
             if not re.match(r"^[A-Z]+\d+$", c or ""):
                 raise ApiError(400, "%r is not a scenario id" % c)
@@ -4967,7 +4967,7 @@ class Api:
         waits on them no more otherwise (they marked it, or said to skip it)."""
         import flowrecord
         import flowscenarios
-        report = flowrecord.last_block(self.task_dir(name) / "test-report.md").get("scenarios") or []
+        report = flowrecord.test_scenarios(self.task_dir(name))
         sc = next((x for x in report if isinstance(x, dict) and str(x.get("id")) == str(case)), None)
         if flowscenarios.your_step(sc):
             return None

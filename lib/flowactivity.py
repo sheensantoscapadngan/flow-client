@@ -155,6 +155,7 @@ FLOW_FILES = [
     (re.compile(r"^confirmation-[\w.-]*\.json$|^candidates?[\w.-]*\.(?:md|json)$"), "the earlier findings"),
     (re.compile(r"^findings[\w.-]*\.(?:md|json)$|^review-[\w.-]+\.(?:md|json)$"), "the findings"),
     (re.compile(r"^test-report[\w.-]*\.(?:md|html|json)$|^test-reported[\w.-]*\.json$"), "the test report"),
+    (re.compile(r"^test-record\.json$"), "the test record"),
     (re.compile(r"^test-progress\.md$"), "its test notes"),
     (re.compile(r"^[\w-]+-report\.md$|^report\.md$"), "its report"),
     (re.compile(r"^walkthrough[\w.-]*\.(?:md|json|html)$"), "the walkthrough notes"),

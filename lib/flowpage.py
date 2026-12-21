@@ -1,8 +1,13 @@
 """The evidence page of a change's Behaviour tab (`record.page`, app/docs/shapes-page.md): rows only for what was seen
 running, each fact once, the words captions to the pictures.
 
+The page tells what the change does, never what the last pass ran: its rows come from the card's record of proof
+(lib/flowproof.py), which holds every test with its last result, so a pass that reran some tests changes only the
+proof under the rows it has results for. A row leaves the story only when the change no longer does it (`gone`, one
+closed line at the foot), and one whose code changed since it was last seen says so (`fresh`, `commit`).
+
 lib/flowrecord.py build() calls build() last, with what it already read. It is pure over the task folder's files: the
-test report, the walkthrough, the person's observations, the scenario registry (lib/flowscenarios.py), the changed
+card's record of its tests, the walkthrough, the person's observations, the scenario registry (lib/flowscenarios.py), the changed
 parts, and the answers the caption and fold passes kept (lib/flowplain.py). No model and no network: a slot the page
 has no words for falls back to the test's own, and `asks` collects it for the next caption pass (`flow record
 --plain`).
@@ -31,6 +36,7 @@ from pathlib import Path
 import flowbefore
 import flowcast
 import flowplain
+import flowproof
 import flowrecord as fr
 import flowscenarios
 import flowwriting
@@ -88,10 +94,11 @@ def said(*texts):
 
 
 def report_hash(task_dir):
-    try:
-        return hashlib.sha256((Path(task_dir) / "test-report.md").read_bytes()).hexdigest()[:16]
-    except OSError:
+    """What the card's tests are, as a hash of its record of them; None before any result."""
+    record = flowproof.read(task_dir)
+    if not record:
         return None
+    return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def checked(f):
@@ -211,8 +218,9 @@ def pending(task_dir):
     # The parts are named once the pass they were aimed for has reported, in the same caption pass as its cases.
     aimed = flowscenarios.parts_of(task_dir)
     try:
-        reported = (Path(task_dir) / "test-report.md").stat().st_mtime
-    except OSError:
+        reported = max(p.stat().st_mtime for p in (Path(task_dir) / flowproof.RECORD, Path(task_dir) / "test-report.md")
+                       if p.exists())
+    except (OSError, ValueError):
         return False
     if not aimed or (flowscenarios.when(aimed.get("at")) or 0) > reported:
         return False
@@ -243,6 +251,9 @@ class Builder:
         before = self.status.get("before") if isinstance(self.status.get("before"), dict) else {}
         self.bases = [b for b in before.get("bases") or [] if isinstance(b, str)] or None
         self.obs = {}
+        # What tests the change no longer does saw ({scenario id: {why, name, obs}}, bin/flow test_view `gone`): their
+        # observations, kept off every group of the page and listed under its one closed line.
+        self.gone = {}
         # The before each observation's check is paired with (flowbefore.linked), by observation id.
         self.paired = {}
 
@@ -358,6 +369,11 @@ class Builder:
                     **({"kept": ev["kept"]} if ev.get("kept") else {}),
                     **({"accepted": ev["accepted"]} if ev.get("accepted") else {})}
             self.slow_steps(sc, sid, kind, steps, items_of.get(sid, []), parts, how, ev, shots)
+            if isinstance(ev.get("gone"), dict):
+                # The change no longer does what this test showed: what it saw leaves the story, whole.
+                mine = [k for k, o in self.obs.items() if o["scenario"] == sid]
+                self.gone[sid] = {"why": said(ev["gone"].get("why")) or flowproof.GONE_FROM_DIFF,
+                                  "name": said(sc.get("name")), "obs": [self.obs.pop(k) for k in mine]}
         # A failure is about the change unless the base branch fails it too, or it is on existing behaviour, went
         # through no changed part and is no regression (it did not pass on the base branch): the person's rule,
         # 2026-12-19. A pass that named no parts says nothing about them, so then only the base branch decides.
@@ -630,12 +646,16 @@ class Builder:
 
     def unseen(self, shown):
         """The change's own items and parts no test went through, and the tests that waited or could not run. Never a
-        fault (an item stating a defect): that is a finding, read in the code, unless a failure showed it."""
+        fault (an item stating a defect): that is a finding, read in the code, unless a failure showed it. Never
+        something the change did that only a test which has left the change showed: that is under the closed line."""
         out = []
+        left = {i for g in self.gone.values() for o in g["obs"] for i in o["items"]}
         for bid in self.order:
             b = self.behaviours[bid]
             if b.get("fault") or b.get("kind") not in UNSEEN_KINDS or b.get("origin") not in ("intended", "built") \
                     or b.get("shows") or b.get("context"):
+                continue
+            if b.get("origin") == "built" and bid in left:
                 continue
             if bid in shown or any(f in shown for f in b.get("facets") or []):
                 continue
@@ -676,6 +696,19 @@ class Builder:
     def part_name(self, p):
         """The caption pass's plain name for a changed part, else None: a part is never named by its file."""
         return said(self.ask("parts", flowplain.part_input(p)))
+
+    def gone_rows(self):
+        """What the change no longer does: one line per test that left it, with why, and what it last saw (its proof
+        stays in the record)."""
+        out = []
+        for sid, g in self.gone.items():
+            obs = [o for o in g["obs"] if not o.get("slow")] or g["obs"]
+            if not obs:
+                continue
+            out.append({"key": "scenario:%s" % sid, "title": g["name"] or obs[0]["caption"], "why": g["why"],
+                        "obs": [o["id"] for o in g["obs"]], "frames": [f for o in g["obs"] for f in o["frames"]],
+                        **seen_on(g["obs"])})
+        return out
 
     def action(self, rows):
         """The change in action: the main scenario's row, else the first change scenario with a video, else the
@@ -851,13 +884,16 @@ class Builder:
         claimed = list(dict.fromkeys(k for r in broken for k in r["findings"]))
         ids = list(dict.fromkeys([i for r in working + broken for i in r["items"]] +
                                  [i for u in unseen for i in u["items"]]))
+        gone = self.gone_rows()
         observations = {k: {f: v for f, v in o.items() if f not in ("cause", "on_base", "main")}
-                        for k, o in self.obs.items()}
+                        for k, o in list(self.obs.items()) + [(o["id"], o) for g in self.gone.values() for o in g["obs"]]}
         return {"v": V, "headline": self.headline(action_rows), "change": self.change(working + broken),
                 "counts": {"working": len(working), "broken": len(broken), "unseen": len(unseen),
                            "unchanged": len(existing)},
                 "action": action, "working": working, "broken": broken,
                 "unseen": {"count": len(unseen), "items": unseen},
+                # What the change no longer does: off the story and out of every count, one closed line at the foot.
+                "gone": {"count": len(gone), "items": gone},
                 "unchanged": {"count": len(existing), "works": sum(1 for o in existing if o["result"] == "works"),
                               "broken": sum(1 for o in existing if o["result"] == "broken"),
                               "items": [o["id"] for o in existing]},
@@ -903,7 +939,7 @@ def text(page):
         lines += ["", "The change in action:"] + ["  %d. %s" % (i, f["caption"]) for i, f in
                                                   enumerate(page["action"]["frames"], 1)]
     if page["working"]:
-        lines += ["", "Seen working:"] + ["  - %s%s" % (r["title"], " (seen on commit %s; the code has changed since)" % r["commit"]
+        lines += ["", "Seen working:"] + ["  - %s%s" % (r["title"], " (last seen working on %s; changed since)" % r["commit"]
                                                          if r.get("commit") and not r.get("fresh", True) else
                                                          " (ran on older code)" if r.get("older") else "")
                                          for r in page["working"]]
@@ -922,6 +958,9 @@ def text(page):
         lines += ["", "Nothing else changed: %d check%s on existing behaviour, %s." % (
             un["count"], "" if un["count"] == 1 else "s",
             "all work" if not un["broken"] else "%d broken" % un["broken"])]
+    if (page.get("gone") or {}).get("items"):
+        lines += ["", "No longer in this change:"] + ["  - %s (%s)" % (g["title"], g["why"])
+                                                      for g in page["gone"]["items"]]
     if page.get("parts"):
         p = page["parts"]
         lines.append("The tests went through %d of %d changed parts%s." % (

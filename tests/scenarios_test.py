@@ -185,8 +185,7 @@ def cli_test():
     prompt = open(e.count + "/test-last-prompt").read()
     check("- Dev accounts the stack seeds: `accounts` in %s" % profile_path in prompt and "admin@example.com" not in prompt,
           "the test pass is told where the stack's seeded accounts are, without their passwords in the prompt")
-    report = lambda: json.loads(open(os.path.join(task, "test-report.md")).read().rsplit(  # noqa: E731
-        "```json\n", 1)[1].split("\n```")[0])
+    report = lambda: json.load(open(os.path.join(task, "test-record.json")))  # noqa: E731
     first = report()
     check([l["user"] for l in first.get("logins", [])] == ["flow-test-admin@example.com", "admin@example.com"]
           and first.get("values", [{}])[0].get("value") == "flow-test-acme",
@@ -273,13 +272,13 @@ def mark_test():
           "--mark records the person's result and what they saw on the scenario")
     s = e.json("status", "--json")
     t2 = {x["id"]: x for x in s["test"]["scenarios"]}["T2"]
-    report = open(os.path.join(task, "test-report.md")).read()
+    kept = {x["id"]: x for x in json.load(open(os.path.join(task, "test-record.json")))["scenarios"]}["T2"]
     check(not [x for x in s["needs_you"] if x["code"] == "test_needs_you"] and t2["result"] == "pass"
           and t2.get("by") == "you" and t2.get("fresh") is not False,
           "the stop clears, and status shows the scenario passed, by the person, still current")
-    check("## T2, done by you" in report and "The step: returned NaN" in report
+    check(kept.get("by") == "you" and kept.get("step_asked") == "returned NaN"
           and os.path.exists(os.path.join(task, "test-report.html")),
-          "the report keeps the step that was asked and says the person did it; the page is written again")
+          "the card's test record keeps the step that was asked and says the person did it; the page is written again")
     notices = [json.loads(l) for l in open(os.path.join(task, "events.jsonl")) if l.strip()]
     check(any(x.get("type") == "notice" and x.get("message") == 'You did the step the test "empty" was waiting on: it '
               "worked." for x in notices), "Activity says the person did the step, by the test's name, never its id")

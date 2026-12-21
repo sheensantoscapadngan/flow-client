@@ -4,6 +4,11 @@
 // counts are the groups' lengths, so they can never disagree with the page, and the pane reads everything it shows from
 // here, so a click opens an item at once with nothing to fetch.
 //
+// The page tells what the change does, never what the last test pass ran (design.md section 19, "The story of the
+// change"): its rows come from the card's record of proof, so a pass that reran some tests changes only the proof under
+// their rows. A row whose code changed since it was last seen says so in one quiet line (seenOnLine) and comes before
+// the current ones; what the change no longer does is one closed line at the foot (`gone`), out of every count.
+//
 // Behaviour shows only what was seen (the person's decision, 2026-12-19): seen working, doesn't work, never seen
 // running (the change's own parts no test exercised), and one line for the existing behaviour that still works. What
 // was only read in the code (security, edge cases, conventions) stays on Findings (reviews) or Decisions (builds); a
@@ -99,22 +104,30 @@ export interface PageObservation {
   parts: string[]
   finding: string | null
   at: string | null
+  /** False once code it rests on changed since it was seen (bin/flow seen_on, worked out from the files its test
+   * went through). */
   fresh: boolean
-  older: boolean
   /** The commit it was seen on, once the code is no longer that (bin/flow seen_on). */
   commit: string | null
 }
 
 /**
- * What a row or an observation says when it was not seen on the code as it is now: the commit it was seen on and that
- * the code has changed since, when its result no longer stands; "Ran on older code" when the changes since do not
- * reach it (or an older engine named no commit). Null for one seen on this code. A skipped or failed test pass leaves
- * the last results on the page, so this line is what tells them from current ones.
+ * The one quiet mark on something not seen since code it rests on changed: "Last seen working on a1b2c3d. Changed
+ * since." (`working` false, for what did not work then: "Last seen on …"). Null for what is current: seen on this
+ * code, or on older code the changes since do not reach. A test pass that reran other tests, was skipped or failed
+ * leaves every earlier result on the page, so this line is what tells them from current ones.
  */
-export function seenOnLine(x: { fresh: boolean; older: boolean; commit: string | null }): string | null {
-  if (!x.older) return null
-  return !x.fresh && x.commit ? `Seen on commit ${x.commit.slice(0, 7)}. The code has changed since.` : 'Ran on older code'
+export function seenOnLine(x: { fresh: boolean; commit: string | null }, working = true): string | null {
+  if (x.fresh) return null
+  const seen = working ? 'Last seen working' : 'Last seen'
+  return x.commit ? `${seen} on ${x.commit.slice(0, 7)}. Changed since.` : `${seen} on older code. Changed since.`
 }
+
+/** The mark of a row (seenOnLine): one that works says it was last seen working. */
+export const rowSeenOn = (row: Pick<PageRow, 'fresh' | 'commit' | 'group'>): string | null => seenOnLine(row, row.group === 'working')
+
+/** The mark of one observation (seenOnLine). */
+export const obsSeenOn = (o: Pick<PageObservation, 'fresh' | 'commit' | 'result'>): string | null => seenOnLine(o, o.result === 'works')
 
 export interface PageRow {
   key: string
@@ -131,7 +144,6 @@ export interface PageRow {
    * and nowhere else. */
   against: string[]
   fresh: boolean
-  older: boolean
   /** The commit its out-of-date observations were seen on (lib/flowpage.py seen_on), read by seenOnLine. */
   commit: string | null
   parts: string[]
@@ -171,6 +183,15 @@ export interface PageUnseen {
   parts: string[]
 }
 
+/** Something the change no longer does (lib/flowpage.py `gone`): off the story and out of every count, with why and
+ * what was last seen of it, which stays in the card's record. */
+export interface PageGone {
+  key: string
+  title: string
+  why: string
+  obs: string[]
+}
+
 export interface PageDetail {
   kind: string | null
   title: string
@@ -199,6 +220,8 @@ export interface Page {
   working: PageRow[]
   broken: PageRow[]
   unseen: PageUnseen[]
+  /** What the change no longer does: one closed line at the foot of the page, each with why. */
+  gone: PageGone[]
   unchanged: { works: number; broken: number; items: string[] }
   parts: { how: 'ran' | 'aimed' | null; total: number; seen: number; items: PagePart[] }
   observations: Record<string, PageObservation>
@@ -298,7 +321,6 @@ function toObservation(id: string, v: unknown): PageObservation | null {
     finding: strOrNull(o.finding),
     at: strOrNull(o.at),
     fresh: o.fresh !== false,
-    older: o.older === true || o.fresh === false,
     commit: strOrNull(o.commit)
   }
 }
@@ -319,7 +341,6 @@ function toRow(v: unknown, group: 'working' | 'broken'): PageRow | null {
     decisions: strs(o.decisions),
     against: group === 'broken' ? strs(o.against) : [],
     fresh: o.fresh !== false,
-    older: o.older === true || o.fresh === false,
     commit: strOrNull(o.commit),
     parts: strs(o.parts),
     shifts: strs(o.shifts)
@@ -363,6 +384,15 @@ function toUnseen(v: unknown): PageUnseen | null {
   }
 }
 
+/** A line of what the change no longer does; one with no key, title or reason is left out. */
+function toGone(v: unknown): PageGone | null {
+  const o = obj(v)
+  const key = str(o.key)
+  const title = str(o.title)
+  const why = str(o.why)
+  return key && title && why ? { key, title, why, obs: strs(o.obs) } : null
+}
+
 function toDetail(v: unknown): PageDetail {
   const o = obj(v)
   return { kind: strOrNull(o.kind), title: str(o.title), before: strOrNull(o.before), after: strOrNull(o.after), why: strOrNull(o.why),
@@ -395,9 +425,15 @@ export function toPage(raw: unknown): Page | null {
     r.obs = r.obs.filter((id) => observations[id])
     return r.obs.length > 0
   }
-  const working = unique(arr(o.working).map((x) => toRow(x, 'working')).filter(seenRow))
+  // What needs the person's eye comes first: a row whose code changed since it was last seen, before the current ones.
+  const seenWorking = unique(arr(o.working).map((x) => toRow(x, 'working')).filter(seenRow))
+  const working = [...seenWorking.filter((r) => !r.fresh), ...seenWorking.filter((r) => r.fresh)]
   const broken = unique(arr(o.broken).map((x) => toRow(x, 'broken')).filter(seenRow))
   const unseen = unique(arr(obj(o.unseen).items).map(toUnseen).filter((x): x is PageUnseen => x !== null))
+  // Never a line for something a row still shows: gone is off the story.
+  const shown = new Set([...working, ...broken].map((r) => r.key))
+  const gone = unique(arr(obj(o.gone).items).map(toGone).filter((x): x is PageGone => x !== null && !shown.has(x.key)))
+    .map((g) => ({ ...g, obs: g.obs.filter((id) => observations[id]) }))
   const un = obj(o.unchanged)
   const unchangedItems = strs(un.items).filter((id) => observations[id])
   const act = obj(o.action)
@@ -427,6 +463,7 @@ export function toPage(raw: unknown): Page | null {
     working,
     broken,
     unseen,
+    gone,
     unchanged: {
       works: unchangedItems.filter((id) => observations[id].result === 'works').length,
       broken: unchangedItems.filter((id) => observations[id].result === 'broken').length,
@@ -469,9 +506,14 @@ export const claimedFindings = (s: unknown): Set<string> => new Set(pageOf(s)?.c
 
 export type PageGroup = 'working' | 'broken' | 'unseen' | 'unchanged'
 
-/** The page's groups in the order it draws them: seen working, doesn't work, never seen running, then the one line for
- * what did not change. */
-export const GROUPS: PageGroup[] = ['working', 'broken', 'unseen', 'unchanged']
+/** The page's groups in the order it draws them, what needs the person first: what doesn't work, what was seen working
+ * (the rows whose code changed since first), never seen running, then the one line for what did not change. The line
+ * for what the change no longer does comes last, and is no group of the strip. */
+export const GROUPS: PageGroup[] = ['broken', 'working', 'unseen', 'unchanged']
+
+/** "3 no longer in this PR": the closed line for what the change no longer does (`pr`: the card has a pull request,
+ * else "this change"). */
+export const goneLine = (n: number, pr: boolean): string => `${n} no longer in this ${pr ? 'PR' : 'change'}`
 
 export interface StripPart {
   group: PageGroup
@@ -532,14 +574,19 @@ export type PageItem =
   | { kind: 'row'; key: string; row: PageRow }
   | { kind: 'unseen'; key: string; unseen: PageUnseen }
   | { kind: 'unchanged'; key: string; obs: PageObservation }
+  | { kind: 'gone'; key: string; gone: PageGone }
+
+/** The pane's key for a line of what the change no longer does (its row's key is free again once it comes back). */
+export const goneKey = (g: Pick<PageGone, 'key'>) => `gone:${g.key}`
 
 /** Every item the pane can show, in the page's order: what the arrow keys step through. */
 export function pageItems(p: Page): PageItem[] {
   return [
-    ...p.working.map((row) => ({ kind: 'row' as const, key: row.key, row })),
     ...p.broken.map((row) => ({ kind: 'row' as const, key: row.key, row })),
+    ...p.working.map((row) => ({ kind: 'row' as const, key: row.key, row })),
     ...p.unseen.map((unseen) => ({ kind: 'unseen' as const, key: unseen.key, unseen })),
-    ...p.unchanged.items.map((id) => ({ kind: 'unchanged' as const, key: `obs:${id}`, obs: p.observations[id] }))
+    ...p.unchanged.items.map((id) => ({ kind: 'unchanged' as const, key: `obs:${id}`, obs: p.observations[id] })),
+    ...p.gone.map((gone) => ({ kind: 'gone' as const, key: goneKey(gone), gone }))
   ]
 }
 
@@ -616,7 +663,7 @@ export const RESULT_WORD: Record<ObsResult, string> = {
 }
 
 /** The group an item is in, as the pane's heading says it. */
-export const GROUP_LABEL = { working: 'Seen working', broken: "Doesn't work", unseen: 'Never seen running', unchanged: 'Existing behaviour, unchanged' } as const
+export const GROUP_LABEL = { working: 'Seen working', broken: "Doesn't work", unseen: 'Never seen running', unchanged: 'Existing behaviour, unchanged', gone: 'No longer in this change' } as const
 
 /** Why a line was never seen running, in a sentence, under its tag. */
 export const UNSEEN_WHY: Record<UnseenWhy, string> = {
@@ -629,7 +676,8 @@ export const UNSEEN_WHY: Record<UnseenWhy, string> = {
 }
 
 /** An item's title: a row's, a line's, or what a check on existing behaviour saw. */
-export const itemTitle = (item: PageItem): string => (item.kind === 'row' ? item.row.title : item.kind === 'unseen' ? item.unseen.title : item.obs.caption)
+export const itemTitle = (item: PageItem): string =>
+  item.kind === 'row' ? item.row.title : item.kind === 'unseen' ? item.unseen.title : item.kind === 'gone' ? item.gone.title : item.obs.caption
 
 /** An item's group heading. */
 export const itemGroup = (item: PageItem): string => (item.kind === 'row' ? GROUP_LABEL[item.row.group] : GROUP_LABEL[item.kind])
@@ -668,7 +716,9 @@ export function itemLines(p: Page, item: PageItem): string[] {
         ...rowObservations(p, item.row).flatMap(checkLines), ...detailLines(p, item.row.items)]
     : item.kind === 'unseen'
       ? [`${unseenTag(item.unseen)}. ${UNSEEN_WHY[item.unseen.why]}`, ...detailLines(p, item.unseen.items)]
-      : checkLines(item.obs)
+      : item.kind === 'gone'
+        ? [item.gone.why, ...rowObservations(p, item.gone).flatMap(checkLines)]
+        : checkLines(item.obs)
   return lines.map((l) => displayText(l)).filter(Boolean)
 }
 

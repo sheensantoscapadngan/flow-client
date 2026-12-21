@@ -31,6 +31,13 @@ describe('testAccess', () => {
     }
   })
 
+  it("reads the card's test record, which is the JSON itself", () => {
+    const record = JSON.stringify({ v: 1, scenarios: [], logins: [{ where: '/login', user: 'tester@example.com', password: 'pw' }], values: [{ label: 'Invite code', value: '482913' }] }, null, 1)
+    expect(testAccess(record).logins.map((l) => l.user)).toEqual(['tester@example.com'])
+    expect(testAccess(record).values.map((v) => v.label)).toEqual(['Invite code'])
+    expect(testAccess('{not json')).toEqual({ logins: [], values: [] })
+  })
+
   it('reads only the last block, and only a fence that starts its line', () => {
     const md = `${report({ logins: [{ user: 'old', password: 'x' }] })}\n+\`\`\`json\n{"logins": [{"user": "quoted"}]}\n\`\`\`\n\n${report({ logins: [{ user: 'new', password: 'y' }] })}`
     expect(testAccess(md).logins.map((l) => l.user)).toEqual(['new'])

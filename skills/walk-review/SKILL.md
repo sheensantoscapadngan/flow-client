@@ -46,7 +46,7 @@ The user should never feel buried. Every message follows these rules:
 
 `manifest.md` (file inventory, suggested dependency order, and which files are skim-only), the intent
 (`plan.md` and `deviations.md` for the user's own work; `pr-context.md` for someone else's PR),
-`test-report.md` if present, the review reports your prompt lists, and `walkthrough-notes.md` (your progress, which may
+the card's test record (`test-record.json`, every test with its last result) if present, the review reports your prompt lists, and `walkthrough-notes.md` (your progress, which may
 already exist). Reviews may still be running or not run at all; your prompt says which.
 
 `findings.md` contains confirmed findings and explicitly uncertain candidates. Its `Folded` section, when

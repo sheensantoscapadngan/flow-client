@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourShows, changedSinceLook, claimedFindings, isPicture, itemAsk, itemLines, lookHash, lookKey, pageItems, pageOf, picturesOf, seenOnLine, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page, type PageFrame } from '../../src/shared/page'
+import { behaviourShows, changedSinceLook, claimedFindings, goneLine, isPicture, itemAsk, itemGroup, itemLines, itemTitle, lookHash, lookKey, obsSeenOn, pageItems, pageOf, picturesOf, rowSeenOn, seenOnLine, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page, type PageFrame } from '../../src/shared/page'
 import { pageDocs } from '../../src/shared/search'
 import { passageKey } from '../../src/shared/record'
 import { findingsModel } from '../../src/shared/findings'
@@ -24,13 +24,13 @@ describe('results the code has moved past', () => {
     observations: Object.fromEntries(Object.entries(raw.observations as Record<string, object>).map(([id, o]) => [id, id.startsWith('T1/') ? { ...o, fresh: false, commit: 'a1b2c3d4e5f6' } : o])),
     working: (raw.working as { key: string }[]).map((r) => (r.key === 'scenario:T1' ? { ...r, fresh: false, commit: 'a1b2c3d4e5f6' } : r)) })!
 
-  it('says the commit a result was seen on once the code has changed since, and nothing on a current one', () => {
+  it('marks what was not seen since its code changed with one quiet line, and nothing on a current one', () => {
     const t1 = stale.working.find((r) => r.key === 'scenario:T1')!
-    expect(t1).toMatchObject({ fresh: false, older: true, commit: 'a1b2c3d4e5f6' })
-    expect(seenOnLine(t1)).toBe('Seen on commit a1b2c3d. The code has changed since.')
-    expect(seenOnLine(stale.observations[t1.obs[0]])).toBe('Seen on commit a1b2c3d. The code has changed since.')
-    expect(seenOnLine(stale.working.find((r) => r.key === 'scenario:T2')!)).toBeNull()
-    expect(page.working.every((r) => r.commit === null && seenOnLine(r) === null)).toBe(true)
+    expect(t1).toMatchObject({ fresh: false, commit: 'a1b2c3d4e5f6' })
+    expect(rowSeenOn(t1)).toBe('Last seen working on a1b2c3d. Changed since.')
+    expect(obsSeenOn(stale.observations[t1.obs[0]])).toBe('Last seen working on a1b2c3d. Changed since.')
+    expect(rowSeenOn(stale.working.find((r) => r.key === 'scenario:T2')!)).toBeNull()
+    expect(page.working.every((r) => r.commit === null && rowSeenOn(r) === null)).toBe(true)
   })
 
   it('keeps the screenshots and the recording of a result that is out of date', () => {
@@ -40,9 +40,55 @@ describe('results the code has moved past', () => {
     expect(stale.action).toEqual(page.action)
   })
 
-  it('says "Ran on older code" where the changes since do not reach the result, or an older engine named no commit', () => {
-    expect(seenOnLine({ fresh: true, older: true, commit: 'a1b2c3d4e5f6' })).toBe('Ran on older code')
-    expect(seenOnLine({ fresh: false, older: true, commit: null })).toBe('Ran on older code')
+  it('never says "working" of what did not work then, and names no commit an older engine did not give', () => {
+    expect(seenOnLine({ fresh: false, commit: 'a1b2c3d4e5f6' }, false)).toBe('Last seen on a1b2c3d. Changed since.')
+    expect(rowSeenOn({ fresh: false, commit: 'a1b2c3d4e5f6', group: 'broken' })).toBe('Last seen on a1b2c3d. Changed since.')
+    expect(seenOnLine({ fresh: false, commit: null })).toBe('Last seen working on older code. Changed since.')
+  })
+
+  it('carries no mark for a result on older code that the changes since do not reach', () => {
+    expect(seenOnLine({ fresh: true, commit: 'a1b2c3d4e5f6' })).toBeNull()
+  })
+
+  it('puts the rows whose code changed since before the current ones, and what does not work before both', () => {
+    const marked = toPage({ ...raw,
+      working: (raw.working as { key: string }[]).map((r) => (['scenario:T3', 'scenario:T5'].includes(r.key) ? { ...r, fresh: false, commit: 'a1b2c3d4e5f6' } : r)) })!
+    expect(marked.working.map((r) => r.key)).toEqual(['scenario:T3', 'scenario:T5', 'scenario:T1', 'scenario:T2', 'scenario:T4', 'scenario:T6', 'copy:FC6', 'you:obs:1'])
+    expect(pageItems(marked).slice(0, 3).map((i) => i.key)).toEqual([`problem:${BUG}`, 'scenario:T3', 'scenario:T5'])
+    // The same rows as before the code changed, in every group, and the same counts.
+    expect(marked.working.map((r) => r.key).sort()).toEqual(page.working.map((r) => r.key).sort())
+    expect(strip(marked).map((x) => x.text)).toEqual(strip(page).map((x) => x.text))
+  })
+})
+
+describe('what the change no longer does', () => {
+  const WHY = 'The code it went through is no longer part of this change.'
+  const t5 = (raw.working as { key: string; title: string; obs: string[] }[]).find((r) => r.key === 'scenario:T5')!
+  const left = toPage({ ...raw, working: (raw.working as { key: string }[]).filter((r) => r.key !== 'scenario:T5'),
+    gone: { count: 1, items: [{ key: t5.key, title: t5.title, why: WHY, obs: t5.obs }] } })!
+
+  it('is one closed line, off the rows and out of every count', () => {
+    expect(page.gone).toEqual([])
+    expect(left.gone).toEqual([{ key: 'scenario:T5', title: t5.title, why: WHY, obs: t5.obs }])
+    expect(left.working.map((r) => r.key)).not.toContain('scenario:T5')
+    expect(strip(left).map((x) => x.text)).toEqual(['7 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)'])
+    expect(goneLine(1, true)).toBe('1 no longer in this PR')
+    expect(goneLine(3, false)).toBe('3 no longer in this change')
+  })
+
+  it('opens to each with why and what was last seen of it, after everything else', () => {
+    const last = pageItems(left).at(-1)!
+    expect(last).toMatchObject({ kind: 'gone', key: 'gone:scenario:T5' })
+    expect(itemTitle(last)).toBe(t5.title)
+    expect(itemGroup(last)).toBe('No longer in this change')
+    expect(itemLines(left, last)[0]).toBe(WHY)
+    expect(itemLines(left, last).length).toBeGreaterThan(1)
+  })
+
+  it('never lists a row the page still shows, or a line with no reason', () => {
+    const both = toPage({ ...raw, gone: { count: 2, items: [{ key: t5.key, title: t5.title, why: WHY, obs: t5.obs }, { key: 'scenario:T9', title: 'Old export', why: '', obs: [] }] } })!
+    expect(both.gone).toEqual([])
+    expect(both.working.map((r) => r.key)).toContain('scenario:T5')
   })
 })
 
@@ -172,14 +218,14 @@ describe('the change', () => {
 })
 
 describe('the order and the strip', () => {
-  it('draws working, then broken, then never seen, then unchanged; the pane steps through them in that order', () => {
+  it('draws what does not work, then seen working, then never seen, then unchanged; the pane steps through them in that order', () => {
     const items = pageItems(page)
     expect(items.map((x) => x.kind)).toEqual([...Array(9).fill('row'), ...Array(5).fill('unseen'), ...Array(5).fill('unchanged')])
-    expect(items.slice(0, 9).map((x) => (x.kind === 'row' ? x.row.group : null))).toEqual([...Array(8).fill('working'), 'broken'])
-    expect(stepItem(items, 'scenario:T1', -1)).toBe('scenario:T1')
+    expect(items.slice(0, 9).map((x) => (x.kind === 'row' ? x.row.group : null))).toEqual(['broken', ...Array(8).fill('working')])
+    expect(stepItem(items, `problem:${BUG}`, -1)).toBe(`problem:${BUG}`)
+    expect(stepItem(items, `problem:${BUG}`, 1)).toBe('scenario:T1')
     expect(stepItem(items, 'scenario:T1', 1)).toBe('scenario:T2')
-    expect(stepItem(items, 'you:obs:1', 1)).toBe(`problem:${BUG}`)
-    expect(stepItem(items, `problem:${BUG}`, 1)).toBe('scenario:H1')
+    expect(stepItem(items, 'you:obs:1', 1)).toBe('scenario:H1')
     expect(stepItem(items, 'obs:X2/c3', 1)).toBe('obs:X2/c3')
   })
 
