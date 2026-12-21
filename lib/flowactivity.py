@@ -750,6 +750,8 @@ class Writer:
         task = os.path.dirname(logs) if os.path.basename(logs) == "logs" else None
         self.state = {"tool": tool, "task": task, "roots": list(roots) if roots is not None else card_roots(task)}
         self.fh, self.started = None, append
+        # Reads the same events as they come (the run's reported model, lib/flowmodels.py Reported.event), or None.
+        self.watch = None
 
     def write(self, rec):
         try:
@@ -765,6 +767,8 @@ class Writer:
             return False
 
     def event(self, ev):
+        if self.watch is not None:
+            self.watch(ev)
         try:
             recs = actions(ev, self.state)
         except Exception:  # noqa: BLE001 - an event Flow can't read is left out, never the run

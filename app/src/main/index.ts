@@ -11,7 +11,7 @@ import type { ActionName, ActionOptions, BatchDecision, CardRequest, DecisionCho
 import type { LanesPatch } from '../shared/lanes'
 import type { TestingSettings } from '../shared/unblock'
 import type { SavedLogin } from '../shared/test-logins'
-import type { ModelsPatch } from '../shared/models'
+import type { ModelsPatch, ToolId } from '../shared/models'
 import type { ChatRepoRequest } from '../shared/chats'
 import { installWebviewRules, LocalResolver, paneFavicon, Previews, registerPreviewIpc } from './preview'
 import { chatFileRequest, chatFileResponse, lockDownFiles } from './chat-files'
@@ -480,6 +480,8 @@ app.whenReady().then(() => {
       if (!s.models) throw new Error("This Flow can't choose models yet.")
       return s.models(machine || null)
     }))
+  ipcMain.handle('check-model', (_e, machine: string | null, runner: ToolId, model: string) =>
+    result(async () => (await (await ds()).checkModel?.(machine || null, runner, String(model))) ?? null))
   ipcMain.handle('set-models', (_e, machine: string | null, patch: ModelsPatch) =>
     result(async () => {
       const s = await ds()

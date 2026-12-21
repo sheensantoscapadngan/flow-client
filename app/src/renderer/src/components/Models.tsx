@@ -1,17 +1,29 @@
 // Models (design.md section 33): which AI runs what. On Settings, the whole choice: the tools, then one row per role
 // from the engine's own table (shared/models.ts): its tool, model and effort, always what runs (Reset hands a chosen
 // row back to Flow), Use recommended (what it sets, and why, on hover), and what a tool can't do for those steps. Each change saves at once, on This
-// Mac, and Settings gives every other machine the same. On a machine's page, only what that machine has: its tools,
+// Mac, and Settings gives every other machine the same. The models to pick come from the tool itself (the engine asks
+// it); a typed one is checked with the tool first and saved only when it accepts it, a row says the exact model its
+// last run reported, and one set to an exact model says when the tool has another for that family, with Switch to it. On a machine's page, only what that machine has: its tools,
 // and a step set to one it doesn't have yet, with Set up.
 import { ChevronDown } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { changed, MIX, patchFor, roleRow, toolLine, toolOptions, type ModelSpec, type ModelsPatch, type ModelsView, type RoleRow, type ToolId } from '../../../shared/models'
+import { changed, checkLine, MIX, patchFor, roleRow, toolLine, toolOptions, type ModelCheck, type ModelSpec, type ModelsPatch, type ModelsView, type RoleRow, type SwitchModelAct, type ToolId } from '../../../shared/models'
 import { flow } from '../api'
 import { useResource } from '../resource'
 import { models, settingKey } from '../settings-data'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { PANEL, Section, StatusMark } from './MachinePage'
+
+/** A card's Switch for a refused model (shared/models.ts SwitchModelAct): the role set on the machine the card runs
+ * on, said at once, the Models page's own copy kept in step. False, with why in a toast, when it wasn't saved. */
+export async function switchModel(machine: string | null, act: SwitchModelAct, toast: (text: string, tone?: 'error' | 'info') => void): Promise<boolean> {
+  toast(act.doing, 'info')
+  const r = await flow().setModels(machine, { roles: { [act.role]: act.spec } })
+  if (r.ok && r.value) models.seed(settingKey(machine), r.value, { own: true })
+  else toast(r.error ?? 'That model was not changed.')
+  return r.ok
+}
 
 const FIELD = 'h-7 rounded-md border border-border bg-surface px-2 text-[12px] text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-60'
 
@@ -42,6 +54,13 @@ export function ModelsSection({ machine, where, onSetUp, onSaved, toolsOnly, onS
     } else setRowError({ id, text: r.error ?? 'That was not saved.' })
     return r.ok
   }, [machine, key, onSaved])
+
+  // A typed model is asked of the tool on that machine. A call that fails is no verdict on the model: it says why.
+  const check = useCallback(async (runner: ToolId, model: string): Promise<ModelCheck | null> => {
+    const r = await flow().checkModel(machine, runner, model)
+    if (r.ok) return r.value ?? null
+    return { runner, model, outcome: 'unchecked', says: r.error ?? `Flow couldn't check ${model}.` }
+  }, [machine])
 
   // A Flow there that has no models yet says so once; one that can't be asked at all shows nothing.
   if (error) {
@@ -93,7 +112,7 @@ export function ModelsSection({ machine, where, onSetUp, onSaved, toolsOnly, onS
         {rows.map((row) => (
           <RoleItem key={row.id} row={row} view={view} where={where} busy={saving !== null}
             saving={saving === row.id} error={rowError?.id === row.id ? rowError.text : null}
-            onChange={(spec) => void save(row.id, patchFor(view, row.id, spec))}
+            onChange={(spec) => void save(row.id, patchFor(view, row.id, spec))} onCheck={check}
             onSetUp={onSetUp ? (tool) => void setUp(tool) : undefined} />
         ))}
       </ul>
@@ -118,22 +137,39 @@ function ToolsItem({ view }: { view: ModelsView }) {
   )
 }
 
-function RoleItem({ row, view, where, busy, saving, error, onChange, onSetUp }: {
+function RoleItem({ row, view, where, busy, saving, error, onChange, onCheck, onSetUp }: {
   row: RoleRow; view: ModelsView; where: string; busy: boolean; saving: boolean; error: string | null
-  onChange: (spec: ModelSpec | null) => void; onSetUp?: (tool: ToolId) => void
+  onChange: (spec: ModelSpec | null) => void; onCheck: (tool: ToolId, model: string) => Promise<ModelCheck | null>
+  onSetUp?: (tool: ToolId) => void
 }) {
   const [model, setModel] = useState(row.model)
   // What was last saved, so a pick and the blur after it save once.
   const sent = useRef(row.model)
+  // The check of what was typed: said at once, then the tool's answer. Only the last one asked counts.
+  const [checked, setChecked] = useState<{ model: string; result: ModelCheck | null } | null>(null)
+  const asked = useRef(0)
   useEffect(() => {
     setModel(row.model)
     sent.current = row.model
   }, [row.model])
   const commitModel = (v: string = model) => {
-    if (v.trim() === sent.current.trim()) return
+    const typed = v.trim()
+    if (typed === sent.current.trim()) return
     sent.current = v
-    onChange(changed(row, 'model', v, view))
+    const spec = changed(row, 'model', v, view)
+    const mine = ++asked.current
+    // Nothing typed is the tool's own choice: nothing to check.
+    if (!typed || row.tool === MIX) return (setChecked(null), onChange(spec))
+    const tool = row.tool
+    setChecked({ model: typed, result: null })
+    void onCheck(tool, typed).then((result) => {
+      if (mine !== asked.current) return
+      // A Flow too old to check saves it as it always did.
+      setChecked(result ? { model: typed, result } : null)
+      if (!result || result.outcome === 'accepted') onChange(spec)
+    })
   }
+  const line = checked?.result ? checkLine(checked.result) : null
   const list = `models-${row.id}`
   const title = (id: ToolId) => view.tools.find((t) => t.id === id)?.title ?? id
   // A model or effort left out is the tool's own: said as the tool deciding, never "default" (the Default row is another).
@@ -162,8 +198,8 @@ function RoleItem({ row, view, where, busy, saving, error, onChange, onSetUp }: 
           </select>
           {row.tool !== MIX && (
             <>
-              <ModelField id={list} label={`${row.label}: model`} value={model} placeholder={decides} suggestions={row.suggestions} disabled={busy}
-                onChange={setModel} onCommit={commitModel} />
+              <ModelField id={list} label={`${row.label}: model`} value={model} placeholder={decides} suggestions={row.suggestions} notes={row.notes} disabled={busy}
+                onChange={(v) => (setModel(v), checked?.result && setChecked(null))} onCommit={commitModel} />
               {row.efforts.length > 0 && (
                 <select className={cn(FIELD, 'w-40')} value={row.effort} disabled={busy} aria-label={`${row.label}: effort`}
                   onChange={(e) => onChange(changed(row, 'effort', e.target.value, view))} data-testid="models-effort">
@@ -187,6 +223,26 @@ function RoleItem({ row, view, where, busy, saving, error, onChange, onSetUp }: 
           )}
         </span>
       )}
+      {checked && !line && (
+        <span className="text-[12px] text-muted" data-testid="models-check" data-state="checking" data-code>Checking {checked.model} with {title(row.tool as ToolId)}…</span>
+      )}
+      {line && (
+        <span className={cn('flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px]', line.tone === 'needs' ? 'text-needs' : 'text-muted')}
+          data-testid="models-check" data-state={checked!.result!.outcome} data-code>
+          <span>{line.text}</span>
+          {line.again && (
+            <Button variant="link" className="h-auto p-0 text-[12px]" onClick={() => ((sent.current = row.model), commitModel(checked!.model))}
+              data-testid="models-check-again">Try again</Button>
+          )}
+        </span>
+      )}
+      {row.ran && !checked && <span className="text-[12px] text-muted" data-testid="models-ran" data-code>{row.ran}</span>}
+      {row.newer && (
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px] text-muted" data-testid="models-newer" data-code>
+          <span>{row.newer.says}</span>
+          <Button variant="link" className="h-auto p-0 text-[12px]" onClick={() => onChange(row.newer!.spec)} data-testid="models-newer-switch">Switch to it</Button>
+        </span>
+      )}
       {row.warnings.map((w) => <span key={w} className="text-[12px] text-muted" data-testid="models-warning">{w}</span>)}
       {saving && <span className="text-[12px] text-muted">Saving…</span>}
       {error && <span className="text-[12px] text-failed" data-testid="models-row-error">{error}</span>}
@@ -195,11 +251,11 @@ function RoleItem({ row, view, where, busy, saving, error, onChange, onSetUp }: 
 }
 
 /**
- * The model: typed, or picked from the tool's suggestions in the app's own list (the browser's datalist draws its
+ * The model: typed (any id the tool accepts), or picked from what the tool offers, in the app's own list (the browser's datalist draws its
  * suggestions bold). Focus or ↓ opens it; typing narrows it; ↓ ↑ Enter pick; Esc closes it; leaving the field saves.
  */
-function ModelField({ id, label, value, placeholder, suggestions, disabled, onChange, onCommit }: {
-  id: string; label: string; value: string; placeholder: string; suggestions: string[]; disabled: boolean
+function ModelField({ id, label, value, placeholder, suggestions, notes, disabled, onChange, onCommit }: {
+  id: string; label: string; value: string; placeholder: string; suggestions: string[]; notes: Record<string, string>; disabled: boolean
   onChange: (v: string) => void; onCommit: (v?: string) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -245,8 +301,11 @@ function ModelField({ id, label, value, placeholder, suggestions, disabled, onCh
           {shown.map((m, i) => (
             <div key={m} role="option" aria-selected={i === active || m === value} onMouseEnter={() => setActive(i)}
               onMouseDown={(e) => (e.preventDefault(), pick(m))}
-              className={cn('flex h-7 cursor-pointer items-center rounded-md px-2 text-[12px] font-normal text-text', i === active && 'bg-hover')}
-              data-testid="models-model-option">{m}</div>
+              className={cn('flex h-7 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-2 text-[12px] font-normal text-text', i === active && 'bg-hover')}
+              data-testid="models-model-option" data-model={m}>
+              <span>{m}</span>
+              {notes[m] && <span className="text-muted">{notes[m]}</span>}
+            </div>
           ))}
         </div>
       )}

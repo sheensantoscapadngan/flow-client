@@ -4,7 +4,7 @@ import type { LanesPatch, LanesView } from '../shared/lanes'
 import type { TestingSettings } from '../shared/unblock'
 import type { UpdateView } from '../shared/update'
 import type { LiveProgress } from '../main/datasource'
-import type { ModelsPatch, ModelsView } from '../shared/models'
+import type { ModelCheck, ModelsPatch, ModelsView, ToolId } from '../shared/models'
 import type { Attachment } from '../shared/chat'
 import type { CardChat, ChatBranches, ChatBrief, ChatRepoRequest, RepoChat } from '../shared/chats'
 import type { Connection, TicketLookup } from '../shared/tickets'
@@ -135,6 +135,8 @@ const api = {
   /** Which AI runs what on a machine (null: This Mac), and a change to it (design.md section 33). */
   models: (machine: string | null): Promise<Result & { value?: ModelsView }> => ipcRenderer.invoke('models', machine),
   setModels: (machine: string | null, patch: ModelsPatch): Promise<Result & { value?: ModelsView }> => ipcRenderer.invoke('set-models', machine, patch),
+  /** Whether a tool accepts a model on a machine (shared/models.ts ModelCheck); no value from a Flow too old to check. */
+  checkModel: (machine: string | null, runner: ToolId, model: string): Promise<Result & { value?: ModelCheck | null }> => ipcRenderer.invoke('check-model', machine, runner, model),
   /** Which reviews run on a change, for every repository and those in `repos`, and one change (design.md section 34). */
   lanes: (machine: string | null, repos: string[]): Promise<Result & { value?: LanesView }> => ipcRenderer.invoke('lanes', machine, repos),
   setLanes: (machine: string | null, patch: LanesPatch, repos: string[]): Promise<Result & { value?: LanesView }> =>

@@ -22,6 +22,7 @@ import { onlyChangesPending } from './change'
 import { cardNeeds, nothingNeeded, openOf, planFindingsOpen, questionsOpen } from './open'
 import { afterPrLine, openedEarly, PR_NOW_LABEL, prNowLine, prNowWaiting } from './prnow'
 import { engineLine } from './display'
+import { refusedModelStop, type RefusedModel, type SwitchModelAct } from './models'
 
 // ------------------------------------------------------------------------------------------------ stages
 
@@ -53,6 +54,8 @@ export interface EngineNext {
   state?: NextState
   /** `signin_expired`: an agent was refused because Claude's or Codex's sign-in ended (`tool`); `error` is its line. */
   stopped?: { command: string; why: 'interrupted' | 'failed' | 'signin_expired'; tool?: 'claude' | 'codex' | null; error: string | null; action: string | null
+    /** The run's tool refused the model a role is set to: the role, the model and what to switch to (shared/models.ts). */
+    model?: RefusedModel | null
     /** The card the same ended sign-in stopped first: it carries the stop, this one only carries on (signins.ts). */
     first?: { name: string; title: string } | null
     /** On that first card: how many more cards it stopped. */
@@ -168,6 +171,8 @@ export type NextAct =
   | { kind: 'base'; label: string }
   /** A run was refused because a sign-in ended: sign in again here (the setup checklist's own sign-in), then carry on. */
   | { kind: 'signin'; label: string; tool: 'claude' | 'codex' }
+  /** A run's tool refused the model a role is set to: switch the role to its family's current model, then try again. */
+  | SwitchModelAct
   /** A review that did not finish: its log, under the panel (components/FailedReviews.tsx). */
   | { kind: 'details'; label: string }
   /** A change decided after the build that changes what the change is for: New change, with its words (design.md
@@ -619,10 +624,14 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
       return { ...base, state, says: stopOnceText(st.tool, ctx.elsewhere ?? null, st.error, null, st.others), primary: signin ?? carry, secondary: signin ? carry : null,
         ...fixStopped(st, carry) }
     }
-    const says = st?.why === 'failed' && st.error ? `${what} stopped: ${errorLine(plain(st.error))}.` : `${what} stopped before finishing.`
+    const refused = st?.model ? refusedModelStop(st.model, what, st.action) : null
+    const says = refused ? refused.says
+      : st?.why === 'failed' && st.error ? `${what} stopped: ${errorLine(plain(st.error))}.` : `${what} stopped before finishing.`
     // While the plan is being changed, a stop is a line in its banner, which keeps Done changing and Cancel.
     if (s.replan?.open) return { ...base, ...changingView(s, says) }
     const retry: NextAct | null = st?.action ? { kind: 'action', label: 'Try again', action: st.action as 'run' } : null
+    // The tool refused the role's model: one click moves the role to the family's current one and starts it again.
+    if (refused) return { ...base, state, says, primary: refused.act, secondary: retry }
     return { ...base, state, says, primary: retry,
       secondary: st?.why === 'failed' ? { kind: 'tab', label: 'Ask Flow', tab: 'conversation', message: `${what} stopped: ${errorLine(engineLine(plain(st.error ?? '')))}. What went wrong, and what should we do?` } : null,
       ...fixStopped(st, retry) }
@@ -767,7 +776,7 @@ function prLink(s: TaskStatus): NextAct | null {
 // ------------------------------------------------------------------------------------------------ reviews
 
 /** A review's Next panel buttons: its own actions and tabs (shared/review.ts), its tests again, Stop, and its end. */
-export type ReviewAct = Exclude<ReviewPrimary, { kind: 'wait' }> | { kind: 'action'; label: string; action: 'test' }
+export type ReviewAct = Exclude<ReviewPrimary, { kind: 'wait' }> | { kind: 'action'; label: string; action: 'test' } | SwitchModelAct
   | { kind: 'stop'; label: string } | { kind: 'merge'; label: string } | { kind: 'clean'; label: string } | { kind: 'step'; label: string } | { kind: 'read'; label: string }
   | { kind: 'details'; label: string }
 
@@ -840,6 +849,10 @@ export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
       : st?.why === 'failed' && st.error ? `${what} stopped: ${errorLine(plain(st.error))}.` : `${what} stopped before finishing.`
     const again = st?.action && ['review', 'followup', 'draft', 'post'].includes(st.action) ? st.action as 'review' : 'review'
     const retry: ReviewAct = { kind: 'action', label: 'Try again', action: again }
+    if (st?.model) {
+      const refused = refusedModelStop(st.model, what, again)
+      return { ...base, state, says: refused.says, primary: refused.act, secondary: retry }
+    }
     return { ...base, state, says, primary: retry, ...fixStopped(st, retry) }
   }
   if (ctx.closed) return { ...base, state: 'ready', says: `${ctx.closed === 'merged' ? 'Merged' : 'Closed'} on GitHub. Mark it done to remove its worktree and test files; the record stays.`, primary: { kind: 'clean', label: 'Mark done' } }

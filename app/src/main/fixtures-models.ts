@@ -1,9 +1,11 @@
 // The demo's Models section (design.md section 33): each demo machine's `flow models --json`, from the engine's own
-// answer for a Mac with Claude Code and Codex (fixtures/models.json, written by lib/flowrunners.py's view()). A change
-// is kept for the session; what a role then runs is what it was set to.
+// answer for a Mac with Claude Code and Codex (fixtures/models.json, written by lib/flowmodels.py's view(), with what
+// the demo's tools offer and what two roles last ran on). A change is kept for the session; what a role then runs is
+// what it was set to. A typed model is checked as the engine would: one the tool offers is accepted, as is any other
+// but a name with "typo" in it (the tool doesn't offer it) or ending "-lab" (not on the plan).
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ModelsPatch, ModelsView, ToolId } from '../shared/models'
+import type { ModelCheck, ModelSpec, ModelsPatch, ModelsRole, ModelsView, ToolId } from '../shared/models'
 
 const TOOLS: ToolId[] = ['claude', 'codex', 'gemini']
 
@@ -26,6 +28,15 @@ function follow(view: ModelsView, base: ModelsView) {
     if (!r || !l || r.set) continue
     r.effective = l.set ? { ...l.set, source: 'follows' } : base.roles.find((x) => x.id === id)!.effective
   }
+}
+
+/** The engine's `newer` (lib/flowmodels.py current): a role set to an exact model whose family's moving name stands for
+ * another model today. */
+function newer(view: ModelsView, spec: ModelSpec | null): ModelsRole['newer'] {
+  const offers = view.tools.find((t) => t.id === spec?.runner)?.offers ?? []
+  if (!spec?.model || offers.some((m) => m.id === spec.model && m.moving)) return null
+  const family = offers.filter((m) => m.moving && `-${spec.model}-`.includes(`-${m.id}-`)).sort((a, b) => b.id.length - a.id.length)[0]
+  return family?.resolves && family.resolves !== spec.model ? { model: family.id, name: family.name ?? family.id, resolves: family.resolves } : null
 }
 
 export class DemoModels {
@@ -80,6 +91,9 @@ export class DemoModels {
       const natural = { runner: view.used.includes('claude') ? 'claude' as const : view.used[0], model: null, effort: null, source: 'flow' }
       r.effective = spec ? { ...r.set!, source: 'role' } : original.set ? natural : original.effective
       r.mixed = spec ? null : original.mixed
+      r.newer = newer(view, r.set)
+      // What it last ran on is said only while the role is set as it was then.
+      r.ran = !spec && !original.set ? original.ran : null
     }
     follow(view, this.base(machine ?? 'local'))
     if (patch.tools) {
@@ -89,5 +103,22 @@ export class DemoModels {
     }
     this.views.set(machine ?? 'local', view)
     return structuredClone(view)
+  }
+
+  check(machine: string | null, runner: ToolId, model: string): ModelCheck {
+    const view = this.get(machine)
+    const tool = view.tools.find((t) => t.id === runner)!
+    const hit = tool.offers?.find((m) => m.id === model || m.resolves === model)
+    const said = (outcome: ModelCheck['outcome'], says: string, runs_as: string | null = null): ModelCheck => ({ runner, model, outcome, says, runs_as })
+    if (hit?.id === model && hit.moving && hit.resolves) return said('accepted', `${tool.title} accepted ${model}: today it runs as ${hit.resolves}.`, hit.resolves)
+    if (!hit && /typo/.test(model)) return said('unknown', `${tool.title} doesn't offer a model named ${model} to this account. Check the spelling, or pick one it offers.`)
+    if (!hit && /-lab$/.test(model)) return said('unavailable', `${tool.title} knows ${model}, but it isn't available on your plan.`)
+    if (!hit) {
+      // Accepted: offered from then on, as the engine remembers what a tool accepted.
+      tool.models.push(model)
+      tool.offers = [...(tool.offers ?? []), { id: model, name: null, resolves: null, moving: false }]
+      this.views.set(machine ?? 'local', view)
+    }
+    return said('accepted', `${tool.title} accepted ${model}.`)
   }
 }

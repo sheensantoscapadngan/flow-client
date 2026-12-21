@@ -5036,14 +5036,43 @@ table (`lib/flowrunners.py` ROLES) that both the engine and the app read:
 | Role | Covers (label prefixes; the longest prefix wins) | Recommended (Use recommended) |
 |---|---|---|
 | Default | chat, and anything not listed | the primary tool, its own default model |
-| Building | plan, implement, autofix, finish (planning *is* building) | Claude `claude-opus-5-5`, high |
-| Testing | test (the test pass), before-* (the Before pass on the old app), replay-setup (the quick agent that sets a test up for a replay, section 41) | Claude `claude-opus-5-5`, medium |
-| Plan review | plan-review | Claude `claude-fable-5-2` |
-| Code review | gate, review-*, confirm-findings, merge-check, doc-check, triage-brief | a second tool (not the one Building uses); Claude `claude-opus-5-5` |
-| Write-ups | doc-*, followup-*, writing-*, comment-drafts/revise, check-decision-draft/scenario | Claude `claude-sonnet-5-5` |
+| Building | plan, implement, autofix, finish (planning *is* building) | Claude `opus`, high |
+| Testing | test (the test pass), before-* (the Before pass on the old app), replay-setup (the quick agent that sets a test up for a replay, section 41) | Claude `opus`, medium |
+| Plan review | plan-review | Claude `fable` |
+| Code review | gate, review-*, confirm-findings, merge-check, doc-check, triage-brief | a second tool (not the one Building uses); Claude `opus` |
+| Write-ups | doc-*, followup-*, writing-*, comment-drafts/revise, check-decision-draft/scenario | Claude `sonnet` |
 
-Only those four Claude ids are written down anywhere; every other model is the CLI's own default unless the person
-types one. The PR draft is written inside Building's final check (`finish`), so it is Building's, not Write-ups'; the
+**Flow follows the tool** (`lib/flowmodels.py`). Flow names a family, never a version: the recommendations and the
+stages' defaults (`claude_models`) use Claude Code's own moving names (`opus`, `sonnet`, `fable`: "an alias for the
+latest model", its `--model` help), and for Codex and Gemini the CLI's own default. A newer model is used the day
+the tool has it, with no Flow release. What follows from that:
+
+- **The choices come from the tool.** Each adapter is asked what it offers (`ask_models`): Claude Code through the
+  Agent SDK's `initialize` request (what `supportedModels()` reads: each `--model` value with its name and the exact
+  model a moving name stands for today; no model is called), Codex through `codex debug models` (its catalog, the
+  hidden ones kept hidden, a retiring one with the model Codex says replaces it). Gemini CLI has no way to list. The
+  answers are kept in the state folder (`models.json`) and asked again behind the page once six hours old
+  (`flow models refresh`), so the Models page never waits for a tool. A tool that can't be asked uses its adapter's
+  `fallback_models` (Claude's and Gemini's moving names; a short Codex list), the only lists Flow holds, plus the
+  models Flow has seen it accept.
+- **Any model the tool accepts can be chosen.** A typed id is checked first (`flow models check`, POST
+  /api/machine/models/check): accepted at once when the tool lists it, else one small real run (one word asked, no
+  tools), since no CLI can be asked about one model without running it. The row says the answer in plain words:
+  accepted (with the exact model a moving name runs as), not offered to this account, not available on your plan
+  (the tool lists it, hidden, yet refuses it), or that the check itself got no answer (Try again). Only an accepted
+  model is saved. A Flow from before the check saves as it always did.
+- **What ran is read from the run.** Claude Code's `init` event and each reply name the exact model (Gemini's `init`
+  too); Codex's events name none, so its rows say nothing. Each role's last run is kept and its row says "Last ran on
+  …" while the role is still set as it was then.
+- **A refused model never strands work.** A run whose tool refuses the role's model (Claude Code's structured
+  `model_not_found`; another tool's error line, read as `lib/flowfailure.py` reads one) stops the card with the
+  reason naming the tool, the model and the role, and one button: Switch <role> to the family's current model (the
+  tool's replacement for it, else its moving name, else the tool's own default) and try again. The stop goes once the
+  role is set to anything else. A chat turn says the same and points at Settings.
+- **Nothing changes by itself.** A machine whose settings hold an exact id keeps it. Its row says once, quietly, when
+  the tool now has another model for that family ("Claude Code now offers …"), with Switch to it.
+
+The PR draft is written inside Building's final check (`finish`), so it is Building's, not Write-ups'; the
 final check's retest is Building's too.
 
 **Testing** was split from Building (and replay setup from Write-ups) in 0.5.3, so the test pass's model and effort
@@ -5063,12 +5092,12 @@ wholeModels): an older Flow refuses a role it doesn't know, and runs its tests a
 {
   "agent_tools": ["claude", "codex"],
   "agents": {
-    "default": {"runner": "claude", "model": "claude-opus-5-5", "effort": "high"},
+    "default": {"runner": "claude", "model": "opus", "effort": "high"},
     "build": {"runner": "codex"},
-    "testing": {"runner": "claude", "model": "claude-opus-5-5", "effort": "medium"},
-    "plan_review": {"runner": "claude", "model": "claude-fable-5-2"},
+    "testing": {"runner": "claude", "model": "opus", "effort": "medium"},
+    "plan_review": {"runner": "claude", "model": "fable"},
     "code_review": {"runner": "gemini", "model": "gemini-2.5-pro"},
-    "writeups": {"runner": "claude", "model": "claude-sonnet-5-5"},
+    "writeups": {"runner": "claude", "model": "sonnet"},
     "stages": {"review-writing": {"runner": "claude"}}
   },
   "gemini_model": "optional default for Gemini"
@@ -5131,12 +5160,14 @@ live run. Gemini: no guard and no sandbox (edits run with `--approval-mode yolo`
 effort setting, no Terminal session; `--resume`, the MCP settings file (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`) and its
 stream-json events were checked only against the stand-in.
 
-Code: `lib/flowrunners.py` (roles, resolution, adapters, the Models view), `bin/flow` (`start_agent`, `choose_runner`,
-`note_fallback`, `flow models`), `lib/flowops.py` (`check_agents_chosen`, tools in use), `lib/flowsignin.py` (Gemini),
+Code: `lib/flowrunners.py` (roles, resolution, adapters, the Models view), `lib/flowmodels.py` (what the tools offer,
+the check, what ran, a refused model), `bin/flow` (`start_agent`, `choose_runner`, `note_fallback`, `note_models`,
+`model_stop_view`, `flow models`), `lib/flowops.py` (`check_agents_chosen`, tools in use), `lib/flowsignin.py` (Gemini),
 `lib/flowinbox.py` (the glance), `lib/flowapi.py`; app `shared/models.ts`, `components/Models.tsx`, `shared/setup.ts`
 (`agents`, `gemini` steps), `views/Setup.tsx` (AgentsStep), `main/setup.ts`/`setup-remote.ts` (`flow models set`),
 `shared/signins.ts`. Demo: `main/fixtures-models.ts` from `fixtures/models.json`
-(the engine's own answer). Tests: `tests/runners_test.py`, `tests/run.py agents_test`, `app/tests/unit/models.test.ts`,
+(the engine's own answer). Tests: `tests/runners_test.py`, `tests/models_test.py`, `tests/run.py agents_test` and
+`model_stop_test`, `app/tests/unit/models.test.ts`,
 `setup.test.ts`, `app/tests/e2e/settings.spec.mts` (docs/ux/models-*.png), `setup.spec.mts` (the AI tools step).
 
 ## 34. Settings, and review lanes

@@ -34,7 +34,7 @@ CAUSES = [
     ], "says": "{tool} has reached its usage limit. Try again once it resets."},
     {"code": "model", "patterns": [
         r"model\b.{0,80}\b(?:not found|does not exist|is not available|isn't available|not supported|is not supported)",
-        r"(?:invalid|unknown|unsupported) model\b", r"model_not_found",
+        r"(?:invalid|unknown|unsupported) model\b", r"model_not_found", r"\bmodels/\S+ is not found",
     ], "says": "{tool} can't use the model Flow asked for. Choose another one in Settings, under Models, then try "
                "again."},
     {"code": "overloaded", "patterns": [r"overloaded_error", r"\b529\b.{0,40}overloaded", r"^\W*overloaded\W*$"],

@@ -3,7 +3,7 @@
 import type { MarkSet, MeaningAnswer, MeaningAsk, ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
 import type { TestingSettings } from '../shared/unblock'
-import type { ModelsPatch, ModelsView } from '../shared/models'
+import type { ModelCheck, ModelsPatch, ModelsView, ToolId } from '../shared/models'
 import type {
   ActionName,
   ActionOptions,
@@ -113,6 +113,9 @@ export interface DataSource {
    */
   models?(machine: string | null): Promise<ModelsView>
   setModels?(machine: string | null, patch: ModelsPatch): Promise<ModelsView>
+  /** Whether a tool accepts a model there (POST /api/machine/models/check, `flow models check`): at once for one the
+   * tool lists, else one small real run. null from a Flow too old to check. */
+  checkModel?(machine: string | null, runner: ToolId, model: string): Promise<ModelCheck | null>
   /**
    * Which reviews run on a change (`flow lanes --json` there, GET /api/machine/lanes; design.md section 34), for every
    * repository and the ones named in `repos`, and one change to it. `machine` as for models.

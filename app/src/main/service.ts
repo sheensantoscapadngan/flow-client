@@ -3,7 +3,7 @@
 import { toMarkSet, toMeaningAnswer, type MeaningAsk, type ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
 import type { TestingSettings } from '../shared/unblock'
-import type { ModelsPatch, ModelsView } from '../shared/models'
+import type { ModelCheck, ModelsPatch, ModelsView, ToolId } from '../shared/models'
 import { runs, settleStops, summarize } from '../shared/logic'
 import { apiError, FLOW_BUSY } from '../shared/errors'
 import { onCard, type IntentAnswer, type IntentBody } from '../shared/intent'
@@ -442,6 +442,15 @@ export class ServiceSource implements DataSource {
 
   async setModels(_machine: string | null, patch: ModelsPatch) {
     return this.json<ModelsView>('/api/machine/models', { method: 'POST', body: JSON.stringify(patch) })
+  }
+
+  async checkModel(_machine: string | null, runner: ToolId, model: string) {
+    const r = await this.request('/api/machine/models/check', { method: 'POST', body: JSON.stringify({ runner, model }) })
+    // A Flow from before the check has no such route: nothing to ask, and the choice is saved as it always was.
+    const body = await r.text()
+    if (r.status === 404) return null
+    if (!r.ok) throw new Error(apiError(r.status, body))
+    return JSON.parse(body) as ModelCheck
   }
 
   async lanes(_machine: string | null, repos: string[]) {

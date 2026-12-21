@@ -464,6 +464,10 @@ export function mergedSource(homes: Homes, local: DataSource, opts: MergedOption
       if (!s.setModels) throw new Error(`${machine ?? 'This Mac'}'s Flow cannot choose models yet. Update Flow there.`)
       return s.setModels(machine, patch)
     },
+    checkModel: async (machine, runner, model) => {
+      const s = machine && homes.machines().includes(machine) ? homes.home(machine) : local
+      return s.checkModel ? s.checkModel(machine, runner, model) : null
+    },
     lanes: async (machine, repos) => {
       await fresh()
       const s = machine && homes.machines().includes(machine) ? homes.home(machine) : local

@@ -54,7 +54,8 @@ import { HowBuilt, useHowBuilt } from '../components/behaviour/HowBuilt'
 import { useCardFind } from '../components/FindBar'
 import { behaviourModel, changeChoices } from '../../../shared/behaviour'
 import { RecordDecision } from '../components/record/RecordDecision'
-import { MachineLabel } from '../components/Machines'
+import { MachineLabel, runsOn } from '../components/Machines'
+import { switchModel } from '../components/Models'
 import { openStackSetup, useStackSetupUnderway } from '../components/StackSetup'
 import { ChevronRight } from 'lucide-react'
 import { InlineAsk } from '../components/InlineAsk'
@@ -333,6 +334,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const goFindings = () => (focusEntity(name, firstOpen(findings)), setTab('decisions'))
   const onAct = (a: ReviewAct) => {
     if (a.kind === 'details') return setFailLog(!failLog)
+    if (a.kind === 'model') return void switchModel(runsOn(name), a, toast).then((ok) => ok && a.then && act(a.then as ActionName))
     if (a.kind === 'tab' && a.tab === 'decisions') return goFindings()
     if (a.kind === 'stop') return setConfirmStop(true)
     if (a.kind === 'merge') return setEnding('merge')

@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { changed, MIX, patchFor, preChecked, roleRow, specWords, toolLine, toolOptions, wholeModels, type ModelsView } from '@shared/models'
+import { nextView } from '@shared/stages'
+import type { TaskStatus } from '@shared/types'
+import { changed, checkLine, MIX, offerNote, patchFor, preChecked, refusedModelStop, roleRow, specWords, toolLine, toolOptions, wholeModels, type ModelsView } from '@shared/models'
 
-// The engine's own answer (lib/flowrunners.py view()) for a Mac with Claude Code and Codex set up, Gemini not installed.
+// The engine's own answer (lib/flowmodels.py view()) for a Mac with Claude Code and Codex set up, Gemini not installed.
 const engine = (): ModelsView => JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'models.json'), 'utf8'))
 const role = (v: ModelsView, id: string) => v.roles.find((r) => r.id === id)!
 const row = (v: ModelsView, id: string) => roleRow(role(v, id), v)
@@ -37,12 +39,14 @@ describe('the Models section (design.md section 33)', () => {
     const v = engine()
     expect(row(v, 'default').recommend).toBeNull()
     const build = row(v, 'build')
-    expect(build.recommend).toMatchObject({ words: 'Claude Code · claude-opus-5-5 · high', spec: { runner: 'claude', model: 'claude-opus-5-5', effort: 'high' } })
+    // Recommendations name a family by the tool's own moving name, never a version.
+    expect(build.recommend).toMatchObject({ words: 'Claude Code · opus · high', spec: { runner: 'claude', model: 'opus', effort: 'high' } })
     expect(build.recommend!.tip).toMatch(/strongest model/)
-    expect(row(v, 'plan_review').recommend!.words).toBe('Claude Code · claude-fable-5-2')
-    expect(row(v, 'writeups').recommend!.words).toBe('Claude Code · claude-sonnet-5-5')
+    // Plan review already runs on the recommended moving name: nothing to recommend.
+    expect(row(v, 'plan_review').recommend).toBeNull()
+    expect(row(v, 'writeups').recommend!.words).toBe('Claude Code · sonnet')
     expect(row(v, 'code_review').recommend!.spec.runner).toBe('codex')
-    role(v, 'build').set = { runner: 'claude', model: 'claude-opus-5-5', effort: 'high' }
+    role(v, 'build').set = { runner: 'claude', model: 'opus', effort: 'high' }
     expect(row(v, 'build').recommend).toBeNull()
   })
   it('offers only the tools set up on the machine, and says where the others are missing', () => {
@@ -68,7 +72,9 @@ describe('the Models section (design.md section 33)', () => {
     expect(changed(r, 'effort', '', v)).toEqual({ runner: 'codex', model: 'gpt-5.5', effort: null })
     expect(changed(r, 'tool', MIX, v)).toBeNull()
     role(v, 'build').set = { runner: 'claude', model: null, effort: null }
-    expect(row(v, 'build').suggestions).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'])
+    // The choices are what the tool itself offers: its moving names first, each with what it stands for today.
+    expect(row(v, 'build').suggestions).toEqual(['opus', 'sonnet', 'haiku', 'fable', 'claude-opus-5', 'claude-sonnet-5'])
+    expect(row(v, 'build').notes).toMatchObject({ opus: 'follows the newest · now claude-opus-5-5', 'claude-opus-5': 'Opus 5' })
     role(v, 'build').set = { runner: 'gemini', model: null, effort: null }
     expect(row(v, 'build').efforts).toEqual([])
   })
@@ -101,9 +107,9 @@ describe('the Models section (design.md section 33)', () => {
     role(v, 'testing').effective = { runner: 'claude', model: null, effort: null, source: 'follows' }
     const t = row(v, 'testing')
     expect(t).toMatchObject({ tool: 'claude', model: '', effort: '', chosen: null })
-    expect(t.recommend).toMatchObject({ words: 'Claude Code · claude-opus-5-5 · medium', spec: { runner: 'claude', model: 'claude-opus-5-5', effort: 'medium' } })
+    expect(t.recommend).toMatchObject({ words: 'Claude Code · opus · medium', spec: { runner: 'claude', model: 'opus', effort: 'medium' } })
     expect(t.recommend!.tip).toMatch(/medium effort is enough and costs less; put it back to high if its verdicts look wrong/)
-    expect(patchFor(v, 'testing', t.recommend!.spec)).toEqual({ roles: { testing: { runner: 'claude', model: 'claude-opus-5-5', effort: 'medium' } } })
+    expect(patchFor(v, 'testing', t.recommend!.spec)).toEqual({ roles: { testing: { runner: 'claude', model: 'opus', effort: 'medium' } } })
   })
   it('gives another machine every role it has: an older Flow gets no Testing, which it would refuse', () => {
     const v = engine()
@@ -112,6 +118,62 @@ describe('the Models section (design.md section 33)', () => {
     expect(Object.keys(wholeModels(v, 26).roles!)).toContain('testing')
     expect(Object.keys(wholeModels(v, 25).roles!)).toEqual(['default', 'build', 'plan_review', 'code_review', 'writeups'])
     expect(wholeModels(v, null).roles!.testing).toEqual({ runner: 'claude', model: 'claude-opus-5-5', effort: 'medium' })
+  })
+  it('says the exact model a role last ran on, unless its field already says it', () => {
+    const v = engine()
+    // Plan review runs on the moving name; its last run reported the exact model.
+    expect(row(v, 'plan_review')).toMatchObject({ model: 'fable', ran: 'Last ran on claude-fable-5-2' })
+    expect(row(v, 'build').ran).toBeNull()
+    role(v, 'build').set = { runner: 'claude', model: 'claude-opus-5', effort: null }
+    role(v, 'build').ran = { runner: 'claude', asked: 'claude-opus-5', model: 'claude-opus-5' }
+    expect(row(v, 'build').ran).toBeNull()
+    // An engine from before this says nothing.
+    delete role(v, 'plan_review').ran
+    expect(row(v, 'plan_review').ran).toBeNull()
+  })
+  it('a role set to an exact model says once when the tool has another for that family, with what Switch sets', () => {
+    const v = engine()
+    expect(v.roles.every((r) => roleRow(r, v).newer === null)).toBe(true)
+    role(v, 'build').set = { runner: 'claude', model: 'claude-opus-5', effort: 'high' }
+    role(v, 'build').newer = { model: 'opus', name: 'Opus 5.5', resolves: 'claude-opus-5-5' }
+    expect(row(v, 'build').newer).toEqual({ says: 'Claude Code now offers Opus 5.5.', spec: { runner: 'claude', model: 'opus', effort: 'high' } })
+    // Nothing changes by itself: the row still shows the model the person chose.
+    expect(row(v, 'build')).toMatchObject({ model: 'claude-opus-5', chosen: 'claude' })
+  })
+  it("a typed model's check: accepted is saved quietly, anything else says why and is not saved", () => {
+    const said = (outcome: 'accepted' | 'unknown' | 'unavailable' | 'unchecked', says: string) => checkLine({ runner: 'claude', model: 'm', outcome, says })
+    expect(said('accepted', 'Claude Code accepted opus: today it runs as claude-opus-5-5.')).toEqual({
+      text: 'Claude Code accepted opus: today it runs as claude-opus-5-5.', tone: 'muted', saved: true, again: false })
+    expect(said('unknown', "Claude Code doesn't offer a model named m to this account.")).toEqual({
+      text: "Claude Code doesn't offer a model named m to this account. Not saved.", tone: 'needs', saved: false, again: false })
+    expect(said('unavailable', "Codex knows m, but it isn't available on your plan.")).toMatchObject({ saved: false, again: false })
+    // A check that never got an answer is no verdict: it can be tried again.
+    expect(said('unchecked', "Flow couldn't check m with Claude Code: it isn't signed in.")).toMatchObject({ saved: false, again: true, tone: 'needs' })
+  })
+  it('notes beside a model: what a moving name stands for, else the tool\'s own name', () => {
+    expect(offerNote({ id: 'pro', moving: true })).toBe('follows the newest')
+    expect(offerNote({ id: 'gpt-5.5', name: 'GPT-5.5' })).toBe('GPT-5.5')
+    expect(offerNote({ id: 'm-1', name: 'm-1' })).toBe('')
+  })
+  it('a run stopped on a refused model names the tool, the model and the role, and switches in one click', () => {
+    const m = { role: 'build', label: 'Building', tool: 'claude' as const, model: 'claude-opus-4', to: 'Opus 5.5', switch: { runner: 'claude' as const, model: 'opus', effort: 'high' } }
+    expect(refusedModelStop(m, 'Building', 'run')).toEqual({
+      says: 'Building stopped: Claude Code no longer accepts claude-opus-4, the model Building is set to.',
+      act: { kind: 'model', label: 'Switch Building to Opus 5.5 and try again', doing: 'Switching Building to Opus 5.5…', role: 'build', spec: m.switch, then: 'run' } })
+    expect(refusedModelStop({ ...m, to: "Codex's own default" }, 'The review', null).act.label).toBe("Switch Building to Codex's own default")
+  })
+  it("a card stopped on a refused model says so in its panel: Switch first, Try again beside it", () => {
+    const base: TaskStatus = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'status', '6-ready-to-test.json'), 'utf8'))
+    const model = { role: 'build', label: 'Building', tool: 'claude' as const, model: 'claude-opus-4', to: 'Opus 5.5', switch: { runner: 'claude' as const, model: 'opus', effort: null } }
+    const stopped = { command: 'run', why: 'failed' as const, error: 'Claude Code no longer accepts claude-opus-4, the model Building is set to', action: 'run', model }
+    const v = nextView({ ...base, next: { action: 'run', why: '', state: 'stopped', stopped } })
+    expect(v.state).toBe('stopped')
+    expect(v.says).toMatch(/ stopped: Claude Code no longer accepts claude-opus-4, the model Building is set to\.$/)
+    expect(v.primary).toMatchObject({ kind: 'model', label: 'Switch Building to Opus 5.5 and try again', role: 'build', spec: model.switch, then: 'run' })
+    expect(v.secondary).toEqual({ kind: 'action', label: 'Try again', action: 'run' })
+    // An engine from before this sends no `model`: the stop reads as it always did.
+    const old = nextView({ ...base, next: { action: 'run', why: '', state: 'stopped', stopped: { ...stopped, model: undefined } } })
+    expect(old.primary).toEqual({ kind: 'action', label: 'Try again', action: 'run' })
   })
   it('words a setting as a person reads it', () => {
     expect(specWords({ runner: 'codex', model: null, effort: 'high' }, engine())).toBe('Codex · its default model · high')

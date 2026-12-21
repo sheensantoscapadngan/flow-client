@@ -564,7 +564,7 @@ export interface TaskStatus {
   /** The card's extra chats, open and closed (shared/chats.ts toCardChats reads them); absent from an older flow. */
   chats?: unknown
   /** The engine's next step; `state` and `stopped` feed the Next panel (shared/stages.ts EngineNext). */
-  next?: { action: string; why: string; state?: string; stopped?: { command: string; why: 'interrupted' | 'failed' | 'signin_expired'; tool?: 'claude' | 'codex' | null; error: string | null; action: string | null
+  next?: { action: string; why: string; state?: string; stopped?: { command: string; why: 'interrupted' | 'failed' | 'signin_expired'; tool?: 'claude' | 'codex' | null; error: string | null; action: string | null; model?: import('./models').RefusedModel | null
     /** A sign-in stop said once (bin/flow stopped_view): the card it stopped first, on every other card it stopped. */
     first?: { name: string; title: string } | null
     /** On that first card: how many more cards the same ended sign-in stopped. */
