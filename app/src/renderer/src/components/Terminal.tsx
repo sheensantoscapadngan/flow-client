@@ -6,7 +6,6 @@
 // panel at the foot of the window (Ctrl+` anywhere else), opened in the home folder or a repository Flow knows.
 import '@xterm/xterm/css/xterm.css'
 import { FitAddon } from '@xterm/addon-fit'
-import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal as XTerm, type ITheme } from '@xterm/xterm'
 import { ChevronDown, FolderGit2, House, Loader2, Plus, RotateCw, SquareTerminal } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
@@ -21,6 +20,7 @@ import { cn } from '../ui/cn'
 import { Confirm } from '../ui/confirm'
 import { useMenu } from '../ui/menu'
 import { TabStrip, type StripTab } from './PaneTabs'
+import { useTermLinks } from './TermLinks'
 
 // ------------------------------------------------------------------------------------------------ what the main process has
 
@@ -201,6 +201,9 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
   const box = useRef<HTMLDivElement>(null)
   const xterm = useRef<{ term: XTerm; fit: () => void } | null>(null)
   const info = useTerminal(id)
+  // Its links go by the card it belongs to (the terminals outside any card have none), known from its first state.
+  const pane = info?.pane ?? null
+  const { attach: linkUp, note: linkNote } = useTermLinks(pane === null || pane === HOME_PANE ? null : pane)
   const shown = useRef(visible)
   shown.current = visible
   // Attached: its size is the shell's to know from then on.
@@ -217,10 +220,7 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
     })
     const fitter = new FitAddon()
     term.loadAddon(fitter)
-    // Links open in the person's browser, with ⌘ (Ctrl on Linux) held, so a click in the terminal still selects.
-    term.loadAddon(new WebLinksAddon((e, uri) => {
-      if (OS === 'mac' ? e.metaKey : e.ctrlKey) void flow().app.external(uri)
-    }))
+    linkUp(term)
     const fit = () => {
       if (!alive || !shown.current || !el.clientWidth || !el.clientHeight) return
       try {
@@ -303,7 +303,7 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
       xterm.current = null
       term.dispose()
     }
-  }, [id])
+  }, [id, linkUp])
 
   // Shown again: fitted to the box as it is now, and the keyboard.
   useEffect(() => {
@@ -338,6 +338,7 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
           </Button>
         </div>
       )}
+      {linkNote}
     </div>
   )
 }

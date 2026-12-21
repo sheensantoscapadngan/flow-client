@@ -2,6 +2,9 @@
 // Electron and React so it is unit-tested. The terminals themselves live in the main process (main/terminals.ts), one
 // lib/flowpty.py each; the window only shows them (components/Terminal.tsx).
 
+import { linkTarget } from './browser'
+import { toCardRepos } from './multi'
+
 /** Where a terminal opens. The window names a card (the main process finds its folder and machine), the home folder,
  * or one of the repositories the app knows; never a folder or a command line of its own. */
 export type TermWhere = { kind: 'card'; card: string } | { kind: 'home' } | { kind: 'repo'; repo: string }
@@ -92,6 +95,79 @@ export function keepOpened(known: Map<string, TermInfo>, opened: TermInfo): { in
 export function toTermInfos(v: unknown): TermInfo[] {
   if (!Array.isArray(v)) return []
   return v.filter((t): t is TermInfo => Boolean(t) && typeof t === 'object' && typeof (t as TermInfo).id === 'string' && typeof (t as TermInfo).pane === 'string')
+}
+
+// ------------------------------------------------------------------------------------------------ links
+
+/** What a click on a link in a terminal does: the page opens in the card's browser pane or in the person's browser, or
+ * nothing opens and `why` says so. */
+export type TermLink = { to: 'pane' | 'browser'; url: string } | { to: 'none'; why: string }
+
+/** Where a link was clicked. */
+export interface TermLinkAt {
+  /** In a card's terminal (its browser pane is beside it); false in the terminals outside any card. */
+  card: boolean
+  /** The card's own repositories' pages (ownPages). */
+  own: string[]
+  /** With ⌘ held (Ctrl on Linux). */
+  mod: boolean
+}
+
+/** A repository's page as an address under it names it: `https://example.com/acme/shop`. */
+function repoPage(url: string): string | null {
+  try {
+    const u = new URL(url)
+    const [owner, name] = u.pathname.split('/').filter(Boolean)
+    return owner && name ? `${u.origin}/${owner}/${name}`.toLowerCase() : null
+  } catch {
+    return null
+  }
+}
+
+/** The pages of a card's own repositories, from its status: each pull request's repository, and each repository it
+ * names on GitHub. A link under one of them is the card's own PR or repository. */
+export function ownPages(card: { pr?: { url?: string | null } | null; repos?: unknown } | null | undefined): string[] {
+  if (!card) return []
+  const repos = toCardRepos(card.repos)
+  const pages = [card.pr?.url, ...repos.map((r) => r.prInfo?.url ?? r.pr?.url), ...repos.map((r) => r.github && `https://github.com/${r.github}`)]
+  return [...new Set(pages.map((p) => (p ? repoPage(p) : null)).filter((p): p is string => p !== null))]
+}
+
+/** Why a link that is not a web page stays closed, in the app's words. */
+function notWeb(url: string): string {
+  let scheme = ''
+  try {
+    scheme = new URL(url).protocol.slice(0, 24)
+  } catch {
+    // not an address at all
+  }
+  const only = 'Flow opens only web links (http and https) from a terminal'
+  return scheme ? `${only}, not “${scheme}” links.` : `${only}, and this isn’t one.`
+}
+
+/**
+ * Where a link in a terminal goes, marked (OSC 8) or plain text alike. What may open at all is the app's one rule for
+ * links (linkTarget, read as for someone else's code: a terminal shows what any program printed): a web page opens,
+ * anything else does not and says why. A web page opens in the card's browser pane, beside the terminal, as a link in
+ * a chat does; in the person's browser when it is the card's own PR or repository (their sign-in is there), when ⌘ is
+ * held, and in the terminals outside any card, which have no pane.
+ */
+export function termLink(url: string, at: TermLinkAt): TermLink {
+  if (linkTarget(url, 'review') !== 'pane') return { to: 'none', why: notWeb(url) }
+  const page = repoPage(url)
+  if (!at.card || at.mod || (page !== null && at.own.includes(page))) return { to: 'browser', url }
+  return { to: 'pane', url }
+}
+
+/** What the pointer over a link is told a click does; `modClick` is "⌘-click" as this computer writes it. */
+export function linkHint(link: TermLink, modClick: string): string {
+  if (link.to === 'none') return link.why
+  return link.to === 'pane' ? `Opens beside the card. ${modClick} to open it in your browser.` : 'Opens in your browser.'
+}
+
+/** What a click on a link that does not open says, where it was clicked. */
+export function refusedLine(why: string): string {
+  return `Not opened. ${why}`
 }
 
 // ------------------------------------------------------------------------------------------------ the look

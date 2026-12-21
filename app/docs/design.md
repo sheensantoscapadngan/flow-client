@@ -5490,8 +5490,24 @@ program is running there is not known, so closing a remote terminal never asks.
 **The keyboard.** While a terminal has focus the keys are its own: the app's letter shortcuts (J, K, A), Esc and, on
 Linux, Ctrl with a letter (Ctrl+K, Ctrl+N, Ctrl+T, Ctrl+B are the shell's) never reach the page. Ctrl+` stays the
 panels', ⌘ shortcuts stay the app's on a Mac, and Ctrl with a digit or a comma on Linux. Copy and paste are ⌘C and ⌘V
-on a Mac, Ctrl+Shift+C and Ctrl+Shift+V on Linux. A link opens in your browser with ⌘ (Ctrl) held, so a plain click
-still selects.
+on a Mac, Ctrl+Shift+C and Ctrl+Shift+V on Linux.
+
+**Links.** A link in a terminal opens with a click, at once: there is no question from the system and no window of its
+own (2026-12-21: a link the program had marked asked "this link could be dangerous" in a native dialog and then opened
+nothing, and a plain address needed ⌘ held). A link the program marked (OSC 8, as many command-line tools print them)
+and a web address in plain text go through one handler, so they behave the same. Where a click goes is one rule
+(`termLink`, over the app's rule for every link, `linkTarget`):
+
+- a web page (http, https) opens in the card's browser pane, beside the terminal, as a link in a chat does;
+- the card's own PR or repository opens in your browser, where you are signed in to it; so does any web page with
+  ⌘ (Ctrl) held, and any in the terminals outside a card, which have no pane;
+- anything else (a file, mail, another app's scheme) is not opened, and says so in a line where it was clicked:
+  "Not opened. Flow opens only web links (http and https) from a terminal, not “file:” links."
+
+Since nothing asks before a link opens, the pointer over a link is told first: its address (a marked link's words can
+hide it) and where a click takes it ("Opens beside the card. ⌘-click to open it in your browser."). A drag that
+selects some of a link's text is a selection, not a click. The recording of a command-line test (`CastPlayer`) is
+an xterm too and takes its links from the same handler; no xterm is made without it (guarded by a test).
 
 **Look.** xterm.js with the app's mono font (Geist Mono), the page's background and text from the CSS tokens, and an
 ANSI palette for each of light and dark (darker in light, so yellow and cyan read on white); it follows the window's
@@ -5518,11 +5534,12 @@ Try it's own pane for a CLI (section 26), the terminal that runs the software, s
 not one of the person's terminals, and opens in the browser pane's place.
 
 Code: `lib/flowpty.py`, `app/src/main/terminals.ts`, `app/src/shared/terminal.ts`, `app/src/renderer/src/components/
-Terminal.tsx` (the view, the panel, which panels show, the header's TerminalButton), App.tsx (where the panels dock,
-Ctrl+`, ⌘K), `ssh.ts` (`ttyCommand`). Tests:
+Terminal.tsx` (the view, the panel, which panels show, the header's TerminalButton), `TermLinks.tsx` (every xterm's
+links), App.tsx (where the panels dock, Ctrl+`, ⌘K), `ssh.ts` (`ttyCommand`). Tests:
 `tests/pty_test.py`, `app/tests/unit/terminals.test.ts` (with the real helper, and a card on another machine through
 the stand-in ssh), `app/tests/e2e/terminal.spec.mts` (docs/ux/terminal-*.png, and card-terminal-*.png: the browser pane and a terminal
-together).
+together), `app/tests/unit/term-links.test.ts` and `app/tests/e2e/terminal-links.spec.mts` (links, clicked in a real
+shell's output).
 
 ## 40. Replay a test: the recording (0.4.2, step 1 of 4)
 

@@ -12,6 +12,7 @@ import { fileUrl } from '../../../api'
 import { Button } from '../../../ui/button'
 import { cn } from '../../../ui/cn'
 import { monoFont, themeNow } from '../../Terminal'
+import { useTermLinks } from '../../TermLinks'
 
 // Each recording is fetched and read once, however many frames show it (a tile and the pane), until a retest writes it
 // again (`seen`, when its check was seen). One that could not be read is not kept: the next frame to show it, or the
@@ -60,8 +61,10 @@ interface Run { run: number; playing: boolean }
 
 /** One terminal: the last screen at once, then, once played, the recording from the start. It never takes the
  * keyboard: a recording is read-only, and the keys stay with the page (the arrows between items, Esc). */
-function Screen({ cast, size, run, onEnd }: { cast: Cast; size: 'cell' | 'full'; run: Run; onEnd: () => void }) {
+function Screen({ task, cast, size, run, onEnd }: { task: string; cast: Cast; size: 'cell' | 'full'; run: Run; onEnd: () => void }) {
   const box = useRef<HTMLDivElement>(null)
+  // A link in what the command printed goes where one in the card's terminal does.
+  const { attach: linkUp, note: linkNote } = useTermLinks(task)
   const outer = useRef<HTMLDivElement>(null)
   const term = useRef<XTerm | null>(null)
   // The terminal is open on the page (after the fonts load): until then there is nothing to play into.
@@ -83,6 +86,7 @@ function Screen({ cast, size, run, onEnd }: { cast: Cast; size: 'cell' | 'full';
     })
     // Never the keyboard's: it is a recording, nothing types into it.
     t.attachCustomKeyEventHandler(() => false)
+    linkUp(t)
     const measure = () => {
       const screen = el.querySelector<HTMLElement>('.xterm-screen')
       const room = outer.current?.clientWidth ?? 0
@@ -127,7 +131,7 @@ function Screen({ cast, size, run, onEnd }: { cast: Cast; size: 'cell' | 'full';
       term.current = null
       setOpen(false)
     }
-  }, [cast, cols, rows, size])
+  }, [cast, cols, rows, size, linkUp])
   // Where the playing has got to: the next event, and the seconds played.
   const at = useRef({ i: 0, s: 0 })
   useEffect(() => {
@@ -166,6 +170,7 @@ function Screen({ cast, size, run, onEnd }: { cast: Cast; size: 'cell' | 'full';
       <div className="px-2 py-1.5" style={fit ? { width: fit.w, transform: `scale(${fit.scale})`, transformOrigin: 'top left' } : { visibility: 'hidden' }}>
         <div ref={box} className="cast-screen" data-testid="cast-screen" data-fitted={fit ? 'true' : undefined} />
       </div>
+      {linkNote}
     </div>
   )
 }
@@ -197,7 +202,7 @@ function Side({ task, file, command, label, size, run, onEnd }: {
         </div>
         {size === 'full' && <span className="min-w-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere]" data-testid="cast-command">$ {command || cast?.command}</span>}
       </div>
-      {cast ? <Screen cast={cast} size={size} run={run} onEnd={onEnd} />
+      {cast ? <Screen task={task} cast={cast} size={size} run={run} onEnd={onEnd} />
         : <div className={cn('px-2 py-1.5 font-sans text-[12px] text-muted', size === 'cell' ? 'min-h-0 flex-1' : 'min-h-16')}>{cast === null ? 'Flow couldn’t read this recording.' : ''}</div>}
       {size === 'full' && file.cut && <div className="border-t border-border px-2 py-1 text-[12px] text-muted" data-testid="cast-cut">{CUT_WORDS[file.cut]}.</div>}
     </div>
