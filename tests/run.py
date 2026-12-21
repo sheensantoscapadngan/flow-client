@@ -17026,6 +17026,9 @@ def story_test():
     check("T3" not in d["test"]["changed_since"] and [s["id"] for s in record()["scenarios"]] == ["T1", "T2", "T3"]
           and {s["id"]: s for s in record()["scenarios"]}["T3"]["result"] == "pass",
           "it is not something to rerun, and its proof stays in the record")
+    scopes = d["owes"]["scopes"]
+    check(scopes["all"] == 2 and scopes["unseen"] == d["test"]["changed_since"] and "T3" not in scopes["failing"],
+          "what a pass can be narrowed to counts the same tests: the one that left is in none of it (%r)" % (scopes,))
     counted = d["record"]["page"]["counts"]["working"]
     check(counted == len(d["record"]["page"]["working"]),
           "the page's count is its rows: what left the change is counted nowhere (%r)" % counted)
@@ -17268,7 +17271,8 @@ def tests_alone_test():
 
     # One scenario again: its result is replaced, the other's stands, and nothing of the review moves.
     seen = len(events(e, "review-feature"))
-    e.flow("test", "--only", "T2")
+    slower = {"FAKE_T2_FIELDS": json.dumps({"steps": [{"name": "open it with no numbers", "ms": 640}]})}
+    e.flow("test", "--only", "T2", env=slower)
     d = status(e)
     check(e.n("test") == 2 and kept(e) == before and counts(e) == ran,
           "one test run again leaves every review's stage and report, the findings and the decisions on them byte for "
@@ -17279,7 +17283,12 @@ def tests_alone_test():
           and prog[0]["steps"] == ["Start the app", "Try each scenario"],
           "its progress is a run of its own, with the pass's own steps (%r)" % (prog and prog[0].get("steps")))
     check(e.n("doc-feel") == feel + 1, "and the walkthrough's part written from the results is written from the new ones")
-    ran_at, feel = {i: x["ran_at"] for i, x in rows(d).items()}, e.n("doc-feel")
+    feel = e.n("doc-feel")
+    e.flow("test", "--only", "T2", env=slower)
+    d = status(e)
+    check(e.n("test") == 3 and e.n("doc-feel") == feel and kept(e) == before,
+          "a pass that saw just what the card's record already had leaves that part as written")
+    ran_at = {i: x["ran_at"] for i, x in rows(d).items()}
 
     # Every scenario again: results replaced, the walkthrough's part written from them rewritten, nothing else.
     time.sleep(1.1)
@@ -17287,7 +17296,7 @@ def tests_alone_test():
     d = status(e)
     got = rows(d)
     walk = json.load(open(task + "/walkthrough.json"))
-    check(e.n("test") == 3 and got["T2"]["result"] == "fail" and got["T1"]["result"] == "pass"
+    check(e.n("test") == 4 and got["T2"]["result"] == "fail" and got["T1"]["result"] == "pass"
           and all(got[i]["ran_at"] != ran_at[i] and got[i]["fresh"] for i in got),
           "the whole pass again replaces each scenario's result (%r)" % [(i, x["result"]) for i, x in got.items()])
     check(counts(e) == ran and e.n("doc-feel") == feel + 1

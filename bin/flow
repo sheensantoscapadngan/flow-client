@@ -25968,10 +25968,12 @@ def card_owes(t, test, locks):
     A review run light, or with its end-to-end pass set aside by the person (Not needed for this review), owes none."""
     built = t.kind == "review" or (t.state["stages"].get("implement") or {}).get("status") == "done"
     reviews = [n for n in report_stages(t) if not fresh(t, n)] if built else []
-    scenarios = [sc for sc in (test or {}).get("scenarios") or [] if sc.get("id")]
+    # The card's tests as its record has them (test_view), without the ones the change no longer does (`gone`): those
+    # are off the story and in no count, so no pass is offered for them.
+    scenarios = [sc for sc in (test or {}).get("scenarios") or [] if sc.get("id") and not sc.get("gone")]
     scopes = {"all": len(scenarios),
               "failing": [sc["id"] for sc in scenarios if sc.get("result") == "fail" and not sc.get("accepted")],
-              "unseen": [sc["id"] for sc in scenarios if not sc.get("fresh")]}
+              "unseen": list((test or {}).get("changed_since") or [])}
     # Behind only because the code changed since (each finished on the code it read), never because one did not finish.
     changed = bool(reviews) and all((t.state["stages"].get(n) or {}).get("status") == "done" for n in reviews)
     return {"reviews": reviews, "reviews_changed": changed, "test": test_owed(t, locks) if built else None,

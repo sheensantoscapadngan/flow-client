@@ -102,6 +102,8 @@ A read-only snapshot computed by flow (never starts an agent), one JSON object:
   skipped reason, slot URL.
 - `owes`: what the card owes for the code as it is (section 24): `reviews`, `reviews_changed`,
   `test {why, needs, said}` or null, `scopes {all, failing, unseen}`.
+  The scopes count the tests of the card's record without the ones the change no longer does; `unseen` is
+  `test.changed_since`.
 - `discuss`: points from `discuss-notes.md`.
 - `decisions`: the merged decision list (below).
 - `pr`: url, draft title.
@@ -3226,7 +3228,8 @@ reruns any test whenever they like, on the code as it is, and is never told to w
   Behaviour, on changes and reviews: why the end-to-end pass is owed when it is (the engine's account, section 24),
   then the whole pass (**Test everything again**, or **Run every test** when none ran yet) and each narrower way
   that holds something and is narrower than the whole: **Only the N that fail** and **Only the N not seen on this
-  code** (`owes.scopes`, each `flow test --only`). An opened behaviour has Test again for just the tests that prove
+  code** (`owes.scopes`, each `flow test --only`; the second is the story's `test.changed_since`, and neither counts
+  a test the change no longer does). An opened behaviour has Test again for just the tests that prove
   it. The Try it pane shows the same row under its toolbar while a pass is owed and can start. All of them are the
   `test.again` request, so a click shows at once, and one asked while something else holds the card waits its turn,
   said in words with Cancel. With no way to run the change yet, the row offers **Set up how it runs** instead; on a
@@ -3243,7 +3246,7 @@ reruns any test whenever they like, on the code as it is, and is never told to w
 - Views: docs/ux/retest-next-*.png, docs/ux/retest-failed-*.png, docs/ux/retest-retesting-*.png,
   docs/ux/retest-queued-*.png, docs/ux/retest-running-*.png.
 
-### The story of the change (0.5.7)
+### The story of the change
 
 The Behaviour tab tells what the change does. It is not a log of what was tested, and never a list of every scenario
 and screenshot a pass made. Three rules keep it so, each in one place.
