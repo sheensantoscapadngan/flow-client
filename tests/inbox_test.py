@@ -246,6 +246,19 @@ def inbox_test():
     started = time.time()
     out = API.route("GET", "/api/reviews/inbox", {"after": [str(out["seq"])], "wait": ["1"]}, None)[1]
     check(time.time() - started >= 0.9, "with nothing new, it waits as long as asked, then answers as it is")
+    # The app asks by several requests at once and shows the newest answer: each is numbered as it is put together.
+    import threading
+    got = []
+    asks = [threading.Thread(target=lambda: got.append(inbox())) for _ in range(8)]
+    for a in asks:
+        a.start()
+    waited = API.route("GET", "/api/reviews/inbox", {"after": [str(out["seq"])], "wait": ["1"]}, None)[1]
+    for a in asks:
+        a.join()
+    revs = [g["rev"] for g in got]
+    check(len(set(revs)) == 8 and min(revs) > out["rev"] and waited["rev"] > max(revs) and waited["seq"] == out["seq"],
+          "every answer is numbered in the order it was put together, one that waited as of when it answered (%r)"
+          % (revs,))
 
     print("== your own PRs: a reviewer waiting on you")
 

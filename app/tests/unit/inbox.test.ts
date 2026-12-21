@@ -148,3 +148,34 @@ describe('words', () => {
     expect(() => inboxPath('acme/app/7')).toThrow()
   })
 })
+
+// The board's inbox is asked by three requests at once (the one that waits for a PR to arrive, the reads while a
+// review starts, Refresh): each answer is given to one store, which shows the newest by the engine's own count.
+describe('the inbox, whichever request brought it', () => {
+  const answer = (rev: number | undefined, over: Record<string, unknown> = {}) =>
+    toInbox({ signed_in: true, error: null, fix: null, errors: [], prs: [pr(over)], hidden: 0, count: 1, seq: 4, checked: '2026-12-12T10:01:00Z', ...(rev === undefined ? {} : { rev }) })
+
+  it('never goes back to an earlier answer that a slower request brought last', async () => {
+    const { inbox, INBOX } = await import('../../src/renderer/src/resources')
+    inbox.clear()
+    inbox.seed(INBOX, answer(11, { starting: true }))
+    // The read taken after the card was made answers first; the waiting request's answer from before it lands last.
+    inbox.seed(INBOX, answer(13, { card: 'review-fix-average' }))
+    inbox.seed(INBOX, answer(12, { starting: true }))
+    expect(inbox.get(INBOX).value?.prs[0]).toMatchObject({ card: 'review-fix-average', starting: false })
+    // A newer one shows, and one that says the same keeps the object shown.
+    const shown = inbox.get(INBOX).value
+    inbox.seed(INBOX, answer(14, { card: 'review-fix-average' }))
+    expect(inbox.get(INBOX).value).toBe(shown)
+    inbox.clear()
+  })
+
+  it('shows the answers of an engine that does not count them as they arrive', async () => {
+    const { inbox, INBOX } = await import('../../src/renderer/src/resources')
+    inbox.clear()
+    inbox.seed(INBOX, answer(undefined, { card: 'review-fix-average' }))
+    inbox.seed(INBOX, answer(undefined, { starting: true }))
+    expect(inbox.get(INBOX).value?.prs[0].starting).toBe(true)
+    inbox.clear()
+  })
+})

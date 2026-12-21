@@ -492,6 +492,10 @@ class Inbox:
         self.ask = ask or ask_github
         self.every = every
         self.seq = 0
+        # Which answer this is, in the order they were put together (get): the app shows the newest it was given,
+        # whichever of its requests brought it. Counts up from the clock, so it goes on across a restart.
+        self.rev = int(time.time() * 1000)
+        self.answering = threading.Lock()
         self.answer = None
         self.at = 0
         # When the PRs shown were last read well (`checked`), which a problem asking GitHub leaves where it was.
@@ -597,8 +601,16 @@ class Inbox:
             with self.lock:
                 while self.seq <= after and time.time() < deadline:
                     self.changed.wait(max(0.0, deadline - time.time()))
+        # One answer is put together at a time, each numbered as it starts (`rev`): a later number never holds an
+        # earlier state of the PRs, the cards or what is hidden.
+        with self.answering:
+            return self.answered()
+
+    def answered(self):
+        """The inbox as it is now, numbered (get)."""
         with self.lock:
             answer, seq, at = dict(self.answer), self.seq, (self.read_at if self.answer.get("stale") else self.at)
+            self.rev = rev = max(self.rev + 1, int(time.time() * 1000))
         cards = self.cards()
         hidden = self.hidden()
         prs, gone = [], 0
@@ -618,7 +630,7 @@ class Inbox:
                          repeats.get(k) and repeats[k] in m["threads"])))
                 for m in mine]
         mine = [m for m in mine if m["waiting"] or m["changes_requested"]]
-        return dict(answer, prs=prs, hidden=gone, seq=seq,
+        return dict(answer, prs=prs, hidden=gone, seq=seq, rev=rev,
                     count=sum(1 for e in prs if not e["card"] and e.get("turn") != "author"),
                     checked=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at)), mine=mine)
 

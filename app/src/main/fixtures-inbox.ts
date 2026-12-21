@@ -125,6 +125,8 @@ export class DemoInbox {
   /** The card each started PR became. */
   private started = new Map<string, string | null>()
   private seq = 1
+  /** Each answer's number, in the order they were given (the engine's `rev`). */
+  private rev = 0
   private waiters: (() => void)[] = []
   /** Each start's and each glance's progress, as the engine says it (shared/progress.ts). */
   private starts = new Map<string, DemoSteps>()
@@ -154,9 +156,9 @@ export class DemoInbox {
     if (opts.after != null && opts.wait && this.seq <= opts.after)
       await Promise.race([new Promise<void>((r) => this.waiters.push(r)), sleep(opts.wait * 1000)])
     if (this.mode === 'signed-out')
-      return toInbox({ signed_in: false, error: 'gh is not signed in to GitHub.', fix: 'gh auth login', prs: [], errors: [], count: 0, seq: this.seq })
+      return toInbox({ signed_in: false, error: 'gh is not signed in to GitHub.', fix: 'gh auth login', prs: [], errors: [], count: 0, seq: this.seq, rev: ++this.rev })
     if (this.mode === 'sso')
-      return toInbox({ signed_in: true, error: null, fix: null, errors: [SSO_ERROR], prs: [SSO_PR], count: 1, seq: this.seq, checked: ago(0) })
+      return toInbox({ signed_in: true, error: null, fix: null, errors: [SSO_ERROR], prs: [SSO_PR], count: 1, seq: this.seq, rev: ++this.rev, checked: ago(0) })
     const shown = this.mode === 'prs' || this.mode === 'reviewed'
       ? this.prs.filter((p) => !this.hidden.has(keyOf(p)) && (this.mode === 'reviewed' || !p.turn)) : []
     const prs = shown.map((p) => {
@@ -169,7 +171,7 @@ export class DemoInbox {
         underneath: this.glanced.has(k) ? Object.fromEntries(UNDERNEATH.map((a) => [a, Boolean(p.under?.[a]?.length)])) : null }
     })
     return toInbox({ signed_in: true, error: null, fix: null, errors: [], prs, hidden: this.hidden.size,
-      count: prs.filter((p) => !p.card && p.turn === 'yours').length, seq: this.seq, checked: ago(0) })
+      count: prs.filter((p) => !p.card && p.turn === 'yours').length, seq: this.seq, rev: ++this.rev, checked: ago(0) })
   }
 
   async preview(key: string): Promise<InboxPreview> {

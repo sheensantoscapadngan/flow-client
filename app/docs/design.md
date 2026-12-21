@@ -6300,6 +6300,9 @@ whatever it lists. Overlays go in the order they were laid: one whose click is i
 click's is still laid (answers come back in any order), so an earlier click's result is never laid over a later one's.
 And a value older than the one held is ignored: by the engine's own count where a value carries it (`revOf`, a push's
 `rev`), and by the order of reads where the person's own action answered with the whole value (`seed(..., { own })`).
+The Review board's inbox is one such resource (`resources.ts` `inbox`): its three readers (the request that waits
+for a PR to arrive, the reads while a review starts, Refresh) each give their answer to it, and the engine numbers
+every answer as it puts it together (`rev`, `lib/flowinbox.py`), so a slower request's earlier answer is ignored.
 A pushed `card` line is laid over the engine's last value (`base`), never over what is shown, so a click's result stays
 the click's to take back. The one step back is a refused request's: its overlay is dropped, once, and the row says why
 with Try again (section 43). `tests/unit/never-back.test.ts` drives random orders of clicks, answers, refusals, reads,

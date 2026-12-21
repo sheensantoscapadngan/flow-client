@@ -5,6 +5,7 @@ import { Check, ChevronRight, CircleCheck, Copy, FolderTree } from 'lucide-react
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { checksSummary, checkWord, newCommitsLabel, reviewerRows, sizeLabel, ssoBannerWords, ssoOrgs, UNDERNEATH, UNDERNEATH_CHIP, UNDERNEATH_LABEL, type Glance, type Inbox, type InboxPr, type InboxPreview } from '../../../shared/inbox'
 import { flow, timeAgo, useRepeat } from '../api'
+import { INBOX, inbox as inboxStore } from '../resources'
 import { Markdown } from './Markdown'
 import { ExternalMark, openGithub, PrChip } from './PrChip'
 import { RunsOn } from './RunsOn'
@@ -81,14 +82,14 @@ export interface InboxState {
  * every 1.5 s until its card exists.
  */
 export function useInbox(on: boolean): InboxState {
-  const [inbox, setInbox] = useState<Inbox | null>(null)
+  // One inbox, whichever request brought it (resources.ts): each answer is the inbox as it was when Flow put it
+  // together, and the newest of them is shown, never an earlier one that a slower request brought last.
+  const inbox = useSyncExternalStore(useCallback((l: () => void) => inboxStore.listen(INBOX, l), []), () => inboxStore.get(INBOX).value) ?? null
   const [error, setError] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
-  // Each answer is the inbox as it was when flow answered (a waiting request answers late, but as of then), so the
-  // last answer to arrive is shown.
   const show = useCallback((r: Answer) => {
     if (r.ok && r.value) {
-      setInbox(r.value)
+      inboxStore.seed(INBOX, r.value)
       setError(null)
     } else setError(r.error ?? 'Flow did not answer.')
   }, [])

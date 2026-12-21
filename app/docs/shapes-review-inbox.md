@@ -30,7 +30,8 @@ and nothing is ever written to GitHub.
  count,                                PRs with no card that are your turn: the sidebar's count
  hidden,                               PRs hidden with Not for me, not in prs
  mine: [{key, url, waiting, changes_requested}],   your own open PRs with reviewers waiting on you (API_LEVEL 5)
- seq, checked}
+ seq, checked,
+ rev}                                  which answer this is, counted as each is put together (below)
 ```
 
 - **Who is asked.** One query, two searches: `is:open is:pr archived:false review-requested:@me` (a team's request
@@ -50,6 +51,10 @@ and nothing is ever written to GitHub.
 - **`requested_at`.** The newest review-requested or assigned event; Not for me compares against it.
 - **Kept and refreshed.** The answer is kept; a request older than 3 minutes, or `fresh=1`, asks GitHub again, and once
   asked flow home asks again every 3 minutes by itself.
+- **The newest answer shows.** The app asks by several requests at once (the one that waits for a PR, the reads
+  while a review starts, Refresh). One answer is put together at a time and numbered as it starts (`rev`, counting
+  up from the clock so it goes on across a restart); the app gives every answer to one store and ignores one older
+  than the one shown (design.md section 43, "What is shown never goes back in time").
 - **Waiting for a new PR.** `seq` moves when a PR appears that was not there before. With `after` and `wait` (60 s at
   most) the request waits until `seq` passes `after`, then answers; with nothing new it answers after `wait` as it is.
   The app keeps one such request open, so a new PR shows without polling.

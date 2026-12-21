@@ -78,6 +78,9 @@ export interface Inbox {
   hidden: number
   /** Moves when a PR arrives, or a reviewer comments again on yours; the next ask waits on it (`after`). */
   seq: number
+  /** Which answer this is, by the engine's own count of the answers it gave (lib/flowinbox.py): the app shows the
+   * newest it was given, whichever of its requests brought it. Absent from an engine before it. */
+  rev?: number
   checked: string | null
   /** GitHub could not be asked just now: \`prs\` are the ones last read, as of \`checked\` (the list only empties when
    *  GitHub says so). */
@@ -249,7 +252,7 @@ export function toInbox(raw: unknown): Inbox {
       org: str(e.org), error: str(e.error) ?? 'GitHub left some PRs out.', fix: str(e.fix), url: githubUrl(e.url),
       sso: typeof e.sso === 'boolean' ? e.sso : !str(e.fix) && githubUrl(e.url) !== null
     })),
-    prs, count: num(r.count) ?? prs.filter((p) => !p.card && p.turn === 'yours').length, hidden: num(r.hidden) ?? 0, seq: num(r.seq) ?? 0,
+    prs, count: num(r.count) ?? prs.filter((p) => !p.card && p.turn === 'yours').length, hidden: num(r.hidden) ?? 0, seq: num(r.seq) ?? 0, ...(num(r.rev) != null ? { rev: num(r.rev)! } : {}),
     checked: str(r.checked), stale: r.stale === true,
     mine: list(r.mine).map((m) => ({ url: str(m.url) ?? '', waiting: num(m.waiting) ?? 0, changesRequested: m.changes_requested === true }))
       .filter((m) => m.url && (m.waiting > 0 || m.changesRequested))

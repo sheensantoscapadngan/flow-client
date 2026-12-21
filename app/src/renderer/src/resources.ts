@@ -4,6 +4,7 @@
 import type { BehaviourRead, BehaviourWant } from '../../shared/behaviour'
 import type { AddressView } from '../../shared/address'
 import type { AppState } from '../../shared/browser'
+import type { Inbox } from '../../shared/inbox'
 import type { MarkSet } from '../../shared/readmarks'
 import { shownRequests } from '../../shared/intent'
 import { createResource, type Resource } from '../../shared/resource'
@@ -49,6 +50,23 @@ export const readMarks = createResource<MarkSet>({
     return r.value
   },
   max: 20
+})
+
+/** The Review board's inbox, one for the machine. Each of its readers (the request that waits for a PR to arrive, the
+ * reads while a review starts, Refresh and the check again after a sign-in) gives its answer here, and an answer older
+ * than the one shown, by the engine's own count of its answers (`rev`), is ignored: the list never goes back to an
+ * earlier one because a slower request answered last. An engine that does not count shows them as they arrive. */
+export const INBOX = 'inbox'
+export const inbox = createResource<Inbox>({
+  load: async () => {
+    const r = await flow().inbox({})
+    if (!r.ok || !r.value) throw new Error(r.error ?? 'Flow did not answer.')
+    return r.value
+  },
+  revOf: (v) => v.rev,
+  // The count alone moving shows nothing new.
+  same: (a, b) => JSON.stringify({ ...a, rev: 0 }) === JSON.stringify({ ...b, rev: 0 }),
+  max: 1
 })
 
 /** The comments as GitHub has them now (after posting), shown wherever the card's comments show. */
