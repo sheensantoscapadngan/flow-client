@@ -69,6 +69,7 @@ export const INTENT_COVERAGE: Record<IntentKind, 'button' | { why: string }> = {
   'start.run-code': 'button',
   'start.test': 'button',
   'start.update-base': 'button',
+  'start.update-base-accept': 'button',
   'start.update-base-push': 'button',
   'start.update-base-undo': { why: 'Behind its confirm, which the base sheet opens' },
   'step.mark': 'button',

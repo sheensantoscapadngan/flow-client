@@ -14,7 +14,7 @@ import { changingView } from './replan'
 import { stopOnceText, stopText } from './signins'
 import { tallyLine, type Tally } from './findings'
 import { findingsStopSays, fixesWaiting } from './deciding'
-import { baseLine, toBase } from './base'
+import { baseLine, lookWords, toBase } from './base'
 import { failedNames, failedReviews, failedSays } from './failed'
 import { settingUp } from './unblock'
 import { planFindingKey, planReviewSection, planReviewWalk } from './planreview'
@@ -468,9 +468,12 @@ function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string
       return { says: n.chosen ? `“${stripEnd(n.chosen)}” changes what this change is for.` : 'What you changed changes what this change is for.',
         act: { kind: 'newcard', label: 'Start a new card', text: n.chosen ?? '', decision: n.decision ?? null },
         second: { kind: 'action', label: n.action_label || 'Make it here anyway', action: 'change-here' } }
-    case 'base_update_waiting':
-      // Flow brought the base in and resolved what conflicted: what it kept, then Push or Undo (design.md section 36).
-      return { says: stripEnd(n.title) + '.', act: { kind: 'base', label: n.action_label || 'Review the update' } }
+    case 'base_update_waiting': {
+      // Flow brought the base in and resolved what conflicted: what it kept, then Push or Undo; or the update stopped
+      // with what it resolved kept, to use or discard. What it deleted or marked comes first (design.md section 36).
+      const look = lookWords(toBase(s.base)?.update ?? null)
+      return { says: `${stripEnd(n.title)}.${look ? ` ${look}.` : ''}`, act: { kind: 'base', label: n.action_label || 'Review the update' } }
+    }
     case 'decision_not_followed':
       return null
     default: {

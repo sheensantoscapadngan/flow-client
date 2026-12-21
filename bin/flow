@@ -589,11 +589,29 @@ def repo_of(path):
     return str(Path(r.stdout.strip()).resolve()) if r.returncode == 0 else None
 
 
+def branch_of(top):
+    """The branch a worktree is on, or "HEAD" when it is on none. While a rebase replays the branch, git detaches HEAD:
+    the worktree is still that branch's, so the card it belongs to reads and runs as ever (`flow update-base` by a
+    rebase, while its conflicts are resolved)."""
+    name = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=top).strip()
+    if name != "HEAD":
+        return name
+    for folder in ("rebase-merge", "rebase-apply"):
+        path = sh(["git", "rev-parse", "--git-path", folder + "/head-name"], cwd=top, check=False).strip()
+        try:
+            ref = Path(top, path).read_text().strip() if path else ""
+        except OSError:
+            continue
+        if ref.startswith("refs/heads/"):
+            return ref[len("refs/heads/"):]
+    return name
+
+
 class Task:
     def __init__(self, kind=None, since=None, fix_base=None):
         top = sh(["git", "rev-parse", "--show-toplevel"]).strip()
         self.worktree = Path(top)
-        self.branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=top).strip()
+        self.branch = branch_of(top)
         if self.branch == "HEAD":
             raise FlowError("HEAD is detached; check out the task's branch first")
         safe = re.sub(r"[^A-Za-z0-9._-]+", "-", self.branch)
@@ -16860,21 +16878,58 @@ def update_waiting(t):
     return rec
 
 
+def update_kept(t):
+    """The update that stopped with what it resolved kept, while that can still be used (each branch is where the
+    update began); else None."""
+    fu = update_lib()
+    rec = (t.state or {}).get(fu.STATE_KEY) or {}
+    if rec.get("state") != fu.KEPT or not rec.get("usable"):
+        return None
+    for r in rec.get("repos") or []:
+        wt = r.get("worktree")
+        if r.get("kept") and wt and sh(["git", "rev-parse", "HEAD"], cwd=wt, check=False).strip() != r.get("before"):
+            return None
+    return rec
+
+
+def look_first(rec):
+    """What the person reads first at an update's stop, in a sentence, or "": the files Flow's resolution deleted and
+    anything else it marked for them (each repository's `look`)."""
+    look = [x for r in rec.get("repos") or [] for x in r.get("look") or []]
+    deleted = sum(1 for x in look if x.get("deleted"))
+    marked = len(look) - deleted
+    files = "1 file" if deleted == 1 else "%d files" % deleted
+    if deleted and marked:
+        return "Flow deleted %s and marked %s to look at." % (files, "1 other thing" if marked == 1 else
+                                                              "%d other things" % marked)
+    if deleted:
+        return "Flow deleted %s." % files
+    return "Flow marked %s to look at." % ("1 thing" if marked == 1 else "%d things" % marked) if marked else ""
+
+
 def base_update_stop(t):
-    """The update waiting for the person (conflicts Flow resolved, or a merge check that found something): a stop
-    that does not hold the card, answered with Push or Undo."""
-    rec = update_waiting(t)
+    """The update waiting for the person: conflicts Flow resolved or a merge check that found something (Push or
+    Undo), or an update that stopped with what it resolved kept (use it or discard it). A stop that does not hold the
+    card. What Flow deleted or marked for the person is said first."""
+    fu = update_lib()
+    rec = update_waiting(t) or update_kept(t)
     if not rec or others(t, "update-base"):
         return None
     base = next((r.get("base") for r in rec.get("repos") or [] if r.get("base")), None) or "the base branch"
     resolved = sum(len(r.get("conflicts") or []) for r in rec.get("repos") or [])
     pushed = rec.get("has_pr")
-    if rec.get("state") == "push_failed":
+    first = look_first(rec)
+    read = "Read why first, then" if first else "Read what Flow kept, then"
+    if rec.get("state") == fu.KEPT:
+        title = "The update from %s stopped" % base
+        detail = "%s. Flow kept what it resolved. %s use it or discard it." % (
+            str(rec.get("error") or "It did not finish").rstrip("."), read)
+    elif rec.get("state") == "push_failed":
         title = "The update from %s didn't push" % base
         detail = next((r.get("push_error") for r in rec.get("repos") or [] if r.get("push_error")), "") or ""
     elif resolved:
         title = "Flow resolved %s with %s" % ("1 conflict" if resolved == 1 else "%d conflicts" % resolved, base)
-        detail = "Read what Flow kept, then %s or undo it." % ("push it" if pushed else "keep it")
+        detail = "%s%s %s or undo it." % (first + " " if first else "", read, "push it" if pushed else "keep it")
     else:
         title = "The merge from %s needs a look" % base
         detail = "The merge check found %s. Read it, then %s or undo it." % (
@@ -16928,6 +16983,9 @@ def update_context(t, repo, files, method, step):
                                           "" if len(files) == 1 else "s")]
     if commit:
         lines += ["", "The rebase stopped while replaying the change's commit %s." % commit]
+    if repo.get("by_hand"):
+        lines += ["", "The person began this %s by hand. A conflicted file with no conflict marker left is one they "
+                  "already resolved: keep their resolution unless it is clearly wrong." % method]
     lines += ["", "## What the change is for", "", "- Plan: %s" % (t.p("plan.md") if t.p("plan.md").exists() else "none")]
     if t.state and t.state.get("request"):
         lines.append("- Asked for: %s" % " ".join(str(t.state["request"]).split())[:600])
@@ -16946,6 +17004,9 @@ def update_context(t, repo, files, method, step):
         lines += ["", "What %s did to it (%s):" % (base, "its commits below" if log else "no commit of its own"), ""]
         lines += ([log, ""] if log else []) + fenced(sh(["git", "diff", old, theirs, "--", f], cwd=wt, check=False),
                                                        "git diff %s %s -- %s" % (old[:12], theirs, f))
+        gone = [who for who, ref in (("The change", ours), (base, theirs)) if not in_commit(wt, ref, f)]
+        if gone:
+            lines += ["", "%s no longer %s this file." % (" and ".join(gone), "have" if len(gone) > 1 else "has")]
         lines.append("")
     folder = t.p("update-base")
     folder.mkdir(exist_ok=True)
@@ -16955,15 +17016,27 @@ def update_context(t, repo, files, method, step):
     return path
 
 
+def in_commit(wt, ref, path):
+    """Whether `ref` has a file at `path`."""
+    return subprocess.run(["git", "cat-file", "-e", "%s:%s" % (ref, path)], cwd=wt, capture_output=True).returncode == 0
+
+
+class UpdateRefused(FlowError):
+    """A resolution that is all there, which one of Flow's own rules will not take by itself: the person can."""
+
+
 def resolve_conflicts(t, repo, files, method, step):
-    """One agent resolves the conflicts the merge or rebase stopped on, in place, keeping both sides' intent; Flow
-    checks no marker is left and nothing of the change was deleted, then stages the result. Returns each file's
-    summary {file, branch, base, kept}."""
+    """One agent resolves the conflicts the merge or rebase stopped on, in place, judging each file by what both sides
+    intend; Flow checks no marker is left, then stages the result. Returns (rows, look, refused): each file's summary
+    {file, branch, base, kept, deleted}; what the person reads first, [{file, why, deleted}]: every file the
+    resolution deleted with its reason, and whatever else the agent marked for them; and, in a sentence, why Flow
+    won't take the resolution by itself (None when it will). A deleted file is the change's work deleted only when the
+    other side still has it: that is refused. One the other side deleted too needs only its reason said."""
     fu = update_lib()
     wt = repo["worktree"]
-    ours = "REBASE_HEAD" if method == "rebase" else "HEAD"
-    had = [f for f in files if subprocess.run(["git", "cat-file", "-e", "%s:%s" % (ours, f)], cwd=wt,
-                                              capture_output=True).returncode == 0]
+    # The two sides of the conflict: the change's (the commit a rebase is replaying), and what it is brought onto.
+    ours, theirs = ("REBASE_HEAD", "HEAD") if method == "rebase" else ("HEAD", "MERGE_HEAD")
+    sides = {f: (in_commit(wt, ours, f), in_commit(wt, theirs, f)) for f in files}
     context = update_context(t, repo, files, method, step)
     t.pending.mkdir(parents=True, exist_ok=True)
     report = t.pending / ("conflicts-%s-%d.md" % (re.sub(r"[^A-Za-z0-9._-]", "-", repo["name"]), step))
@@ -16986,22 +17059,35 @@ def resolve_conflicts(t, repo, files, method, step):
     if left:
         raise FlowError("Flow couldn't resolve every conflict in %s: %s still %s conflict markers"
                         % (repo["name"], ", ".join(left), "has" if len(left) == 1 else "have"))
-    gone = [f for f in had if not (Path(wt) / f).exists()]
-    if gone:
-        raise FlowError("Flow's resolution deleted %s, which the change has; Flow never resolves a conflict by "
-                        "deleting the change's work" % ", ".join(gone))
     try:
         data = last_json(report)
     except (FlowError, OSError) as e:
         raise FlowError("Flow resolved the conflicts in %s but did not say what it kept (%s)" % (repo["name"], e))
+    clip = lambda v: " ".join(str(v or "").split())[:600]  # noqa: E731
     said = {str(x.get("file")): x for x in data.get("files") or [] if isinstance(x, dict) and x.get("file")}
+    marked = {str(x.get("file")): clip(x.get("why")) for x in data.get("look_at") or []
+              if isinstance(x, dict) and x.get("file") and clip(x.get("why"))}
+    # A file either side had that the resolution leaves out is one it deleted.
+    deleted = [f for f in files if any(sides[f]) and not (Path(wt) / f).exists()]
+    rows = [{"file": f, "branch": clip((said.get(f) or {}).get("branch")), "base": clip((said.get(f) or {}).get("base")),
+             "kept": clip((said.get(f) or {}).get("kept")), "deleted": f in deleted} for f in files]
+    why = {f: marked.get(f) or next(r["kept"] for r in rows if r["file"] == f) for f in deleted}
+    look = [{"file": f, "why": why[f], "deleted": True} for f in deleted] + \
+        [{"file": f, "why": w, "deleted": False} for f, w in marked.items() if f not in deleted]
     sh(["git", "add", "-A"] + t.pathspec(wt), cwd=wt)
     still = fu.unmerged(wt)
     if still:
         raise FlowError("%s still has conflicts in %s" % (repo["name"], ", ".join(still)))
-    clip = lambda v: " ".join(str(v or "").split())[:600]  # noqa: E731
-    return [{"file": f, "branch": clip((said.get(f) or {}).get("branch")), "base": clip((said.get(f) or {}).get("base")),
-             "kept": clip((said.get(f) or {}).get("kept"))} for f in files]
+    base = fu.base_name(wt, repo["base_ref"])
+    both = [f for f in deleted if all(sides[f])]
+    unsaid = [f for f in deleted if not why[f]]
+    refused = None
+    if both:
+        refused = "Flow's resolution deleted %s, which the change and %s both still have; Flow doesn't delete the " \
+                  "change's work by itself" % (", ".join(both), base)
+    elif unsaid:
+        refused = "Flow's resolution deleted %s without saying why" % ", ".join(unsaid)
+    return rows, look, refused
 
 
 def save_update(t, rec):
@@ -17011,48 +17097,171 @@ def save_update(t, rec):
     t.save()
 
 
-def update_one(t, repo, method, rec):
+def update_one(t, repo, method, rec, carried=None):
     """Brings the base into one repository: merge (or rebase), the conflicts resolved, and the merge committed.
-    Appends its record to `rec["repos"]` first, so a failure part-way can be put back."""
+    Appends its record to `rec["repos"]` first, so an update that stops part-way ends in one place (update_stopped).
+    It starts from where the repository is: a merge or rebase the person began by hand is carried on from, with what
+    they resolved; `carried` is this repository's record in an update that stopped with its work kept, which the
+    person accepted: that work goes on the branch, and the update goes on from it."""
     fu = update_lib()
     wt = repo["worktree"]
-    before = sh(["git", "rev-parse", "HEAD"], cwd=wt).strip()
-    behind = fu.count(wt, "HEAD..%s" % repo["base_ref"])
+    by_hand = fu.in_progress(wt)
+    if by_hand:
+        method = by_hand["method"]
+    before = by_hand["before"] if by_hand else sh(["git", "rev-parse", "HEAD"], cwd=wt).strip()
+    behind = fu.count(wt, "%s..%s" % (before, repo["base_ref"]))
     item = {"name": repo["name"], "worktree": wt, "branch": repo.get("branch"), "base_ref": repo["base_ref"],
             "base": fu.base_name(wt, repo["base_ref"]), "primary": repo.get("primary"), "pr": bool(repo.get("pr")),
-            "commits": behind, "before": before, "after": None, "pushed": False, "push_error": None, "conflicts": []}
+            "method": method, "by_hand": bool(by_hand), "commits": behind, "before": before, "after": None,
+            "pushed": False, "push_error": None, "conflicts": list((carried or {}).get("conflicts") or []),
+            "look": list((carried or {}).get("look") or []), "kept": None}
     rec["repos"].append(item)
     save_update(t, rec)
-    repo = dict(repo, before=before)
-    print("%s: bringing in %d commit%s from %s by a %s." % (repo["name"], behind, "" if behind == 1 else "s",
-                                                             item["base"], method))
-    state, files = fu.rebase(wt, repo["base_ref"]) if method == "rebase" else fu.merge(wt, repo["base_ref"])
+    repo = dict(repo, before=before, by_hand=bool(by_hand))
+    if by_hand:
+        print("%s: carrying on the %s of %s you began." % (repo["name"], method, item["base"]))
+        state, files = fu.carry_on(wt, method)
+    elif carried:
+        print("%s: using what Flow resolved." % repo["name"])
+        state, files = fu.take(wt, carried["kept"], method)
+    else:
+        print("%s: bringing in %d commit%s from %s by a %s." % (repo["name"], behind, "" if behind == 1 else "s",
+                                                                 item["base"], method))
+        state, files = fu.rebase(wt, repo["base_ref"]) if method == "rebase" else fu.merge(wt, repo["base_ref"])
     step = 0
     while state == "conflicts":
         step += 1
         if step > UPDATE_REBASE_STOPS:
             raise FlowError("the rebase of %s stopped on conflicts more than %d times" % (repo["name"],
                                                                                          UPDATE_REBASE_STOPS))
-        item["conflicts"] += resolve_conflicts(t, repo, files, method, step)
+        rows, look, refused = resolve_conflicts(t, repo, files, method, step)
+        # The same file can stop a rebase at several commits: one row each, the last summary kept.
+        item["conflicts"] = list({c["file"]: c for c in item["conflicts"] + rows}.values())
+        item["look"] = list({x["file"]: x for x in item["look"] + look}.values())
         save_update(t, rec)
-        if method == "rebase":
-            state, files = fu.rebase_continue(wt)
-        else:
-            r = fu.git(["commit", "--no-edit", "-q"], wt)
-            if r.returncode != 0:
-                raise FlowError("committing the merge in %s failed: %s" % (repo["name"], fu.first_line(r.stderr or r.stdout)))
-            state, files = "clean", []
+        if refused:
+            raise UpdateRefused(refused)
+        state, files = fu.carry_on(wt, method)
     if state == "failed":
         raise FlowError("the %s of %s into %s failed: %s" % (method, item["base"], repo["name"], files))
-    item["after"] = sh(["git", "rev-parse", "HEAD"], cwd=wt).strip()
-    base_sha = sh(["git", "rev-parse", repo["base_ref"]], cwd=wt).strip()
-    for c in item["conflicts"]:
-        c["diff"] = fu.resolved_diff(wt, item["after"], c["file"]) if method == "merge" else \
-            (fu.out(["diff", base_sha, item["after"], "--", c["file"]], wt) or "")[:fu.DIFF_MAX]
-    # The same file can stop a rebase at several commits: one row each, the last summary kept.
-    item["conflicts"] = list({c["file"]: c for c in item["conflicts"]}.values())
+    # Committed, it is Flow's update like any other, whoever began it.
+    item.update(after=sh(["git", "rev-parse", "HEAD"], cwd=wt).strip(), by_hand=False)
+    update_diffs(item, item["after"])
+    # On the branch now: a copy kept from an update that stopped is no longer needed.
+    fu.drop(wt, update_key(item))
     save_update(t, rec)
     return item
+
+
+def update_key(item):
+    """What a repository's kept update is filed under (lib/flowupdate.py kept_ref): its branch."""
+    return item.get("branch") or item["name"]
+
+
+def update_diffs(item, commit):
+    """Each resolved file's diff in `commit`, for Details: a merge's own lines, or what a rebase left against the
+    base."""
+    fu = update_lib()
+    wt = item["worktree"]
+    base_sha = sh(["git", "rev-parse", item["base_ref"]], cwd=wt, check=False).strip()
+    for c in item["conflicts"]:
+        c["diff"] = fu.resolved_diff(wt, commit, c["file"]) if item.get("method", "merge") == "merge" else \
+            (fu.out(["diff", base_sha, commit, "--", c["file"]], wt) or "")[:fu.DIFF_MAX]
+
+
+def update_stopped(t, rec, why, whole=False):
+    """The one way an update ends short of its merge, whatever stopped it (a resolution Flow won't take by itself, an
+    agent that failed, Stop, Flow quitting part-way): in each repository what it had done is kept and the branch put
+    back (lib/flowupdate.py stop), and the record says why. `whole`: what it resolved is all there, so the person can
+    use it as it is (`flow update-base --accept`); kept either way, it can be read and discarded."""
+    fu = update_lib()
+    for item in rec.get("repos") or []:
+        wt = item.get("worktree")
+        if not wt or not Path(wt).is_dir() or not item.get("before"):
+            continue
+        item["kept"] = fu.stop(wt, update_key(item), item["before"], by_hand=item.get("by_hand"),
+                               pathspec=t.pathspec(wt))
+        if item["kept"] and item.get("conflicts") and item.get("base_ref"):
+            update_diffs(item, item["kept"]["commit"])
+        item["after"] = None
+    kept = [i["kept"] for i in rec.get("repos") or [] if i.get("kept")]
+    rec.update(state=fu.KEPT if kept else "failed", finished=now(), error=why,
+               usable=bool(kept) and whole and not any(k["left"] for k in kept))
+    save_update(t, rec)
+
+
+def update_settle(t, rec):
+    """What follows the merges: each one checked for what it broke, then the update pushed to the PR when nothing needs
+    the person, or left waiting for their Push or Undo when Flow resolved conflicts or the check found something."""
+    resolved = sum(len(i["conflicts"]) for i in rec["repos"])
+    findings, check_error = 0, None
+    for item in rec["repos"]:
+        if (item.get("method") or rec.get("method")) != "merge":
+            continue
+        parents = sh(["git", "rev-list", "--parents", "-n", "1", item["after"]], cwd=item["worktree"]).split()
+        if len(parents) < 3:
+            continue  # a fast-forward: the branch had nothing of its own to merge with
+        print("Checking the merge in %s for what it broke or left stale..." % item["name"])
+        try:
+            raised = run_merge_checks(t, [item["after"]],
+                                      None if item.get("primary") else (item["name"], item["worktree"]))
+            findings += len(raised)
+        except FlowError as e:
+            check_error = str(e).splitlines()[0]
+            print("note: the merge check stopped: %s" % check_error)
+    rec["findings"] = findings
+    base, _ = update_words(rec)
+    if resolved or findings:
+        rec.update(state="waiting", finished=now())
+        save_update(t, rec)
+        what = ("%d conflict%s resolved" % (resolved, "" if resolved == 1 else "s")) if resolved else \
+            "%d finding%s from the merge check" % (findings, "" if findings == 1 else "s")
+        first = look_first(rec)
+        message = "Brought in %s: %s. %sNothing is pushed until you confirm." % (base, what, first + " " if first else "")
+        for item in rec["repos"]:
+            for x in item.get("look") or []:
+                print("  %s %s: %s" % ("deleted" if x.get("deleted") else "look at", x["file"], x["why"]))
+        print(message + " Next: `flow update-base --push`, or `--undo` to put the branch back.")
+        notify(message, t, "needs_you", code="base_update_waiting", resolved=resolved, findings=findings)
+        return 0
+    failed = update_push(t, rec)
+    if check_error:
+        emit(t, "notice", code="merge_check_failed", message=check_error[:300])
+    _, pushed = update_words(rec)
+    if failed:
+        message = "Brought in %s, but the push failed: %s" % (base, "; ".join(failed))
+        notify(message, t, "needs_you", code="base_update_waiting")
+        return 1
+    message = "Up to date with %s%s." % (base, " and pushed to the pull request" if pushed else "")
+    print(message)
+    emit(t, "done", code="base_updated", message=message, pushed=pushed)
+    return 0
+
+
+@contextlib.contextmanager
+def update_attempt(t, rec, earlier=None):
+    """An update's work on the branches: whatever ends it short goes through update_stopped, and is said. `earlier`
+    is the record this update replaces: when it stopped with work kept and this one ends with nothing to show in its
+    place (the base could not be fetched), that work stays the card's to use or discard."""
+    fu = update_lib()
+    try:
+        yield
+    except (FlowError, KeyboardInterrupt) as e:
+        why = str(e).splitlines()[0][:500] if str(e) else "stopped"
+        update_stopped(t, rec, why, whole=isinstance(e, UpdateRefused))
+        if rec["state"] == "failed" and not rec["repos"] and (earlier or {}).get("state") == fu.KEPT:
+            save_update(t, earlier)
+        if isinstance(e, KeyboardInterrupt):
+            raise
+        base, _ = update_words(rec)
+        emit(t, "notice", code="base_update_failed", message="The update from %s stopped: %s" % (base, rec["error"]))
+        open_ = [i for i in rec["repos"] if i.get("by_hand")]
+        tail = "The %s you began in %s is still open, with what was resolved." % (open_[0]["method"], open_[0]["name"]) \
+            if open_ else "The branch is back as it was."
+        if rec["state"] == fu.KEPT:
+            tail += " What Flow resolved is kept: %s`flow update-base --undo` discards it." % (
+                "`flow update-base --accept` uses it, " if rec.get("usable") else "")
+        raise FlowError("%s. %s" % (str(e).rstrip("."), tail))
 
 
 def update_push(t, rec):
@@ -17062,7 +17271,7 @@ def update_push(t, rec):
     for item in rec.get("repos") or []:
         if not item.get("pr") or item.get("pushed") or not item.get("after") or item["after"] == item["before"]:
             continue
-        err = fu.push(item["worktree"], item["branch"], rec.get("method"), item["before"])
+        err = fu.push(item["worktree"], item["branch"], item.get("method") or rec.get("method"), item["before"])
         item.update(pushed=not err, push_error=err)
         if err:
             failed.append("%s: %s" % (item["name"], err))
@@ -17099,43 +17308,30 @@ def cmd_update_base(t, args):
         return update_base_confirm(t, args)
     if getattr(args, "undo", False):
         return update_base_undo(t, args)
+    if getattr(args, "accept", False):
+        return update_base_accept(t, args)
     if update_waiting(t):
         # Said with both ways on: the app shows Push it and Undo it in place of this (design.md section 36).
         raise Refusal("ask.update_waiting")
     repos = update_repos(t)
     method = fu.chosen_method(repo_settings(t.worktree), "rebase" if getattr(args, "rebase", False) else
                               "merge" if getattr(args, "merge", False) else None)
-    for r in repos:
-        wt = r["worktree"]
-        if not Path(wt).is_dir():
-            raise Refusal("failed.worktree_gone", "%s's worktree is gone (%s)" % (r["name"], wt))
-        if not r["base_ref"]:
-            raise FlowError("Flow can't tell which branch %s is based on. Set base_branches in its repository's "
-                            "settings." % r["name"])
-        if fu.merging(wt) or fu.rebasing(wt):
-            raise FlowError("%s is in the middle of a merge or a rebase. Finish or abort it, then update again."
-                            % r["name"])
-        if sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=wt).strip() == "HEAD":
-            raise FlowError("%s has no branch checked out" % r["name"])
-    dirty = {r["name"]: fu.dirty(r["worktree"], t.pathspec(r["worktree"])) for r in repos}
+    open_ = update_ready(t, repos)
+    dirty = {r["name"]: [] if r["name"] in open_ else fu.dirty(r["worktree"], t.pathspec(r["worktree"])) for r in repos}
     if any(dirty.values()) and not flow_knows_code(t):
         name = next(n for n, d in dirty.items() if d)
         files = [l[3:] for l in dirty[name]]
         raise FlowError("%s has uncommitted edits Flow hasn't seen (%s). Commit them or undo them, then update again."
                         % (name, ", ".join(files[:3]) + (" and %d more" % (len(files) - 3) if len(files) > 3 else "")))
-    rec = {"state": "running", "method": method, "started": now(), "finished": None, "error": None, "findings": None,
-           "has_pr": any(r["pr"] for r in repos), "repos": []}
+    earlier = t.state.get(fu.STATE_KEY)
+    rec = update_record(method, repos)
     save_update(t, rec)
-    try:
-        for r in repos:
-            print("Getting the latest %s for %s..." % (fu.base_name(r["worktree"], r["base_ref"]), r["name"]))
-            err = fu.fetch(r["worktree"], r["base_ref"])
-            fu.fetched(t.dir, r["name"], err)
-            if err:
-                raise FlowError("Flow couldn't get the latest %s for %s: %s"
-                                % (fu.base_name(r["worktree"], r["base_ref"]), r["name"], err))
-        todo = [r for r in repos if fu.count(r["worktree"], "HEAD..%s" % r["base_ref"])]
+    with update_attempt(t, rec, earlier):
+        update_fetch(t, repos)
+        todo = [r for r in repos if r["name"] in open_ or fu.count(r["worktree"], "HEAD..%s" % r["base_ref"])]
         if not todo:
+            for r in repos:
+                fu.drop(r["worktree"], update_key(r))  # nothing left to bring in: work kept earlier fits nothing now
             rec.update(state="current", finished=now())
             save_update(t, rec)
             print("Already up to date with %s." % fu.base_name(repos[0]["worktree"], repos[0]["base_ref"]))
@@ -17153,76 +17349,94 @@ def cmd_update_base(t, args):
         for r in todo:
             item = update_one(t, r, method, rec)
             item["kept_flow_work"] = bool(r.get("kept_flow_work"))
-    except (FlowError, KeyboardInterrupt) as e:
-        for item in rec["repos"]:
-            fu.abort(item["worktree"], item["before"])
-        rec.update(state="failed", finished=now(), error=str(e).splitlines()[0][:500] if str(e) else "stopped")
-        save_update(t, rec)
-        if isinstance(e, KeyboardInterrupt):
-            raise
-        base, _ = update_words(rec)
-        emit(t, "notice", code="base_update_failed", message="The update from %s stopped: %s" % (base, rec["error"]))
-        raise FlowError("%s. The branch is back as it was." % str(e).rstrip("."))
-    resolved = sum(len(i["conflicts"]) for i in rec["repos"])
-    findings, check_error = 0, None
-    if method == "merge":
-        for item in rec["repos"]:
-            parents = sh(["git", "rev-list", "--parents", "-n", "1", item["after"]], cwd=item["worktree"]).split()
-            if len(parents) < 3:
-                continue  # a fast-forward: the branch had nothing of its own to merge with
-            print("Checking the merge in %s for what it broke or left stale..." % item["name"])
-            try:
-                raised = run_merge_checks(t, [item["after"]],
-                                          None if item.get("primary") else (item["name"], item["worktree"]))
-                findings += len(raised)
-            except FlowError as e:
-                check_error = str(e).splitlines()[0]
-                print("note: the merge check stopped: %s" % check_error)
-    rec["findings"] = findings
-    base, _ = update_words(rec)
-    if resolved or findings:
-        rec.update(state="waiting", finished=now())
-        save_update(t, rec)
-        what = ("%d conflict%s resolved" % (resolved, "" if resolved == 1 else "s")) if resolved else \
-            "%d finding%s from the merge check" % (findings, "" if findings == 1 else "s")
-        message = "Brought in %s: %s. Nothing is pushed until you confirm." % (base, what)
-        print(message + " Next: `flow update-base --push`, or `--undo` to put the branch back.")
-        notify(message, t, "needs_you", code="base_update_waiting", resolved=resolved, findings=findings)
-        return 0
-    failed = update_push(t, rec)
-    if check_error:
-        emit(t, "notice", code="merge_check_failed", message=check_error[:300])
-    _, pushed = update_words(rec)
-    if failed:
-        message = "Brought in %s, but the push failed: %s" % (base, "; ".join(failed))
-        notify(message, t, "needs_you", code="base_update_waiting")
-        return 1
-    message = "Up to date with %s%s." % (base, " and pushed to the pull request" if pushed else "")
-    print(message)
-    emit(t, "done", code="base_updated", message=message, pushed=pushed)
-    return 0
+    return update_settle(t, rec)
+
+
+def update_record(method, repos):
+    return {"state": "running", "method": method, "started": now(), "finished": None, "error": None, "findings": None,
+            "has_pr": any(r["pr"] for r in repos), "repos": []}
+
+
+def update_ready(t, repos):
+    """Says why an update can't start in one of the card's repositories, or returns the names of those with a merge or
+    rebase of their base already open, begun by hand: the update carries on from there (update_one)."""
+    fu = update_lib()
+    open_ = set()
+    for r in repos:
+        wt = r["worktree"]
+        if not Path(wt).is_dir():
+            raise Refusal("failed.worktree_gone", "%s's worktree is gone (%s)" % (r["name"], wt))
+        if not r["base_ref"]:
+            raise FlowError("Flow can't tell which branch %s is based on. Set base_branches in its repository's "
+                            "settings." % r["name"])
+        op = fu.in_progress(wt)
+        if op:
+            if not fu.brings_in(wt, op, r["base_ref"]):
+                raise FlowError("%s is in the middle of a %s of something other than %s. Finish or abort it, then "
+                                "update again." % (r["name"], op["method"], fu.base_name(wt, r["base_ref"])))
+            open_.add(r["name"])
+        elif sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=wt).strip() == "HEAD":
+            raise FlowError("%s has no branch checked out" % r["name"])
+    return open_
+
+
+def update_fetch(t, repos):
+    fu = update_lib()
+    for r in repos:
+        print("Getting the latest %s for %s..." % (fu.base_name(r["worktree"], r["base_ref"]), r["name"]))
+        err = fu.fetch(r["worktree"], r["base_ref"])
+        fu.fetched(t.dir, r["name"], err)
+        if err:
+            raise FlowError("Flow couldn't get the latest %s for %s: %s"
+                            % (fu.base_name(r["worktree"], r["base_ref"]), r["name"], err))
 
 
 def update_left_running(t):
-    """An update whose process ended part-way (Flow quit, the Mac slept): a merge or rebase it left open is put back
-    to where the branch was, and one that had finished merging waits for the person as if it had ended there."""
+    """An update whose process ended part-way (Flow quit, the Mac slept): one that had finished merging waits for the
+    person as if it had ended there, and any other ends as every update that stops does (update_stopped)."""
     fu = update_lib()
     rec = t.state.get(fu.STATE_KEY) or {}
     if rec.get("state") != "running":
         return
     items = rec.get("repos") or []
-    open_ = [i for i in items if Path(i.get("worktree") or "").is_dir()
-             and (fu.merging(i["worktree"]) or fu.rebasing(i["worktree"]))]
     merged = items and all(i.get("after") and sh(["git", "rev-parse", "HEAD"], cwd=i["worktree"], check=False).strip()
-                           == i["after"] for i in items)
-    if open_ or not merged:
-        for i in items:
-            if Path(i.get("worktree") or "").is_dir() and i.get("before"):
-                fu.abort(i["worktree"], i["before"])
-        rec.update(state="failed", finished=now(), error="it stopped before it finished; the branch is back as it was")
-    else:
+                           == i["after"] and not fu.in_progress(i["worktree"]) for i in items)
+    if merged:
         rec.update(state="waiting", finished=now())
+        save_update(t, rec)
+    else:
+        update_stopped(t, rec, "it stopped before it finished")
+
+
+def update_base_accept(t, args):
+    """The person's Use it: what a stopped update resolved (kept by update_stopped) goes on each branch, and the update
+    goes on from there as any other does: its merges checked, then waiting for Push or Undo."""
+    fu = update_lib()
+    old = t.state.get(fu.STATE_KEY) or {}
+    if old.get("state") != fu.KEPT:
+        raise FlowError("no update from the base branch has work kept to use")
+    if not old.get("usable"):
+        raise FlowError("what Flow kept from the last update isn't finished, so it can't be used as it is. Update "
+                        "again, or discard it with `flow update-base --undo`.")
+    kept = {i["name"]: i for i in old.get("repos") or [] if i.get("kept")}
+    repos = update_repos(t)
+    update_ready(t, repos)
+    for r in repos:
+        item = kept.get(r["name"])
+        if item and sh(["git", "rev-parse", "HEAD"], cwd=r["worktree"], check=False).strip() != item["before"]:
+            raise FlowError("%s's branch has moved on since the update, so what Flow kept no longer fits it. Update "
+                            "again." % r["name"])
+        if item and fu.dirty(r["worktree"], t.pathspec(r["worktree"])):
+            raise FlowError("%s has uncommitted changes made since the update. Commit them or undo them, then use it "
+                            "again." % r["name"])
+    rec = update_record(old.get("method") or "merge", repos)
     save_update(t, rec)
+    with update_attempt(t, rec):
+        for r in repos:
+            if r["name"] in kept:
+                item = update_one(t, r, kept[r["name"]].get("method") or rec["method"], rec, carried=kept[r["name"]])
+                item["kept_flow_work"] = bool(kept[r["name"]].get("kept_flow_work"))
+    return update_settle(t, rec)
 
 
 def update_base_confirm(t, args):
@@ -17247,10 +17461,21 @@ def update_base_confirm(t, args):
 
 
 def update_base_undo(t, args):
-    """The person's Undo: each repository goes back to the commit it was at before the update. Only while nothing of
-    it was pushed and the branch is still where the update left it."""
+    """The person's Undo. Of an update that waits: each repository goes back to the commit it was at before it, only
+    while nothing of it was pushed and the branch is still where the update left it. Of an update that stopped with its
+    work kept: that work is discarded (the branches are already as they were)."""
     fu = update_lib()
     rec = t.state.get(fu.STATE_KEY) or {}
+    base, _ = update_words(rec)
+    if rec.get("state") == fu.KEPT:
+        for item in rec.get("repos") or []:
+            if item.get("kept") and Path(item.get("worktree") or "").is_dir():
+                fu.drop(item["worktree"], update_key(item))
+            item["kept"] = None
+        rec.update(state="undone", finished=now(), usable=False)
+        save_update(t, rec)
+        emit(t, "notice", code="base_update_undone", message="Discarded what Flow kept from the update from %s." % base)
+        return 0
     if rec.get("state") not in fu.WAITING:
         raise Refusal("failed.nothing_to_undo", "no update from the base branch is waiting to undo")
     if any(item.get("pushed") for item in rec.get("repos") or []):
@@ -17268,7 +17493,6 @@ def update_base_undo(t, args):
         print("%s is back at %s." % (item["name"], item["before"][:12]))
     rec.update(state="undone", finished=now())
     save_update(t, rec)
-    base, _ = update_words(rec)
     emit(t, "notice", code="base_update_undone", message="Undid the update from %s. The branch is back as it was." % base)
     return 0
 
@@ -31777,7 +32001,10 @@ def main():
                                                         "whether merging it would conflict (fetches first)")
     p.add_argument("--offline", action="store_true", help="with --check, use the base as last fetched")
     p.add_argument("--push", action="store_true", help="push the update that waits for you (Push in the app)")
-    p.add_argument("--undo", action="store_true", help="put the branch back as it was before the update that waits")
+    p.add_argument("--undo", action="store_true", help="put the branch back as it was before the update that waits, "
+                                                       "or discard what a stopped update kept")
+    p.add_argument("--accept", action="store_true", help="use what Flow resolved in an update that stopped with its "
+                                                         "work kept (Use it in the app); it then waits for your Push")
     p.add_argument("--rebase", action="store_true", help="rebase onto the base instead of merging it in")
     p.add_argument("--merge", action="store_true", help="merge even where the repository's settings say rebase")
     p.add_argument("--json", action="store_true", help=argparse.SUPPRESS)

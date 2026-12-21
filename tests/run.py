@@ -10361,13 +10361,13 @@ def update_base_test():
           and base()["repos"][0]["conflicts"] is True,
           "the check says merging main would conflict in calc.js, without touching the worktree")
     before = e.git("rev-parse", "HEAD")
-    for how, says in (("markers", "still has conflict markers"), ("delete", "deleting the change's work")):
+    for how, says in (("markers", "still has conflict markers"), ("delete", "Flow doesn't delete the change's work by itself")):
         out = e.flow("update-base", env={"FAKE_RESOLVE": how}, expect=1)
         check(says in out and "The branch is back as it was" in out and e.git("rev-parse", "HEAD") == before
               and not os.path.exists(os.path.join(e.repo, ".git", "MERGE_HEAD")) and not e.git("status", "--porcelain")
-              and e.state("TEST-7")["update_base"]["state"] == "failed",
-              "a resolution that %s is refused, and the branch is put back" % ("leaves markers" if how == "markers" else
-                                                                              "deletes a file of the change"))
+              and e.state("TEST-7")["update_base"]["state"] == "kept",
+              "a resolution that %s is refused, and the branch is put back (what Flow did is kept: "
+              "update_base_kept_test)" % ("leaves markers" if how == "markers" else "deletes a file of the change"))
     out = e.flow("update-base")
     rec = e.state("TEST-7")["update_base"]
     calc = open(e.repo + "/calc.js").read()
@@ -10465,11 +10465,15 @@ def update_base_test():
     st["update_base"] = {"state": "running", "method": "merge", "repos": [
         {"name": "repo", "worktree": e.repo, "before": before, "after": None, "pushed": False, "conflicts": []}]}
     json.dump(st, open(task + "/state.json", "w"))
-    out = e.flow("update-base", "--undo", expect=1)
-    check("no update from the base branch is waiting" in out and e.git("rev-parse", "HEAD") == before
+    out = e.flow("update-base", "--accept", expect=1)
+    rec = e.state("TEST-7")["update_base"]
+    check("isn't finished" in out and e.git("rev-parse", "HEAD") == before
           and not os.path.exists(os.path.join(e.repo, ".git", "MERGE_HEAD")) and not e.git("status", "--porcelain")
-          and e.state("TEST-7")["update_base"]["state"] == "failed",
-          "a merge left open by an update that never finished is put back before anything else")
+          and rec["state"] == "kept" and not rec["usable"] and rec["repos"][0]["kept"]["left"] == ["calc.js"]
+          and "it stopped before it finished" in rec["error"],
+          "a merge left open by an update that never finished is put back before anything else, what it had done kept "
+          "but not offered for use: it still has conflict markers")
+    e.flow("update-base", "--undo")
 
     # What the merge's check found, as it stands now: the panel's count follows the findings, never the merge's.
     main_moves("docs.md", "rule from main\n", "main changes the docs")
@@ -10482,6 +10486,274 @@ def update_base_test():
           "once that finding's code is gone, the update's count says none, though the merge counted one")
     open(e.repo + "/docs.md", "w").write("rule from main\n")
     e.flow("update-base", "--undo")
+
+
+def update_base_kept_test():
+    print("== update-base: a file the base deleted, a resolution Flow won't take by itself kept for the person, a "
+          "merge begun by hand carried on")
+    for method in ("merge", "rebase"):
+        e = Env("updatekept-" + method)
+        e.env.update(FAKE_AUTOFIX="none", FAKE_MERGE_FINDINGS="0")
+        root = os.path.join(TMP, "updatekept-" + method)
+        remote, other = os.path.join(root, "remote.git"), os.path.join(root, "other")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remote], check=True)
+        e.git("init", "-q", "-b", "main")
+        for path, text in (("calc.js", "a\nb\nc\n"), ("page.js", "the old page\n"), ("docs.md", "rule one\n")):
+            open(os.path.join(e.repo, path), "w").write(text)
+        e.git("add", ".")
+        e.commit("init")
+        e.git("remote", "add", "origin", remote)
+        e.git("push", "-q", "origin", "main")
+        e.git("fetch", "-q", "origin")
+        e.git("checkout", "-qb", "TEST-9")
+        e.flow("plan", "TEST-9", env={"FAKE_PLAN_ANSWER": "yes"})
+        e.flow("approve")
+        e.flow("run")
+        e.git("add", "-A")
+        e.commit("the change")
+        subprocess.run(["git", "clone", "-q", remote, other], check=True, capture_output=True)
+        og = lambda *a: subprocess.run(["git"] + list(a), cwd=other, capture_output=True, text=True, check=True).stdout.strip()  # noqa: E731
+        task = os.path.join(e.work, "TEST-9")
+        st = e.state("TEST-9")
+        st["stages"]["pr"] = {"status": "done", "url": "https://github.com/acme/app/pull/5", "at": "2026-12-15T10:00:00"}
+        json.dump(st, open(task + "/state.json", "w"))
+        repo_json = os.path.join(FIXTURE_REPO, "repo.json")
+        open(repo_json, "w").write(json.dumps({"update_base": method}) + "\n")
+        try:
+            update_kept_checks(e, og, method)
+        finally:
+            open(repo_json, "w").write("{}\n")
+
+
+def update_kept_checks(e, og, method):
+    """update_base_kept_test's checks, by a merge or by a rebase."""
+    by = "by a %s" % method
+    task = os.path.join(e.work, "TEST-9")
+    rec = lambda: e.state("TEST-9")["update_base"]  # noqa: E731
+    status = lambda: json.loads(e.flow("status", "--json"))  # noqa: E731
+    stops = lambda: [x for x in status()["needs_you"] if x["code"] == "base_update_waiting"]  # noqa: E731
+    kept_ref = lambda: subprocess.run(["git", "rev-parse", "-q", "--verify", "refs/flow/update/TEST-9"], cwd=e.repo,  # noqa: E731
+                                      capture_output=True, text=True).stdout.strip()
+    open_ = lambda: any(os.path.exists(os.path.join(e.repo, ".git", n)) for n in ("MERGE_HEAD", "rebase-merge"))  # noqa: E731
+
+    def main_does(msg, *steps):
+        og("pull", "-q", "origin", "main")
+        for path, text in steps:
+            if text is None:
+                og("rm", "-q", path)
+            else:
+                open(os.path.join(other_of(og), path), "w").write(text)
+                og("add", path)
+        og("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", msg)
+        og("push", "-q", "origin", "main")
+
+    def branch_does(msg, path, text):
+        open(os.path.join(e.repo, path), "w").write(text)
+        e.git("add", path)
+        e.commit(msg)
+
+    # The base deleted a file the change edited. Deleting it too is the right call when the change's behaviour lives
+    # elsewhere: the update goes through to the person's stop, with the file listed first and why.
+    branch_does("the change edits the old page", "page.js", "the old page\nwith the change's line\n")
+    branch_does("the change adds a note", "note.txt", "a note\n")
+    main_does("main removes the old page", ("page.js", None))
+    e.git("push", "-q", "origin", "TEST-9")
+    before = e.git("rev-parse", "HEAD")
+    out = e.flow("update-base", env={"FAKE_RESOLVE": "gone-unsaid"}, expect=1)
+    r = rec()
+    check("deleted page.js without saying why" in out and r["state"] == "kept" and r["usable"]
+          and e.git("rev-parse", "HEAD") == before and not open_() and not e.git("status", "--porcelain"),
+          "%s: a file deleted with no reason given stops the update, the branch back as it was" % by)
+    out = e.flow("update-base", env={"FAKE_RESOLVE": "gone"})
+    r, snap = rec(), status()
+    item = r["repos"][0]
+    stop = [x for x in snap["needs_you"] if x["code"] == "base_update_waiting"]
+    check(r["state"] == "waiting" and not os.path.exists(e.repo + "/page.js") and os.path.exists(e.repo + "/note.txt")
+          and e.git("rev-parse", "HEAD") != before and not open_() and not kept_ref(),
+          "%s: the base deleted a file the change edited, Flow deletes it saying why, and the update reaches the "
+          "person's stop instead of failing (%s)" % (by, out.strip()[-200:]))
+    check(item["conflicts"][0]["file"] == "page.js" and item["conflicts"][0]["deleted"] is True
+          and item["look"] == [{"file": "page.js", "deleted": True,
+                                "why": "Deleted with the page the base branch removed; its line is in calc.js."}]
+          and snap["base"]["update"]["repos"][0]["look"] == item["look"],
+          "%s: the deleted file is listed for the person with its reason" % by)
+    check(len(stop) == 1 and stop[0]["blocks"] is False and "resolved 1 conflict" in stop[0]["title"]
+          and stop[0]["detail"] == "Flow deleted 1 file. Read why first, then push it or undo it."
+          and "deleted page.js: Deleted with the page" in out,
+          "%s: the stop says what Flow deleted first, in plain words (%r)" % (by, stop and stop[0]["detail"]))
+    context = open(e.count + "/resolve-conflicts-context").read()
+    check("main no longer has this file." in context, "the agent is told which side no longer has the file")
+    e.flow("update-base", "--push")
+    check(rec()["state"] == "done", "%s: Push sends it" % by)
+
+    # A file both sides still have: deleting it is deleting the change's work, which Flow won't do by itself. The
+    # update stops, but what it resolved is kept, shown with its reasons, and the person's to use or discard.
+    branch_does("the change edits b", "calc.js", "a\nb from the branch\nc\n")
+    branch_does("the change adds more", "more.txt", "more\n")
+    main_does("main edits b", ("calc.js", "a\nb from main\nc\n"))
+    before = e.git("rev-parse", "HEAD")
+    out = e.flow("update-base", env={"FAKE_RESOLVE": "delete"}, expect=1)
+    r, snap = rec(), status()
+    item, view = r["repos"][0], snap["base"]["update"]
+    kept = kept_ref()
+    check("deleted calc.js, which the change and main both still have" in out and "The branch is back as it was" in out
+          and "`flow update-base --accept` uses it" in out and e.git("rev-parse", "HEAD") == before and not open_()
+          and not e.git("status", "--porcelain") and os.path.exists(e.repo + "/calc.js"),
+          "%s: the guard still refuses to delete a file the base still has, and puts the branch back" % by)
+    check(r["state"] == "kept" and r["usable"] and kept and item["kept"]["commit"] == kept and not item["kept"]["left"]
+          and subprocess.run(["git", "cat-file", "-e", kept + ":calc.js"], cwd=e.repo, capture_output=True).returncode != 0
+          and e.git("rev-parse", kept + "^") != "" and e.git("branch", "--contains", kept) == "",
+          "%s: what Flow resolved is kept as a commit on no branch, never reset away" % by)
+    stop = [x for x in snap["needs_you"] if x["code"] == "base_update_waiting"]
+    check(view["state"] == "kept" and view["usable"] and "both still have" in view["error"]
+          and view["repos"][0]["look"] == [{"file": "calc.js", "deleted": True, "why": ""}]
+          and view["repos"][0]["conflicts"][0]["branch"] == "The change adds its own line."
+          and len(stop) == 1 and stop[0]["title"] == "The update from main stopped" and stop[0]["blocks"] is False
+          and "Flow kept what it resolved. Read why first, then use it or discard it." in stop[0]["detail"],
+          "%s: status carries the stop reason, each file's reasons and what was deleted, as a stop that does not hold "
+          "the card (%r)" % (by, stop and stop[0]["detail"]))
+    if method == "merge":
+        check(e.git("rev-list", "--parents", "-n", "1", kept).split()[1:] == [before, e.git("rev-parse", "origin/main")],
+              "the kept commit is the merge commit the update would have made")
+    # Trying again without even reaching the base leaves what was kept as it was: nothing new replaces it.
+    url = e.git("remote", "get-url", "origin")
+    e.git("remote", "set-url", "origin", url + "-gone")
+    out = e.flow("update-base", expect=1)
+    e.git("remote", "set-url", "origin", url)
+    check("couldn't get the latest main" in out and rec()["state"] == "kept" and rec()["usable"] and kept_ref() == kept,
+          "%s: an update that could not fetch the base leaves the kept work to use, as it was" % by)
+    out = e.flow("update-base", "--accept")
+    r = rec()
+    head = e.git("rev-parse", "HEAD")
+    check(r["state"] == "waiting" and head != before and not kept_ref() and not os.path.exists(e.repo + "/calc.js")
+          and os.path.exists(e.repo + "/more.txt") and r["repos"][0]["conflicts"][0]["file"] == "calc.js"
+          and r["repos"][0]["look"][0]["deleted"] and r["repos"][0]["before"] == before
+          and subprocess.run(["git", "merge-base", "--is-ancestor", "origin/main", "HEAD"], cwd=e.repo).returncode == 0,
+          "%s: accepting it puts the kept resolution on the branch, the rest of the change with it, and it waits for "
+          "Push like any update (%s)" % (by, out.strip()[-200:]))
+    if method == "merge":
+        check(head == kept and e.state("TEST-9")["merge_checks"].get(head, {}).get("status") == "done",
+              "the branch is at the kept merge commit, and the merge check ran on it")
+    else:
+        check(not e.git("rev-list", "--merges", "origin/main..HEAD") and "the change adds more" in e.git("log", "--format=%s", "-1"),
+              "the rest of the branch's commits are replayed on the kept one")
+    e.flow("update-base", "--undo")
+    check(e.git("rev-parse", "HEAD") == before and rec()["state"] == "undone", "%s: Undo puts the branch back" % by)
+    e.flow("update-base", env={"FAKE_RESOLVE": "delete"}, expect=1)
+    check(kept_ref() and rec()["state"] == "kept", "%s: stopped again, kept again" % by)
+    e.flow("update-base", "--undo")
+    check(not kept_ref() and rec()["state"] == "undone" and e.git("rev-parse", "HEAD") == before and not stops()
+          and any("Discarded what Flow kept" in (x.get("message") or "") for x in events(e, "TEST-9")),
+          "%s: Undo of a stopped update discards what was kept; the branch was already back" % by)
+    check("no update from the base branch has work kept" in e.flow("update-base", "--accept", expect=1),
+          "accepting with nothing kept is refused in plain words")
+
+    # A resolution that is not all there (markers left) is kept too, but never offered for use.
+    out = e.flow("update-base", env={"FAKE_RESOLVE": "markers"}, expect=1)
+    r = rec()
+    check(r["state"] == "kept" and not r["usable"] and r["repos"][0]["kept"]["left"] == ["calc.js"] and not stops()
+          and "`--accept`" not in out and "`flow update-base --undo` discards it" in out
+          and status()["base"]["update"]["repos"][0]["left"] == ["calc.js"]
+          and "isn't finished" in e.flow("update-base", "--accept", expect=1) and e.git("rev-parse", "HEAD") == before,
+          "%s: a resolution with conflict markers left is kept to read, and can't be used as it is" % by)
+
+    # While the agent resolves, the card says so; Stop keeps what there is and puts the branch back.
+    release = os.path.join(TMP, "updatekept-%s-release" % method)
+    p = subprocess.Popen([FLOW, "update-base"], cwd=e.repo, start_new_session=True, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True,
+                         env=dict(e.env, FAKE_SLOW="resolve-conflicts", FAKE_SLOW_UNTIL=release, FAKE_SLOW_SECS="120"))
+    resolving = e.n("resolve-conflicts")
+    deadline, snap = time.time() + 90, {}
+    while time.time() < deadline and p.poll() is None:
+        snap = status()
+        if e.n("resolve-conflicts") > resolving and (snap.get("working") or {}).get("phase") == "resolve":
+            break
+        time.sleep(0.2)
+    working = snap.get("working") or {}
+    check(any(x.get("command") == "update-base" for x in snap.get("running") or [])
+          and working.get("command") == "update-base" and working.get("phase") == "resolve"
+          and working.get("state") == "running" and (snap.get("base") or {}).get("update", {}).get("state") == "running",
+          "%s: while the agent resolves, status says the update is running and its step is resolving the conflicts "
+          "(%r)" % (by, {k: working.get(k) for k in ("command", "phase", "state")}))
+    os.killpg(p.pid, signal.SIGTERM)
+    p.communicate(timeout=60)
+    r = rec()
+    check(r["state"] == "kept" and not r["usable"] and e.git("rev-parse", "HEAD") == before and not open_()
+          and not e.git("status", "--porcelain") and kept_ref(),
+          "%s: Stop puts the branch back, and what there was is kept but not offered for use" % by)
+    e.flow("update-base", "--undo")
+
+    if method == "rebase":
+        # A rebase the person began by hand, stopped on a commit: Flow carries on from it.
+        subprocess.run(["git", "rebase", "origin/main"], cwd=e.repo, capture_output=True, env=e.env)
+        check(open_() and e.git("diff", "--name-only", "--diff-filter=U") == "calc.js", "(the hand-started rebase is stopped on calc.js)")
+        out = e.flow("update-base")
+        r = rec()
+        calc = open(e.repo + "/calc.js").read()
+        check("carrying on the rebase of main you began" in out and r["state"] == "waiting" and not open_()
+              and r["repos"][0]["before"] == before and e.git("rev-parse", "--abbrev-ref", "HEAD") == "TEST-9"
+              and "b from the branch" in calc and "b from main" in calc and os.path.exists(e.repo + "/more.txt")
+              and not e.git("rev-list", "--merges", "origin/main..HEAD"),
+              "a rebase already in progress is carried on from: its conflict resolved, the rest replayed, and Undo "
+              "knows where the branch was (%s)" % out.strip()[-200:])
+        e.flow("update-base", "--undo")
+        check(e.git("rev-parse", "HEAD") == before, "Undo puts the branch back before the rebase")
+        return
+    # A merge the person began by hand: Flow carries on from it, and what they resolved stays as they left it.
+    branch_does("the change edits the docs", "docs.md", "rule from the branch\n")
+    main_does("main edits the docs", ("docs.md", "rule from main\n"))
+    e.git("fetch", "-q", "origin")
+    before = e.git("rev-parse", "HEAD")
+    e.git("branch", "side", "HEAD~1")
+    e.git("checkout", "-q", "side")
+    branch_does("another line of work", "docs.md", "rule from the side\n")
+    e.git("checkout", "-q", "TEST-9")
+    subprocess.run(["git", "merge", "--no-edit", "side"], cwd=e.repo, capture_output=True, env=e.env)
+    out = e.flow("update-base", expect=1)
+    check("in the middle of a merge of something other than main" in out and open_(),
+          "a merge of something else is left alone, and said")
+    e.git("merge", "--abort")
+    subprocess.run(["git", "merge", "--no-edit", "origin/main"], cwd=e.repo, capture_output=True, env=e.env)
+    open(e.repo + "/docs.md", "w").write("rule resolved by hand\n")
+    e.git("add", "docs.md")
+    check(e.git("diff", "--name-only", "--diff-filter=U") == "calc.js", "(the hand-started merge has one file left)")
+    out = e.flow("update-base", env={"FAKE_RESOLVE": "markers"}, expect=1)
+    r = rec()
+    check("The merge you began in repo is still open" in out and open_() and r["state"] == "failed"
+          and open(e.repo + "/docs.md").read() == "rule resolved by hand\n" and e.git("rev-parse", "HEAD") == before,
+          "an update that stops on a merge begun by hand leaves it open, with what was resolved: Flow aborts only "
+          "what it started")
+    calls = e.n("resolve-conflicts")
+    out = e.flow("update-base")
+    r = rec()
+    prompt = open(e.count + "/resolve-conflicts-last-prompt").read()
+    context = open(e.count + "/resolve-conflicts-context").read()
+    parents = e.git("rev-list", "--parents", "-n", "1", "HEAD").split()
+    calc = open(e.repo + "/calc.js").read()
+    check("carrying on the merge of main you began" in out and r["state"] == "waiting" and not open_()
+          and parents[1:] == [before, e.git("rev-parse", "origin/main")]
+          and e.n("resolve-conflicts") == calls + 1 and "- Conflicted files: calc.js\n" in prompt
+          and "began this merge by hand" in context,
+          "a merge already in progress is carried on from, not started over: only the file still unmerged is resolved")
+    check(open(e.repo + "/docs.md").read() == "rule resolved by hand\n" and "b from the branch" in calc
+          and "b from main" in calc and [c["file"] for c in r["repos"][0]["conflicts"]] == ["calc.js"],
+          "the person's own resolution is in the merge as they left it")
+    e.flow("update-base", "--undo")
+    check(e.git("rev-parse", "HEAD") == before and not e.git("status", "--porcelain"), "Undo puts the branch back before the merge")
+    # A merge with everything resolved by hand already: Flow commits it and checks it, with no agent.
+    subprocess.run(["git", "merge", "--no-edit", "origin/main"], cwd=e.repo, capture_output=True, env=e.env)
+    open(e.repo + "/docs.md", "w").write("rule resolved by hand\n")
+    open(e.repo + "/calc.js", "w").write("a\nb by hand\nc\n")
+    e.git("add", "docs.md", "calc.js")
+    calls = e.n("resolve-conflicts")
+    e.flow("update-base")
+    check(e.n("resolve-conflicts") == calls and not open_() and open(e.repo + "/calc.js").read() == "a\nb by hand\nc\n"
+          and rec()["state"] == "done" and len(e.git("rev-list", "--parents", "-n", "1", "HEAD").split()) == 3,
+          "a merge the person resolved wholly is committed, checked and pushed, with no agent run")
+
+
+def other_of(og):
+    return og("rev-parse", "--show-toplevel")
 
 
 def update_base_multi_test():
@@ -15889,7 +16161,7 @@ def pid_alive(pid):
 
 suites = (before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
+          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

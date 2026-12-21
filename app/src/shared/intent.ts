@@ -110,7 +110,8 @@ const START: Record<string, string> = {
   approve: 'running.approve', run: 'running.run', test: 'running.test', finish: 'running.finish', pr: 'running.pr',
   'pr-now': 'running.pr', review: 'running.review', 'run-code': 'running.review', followup: 'running.followup',
   doc: 'running.doc', 'merge-check': 'running.merge_check', 'update-base': 'running.update_base',
-  'update-base-push': 'running.update_base', 'update-base-undo': 'running.update_base', 'revise-plan': 'running.revise_plan',
+  'update-base-push': 'running.update_base', 'update-base-undo': 'running.update_base', 'update-base-accept': 'running.update_base',
+  'revise-plan': 'running.revise_plan',
   'reopen-plan': 'running.plan', 'keep-plan': 'running.plan', 'draft-comments': 'running.comments',
   'post-comments': 'running.post'
 }
@@ -143,7 +144,8 @@ const DOING: Partial<Record<IntentKind, string>> = {
   'start.finish': 'Starting the final checks', 'start.pr': 'Opening the pull request', 'start.pr-now': 'Opening the pull request',
   'start.review': 'Starting the review', 'start.run-code': 'Starting their code', 'start.followup': 'Checking the new commits',
   'start.doc': 'Writing the walkthrough', 'start.merge-check': 'Checking the merge', 'start.update-base': 'Bringing in the base branch',
-  'start.update-base-push': 'Pushing the update', 'start.update-base-undo': 'Undoing the update', 'start.revise-plan': 'Revising the plan',
+  'start.update-base-push': 'Pushing the update', 'start.update-base-undo': 'Undoing the update',
+  'start.update-base-accept': 'Using what Flow resolved', 'start.revise-plan': 'Revising the plan',
   'start.reopen-plan': 'Opening the plan', 'start.keep-plan': 'Keeping the plan', 'start.change-match': 'Starting the fix',
   'start.change-here': 'Starting the change', 'start.change-undo': 'Undoing your edit', 'start.change-new-card': 'Setting it aside',
   'start.draft-comments': 'Drafting your comments', 'start.post-comments': 'Posting your review', 'start.next': 'Starting',

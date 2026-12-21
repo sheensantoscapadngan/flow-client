@@ -1,8 +1,9 @@
 // A change against its base branch (design.md section 36): the quiet line by the PR that says whether the branch is
 // up to date with main, behind it, or would conflict, with Update or Resolve; and what Flow did when it brought main
-// in, for the sheet that shows each conflict it resolved with Push and Undo. The status's `base` comes from
-// lib/flowupdate.py view(): each repository as last fetched (the service fetches on the PR lookup's quiet cadence),
-// and the update running, waiting for the person, or last ended.
+// in, for the sheet that shows each conflict it resolved with Push and Undo, what it deleted or marked for the person
+// first. An update that stopped keeps what it had resolved: the same sheet shows it with why it stopped, to use or
+// discard. The status's `base` comes from lib/flowupdate.py view(): each repository as last fetched (the service
+// fetches on the PR lookup's quiet cadence), and the update running, waiting for the person, or last ended.
 
 export interface BaseRepo {
   name: string
@@ -26,11 +27,21 @@ export interface BaseConflict {
   branch: string
   base: string
   kept: string
+  /** Flow's resolution deleted the file. */
+  deleted: boolean
   /** The resolved file's diff, for Details. */
   diff: string
 }
 
-export type UpdateState = 'running' | 'stopped' | 'waiting' | 'push_failed' | 'moved' | 'done' | 'current' | 'failed' | 'undone'
+/** What the person reads first: a file Flow's resolution deleted, or one it marked for them, and why. */
+export interface BaseLook {
+  file: string
+  why: string
+  deleted: boolean
+}
+
+/** `kept`: the update stopped, and what it had resolved is kept for the person to read, then use or discard. */
+export type UpdateState = 'running' | 'stopped' | 'waiting' | 'push_failed' | 'moved' | 'done' | 'current' | 'failed' | 'kept' | 'undone'
 
 export interface BaseUpdate {
   state: UpdateState
@@ -40,7 +51,14 @@ export interface BaseUpdate {
   findings: number
   /** Some repository has an open PR: Push sends it there; without one the person keeps it. */
   hasPr: boolean
-  repos: { name: string; base: string | null; commits: number; pushed: boolean; pushError: string | null; conflicts: BaseConflict[] }[]
+  /** A stopped update's kept work is all there, and the branch is where that update began: it can be used as it is. */
+  usable: boolean
+  repos: {
+    name: string; base: string | null; commits: number; pushed: boolean; pushError: string | null; conflicts: BaseConflict[]
+    look: BaseLook[]
+    /** The files a stopped update left with conflict markers. */
+    left: string[]
+  }[]
 }
 
 export interface BaseView {
@@ -52,7 +70,7 @@ type Raw = Record<string, unknown>
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const arr = (v: unknown): Raw[] => (Array.isArray(v) ? v.filter((x): x is Raw => Boolean(x) && typeof x === 'object') : [])
-const STATES: UpdateState[] = ['running', 'stopped', 'waiting', 'push_failed', 'moved', 'done', 'current', 'failed', 'undone']
+const STATES: UpdateState[] = ['running', 'stopped', 'waiting', 'push_failed', 'moved', 'done', 'current', 'failed', 'kept', 'undone']
 
 /** The status's `base`, read tolerantly: an engine without it gives null, and the line is not shown. */
 export function toBase(v: unknown): BaseView | null {
@@ -78,6 +96,7 @@ export function toBase(v: unknown): BaseView | null {
     error: str(u.error),
     findings: num(u.findings) ?? 0,
     hasPr: Boolean(u.has_pr),
+    usable: state === 'kept' && Boolean(u.usable),
     repos: arr(u.repos).map((r) => ({
       name: str(r.name) ?? '',
       base: str(r.base),
@@ -86,8 +105,13 @@ export function toBase(v: unknown): BaseView | null {
       pushError: str(r.push_error),
       conflicts: arr(r.conflicts).flatMap((c) => {
         const file = str(c.file)
-        return file ? [{ file, branch: str(c.branch) ?? '', base: str(c.base) ?? '', kept: str(c.kept) ?? '', diff: typeof c.diff === 'string' ? c.diff : '' }] : []
-      })
+        return file ? [{ file, branch: str(c.branch) ?? '', base: str(c.base) ?? '', kept: str(c.kept) ?? '', deleted: Boolean(c.deleted), diff: typeof c.diff === 'string' ? c.diff : '' }] : []
+      }),
+      look: arr(r.look).flatMap((x) => {
+        const file = str(x.file)
+        return file ? [{ file, why: str(x.why) ?? '', deleted: Boolean(x.deleted) }] : []
+      }),
+      left: Array.isArray(r.left) ? r.left.filter((f): f is string => typeof f === 'string') : []
     }))
   } : null
   return { repos, update }
@@ -102,6 +126,8 @@ export interface BaseLine {
   action: { label: string; does: 'update' | 'review' } | null
   /** The last update stopped: why, in one line under the line. */
   note: string | null
+  /** That update kept what it had resolved: the note opens it. */
+  kept?: boolean
 }
 
 /** The base's name for the line: the one base every repository shares, else "the base branch". */
@@ -116,6 +142,32 @@ const names = (xs: string[]) => (xs.length <= 2 ? xs.join(' and ') : `${xs.slice
 
 /** The resolved conflicts an update waits on, over every repository. */
 export const resolvedCount = (u: BaseUpdate | null) => (u ? u.repos.reduce((n, r) => n + r.conflicts.length, 0) : 0)
+
+/** What the person reads first in an update, over every repository: what Flow deleted, then what it marked. */
+export const lookFirst = (u: BaseUpdate | null): (BaseLook & { repo: string })[] =>
+  (u?.repos ?? []).flatMap((r) => r.look.map((x) => ({ ...x, repo: r.name }))).sort((a, b) => Number(b.deleted) - Number(a.deleted))
+
+/** "Flow deleted 2 files and marked 1 other thing to look at", or null with nothing of the kind (bin/flow look_first). */
+export function lookWords(u: BaseUpdate | null): string | null {
+  const look = lookFirst(u)
+  const deleted = look.filter((x) => x.deleted).length
+  const marked = look.length - deleted
+  const files = deleted === 1 ? '1 file' : `${deleted} files`
+  if (deleted && marked) return `Flow deleted ${files} and marked ${marked === 1 ? '1 other thing' : `${marked} other things`} to look at`
+  if (deleted) return `Flow deleted ${files}`
+  return marked ? `Flow marked ${marked === 1 ? '1 thing' : `${marked} things`} to look at` : null
+}
+
+/** The update that stopped with what it resolved kept (bin/flow update_stopped), to read, then use or discard; else null. */
+export const updateKept = (v: BaseView | null): BaseUpdate | null => (v?.update?.state === 'kept' ? v.update : null)
+
+/** Why a kept update can't be used as it is, or null when it can: said in the sheet, where Use it would be. */
+export function notUsable(u: BaseUpdate): string | null {
+  if (u.usable) return null
+  const left = u.repos.reduce((n, r) => n + r.left.length, 0)
+  if (left) return `${left === 1 ? '1 file still has' : `${left} files still have`} conflict markers, so it can’t be used as it is.`
+  return 'It wasn’t finished, or the branch has moved on since, so it can’t be used as it is.'
+}
 
 /** The last update, while it waits for the person's Push or Undo (bin/flow update_waiting); else null. */
 export const updateWaiting = (v: BaseView | null): BaseUpdate | null =>
@@ -144,19 +196,20 @@ export function baseLine(v: BaseView | null, opts: { running?: boolean; multi?: 
   const rows = v.repos.filter((r) => !r.error && r.base)
   if (!rows.length) return null
   // The last try ended without bringing it in: said once under the line, until the next try.
-  const note = u?.state === 'failed' && u.error ? `The last update stopped: ${u.error.replace(/\.$/, '')}.`
-    : u?.state === 'stopped' ? 'The last update stopped before it finished.' : null
+  const kept = u?.state === 'kept'
+  const note = (u?.state === 'failed' || kept) && u?.error ? `The last update stopped: ${u.error.replace(/\.$/, '')}.`
+    : u?.state === 'stopped' || kept ? 'The last update stopped before it finished.' : null
   const where = (xs: BaseRepo[]) => (opts.multi && xs.length < rows.length ? ` in ${names(xs.map((r) => r.name))}` : '')
   const conflicting = rows.filter((r) => r.conflicts || r.github?.conflicts)
   if (conflicting.length)
-    return { state: 'conflicts', text: `Conflicts with ${base}${where(conflicting)}`, action: { label: 'Resolve', does: 'update' }, note }
+    return { state: 'conflicts', text: `Conflicts with ${base}${where(conflicting)}`, action: { label: 'Resolve', does: 'update' }, note, kept }
   const behind = rows.filter((r) => (r.behind ?? 0) > 0 || r.github?.behind)
   if (behind.length) {
     const n = behind.reduce((sum, r) => sum + (r.behind ?? 0), 0)
     const text = opts.multi && rows.length > 1
       ? `${n ? `${commits(n)} behind` : 'Behind'} ${base}${where(behind)}`
       : n ? `${commits(n)} behind ${base}` : `Behind ${base}`
-    return { state: 'behind', text, action: { label: 'Update', does: 'update' }, note }
+    return { state: 'behind', text, action: { label: 'Update', does: 'update' }, note, kept }
   }
   if (rows.every((r) => r.behind === 0)) return { state: 'current', text: `Up to date with ${base}`, action: null, note: null }
   return null

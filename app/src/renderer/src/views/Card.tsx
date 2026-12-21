@@ -513,9 +513,10 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const line = ended || s.phase === 'planning' || s.replan?.open ? null
     : baseLine(base, { running: runs(s).some((r) => r.command === 'update-base'), multi })
   // Push or Undo of what Flow resolved: the sheet closes at once and the base line says it is under way.
-  const baseAct = (does: 'push' | 'undo') => {
+  // Use it or Discard of what a stopped update kept, the same way.
+  const baseAct = (does: 'push' | 'undo' | 'accept') => {
     setBaseOpen(false)
-    run(does === 'push' ? 'start.update-base-push' : 'start.update-base-undo')
+    run(`start.update-base-${does}`)
   }
   const stopCodes = new Set(stops.map((n) => n.code))
   // The chat takes the window below the tabs, its box pinned to the bottom; the rest of the card stays above it.
@@ -759,7 +760,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           <TicketChip ticket={ticketRef(s.ticket)} />
           <MachineLabel name={name} />
         </div>
-        {line && <BaseNote line={line} />}
+        {line && <BaseNote line={line} onOpen={() => setBaseOpen(true)} />}
         {/* The furthest stage reached: changing the plan, another attempt or a re-check is work inside it. */}
         <Stepper steps={steps(BUILD_STAGES, stage, !ended && needsYou, ended, passedOver(s, BUILD_STAGES))} className="mt-1" />
       </header>
@@ -885,7 +886,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     )}
     {baseOpen && base?.update && (
       <UpdateSheet view={base} sub={title} onClose={() => setBaseOpen(false)}
-        onPush={() => baseAct('push')} onUndo={() => baseAct('undo')}
+        onPush={() => baseAct('push')} onUndo={() => baseAct('undo')} onAccept={() => baseAct('accept')}
+        onAgain={() => (setBaseOpen(false), void act('update-base'))}
         onFindings={() => (setBaseOpen(false), pick('decisions'))} />
     )}
     {planAsk && (

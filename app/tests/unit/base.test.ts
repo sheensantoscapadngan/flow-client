@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { baseLine, baseName, resolvedCount, toBase, waitingWords } from '../../src/shared/base'
+import { baseLine, baseName, lookFirst, lookWords, notUsable, resolvedCount, toBase, updateKept, updateWaiting, waitingWords } from '../../src/shared/base'
 import { isChatProposal, proposalLine, toProposal } from '../../src/shared/draft'
 import { commandWords } from '../../src/shared/progress'
 
@@ -7,7 +7,7 @@ type Raw = Record<string, unknown>
 const repo = (over: Raw = {}): Raw => ({ name: 'app', base: 'main', base_ref: 'origin/main', primary: true, behind: 0, ahead: 2,
   conflicts: false, files: [], github: null, fetched_at: 1, fetch_error: null, error: null, ...over })
 const view = (repos: Raw[], update: Raw | null = null) => toBase({ repos, update })
-const conflict = { file: 'src/format.ts', branch: 'Formats in the viewer’s timezone.', base: 'Main added the week number.', kept: 'Both.', diff: 'diff --cc src/format.ts' }
+const conflict = { file: 'src/format.ts', branch: 'Formats in the viewer’s timezone.', base: 'Main added the week number.', kept: 'Both.', deleted: false, diff: 'diff --cc src/format.ts' }
 
 describe('the base line by the PR', () => {
   it('says up to date, behind with Update, or conflicts with Resolve', () => {
@@ -55,6 +55,36 @@ describe('the base line by the PR', () => {
     expect(baseLine(view([repo({ behind: 2 })], { state: 'stopped', repos: [] }))?.note).toBe('The last update stopped before it finished.')
     // A branch that moved on since: neither Push nor Undo, just where it stands now.
     expect(baseLine(view([repo({ behind: 1 })], { state: 'moved', repos: [] }))?.state).toBe('behind')
+  })
+
+  it('lists what Flow deleted or marked for the person first, in plain words', () => {
+    const gone = { ...conflict, file: 'src/old.ts', kept: 'Deleted: main removed the old page.', deleted: true }
+    const v = view([repo()], { state: 'waiting', method: 'merge', has_pr: true, findings: 0, repos: [{ name: 'app', base: 'main', commits: 2,
+      conflicts: [conflict, gone], look: [{ file: 'src/format.ts', why: 'The two formats could not both hold.', deleted: false },
+        { file: 'src/old.ts', why: 'Deleted with the old page main removed.', deleted: true }] }] })
+    expect(lookFirst(v!.update).map((x) => [x.file, x.deleted])).toEqual([['src/old.ts', true], ['src/format.ts', false]])
+    expect(lookWords(v!.update)).toBe('Flow deleted 1 file and marked 1 other thing to look at')
+    expect(v!.update!.repos[0].conflicts[1].deleted).toBe(true)
+    expect(lookWords(toBase({ repos: [], update: { state: 'waiting', repos: [{ name: 'app', look: [{ file: 'a.ts', why: 'x', deleted: true }, { file: 'b.ts', why: 'y', deleted: true }] }] } })!.update)).toBe('Flow deleted 2 files')
+    expect(lookWords(view([repo()], { state: 'waiting', repos: [{ name: 'app', conflicts: [conflict] }] })!.update)).toBeNull()
+  })
+
+  it('an update that stopped with its work kept says why, opens what it resolved, and Resolve stays one click away', () => {
+    const kept = (over: Raw = {}, r: Raw = {}) => view([repo({ behind: 2, conflicts: true })], { state: 'kept', usable: true, method: 'merge', has_pr: true,
+      error: 'Flow’s resolution deleted a.ts, which the change and main both still have.', ...over,
+      repos: [{ name: 'app', base: 'main', conflicts: [{ ...conflict, deleted: true }], look: [{ file: 'src/format.ts', why: '', deleted: true }], left: [], ...r }] })
+    const v = kept()
+    expect(baseLine(v)).toMatchObject({ state: 'conflicts', action: { label: 'Resolve', does: 'update' }, kept: true,
+      note: 'The last update stopped: Flow’s resolution deleted a.ts, which the change and main both still have.' })
+    expect(updateKept(v)?.usable).toBe(true)
+    expect(updateWaiting(v)).toBeNull()
+    expect(notUsable(v!.update!)).toBeNull()
+    // Work that is not all there is kept to read, never offered for use.
+    expect(notUsable(kept({ usable: false }, { left: ['a.ts', 'b.ts'] })!.update!)).toBe('2 files still have conflict markers, so it can’t be used as it is.')
+    expect(notUsable(kept({ usable: false })!.update!)).toBe('It wasn’t finished, or the branch has moved on since, so it can’t be used as it is.')
+    // Only a kept update is usable, whatever an engine says.
+    expect(view([repo()], { state: 'failed', usable: true, repos: [] })!.update!.usable).toBe(false)
+    expect(baseLine(view([repo({ behind: 2 })], { state: 'failed', error: 'no network', repos: [] }))?.kept).toBe(false)
   })
 
   it('calls the run what it is', () => {

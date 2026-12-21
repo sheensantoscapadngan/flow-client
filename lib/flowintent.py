@@ -48,7 +48,8 @@ ACTION_WANTS = {"approve": {"conversation:plan": "turn"}, "run": {"conversation:
                 "draft-comments": {"conversation:comments": "turn"}, "post-comments": {"conversation:comments": "turn"},
                 "doc": {"walkthrough": "x"}, "merge-check": {"merge-check": "x"},
                 "update-base": CODE_WRITE, "update-base-push": dict(CODE_WRITE, post="x"),
-                "update-base-undo": CODE_WRITE, "reopen-plan": {"conversation:plan": "turn"},
+                "update-base-undo": CODE_WRITE, "update-base-accept": CODE_WRITE,
+                "reopen-plan": {"conversation:plan": "turn"},
                 "keep-plan": {"conversation:plan": "turn"}, "revise-plan": {"conversation:plan": "turn"},
                 "change-match": {}, "change-undo": CODE_WRITE, "change-here": {}, "change-new-card": {}}
 # Everything on a card: Mark done and Merge wait for all of it.
@@ -249,8 +250,8 @@ def kind(name, route, **kw):
 # Next-panel starts: `flow <action>` in the card's worktree.
 NEXT_ACTIONS = ("approve", "run", "test", "finish", "next", "pr", "pr-now", "review", "draft-comments",
                 "post-comments", "followup", "run-code", "doc", "merge-check", "update-base", "update-base-push",
-                "update-base-undo", "reopen-plan", "keep-plan", "change-match", "change-undo", "change-here",
-                "change-new-card", "revise-plan")
+                "update-base-undo", "update-base-accept", "reopen-plan", "keep-plan", "change-match", "change-undo",
+                "change-here", "change-new-card", "revise-plan")
 for _a in NEXT_ACTIONS:
     kind("start." + _a, ("POST", "/api/tasks/{card}/actions/" + _a),
          wants=(lambda a: lambda args: action_wants(a))(_a), target=(lambda a: lambda args: a)(_a),

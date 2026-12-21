@@ -1805,18 +1805,25 @@ def fake_claude():
 
 def fake_resolve():
     """Resolves the conflicts flow update-base stopped on: each side's lines kept, the branch's first. FAKE_RESOLVE says
-    how it goes wrong instead: markers (left in), delete (the file removed), fail (the agent exits 1)."""
+    how it goes otherwise: markers (left in), delete (the file removed, with nothing said about it), fail (the agent
+    exits 1), gone (the file removed, with why, and listed for the person: what the base branch deleted stays
+    deleted), gone-unsaid (removed, with no reason given), flag (resolved, and marked for the person to look at).
+    FAKE_SLOW=resolve-conflicts with FAKE_SLOW_UNTIL holds it until that file exists."""
     n = bump("resolve-conflicts")
     open(os.path.join(C, "resolve-conflicts-last-prompt"), "w").write(prompt)
     open(os.path.join(C, "resolve-conflicts-context"), "w").write(open(after("- Conflicts file:")).read())
     how = os.environ.get("FAKE_RESOLVE", "")
+    if os.environ.get("FAKE_SLOW") == "resolve-conflicts" and os.environ.get("FAKE_SLOW_UNTIL"):
+        deadline = time.time() + float(os.environ.get("FAKE_SLOW_SECS", "120"))
+        while not os.path.exists(os.environ["FAKE_SLOW_UNTIL"]) and time.time() < deadline:
+            time.sleep(0.1)
     if how == "fail":
         sys.exit(1)
     wt = re.search(r"- Repository: \S+, worktree (\S+)", prompt).group(1)
     files = [f.strip() for f in after_line("- Conflicted files:").split(",") if f.strip()]
     for f in files:
         path = os.path.join(wt, f)
-        if how == "delete":
+        if how in ("delete", "gone", "gone-unsaid"):
             os.remove(path)
             continue
         if how == "markers" or not os.path.exists(path):
@@ -1826,9 +1833,14 @@ def fake_resolve():
                       lambda m: m.group(1) + "".join(l for l in m.group(2).splitlines(True) if l not in m.group(1)),
                       text, flags=re.S)
         open(path, "w").write(text)
+    kept = {"gone": "Deleted: the base branch removed this page, and the change's line lives in calc.js.",
+            "gone-unsaid": "", "delete": ""}.get(how, "Both lines, the change's first.")
+    look = {"gone": "Deleted with the page the base branch removed; its line is in calc.js.",
+            "flag": "The two lines could not both be first; the change's is."}.get(how)
     write(after("Write conflicts-report.md to:"), "Conflicts", {"report": "conflicts", "files": [
         {"file": f, "branch": "The change adds its own line.", "base": "The base branch adds a line of its own.",
-         "kept": "Both lines, the change's first."} for f in files], "checks": [], "round": n})
+         "kept": kept} for f in files], "look_at": [{"file": f, "why": look} for f in files] if look else [],
+        "checks": [], "round": n})
 
 
 def after_line(label):
