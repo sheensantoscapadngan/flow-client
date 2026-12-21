@@ -39,7 +39,7 @@ export class DemoTrust {
       test: { status: 'done', skipped: why, skipped_code: UNTRUSTED, failed: [], report: null, scenarios: [], suite_only: false },
       needs_you: [...(s.needs_you ?? []).filter((n) => n.code !== 'no_stack' && n.code !== 'app_not_started'), {
         code: UNTRUSTED, title: why, blocks: false, action: 'run-code', action_label: 'Run their code',
-        detail: "Flow reviewed the code without running it. Run their code to test it end to end."
+        detail: "Flow reviews this PR's code without running it. Run their code to test it end to end."
       }]
     }
   }

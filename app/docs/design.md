@@ -437,6 +437,29 @@ person allows it once for that PR: the test pass runs then, and after each later
 read (Claude under permission rules, Codex without the config.toml that would trust the PR's own); a trusted PR's keep
 every tool they use. `run_code` in the status says which (lib/flowtrust.py). Build cards are unchanged.
 
+*Who counts as a member.* A PR's `author_association` leaves out a member who keeps their membership of the
+organisation private, so an author it does not list as one of the repository's own is also looked up in the
+organisation itself (`orgs/<org>/members/<login>`, bin/flow `org_member`), which answers for private members when
+the person signed in to `gh` is a member too. Someone outside the organisation is only ever told about public
+members, so for them a private membership cannot be known and the author stays unconfirmed, with Run their code.
+Every command that reads the PR keeps the answer on the card (`note_pr`): a follow-up round judges the author as
+GitHub lists them when it starts, never by what the first review saw.
+
+*Run their code does only what was left out.* On a card already reviewed it is not a review (bin/flow
+`run_their_code`): the approval is recorded at once, whatever runs on the card (the action holds nothing as it
+starts), and then only the end-to-end pass runs, on the code as reviewed, and what is written from its results is
+updated (the walkthrough's Feel part and the pass it links). No review, no check of findings and no other part of the
+walkthrough runs again. While a review or a follow-up round on the card still has its end-to-end pass ahead of it,
+that command runs the pass when it gets there (`queue_pass`, `pass_trust`, `allow_code`), and nothing is queued
+behind it. Where a review is owed for another reason, it says so and leaves starting it to the person.
+
+*What a follow-up round owes.* A round reviews the commits since the code the card's reviews were current for
+(`review.current`: the commit, and the lanes current for it). When it ends, each of those lanes whose review of the
+new commits finished, or was not relevant to them, is current for the round's head (`covered` on the card's stage,
+`round_covers`), so a later `flow review` or Run their code has nothing to redo. A lane that was already behind, or
+whose review of the round did not finish, stays owed. The round says as it starts when it will not run the author's
+code (the same stop, with Run their code), not after its reviews.
+
 ### The inbox: every PR waiting on you
 
 Every PR assigned to the person shows up on the Review board by itself, so nobody adds them one by one. No worktree
@@ -4690,7 +4713,13 @@ comments · priya: 1 fixed, 1 answered, 1 open" (shared/rounds.ts).
 commits since your review: 1 of your 3 comments looks addressed", with one action, Review what changed (`flow
 followup`). It reads only what changed since the commit you last reviewed, judges each comment, drafts your reply on
 each (`reply` in the assessment, walkthrough-doc skill) and runs its own review of the new code; what that finds is on
-the Findings tab, in round 2 (below). The commits and replies come from the PR cache (`.pr.json` `rounds`,
+the Findings tab, in round 2 (below). Which review lenses that review runs follows what the new commits touch, by one
+rule per lens (`when` in bin/flow's lens specs, read in `lens_skip`): the simplicity gate, conventions and
+maintainability when they touch code, security and robustness when they touch code the product runs, usability unless
+they touch only tests, and the lenses that already stopped early by the same rules (integration, writing, across
+repositories). The bug reviews and the impact review always run, in full. A review of a whole change runs every
+lens as before. What each review finds is checked against the code as soon as its report is in
+(`EarlyConfirmation`), so one slow review holds up only its own findings. The commits and replies come from the PR cache (`.pr.json` `rounds`,
 lib/flowgithub.py `review_rounds`, read only), so the card says this before anything runs.
 
 **Flow drafts, you post each.** After the round, the tab says what it is for before anything else: "Reply to

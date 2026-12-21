@@ -2,7 +2,7 @@
 
 A `progress` event (in a task's events.jsonl, or a line of a streamed route) is
   {command, phase, step, of, label, steps, count, detail, started, command_started, estimate_s, eta_s, later_s, took,
-   last_output, pid, state}
+   last_output, pid, state, skipped}
 `step` is 1-based and the steps are fixed per command (STEPS); `count` is a step's inner count ({done, of, unit}) when
 it has one, and `detail` what is going on inside the step, when the command knows: each review with its state and how
 long it took (review_detail), or each scenario of a test pass with its result so far and the one being tried
@@ -11,6 +11,8 @@ left of the whole command when it was written, `took` how long each step before 
 running, done, failed or stopped. `round` is a round of rework inside the step, when there is one (set_round: another
 build attempt after the simplicity check, a round of the review-fix loop), with its own `started` and `estimate_s`;
 `rework` says why the whole command redoes work on a change that already reached Discussion ("edits", "plan").
+`skipped` lists the steps the command did not do, each with why in plain words ([{step, why}], Progress.skip): a
+skipped step shows as skipped with its reason, never as running or done.
 
 For a task, the running command keeps `progress.json` in the task folder current: a Ticker reads what the command is
 doing (its stages in state.json, the agents it started and the files they wrote) every few seconds and at once on
@@ -28,7 +30,8 @@ about ACTIVITY_S of the action. An action still open (a tool call whose result h
 is never stalled. These stay in progress.json; the progress events do not carry them.
 
 Estimates are medians of earlier runs of the same step (durations.jsonl in flow's state folder): this repository's,
-otherwise every repository's, otherwise the step's default (`estimate_known` false: no earlier run to go by). judge()
+otherwise every repository's, otherwise the step's default (`estimate_known` false: no earlier run to go by;
+`later_known` says the same of the steps still to come, so a reader gives no time left on a guess). judge()
 calls a step `late` once it has run LATE_FACTOR times its estimate and at least LATE_MIN_S past it; nothing is ever
 stopped for it, the person decides."""
 import calendar
@@ -174,6 +177,8 @@ class Progress:
         # already reached a later stage (reworking): known from the start, so even the first event says it.
         self.round = None
         self.rework = rework
+        # The steps the command did not do, with why in plain words (skip): {step: why}.
+        self.skipped = {}
         # What the agents are doing (Activity.seen): {activity, actions, last_activity, items}, or None without any
         # activity file; kept in progress.json only.
         self.seen = None
@@ -183,7 +188,9 @@ class Progress:
         phase, label, _ = self.steps[self.n - 1]
         now = self.clock()
         est = self.estimates[self.n - 1]
-        later = sum(self.estimates[self.n:])
+        # The steps still to come, without the ones it will not do.
+        ahead = [i for i in range(self.n, len(self.steps)) if i + 1 not in self.skipped]
+        later = sum(self.estimates[i] for i in ahead)
         r = self.round
         # In a round, what is left of the step is what is left of the round: each round has its own estimate.
         left = max((r["estimate_s"] - (now - r["began"])) if r else (est - (now - self.step_began)), 0) + later
@@ -191,7 +198,8 @@ class Progress:
                 "steps": [s[1] for s in self.steps], "count": self.counted, "detail": self.inside,
                 "started": stamp(self.step_began),
                 "command_started": stamp(self.began), "estimate_s": est, "estimate_known": self.known[self.n - 1],
-                "later_s": later,
+                "later_s": later, "later_known": all(self.known[i] for i in ahead),
+                "skipped": [{"step": n, "why": why} for n, why in sorted(self.skipped.items())],
                 "eta_s": int(left) if self.state == "running" else 0, "took": list(self.took),
                 "last_output": stamp(self.last_output),
                 "pid": self.pid, "state": self.state,
@@ -248,7 +256,8 @@ class Progress:
         ran)} for the steps whose length their own work says (see `_close`)."""
         with self.lock:
             n = max(1, min(int(n), len(self.steps)))
-            if n <= self.n or self.state != "running":
+            # Never onto a step the command skipped: the one before it stays until a later one is reached.
+            if n <= self.n or self.state != "running" or n in self.skipped:
                 return
             now = self.clock()
             if self.n:
@@ -266,9 +275,24 @@ class Progress:
     def reach(self, phase):
         """Moves to the step whose phase is `phase` (a command that moves its own steps); a phase it does not have,
         or a step already passed, changes nothing."""
-        n = next((i + 1 for i, s in enumerate(self.steps) if s[0] == phase), None)
+        n = self.number(phase)
         if n:
             self.step(n)
+
+    def number(self, phase):
+        """The 1-based step whose phase is `phase`, or None."""
+        return next((i + 1 for i, s in enumerate(self.steps) if s[0] == phase), None)
+
+    def skip(self, phase, why):
+        """The command does not do the step of `phase`, and `why` in plain words (a follow-up round's end-to-end pass
+        while Flow may not run the PR's code): the event says so, so the step shows as skipped with its reason, never
+        as running or done. One event; a phase it does not have changes nothing."""
+        with self.lock:
+            n = self.number(phase)
+            if not n or self.state != "running" or self.skipped.get(n) == why:
+                return
+            self.skipped[n] = str(why)
+            self._changed()
 
     def set_round(self, kind, n, phase=None, doing=None, of=None, why=None, count=None):
         """A round of rework inside a step (app/docs/shapes-progress.md): another build attempt after the simplicity
@@ -572,10 +596,18 @@ STEPS = {
                 lambda s: bool(s.agents("doc-")) and not s.running("review-", "gate", "test")
                 and not s.waiting("test") and bool(s.ran("review-") or s.this_run("test")),
                 _parts)],
-    # A follow-up round on someone else's PR (flow followup): your comments and the new commits checked (its reviews
-    # run in a task of their own), then the test pass on the new head, which reruns what the new commits could affect.
-    "followup": [("check", "Check your comments against them", 900, None, None),
-                 ("test", "Try it end to end", 900, lambda s: s.reached("test"), None)],
+    # A follow-up round on someone else's PR (flow followup), moved by the round itself from what it has finished
+    # (bin/flow RoundSteps): the step shown is the earliest work not yet done, so it is always work that is running.
+    # The round's reviews run in a task of their own, whose stages the round's progress reads beside the card's. A
+    # pass it may not run is skipped with its reason (Progress.skip), and the walkthrough's check has its own name.
+    "followup": [("check", "Check your comments", 300, None, None),
+                 ("reviews", "Review the new commits", 600, None, _reviews("review-", "gate"), ("review-", "gate")),
+                 ("confirm", "Confirm findings", 300, None, None),
+                 ("doc", "Update the walkthrough", 300, None, None),
+                 ("test", "Try it end to end", 900, None, None),
+                 ("doc-check", "Check the walkthrough", 300, None, None)],
+    # Run their code on a card already reviewed (flow review --run-code): the pass that was skipped, and nothing else.
+    "run-code": [("test", "Try it end to end", 900, None, None)],
     # Started by `flow comments --draft-only` itself (not by its name): posting is not drafting.
     "draft-comments": [("draft", "Write a comment for each finding raised", 90, None, None)],
     # Post (`flow comments`): the drafts written first when they are not yet, then the review posted. Moved by the

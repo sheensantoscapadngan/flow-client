@@ -101,7 +101,7 @@ test("a non-member's PR is reviewed without running it, and Run their code allow
   await expect(page.getByTestId('tab-read')).toHaveAttribute('aria-current', 'page')
   const panel = page.getByTestId('run-code')
   await expect(panel.getByTestId('run-code-why')).toHaveText(why)
-  await expect(panel).toContainText('Flow reviewed it from the code alone.')
+  await expect(panel).toContainText('Flow reviews it from the code alone.')
   await expect(panel.getByTestId('run-code-button')).toHaveText('Run their code')
   await expect(page.getByTestId('run-code-button')).toHaveCount(1)
   await shot('2-behaviour')

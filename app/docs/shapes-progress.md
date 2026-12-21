@@ -14,7 +14,8 @@ its end. A streamed route (`flow machine add|update --json`) sends the same obje
 ```
 {type: "progress", command, phase, step, of, label, steps: [label], count: {done, of, unit}|null,
  detail: {unit, now?, listed?, items}|null, started (this step), command_started, estimate_s|null, estimate_known,
- later_s, eta_s|null, took: [seconds per step done], last_output, pid, state: running|done|failed|stopped,
+ later_s, later_known, eta_s|null, took: [seconds per step done], last_output, pid,
+ state: running|done|failed|stopped, skipped: [{step, why}],
  round: {kind, n, of, why, doing, count, started, estimate_s, estimate_known}|null, rework: "edits"|"plan"|null}
 ```
 
@@ -65,7 +66,13 @@ its end. A streamed route (`flow machine add|update --json`) sends the same obje
 - `estimate_s` is the step's usual length and `later_s` the steps after it, so `eta_s` is what is left of the whole
   command when the event was written. `estimate_known` (the step's, and the round's) is true when it is a median of
   earlier runs, false when it is Flow's own default with nothing to go by: the app then says "than expected", not
-  "than usual". An engine before 0.4.3 leaves it out, read as true.
+  "than usual". An engine before 0.4.3 leaves it out, read as true. `later_known` says the same of the steps still to
+  come. The app gives a time left only when both are known (`whenWords`): a figure made of defaults is a guess, so
+  there is none, and the step and what its agents are doing say that it is moving.
+- `skipped` lists the steps the command did not do, each with why in a sentence a person reads (`Progress.skip`): a
+  follow-up round's end-to-end pass while Flow may not run the PR's code, or with no way to run the app. The step
+  list shows such a step as Skipped with the reason under it, wherever the command is, never as running or done;
+  `later_s` leaves it out, and the command never moves onto it.
 - `took` is how long each step took. A step whose work is a set of stages (the reviews, with the gate in a review;
   the simplicity check) took as long as the latest run of those stages, from the first starting to the last
   finishing, even when this command found them already done and passed the step in seconds. Only stages this
@@ -86,7 +93,8 @@ The steps, by command:
 | finish | Run the tests again, Check what changed (test-report.md written), Write the PR description (pr.md written) |
 | doc | Write the walkthrough (parts count) |
 | review | Review it (count), Try it end to end, Write the walkthrough |
-| followup (a review's follow-up round) | Check your comments against them, Try it end to end |
+| followup (a review's follow-up round) | Check your comments, Review the new commits (each review listed), Confirm findings, Update the walkthrough, Try it end to end, Check the walkthrough. The round moves them itself from what it has finished (`RoundSteps`): the step shown is the earliest work not yet over, since its parts run side by side |
+| run-code (Run their code on a card already reviewed) | Try it end to end |
 | stack-init | Work out how to run the app |
 | machine-add | Install what Flow needs, Check the sign-ins, Put Flow there, Turn on updates, Send your settings, Check the machine |
 | machine-update | Put this app's Flow there |

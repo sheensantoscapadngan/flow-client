@@ -1451,9 +1451,10 @@ export class FixtureSource implements DataSource {
       }, 1500 / this.speed)
     } else if (action === 'stop') {
       c.busy = null
-    } else if (action === 'run-code' && !c.busy && this.trust.allow(c.name)) {
-      // flow review --run-code: allowed for this PR, then the test pass runs on its code.
-      this.tests.run(c.name, null, (this.status(c).test?.scenarios ?? []).map((t) => t.id))
+    } else if (action === 'run-code' && this.trust.allow(c.name)) {
+      // flow review --run-code: allowed for this PR at once, whatever runs; then the test pass runs on its code (a
+      // review under way runs it itself when it gets there).
+      if (!c.busy) this.tests.run(c.name, null, (this.status(c).test?.scenarios ?? []).map((t) => t.id))
     } else if (action === 'test' && this.trust.waiting(c.name)) {
       throw new Error(`${c.author} isn't a member of this repository, so Flow hasn't run their code. Run their code to allow it for this PR.`)
     } else if (action === 'test' && !c.busy && !this.tests.running(c.name) && !this.show.running(c.name)) {

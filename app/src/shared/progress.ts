@@ -25,6 +25,12 @@ export interface Working {
   late?: boolean
   usual?: number | null
   later: number
+  /** Whether the later steps' lengths are medians of earlier runs too (false: at least one is Flow's own default, so
+   * what is left of the whole command is not known); absent from an older engine, read as known. */
+  laterKnown?: boolean
+  /** The steps the command did not do, each with why in plain words (lib/flowprogress.py Progress.skip): a follow-up
+   * round's end-to-end pass while Flow may not run the PR's code. Empty from an older engine. */
+  skipped: { step: number; why: string }[]
   lastOutput: string | null
   pid: number | null
   /** running | stalled (nothing written for a while, the process alive) | stopped (the process gone) | done | failed. */
@@ -131,6 +137,12 @@ export function toWorking(v: unknown): Working | null {
     detail: toDetail(x.detail),
     started: str(x.started), commandStarted: str(x.command_started), estimate: num(x.estimate_s), later: num(x.later_s) ?? 0,
     ...(typeof x.estimate_known === 'boolean' ? { estimateKnown: x.estimate_known } : {}),
+    ...(typeof x.later_known === 'boolean' ? { laterKnown: x.later_known } : {}),
+    skipped: (Array.isArray(x.skipped) ? x.skipped : []).flatMap((k) => {
+      const n = num((k as Raw | null)?.step)
+      const why = str((k as Raw | null)?.why)
+      return n && why ? [{ step: n, why }] : []
+    }),
     ...(x.late === true ? { late: true, usual: num(x.usual_s) } : {}),
     lastOutput: str(x.last_output), pid: num(x.pid),
     state: (STATES as readonly string[]).includes(String(x.state)) ? (x.state as Working['state']) : 'running',
@@ -340,7 +352,7 @@ const COMMANDS: Record<string, string> = {
   plan: 'Planning', approve: 'Reviewing the plan', 'revise-plan': 'Revising the plan with your answers', run: 'Building', test: 'Testing', finish: 'Final checks', doc: 'Updating Behaviour and How it’s built',
   review: 'Reviewing', 'stack-init': 'Setting up how it runs', 'stack-up': 'Starting it', 'stack-teardown': 'Stopping the app', app: 'Starting it', 'review-start': 'Starting the review', 'machine-add': 'Adding the machine',
   'machine-update': 'Updating Flow', glance: 'Reading the PR', address: 'Working through the review', tests: 'Writing test scenarios', fix: 'Making the fixes',
-  'draft-comments': 'Drafting comments', 'update-base': 'Bringing in the base branch', followup: 'Checking the new commits',
+  'draft-comments': 'Drafting comments', 'update-base': 'Bringing in the base branch', followup: 'Checking the new commits', 'run-code': 'Trying their code end to end',
   pr: 'Opening the pull request', 'pr-now': 'Opening the pull request', comments: 'Posting the comments', replies: 'Posting your replies',
   'replies-push': 'Pushing your fixes and posting your replies', done: 'Cleaning up', delete: 'Deleting the card', 'merge-check': 'Checking the merge',
   change: 'Changing what it does', discuss: 'Working on it'
@@ -387,7 +399,8 @@ export const stepLabel = (label: string) => STEP_LABELS[label] ?? label
 const knownEstimate = (w: Working) => (w.round && w.round.estimate != null ? w.round.estimateKnown : w.estimateKnown) !== false
 
 /** The time part: "about 4 min left", "longer than usual", far past it (the engine's `late`) "much longer than
- * usual", or, stalled or stopped, what happened. */
+ * usual", or, stalled or stopped, what happened. No time left is given on a guess: when this step's estimate, or a
+ * later step's, is Flow's own default (no earlier run to go by), there is no figure. */
 export function whenWords(w: Working, now = Date.now()): string {
   const t = timing(w, now)
   if (w.state === 'stopped') return 'Stopped before it finished'
@@ -397,6 +410,7 @@ export function whenWords(w: Working, now = Date.now()): string {
   if (w.late) return `much longer ${than}`
   if (t.left == null) return ''
   if (t.over) return `longer ${than}`
+  if (!knownEstimate(w) || w.laterKnown === false) return ''
   return timeLeft(t.left)
 }
 
@@ -568,12 +582,17 @@ export function insideList(w: Working, now = Date.now()): { id: string; name: st
   })
 }
 
-/** The steps with their state and how long each took: a done one in full, the current one so far. */
-export function stepList(w: Working, now = Date.now()): { label: string; state: 'done' | 'current' | 'next'; took: number | null }[] {
+export type StepState = 'done' | 'current' | 'next' | 'skipped'
+
+/** The steps with their state and how long each took: a done one in full, the current one so far. A step the command
+ * did not do is `skipped`, with why, wherever the command is: never done, never the one running. */
+export function stepList(w: Working, now = Date.now()): { label: string; state: StepState; took: number | null; why?: string }[] {
   const labels = (w.steps.length === w.of ? w.steps : Array.from({ length: w.of }, (_, i) => (i === w.step - 1 ? w.label : `Step ${i + 1}`))).map(stepLabel)
   const began = at(w.started)
   const r = w.round
   return labels.map((label, i) => {
+    const skip = w.skipped.find((k) => k.step === i + 1)
+    if (skip) return { label, state: 'skipped' as const, took: null, why: skip.why }
     const state = i < w.step - 1 || w.state === 'done' ? 'done' : i === w.step - 1 ? 'current' : 'next'
     // The step a round is in says which one: "Check it is as simple as it can be · attempt 2".
     const round = state === 'current' && r ? ` · ${r.kind === 'build' ? `attempt ${r.n}` : `round ${r.n}`}` : ''

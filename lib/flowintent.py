@@ -43,7 +43,9 @@ ACTION_WANTS = {"approve": {"conversation:plan": "turn"}, "run": {"conversation:
                 "finish": {"conversation:build": "turn"}, "next": {}, "pr": {"conversation:pr": "turn"},
                 "pr-now": {"conversation:pr": "turn"},
                 "review": dict(CODE_WRITE, **{"conversation:review": "turn"}),
-                "run-code": dict(CODE_WRITE, **{"conversation:review": "turn"}),
+                # Run their code is first a record of the person's say, kept at once whatever runs: a review or
+                # round under way then runs the pass itself (bin/flow allow_code), so it never waits behind one.
+                "run-code": {},
                 "followup": {"walkthrough": "x", "conversation:review": "turn"},
                 "draft-comments": {"conversation:comments": "turn"}, "post-comments": {"conversation:comments": "turn"},
                 "doc": {"walkthrough": "x"}, "merge-check": {"merge-check": "x"},

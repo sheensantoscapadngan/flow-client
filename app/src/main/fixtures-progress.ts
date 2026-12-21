@@ -7,6 +7,9 @@
 //              test lost its `flow finish` partway (stopped).
 //   "review"   the reviewing card's `flow review` is writing the walkthrough (step 3 of 3, 4 of 12 parts) and stays
 //              there until a test moves it on;
+//   "round"    the reviewing card's follow-up round (`flow followup`) is checking the walkthrough (step 6 of 6): it
+//              skipped its end-to-end pass because Flow may not run the author's code, and no earlier round gives
+//              an estimate to go by;
 //   "testing"  the building card's `flow run` is trying it end to end (step 5 of 5), one scenario passed, one failed
 //              and the third being tried, and stays there.
 //   "late"     the building card's reviews have run 4 h 35 min, against a usual 10 min: the engine calls the step and
@@ -27,6 +30,8 @@ const RUN: Step[] = [['implement', 'Build it', 1200], ['simplicity', 'Check it i
 const FINISH: Step[] = [['retest', 'Run the tests again', 600], ['verify', 'Check what changed', 300], ['pr', 'Write the PR description', 180]]
 const DRAFT: Step[] = [['draft', 'Write a comment for each finding raised', 90]]
 const REVIEW: Step[] = [['reviews', 'Review it', 600], ['test', 'Try it end to end', 900], ['doc', 'Write the walkthrough', 600]]
+const ROUND: Step[] = [['check', 'Check your comments', 300], ['reviews', 'Review the new commits', 600], ['confirm', 'Confirm findings', 300],
+  ['doc', 'Update the walkthrough', 300], ['test', 'Try it end to end', 900], ['doc-check', 'Check the walkthrough', 300]]
 const APPROVE: Step[] = [['writing', "Tidy the plan's wording", 300], ['plan-review', 'Review the plan', 300]]
 const STEPS: Record<DemoCommand, Step[]> = { run: RUN, finish: FINISH, 'draft-comments': DRAFT, review: REVIEW, approve: APPROVE }
 type DemoCommand = 'run' | 'finish' | 'draft-comments' | 'review' | 'approve'
@@ -86,6 +91,10 @@ interface Run {
   done?: () => void
   /** How long each step takes, when not FLOW_APP_DEMO_STEP_MS. */
   stepMs?: number
+  /** Steps the command did not do, with why (lib/flowprogress.py Progress.skip). */
+  skipped?: { step: number; why: string }[]
+  /** No earlier run to go by: the estimates are Flow's own defaults (`estimate_known`, `later_known` false). */
+  guessed?: boolean
 }
 
 export class DemoProgress {
@@ -118,6 +127,10 @@ export class DemoProgress {
     if (this.mode === 'testing') this.runs.set('login-rate-limit', { command: 'run', steps: RUN, began: now - 40 * 60_000, frozen: { step: 5, idle: 5, state: 'running', within: 0.6 } })
     if (this.mode === 'late')
       this.runs.set('login-rate-limit', { command: 'run', steps: RUN, began: now - 5 * 3600_000, frozen: { step: 3, idle: 5, state: 'running', within: 0.4, stepAgo: 16_500, late: true } })
+    if (this.mode === 'round')
+      this.runs.set('review-search-filters', { command: 'followup', steps: ROUND, began: now - 14 * 60_000, guessed: true,
+        frozen: { step: 6, idle: 5, state: 'running', stepAgo: 60 },
+        skipped: [{ step: 5, why: "priya isn't a member of this repository, so Flow hasn't run their code." }] })
     if (this.mode === 'review') this.runs.set('review-search-filters', { command: 'review', steps: REVIEW, began: now - 12 * 60_000, frozen: { step: 3, idle: 5, state: 'running' } })
   }
 
@@ -174,6 +187,7 @@ export class DemoProgress {
     return {
       command: r.command, phase, step: i + 1, of, label, steps: r.steps.map((s) => s[1]), count, detail: inside, ...acts,
       started: local(stepBegan), command_started: local(r.began), estimate_s: est, ...late,
+      ...(r.guessed ? { estimate_known: false, later_known: false } : {}), skipped: r.skipped ?? [],
       later_s: r.steps.slice(i + 1).reduce((n, s) => n + (f ? s[2] : Math.round(ms / 1000 * (s[2] / 300))), 0),
       took: r.steps.slice(0, i).map((s) => (f ? Math.round(s[2] * 0.8) : Math.round(ms / 1000))),
       last_output: local(f ? now - f.idle * 1000 : now - 1000), pid: f?.state === 'stopped' ? 0 : process.pid,

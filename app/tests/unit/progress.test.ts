@@ -126,6 +126,30 @@ describe('the line and the bar', () => {
       { label: 'Write the PR description', state: 'next', took: null }
     ])
   })
+  it('a step the command did not do is skipped with its reason, wherever the command is, and never done', () => {
+    const why = 'tester isn’t a member of this repository, so Flow hasn’t run their code.'
+    const steps = ['Check your comments', 'Review the new commits', 'Confirm findings', 'Update the walkthrough', 'Try it end to end', 'Check the walkthrough']
+    const round = (over: Record<string, unknown> = {}) => w({ command: 'followup', phase: 'doc-check', step: 6, of: 6, label: steps[5], steps, took: [200, 300, 90, 120, 0], skipped: [{ step: 5, why }], ...over })
+    expect(stepList(round(), NOW).map((s) => [s.label, s.state])).toEqual([
+      ['Check your comments', 'done'], ['Review the new commits', 'done'], ['Confirm findings', 'done'], ['Update the walkthrough', 'done'],
+      ['Try it end to end', 'skipped'], ['Check the walkthrough', 'current']])
+    expect(stepList(round(), NOW)[4]).toEqual({ label: 'Try it end to end', state: 'skipped', took: null, why })
+    expect(stepList(round({ state: 'done' }), NOW)[4].state).toBe('skipped')
+    // Skipped before the command gets there: still skipped, never waiting.
+    expect(stepList(round({ step: 2, label: steps[1], took: [200] }), NOW).map((s) => s.state)).toEqual(['done', 'current', 'next', 'next', 'skipped', 'next'])
+    expect(w().skipped).toEqual([])
+    expect(w({ skipped: [{ step: 2 }, 'x', { step: 'a', why: 'b' }] }).skipped).toEqual([])
+    expect(commandWords('run-code')).toBe('Trying their code end to end')
+  })
+  it('gives no time left on a guess: an estimate with no earlier run to go by, here or in a later step', () => {
+    expect(whenWords(w(), NOW)).toBe('about 7 min left')
+    expect(whenWords(w({ estimate_known: true, later_known: true }), NOW)).toBe('about 7 min left')
+    expect(whenWords(w({ estimate_known: false }), NOW)).toBe('')
+    expect(whenWords(w({ estimate_known: true, later_known: false }), NOW)).toBe('')
+    expect(progressLine(w({ estimate_known: false }), NOW)).toBe('Final checks · 2 of 3: check what changed')
+    // Past a guessed estimate it still says so, as "expected", never "usual".
+    expect(whenWords(w({ started: ago(400), estimate_known: false }), NOW)).toBe('longer than expected')
+  })
   it('the Dock shows the furthest along of the running ones, and nothing when none runs', () => {
     expect(furthest([w(), w({ step: 3 }), w({ step: 3, state: 'stopped' }), null], NOW)).toBeCloseTo((2 + 60 / 300) / 3)
     expect(furthest([w({ state: 'done' }), undefined], NOW)).toBeNull()

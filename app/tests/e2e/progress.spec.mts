@@ -228,6 +228,44 @@ test.describe('a step far past its usual time', () => {
   })
 })
 
+test.describe('a follow-up round on a review card', () => {
+  let app: ElectronApplication
+  let page: Page
+  let userData: string
+  test.beforeAll(async () => {
+    ({ app, page, userData } = await launch({ FLOW_APP_DEMO_PROGRESS: 'round' }))
+  })
+  test.afterAll(async () => {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  })
+
+  test('its steps name the work, a pass it did not run shows skipped with why, and no time left is guessed', async () => {
+    await page.getByTestId('nav-review').click()
+    await tile(page, 'Add filters to search').locator('.tile-title').click()
+    const p = page.getByTestId('progress').first()
+    const line = p.getByTestId('progress-line')
+    // The step that runs, by its own name, and no "min left": nothing earlier to go by.
+    await expect(line).toContainText('6 of 6: check the walkthrough')
+    await expect(line).not.toContainText('left')
+    await line.click()
+    const steps = p.getByTestId('progress-step')
+    await expect(steps).toHaveCount(6)
+    await expect(steps.nth(0)).toContainText('Check your comments')
+    await expect(steps.nth(1)).toContainText('Review the new commits')
+    await expect(steps.nth(2)).toContainText('Confirm findings')
+    await expect(steps.nth(3)).toContainText('Update the walkthrough')
+    await expect(steps.nth(3)).toHaveAttribute('data-state', 'done')
+    // The pass Flow did not run: skipped, with the reason in words on the card, never done or running.
+    await expect(steps.nth(4)).toHaveAttribute('data-state', 'skipped')
+    await expect(steps.nth(4)).toContainText('Try it end to end')
+    await expect(steps.nth(4)).toContainText('Skipped')
+    await expect(steps.nth(4).getByTestId('progress-skipped-why')).toHaveText("priya isn't a member of this repository, so Flow hasn't run their code.")
+    await expect(steps.nth(5)).toHaveAttribute('data-state', 'current')
+    await expect(steps.nth(5)).toContainText('Check the walkthrough')
+  })
+})
+
 test.describe('progress inside a test pass', () => {
   let app: ElectronApplication
   let page: Page
