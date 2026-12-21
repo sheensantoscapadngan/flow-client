@@ -285,7 +285,8 @@ keep any of it from hanging Flow, each with a test that fails when the layer is 
 2. **Every reader ends on hostile text** (`tests/hostile_test.py`): each function in its `READERS` list is called
    with control characters, backspaces, carriage returns, escape sequences whole and cut short, long lines, markers
    never closed and nothing at all, at 20,000 characters and at a recording's full length, under a hard limit of 3 s
-   a call; and every pattern written out in a `re.` call in the engine is searched and substituted over the same
+   of the processor's time a call (so a busy machine changes nothing; a call that only waits is ended after a
+   minute); and every pattern written out in a `re.` call in the engine is searched and substituted over the same
    texts at 2,000 characters. A function in one of the test's `MODULES` that uses a pattern or a `while` must be in
    `READERS` or in `EXEMPT` with why it reads no outside text, or the test fails. The modules are the ones that
    read a recording, the tester's progress and report, agents' output and logs, what `gh` prints, a saved request,

@@ -6173,10 +6173,13 @@ def events_test():
     working = status_json(e).get("working") or {}
     check(working.get("command") == "run" and working.get("state") == "done" and "idle_s" in working,
           "status carries the last command's progress (%r)" % working)
-    count = len(events(e, "TEST-30"))
+    # What the run left working behind it (the plain words, the checks) writes its own end when it gets there: that
+    # is no event of a command run meanwhile. A start of one would be.
+    own = lambda: [x for x in events(e, "TEST-30") if (x["type"], x.get("status")) != ("background", "exit")]  # noqa: E731
+    count = len(own())
     e.flow("status")
     e.flow("findings")
-    check(len(events(e, "TEST-30")) == count, "read-only commands add no events")
+    check(len(own()) == count, "read-only commands add no events")
     e.flow("finish", expect=1)
     ev = events(e, "TEST-30")[count:]
     stop = [x for x in ev if x["type"] == "needs_you"]

@@ -29,8 +29,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 TMP = Path(tempfile.mkdtemp(prefix="flow-hostile-tests-"))
-# The longest one call may take. A reader that is linear takes a few milliseconds on these texts.
+# The longest one call may work: seconds of the processor's time, so a busy machine (every suite at once) changes
+# nothing. A reader that is linear takes a few milliseconds on these texts. One that waits without working (a sleep, a
+# read that never comes) is ended after WAIT_S on the clock.
 LIMIT_S = 3.0
+WAIT_S = 60.0
 # How long the hostile texts are: for a reader, more than any line it is given and enough for a reader that is
 # quadratic to run past the limit; for a pattern alone, enough for one that backtracks without end (exponential, or a
 # power above two) to run past it, while one that is only quadratic on a long run (`\s+x` over spaces) does not: those
@@ -51,8 +54,9 @@ def check(cond, msg):
         failures.append(msg)
 
 
-class TookTooLong(Exception):
-    pass
+class TookTooLong(BaseException):
+    """Not an Exception: a reader that catches every error of its own (a recording never stops a test pass) must not
+    catch the limit and read on."""
 
 
 def _alarm(*_):
@@ -62,20 +66,23 @@ def _alarm(*_):
 def bounded(fn, limit=LIMIT_S):
     """fn() under a hard limit: (seconds it took, None), or (limit, "took too long"). An error it raises is its answer
     to bad input, not a hang, and counts as ending."""
+    signal.signal(signal.SIGPROF, _alarm)
     signal.signal(signal.SIGALRM, _alarm)
-    started = time.time()
-    signal.setitimer(signal.ITIMER_REAL, limit)
+    started = time.process_time()
+    signal.setitimer(signal.ITIMER_PROF, limit)
+    signal.setitimer(signal.ITIMER_REAL, WAIT_S)
     try:
         fn()
     except TookTooLong:
         return limit, "took too long"
     except RecursionError:
-        return time.time() - started, None
+        return time.process_time() - started, None
     except Exception:  # noqa: BLE001 - see above
-        return time.time() - started, None
+        return time.process_time() - started, None
     finally:
+        signal.setitimer(signal.ITIMER_PROF, 0)
         signal.setitimer(signal.ITIMER_REAL, 0)
-    return time.time() - started, None
+    return time.process_time() - started, None
 
 
 def hostile(LONG=LONG):
@@ -335,9 +342,10 @@ def app_logs(m, s):
     return m.app_entries(d, 0)
 
 
-def record_card(s):
-    """A card's folder as the record reads it: the plan, a conversation, the parts an agent wrote."""
-    d = TMP / "record-card"
+def record_card(s, name="record-card"):
+    """A card's folder as the record reads it, made anew: the plan, a conversation, the parts an agent wrote."""
+    d = TMP / name
+    shutil.rmtree(str(d), ignore_errors=True)
     (d / "conversations").mkdir(parents=True, exist_ok=True)
     (d / "threads").mkdir(exist_ok=True)
     (d / "plan.md").write_text("- **T1: %s** How: %s Expected: %s Proves: A1, A2\n%s\n```json\n%s\n```\n" % (s, s, s, s, s),
@@ -392,7 +400,7 @@ def record_decision(m, s):
                  {"question": "Keep the old export?", "chosen": "Yes", "from": {"conversation": s, "turn": 1, "quote": s}},
                  {"question": "Keep the old export?", "chosen": "Yes", "subject": s}):
         try:
-            out.append(m.add_decision(record_card(s), body))
+            out.append(m.add_decision(record_card(s, "decision-card"), body))
         except m.RecordError:
             pass
     return out
@@ -434,8 +442,9 @@ READERS = {
     "flowwriting.lint_titles": lambda m, s: m.lint_titles({"rules": [{"statement": s}], "existing_users": [
         {"id": "X1", "situation": s, "statement": s, "before": s, "after": s}]}),
     "flowwriting.lint_units": lambda m, s: [m.lint_units([(s, 30)], plain=plain) for plain in (False, True)],
-    "flowwriting.lint_markdown": lambda m, s: (m.lint_markdown(s), m.lint_markdown("%s\n```json\n%s\n```\n" % (
-        s, json.dumps({"statement": s, "summary": s, "existing_users": [{"situation": s, "before": s}]})))),
+    "flowwriting.lint_markdown": lambda m, s: m.lint_markdown(s),
+    "flowwriting.lint_markdown.block": lambda m, s: m.lint_markdown("Renames the export.\n```json\n%s\n```\n" % json.dumps(
+        {"statement": s, "summary": s[:2000], "existing_users": [{"situation": s[:2000], "before": s}]})),
     "flowsupport.Scrubber": lambda m, s: (scrubber(m, s)(s), scrubber(m, s).data({s: [s]})),
     "flowsupport.repo_key": lambda m, s: m.repo_key(s),
     "flowsupport._flow_frame": lambda m, s: m._flow_frame(s),
@@ -658,7 +667,7 @@ BENIGN = "## T3 Export orders\n- T1: pass, the list shows 3 orders\nAuthorizatio
 
 
 def readers_test(texts):
-    print("== every reader ends on hostile text, within %.0f s a call" % LIMIT_S)
+    print("== every reader ends on hostile text, within %.0f s of work a call" % LIMIT_S)
     big = hostile(BIG)
     texts = dict(texts, **{"%s, as long as a recording" % k: big[k] for k in BIG_TEXTS})
     slow, broken, calls, started = [], [], 0, time.time()

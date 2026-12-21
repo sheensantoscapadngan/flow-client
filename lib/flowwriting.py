@@ -174,6 +174,18 @@ def defined_ids(data):
                      if isinstance(x, dict) and isinstance(x.get("id"), str) and x["id"])
 
 
+VAGUE_PATTERNS = {}
+
+
+def vague_pattern(word):
+    """How a word or phrase to leave out is found in a sentence: whole, a single word with its endings too. Made once
+    a word: a page is checked sentence by sentence."""
+    if word not in VAGUE_PATTERNS:
+        ending = r"(?:s|es|d|ed|ing)?" if " " not in word else ""
+        VAGUE_PATTERNS[word] = re.compile(r"(?<![\w-])%s%s(?![\w-])" % (re.escape(word).replace(r"\ ", r"\s+"), ending))
+    return VAGUE_PATTERNS[word]
+
+
 def check_sentence(s, limit, plain, vague, own=frozenset()):
     """What the rules flag in one sentence. `own`: ids the text defines itself (defined_ids), never a leak."""
     flags = []
@@ -188,8 +200,7 @@ def check_sentence(s, limit, plain, vague, own=frozenset()):
         break
     low = s.lower()
     for word, instead in vague:
-        ending = r"(?:s|es|d|ed|ing)?" if " " not in word else ""
-        if re.search(r"(?<![\w-])%s%s(?![\w-])" % (re.escape(word).replace(r"\ ", r"\s+"), ending), low):
+        if vague_pattern(word).search(low):
             flags.append({"kind": "vague", "text": clip(s), "note": "“%s” → %s" % (word, instead)})
     ids = [m.group(0) for m in ENGINE_ID.finditer(s) if m.group(0) not in NOT_IDS and m.group(0).rstrip(":") not in own]
     if ids:
@@ -226,7 +237,8 @@ def prose_units(markdown):
     text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
     text = re.sub(r"</?(?:details|summary|br|p|div|span|b|i|em|strong|code|sub|sup)[^>]*>", "\n", text)
     text = re.sub(r"`[^`\n]+`", "CODE", text)
-    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    # A link's words and its address hold no opening mark of their own kind, so marks that never close are read once.
+    text = re.sub(r"!?\[([^\[\]]*)\]\([^()]*\)", r"\1", text)
     text = re.sub(r"\*\*|__", "", text)
     units, para = [], []
 
