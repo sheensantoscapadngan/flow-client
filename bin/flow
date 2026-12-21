@@ -18926,7 +18926,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
             # "Retesting 10 of 59 scenarios the changes could affect, 4 done": the ones it chose (scenarios_chosen,
             # else its progress file).
             look = lambda: fs.retest_progress(  # noqa: E731
-                progress, every, len(every), since, running=t.stage("test").get("status") == "running",
+                progress, every, since, running=t.stage("test").get("status") == "running",
                 said=heard_from())
             PROGRESS.count_from = lambda step: look()[0] if step == "test" else None
             PROGRESS.detail_from = lambda step: look()[1] if step == "test" else None

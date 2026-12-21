@@ -568,17 +568,61 @@ def retest_test():
     progress = os.path.join(d, "test-progress.md")
     every = [("T1", "Sign in"), ("T2", "Order total"), ("T4", "Export orders"), ("X3", None)]
     open(progress, "w").write("Set up acme.\n- T1: pass\n- T2: fail\n")
-    count, detail = fs.retest_progress(progress, every, 4)
+    count, detail = fs.retest_progress(progress, every)
     check(count is None and detail["retest"] == {"of": 4, "rerun": None} and detail["now"] == "setup",
           "before it has chosen, it is choosing (%r)" % detail)
     open(progress, "w").write(text)
-    count, detail = fs.retest_progress(progress, every, 4)
+    count, detail = fs.retest_progress(progress, every)
     check(count == (1, 2, "scenarios") and detail["retest"] == {"of": 4, "rerun": 2}
           and [(i["id"], i["state"], i["name"]) for i in detail["items"]] == [("T2", "pass", "Order total"),
                                                                                ("X3", "trying", "Refund an order")],
           "then it counts only what it reruns, by this pass's results (%r, %r)" % (count, detail))
-    check(fs.retest_progress(progress, every, 4, since=time.time() + 60)[1]["retest"]["rerun"] is None,
+    check(fs.retest_progress(progress, every, since=time.time() + 60)[1]["retest"]["rerun"] is None,
           "a file from before this pass is no choice yet")
+    # A scenario the pass adds for something no scenario covers yet is one more scenario, in both numbers: never
+    # "Retesting 5 of 4 scenarios".
+    open(progress, "w").write("- Rerunning: T1, T2, T4, X3, X5\n- T1: pass\n- T2: pass\n- T4: pass\n- X3: pass\n"
+                              "- X5 (new, added later in the pass): Refund twice\n")
+    count, detail = fs.retest_progress(progress, every)
+    check(count == (4, 5, "scenarios") and detail["retest"] == {"of": 5, "rerun": 5}
+          and (detail["items"][-1]["id"], detail["items"][-1]["state"], detail["items"][-1]["name"])
+          == ("X5", "trying", "Refund twice"),
+          "a scenario added during the pass counts in the total as it does in what is rerun, and is not passed by the "
+          "note beside its id (%r, %r)" % (count, detail))
+    count, detail = fs.retest_progress(progress, every, said={"chosen": {"rerun": ["T2", "X5", "X6"]}})
+    check(count == (1, 3, "scenarios") and detail["retest"] == {"of": 6, "rerun": 3},
+          "the same when its choice came through the tool (%r, %r)" % (count, detail))
+
+
+def added_name_test():
+    print("== a scenario added during a pass: the note beside its id is neither its name nor its result")
+    for line, name, result in (
+            ("- X3 (new): Export with no orders", "Export with no orders", None),
+            ("- X3 (new): Export with no orders - pass", "Export with no orders", "pass"),
+            ("- X3 (new): pass", None, "pass"),
+            ("- X3 (new): fail, the file is empty", None, "fail"),
+            ("- X4 (new, added later in the pass): Search by email", "Search by email", None),
+            ("- X4 (new, added later in the pass): Search by email → fail", "Search by email", "fail"),
+            ("## X3 (new) Export with no orders", "Export with no orders", None),
+            ("### X4 (new, added later in the pass) — Search by email", "Search by email", None),
+            ("| X3 (new) | Export with no orders | pass |", "Export with no orders", "pass"),
+            ("- **X3 (new)**: Export with no orders", "Export with no orders", None),
+            ("- **X3** (new) — Export with no orders: pass", "Export with no orders", "pass"),
+            ("- X3 [new] Export with no orders", "Export with no orders", None),
+            ("- X3: (new) Export with no orders", "Export with no orders", None),
+            ("- ✅ X3 (new): Export with no orders", "Export with no orders", "pass"),
+            ("- X3 Export with no orders (new): pass", "Export with no orders", "pass"),
+            ("- X3 (added for the empty export)", None, None),
+            # Brackets that start with a result are the result, as before.
+            ("- T3 (pass)", None, "pass"),
+            ("- T3 (all passed)", None, "pass"),
+            ("- T3 [fail] the total is wrong", None, "fail"),
+            ("- T3: pass (3 checks)", None, "pass")):
+        named, _ = fs._outline(line)
+        got = (next(iter(named.values()), None), next(iter(fs.progress_of(line).values()), None))
+        check(got == (name, result), "%r: named %r, result %r (got %r)" % (line, name, result, got))
+    text = "- X3 (new): Export with no orders\n  Result: pass\n- X4 (new, added later in the pass)\n"
+    check(fs.progress_of(text) == {"X3": "pass"}, "its result on the next line is still read, and none is made up")
 
 
 def mcp_session(spec):
@@ -699,7 +743,7 @@ def reported_test():
         ask("tools/call", {"name": "scenarios_chosen", "arguments": {"rerun": ["T2"], "keep": [
             {"id": "T1", "why": "the change is in the empty state only"}]}})
         open(progress, "w").write("- T1: pass\n- T2: pass\n")
-        count, detail = fs.retest_progress(progress, plan, 2, said=fs.reported(file, "pass-3"))
+        count, detail = fs.retest_progress(progress, plan, said=fs.reported(file, "pass-3"))
         check(count == (0, 1, "scenarios") and detail["retest"] == {"of": 2, "rerun": 1}
               and [(i["id"], i["state"]) for i in detail["items"]] == [("T2", "waiting")],
               "its choice comes from the tool, and the file's earlier lines count for nothing (%r, %r)" % (count, detail))
@@ -976,6 +1020,7 @@ def main():
         tried_test()
         output_test()
         retest_test()
+        added_name_test()
         reported_test()
         watchdog_test()
         rt.setup_home()

@@ -38,6 +38,11 @@ RESULT_WORDS = ("pass", "fail", "needs-you", "untestable")
 # Between the id and a result that follows it at once ("T3: pass", "| T3 | pass", "**T3** — pass").
 PROGRESS_SEP = re.compile(r"[\s:*_`|.,()\[\]>=~\-–—]*")
 # A line under a heading that names the scenario above it, giving its result ("Result: pass", "**Status:** failed").
+# A note in brackets right after the id says something of the scenario ("X3 (new): ...", "X4 [added later in the
+# pass]"): it is neither its name nor its result. Brackets whose words start with a result are the result ("T3 (pass)",
+# "T3 (all passed)").
+PROGRESS_NOTE = re.compile(r"[\s:*_`]*(?:\(([^()]*)\)|\[([^\[\]]*)\])")
+PROGRESS_FILLER = re.compile(r"\s*(?:(?:all|both|have|has|now|also)\s+){0,2}", re.I)
 PROGRESS_LABEL = re.compile(r"(?:result|status|outcome|verdict)\b[\s:*_`|=\-–—]*", re.I)
 ANSI_CODE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # A step a test pass left for the person (`needs-you`) that is Flow's own to do with its copy of the app: its note
@@ -889,24 +894,25 @@ def chosen(text):
     return list(dict.fromkeys(ids)), kept, "\n".join(lines[at + 1:])
 
 
-def retest_progress(path, named, total, since=None, running=True, said=None):
+def retest_progress(path, named, since=None, running=True, said=None):
     """How far a pass that reruns only what the changes could affect is: ((done, of, "scenarios") or None, detail).
-    `named` is [(id, name)] for every scenario the card has, `total` how many. The detail is tried()'s, over the
-    scenarios it chose to rerun, with `retest`: {of: total, rerun: how many it reruns, or None while it is still
-    choosing}. Its choice and results come from what the tester reported (`said`: scenarios_chosen, scenario_result),
-    else from its progress file."""
+    `named` is [(id, name)] for every scenario the card has. The detail is tried()'s, over the scenarios it chose to
+    rerun, with `retest`: {of: how many scenarios there are, rerun: how many of them it reruns, or None while it is
+    still choosing}. Both are counted from one set, the card's scenarios and any the pass chose besides (one it adds
+    for something no scenario covers yet), so it never reruns more than there are. Its choice and results come from
+    what the tester reported (`said`: scenarios_chosen, scenario_result), else from its progress file."""
     ids, _, rest = chosen(_since(path, since))
     picked = (said or {}).get("chosen")
     if isinstance(picked, dict) and isinstance(picked.get("rerun"), list):
         ids = list(dict.fromkeys(str(i).upper() for i in picked["rerun"]))
+    names = dict((str(i).upper(), n) for i, n in named)
     if ids is None:
         return None, {"unit": "scenarios", "now": "setup" if running else "done", "listed": False, "items": [],
-                      "retest": {"of": total, "rerun": None}}
-    names = dict((str(i).upper(), n) for i, n in named)
+                      "retest": {"of": len(names), "rerun": None}}
     detail = _tried(rest, [(i, names.get(i)) for i in ids], running, said=said)
     # Only the chosen ones: a scenario the pass mentions below its choice is not one more to rerun.
     detail["items"] = [x for x in detail["items"] if x["id"] in ids]
-    detail["retest"] = {"of": total, "rerun": len(ids)}
+    detail["retest"] = {"of": len(set(names) | set(ids)), "rerun": len(ids)}
     done = progress_of(rest)
     done.update(results_said(said))
     return (sum(1 for i in ids if i in done), len(ids), "scenarios") if ids else None, detail
@@ -958,6 +964,17 @@ NAME_END = re.compile(r"\s*(?:[:|→\[(]|=>|\s[-–—]\s)")
 LOCAL_PATH = re.compile(r"(?:~|/(?:Users|home|private|tmp|var|opt|Volumes|root))/\S*")
 
 
+def _after_id(rest, m):
+    """What a progress line says of a scenario after its id (`m`, PROGRESS_ID's match in `rest`), past a note in
+    brackets (PROGRESS_NOTE)."""
+    after = rest[m.end():]
+    note = PROGRESS_NOTE.match(after)
+    if not note:
+        return after
+    words = note.group(1) if note.group(1) is not None else note.group(2)
+    return after if PROGRESS_RESULT.match(words, PROGRESS_FILLER.match(words).end()) else after[note.end():]
+
+
 def _plain(name):
     name = LOCAL_PATH.sub("", ANSI_CODE.sub("", str(name or ""))).strip(" \t*_`#.,;:-–—")
     return re.sub(r"\s+", " ", name)[:80] or None
@@ -973,11 +990,11 @@ def _outline(text):
         m = PROGRESS_ID.match(rest)
         if not m or m.group(2):
             continue
-        sid, after = m.group(1).upper(), rest[m.end():]
+        sid, after = m.group(1).upper(), _after_id(rest, m)
         last = sid
         start = PROGRESS_SEP.match(after).end()
         name = None
-        if not PROGRESS_RESULT.match(after, start):
+        if not PROGRESS_RESULT.match(after, PROGRESS_FILLER.match(after, start).end()):
             words = after[start:]
             end = NAME_END.search(words)
             name = _plain(words[:end.start()] if end else words)
@@ -1012,7 +1029,7 @@ def progress_of(text):
         m = PROGRESS_ID.match(rest)
         if m:
             sid, into = m.group(1).upper(), (checks if m.group(2) else own)
-            after = rest[m.end():]
+            after = _after_id(rest, m)
             # The result right after the id is the one meant ("T3: fail, it passes nothing"); else the line's last
             # ("T10 invalid email fails validation → pass"); else a mark before the id ("- ✅ T3 Export").
             first = PROGRESS_RESULT.match(after, PROGRESS_SEP.match(after).end())
