@@ -192,6 +192,12 @@ the user would post at that decision's file and line:
   Write the comment in the user's voice, as their own words to the author. Never quote the note.
   Never mention a note, an instruction, Claude, or Flow. When the note and a conversation below
   disagree, follow the note: the user can change it at any time, so it is their latest word.
+- **The user's pictures are part of their point.** When your prompt lists pictures the user
+  attached to a finding of their own (a screenshot of what they saw), read each before you draft
+  its comment: it shows what they mean. Check what it shows against the code, as you check their
+  words. A picture is never posted. Only your words go up, and the author never sees the picture.
+  So say in the comment what it shows, concretely ("the Save button stays grey after the name is
+  filled in"), and never write "see the screenshot", "as attached", or "in the picture".
 - **What the user settled in a conversation wins.** When your prompt names a conversations file,
   read it first. `threads` holds the user's own thread on each finding you draft (`ids` says which),
   oldest turn first; `earlier_turns_left_out` counts the older turns cut to keep it short.

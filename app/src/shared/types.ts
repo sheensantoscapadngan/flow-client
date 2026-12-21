@@ -524,6 +524,9 @@ export interface DiscussPoint {
   about?: string | { quote?: string | null; part?: string | null } | null
   page?: string
   screenshot?: { id: string; name: string } | null
+  /** The pictures the person attached to a finding of their own (what they saw), in the task's attachments
+   * (fileUrl(task, `attachments/${id}`)). Every agent that reads the finding gets them; none is ever posted. */
+  pictures?: { id: string; name: string }[]
   /** A change in what it does decided after the build (design.md section 25): the record's decision it makes. */
   change_of?: string
 }
@@ -975,6 +978,8 @@ export interface Draft {
    * (fileUrl(task, `attachments/${id}`)). GitHub's API takes no images, so it is added to the posted comment by hand. */
   page?: string | null
   screenshot?: { id: string; name: string } | null
+  /** The pictures the person attached to the findings it raises: Flow's context for drafting it, never posted. */
+  pictures?: { id: string; name: string }[]
 }
 
 /** The browser pane's "Comment on this screen" as a comment draft (POST /api/tasks/<id>/comment-drafts): the
@@ -994,6 +999,8 @@ export interface OwnFinding {
   /** An uploaded attachment's id, and the page's path, from the pane. */
   screenshot?: string | null
   path?: string | null
+  /** Uploaded attachments' ids: pictures of what the person saw, attached in the box. */
+  pictures?: string[]
 }
 
 export interface PostedComment {

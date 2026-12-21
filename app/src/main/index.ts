@@ -817,7 +817,8 @@ app.whenReady().then(() => {
   // A finding of the reviewer's own: Add a finding, Raise as finding on a highlight, the pane's Raise a finding.
   ipcMain.handle('own-finding', (_e, name: string, f: OwnFinding) => result(async () => ownFinding(await ds(), name, {
     text: String(f?.text ?? ''), file: typeof f?.file === 'string' ? f.file : null, line: typeof f?.line === 'number' ? f.line : null,
-    screenshot: typeof f?.screenshot === 'string' ? f.screenshot : null, path: typeof f?.path === 'string' ? f.path : null
+    screenshot: typeof f?.screenshot === 'string' ? f.screenshot : null, path: typeof f?.path === 'string' ? f.path : null,
+    pictures: strings(f?.pictures)
   })))
   ipcMain.handle('file-at', async (_e, name: string, path: string, repo: string, rev: string) => fileAt(await ds(), name, path, repo, rev))
   // The living record (design.md section 19): a repository's record, and decisions and observations people record.

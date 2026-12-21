@@ -924,7 +924,9 @@ Read the diff (`git diff <base> -- <path>`) and find the one line a reviewer wou
 to: where the behavior the passage describes is decided or enforced, on a line the diff adds or keeps
 as context (GitHub accepts a comment only there). Prefer the new line that makes the decision over a
 caller or a test. When nothing in the diff is about it (the passage is about code the change does not
-touch), give `null` for both, and flow posts it as a comment on the PR as a whole. Do not edit any
+touch), give `null` for both, and flow posts it as a comment on the PR as a whole. When the prompt
+names pictures the reviewer attached (what they saw), read them first: they show which screen or
+state the comment is about. Do not edit any
 file. Your final message is one JSON block and nothing else:
 
 ```json

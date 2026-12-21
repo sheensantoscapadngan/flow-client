@@ -121,6 +121,13 @@ def seed():
                                                 "url": "https://github.com/zelda-corp/nightingale-app/pull/7"}}))
     (card / "screenshots").mkdir()
     (card / "screenshots" / "nightingale.png").write_bytes(b"\x89PNG REPORT-MARKER")
+    # A picture the person attached to a finding of their own, and the finding that keeps it.
+    (card / "attachments").mkdir()
+    (card / "attachments" / ("%s-ab12-what-zelda-saw.png" % STAMP)).write_bytes(b"\x89PNG\r\n\x1a\n PICTURE-MARKER")
+    write(card / "discuss-notes.md", "# Discussion notes\n\n```json\n%s\n```\n" % json.dumps({"points": [
+        {"id": "D1", "decision": "comment", "source": "own", "note": "FINDING-MARKER the total stays grey",
+         "pictures": [{"id": "%s-ab12-what-zelda-saw.png" % STAMP, "name": "what-zelda-saw.png",
+                       "file": str(card / "attachments" / ("%s-ab12-what-zelda-saw.png" % STAMP))}]}]}))
 
     config = HOME / ".config" / "flow"
     write(config / "config.json", json.dumps({"cdp_endpoint": "http://zelda-secret-topic.example:9222", "autopilot": False}))
@@ -184,6 +191,10 @@ def bundle_test():
                                    "machines.json"]), "the zip holds exactly the seven files (%s)" % sorted(files))
     check(sorted(f["name"] for f in said["files"]) == sorted(files), "--json lists the same files")
     everything = "\n".join(files.values())
+    with zipfile.ZipFile(str(out)) as z:
+        raw = b"".join(z.read(n) for n in z.namelist())
+    check(b"PICTURE-MARKER" not in raw and "what-zelda-saw" not in everything and "attachments" not in everything,
+          "a picture attached to a finding is the person's: neither it nor its name is in the bundle")
     for s in SECRETS:
         check(s not in everything, "nothing of the person's: %r is in no file" % s)
     check("OLD-ENTRY-MARKER" not in everything, "the app's log is cut to the last 7 days")

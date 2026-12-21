@@ -58,6 +58,7 @@ import { BOOKKEEPING_MS, liveDemo, liveOpening } from './fixtures-live'
 import { DemoBase } from './fixtures-base'
 import type { TryAsk } from '../shared/tryit'
 import type { Attachment } from '../shared/chat'
+import { PICTURES_MAX } from '../shared/attachments'
 import type { DataSource, LiveProgress, SessionKind, TurnOptions, Upload } from './datasource'
 import { cardRecord, historyOf, intoRepo, recentOf, toRepoRecord, type DecisionRequest, type EvidenceRequest } from '../shared/record'
 import { toDraft, type DraftAsk } from '../shared/draft'
@@ -1548,10 +1549,33 @@ export class FixtureSource implements DataSource {
     const id = this.nextPoint(c)
     const point: DiscussPoint = { id, decision: 'comment', status: 'recorded', note: words, summary: words.split(/(?<=[.!?])\s/)[0].slice(0, 120),
       source: 'own', ...(f.file ? { file: f.file, line: f.line ?? 1 } : {}), ...(f.path ? { page: f.path } : {}),
-      ...(f.screenshot ? { screenshot: { id: f.screenshot, name: f.screenshot.split('-').pop() ?? f.screenshot } } : {}) }
+      ...(f.screenshot ? { screenshot: { id: f.screenshot, name: f.screenshot.split('-').pop() ?? f.screenshot } } : {}),
+      ...(f.pictures?.length ? { pictures: this.pictures(f.pictures) } : {}) }
     ;(c.own ??= []).push(point)
     const anchor: CommentDraft['anchor'] = f.file ? { file: f.file, line: f.line ?? 1, exact: true, how: 'reference' } : { file: null, line: null, exact: false, how: 'none' }
     return { point: { ...point, id }, draft: null, anchor, item: { key: null, kind: 'own', part: null, id: null, title: point.summary ?? words } }
+  }
+
+  /** As lib/flowattach.py `pictures`: the uploaded pictures with these ids, refused in the engine's words. */
+  private pictures(ids: string[]): { id: string; name: string }[] {
+    if (ids.length > PICTURES_MAX) throw new Error(`cannot keep the pictures: a finding takes up to ${PICTURES_MAX} pictures; this has ${ids.length}`)
+    return ids.map((id) => {
+      const f = this.files.get(id)
+      if (!f) throw new Error(`cannot keep the pictures: no attachment ${id} in this task`)
+      if (f.kind !== 'image') throw new Error(`cannot keep the pictures: ${f.name} is not a picture; attach a png, jpeg, gif or webp`)
+      return { id, name: f.name }
+    })
+  }
+
+  /** As `flow comment-draft --drop-picture`: off the finding and deleted, unless its comment is posted. */
+  async dropFindingPicture(name: string, point: string, picture: string) {
+    const c = this.card(name)
+    const p = c.own?.find((x) => x.id === point)
+    if (!p?.pictures?.some((x) => x.id === picture)) throw new Error(`no picture ${picture} on ${point}`)
+    if ((await this.task(name)).comments?.posted.some((x) => x.ids.includes(point))) throw new Error('its comment is already posted; the picture stays with it')
+    p.pictures = p.pictures.filter((x) => x.id !== picture)
+    if (!p.pictures.length) delete p.pictures
+    this.files.delete(picture)
   }
 
   /** A comment draft's point, from the stand-in (src/main/behaviour.ts): kept in the review's notes as flow does. */
@@ -2253,6 +2277,18 @@ function extraDrafts(c: Card, s: TaskStatus) {
     comments.drafts.push({ n, ids: [d.id], file, line, body, posted: up, url, link: null })
     if (up) comments.posted.push({ ids: [d.id], file, line, body, url, at: '2026-12-12T15:00:00' })
     have.add(d.id)
+  }
+  // A finding of the person's own, drafted from their words; its pictures go with the draft, as the engine's status
+  // gives them.
+  for (const p of c.own ?? []) {
+    if (!p.id || p.source !== 'own' || have.has(p.id)) continue
+    const n = Math.max(0, ...comments.drafts.map((x) => x.n)) + 1
+    const url = up ? `https://github.com/acme/app/pull/${c.number ?? 7}#pullrequestreview-1` : null
+    const body = p.note ?? p.summary ?? ''
+    comments.drafts.push({ n, ids: [p.id], file: p.file ?? null, line: p.line ?? null, body, posted: up, url, link: null,
+      ...(p.pictures?.length ? { pictures: p.pictures } : {}) })
+    if (up) comments.posted.push({ ids: [p.id], file: p.file ?? null, line: p.line ?? null, body, url, at: '2026-12-12T15:00:00' })
+    have.add(p.id)
   }
 }
 

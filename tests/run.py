@@ -3747,6 +3747,124 @@ def screen_comment_test():
     e.flow("comment-draft", "--json", "--about-file", about, expect=1)
 
 
+def finding_pictures_test():
+    print("== finding pictures: the pictures on a finding of your own are kept with it and reach every agent that "
+          "reads it; none is posted")
+    e = Env("finding-pictures")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("one\ntwo\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("one\nTWO\n")
+    e.commit("change")
+    task = e.work + "/review-feature"
+    e.flow("review", "--no-triage", "--no-test")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowattach
+    from fake_agent_png import png
+    # Placeholders: plain rectangles of one colour.
+    red, blue = png(rgb=(220, 38, 38)), png(rgb=(37, 99, 235))
+    one, two = flowattach.store(task, "what-i-saw.png", red), flowattach.store(task, "after-save", blue)
+    paths = [os.path.realpath(x["path"]) for x in (one, two)]
+    text = flowattach.store(task, "notes.txt", b"not a picture")
+    for name, data, says in (("huge.png", b"\x89PNG\r\n\x1a\n" + b"\0" * (flowattach.IMAGE_MAX + 1), "an image can be up to 5 MB"),
+                             ("tool.exe", b"MZ", "flow does not attach .exe files"),
+                             ("fake.png", b"plain words", "named like an image but is not")):
+        try:
+            flowattach.store(task, name, data)
+            said = ""
+        except flowattach.AttachError as err:
+            said = str(err)
+        check(says in said and name in said, "a file flow will not take is refused before it is kept, saying why (%s)" % name)
+    about = os.path.join(TMP, "pictures-about.json")
+
+    def add(body, expect=0):
+        json.dump(body, open(about, "w"))
+        out = e.flow("comment-draft", "--json", "--about-file", about, expect=expect)
+        return json.loads(out.strip().splitlines()[-1]) if not expect else out
+
+    out = add({"own": True, "text": "The total stays grey after saving.", "pictures": [text["id"]]}, expect=1)
+    check("notes.txt is not a picture" in out, "a file that is not a picture is refused on a finding, saying why")
+    out = add({"own": True, "text": "The total stays grey after saving.", "pictures": [one["id"]] * 3 + ["x%d" % n for n in range(6)]},
+              expect=1)
+    check("up to 6 pictures" in out, "more pictures than a finding takes are refused, saying how many it takes")
+    out = add({"about": "raise:1", "text": "Why?", "pictures": [one["id"]]}, expect=1)
+    check(not os.path.exists(task + "/discuss-notes.md") or "D1" not in open(task + "/discuss-notes.md").read(),
+          "a refused finding keeps nothing")
+    out = add({"own": True, "text": "The total stays grey after saving.", "pictures": [one["id"], two["id"]]})
+    point = out["point"]
+    anchor = open(e.count + "/doc-anchor-prompt").read()
+    check(point["id"] == "D1" and [x["id"] for x in point["pictures"]] == [one["id"], two["id"]]
+          and [os.path.realpath(x["file"]) for x in point["pictures"]] == paths and two["id"].endswith("after-save.png")
+          and all(os.path.dirname(x) == os.path.realpath(task + "/attachments") for x in paths),
+          "a finding of your own keeps its pictures with it, in the card's folder")
+    check(e.n("doc-anchor") == 1 and all(x in anchor for x in paths) and "attached 2 pictures" in anchor
+          and out["anchor"]["how"] == "agent",
+          "the agent that places the finding in the code is given its pictures")
+    st = json.loads(e.flow("status", "--json"))
+    mine = [p for p in st["discuss"]["points"] if p.get("source") == "own"]
+    check(len(mine) == 1 and [x["id"] for x in mine[0]["pictures"]] == [one["id"], two["id"]],
+          "the status gives the finding's pictures, for its row")
+    # Ask about it: the thread opens on the person's words and sees the pictures as images.
+    r = subprocess.run([FLOW, "thread", "own:D1", "--turn", "--message", "Is this real?"], cwd=e.repo, env=e.env,
+                       capture_output=True, text=True)
+    got = json.loads(open(os.path.join(e.count, "stream-input.jsonl")).read().splitlines()[-1]) \
+        if os.path.exists(os.path.join(e.count, "stream-input.jsonl")) else {"content": []}
+    images = [b for b in got["content"] if b["type"] == "image"]
+    words = "\n".join(b["text"] for b in got["content"] if b["type"] == "text")
+    check(r.returncode == 0 and [b["bytes"] for b in images] == [len(red), len(blue)]
+          and all(b["media_type"] == "image/png" for b in images) and "Own finding thread" in words
+          and "The total stays grey after saving." in words and "Is this real?" in words and "never posted" in words,
+          "Ask about a finding of your own opens on its words, with its pictures as images (%s)" % r.stderr[-300:])
+    r = subprocess.run([FLOW, "thread", "own:D1", "--turn", "--message", "And on a small screen?"], cwd=e.repo,
+                       env=e.env, capture_output=True, text=True)
+    check(r.returncode == 0 and len(open(os.path.join(e.count, "stream-input.jsonl")).read().splitlines()) == 1,
+          "a later turn of the thread does not send the pictures again")
+    # Drafting the comment: the pictures are named to the agent, and the draft carries them for the app.
+    e.flow("comments", "--draft-only")
+    prompt = open(e.count + "/comment-drafts-prompt").read()
+    given = json.loads(open(e.count + "/comment-drafts-conversations").read())
+    check("D1: %s, %s" % tuple(paths) in prompt and "A picture is never posted" in prompt,
+          "the agent that drafts the comment is given the pictures, and told only its words go up")
+    check([t["ids"] for t in given.get("threads") or []] == [["D1"]],
+          "the draft reads what was said in the finding's own thread")
+    draft = json.loads(e.flow("status", "--json"))["comments"]["drafts"][0]
+    check(draft["ids"] == ["D1"] and draft["pictures"] == [{"id": one["id"], "name": "what-i-saw.png"},
+                                                          {"id": two["id"], "name": "after-save.png"}],
+          "the status gives each draft the pictures of the findings it raises")
+    # Removed while it is still a draft: gone from the finding, from disk, and from what the agents read next.
+    out = json.loads(e.flow("comment-draft", "--json", "--drop-picture", "D1", two["id"]).strip().splitlines()[-1])
+    st = json.loads(e.flow("status", "--json"))
+    check([x["id"] for x in out["point"]["pictures"]] == [one["id"]] and not os.path.exists(paths[1])
+          and os.path.exists(paths[0]) and st["comments"]["drafts"][0]["pictures"] == [{"id": one["id"], "name": "what-i-saw.png"}]
+          and st["comments"]["drafts"][0]["stale"],
+          "a picture removed from a draft finding is deleted, and its comment is due to be drafted again")
+    e.flow("comment-draft", "--json", "--drop-picture", "D1", two["id"], expect=1)
+    e.flow("comments", "--draft-only")
+    prompt = open(e.count + "/comment-drafts-prompt").read()
+    check("D1: %s. " % paths[0] in prompt and paths[1] not in prompt, "the comment is drafted again from what is left")
+    out = e.flow("comments", stdin="y\n")
+    review = json.loads(open(e.count + "/posted-reviews").read().splitlines()[-1])
+    check("Posted 1 comment" in out and "Your picture (not posted; only the words go up): %s" % paths[0] in out
+          and "add this screenshot by hand" in out and "attachments" not in json.dumps(review),
+          "posting says the picture is not posted, and nothing of it goes to GitHub")
+    out = e.flow("comment-draft", "--json", "--drop-picture", "D1", one["id"], expect=1)
+    check("already posted" in out and os.path.exists(paths[0]), "a posted finding keeps its picture")
+    # A later round checks the point with its picture.
+    open(e.repo + "/calc.js", "w").write("one\nTWO\nthree\n")
+    e.commit("author answers")
+    e.flow("followup", "--no-test")
+    ledger = json.load(open(task + "/followup/round-1/ledger-before.json"))
+    asked = open(e.count + "/followup-assess-prompt").read()
+    check([os.path.realpath(x) for x in ledger["points"][0].get("pictures") or []] == [paths[0]]
+          and "A point's `pictures` are files the user attached" in asked,
+          "a follow-up round's check of the point is given its picture")
+    e.flow("delete", "review-feature", "--yes", "--force")
+    check(not os.path.exists(task) and not os.path.exists(paths[0]), "deleting the card deletes its pictures")
+
+
 def comments_test():
     print("== comments: draft, confirm, and post triage's comments as one review")
     e = Env("comments")
@@ -17031,7 +17149,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, round_owes_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, round_owes_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test, round_card_test)
 selected = set(sys.argv[1:])

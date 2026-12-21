@@ -14,6 +14,8 @@ import {
   fillBlobLinks,
   keepPicked,
   postingOpen,
+  draftPictures,
+  picturesNotPosted,
   postPickedAsk,
   postPickedLabel,
   redraftWhy,
@@ -323,9 +325,12 @@ export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewCha
       )}
       {ask && asked > 0 && (() => {
         const q = postPickedAsk(ask.drafts.length, ask.replies.length)
+        const pictures = ask.drafts.reduce((n, d) => n + draftPictures(d).length, 0)
         return (
           <Confirm title={q.title} action="Post" testid="post-picked-confirm" onCancel={() => setAsking(null)} onConfirm={postPicked}>
             {q.line}
+            {/* What does not go up, said before it goes: a picture is Flow's context, and stays here. */}
+            {pictures > 0 && <span className="mt-1.5 block" data-testid="post-picked-pictures">{picturesNotPosted(pictures)}</span>}
           </Confirm>
         )
       })()}
@@ -527,19 +532,22 @@ function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedU
           <Button variant="link" size="sm" className="text-[12px]" onClick={error.retry} data-testid="draft-post-retry">Try again</Button>
         </p>
       )}
-      {d.screenshot && <DraftShot task={task} shot={d.screenshot} page={d.page ?? null} posted={posted} link={link} />}
+      {draftPictures(d).length > 0 && <DraftShots task={task} d={d} posted={posted} link={link} />}
     </div>
   )
 }
 
-/** A comment made on a screen of the app shows its screenshot. GitHub's API takes no images, so once the comment is
- * posted the person adds the screenshot by hand: copy it here, paste it into the comment there. */
-function DraftShot({ task, shot, page, posted, link }: { task: string; shot: { id: string; name: string }; page: string | null; posted: boolean; link: string | null }) {
-  const src = fileUrl(task, `attachments/${shot.id}`)
-  const [copied, setCopied] = useState<boolean | null>(null)
-  const copy = async () => {
+/** A drafted comment shows its pictures: the screenshot of the screen it was made on, and the ones you attached to the
+ * findings it raises. GitHub's API takes no images, so none goes up with the comment: before it is posted that is said
+ * here, in words; once it is, each picture can be copied here and pasted into the comment there. */
+function DraftShots({ task, d, posted, link }: { task: string; d: Draft; posted: boolean; link: string | null }) {
+  const shots = draftPictures(d)
+  // Told apart in tests and by a screen reader: the pane's screenshot, or pictures of your own.
+  const mine = !d.screenshot
+  const [copied, setCopied] = useState<{ id: string; ok: boolean } | null>(null)
+  const copy = async (id: string) => {
     try {
-      let blob = await (await fetch(src)).blob()
+      let blob = await (await fetch(fileUrl(task, `attachments/${id}`))).blob()
       if (blob.type !== 'image/png') {
         // The clipboard takes PNG only.
         const img = await createImageBitmap(blob)
@@ -550,24 +558,37 @@ function DraftShot({ task, shot, page, posted, link }: { task: string; shot: { i
         blob = await new Promise<Blob>((done, fail) => c.toBlob((b) => (b ? done(b) : fail(new Error('no image'))), 'image/png'))
       }
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
-      setCopied(true)
+      setCopied({ id, ok: true })
     } catch {
-      setCopied(false)
+      setCopied({ id, ok: false })
     }
   }
   return (
-    <div className="mt-2 flex min-w-0 flex-col gap-2" data-testid="draft-screenshot">
-      <OpenableImage src={src} alt={`Screenshot of ${page ?? 'the page'}`}
-        className="block max-h-56 max-w-full rounded-md border border-border object-contain" />
-      {posted && (
+    <div className="mt-2 flex min-w-0 flex-col gap-2" data-testid={mine ? 'draft-pictures' : 'draft-screenshot'}>
+      <div className="flex min-w-0 flex-wrap items-start gap-2">
+        {shots.map((shot, i) => (
+          <div key={shot.id} className="flex min-w-0 flex-col items-start gap-1" data-testid="draft-picture">
+            <OpenableImage src={fileUrl(task, `attachments/${shot.id}`)} alt={i === 0 && d.screenshot ? `Screenshot of ${d.page ?? 'the page'}` : shot.name}
+              label={i === 0 && d.screenshot ? undefined : `Open ${shot.name}`}
+              className={cn('block max-w-full rounded-md border border-border object-contain', shots.length === 1 ? 'max-h-56' : 'max-h-28')} />
+            {posted && (
+              <Button variant="ghost" size="sm" onClick={() => void copy(shot.id)} data-testid="copy-screenshot">
+                {copied?.id === shot.id && copied.ok ? 'Copied' : shots.length === 1 ? (mine ? 'Copy picture' : 'Copy screenshot') : 'Copy'}
+              </Button>
+            )}
+          </div>
+        ))}
+      </div>
+      {posted ? (
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted" data-testid="draft-screenshot-note">
-          <span className="min-w-0">GitHub can't take images from Flow. Add this screenshot to the comment on GitHub yourself.</span>
-          <Button variant="ghost" size="sm" onClick={() => void copy()} data-testid="copy-screenshot">
-            {copied ? 'Copied' : 'Copy screenshot'}
-          </Button>
+          <span className="min-w-0">{mine ? picturesNotPosted(shots.length, true)
+            : shots.length === 1 ? "GitHub can't take images from Flow. Add this screenshot to the comment on GitHub yourself."
+            : "GitHub can't take images from Flow. Add these pictures to the comment on GitHub yourself."}</span>
           {link && <Button variant="ghost" size="sm" onClick={() => openGithub(link)}>Open on GitHub</Button>}
-          {copied === false && <span>Couldn't copy it. Drag the image above instead.</span>}
+          {copied && !copied.ok && <span>Couldn't copy it. Drag the image above instead.</span>}
         </div>
+      ) : (
+        <p className="m-0 text-[12px] text-muted" data-testid="draft-pictures-not-posted">{picturesNotPosted(shots.length)}</p>
       )}
     </div>
   )

@@ -8,7 +8,7 @@
 import type { ChangeChoice, ChoiceUnder } from './behaviour'
 import { displayText, nameOf } from './display'
 import { fillBlobLinks, LIKELIHOOD_LABEL, type ReviewView } from './review'
-import type { CarriedDecision, DiscussPoint, Finding, FindingScenario, OwnFinding, RoundFinding } from './types'
+import type { CarriedDecision, DiscussPoint, Finding, FindingScenario, OwnFinding, RoundFinding, TaskStatus } from './types'
 
 export type RowState = 'open' | 'comment' | 'drop'
 
@@ -387,10 +387,30 @@ export function clearDefects(m: Pick<FindingsModel, 'rows'>): FindingRow[] {
   return m.rows.filter((r) => r.clear && r.state === 'open')
 }
 
-/** Pulls `path/to/file.ts:12` out of a line someone typed, as where the finding is. */
-export function ownFindingOf(text: string): OwnFinding {
+/** Pulls `path/to/file.ts:12` out of a line someone typed, as where the finding is; `pictures`, the uploaded
+ * pictures attached with it (their ids). */
+export function ownFindingOf(text: string, pictures: string[] = []): OwnFinding {
   const m = /(?:^|\s)`?([\w./-]+\.[a-z]\w*):(\d+)`?/i.exec(text)
-  return { text: text.trim(), ...(m ? { file: m[1], line: Number(m[2]) } : {}) }
+  return { text: text.trim(), ...(m ? { file: m[1], line: Number(m[2]) } : {}), ...(pictures.length ? { pictures } : {}) }
+}
+
+/** Whether a row's pictures can still be removed: a finding of your own whose comment is not posted. */
+export const picturesRemovable = (r: Pick<FindingRow, 'source' | 'comment' | 'point'>): boolean =>
+  r.source === 'own' && Boolean(r.point?.id) && !r.comment?.posted
+
+/** The status with one picture off a finding of your own, as the card shows it the moment Remove is pressed: off the
+ * finding, and off its drafted comment. */
+export function withoutPicture<S extends Pick<TaskStatus, 'discuss' | 'comments'>>(s: S, point: string, picture: string): S {
+  const less = <T extends { pictures?: { id: string; name: string }[] }>(x: T): T => {
+    const pictures = (x.pictures ?? []).filter((p) => p.id !== picture)
+    const { pictures: _, ...rest } = x
+    return (pictures.length ? { ...rest, pictures } : rest) as T
+  }
+  return {
+    ...s,
+    ...(s.discuss ? { discuss: { ...s.discuss, points: s.discuss.points.map((p) => (p.id === point ? less(p) : p)) } } : {}),
+    ...(s.comments ? { comments: { ...s.comments, drafts: (s.comments.drafts ?? []).map((d) => (d.ids.includes(point) ? less(d) : d)) } } : {})
+  }
 }
 
 /** Whether a finding's first line says no more than its title (the same sentence, give or take case, the end's

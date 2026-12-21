@@ -1,6 +1,8 @@
 // Files the person adds to a message: images are scaled down to 1568px on the long edge before they leave the app
 // (larger ones cost time and tokens and Claude scales them down anyway), then uploaded to the task.
-import { fitWithin } from '../../shared/chat'
+import { useCallback, useRef, useState } from 'react'
+import { added, failedWith, held, patched, refusal, uploaded, without, type AttachedFile, type AttachRule } from '../../shared/attachments'
+import { fitWithin, type Attachment } from '../../shared/chat'
 
 const IMAGES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']
 
@@ -52,4 +54,47 @@ export async function prepare(f: File): Promise<Prepared> {
   const type = blob.type || f.type
   const finalName = type === 'image/png' && f.type === 'image/gif' ? name.replace(/\.gif$/i, '.png') : name
   return { name: finalName, type, bytes: await blob.arrayBuffer(), kind: 'image', preview: await dataUrl(blob) }
+}
+
+/** What uploads one prepared file: to the card, a repository chat, or flow's own keep for a card not made yet. */
+export type Upload = (file: { name: string; type: string; bytes: ArrayBuffer }) => Promise<{ ok: boolean; error?: string; value?: Attachment }>
+
+let fileKeys = 0
+/** A key for a file in a box's list. */
+export const fileKey = (): string => `f${fileKeys++}`
+
+/**
+ * The files of one box (shared/attachments.ts): `add` takes what was pasted, dropped or picked, shows each at once,
+ * and uploads it; a file the box's rule refuses shows as failed with why and is never uploaded. Every box that takes
+ * files uses this, with the composer's own pieces (ai-elements/prompt-input.tsx) to show them.
+ */
+export function useAttachments(upload: Upload, initial: AttachedFile[] = [], rule?: AttachRule) {
+  const [files, setFiles] = useState<AttachedFile[]>(initial)
+  const doing = useRef({ upload, rule, files })
+  doing.current = { upload, rule, files }
+  const add = useCallback((list: File[]) => {
+    let count = held(doing.current.files)
+    for (const f of list) {
+      const key = fileKey()
+      const refused = refusal(f, count, doing.current.rule)
+      setFiles((fs) => added(fs, key, f, refused))
+      if (refused) continue
+      count += 1
+      void (async () => {
+        try {
+          const p = await prepare(f)
+          setFiles((fs) => patched(fs, key, { name: p.name, kind: p.kind, preview: p.preview }))
+          const r = await doing.current.upload({ name: p.name, type: p.type, bytes: p.bytes })
+          if (!r.ok || !r.value) throw new Error(r.error ?? `${p.name} was not accepted.`)
+          const a = r.value
+          setFiles((fs) => uploaded(fs, key, a))
+        } catch (e) {
+          setFiles((fs) => failedWith(fs, key, e))
+        }
+      })()
+    }
+  }, [])
+  const remove = useCallback((key: string) => setFiles((fs) => without(fs, key)), [])
+  const removeLast = useCallback(() => setFiles((fs) => fs.slice(0, -1)), [])
+  return { files, setFiles, add, remove, removeLast }
 }

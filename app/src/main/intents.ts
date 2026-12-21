@@ -92,6 +92,9 @@ export async function legacyIntent(ds: DataSource, card: string, body: IntentBod
     case 'draft.edit':
       await ds.editDraft(card, Number(a.n), str(a.body))
       return done(id)
+    case 'finding.picture.drop':
+      await need('dropFindingPicture')(card, str(a.point), str(a.picture))
+      return done(id)
     case 'step.mark': {
       const { case: c, ...mark } = a
       return known(id, await need('markStep')(card, str(c), mark as never), done(id))
