@@ -945,6 +945,10 @@ or `high_findings`), "ready for you", the PR, and each command's start and exit.
   implementation updates to the revised plan.
 - Interrupted (Ctrl+C, crash, sleep)? Rerun the same command. An interrupted implementation resumes
   from the working tree; an interrupted walk continues from `walkthrough-notes.md`.
+  A stop you chose (Ctrl+C in a terminal, Stop or Cancel in the app) leaves the card at its ordinary next
+  step, with one line saying you stopped it; an end nobody chose (a crash, Flow quitting, sleep) stays a
+  stop with Try again. Either way the rerun carries on where it can and says so ("Carrying on: 6 of 10
+  reviews were done"), or says it starts from the beginning.
 - `flow run --from implement|gate|reviews` forces a rerun from that stage, and starts the review-fix
   loop over.
 - `flow run --restart` restores the working tree saved before the first implementation (a git ref

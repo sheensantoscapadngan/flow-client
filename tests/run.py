@@ -255,7 +255,14 @@ def build_tests():
     out = p.communicate()[0]
     check(p.returncode == 130 and e.state("TEST-1")["stages"]["review-impact"]["status"] == "running",
           "Ctrl+C mid-review stops cleanly and leaves the stage unfinished")
+    stopped = status_json(e)["next"]
+    check(stopped["state"] == "stopped" and stopped["stopped"]["why"] == "interrupted" and stopped["last"] is None,
+          "an interrupt nobody is known to have chosen (no terminal, no Stop) stays a stop of the card's")
+    seen = len(events(e, "TEST-1"))
     e.flow("run")
+    resumed = [x for x in events(e, "TEST-1")[seen:] if x["type"] == "progress"][0].get("resumed") or {}
+    check(resumed.get("mode") == "carry_on" and resumed.get("unit") == "steps" and 0 < resumed["done"] < resumed["of"],
+          "the build started again says it carries on, by the stages that are still current (%r)" % resumed)
     check(e.state("TEST-1")["stages"]["review-impact"]["status"] == "done", "rerunning completes the interrupted reviews")
     check("Walk in progress" in e.flow("walk", env={"FAKE_WALK_PARTIAL": "1"}), "a partial walk is reported as in progress")
     out = e.flow("walk")
@@ -3573,7 +3580,15 @@ def e2e_test():
     out = e.flow("test", env={"FAKE_TEST_STOP": "1"}, expect=1)
     check("stopped before writing test-report.md" in out and "continue where it stopped" in out,
           "a pass that stops before its report says how to continue")
+    last = status_json(e)["next"].get("last") or {}
+    check(last.get("command") == "test" and last.get("why") == "failed" and "test-report.md" in (last.get("error") or "")
+          and last.get("resume") == {"mode": "carry_on"} and last.get("start_over") == "--again",
+          "the card says the last test pass failed and why, and that starting it again carries on (%r)" % last)
+    seen = len(events(e, "review-feature"))
     e.flow("test")
+    first = [x for x in events(e, "review-feature")[seen:] if x["type"] == "progress"][0]
+    check(first.get("resumed") == {"mode": "carry_on"} and status_json(e)["next"].get("last") is None,
+          "the pass started again says it carries on, and once it finishes nothing is said of the one before")
     prompt = open(e.count + "/test-last-prompt").read()
     task = e.work + "/review-feature"
     check("stopped partway" in prompt and os.path.exists(task + "/test-shots/T1-0-setup.png")
@@ -5857,6 +5872,223 @@ def approve_once_test():
     d = status_json(e)
     check((d["next"].get("stopped") or {}).get("action") == "approve" and d["next"]["state"] == "stopped",
           "status says approve stopped, so Try again sends the plan for review again")
+
+
+def person_stop_test():
+    print("== a stop the person chose: the card goes back to normal, says what became of the attempt, and carries on")
+    e = Env("personstop")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("a\nb\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("a\nB\n")
+    e.commit("change")
+    e.flow("review", "--no-triage")
+    main = "review-feature"
+    task = os.path.join(e.work, main)
+    open(e.repo + "/calc.js", "w").write("a\nB\nc\n")
+    e.commit("more")
+    held = os.path.join(TMP, "personstop-never")
+    slow = dict(e.env, FAKE_SLOW="review-impact", FAKE_SLOW_UNTIL=held, FAKE_SLOW_SECS="300")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    import flowres
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=slow)
+    lanes = e.state(main)["selected"]
+    ran = lambda: {n: e.n("simplicity-gate" if n == "gate" else n) for n in lanes}  # noqa: E731
+    status = lambda: status_json(e)  # noqa: E731
+    gone = lambda pid: wait_for(lambda: not flowapi.flowpid.alive(pid), 30)  # noqa: E731
+
+    def mid_review(start):
+        """Starts a review with `start()` (its pid) and waits until every review but the held one is in."""
+        impact = e.n("review-impact")
+        pid = start()
+
+        def all_but_one():
+            try:
+                w = json.load(open(task + "/progress.json"))
+            except (OSError, ValueError):
+                return False
+            c = w.get("count") or {}
+            return w.get("pid") == pid and w.get("phase") == "reviews" and c.get("of") and c.get("done") == c["of"] - 1
+        check(wait_for(lambda: e.n("review-impact") > impact and all_but_one(), 180),
+              "the review is mid-way: every review in but the one held")
+        return pid
+
+    def from_app():
+        return api.start(main, "review")["pid"]
+
+    def from_shell(stdin):
+        return lambda: subprocess.Popen([FLOW, "review", "--yes", "--no-triage"], cwd=e.repo, env=slow, stdin=stdin,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True).pid
+
+    try:
+        print("== the card's Stop: no stop on the card, the fact on the attempt, nothing lost")
+        before = ran()
+        pid = mid_review(from_app)
+        reports = sorted(glob.glob(task + "/review-*.md"))
+        check(api.stop(main)["result"] == "stopped", "Stop stops the review")
+        d = status()
+        last = d["next"].get("last") or {}
+        check(d["next"]["stopped"] is None and d["next"]["state"] != "stopped",
+              "a stop the person chose is no stop of the card's: the Next panel is back at its ordinary step (%r)"
+              % d["next"]["state"])
+        check(last.get("command") == "review" and last.get("why") == "you" and isinstance(last.get("ran_s"), int)
+              and last.get("at") and last.get("error") is None,
+              "the attempt says who stopped it, when and how long it had run (%r)" % last)
+        done = len([n for n, st in e.state(main)["stages"].items() if n in lanes and st.get("status") == "done"
+                    and not st.get("skipped")])
+        check(last.get("resume") == {"mode": "carry_on", "done": done, "of": done + 1, "unit": "reviews"}
+              and last.get("start_over") == "--force",
+              "and what starting again keeps: every review that finished, by the rule the review skips by (%r)"
+              % last.get("resume"))
+        check(last.get("log") and os.path.exists(os.path.join(task, last["log"])),
+              "with the log of what it got through (%r)" % last.get("log"))
+        check((d["working"].get("chosen") or {}).get("by") == "you" and d["working"]["state"] == "stopped",
+              "its progress keeps its state and carries the fact that the person chose the stop")
+        check(sorted(glob.glob(task + "/review-*.md")) == reports and len(reports) >= done - 1,
+              "every report that was in is still there")
+
+        print("== starting again carries on: finished reviews are kept, the one cut off runs")
+        seen = len(events(e, main))
+        open(held, "w").write("go\n")
+        e.flow("review", "--no-triage")
+        os.remove(held)
+        after = ran()
+        check(after["review-impact"] == before["review-impact"] + 2 and all(
+            after[n] == before[n] + 1 for n in lanes if n != "review-impact" and before[n] != after[n])
+            and after["review-security"] == before["review-security"] + 1,
+            "only the review that was cut off ran again (%r)" % {n: after[n] - before[n] for n in lanes})
+        first = [x for x in events(e, main)[seen:] if x["type"] == "progress"][0]
+        check(first.get("resumed") == last["resume"], "and it says so from its first event (%r)" % first.get("resumed"))
+        d = status()
+        check(d["next"].get("last") is None and d["next"]["stopped"] is None,
+              "once it finishes, nothing is said of the attempt before")
+        seen = len(events(e, main))
+        e.flow("review", "--no-triage", "--only", "security")
+        check(not [x for x in events(e, main)[seen:] if x["type"] == "progress" and x.get("resumed")],
+              "a review after one that finished says nothing of carrying on")
+
+        print("== every way the person can stop it is the person's stop; an end nobody chose stays a stop")
+        owner = api.owner
+        entry = lambda pid: next(h["id"] for h in flowres.holders(flowapi.Path(task)) if h.get("pid") == pid  # noqa: E731
+                                 and not h.get("reserve"))
+        master, slave = os.openpty()
+
+        open(e.repo + "/calc.js", "w").write("a\nB\nc\nd\n")
+        e.commit("again")
+        ways = (("the card's Stop", from_app, lambda pid: api.stop(main), "you"),
+                ("a row's Stop", from_app, lambda pid: owner.stop_entry(main, entry(pid)), "you"),
+                ("Cancel on the running request", None, None, "you"),
+                ("Ctrl+C in a terminal", from_shell(slave), lambda pid: os.kill(pid, signal.SIGINT), "you"),
+                ("an interrupt with no terminal", from_shell(subprocess.DEVNULL), lambda pid: os.kill(pid, signal.SIGINT),
+                 "interrupted"),
+                ("Flow going away (SIGTERM)", from_app, lambda pid: os.killpg(pid, signal.SIGTERM), "interrupted"),
+                ("a killed process", from_app, lambda pid: os.killpg(pid, signal.SIGKILL), "interrupted"))
+        for name, start, stop, why in ways:
+            if start is None:
+                impact = e.n("review-impact")
+                got = owner.intent(main, {"id": "c-review", "kind": "start.review", "args": {}})
+                check(got["state"] == "started", "the request to review starts")
+                pid = mid_review(lambda: wait_for(lambda: next((
+                    h["pid"] for h in flowres.holders(flowapi.Path(task)) if h.get("intent") == "c-review"
+                    and not h.get("reserve") and h.get("pid")), None), 60))
+                check(owner.cancel(main, "c-review").get("stopping") is True, "Cancel stops it")
+            else:
+                pid = mid_review(start)
+                stop(pid)
+            check(gone(pid), "%s ends the review" % name)
+            wait_for(lambda: not flowres.running(flowapi.Path(task)), 30)
+            d = status()
+            n = d["next"]
+            if why == "you":
+                check(n["stopped"] is None and n["state"] != "stopped" and (n.get("last") or {}).get("why") == "you"
+                      and n["last"]["command"] == "review" and n["last"]["resume"]["mode"] == "carry_on",
+                      "%s: the person's stop, the card back to normal, carrying on (%r)" % (name, n))
+            else:
+                check(n["state"] == "stopped" and (n["stopped"] or {}).get("why") == "interrupted"
+                      and n["stopped"]["action"] == "review" and n.get("last") is None
+                      and not (d.get("working") or {}).get("chosen"),
+                      "%s: a stop nobody chose keeps the alert and Try again, said once (%r)" % (name, n))
+        os.close(master)
+        os.close(slave)
+
+        print("== the code changed since the stop: everything runs again, and says so; Start over does too")
+        open(e.repo + "/calc.js", "w").write("a\nB\nc\nd\ne\n")
+        e.commit("moved on")
+        mid_review(from_app)
+        api.stop(main)
+        open(e.repo + "/calc.js", "w").write("a\nB\nc\nd\ne\nf\n")
+        e.commit("moved on again")
+        last = status()["next"]["last"]
+        check(last["why"] == "you" and last["resume"] == {"mode": "again"} and last["start_over"] is None,
+              "nothing of the stopped attempt holds for the new code: starting again runs all of it (%r)" % last)
+        before, seen = ran(), len(events(e, main))
+        mid_review(from_app)
+        first = [x for x in events(e, main)[seen:] if x["type"] == "progress"][0]
+        after = ran()
+        check(first.get("resumed") == {"mode": "again"} and all(after[n] > before[n] for n in lanes if before[n] or after[n]),
+              "and it says it starts from the beginning, and does (%r)" % first.get("resumed"))
+        api.stop(main)
+        last = status()["next"]["last"]
+        check(last["resume"]["mode"] == "carry_on" and last["start_over"] == "--force"
+              and api.action_args("review", {"args": [last["start_over"]]}) == ["--force"],
+              "stopped on the same code, Start over is offered beside carrying on (%r)" % last)
+        before, seen = ran(), len(events(e, main))
+        reports = {f: open(f).read() for f in glob.glob(task + "/review-*.md")}
+        open(held, "w").write("go\n")
+        e.flow("review", "--no-triage", "--force")
+        after = ran()
+        first = [x for x in events(e, main)[seen:] if x["type"] == "progress"][0]
+        kept = [f for f in glob.glob(task + "/history/review-*/review-*.md")]
+        check(first.get("resumed") == {"mode": "again"} and all(after[n] > before[n] for n in lanes if before[n] or after[n]),
+              "Start over runs every review again and says so (%r)" % first.get("resumed"))
+        check(len(kept) >= len(reports) and status()["next"].get("last") is None,
+              "what the stopped attempt had written is kept beside the new results, and the attempt is settled")
+    finally:
+        open(held, "w").write("go\n")
+        api.stop(main)
+
+    print("== every restartable command, every way it can end: the same structured outcome")
+    bin_flow = flow_module("flow_person_stop_test")
+    check(set(bin_flow.START_OVER) <= set(bin_flow.RESTARTABLE) and all(
+        api.action_args(c, {"args": [f]}) == [f] for c, f in bin_flow.START_OVER.items()),
+        "each Start over flag is one the app may send for its command")
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    import flowprogress
+    began = flowprogress.stamp(time.time() - 600)
+    ends = (("stopped by the person, ended cleanly", "stopped", True, None, "you"),
+            ("stopped by the person, killed before it could say so", "running", True, None, "you"),
+            ("stopped by the person, ended on an error as it stopped", "failed", True, "agent ended", "you"),
+            ("its process gone", "running", False, None, "interrupted"),
+            ("interrupted, nobody's choice", "stopped", False, None, "interrupted"),
+            ("ended on an error", "failed", False, "the tool could not start", "failed"))
+    for f in glob.glob(task + "/progress/*.json") + [task + "/progress.json"]:
+        os.remove(f)
+    for command in bin_flow.RESTARTABLE:
+        for name, state, noted, error, why in ends:
+            rec = dict({"command": command, "phase": "x", "step": 1, "of": 2, "label": "Working", "state": state,
+                        "pid": dead.pid, "started": began, "command_started": began, "last_output": began},
+                       **({"error": error} if error else {}))
+            for f in ("progress.json", "progress/p%d.json" % dead.pid):
+                json.dump(rec, open(os.path.join(task, f), "w"))
+            if noted:
+                flowprogress.note_stop(task, dead.pid)
+            elif os.path.exists(os.path.join(task, flowprogress.stop_file(dead.pid))):
+                os.remove(os.path.join(task, flowprogress.stop_file(dead.pid)))
+            n = status()["next"]
+            last, stopped = n.get("last") or {}, n.get("stopped") or {}
+            if why == "interrupted":
+                ok = n["state"] == "stopped" and stopped.get("why") == "interrupted" and stopped.get("action") == command \
+                    and not last
+            else:
+                ok = n["state"] != "stopped" and not stopped and last.get("command") == command and last.get("why") == why \
+                    and last.get("error") == error if why == "failed" else last.get("error") is None \
+                    and (last.get("resume") or {}).get("mode") in ("carry_on", "again") \
+                    and last.get("start_over") in (None, bin_flow.START_OVER.get(command))
+            check(ok, "flow %s, %s: %s (%r)" % (command, name, why, n))
 
 
 def merge_check_test():
@@ -11473,7 +11705,7 @@ def update_kept_checks(e, og, method):
     by = "by a %s" % method
     task = os.path.join(e.work, "TEST-9")
     rec = lambda: e.state("TEST-9")["update_base"]  # noqa: E731
-    status = lambda: json.loads(e.flow("status", "--json"))  # noqa: E731
+    status = lambda: status_json(e)  # noqa: E731
     stops = lambda: [x for x in status()["needs_you"] if x["code"] == "base_update_waiting"]  # noqa: E731
     kept_ref = lambda: subprocess.run(["git", "rev-parse", "-q", "--verify", "refs/flow/update/TEST-9"], cwd=e.repo,  # noqa: E731
                                       capture_output=True, text=True).stdout.strip()
@@ -17254,7 +17486,7 @@ def results_kept_test():
     open(e.repo + "/calc.js", "w").write("two\n")
     e.commit("change")
     task = e.work + "/review-feature"
-    status = lambda: json.loads(e.flow("status", "--json"))  # noqa: E731
+    status = lambda: status_json(e)  # noqa: E731
     rows = lambda d: {x["id"]: x for x in d["test"]["scenarios"]}  # noqa: E731
     walk = lambda: {x["id"]: x for x in json.load(open(task + "/walkthrough.json"))["tests"]}  # noqa: E731
     e.flow("review", "--yes", "--no-triage")
@@ -17788,7 +18020,7 @@ def pid_alive(pid):
 
 suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, round_card_test)
+          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

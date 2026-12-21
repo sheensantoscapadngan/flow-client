@@ -1,0 +1,13 @@
+Reviewing branch fix-average, no PR (gate + 9 reviews).
+  gate                     Claude  done         0:41   log 3 KB
+  review-bugs              Claude  done         2:10   log 9 KB
+  review-bugs-codex        Codex   done         3:02   log 7 KB
+  review-security          Claude  done         1:48   log 6 KB
+  review-conventions       Claude  done         2:36   log 8 KB
+  review-usability         Claude  done         1:59   log 5 KB
+  review-impact            Claude  running     11:20
+  review-robustness        Claude  running     11:20
+  review-maintainability   Claude  running     11:20
+  review-writing           Claude  running     11:20
+
+Interrupted. Rerun the same command to resume; finished stages are skipped.

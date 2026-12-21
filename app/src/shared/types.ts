@@ -578,7 +578,9 @@ export interface TaskStatus {
     /** A sign-in stop said once (bin/flow stopped_view): the card it stopped first, on every other card it stopped. */
     first?: { name: string; title: string } | null
     /** On that first card: how many more cards the same ended sign-in stopped. */
-    others?: number } | null }
+    others?: number } | null
+    /** The last attempt that did not finish (bin/flow last_view; read with shared/attempt.ts toLast). */
+    last?: unknown }
   running?: { lock: string; command: string; pid: number }[]
   /** What runs on the card now, one entry each, from its owner's registry (design.md section 43; shared/intent.ts):
    * what it is, what it holds or waits for, who started it, where, and how to stop it. Absent from an older engine. */
@@ -858,6 +860,8 @@ export interface ActionOptions {
   decision?: string
   /** finish, pr, pr-now: go on with what is built although the plan has changes not approved (`--anyway`). */
   anyway?: boolean
+  /** The engine's own flags for the action, as the owner passes them (Start over: `--force`, `--again`). */
+  args?: string[]
 }
 
 /** A new card: a description in the person's words, or a ticket ref (an ID or a link) a connected source reads. */

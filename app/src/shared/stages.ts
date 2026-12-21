@@ -7,6 +7,7 @@ import { runs } from './running'
 import { unreadNote } from './readmarks'
 import { besideDocRun, onlyDocRuns } from './autodoc'
 import { asRework, commandWords, retestWords, runWords, toWorking, type Working } from './progress'
+import { lastLine, resumedLine, resumeLine, toLast } from './attempt'
 import type { Primary, TabId } from './logic'
 import { autoReviewSoon, drafting, draftsDueKey, newToDecide, reviewPrimary, triageCounts, triageLeft, type ReviewPhase, type ReviewPrimary, type ReviewView } from './review'
 import { currentRound, reviewConversations, sinceLine, stateCounts } from './rounds'
@@ -61,6 +62,8 @@ export interface EngineNext {
     first?: { name: string; title: string } | null
     /** On that first card: how many more cards it stopped. */
     others?: number } | null
+  /** The last attempt that did not finish, when the card's stop does not already say it (shared/attempt.ts toLast). */
+  last?: unknown
 }
 
 const PHASE_STAGE: Partial<Record<Phase, BuildStage>> = {
@@ -166,6 +169,11 @@ export type NextAct =
   | { kind: 'change'; label: string; decision: string }
   /** A test waiting on a step only the person can do: Your step, at the top of Evidence (components/YourStep.tsx). */
   | { kind: 'step'; label: string }
+  /** The last attempt that did not finish: its log, under the panel (shared/attempt.ts). */
+  | { kind: 'attempt'; label: string; log: string }
+  /** That attempt's command started again: as it is (it carries on where it can), or with the flag that makes it do
+   * all of its work again (Start over). */
+  | { kind: 'again'; label: string; action: string; args: string[] }
   /** The next behaviour or decision not read yet (design.md section 28). */
   | { kind: 'read'; label: string }
   /** What Flow did bringing in the base branch, with Push and Undo (design.md section 36). */
@@ -334,6 +342,29 @@ export function reviewReading(s: TaskStatus) {
   const stopped = !live && Boolean(stoppedOf(s))
   const now = stopped ? undefined : stages.find((st) => st.status === 'running')
   return { stages, done, now, running: live || Boolean(now), stopped }
+}
+
+/**
+ * The last attempt in the panel's quiet lines (shared/attempt.ts), under whatever the panel says. A run that follows
+ * an attempt that did not finish says what it keeps of it ("Carrying on: 6 of 10 reviews were done"). Otherwise the
+ * last attempt has one line ("You stopped the last review after 12 min"), opening its log, and one that says what
+ * starting it again keeps, with the two ways to: Carry on, and Start over where that differs. A stop the card still
+ * alerts on says it itself.
+ */
+function withLast<V extends { state: NextState; notes: NextNote[] }>(v: V, s: TaskStatus, plain: (t: string) => string = (t) => t): V {
+  if (v.state === 'stopped') return v
+  if (v.state === 'running') {
+    const resumed = toWorking(s.working)?.resumed
+    return resumed ? { ...v, notes: [...v.notes, { text: resumedLine(resumed) }] } : v
+  }
+  const l = toLast((s.next as EngineNext | undefined)?.last)
+  if (!l) return v
+  const said: NextNote = { text: lastLine(l, (e) => errorLine(plain(e))), ...(l.log ? { act: { kind: 'attempt', label: 'See what it did', log: l.log } } : {}) }
+  const start = (label: string, args: string[]): NextAct => ({ kind: 'again', label, action: l.command, args })
+  const carries = l.resume?.mode === 'carry_on'
+  const again: NextNote[] = l.resume ? [{ text: resumeLine(l.resume), act: start(carries ? 'Carry on' : 'Start again', []),
+    ...(carries && l.startOver ? { second: start('Start over', [l.startOver]) } : {}) }] : []
+  return { ...v, notes: [...v.notes, said, ...again] }
 }
 
 /** The stop's sentence and the button that settles it (the card's own stops, in the order the engine lists them). */
@@ -547,8 +578,8 @@ function notesOf(stage: BuildStage, ctx: NextContext, skip: Set<string>): NextNo
  * running goes on.
  */
 export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | null = null): NextView {
-  const v = changeNextView(s, ctx, ended)
-  if (ended) return v
+  if (ended) return changeNextView(s, ctx, ended)
+  const v = withLast(changeNextView(s, ctx, ended), s, ctx.plainError)
   if (runs(s).some((r) => r.command === 'pr')) {
     const waiting = prNowWaiting(s)
     // Its own progress when the engine writes it (0.4.1 on: commit, push, write the description, open it), with what
@@ -805,7 +836,13 @@ export interface ReviewNextView {
  * goes up from its own Post on Comments, so the panel says what is left to look at and leads there. `merge` and
  * `closed` are the review's end, when the person can merge it or GitHub merged it.
  */
-export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
+export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: ReviewNextContext = {}, ended: string | null = null): ReviewNextView {
+  const view = reviewStepView(s, v, ctx, ended)
+  return ended ? view : withLast(view, s, ctx.plainError)
+}
+type ReviewNextContext = NonNullable<Parameters<typeof reviewStepView>[2]>
+
+function reviewStepView(s: TaskStatus, v: ReviewView, ctx: {
   canStop?: boolean
   plainError?: (t: string) => string
   merge?: { ready: boolean; canMerge?: boolean } | null
@@ -844,7 +881,7 @@ export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
     // What needs the person is the sentence whatever runs (as on a change's panel).
     const needs = cardNeeds(s)
     if (openOf(s) && !needs.nothingNeeded) {
-      const beside = reviewNextView(besideRuns(s), v, ctx, ended)
+      const beside = reviewStepView(besideRuns(s), v, ctx, ended)
       if (beside.state === 'needs_you') return { ...beside, working: shown, secondary: beside.secondary ?? stop }
       return { ...base, state, working: shown, says: `${doing}.`, notes: beside.notes.filter((n) => n.needs), secondary: stop }
     }

@@ -53,7 +53,7 @@ export async function legacyIntent(ds: DataSource, card: string, body: IntentBod
       ...(list(a.only)?.length ? { only: list(a.only) } : {}), ...(list(a.show)?.length ? { show: list(a.show) } : {}),
       ...(a.decision ? { decision: str(a.decision) } : {}), ...(Array.isArray(a.hold) ? { hold: a.hold as number[] } : {}),
       // Finish or Open the PR with the plan's changes not approved (the engine's own `args`, as the owner passes them).
-      ...(list(a.args)?.includes('--anyway') ? { anyway: true } : {})
+      ...(list(a.args)?.includes('--anyway') ? { anyway: true } : {}), ...(list(a.args)?.length ? { args: list(a.args) } : {})
     }
     await ds.action(card, (ACTION_OF[action] ?? action) as ActionName, opts)
     return { id, state: 'started' }
