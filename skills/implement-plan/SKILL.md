@@ -382,8 +382,8 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
   an organization or project name, an invite link or code, a one-time code, the address an email went
   to. In test mode, write each one in the progress file when you create it or first use it. List them all in the
   report's `logins` and `values` (see test-report.md). When your prompt names the stack's dev accounts,
-  list each of them too, with `made_by` `seeded`. In verify mode, keep the test pass's entries and add
-  yours.
+  list each of them too, with `made_by` `seeded`. In verify mode, list only the ones you added: Flow keeps
+  the test pass's.
 - **Gated features.** If a feature is gated, follow the stack's agent notes and project notes; if
   they say nothing, lift the gate yourself without editing the code (see "Lift a gate in the app
   itself" under Mode: test). A gate is never a result on its own.
@@ -545,6 +545,11 @@ short and concrete:
   `needs`, not both; leave both out when the scenario needs nothing beyond its sign-in.
 - `kept` (beside `scenarios`): only in a pass that reruns only what the changes could affect ("Retest after a
   change" under Mode: test). Give one `{"id", "why"}` for each scenario you did not rerun. `why` is one line.
+- `gone` (beside `scenarios`): a scenario of the card that no longer applies, because the change no longer does
+  what it showed (the screen or endpoint it tested was taken out of the change). Give `{"id", "why"}`, the why
+  in one plain line, and leave the scenario out of `scenarios`. Never use it for a scenario you could not run or
+  chose not to run. Flow works this out from the diff where it can, and ignores `gone` for a scenario whose
+  code is still in the change.
 - For a failing scenario, `note` says what you saw against what was expected, and `file` and `line`
   point at the code most likely at fault when you can tell; otherwise leave them out. For `needs-you`,
   `note` is the person's step (see step 2 of Mode: test); for a scenario the person skipped (`untestable`,
@@ -764,10 +769,13 @@ prompt says what to do. It gives the commit the last pass ran on and the files c
 
 - **"Only what the changes could affect".** Rerun only the scenarios the changes could affect, as verify mode
   does. Keep the earlier results of the others.
-  1. Read the earlier report and the changes (`git diff` against the tree your prompt names). A scenario could be
-     affected when its path goes through a changed file. The same holds for code that calls a changed file, or code
-     a changed file calls. It also holds when the scenario checks a screen, a response, a message or data that a
-     change touches. When you are not sure, rerun it. Always rerun the scenarios your prompt names.
+  1. Read the card's record of its tests (your prompt names it) and the changes (`git diff` against the tree your
+     prompt names). A scenario could be affected when its path goes through a changed file. The same holds for
+     code that calls a changed file, or code a changed file calls. It also holds when the scenario checks a
+     screen, a response, a message or data that a change touches. When you are not sure, rerun it. Always rerun
+     the scenarios your prompt names: Flow worked out from the changed files that they are reached. You may
+     rerun more than those, never fewer. One of them you cannot run is reported `untestable` with why, never
+     left out: a scenario you leave out stays marked on the card as not seen on this code.
   2. Write your choice in the progress file before the first scenario. Write one line `- Rerunning: T3, T7, X2`.
      Then write one line `- Keeping T1: <why>` for each scenario you keep. The why says what the changes touch and
      why the path of that scenario does not reach it ("the change is in the refund screen; sign-in does not use
@@ -778,7 +786,7 @@ prompt says what to do. It gives the commit the last pass ran on and the files c
   4. When the changes bring something that no scenario covers, add a scenario for it with the next X id.
   5. `test-report.md` holds only the scenarios you ran. Beside `scenarios`, give `kept`: one
      `{"id", "why"}` for each scenario you kept, with the same reason. Flow keeps their earlier results in the
-     report. It marks each one with the commit it ran on.
+     card's record. It marks each one with the commit it ran on.
 - **"Every scenario again".** The changes are too broad to choose from. Examples are a merge from the base
   branch, changed dependencies, a migration, or changed configuration or shared code. Run every scenario. Run first
   the scenarios the changes most likely affect, so that a failure shows early.
@@ -873,8 +881,10 @@ the ones the walk decided, is made in `flow discuss`, where flow reviews it. flo
 the code changed.
 
 1. Rerun the test scenarios that changes since the last test pass could affect, against the running
-   slot. Do not reset it. Write the full `test-report.md` again, with a `## Retest` section and
-   updated results in the JSON block.
+   slot. Do not reset it. Your prompt names the card's record of its tests: every scenario with its last
+   result. Write `test-report.md` with a `## Retest` section and, in its JSON block, only the scenarios
+   you reran, each in full as the record has it with its new result. Flow puts them into the record; every
+   other scenario keeps the result it had.
 2. Run final verification: the `suites` in `review-impact.md`'s JSON block, narrowed as given, one at
    a time, plus lint on the changed files, and the full tests of any shared code the change edits when
    the suites leave them out (see the rules for every mode). Run lint and type checks where the

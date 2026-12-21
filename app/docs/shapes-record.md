@@ -272,15 +272,20 @@ evidence: {id, kind:"evidence", about:[behaviour ids], shows, source?, holds, re
     `^[A-Z]{1,3}\d{1,4}$`, else 400.
   - The CLI equivalent is `flow test --only T3,X1`.
   - Unknown ids, or no free slot, end with an error. No untested report is written.
-- **test-report.md.** Rerun results replace those scenarios' entries in the JSON block; the others are kept.
+- **The card's test record** (`test-record.json`, lib/flowproof.py). Rerun results replace those scenarios' entries
+  in it; the others are kept. `test-report.md` is what the last pass wrote, holding only what it ran.
 - **Freshness.**
   - Each `test.scenarios[]` entry gets a `fresh` flag by the `test` kind's `rests_on` (design.md "Answered once"):
-    true on the same diff as when it ran (`test.scenario_diffs`), else true while no app code changed since the tree
-    it ran on (`test.scenario_code`; a kept result, the kept pass's tree). A result that holds on an older commit
-    also has `older: true`. Linked multi-repository cards keep the diff comparison.
+    true on the same diff as when it ran (`test.scenario_diffs`), else true while no file it covers changed since
+    the tree it ran on (`test.scenario_code`, always its own pass's; lib/flowproof.py `covers`: the files of the
+    changed `parts` its path went through, or with none recorded any of the app's code). A result that holds on an
+    older commit also has `older: true`. Linked multi-repository cards keep the diff comparison.
+  - `test.changed_since: [ids]` lists the scenarios that are not fresh, without the ones that left the change.
+  - A scenario that left the change has `gone: {why}` (lib/flowproof.py `gone`). Its test evidence carries the same
+    `gone` and proves no behaviour; a behaviour only such tests showed has `gone: "<why>"` and is in no count.
   - The test phase stays stale until every scenario is current, except after a pass that reran only what the changes
-    could affect: it is current, and each result it kept has `kept: {why, commit}`, sent only while it is `older` or
-    stale. Its test evidence has the same `kept`, and `at` is when that test ran.
+    could affect and ran every one Flow said it must: it is current, and each result it kept has
+    `kept: {why, commit}`, sent only while it is `older` or stale. Its test evidence has the same `kept`, and `at` is when that test ran.
   - A failing scenario the person accepted (a Drop or Note on its test finding, `kept_failures`) has `accepted:
     drop|note`; it is left out of Run the failed N and the added-failed stop.
   - Test evidence's `fresh`, `older` and `accepted` follow its own scenario. A check of the code (`codex`) and a

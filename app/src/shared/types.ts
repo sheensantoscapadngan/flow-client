@@ -444,14 +444,18 @@ export interface Scenario {
   video: string | null
   /** What an API or command-line test sent and what came back, where a UI test has screenshots. */
   exchanges?: Exchange[]
-  /** false once what its result rests on changed (bin/flow test_rests: the app's code since it ran; docs and tests do
-   * not count, and a result a scoped pass kept rests on that pass's code). Each scenario goes stale on its own. */
+  /** false once what its result rests on changed (bin/flow test_rests: the files its path went through, since it ran;
+   * with no record of them, the app's code; docs and tests do not count). Worked out from the code alone, whatever a
+   * pass judged. Each scenario goes stale on its own. */
   fresh?: boolean
   /** It ran on other code than now, which does not reach it (still fresh): counted in the list's one line. */
   older?: boolean
   /** A pass that reran only what the changes since could affect kept this result: why the changes don't reach it, and
    * the commit it ran on (bin/flow test_view). Fresh: the changes do not reach it. */
   kept?: KeptResult
+  /** The change no longer does what this test showed (lib/flowproof.py gone: its code left the diff, or a pass said so
+   * with a reason): off the story, its result kept. */
+  gone?: { why?: string | null }
   /** A failure the person accepted (a discuss point on its failing-test finding): the decision, "drop" or "note". */
   accepted?: string
   /** A replay of it couldn't do a step, and the person has not acted yet (design.md section 41, "A replay that broke";
@@ -624,6 +628,9 @@ export interface TaskStatus {
     /** Test again asked while something held the card: every scenario (`all`), or these; they start by themselves once
      * it is free (lib/flowapi.py retest, queue_next; read with shared/retest.ts). */
     retest_queue?: { all: boolean; scenarios: string[] } | null
+    /** The tests not seen running since code they rest on changed (each one's `fresh` false), the ones the change no
+     * longer does left out: what a run of the tests not seen on this code reruns. */
+    changed_since?: string[]
     /** When every scenario last ran, and whether the code is still what that pass ran on (bin/flow test_view). */
     full?: { at: string | null; fresh: boolean } | null
   }

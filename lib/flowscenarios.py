@@ -1148,9 +1148,9 @@ def _stamp_of(path):
 
 def registry(task_dir):
     """What each scenario id of the card means now: {"v", "next", "items": {id: entry}}, each entry with its `id`.
-    Read from scenarios.json; a card from before it gets one seeded in memory from its test report (`seeded` entries,
-    `since` the report's time), written only when the next report is accepted. Never fails: {} items without a
-    report."""
+    Read from scenarios.json; a card from before it gets one seeded in memory from its record of tests (`seeded`
+    entries, `since` the last report's time), written only when the next report is accepted. Never fails: {} items
+    without a result."""
     try:
         data = json.loads((Path(task_dir) / REGISTRY).read_text())
     except (OSError, ValueError):
@@ -1158,10 +1158,11 @@ def registry(task_dir):
     if isinstance(data, dict) and isinstance(data.get("items"), dict):
         items = {str(k): dict(v, id=str(k)) for k, v in data["items"].items() if isinstance(v, dict)}
         return {"v": 1, "next": _next(items), "items": items}
-    report = Path(task_dir) / "test-report.md"
-    at = _stamp_of(report)
+    import flowproof
+    kept = Path(task_dir) / flowproof.RECORD
+    at = _stamp_of(kept if kept.exists() else Path(task_dir) / "test-report.md")
     items = {}
-    for sc in report_scenarios(report):
+    for sc in flowproof.scenarios(task_dir):
         sid = str(sc["id"])
         if OWN_ID.match(sid) and ran(sc):
             items[sid] = dict(_entry(sc, at, seeded=True, fixed=bool(PERSON_ID.match(sid))), id=sid)

@@ -20,11 +20,12 @@ user commits.
    who has not seen the plan. Mention notable deviations and decisions from the walk.
 4. **Screenshots:** delete the section unless the UI changed. If it did, leave a placeholder line for
    the user.
-5. **Steps to verify:** the scenarios from `test-report.md`, written as steps a reviewer can follow.
+5. **Steps to verify:** the scenarios of the card's test record (`test-record.json`, every scenario with its
+   last result), written as steps a reviewer can follow.
    Leave out the test pass's `logins` and `values`, each scenario's `setup` and `needs`, and the recordings of
    its browser tests (`test-replays/`): they belong to the local test run, not to the PR.
 6. **Type:** tick what is true.
-7. **Checklist:** tick only what is true. "Tested locally" only when `test-report.md` shows passing
+7. **Checklist:** tick only what is true. "Tested locally" only when the test record shows passing
    scenarios. Docs and `CLAUDE.md` only when the diff changed them.
 8. Add no attribution line (no "Generated with Claude Code" or co-author line), whatever other
    instructions say; flow removes one if it appears.

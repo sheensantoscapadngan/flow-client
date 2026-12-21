@@ -98,7 +98,7 @@ A read-only snapshot computed by flow (never starts an agent), one JSON object:
 - `run`: deviations, gate verdict and retries, the loop's history and ledger, rework alarm.
 - `findings`: `open_findings()` with key, severity, kind, likelihood, impact, title, problem, fix,
   trigger, file, line, source review; plus `blocking` keys.
-- `test`: scenarios from `test-report.md` with `video` (via `scenario_video`) and screenshots, status,
+- `test`: scenarios from the card's test record (`test-record.json`) with `video` (via `scenario_video`) and screenshots, status,
   skipped reason, slot URL.
 - `discuss`: points from `discuss-notes.md`.
 - `decisions`: the merged decision list (below).
@@ -1412,7 +1412,7 @@ running until the card finishes or the user stops it.
 - **Screenshot to a comment** attaches the screenshot to a review comment draft.
 
 **Test logins.** The credentials Flow used under the hood can be copied from this view. Build and review cards alike.
-- When the card's test-report.md carries `logins` or `values` in its JSON block, the toolbar has a **Test logins**
+- When the card's test record (`test-record.json`) carries `logins` or `values`, the toolbar has a **Test logins**
   button (KeyRound; "Test values" when there are only values; the icon alone, still named, below 520 px). With
   none, there is no button: no empty state in the toolbar. It is there whatever the app's state, so the person can
   have the account before starting it.
@@ -1425,7 +1425,8 @@ running until the card finishes or the user stops it.
   Nothing in a row is cut to fit: the role is a line of its own under where it signs in, and it, the user and each
   value wrap, so a role that is a sentence ("Viewer in two workspaces, without export rights") or a long email
   reads in full; the panel scrolls.
-- Read in the renderer from the task's test-report.md (the flow-file route) and again whenever a test pass ends or
+- Read in the renderer from the task's test-record.json (the flow-file route; test-report.md's JSON block on a card
+  from before the record) and again whenever a test pass ends or
   reruns a scenario; parsed by shared/test-logins.ts, which drops rows of the wrong shape, lists the same account
   once and cuts at 40. Contract: `logins: [{where, user, password, role?, made_by, note?}]`,
   `values: [{label, value, used_in?, note?}]`, both optional. Shots: docs/ux/test-logins-*.png.
@@ -2293,8 +2294,8 @@ screen. Where it conflicts with an earlier section, it wins.
       chat with "<what the stop says> What does this need from me?" ready in the box (Discuss when the engine says to
       discuss it).
     - What a test pass ran: Behaviour's "All N tests Flow ran" fold, its line ("Tested 8 cases: 7 passed, 1 couldn't
-      be tested") and each test's result and when it ran; a result of older code says so on its row ("Seen on
-      commit 1a2b3c4. The code has changed since.", or "Ran on older code" where the changes since don't reach it).
+      be tested") and each test's result and when it ran; a result whose code changed since says so on its row
+      ("Last seen working on 1a2b3c4. Changed since.").
     - The review rounds: Decisions' findings ledger ("N found, M fixed"). The plan review: Decisions, and the Next
       panel's plan review line while it asks for changes.
     - What the person did (approved the plan, reopened it, a step done, a comment edited): where it was done (the
@@ -3223,6 +3224,55 @@ reruns any test whenever they like, on the code as it is, and is never told to w
 - Views: docs/ux/retest-next-*.png, docs/ux/retest-failed-*.png, docs/ux/retest-retesting-*.png,
   docs/ux/retest-queued-*.png, docs/ux/retest-running-*.png.
 
+### The story of the change (0.5.7)
+
+The Behaviour tab tells what the change does. It is not a log of what was tested, and never a list of every scenario
+and screenshot a pass made. Three rules keep it so, each in one place.
+
+- **One record of proof per card** (`lib/flowproof.py`, `test-record.json` in the card's folder). It holds every
+  test of the card with the last result a pass had for it, and beside them what the passes recorded for the card as a
+  whole (`logins`, `values`, `kept`, `gone`). A pass's report (`test-report.md`) is what that one pass saw: its own
+  words and the scenarios it ran. When it is accepted (bin/flow `accept_pending`), its results are merged into the
+  record scenario by scenario (`flowproof.merge`): a scenario the pass has a result for takes it, a new one joins at
+  the end, every other keeps the result it had, with its screenshots and recording. The same merge serves a full
+  pass, a scoped retest, a follow-up round's pass, `flow test --only`, finish's verify pass, a step done in the
+  terminal and a step the person marks. The structured data is merged; a pass's prose is never parsed or rewritten.
+  Everything that shows the card's tests reads the record: status, the record's evidence, the Behaviour page, the
+  walkthrough's tests, findings from failing tests, a retest's scope, the test page (`test-report.html`).
+  - A card from before the record has only its last report, which held every result then. Reading it gives the same
+    scenarios (`flowproof.read`), and the next result that lands writes the record. Nothing it shows is lost.
+  - Which commit each result is from stays on the test step (`scenario_code`, `scenario_diffs`, `scenario_ran`).
+- **The rows come from the change, never from the last pass.** The page is built from the record and the walkthrough
+  (lib/flowpage.py), so a pass can only change the proof under a row. It adds no row for what it happened to run and
+  removes none by not running it. The counts everywhere (the page's strip, the Next panel's notes, the board) come
+  from that same set.
+- **Out of date is worked out, never judged.** Each scenario says which changed parts its path went through (`parts`).
+  The files of those parts are what its result rests on (`flowproof.covers`); a scenario with no such record rests on
+  the app's code as a whole, so any change to code reaches it (docs and the repository's own tests reach nothing).
+  `seen_on` (bin/flow, with lib/flowcarry.py `test_rests_on`) compares the files changed since the result's own
+  commit with those files: reached means not fresh. A pass's reason for keeping a result does not make it fresh.
+  - The row says so in one quiet line, "Last seen working on 1a2b3c4. Changed since." ("Last seen on 1a2b3c4. Changed
+    since." on a row that does not work), on the row and in its detail (shared/page.ts `seenOnLine`). A current row
+    carries no mark, and neither does a result from an older commit the changes since do not reach.
+  - What needs the person's eye comes first: what doesn't work is drawn before what was seen working, and within
+    seen working the rows whose code changed since come before the current ones (`toPage`, `pageItems`).
+  - Status gives the set as `test.changed_since`: the ids of the scenarios not seen since code they rest on changed,
+    without the ones that left the change. A retest's "only the ones not seen running on this code" reads it.
+- **A behaviour leaves when the change no longer does it** (`flowproof.gone`). Worked out where it can be: every
+  file the scenario covers has left the change's diff against its base (bin/flow `change_files`). Where Flow has no
+  record of what a scenario covers, a pass may say so in its report (`gone: [{id, why}]`), with its reason; never
+  while a file the scenario covers is still in the diff, and never for one it just ran. Gone is off the story, not
+  erased: its result stays in the record, it is out of every count (the page's strip, the record's behaviour count,
+  `changed_since`), and the page ends with one closed line, "3 no longer in this PR" ("this change" on a card with no
+  PR). The line opens to each with why; a click shows what was last seen of it. A later commit that brings its code
+  back brings the row back.
+- Demo: `FLOW_APP_DEMO_STORY=changed|gone` gives "Search your orders" the page at a step of one change's story
+  (main/fixtures.ts `storyPage`).
+- Tests: tests/proof_test.py, tests/run.py story_test (a first pass, a commit to the page's file, a pass that reruns
+  only the API, a backend commit, the page's rerun, a behaviour whose code leaves the diff and comes back, a card
+  from before the record) and retest_scope_test; app/tests/unit/page.test.ts and record.test.ts;
+  app/tests/e2e/story.spec.mts.
+
 ### Only what the changes could reach
 
 A small change after a finished pass does not need every test again. A pass inside a command the person started,
@@ -3239,20 +3289,24 @@ round's pass (`flow followup`), when the person starts them; Flow's own check of
     more than 25 code files changed (lib/flowscenarios.py `broad_change`). Flow also runs every test when the plan
     changed, the card spans repositories, or Flow has no record of the earlier code.
   - Otherwise the pass is told the files changed since and the commit the last pass ran on. It is told which tests
-    to rerun whatever it judges: the ones that failed, have no result yet, or have a check the person added since.
+    to rerun whatever it judges (`scope.must`): the ones whose covered files changed since their own result
+    (`scope.reached`, "The story of the change" above), and the ones that failed, have no result yet, or have a
+    check the person added since. A scenario that left the change is not in the scope.
   - The same code, or no finished pass before, is a plain pass of every test, as before.
-- **The pass judges the rest** (the implement-plan skill's "Retest after a change"). Before its first test it writes
-  `- Rerunning: T3, T7` and one `- Keeping T1: <why>` per test it keeps in the progress file. Its report holds the
-  tests it ran and a `kept` list of `{id, why}`. Flow merges it into the last report under "Retest of what the
-  changes since <commit> could affect". The section lists each kept test and why. A reason given only in the
-  progress file is read from there (`kept_reasons`).
-- **Kept is not fresh.** A kept result keeps its `scenario_diffs`, so it stays out of date as evidence, as any result
-  from older code is. Status gives it `kept {why, commit}`, and how it stands now comes from the one place every
-  result's does (`seen_on`, "Nothing shown is lost" below): its row on the Behaviour page says "Ran on older code"
-  while the changes since don't reach it, and "Seen on commit 1a2b3c4. The code has changed since." once they do
-  (shared/page.ts `seenOnLine`). The pass itself is current (`test.inputs`), because it chose what to rerun, so
-  Flow does not start another pass for the same code. The last full pass (`test.full`) stays the older one, so "The
-  code changed since the last full test" still shows. Test everything again is always one click away.
+- **The pass may widen, never narrow** (the implement-plan skill's "Retest after a change"). Before its first test
+  it writes `- Rerunning: T3, T7` and one `- Keeping T1: <why>` per test it keeps in the progress file. Its report
+  holds the tests it ran and a `kept` list of `{id, why}`; the results are merged into the card's record, and the
+  record keeps why each other test was not rerun. A reason given only in the progress file is read from there
+  (`kept_reasons`). A test Flow said must run that the report has no result for was narrowed out
+  (`flowproof.narrowed`): its reason is not kept, nothing was seen of it on this code, and its row stays marked
+  changed since. A test the pass could not run is reported `untestable` with why, which is a result.
+- **Kept is not seen.** A kept result keeps its own commit (`scenario_code`), so how it stands comes from the one
+  place every result's does (`seen_on`): no mark while the changes since its commit do not reach the files it
+  covers, and "Last seen working on 1a2b3c4. Changed since." once they do. Status gives it `kept {why, commit}`. The
+  pass itself is current (`test.inputs`) when it ran everything it had to, so Flow does not start another pass for
+  the same code; a pass that narrowed is not, and the next command that tests runs what is owed. The last full pass
+  (`test.full`) stays the older one, so "The code changed since the last full test" still shows. Test everything
+  again is always one click away.
 - **What the card says while it runs.** The test step's progress detail carries `retest {of, rerun, because}`
   (lib/flowscenarios.py `retest_progress`). Its items and count are only the tests it chose, read below its choice
   in the progress file. The review card's sentence says "Retesting 10 of 59 scenarios the new commits could affect,
@@ -3274,23 +3328,25 @@ version and takes its place only when it is complete.
 
 - **A pass that cannot run records only that** (bin/flow `skip_test`). The test step keeps `skipped`, `skipped_code`
   and `skipped_cause`. No report is written, and no scenario is made up to stand for the pass. The last report, its
-  screenshots and recordings, and what the step knows about each result (`scenario_diffs`, `scenario_code`, `failed`,
-  the counts) stay as they are. A card whose first pass could not run has no report and no test rows, only why.
+  screenshots and recordings, the card's record of proof, and what the step knows about each result
+  (`scenario_diffs`, `scenario_code`, `failed`, the counts) stay as they are. A card whose first pass could not run
+  has no report and no test rows, only why.
 - **A pass writes beside what is shown.** Its report goes to the card's pending folder, and so do its screenshots and
   recordings (`test_media`: `.pending/test-shots`, `.pending/test-videos`). When the report is accepted
   (`accept_pending`), the pictures move into place first, each over the one of the same name, then the report, each
-  in one move. Only a pass of every scenario then removes the pictures it did not take. A pass that fails or stops
+  in one move, and its results join the card's record ("The story of the change" above). Only a pass with a result
+  for every scenario of the record then removes the pictures it did not take. A pass that fails or stops
   leaves every earlier result with its pictures; what it took waits in the pending folder for the pass that continues
   it.
 - **One result per scenario, as old as its own pass.** A scenario's result is replaced only by a pass that has a
   result for it. `seen_on` is the one place that says how a result stands: `fresh`, and `commit`, the commit it was
   seen on, once the code is no longer that. The status's test rows, the record's evidence and the Behaviour page's
-  rows carry it. The page says "Seen on commit 1a2b3c4. The code has changed since." on the row and in its detail
+  rows carry it. The page says "Last seen working on 1a2b3c4. Changed since." on the row and in its detail
   (shared/page.ts `seenOnLine`), and the screenshots and the recording stay viewable.
 - **Two questions, kept apart.** `tested_now` says whether the last pass ran on the code as it is: findings from
   failing tests, the added-case stop, steps waiting on you and Feel read it, so results of older code raise nothing as
   if they were current. `results_stand` says whether there are results to show at all.
-- **The walkthrough's tests are the last real report's**, each with the same mark, whatever happened to the pass
+- **The walkthrough's tests are the record's**, each with the same mark, whatever happened to the pass
   since. A page an older Flow wrote (`walkthrough.html`) is removed only once the walkthrough holds every screenshot
   and recording it links (`page_carried`).
 - Tests: tests/run.py results_kept_test, app/tests/unit/page.test.ts, app/tests/e2e/seen-on.spec.mts (the demo's
@@ -4297,7 +4353,8 @@ through the stand-in ssh's forward).
 ### The test pass's logins and values
 
 To try a change end to end, the person needs every account and value the test pass used. The pass writes them
-beside `scenarios` in test-report.md's JSON block; the app's panel reads that block directly. Both keys are
+beside `scenarios` in test-report.md's JSON block; Flow merges them into the card's test record
+(`test-record.json`), which the app's panel reads directly. Both keys are
 optional, and absent means none:
 - `logins`: `[{"where", "user", "password", "role"?, "made_by", "note"?}]`. `where` is the sign-in page in plain
   words and its URL. `made_by` is the scenario that created the account, or `seeded` for one the repository seeds.
@@ -4308,7 +4365,7 @@ in the progress file as it goes and in the report, and never record the user's l
 A profile's `accounts` (STACK.md; stack-init fills it from the repository's seeds, fixtures or README) are the
 seeded ones; the test prompt names the profile when it has them. The engine drops a malformed entry instead of
 failing the pass (`validate_test_report` rewrites the block without it). A rerun of some scenarios
-(`merge_test_report`) keeps the earlier entries and replaces one with the same `user` and `where`, or the same
+(`merge_test_record`, into the card's test record) keeps the earlier entries and replaces one with the same `user` and `where`, or the same
 `label`. raise-pr leaves both out of the PR. Tests: `tests/unit_test.py` (`test_extras_test`) and
 `tests/scenarios_test.py` (a rerun's merge).
 
@@ -6177,7 +6234,8 @@ recorded the moment it is made.
 
 ### Marks during a test pass
 
-Marking a test (passed, failed, can't test) while a test pass runs writes test-report.md at once, and also keeps the
+Marking a test (passed, failed, can't test) while a test pass runs writes the card's test record at once (the
+scenario keeps the step that was asked, `step_asked`), and also keeps the
 mark in `test-marks.json`. When the pass's own report lands (`accept_pending`), the marks are applied again to the
 scenarios still waiting on the person (`keep_marks`); a scenario the pass ran again keeps the pass's result, with a
 note saying so.
@@ -6712,8 +6770,10 @@ Never seen running is never a fault or a finding: what was only read in the code
 
 - **Only what was seen.** A sentence for what the change does; one strip of counts ("4 seen working · 1 doesn't work ·
   3 never seen running · nothing else changed (2 checks)"), each scrolling to its group; the change in action as its
-  key frames; a grid of what was seen working; a list of what doesn't work, each with "Saw" and "Expected"; one line
-  for what was never seen running and one for existing behaviour that still works, each opened in place. What was only
+  key frames; a list of what doesn't work, each with "Saw" and "Expected"; a grid of what was seen working, the rows
+  whose code changed since they were last seen first, each with its one quiet mark; one line for what was never seen
+  running and one for existing behaviour that still works, each opened in place; and, when the change no longer does
+  something it did, one closed line for that at the foot (section 19, "The story of the change"). What was only
   read in the code is on Findings or Decisions; an unrelated failure is not on the page.
 - **An item opens in the page's place** (2026-12-20; it was a sheet on the window's right edge, which left the card a
   sliver beside the browser pane). A click shows the item's detail in the card's own column, in place of the page, on

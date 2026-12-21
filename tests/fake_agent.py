@@ -1406,9 +1406,12 @@ def fake_claude():
     if "--resume" in args and "The user is here now" in prompt:
         bump("test-handoff")
         open(os.path.join(C, "test-handoff-args"), "w").write(" ".join(args[:-1]))
-        out = re.search(r"updated report to (\S+?), keeping", prompt).group(1)
+        # A report of only the scenarios that waited, as asked: the others keep their results in the card's record.
+        out = re.search(r"only these scenarios to (\S+?): every other", prompt).group(1)
+        waited = re.search(r"are waiting on them: ([^.]+)\.", prompt).group(1).split(", ")
+        names = {"T1": "average", "T2": "empty"}
         write(out, "Tests", {"report": "test-report", "scenarios": [
-            {"id": "T1", "name": "average", "result": "pass"}, {"id": "T2", "name": "empty", "result": "pass"}]})
+            {"id": i, "name": names.get(i, i), "result": "pass"} for i in waited]})
         return
     if "-p" in args and "skills/review-plan/SKILL.md" in prompt:
         n = bump("plan-review")
@@ -1684,6 +1687,8 @@ def fake_claude():
             {"id": "T2", "name": "empty", "result": os.environ.get("FAKE_T2", "pass"), "note": os.environ.get("FAKE_T2_NOTE", "returned NaN"),
              "file": "calc.js", "line": 2, "steps": [{"name": "open it with no numbers", "ms": None}],
              "states_seen": ["empty"]}])
+        # FAKE_MORE_TESTS: more scenarios the pass runs, as a JSON list (`[{"id": "T3", "name": "banner", ...}]`).
+        scenarios += keep(json.loads(os.environ.get("FAKE_MORE_TESTS") or "[]"))
         # FAKE_TEST_NAMES: other names for the scenarios, as JSON (`{"T1": "empty"}`): a pass that numbered them anew.
         for sc in scenarios:
             sc["name"] = json.loads(os.environ.get("FAKE_TEST_NAMES") or "{}").get(sc["id"], sc["name"])
@@ -1691,6 +1696,10 @@ def fake_claude():
         for sc in scenarios:
             if sc["id"] == "T2":
                 sc.update(json.loads(os.environ.get("FAKE_T2_FIELDS") or "{}"))
+        # FAKE_PARTS: the changed parts each scenario went through, as JSON (`{"T1": ["web/page.js::render"]}`).
+        for sc in scenarios:
+            if sc["id"] in json.loads(os.environ.get("FAKE_PARTS") or "{}"):
+                sc["parts"] = json.loads(os.environ["FAKE_PARTS"])[sc["id"]]
         scenarios += keep(added_scenarios())
         if os.environ.get("FAKE_REC"):
             record_cli(scenarios)
@@ -1786,16 +1795,18 @@ def fake_claude():
         failing = [x for x in os.environ.get("FAKE_FINISH_FAILING", "").split(",") if x]
         write(after("Write finish-report.md to:"), "Finish", {"report": "finish",
               "verification": [{"command": "true", "result": "pass"}], "status": "fail" if failing else "pass"})
-        scenarios = [{"id": "T1", "result": "pass"}, {"id": "T2", "result": "pass"}]
+        # It reruns the scenarios FAKE_FINISH_RERUN names (default: T1 and T2), each as the card's record has it with
+        # its new result, and reports only those.
+        record = after("- The card's test record (every scenario and its last result):")
+        before = {x["id"]: x for x in (json.load(open(record)).get("scenarios") or [])} if os.path.exists(record) else {}
+        scenarios = [dict(before.get(i, {"id": i}), result="pass")
+                     for i in os.environ.get("FAKE_FINISH_RERUN", "T1,T2").split(",") if i]
         names = re.search(r"give each scenario `apps`: .*?by these names \(([^)]*)\)", prompt)
         if names:
-            # A card across repositories: the test pass's scenarios, rerun, each with the apps it exercised.
-            before = {x["id"]: x for x in json.loads(re.findall(r"```json\n(.*?)\n```", open(after(
-                "- Current test report:")).read(), re.S)[-1]).get("scenarios") or []}
+            # A card across repositories: the scenarios it reran, each with the apps it exercised.
             apps = [a.strip() for a in names.group(1).split(",") if a.strip()]
-            scenarios = [dict(before.get(x["id"], {}), result="pass", apps=apps if n == 0 else apps[:1])
-                         for n, x in enumerate(scenarios)]
-        write(after("Write the updated test-report.md to:"), "Tests", {"report": "test-report", "scenarios": scenarios + [
+            scenarios = [dict(x, apps=apps if n == 0 else apps[:1]) for n, x in enumerate(scenarios)]
+        write(after("- Write test-report.md, holding only the scenarios you reran, to:"), "Tests", {"report": "test-report", "scenarios": scenarios + [
             {"id": x, "name": "parallel run", "file": "tests/Makefile", "line": 66, "result": "fail"} for x in failing]})
         open(after("Write the PR draft to:"), "w").write("# fix(calc): correct average\n\n## Context\nx\n")
         for name, path in re.findall(r"Write the PR draft for the linked repository (\S+) to: (\S+) ", prompt):

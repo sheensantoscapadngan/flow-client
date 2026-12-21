@@ -524,6 +524,10 @@
    }
   ]
  },
+ "gone": {
+  "count": 0,
+  "items": []
+ },
  "unchanged": {
   "count": 5,
   "works": 5,
@@ -1760,7 +1764,7 @@
  ],
  "sections": [],
  "from": {
-  "report": "50db321b4a1a3ad1",
+  "report": "689e23085de801e5",
   "walkthrough": "2026-12-10T11:10:00"
  }
 }

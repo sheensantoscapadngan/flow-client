@@ -16,6 +16,9 @@ from pathlib import Path
 # (`flow rec`, test-casts/*.cast) had its credentials hidden as it was written.
 PAGE_SUFFIXES = {".html", ".md", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".cast"}
 PAGE_NAMES = ("test-report.html",)
+# The one data file a page reads as it is: the card's record of proof (lib/flowproof.py), for the logins and values
+# its tests used, which the pass's own report (a served .md) held before it. Only at the top of the task's folder.
+PAGE_DATA = ("test-record.json",)
 BASE_CHECKOUT = "base-checkout"
 
 
@@ -170,7 +173,9 @@ def task_file(work_dir, url_path, logs=False):
         return None
     target = (task / m.group(2)).resolve()
     log = logs and target.suffix.lower() == ".log" and target.parent == task / "logs"
-    if task not in target.parents or (target.suffix.lower() not in PAGE_SUFFIXES and not log) or not target.is_file():
+    data = target.parent == task and target.name in PAGE_DATA
+    if task not in target.parents or (target.suffix.lower() not in PAGE_SUFFIXES and not log and not data) \
+            or not target.is_file():
         return None
     # The base branch's checkout `flow rec --base` runs in (lib/flowcast.py) is the repository's code, not a page's.
     if target.relative_to(task).parts[0] == BASE_CHECKOUT:

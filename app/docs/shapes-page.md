@@ -35,6 +35,7 @@ record.page = {v: 1,
   working: [row], broken: [row],
   unseen: {count, items: [unseen]},
   unchanged: {count, works, broken, items: [observation ids]},
+  gone: {count, items: [gone]},                          // what the change no longer does: off the rows and the counts
   parts: {how: "aimed", total, seen, items: [part]} | null,   // null: no test pass was aimed at changed parts yet
   observations: {<id>: observation},                     // everything the pane shows; no fetch on click
   detail: {<behaviour id>: detail},
@@ -69,13 +70,29 @@ row: {key, group: "working" | "broken", title, seen, expected: text | null,
 - A working row never holds a broken observation, a finding, or a walkthrough item marked `fault`.
 - `claimed_findings`: the engine's own open list counts each of them on Behaviour (`open.items[].tab` is
   `evidence`), not on Decisions; what each one holds (finishing, the PR) is unchanged.
-- `fresh: false` with `older: true` means it ran on older code. The row keeps its group and says so in one line.
+- `fresh: false` means code its tests went through changed since it was last seen (bin/flow `seen_on`, worked out
+  from the files each test covers; design.md section 19, "The story of the change"). The row keeps its group and
+  says so in one line, with `commit`, the commit it was last seen on. `older: true` with `fresh: true` is a result
+  from an older commit the changes since do not reach: current, and shown with no mark. The app draws the rows with
+  `fresh: false` first.
 - `against` (broken rows): the current decisions with a reliable `not_followed` whose failing evidence is this row's
   observations, each on its first such row only; they are in `decisions` too, and nowhere else on Decisions
   (record.attention). The pane leads with them ("Goes against: <chosen>").
 - `cause` (broken rows): where the row's failures and findings are, each place once.
 - `shifts`: the shifts of the change whose `rows` name this row, in the change's order; `[]` when it shows none. A row
   has no before or after of its own: what changed is said once, in the change.
+
+### gone
+
+```
+gone: {key, title, why, obs: [observation ids], frames: [frame], commit?}
+```
+
+A test that left the change (lib/flowproof.py `gone`: no file it covers is in the change's diff any more, or, where
+Flow has no record of what it covers, a pass said so with a reason). `key` and `title` are the ones its row had,
+`why` is a plain sentence, and `obs` are what was last seen of it, still in `observations`. It is in no group and no
+count; a behaviour only such tests showed is not listed as never seen running either. The app draws one closed line
+for all of them at the foot of the page.
 
 ### shift (the change)
 
@@ -262,8 +279,10 @@ come back as observations, by data:
 
 ## What the page reads from the task folder
 
-The test report (`test-report.md`, skills/implement-plan, Mode: test). All of it optional; an older report gives each
-scenario one case and counts every scenario as `change`.
+The card's test record (`test-record.json`, lib/flowproof.py): every scenario with its last result, merged from each
+pass's report (`test-report.md`, skills/implement-plan, Mode: test), in the report's own shape. A card from before
+the record is read from its last report. All of it optional; an older report gives each scenario one case and counts
+every scenario as `change`.
 
 ```
 scenario: {id, name, did, expected, actual, seen, result, note, file, line, screenshots, exchanges, steps, ...,

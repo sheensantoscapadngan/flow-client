@@ -24,7 +24,7 @@ const ONE = String.raw`(?!S3\b)(?:A|B|C|D|F|G|J|N|P|R|S|U|X)\d{1,3}`
 // Flow's stage and source keys, as the engine spells them.
 const STAGE = String.raw`(?:plan_review|review_fix_loop|merge-check|pr_now|ready_to_test|needs_you|fixes_pending|code_review|test_needs_you|high_findings|open_decisions|added_test_failed|review_failed|app_not_started|autofix(?!\/))`
 // Flow's own files in a task folder.
-const FLOW_FILE = String.raw`(?:(?:plan|findings|deviations|test-report|walkthrough|finish-report|discuss-notes|ui-feedback|progress|state|record|activity|triage|followup|implement-report)\.(?:md|json|jsonl)|autofix\/round-\d+\S*)`
+const FLOW_FILE = String.raw`(?:(?:plan|findings|deviations|test-report|test-record|walkthrough|finish-report|discuss-notes|ui-feedback|progress|state|record|activity|triage|followup|implement-report)\.(?:md|json|jsonl)|autofix\/round-\d+\S*)`
 // The skills' names, as a command line would give them.
 const SKILL = String.raw`(?:walkthrough-doc|raise-pr|triage-findings|draft-record|draft-scenario|draft-build|plain-words|explain-failure|glance-pr|address-comments|check-decision|second-look|confirm-findings|implement-plan|plan-task|simplicity-gate|same-finding|same-meaning|summarise-chat|link-behaviours|stack-init|walk-review|discuss-change|ui-review|flow-repair|review-(?:plan|bugs|security|impact|robustness|conventions|maintainability|usability|integration|writing|cross-repo|merge))`
 // Flow's commands, as text (a terminal shows them as code, which the check leaves out).
@@ -164,7 +164,7 @@ export function plainText(text: string | null | undefined): string {
 // Flow's own files and commands, as the engine's terminal lines name them, in the words the app uses.
 const FILE_WORDS: [RegExp, string][] = [
   [/\b(?:the )?plan\.md\b/g, 'the plan'], [/\b(?:the )?findings\.md\b/g, 'the findings'],
-  [/\b(?:the )?deviations\.md\b/g, 'what the build changed from the plan'], [/\b(?:the )?test-report\.md\b/g, 'the test report'],
+  [/\b(?:the )?deviations\.md\b/g, 'what the build changed from the plan'], [/\b(?:the )?test-report\.md\b/g, 'the test report'], [/\b(?:the )?test-record\.json\b/g, 'the test record'],
   [/\b(?:the )?finish-report\.md\b/g, 'the final check'], [/\b(?:the )?walkthrough\.md\b/g, 'the walkthrough'],
   [/\b(?:the )?(?:progress|state)\.json\b/g, 'its progress']
 ]

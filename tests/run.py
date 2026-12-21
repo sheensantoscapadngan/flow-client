@@ -3358,10 +3358,13 @@ def retest_scope_test():
     e.commit("init")
     e.git("checkout", "-qb", "feature")
     open(e.repo + "/calc.js", "w").write("a\nB\n")
+    open(e.repo + "/page.js", "w").write("render\n")
     open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
     e.git("add", ".")
     e.commit("change")
     task = e.work + "/review-feature"
+    # Each scenario says which changed parts it went through: T1 the page, T2 the calculation.
+    e.env["FAKE_PARTS"] = json.dumps({"T1": ["page.js::render"], "T2": ["calc.js"]})
     e.flow("test")
     st = e.state("review-feature")["stages"]["test"]
     first = e.git("rev-parse", "HEAD")
@@ -3379,7 +3382,10 @@ def retest_scope_test():
           and "- Rerunning: <ids>" in prompt and "only the scenarios the 2 changed files could affect" in out,
           "after new commits, the review's pass is told the files changed since the last pass and to rerun only what "
           "they could affect, writing its choice in the progress file")
-    check("Rerun these whatever you judge" not in prompt, "with nothing failed or new, no scenario must rerun")
+    check("the changed files are ones they went through, or they failed, have no result yet, or have a check the "
+          "person added since: T2. You may rerun more than these, never fewer" in prompt,
+          "Flow works out which scenarios the changed files reach, from the parts each went through, and the pass "
+          "must rerun those: the calculation's, not the page's")
     d = json.loads(e.flow("status", "--json"))
     rows = {x["id"]: x for x in d["test"]["scenarios"]}
     check(d["test"]["status"] == "done" and rows["T2"]["fresh"] is True and rows["T1"]["fresh"] is True
@@ -3389,11 +3395,12 @@ def retest_scope_test():
           "the kept result stands and counts as current (the changes do not reach it), from older code, with why and "
           "the commit it ran on; the rerun one is fresh (%r)" % rows.get("T1"))
     report = open(task + "/test-report.md").read()
-    data = json.loads(report.rsplit("```json\n", 1)[1].split("\n```")[0])
-    check("Retest of what the changes since %s could affect: T2" % first[:12] in report and "### Not rerun" in report
-          and "- T1: the changed file is not on its path" in report and [s["id"] for s in data["scenarios"]] == ["T1", "T2"]
-          and data.get("kept") == [{"id": "T1", "why": "the changed file is not on its path"}],
-          "the report keeps every scenario, says which were not rerun and why, and its JSON block lists them")
+    own = json.loads(report.rsplit("```json\n", 1)[1].split("\n```")[0])
+    data = json.load(open(task + "/test-record.json"))
+    check([s["id"] for s in own["scenarios"]] == ["T2"] and [s["id"] for s in data["scenarios"]] == ["T1", "T2"]
+          and data.get("kept") == [{"id": "T1", "why": "the changed file is not on its path"}]
+          and d["test"]["changed_since"] == [],
+          "the pass's report holds what it ran; the card's record keeps every scenario, the one not rerun with why")
     ended = [x for x in events(e, "review-feature") if x["type"] == "stage" and x.get("stage") == "test"
              and x.get("status") == "done"]
     check(ended and ended[-1].get("tested", {}).get("cases") == 1 and ended[-1]["tested"].get("again") is True
@@ -3408,8 +3415,8 @@ def retest_scope_test():
     e.flow("review", "--no-triage", "--no-doc")
     check(e.n("test") == 2, "a pass that chose what to rerun is current: the next review does not test again")
 
-    # A reason given only in the progress file still reaches the report.
-    open(e.repo + "/calc.js", "a").write("d\n")
+    # A reason given only in the progress file still reaches the record.
+    open(e.repo + "/page.js", "a").write("d\n")
     e.commit("another fix")
     e.flow("review", "--no-triage", "--no-doc", env={"FAKE_RERUN": "T1", "FAKE_KEPT_UNSAID": "T2"})
     d = json.loads(e.flow("status", "--json"))
@@ -3417,15 +3424,37 @@ def retest_scope_test():
     check(rows["T2"].get("kept", {}).get("why") == "the changed file is not on its path" and rows["T1"]["fresh"] is True
           and "kept" not in rows["T1"], "a kept scenario's reason is read from the progress file when the report leaves it out")
 
+    # The pass may run more than the changes reach, never less: one that keeps a scenario whose files changed is not
+    # taken at its word. That scenario's result stays marked with the commit it was seen on.
+    seen = e.git("rev-parse", "HEAD")
+    was = e.state("review-feature")["stages"]["test"]["scenario_code"]["T2"]["head"]
+    open(e.repo + "/calc.js", "a").write("narrowed\n")
+    e.commit("the calculation again")
+    out = e.flow("review", "--no-triage", "--no-doc", env={"FAKE_RERUN": "T1"})
+    d = json.loads(e.flow("status", "--json"))
+    rows = {x["id"]: x for x in d["test"]["scenarios"]}
+    check(": T2. You may rerun more" in open(e.count + "/test-last-prompt").read()
+          and rows["T2"]["fresh"] is False and rows["T2"].get("commit") == was[:12] and "kept" not in rows["T2"]
+          and d["test"]["changed_since"] == ["T2"] and rows["T1"]["fresh"] is True
+          and "the pass left out T2, which the changes since its last result reach" in out and seen != was,
+          "a pass that leaves out a scenario the changed files reach is not taken as covering it: it stays marked "
+          "changed since the commit it was seen on, and the status lists it (%r)" % rows.get("T2"))
+    e.flow("review", "--no-triage", "--no-doc", env={"FAKE_RERUN": "T2"})
+    check(e.n("test") == 4, "the pass still counts as this code's: Flow does not start another by itself")
+    e.flow("test", "--only", "T2")
+    d = json.loads(e.flow("status", "--json"))
+    check(d["test"]["changed_since"] == [] and all(x["fresh"] for x in d["test"]["scenarios"]),
+          "running it again on this code clears the mark")
+
     # A failing scenario reruns whatever the pass judges.
     open(e.repo + "/calc.js", "a").write("e\n")
     e.commit("fail")
     e.flow("review", "--no-triage", "--no-doc", env={"FAKE_T2": "fail"})
-    open(e.repo + "/calc.js", "a").write("f\n")
-    e.commit("fix the failure")
+    open(e.repo + "/docs/guide.md", "a").write("f\n")
+    e.commit("a note in the docs")
     e.flow("review", "--no-triage", "--no-doc", env={"FAKE_RERUN": "T2"})
-    check("Rerun these whatever you judge, as they failed, have no result yet, or have a check the person added "
-          "since: T2." in open(e.count + "/test-last-prompt").read(), "a scenario that failed must rerun")
+    check("have a check the person added since: T2. You may" in open(e.count + "/test-last-prompt").read(),
+          "a scenario that failed must rerun, whatever changed")
 
     # Broad changes run every scenario again, saying why.
     open(e.repo + "/package.json", "w").write("{\"name\": \"shop\"}\n")
@@ -14406,7 +14435,7 @@ def before_pass_test():
               "a check naming a before the report doesn't have is no pair")
         blocks = lambda path: re.findall(r"```json\n(.*?)\n```", open(path).read(), re.S)  # noqa: E731
         run_of = json.loads(blocks(task + "/before-report.md")[-1]).get("pass")
-        links = [c.get("before_pass") for sc in json.loads(blocks(task + "/test-report.md")[-1])["scenarios"]
+        links = [c.get("before_pass") for sc in json.load(open(task + "/test-record.json"))["scenarios"]
                  for c in sc.get("checks") or [] if c.get("before")]
         check(run_of and links and set(links) == {run_of},
               "each check's link to a before names the run of the Before pass it repeated (%r, %r)" % (run_of, links))
@@ -15492,9 +15521,7 @@ def replay_broke_narrow_test():
         with machine_settings({"autopilot": False}):
             e.flow("run", expect=None)
         prompt = count("test-last-prompt") or ""
-        report = [str(x.get("id")) for x in
-                  json.loads(re.findall(r"```json\n(.*?)\n```", open(os.path.join(folder, "test-report.md")).read(),
-                                        re.S)[-1])["scenarios"]]
+        report = [str(x.get("id")) for x in json.load(open(os.path.join(folder, "test-record.json")))["scenarios"]]
         check(int(count("test")) == kept["tests"] + 1 and count("test-left-out") == "T1"
               and "- Leave out these scenarios: T1." in prompt,
               "the run's pass is told to leave out T1 (ran %s passes; left out %s)"
@@ -16711,6 +16738,154 @@ def feed_latency_test():
             e.flow("home", "stop")
 
 
+def story_test():
+    print("== the Behaviour tab is the story of the change: a pass updates the proof under a behaviour, never the set")
+    e = Env("story")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    for d in ("web", "api", "docs"):
+        os.makedirs(e.repo + "/" + d)
+    open(e.repo + "/web/page.js", "w").write("orders\n")
+    open(e.repo + "/web/banner.js", "w").write("banner\n")
+    open(e.repo + "/api/orders.js", "w").write("list\n")
+    open(e.repo + "/docs/guide.md", "w").write("How to read your orders.\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/web/page.js", "a").write("search box\n")
+    open(e.repo + "/web/banner.js", "a").write("new wording\n")
+    open(e.repo + "/api/orders.js", "a").write("search\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("search your orders")
+    task = e.work + "/review-feature"
+    # Three tests, each saying which changed parts it went through: the page, the API, and the banner.
+    e.env["FAKE_TEST_NAMES"] = json.dumps({"T1": "The orders page finds an order", "T2": "The orders API returns matches"})
+    e.env["FAKE_MORE_TESTS"] = json.dumps([{"id": "T3", "name": "The banner says orders can be searched", "result": "pass",
+                                            "did": "opened the home page", "expected": "the banner", "actual": "the banner"}])
+    e.env["FAKE_PARTS"] = json.dumps({"T1": ["web/page.js::render"], "T2": ["api/orders.js::list"], "T3": ["web/banner.js"]})
+    record = lambda: json.load(open(task + "/test-record.json"))  # noqa: E731
+    own = lambda: [s["id"] for s in json.loads(open(task + "/test-report.md").read().rsplit(  # noqa: E731
+        "```json\n", 1)[1].split("\n```")[0])["scenarios"]]
+
+    def shown():
+        """(status, its test rows by id, the tests behind the Behaviour page's rows, the tests behind its closed
+        line, the tests behind the rows marked changed since)."""
+        d = status_json(e)
+        page = d["record"].get("page") or {}
+        tests = lambda rows: sorted({str(o).split("/")[0] for r in rows for o in r.get("obs", [])  # noqa: E731
+                                     if re.match(r"T\d+/", str(o))})
+        rows = (page.get("working") or []) + (page.get("broken") or [])
+        return (d, {x["id"]: x for x in d["test"]["scenarios"]}, tests(rows),
+                tests((page.get("gone") or {}).get("items") or []), tests([r for r in rows if r.get("fresh") is False]))
+
+    # 1. The first pass sees the page, the API and the banner working.
+    e.flow("review", "--no-triage", "--no-doc")
+    first = e.git("rev-parse", "HEAD")
+    d, rows, on_page, gone, marked = shown()
+    check(sorted(rows) == ["T1", "T2", "T3"] and on_page == ["T1", "T2", "T3"] and not gone and not marked
+          and d["test"]["changed_since"] == [] and all(x["fresh"] is True for x in rows.values()),
+          "after the first pass every behaviour is a row, none marked (%r)" % ((on_page, gone, marked),))
+    check([s["id"] for s in record()["scenarios"]] == ["T1", "T2", "T3"] and own() == ["T1", "T2", "T3"]
+          and os.path.exists(task + "/test-shots/T1-1-end.png"),
+          "the card's record holds every scenario's result; the pass's report is what that pass saw")
+    video = rows["T1"].get("video")
+    check(video and os.path.exists(task + "/" + video) and rows["T1"]["screenshots"] == ["test-shots/T1-1-end.png"],
+          "the page's test has its screenshot and its recording (%r)" % video)
+
+    # 2. A commit changes the page's file. The pass that follows chooses to rerun only the API's test.
+    open(e.repo + "/web/page.js", "a").write("clear button\n")
+    e.commit("a clear button on the page")
+    out = e.flow("review", "--no-triage", "--no-doc", env={"FAKE_RERUN": "T2"})
+    prompt = open(e.count + "/test-last-prompt").read()
+    check("have a check the person added since: T1. You may rerun more than these, never fewer" in prompt,
+          "Flow works out that the changed file is one the page's test went through, and tells the pass to rerun it")
+    check("the pass left out T1, which the changes since its last result reach" in out,
+          "a pass that left it out is told its choice does not count (%r)" % out[-300:])
+    d, rows, on_page, gone, marked = shown()
+    check(on_page == ["T1", "T2", "T3"] and sorted(rows) == ["T1", "T2", "T3"] and not gone,
+          "the same behaviours are shown after a pass that ran one test: it adds no row and removes none (%r)" % on_page)
+    check(rows["T1"]["fresh"] is False and rows["T1"].get("commit") == first[:12] and "kept" not in rows["T1"]
+          and rows["T2"]["fresh"] is True and rows["T3"]["fresh"] is True and marked == ["T1"]
+          and d["test"]["changed_since"] == ["T1"],
+          "the page's behaviour is marked changed since, with the commit it was last seen working on; the others, "
+          "which the change does not reach, carry no mark (%r)"
+          % [(i, x["fresh"], x.get("commit")) for i, x in rows.items()])
+    kept = {s["id"]: s for s in record()["scenarios"]}
+    check(own() == ["T2"] and sorted(kept) == ["T1", "T2", "T3"] and kept["T1"]["result"] == "pass"
+          and rows["T1"]["screenshots"] == ["test-shots/T1-1-end.png"] and rows["T1"].get("video") == video
+          and os.path.exists(task + "/test-shots/T1-1-end.png") and os.path.exists(task + "/" + video),
+          "the pass's report holds only what it ran; the record keeps the page's result, its screenshot and its "
+          "recording (%r)" % ((own(), rows["T1"].get("screenshots"), rows["T1"].get("video")),))
+    page_rows = [r for r in d["record"]["page"]["working"] if any(str(o).startswith("T1/") for o in r["obs"])]
+    check(page_rows and all(r["fresh"] is False and r.get("commit") == first[:12] and r["frames"] for r in page_rows),
+          "its row on the Behaviour page keeps its picture under it")
+    tested = e.n("test")
+
+    # 3. A backend-only commit. The pass reruns the API's test, and says the banner's is gone while its code is still
+    # in the diff.
+    open(e.repo + "/api/orders.js", "a").write("newest first\n")
+    e.commit("newest first")
+    e.flow("review", "--no-triage", "--no-doc", env={"FAKE_RERUN": "T2", "FAKE_TEST_EXTRAS": json.dumps(
+        {"gone": [{"id": "T3", "why": "the banner is not worth a test"}]})})
+    prompt = open(e.count + "/test-last-prompt").read()
+    d, rows, on_page, gone, marked = shown()
+    check(e.n("test") == tested + 1 and "person added since: T1, T2. You may rerun more" in prompt,
+          "the next pass must rerun the API's test, which the commit reaches, and the page's, still not seen on its "
+          "code")
+    check(on_page == ["T1", "T2", "T3"] and not gone and marked == ["T1"] and rows["T1"].get("commit") == first[:12]
+          and rows["T2"]["fresh"] is True and d["test"]["changed_since"] == ["T1"] and "gone" not in rows["T3"],
+          "after the backend commit and its pass: the same behaviours, the page's still marked with the commit it "
+          "was last seen on, and a test whose code is still in the diff is never gone on the pass's word (%r)"
+          % ((on_page, gone, marked),))
+
+    # 4. The page's test runs again: the mark clears.
+    e.flow("test", "--only", "T1")
+    d, rows, on_page, gone, marked = shown()
+    check(on_page == ["T1", "T2", "T3"] and not marked and rows["T1"]["fresh"] is True and "commit" not in rows["T1"]
+          and d["test"]["changed_since"] == [] and own() == ["T1"]
+          and [s["id"] for s in record()["scenarios"]] == ["T1", "T2", "T3"],
+          "once its proof runs again the mark is gone, and the others keep theirs (%r)" % ((on_page, marked),))
+
+    # 5. A commit takes the banner's change back out: its file is no longer in the diff against the base.
+    open(e.repo + "/web/banner.js", "w").write("banner\n")
+    e.commit("leave the banner as it was")
+    d, rows, on_page, gone, marked = shown()
+    line = (d["record"]["page"].get("gone") or {})
+    check(on_page == ["T1", "T2"] and gone == ["T3"] and line.get("count") == 1
+          and line["items"][0]["title"] and line["items"][0]["why"] == "The code it went through is no longer part of this change."
+          and rows["T3"].get("gone") == {"why": "The code it went through is no longer part of this change."},
+          "a behaviour whose code left the diff is off the rows and on the closed line, with why (%r)"
+          % ((on_page, gone, line),))
+    check("T3" not in d["test"]["changed_since"] and [s["id"] for s in record()["scenarios"]] == ["T1", "T2", "T3"]
+          and {s["id"]: s for s in record()["scenarios"]}["T3"]["result"] == "pass",
+          "it is not something to rerun, and its proof stays in the record")
+    counted = d["record"]["page"]["counts"]["working"]
+    check(counted == len(d["record"]["page"]["working"]),
+          "the page's count is its rows: what left the change is counted nowhere (%r)" % counted)
+    open(e.repo + "/web/banner.js", "a").write("new wording again\n")
+    e.commit("the banner after all")
+    d, rows, on_page, gone, marked = shown()
+    check(on_page == ["T1", "T2", "T3"] and not gone and "gone" not in rows["T3"] and rows["T3"]["fresh"] is False
+          and d["test"]["changed_since"] == ["T3"],
+          "a later commit that brings its code back brings it back, marked changed since (%r)" % ((on_page, gone, marked),))
+
+    # 6. A card from before the record: its last report held every result. Nothing it shows is lost.
+    whole = record()
+    os.remove(task + "/test-record.json")
+    open(task + "/test-report.md", "w").write("# Tests\n\n```json\n%s\n```\n" % json.dumps(
+        dict({k: v for k, v in whole.items() if k != "v"}, report="test-report")))
+    d, rows, on_page, gone, marked = shown()
+    check(sorted(rows) == ["T1", "T2", "T3"] and on_page == ["T1", "T2", "T3"] and rows["T1"]["result"] == "pass"
+          and not os.path.exists(task + "/test-record.json"),
+          "a card with only a report shows the same behaviours, read from it (%r)" % on_page)
+    e.flow("test", "--only", "T3")
+    d, rows, on_page, gone, marked = shown()
+    check([s["id"] for s in record()["scenarios"]] == ["T1", "T2", "T3"] and own() == ["T3"]
+          and on_page == ["T1", "T2", "T3"] and not marked and d["test"]["changed_since"] == [],
+          "its next pass writes the record with every earlier result in it")
+
+
 def results_kept_test():
     print("== nothing shown is lost: a skipped or failed test pass leaves the last results, pictures and all, marked "
           "with the commit they were seen on")
@@ -16836,7 +17011,9 @@ def results_kept_test():
           "a pass of every scenario replaces them all, and only then do the pictures it did not take go (%r)"
           % sorted(os.listdir(task + "/test-shots")))
 
-    # A card where a Flow before this rule skipped a pass: the report it wrote in the results' place is no result.
+    # A card where a Flow before this rule skipped a pass (and so before the card kept a record of its tests): the
+    # report it wrote in the results' place is no result.
+    os.remove(task + "/test-record.json")
     open(task + "/test-report.md", "w").write(
         "# Test report\n\nThe end-to-end pass did not run: no slot is free. Nothing in this change was exercised "
         "against a running app.\n\n```json\n%s\n```\n" % json.dumps({"report": "test-report", "scenarios": [
@@ -16985,7 +17162,7 @@ def pid_alive(pid):
 
 suites = (results_kept_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, round_owes_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test, round_card_test)
+          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, round_card_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

@@ -273,13 +273,36 @@ const BRANCHES: Record<string, string[]> = {
 }
 
 /** A demo page as the engine builds it once the code moved past its test pass (lib/flowpage.py): each observation a
- * test made, and each row that rests on one, out of date with the commit it was seen on. */
-function seenOn(page: Record<string, unknown>, commit: string): Record<string, unknown> {
+ * test made (`only`: just those rows' tests), and each row that rests on one, not seen since its code changed, with
+ * the commit it was last seen on. */
+function seenOn(page: Record<string, unknown>, commit: string, only?: string[]): Record<string, unknown> {
+  const tests = only?.map((key) => `${key.split(':')[1]}/`)
   const observations = Object.fromEntries(Object.entries((page.observations ?? {}) as Record<string, Record<string, unknown>>)
-    .map(([id, o]) => [id, o.source === 'test' ? { ...o, fresh: false, commit } : o]))
+    .map(([id, o]) => [id, o.source === 'test' && (!tests || tests.some((t) => id.startsWith(t))) ? { ...o, fresh: false, commit } : o]))
   const stale = (rows: unknown) => ((rows ?? []) as Record<string, unknown>[]).map((r) =>
     ((r.obs ?? []) as string[]).some((id) => observations[id]?.fresh === false) ? { ...r, fresh: false, commit } : r)
   return { ...page, observations, working: stale(page.working), broken: stale(page.broken) }
+}
+
+/** The rows of "Search your orders" whose tests went through its page (src/orders/OrdersPage.jsx), and the one whose
+ * code (the results heading) a later commit takes out of the PR. */
+const STORY_PAGE_ROWS = ['scenario:T1', 'scenario:T2', 'scenario:T4']
+const STORY_GONE_ROW = 'scenario:T3'
+
+/**
+ * "Search your orders" along one change's story (FLOW_APP_DEMO_STORY), as the engine builds its page at each step
+ * (lib/flowpage.py): `changed`, after a commit to the page's files and a retest that reran only the API's tests, so the
+ * page's rows were last seen on the commit before; `gone`, after the page's tests ran again and a commit took one
+ * behaviour's code out of the PR. The rows are the same at every step: only what is under them changes.
+ */
+function storyPage(page: Record<string, unknown>, step: string): Record<string, unknown> {
+  if (step === 'changed') return seenOn(page, 'a1b2c3d4e5f6', STORY_PAGE_ROWS)
+  if (step !== 'gone') return page
+  const rows = (page.working ?? []) as Record<string, unknown>[]
+  const left = rows.find((r) => r.key === STORY_GONE_ROW)
+  if (!left) return page
+  const gone = { key: left.key, title: left.title, why: 'The code it went through is no longer part of this change.', obs: left.obs, frames: left.frames }
+  return { ...page, working: rows.filter((r) => r !== left), gone: { count: 1, items: [gone] } }
 }
 
 /** The description of a demo PR that has its own (the evidence page's review, FLOW_APP_DEMO_SHOP). */
@@ -583,6 +606,7 @@ export class FixtureSource implements DataSource {
    * engine could not build it; FLOW_APP_DEMO_NO_PAGE=newer gives every card a page from a newer Flow.
    * FLOW_APP_DEMO_SEEN_ON=<commit> gives "Search your orders" the page the engine builds after a test pass that could
    * not run on a new commit: every test's result is the last pass's, out of date, with the commit it was seen on.
+   * FLOW_APP_DEMO_STORY=changed|gone gives it the page at a step of one change's story (storyPage).
    */
   private demoPage(name: string): unknown {
     const none = process.env.FLOW_APP_DEMO_NO_PAGE?.split(',') ?? []
@@ -592,7 +616,9 @@ export class FixtureSource implements DataSource {
       const path = name === 'review-shop-orders' ? join(this.dir, 'record', 'shop-orders-page.json') : join(this.dir, 'record', 'pages', `${name}.json`)
       const page = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null
       const commit = process.env.FLOW_APP_DEMO_SEEN_ON
-      this.pages.set(name, page && commit && name === 'review-shop-orders' ? seenOn(page, commit) : page)
+      const story = process.env.FLOW_APP_DEMO_STORY
+      const shop = page && name === 'review-shop-orders'
+      this.pages.set(name, shop && commit ? seenOn(page, commit) : shop && story ? storyPage(page, story) : page)
     }
     return this.pages.get(name) ?? null
   }

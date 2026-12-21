@@ -1,6 +1,6 @@
 // Results the code has moved past stay on the Behaviour tab (0.5.6): a test pass that was skipped or failed on a new
-// commit leaves the last pass's results, with their screenshots and recordings, and each says the commit it was seen
-// on and that the code has changed since (shared/page.ts seenOnLine; lib/flowpage.py gives the commit). The demo review
+// commit leaves the last pass's results, with their screenshots and recordings, and each says in one quiet line the
+// commit it was last seen working on and that the code changed since (shared/page.ts seenOnLine; lib/flowpage.py gives the commit). The demo review
 // "Search your orders" in acme's shop, as the engine builds its page after such a pass (FLOW_APP_DEMO_SEEN_ON).
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 
 const root = join(import.meta.dirname, '..', '..')
-const SEEN_ON = 'Seen on commit a1b2c3d. The code has changed since.'
+const SEEN_ON = 'Last seen working on a1b2c3d. Changed since.'
 let app: ElectronApplication
 let page: Page
 let userData: string

@@ -52,13 +52,21 @@ function str(v: unknown): string {
 }
 
 const opt = (v: unknown): string | null => str(v) || null
+const parsed = (text: string): unknown => {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
 const rows = (v: unknown): Record<string, unknown>[] =>
   Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object' && !Array.isArray(x)) : []
 
-/** The logins and values test-report.md's JSON block carries; an unreadable or old report has none. */
+/** The logins and values of the card's test record (test-record.json, the JSON itself), or of the last report's JSON
+ * block on a card from before the record; an unreadable or old one has none. */
 export function testAccess(report: string | null | undefined): TestAccess {
   if (!report) return NONE
-  const data = lastJsonBlock(report)
+  const data = report.trimStart().startsWith('{') ? parsed(report) : lastJsonBlock(report)
   if (!data || typeof data !== 'object' || Array.isArray(data)) return NONE
   const d = data as Record<string, unknown>
   const seen = new Set<string>()

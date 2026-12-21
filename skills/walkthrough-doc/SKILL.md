@@ -577,9 +577,9 @@ works). Ids are `D` (schema), `M` (migrations), `B` (backfills), `K` (JSON keys)
 ## Feel
 
 What using the change is like: every state the end-to-end test pass met, and the words the change
-shows. flow writes this part only after the test pass; your prompt names its `test-report.md`, whose
-JSON block gives each scenario's `states_seen`, screenshots, and what was done and observed, and the
-videos folder. Read the screenshots of each state (Read shows images) and the code behind each
+shows. flow writes this part only after the test pass; your prompt names the card's test record
+(`test-record.json`), whose `scenarios` give each scenario's `states_seen`, screenshots, and what was done
+and observed, and the videos folder. Read the screenshots of each state (Read shows images) and the code behind each
 message before writing about it. The part is its JSON block alone (see "Each part has one shape").
 
 - **States**: loading, empty, error, no permission, and any other state the change's screens or

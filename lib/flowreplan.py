@@ -204,7 +204,7 @@ def prompt(task_dir, built):
     """What the planning conversation is told on the first turn after the plan was reopened."""
     return REPLAN_PROMPT.format(
         built="The change is already built from it: the code is in the worktree, deviations.md says where it "
-              "differs from the plan, and test-report.md what was tested." if built
+              "differs from the plan, and test-record.json what was tested." if built
         else "Nothing is built from it yet.",
         kept=Path(task_dir) / FOLDER / "plan.md")
 

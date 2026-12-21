@@ -1668,12 +1668,12 @@ def prove_test():
     check(not ev["test:T1"]["fresh"] and not ev["test:T2"]["fresh"], "once the code moves, every scenario is stale")
     out = e.run("test", "--only", "T2", env={"FAKE_T2": "fail"})
     report = open(os.path.join(task, "test-report.md")).read()
-    data = json.loads(report.rsplit("```json\n", 1)[1].split("\n```")[0])
-    results = {sc["id"]: sc["result"] for sc in data["scenarios"]}
+    ran = [sc["id"] for sc in json.loads(report.rsplit("```json\n", 1)[1].split("\n```")[0])["scenarios"]]
+    results = {sc["id"]: sc["result"] for sc in json.load(open(os.path.join(task, "test-record.json")))["scenarios"]}
     check(out.returncode == 0 and e.n("test") == runs + 1 and open(e.count + "/test-only").read() == "T2",
           "flow test --only T2 runs one pass that is told to rerun only T2")
-    check(results == {"T1": "pass", "T2": "fail"} and "## Rerun of T2" in report,
-          "the rerun's result replaces T2's and keeps T1's, and the report says what was rerun")
+    check(results == {"T1": "pass", "T2": "fail"} and ran == ["T2"],
+          "the rerun's result replaces T2's and keeps T1's in the card's record, and the pass's report is its own")
     s = e.json("status", "--json")
     ev = by_id(s["record"]["evidence"])
     scen = {sc["id"]: sc for sc in s["test"]["scenarios"]}

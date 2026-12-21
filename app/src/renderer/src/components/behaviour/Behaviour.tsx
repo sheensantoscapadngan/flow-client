@@ -95,7 +95,7 @@ export function Behaviour({ task, kind, s, session, proof = null }: BehaviourPro
   const first = behaviourShows(s, { walkthrough: false, proven: false, kind })
   const withProof = (n: ReactNode) => (proof ? <ProofProvider task={task} setup={proof}>{n}</ProofProvider> : n)
   const shell = (n: ReactNode) => <Shell task={task} kind={kind} session={session} w={null} ended={cardEnded(s)} record={record}>{n}</Shell>
-  if (page) return withProof(shell(<EvidencePage task={task} page={page} record={record} ended={Boolean(cardEnded(s))} />))
+  if (page) return withProof(shell(<EvidencePage task={task} page={page} record={record} ended={Boolean(cardEnded(s))} pr={kind === 'review' || Boolean(s.pr)} />))
   if (first === 'newer') return shell(<NoPage newer />)
   if (error && !read) return <Banner className="mt-2" testid="behaviour-error">{error}</Banner>
   if (!read)

@@ -103,9 +103,9 @@ for (const theme of ['light', 'dark'] as const) {
       'It prints ten matches at a time and says how to ask for the next page.',
       'Its title reads "Your orders".'
     ])
-    // The strip is the groups' own lengths, in the page's order.
+    // The strip is the groups' own lengths; the page draws what doesn't work first, then what was seen working.
     await expect(page.getByTestId('strip-count')).toHaveText(['8 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)'])
-    expect(await view().locator('section[data-group]').evaluateAll((xs) => xs.map((x) => x.getAttribute('data-group')))).toEqual(['working', 'broken', 'unseen', 'unchanged'])
+    expect(await view().locator('section[data-group]').evaluateAll((xs) => xs.map((x) => x.getAttribute('data-group')))).toEqual(['broken', 'working', 'unseen', 'unchanged'])
     await expect(page.getByTestId('seen-grid').getByTestId('page-item')).toHaveCount(8)
     await expect(page.getByTestId('broken-list').getByTestId('page-item')).toHaveCount(1)
     const broken = item(`problem:${BUG}`)
@@ -149,7 +149,7 @@ test('The change leads with Was and Now, and each shift marks the rows that show
   await rowsOf.click()
   await expect(rowsOf).toHaveAttribute('aria-pressed', 'true')
   await expect(rowsOf).toHaveText('Showing where it was seen')
-  expect(await view().locator('[data-shift="on"]').evaluateAll((xs) => xs.map((x) => x.getAttribute('data-key')))).toEqual(['scenario:T1', 'scenario:T2', `problem:${BUG}`])
+  expect(await view().locator('[data-shift="on"]').evaluateAll((xs) => xs.map((x) => x.getAttribute('data-key')))).toEqual([`problem:${BUG}`, 'scenario:T1', 'scenario:T2'])
   await expect(view().locator('[data-shift="off"]').first()).toBeVisible()
   await expect(pane()).toHaveCount(0)
   expect(await height()).toBe(before)
@@ -198,10 +198,11 @@ test('an item opens in the page’s place, back to the page in one step, each sh
   expect(frame.width).toBeGreaterThan(column.width * 0.9)
   expect(frame.x + frame.width).toBeLessThanOrEqual(column.x + column.width + 1)
   // The arrow keys move through the items, in the page's order, in the same place.
+  await page.keyboard.press('ArrowDown')
+  await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'scenario:T1')
   await page.keyboard.press('ArrowUp')
-  await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'you:obs:1')
-  await page.keyboard.press('ArrowDown')
-  await page.keyboard.press('ArrowDown')
+  await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', `problem:${BUG}`)
+  for (let i = 0; i < 9; i++) await page.keyboard.press('ArrowDown')
   await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'scenario:H1')
   await expect(pane()).toHaveCount(1)
   // Back on the page, the item the keys reached is marked, its folded group opened to show it.
