@@ -10,7 +10,7 @@
 // of its input, and full-screen programs (an editor, a pager) are not for this pane.
 import { CornerDownLeft, Play, Square, SquareTerminal } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { claudeDriving, SOFTWARE_KINDS, toggleDot, type AppState, type PaneLayout, type SoftwareKind } from '../../../shared/browser'
+import { testRuns, SOFTWARE_KINDS, toggleDot, type AppState, type PaneLayout, type SoftwareKind } from '../../../shared/browser'
 import { paneControl, startsOnTry, toTryLine, TRY_TITLE, tryButton, trySuggestions, type TryAsk } from '../../../shared/tryit'
 import { queuedCommandLine } from '../../../shared/waiting'
 import type { TaskStatus } from '../../../shared/types'
@@ -48,7 +48,7 @@ export function TryItButton({ task, app, status, pane, offered }: {
   offered: boolean
 }) {
   const open = pane.layout !== 'closed'
-  const testing = claudeDriving(status, true) && app.app?.state === 'running'
+  const testing = testRuns(status) && app.app?.state === 'running'
   const control = paneControl(offered, open, testing)
   const click = control === 'try' && !open ? () => tryIt(task) : pane.toggle
   // ⌘T and ⌘B do what the button on screen does. Opening or closing the pane mounts a new button (BrowserSplit wraps

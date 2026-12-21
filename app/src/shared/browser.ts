@@ -2,8 +2,9 @@
 // tested on its own: the engine's app state, the address bar's path, where a link goes, the split's layout, and when
 // Claude is the one driving.
 import { toAppTabs, type AppTab } from './multi'
-import type { TaskStatus } from './types'
-import type { Working } from './progress'
+import type { LiveStatus, TaskStatus } from './types'
+import { testingWords, toWorking, type Working } from './progress'
+import type { RegistryEntry } from './intent'
 import { toStackPages, type StackPage } from './pane-tabs'
 
 export type AppStateName = 'none' | 'no_setup' | 'starting' | 'running' | 'failed' | 'stopped' | 'busy'
@@ -338,12 +339,39 @@ export function readMemory(raw: string | null | undefined): PaneMemory {
 
 // ------------------------------------------------------------------------------------------------ who drives
 
-/** Claude is using the app: a test pass (or a review's test, a UI check) runs while the agent browser is open. */
-export function claudeDriving(s: Pick<TaskStatus, 'running' | 'stages'> | null | undefined, agentBrowser: boolean): boolean {
-  if (!s || !agentBrowser) return false
-  const testing = (s.stages ?? []).some((x) => (x.name === 'test' || x.name === 'ui') && x.status === 'running')
-  const command = (s.running ?? []).some((r) => r.command === 'test' || r.command === 'ui')
-  return testing || command
+type Testing = Pick<TaskStatus, 'running' | 'test' | 'working' | 'entries'>
+
+/** A test pass (or a review's test, a look at the screens) runs now. Only from what a live process says: the command
+ * holding the card, or the pass the engine reports while its process is alive (`test.running`). Never from a stage's
+ * saved status, which a pass killed part-way leaves saying "running" for good. */
+export function testRuns(s: Pick<Testing, 'running' | 'test'> | null | undefined): boolean {
+  if (!s) return false
+  return (s.running ?? []).some((r) => r.command === 'test' || r.command === 'ui') || Boolean(s.test?.running)
+}
+
+/** Flow is in the browser: a test runs (testRuns) while the agent browser is open. */
+export function claudeDriving(s: Pick<Testing, 'running' | 'test'> | null | undefined, agentBrowser: boolean): boolean {
+  return agentBrowser && testRuns(s)
+}
+
+/** What the running test is doing, for the pane's toolbar: "Testing 4 of 19: Export orders as CSV", from the progress
+ * of the command that runs it (the card's, or its own entry's); "Flow is trying it" while the engine says no more. */
+export function testingLine(s: Pick<Testing, 'working' | 'entries'> | null | undefined): string {
+  for (const w of [s?.working, ...(s?.entries ?? []).map((e) => e.working)]) {
+    const words = testingWords(toWorking(w))
+    if (words) return words
+  }
+  return 'Flow is trying it'
+}
+
+/** The running entry that tests (a test pass, or the test step of a build or a review), which the pane's Stop ends. */
+export function testEntry(s: Pick<Testing, 'entries'> | null | undefined): RegistryEntry | null {
+  return (s?.entries ?? []).find((e) => !e.pending && !e.reserve && /^running\.(.+\.)?(test|ui)$/.test(e.what?.code ?? '')) ?? null
+}
+
+/** Flow's browser is up with no page open in it (nothing has used it yet, or whatever did is gone). */
+export function liveBlank(s: Pick<LiveStatus, 'state' | 'url'>): boolean {
+  return s.state === 'live' && (!s.url || s.url === 'about:blank')
 }
 
 /** The dot on the toggle while the pane is closed. */

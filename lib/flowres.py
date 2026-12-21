@@ -878,6 +878,11 @@ def holding(folder, res, modes=None, others=True):
     return out
 
 
+def command_of(entry):
+    """The command an entry runs, as the card's status names it ("run", "test", "chat")."""
+    return entry.get("command") or name_of(entry) or what_command(entry)
+
+
 def running(folder, commands=None, others=True):
     """The live entries on the card of commands among `commands` (all when None), other processes' only unless
     `others` is off; waiting ones included."""
@@ -885,7 +890,7 @@ def running(folder, commands=None, others=True):
     for c in holders(folder):
         if c.get("reserve") or others and c.get("pid") == os.getpid():
             continue
-        if commands is None or (c.get("command") or name_of(c) or what_command(c)) in commands:
+        if commands is None or command_of(c) in commands:
             out.append(c)
     return out
 

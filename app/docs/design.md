@@ -60,12 +60,19 @@ Every task folder gets `events.jsonl`, append-only, one JSON object per line:
 A read-only snapshot computed by flow (never starts an agent), one JSON object:
 
 - `task`: name, folder, kind, title, ticket/request, branch, worktree, created.
-- `stages`: ordered list `{name, label, status, fresh, info...}` where `status` already folds in stale.
+- `stages`: ordered list `{name, label, status, fresh, info...}` where `status` already folds in stale, and
+  `stopped` for a stage saved as running whose process is gone. What is saved only says a stage started: a process
+  killed part-way (the machine restarted, Flow quit) never writes that it ended. So every stage's status goes
+  through one rule (bin/flow `run_live`): running only while the process that started it (`runner`, named by
+  `Task.save`) still has an entry on the card's registry; for a stage an earlier Flow saved, while any command but a
+  chat's turn runs on the card. The plan's revision, the update from the base branch and `test.running` go by the
+  same rule. A stage that stopped this way is an interrupted command (`next.stopped`), started again the same way.
 - `next`: `{action, why}` from `next_action()`, with `state` and `stopped` for the Next panel (section 24):
   - `state`: `running` (Flow works; nothing needed), `needs_you`, `ready` (the next step is the person's to start), or
     `stopped`.
   - `stopped`: `{command, why, error, action}` when the last command stopped before it finished, else null. `why` is
-    `interrupted` (its process ended part-way) or `failed` (it ended on an error). `action` starts it again.
+    `interrupted` (its process ended part-way: its progress says so, or a stage is left `stopped`) or `failed` (it
+    ended on an error). `action` starts it again.
 - `phase`: the card's column, derived in flow: `planning | approved | building | needs_you |
   ready_to_test | discussing | finishing | finished`.
 - `running`: lock holders (`{command, pid}`), so the app knows a run is live.
@@ -1250,8 +1257,16 @@ build and review card, so the user never opens Chrome to try a change.
   has just restarted the app) gets a quiet line over it: "The app is restarting for Claude's tests" or "The app isn't
   answering yet", and "This page reloads once it answers". The app asks again every 2 seconds and reloads the page
   when it answers (at most 3 reloads in 5 minutes; after 3 minutes it says it still isn't answering, with the log).
-- While Claude tests or reproduces something, the pane shows the agent browser live, labelled "Claude is using
-  the app", with **Take over**. Otherwise the user drives it in their own signed-in webview.
+- While Claude tests or reproduces something, the pane shows the agent browser live, with **Take over**. Otherwise
+  the user drives it in their own signed-in webview. "Flow tests" is read only from what a live process says
+  (`shared/browser.ts testRuns`: the command holding the card, or `test.running`, which the engine reports only
+  while the pass's process is alive), never from the test stage's saved status: a pass killed part-way leaves no
+  "Flow is trying it" behind. While it tests, the toolbar says what it is on, from the pass's own progress
+  (`testingLine`): "Testing 4 of 19: Export members as CSV" (no "of" for a pass that picks its scenarios as it
+  goes), "Setting up the app and its data", "Writing up what it found", and "Flow is trying it" until the engine
+  says more; beside it, **Stop** ends the entry that tests (`testEntry`), shown as "Stopping" from the click.
+  Flow's browser with no page open is said in words, never shown as a blank frame: "Flow hasn't opened a page yet"
+  while Flow drives it, "Nothing is using Flow's browser" (Take over to open a page) when nobody does.
 - It's one pane with one address bar. The user never picks between "Preview" and "live".
 
 **No ports, no hostnames.**

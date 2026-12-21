@@ -829,6 +829,13 @@ class Task:
                 elif mine == loaded_stages.get(name):
                     mine.clear()
                     mine.update(value)
+            for name, mine in stages.items():
+                # A stage this process just set running is this process's to run (run_live): every stage's start
+                # passes through here, so none is saved running without saying who holds it.
+                began = loaded_stages.get(name) or {}
+                if isinstance(mine, dict) and mine.get("status") == "running" and (
+                        began.get("status") != "running" or began.get("started") != mine.get("started")):
+                    mine["runner"] = {"pid": os.getpid(), "command": command_name()}
             tmp = self.state_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(self.state, indent=2) + "\n")
             os.replace(str(tmp), str(self.state_path))
@@ -6148,7 +6155,7 @@ def plan_review_answers(t, responses=None):
     serious = [f["id"] for f in findings if f.get("severity") in ("high", "medium") and plan_finding_asks(f)]
     needed = [i for i in serious if i not in answers and i not in now_ and i not in kept]
     rev = data.get("revise") if isinstance(data.get("revise"), dict) and data["revise"].get("round") == rnd else None
-    if rev and rev.get("status") == "running" and not res_lib().running(t.dir, ("revise-plan",), others=False):
+    if rev and rev.get("status") == "running" and not run_live(t, rev, ("revise-plan",)):
         rev = dict(rev, status="stopped")
     agreed = {}
     for i in ids:
@@ -16832,7 +16839,7 @@ def base_view(t):
     try:
         repos = update_repos(t)
         record = (t.state or {}).get(fu.STATE_KEY)
-        if isinstance(record, dict) and record.get("state") == "running" and not others(t, "update-base"):
+        if isinstance(record, dict) and record.get("state") == "running" and not run_live(t, record, ("update-base",)):
             record = dict(record, state="stopped")
         heads = {r["name"]: sh(["git", "rev-parse", "HEAD"], cwd=r["worktree"], check=False).strip()
                  for r in repos if Path(r["worktree"]).is_dir()}
@@ -23815,10 +23822,42 @@ PLAN_DECISION_LINE = re.compile(r"^\s*[-*]\s*\*\*(Q\d+):?\*\*:?\s*(.*?)\s*Recomm
 PLAN_RESPONSE_LINE = re.compile(r"^\s*[-*]\s*\*\*(PLAN-\d+):?\*\*:?\s*(changed|kept|synced)\b\s*:?\s*(.*?)\s*$", re.M | re.I)
 
 
+def run_live(t, record, commands=None):
+    """The one rule for work saved as running (a stage, a plan revision, an update from the base branch): whether a
+    live process still holds it. What is saved says only that it started; a process killed part-way (the machine
+    restarted, Flow quit) never writes that it ended. A stage names its process (`runner`, Task.save): it is live
+    while that process has an entry on the card's registry. Work that names none (other records, and a stage an
+    earlier Flow saved) is live while one of `commands` runs on the card: any command but a chat's turn when none is
+    given."""
+    entries = res_lib().running(t.dir, None, others=False)
+    runner = record.get("runner") if isinstance(record.get("runner"), dict) else None
+    if runner:
+        return runner.get("pid") == os.getpid() or any(e.get("pid") == runner.get("pid") for e in entries)
+    names = {res_lib().command_of(e) for e in entries}
+    return bool(names & set(commands)) if commands else bool(names - set(CHAT_LOCKS))
+
+
+def stage_stopped(t, name):
+    """Whether a stage saved as running has no live process (run_live): its run ended part-way. The stage is read
+    again from the card's state first, so a run that ended properly between this read's look at the state and its look
+    at who runs (it writes its result, then lets go) is never called stopped."""
+    st = t.state["stages"].get(name) or {}
+    if st.get("status") != "running" or run_live(t, st):
+        return False
+    try:
+        disk = (json.loads(t.state_path.read_text()).get("stages") or {}).get(name) or {}
+    except (OSError, ValueError, AttributeError):
+        return True
+    return disk.get("status") == "running" and disk.get("started") == st.get("started")
+
+
 def shown_status(t, name):
-    """A stage's status as `flow status` shows it: a finished stage whose inputs changed since is "stale"."""
+    """A stage's status as `flow status` shows it: a finished stage whose inputs changed since is "stale", and one
+    saved as running whose process is gone is "stopped" (stage_stopped), never running."""
     st = t.state["stages"].get(name, {})
     status = st.get("status", "pending")
+    if stage_stopped(t, name):
+        return "stopped"
     # Only stages that record their inputs can go stale; plan and discuss keep none.
     tracked = name in STAGE_SPECS or name in ("implement", "autofix", "test", "walk", "ui", "finish") \
         or t.kind != "build"
@@ -24375,6 +24414,8 @@ def test_view(t):
         if str(sc.get("id")) in broke:
             item["replay_broke"] = broke[str(sc.get("id"))]
         out.append(item)
+    # A pass runs only while a live process holds it (run_live): one saved as running and killed part-way runs nothing.
+    live = st.get("status") == "running" and run_live(t, st)
     return {"status": shown_status(t, "test") if t.state["stages"].get("test") else "pending",
             "skipped": st.get("skipped"), "skipped_code": st.get("skipped_code") if st.get("skipped") else None,
             "failed": st.get("failed") or [],
@@ -24395,9 +24436,9 @@ def test_view(t):
             # while it is still setting up.
             "running": dict((running_scoped(t, st) or {"only": st.get("only"), "progress": fs.this_pass(
                 t.p("test-progress.md"), st.get("reported_since"), fs.reported(t.p(fs.REPORTED), st.get("reported")))})
-                            if st.get("status") == "running" else {"only": [], "progress": {}},
+                            if live else {"only": [], "progress": {}},
                             **({"show": st["show"]} if st.get("show") else {}))
-            if (st.get("status") == "running" or st.get("show")) and others(t, *REPORT_WRITERS) else None}
+            if live or st.get("show") and others(t, *REPORT_WRITERS) else None}
 
 
 def running_scoped(t, st):
@@ -24872,6 +24913,15 @@ def signin_peers(t, sig):
     return sorted(out, key=lambda p: (p["at"], p["name"]))
 
 
+def stage_command(t, name):
+    """The command that ran a stage (its `runner`, Task.save); for one an earlier Flow saved, the command that runs
+    that stage on this kind of card."""
+    runner = (t.state["stages"].get(name) or {}).get("runner")
+    if isinstance(runner, dict) and runner.get("command"):
+        return runner["command"]
+    return {"test": "test", "finish": "finish"}.get(name, "review" if t.kind == "review" else "run")
+
+
 def stopped_view(t, out):
     """Why the card's last command stopped before it finished, while nothing runs now, or None.
     `why` is "interrupted" (its process ended part-way: Flow quit, the Mac slept, or Stop), "failed" (it ended on an
@@ -24899,6 +24949,13 @@ def stopped_view(t, out):
     if w.get("state") == "stopped" and w.get("command"):
         cmd = w["command"]
         return {"command": cmd, "why": "interrupted", "error": None, "action": cmd if cmd in RESTARTABLE else None}
+    dead = next((s["name"] for s in out.get("stages") or [] if s.get("status") == "stopped"), None)
+    if dead:
+        # A stage left running by a process that is gone (shown_status), and no progress of it to say so (it was
+        # cleared, or another command's took its place): interrupted all the same, and started again the same way.
+        cmd = stage_command(t, dead)
+        return {"command": cmd, "why": "interrupted", "error": None,
+                "action": cmd if cmd in RESTARTABLE else "run" if cmd == "next" else None}
     if t.kind != "build":
         return None
     fin = t.state["stages"].get("finish") or {}

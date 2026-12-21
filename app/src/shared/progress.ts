@@ -466,6 +466,19 @@ export function retestWords(d: Detail | null | undefined, what = 'the changes'):
   return `Retesting ${r.rerun} of ${plural(r.of, 'scenario')} ${what} could affect${sofar}`
 }
 
+/** What a running test pass is on, in a line: "Testing 4 of 19: Export members as CSV" (N of M only when the pass has
+ * a list to work through), its setup, or its write-up. Null when this is no running test pass, or it has named no
+ * scenario yet. */
+export function testingWords(w: Working | null): string | null {
+  const d = w?.detail
+  if (!w || !d || d.unit !== 'scenarios' || (w.state !== 'running' && w.state !== 'stalled')) return null
+  if (d.now === 'setup') return 'Setting up the app and its data'
+  if (d.now === 'report') return 'Writing up what it found'
+  const at = d.items.findIndex((i) => i.state === 'trying')
+  if (at < 0 || !d.items[at].name) return null
+  return `Testing${d.listed ? ` ${at + 1} of ${d.items.length}` : ''}: ${d.items[at].name}`
+}
+
 /**
  * What is going on inside the step, in plain words: "5 of 10 reviews done · security and impact still running", or
  * "Trying “Export members as CSV” (3 of 9) · 2 passed". Null when the engine says nothing about it.
