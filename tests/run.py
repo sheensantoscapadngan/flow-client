@@ -909,6 +909,46 @@ def earlier_rounds_test():
           "a point decided in an earlier round is folded with that decision")
 
 
+def round_card_test():
+    print("== a follow-up round left without its PR's review is the card: a command that names it finds it")
+    e = Env("round-card")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("a\nb\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("a\nB\n")
+    e.commit("reviewed before")
+    since = e.git("rev-parse", "HEAD")
+    open(e.repo + "/calc.js", "w").write("a\nB\nc\n")
+    e.commit("new commits")
+    e.flow("review", "--since", since, "--only", "security", "--no-triage")
+    task = "review-feature-since-" + since
+    check(os.path.exists(os.path.join(e.work, task, "state.json"))
+          and not os.path.exists(os.path.join(e.work, "review-feature")),
+          "only the round's folder is here: the PR has no review of its own")
+    named = {"FLOW_APP_TASK": task}
+    out = e.flow("status", "--json", env=named)
+    try:
+        status = json.loads(out[out.index("{"):])
+    except ValueError:
+        status = {}
+    check((status.get("task") or {}).get("name") == task and (status.get("task") or {}).get("kind") == "review",
+          "named by the app, the round is this branch's task")
+    out = e.flow("record", "--draft", task, "--session", "discuss", "--json", expect=None)
+    check("is not the one on its worktree's branch" not in out and "no flow" not in out,
+          "a call made on the round's name runs on the round (%s)" % out[-200:].strip())
+    e.flow("review", "--only", "security", "--no-triage")
+    out = e.flow("status", "--json", env=named)
+    try:
+        status = json.loads(out[out.index("{"):])
+    except ValueError:
+        status = {}
+    check((status.get("task") or {}).get("name") == task,
+          "and it is still found by name once the PR has a review")
+
+
 def kind_test():
     print("== grouping findings by what they ask of the user")
     e = Env("kind")
@@ -3008,7 +3048,7 @@ def show_plan_test():
 
 
 def show_stop_test():
-    print("== Show it working, started for a follow-up card, runs as the PR's; Stop ends it, the agent too, with its exit"
+    print("== Show it working, asked by a follow-up round's folder name, runs as the PR's; Stop ends it, the agent too, with its exit"
           " event; its containers go; its tests are Flow's")
     e = Env("autoshow")
     e.env["FAKE_PR_BRANCH"] = "feature"
@@ -3022,7 +3062,8 @@ def show_stop_test():
     open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
     e.flow("review", "--no-triage")
     main = "review-feature"
-    # The author pushed after the review: a follow-up card for the new commits shares the PR's worktree and slot.
+    # The author pushed after the review: the follow-up round's folder for the new commits is part of the PR's card,
+    # and a request that names it means that card (Api.card_name).
     since = "review-feature-since-" + e.git("rev-parse", "HEAD")
     os.makedirs(os.path.join(e.work, since))
     st = e.state(main)
@@ -3042,7 +3083,9 @@ def show_stop_test():
                       env=dict(e.env, PATH=docker_dir + ":" + e.env["PATH"], FAKE_SLOW="test", FAKE_SLOW_UNTIL=held,
                                FAKE_SLOW_SECS="120"))
     tests = e.n("test")
-    started = api.start(since, "test", ["--show", "J1"])
+    check(api.card_name(since) == main and api.card_name(main) == main and api.card_name("nobody") == "nobody",
+          "a follow-up round's folder name means its PR's review card; any other name is itself")
+    started = api.start(api.card_name(since), "test", ["--show", "J1"])
     deadline = time.time() + 120
     while time.time() < deadline and e.n("test") == tests:
         time.sleep(0.2)
@@ -3050,9 +3093,9 @@ def show_stop_test():
     check(e.n("test") == tests + 1 and [h["pid"] for h in holders] == [started["pid"]]
           and not api.lock_holders(flowapi.Path(e.work) / since)
           and os.path.realpath(started["log"]).startswith(os.path.realpath(os.path.join(e.work, main)) + "/"),
-          "started for the follow-up card, `flow test --show` runs as the PR's review: its lock and log are there")
+          "asked by the round's name, `flow test --show` runs as the PR's review: its lock and log are there")
     seen = len(events(e, main))
-    r = api.stop(since)
+    r = api.stop(api.card_name(since))
     time.sleep(1)
     left = [row for row in subprocess.run(["ps", "-ax", "-ww", "-E", "-o", "pid=,command="], capture_output=True,
                                           text=True).stdout.splitlines() if "FAKE_COUNTER_DIR=%s " % e.count in row
@@ -3061,7 +3104,7 @@ def show_stop_test():
     exits = [x for x in after if x["type"] == "command" and x["status"] == "exit"]
     check(r["result"] == "stopped" and exits and exits[-1]["command"] == "test" and exits[-1]["code"] == 130
           and not [x for x in events(e, since) if x["type"] == "command"],
-          "Stop on the follow-up card stops it, and its exit event is in the PR's review's events (%r)" % exits)
+          "Stop asked by the round's name stops it, and its exit event is in the PR's review's events (%r)" % exits)
     check(not left, "its agent stopped with it, not left running with nobody waiting (%d left)" % len(left))
     calls = open(os.path.join(docker_dir, "calls")).read() if os.path.exists(os.path.join(docker_dir, "calls")) else ""
     check("rm -f flow-test-review-feature-mail" in calls and "agent-x" not in calls.replace("ps", ""),
@@ -15889,7 +15932,7 @@ def pid_alive(pid):
 
 suites = (before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
+          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test, round_card_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

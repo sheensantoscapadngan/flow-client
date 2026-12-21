@@ -57,7 +57,7 @@ async function laterPass() {
   await expect(page.getByTestId('nav-build')).toBeVisible()
   await app.evaluate(() => {
     type Card = { recorded?: { decisions: Record<string, unknown>[]; evidence: unknown[] } }
-    type F = { cards: Map<string, Card>; file: (n: string, p: string, range: string | null) => Promise<Response> }
+    type F = { cards: Map<string, Card>; walkthrough: (n: string) => Promise<unknown> }
     const f = (globalThis as unknown as { __flowFixtures: F }).__flowFixtures
     const at = '2026-12-13T09:00:00'
     const answer = (id: string, question: string, chosen: string, options: string[], subject: string | null = null) => ({
@@ -84,11 +84,11 @@ async function laterPass() {
       ],
       evidence: []
     }
-    const file = f.file.bind(f)
-    f.file = async (n: string, p: string, range: string | null) => {
-      const r = await file(n, p, range)
-      if (n !== 'members-csv' || p !== 'walkthrough.json') return r
-      const w = (await r.json()) as { sections: { id: string; md: string; data: { decide: Record<string, string>[] } | null }[] }
+    const read = f.walkthrough.bind(f)
+    f.walkthrough = async (n: string) => {
+      const data = await read(n)
+      if (n !== 'members-csv') return data
+      const w = data as { sections: { id: string; md: string; data: { decide: Record<string, string>[] } | null }[] }
       const sec = w.sections.find((s) => s.id === 'risk')!
       const rows: Record<string, string>[] = [
         { id: 'RK3', risk: 'A large export holds up the other jobs of its organisation', level: 'Needs attention', what: 'Other jobs wait until the file is written.', since: '2026-12-14T09:00:00',
@@ -99,7 +99,7 @@ async function laterPass() {
       ]
       sec.md = sec.md.replace('|---|---|---|\n', `|---|---|---|\n${rows.map((x) => `| ${x.risk} | ${x.level} | ${x.what} |`).join('\n')}\n`)
       sec.data!.decide.unshift(...rows)
-      return new Response(JSON.stringify(w), { headers: { 'Content-Type': 'application/json' } })
+      return w
     }
   })
 }

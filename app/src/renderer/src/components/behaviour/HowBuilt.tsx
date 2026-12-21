@@ -9,7 +9,7 @@
 // Each row of What it touches and each choice can be marked read (design.md section 28), for progress only: the tab's
 // "N of M read" and its quiet count, never part of what is read before opening the PR or posting a review.
 import { useCallback, useMemo } from 'react'
-import { behaviourModel, behaviourRef, freshness, repoRef, underneathAnswer, type BehaviourModel, type ContractCard, type Flows, type Underneath } from '../../../../shared/behaviour'
+import { behaviourModel, behaviourRef, freshness, hasWalkthrough, repoRef, underneathAnswer, type BehaviourModel, type ContractCard, type Flows, type Underneath } from '../../../../shared/behaviour'
 import { builtPartsOf, builtReadItems, choiceKey, codeKeysOf, flowKey, FLOWS_INTRO_KEY, INVENTORY_KEY } from '../../../../shared/builtread'
 import { buildChoices, deviationsOf, howItWorksPending, type BuildChoice, type Deviation, type HowItWorksPending } from '../../../../shared/built'
 import { displayText } from '../../../../shared/display'
@@ -79,7 +79,9 @@ export function useHowBuilt(task: string, kind: 'build' | 'review', s: TaskStatu
     const shown = new Set((m.underneath?.md ? [] : m.underneath?.routes ?? []).map((r) => r.contract).filter(Boolean))
     return { u: m.underneath, contracts: (m.surface?.contracts ?? []).filter((c) => !shown.has(c)), seams: seamsOf(s), m }
   }, [m, s])
-  const has = choices.length > 0 || diagrams.length > 0 || Boolean(flows?.intro) || hasTouches(touches) || Boolean(w?.chapters?.length)
+  // Written by Flow (the status says so) and not read: the tab is there and says why, never hidden as if not written.
+  const unread = Boolean(error) && !read && s != null && hasWalkthrough(s) === true
+  const has = choices.length > 0 || diagrams.length > 0 || Boolean(flows?.intro) || hasTouches(touches) || Boolean(w?.chapters?.length) || unread
   return { read, error, w, flows, choices, diagrams, touches, has }
 }
 

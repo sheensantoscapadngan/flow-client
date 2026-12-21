@@ -83,9 +83,6 @@ SCENARIO_ID = re.compile(r"^[A-Z]{1,3}\d{1,4}$")
 # A decision on the card's record by its id (lib/flowrecord.py: rec:3), never an option.
 DECISION_ID = re.compile(r"^[A-Za-z][A-Za-z0-9:._-]{0,60}$")
 TASK_NAME = re.compile(r"^[A-Za-z0-9._@-]+$")
-# A follow-up review of the author's new commits (bin/flow Task: `review-<branch>-since-<sha>`, with `@<repo>` when
-# another repository has the same branch name): group 1 and 2 name the PR's own review folder.
-SINCE_TASK = re.compile(r"^(review-.+)-since-[0-9a-f]{7,40}(@[A-Za-z0-9._-]+)?$")
 EVENT_WAIT_MAX = 30
 PR_CACHE = ".pr.json"
 TICKET_CACHE = ".ticket.json"
@@ -550,6 +547,19 @@ class Api:
         if d.resolve().parent != self.work.resolve() or not (d / "state.json").is_file():
             raise ApiError(404, "no such task")
         return d
+
+    def cards(self):
+        """The state.json of every card, oldest name first: a card's helper folders (a follow-up round's review, its
+        `flow address` and fixes tasks) are part of it and never a card (lib/flowres.py cards). Everything that lists
+        cards lists these."""
+        return [d / "state.json" for d in sorted(flowres.cards(self.work))]
+
+    def card_name(self, name):
+        """The card a request's task name means: a helper folder's name is its card's (lib/flowres.py shown_on), so
+        nothing is ever read from or run on a helper folder as if it were a card."""
+        if not TASK_NAME.match(name or "") or not (self.work / name / "state.json").is_file():
+            return name
+        return flowres.shown_on(self.work / name).name
 
     def task_state(self, d):
         try:
@@ -2013,12 +2023,12 @@ class Api:
                      "reached": s.get("reached")})
 
     def tasks(self):
-        """Every task with what a board card needs, newest first."""
+        """Every card (cards) with what a board card needs, newest first."""
         import flowtickets
         if self.card_queue().waiting():
             self.watch_queue()
         out = []
-        dirs = sorted(self.work.glob("*/state.json")) if self.work.is_dir() else []
+        dirs = self.cards()
 
         def one(state_file):
             d = state_file.parent
@@ -2091,7 +2101,7 @@ class Api:
                 self._search = flowsearch.Index()
             index = self._search
         cards = []
-        dirs = sorted(self.work.glob("*/state.json")) if self.work.is_dir() else []
+        dirs = self.cards()
         for state_file in dirs:
             d = state_file.parent
             # The status flow home last built for the card (the boards keep it warm), or the one kept when its worktree
@@ -2236,8 +2246,7 @@ class Api:
         """Builds every card's status in the background as the service starts, one card at a time, so the first look
         at each (the board, a card opened) answers from what is built instead of waiting for a build."""
         def run():
-            dirs = sorted(self.work.glob("*/state.json"), key=lambda f: -f.stat().st_mtime) if self.work.is_dir() \
-                else []
+            dirs = sorted(self.cards(), key=lambda f: -f.stat().st_mtime)
             for f in dirs:
                 try:
                     if (json.loads(f.read_text()).get("kind") or "build") in ("build", "review"):
@@ -2286,39 +2295,13 @@ class Api:
                 if isinstance(h, dict) and isinstance(h.get("lock"), str)]
         return now + [h for h in then if (h["lock"], h.get("pid")) not in seen]
 
-    def test_home(self, name, d):
-        """(name, folder) of the card a test run for this card works in. A follow-up review of the author's new
-        commits shares its PR's worktree, slot and tests with the PR's review: `flow test` for it runs in that review's
-        folder (bin/flow cmd_test), its lock, events and tests there. Anything else, itself. None for a follow-up whose
-        PR has no review card here, where a test run would make one."""
-        m = SINCE_TASK.match(name)
-        if not m:
-            return name, d
-        state = self.task_state(d)
-        if (state.get("kind") or "build") != "review":
-            return name, d
-        main = m.group(1) + (m.group(2) or "")
-        try:
-            hd = self.task_dir(main)
-            other = self.task_state(hd)
-        except ApiError:
-            return None
-        if other.get("branch") != state.get("branch") or (other.get("repo") and state.get("repo")
-                                                            and other["repo"] != state["repo"]):
-            return None
-        return main, hd
-
     def start(self, name, action, extra=(), env=None):
-        """Starts `flow <action>` detached in the task's worktree; its progress arrives as events. A test run for a
-        follow-up review starts as its PR's review's (test_home), where it works, so its lock, log and events are
-        where the card's Stop and status look. `env` adds to the command's environment."""
+        """Starts `flow <action>` detached in the card's worktree; its progress arrives as events. `name` is a card's
+        (card_name): a follow-up round is never started on by its own folder's name, so its test run's lock, log and
+        events are where the card's Stop and status look. `env` adds to the command's environment."""
         if action not in ACTIONS:
             raise ApiError(404, "unknown action %s" % action)
         d = self.task_dir(name)
-        if action == "test":
-            home = self.test_home(name, d)
-            if home is not None:
-                name, d = home
         wt = self.worktree(d)
         if action == "run-code" and (self.task_state(d).get("kind") or "build") != "review":
             raise ApiError(400, "Run their code is for a review of someone else's PR")
@@ -2383,11 +2366,6 @@ class Api:
         # start after it.
         self.owner.cancel_saved(name)
         holders = self.stoppable(d)
-        # A follow-up review's test runs work in its PR's review's folder (test_home): its Stop stops them too.
-        home = self.test_home(name, d)
-        if home is not None and home[1] != d:
-            holders += [h for h in self.stoppable(home[1]) if h["command"] == "test"
-                        and h["pid"] not in [x["pid"] for x in holders]]
         if not holders:
             return {"stopped": [], "result": "not running"}
         interrupt(holders, wait)
@@ -3326,7 +3304,7 @@ class Api:
     def build_cards_by_pr(self):
         """{PR url (lowercased): task} for every card building your own change that has opened its PR."""
         out = {}
-        for f in self.work.glob("*/state.json") if self.work.is_dir() else []:
+        for f in self.cards():
             try:
                 state = json.loads(f.read_text())
             except (OSError, ValueError):
@@ -3371,7 +3349,7 @@ class Api:
     def review_cards(self):
         """{PR url (lowercased): task} for every review card, from the task folders' state (no status built)."""
         out = {}
-        for f in self.work.glob("*/state.json") if self.work.is_dir() else []:
+        for f in self.cards():
             try:
                 state = json.loads(f.read_text())
             except (OSError, ValueError):
@@ -4395,7 +4373,7 @@ class Api:
         threading.Thread(target=follow, daemon=True).start()
 
     def task_for(self, worktree):
-        for state_file in sorted(self.work.glob("*/state.json")) if self.work.is_dir() else []:
+        for state_file in self.cards():
             try:
                 if json.loads(state_file.read_text()).get("worktree") == str(worktree):
                     return state_file.parent.name
@@ -4619,7 +4597,7 @@ class Api:
         each with what the store already keeps of it (merge commit, when it was saved)."""
         import flowrecord
         stores = flowrecord.repo_stores(self.config_dir, repo) if self.config_dir else []
-        dirs = sorted(self.work.glob("*/state.json")) if self.work.is_dir() else []
+        dirs = self.cards()
         live = {}
 
         def one(state_file):
@@ -5180,6 +5158,9 @@ class Api:
         """(status, JSON-able object) for one request; raises ApiError. With `intents` (the app sent X-Flow-Intents:
         1), a route that starts or saves work answers as the intent it is (legacy_intent): never 409 for busy."""
         parts = [p for p in path.split("/") if p][1:]  # drop "api"
+        if len(parts) >= 2 and parts[0] == "tasks":
+            # A request names a card: a helper folder's name means the card it belongs to (card_name).
+            parts[1] = self.card_name(parts[1])
         if intents:
             found = legacy_intent(method, parts, body)
             if found:

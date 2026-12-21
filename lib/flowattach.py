@@ -92,7 +92,10 @@ def info(path):
 def store(task_dir, name, data):
     """Checks and keeps one file in the task's attachments folder; returns its info."""
     name = safe_name(name)
-    classify(name, data)
+    if classify(name, data) == "image" and Path(name).suffix.lower() not in IMAGE_SUFFIXES:
+        # The card's files route serves a file by its suffix (lib/flowhome.py task_file): an image named without one
+        # of an image's (a paste named "screen") is kept under its own, or the app could never show it.
+        name += "." + image_type(data)
     folder = Path(task_dir) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / ("%s-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(2), name))

@@ -612,14 +612,22 @@ class Task:
             kind = "review"
             dirs["review"] = WORK / ("review-%s-since-%s" % (safe, self.since))
         self.repo = repo_of(top)
-        dirs = {k: self._own(d) for k, d in dirs.items()}
         # The desktop app names the task folder it means (FLOW_APP_TASK), so a command it starts never lands in a
-        # newer task of another kind on the same branch.
+        # newer task of another kind on the same branch. A follow-up round's folder is named only when it is the card
+        # (its PR's review is not here, lib/flowres.py shown_on): it is this branch's task then, with its own scope.
         chosen = os.environ.get("FLOW_APP_TASK")
+        round_named = re.match(r"^(review-%s-since-([0-9a-f]{7,40}))(@[A-Za-z0-9._-]+)?$" % re.escape(safe), chosen) \
+            if chosen and kind is None else None
+        if round_named:
+            dirs["round"] = WORK / round_named.group(1)
+        dirs = {k: self._own(d) for k, d in dirs.items()}
         picked = next((d for d in dirs.values() if d.name == chosen and (d / "state.json").exists()), None) \
             if chosen and kind is None else None
         if picked:
             self.dir = picked
+            if round_named and picked == dirs["round"]:
+                self.since = (json.loads((picked / "state.json").read_text()).get("review") or {}).get("since") \
+                    or round_named.group(2)
         elif kind is None:
             existing = [d for d in dirs.values() if (d / "state.json").exists()]
             self.dir = max(existing, key=lambda d: (d / "state.json").stat().st_mtime) if existing else dirs["build"]

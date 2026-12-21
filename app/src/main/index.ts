@@ -39,7 +39,7 @@ import { ServiceSource } from './service'
 import { machinesOf, registerMachinesIpc } from './machines'
 import { registerMocksIpc } from './mocks'
 import { behaviourDoc, commentDraft, fileAt, ownFinding, readBehaviour } from './behaviour'
-import type { CommentAbout } from '../shared/behaviour'
+import type { BehaviourWant, CommentAbout } from '../shared/behaviour'
 import { askpassPath, SetupRunner, type SetupInput } from './setup'
 import { registerRemoteSetupIpc } from './setup-remote'
 import { LinuxSetupRunner } from './setup-linux'
@@ -809,7 +809,7 @@ app.whenReady().then(() => {
     }))
   ipcMain.handle('diff', async (_e, name: string, since?: string | null) => (await ds()).diff(name, since))
   // The Behaviour view's walkthrough and, until status has the plan's criteria, plan.md (src/main/behaviour.ts).
-  ipcMain.handle('behaviour', async (_e, name: string, want: { walkthrough?: boolean; plan?: boolean }) => readBehaviour(await ds(), name, want ?? {}))
+  ipcMain.handle('behaviour', async (_e, name: string, want: BehaviourWant) => readBehaviour(await ds(), name, want ?? {}))
   ipcMain.handle('behaviour-doc', async (_e, name: string, force: boolean) => behaviourDoc(await ds(), name, force))
   ipcMain.handle('comment-draft', async (_e, name: string, about: CommentAbout, text: string | null) => commentDraft(await ds(), name, about, text))
   // A finding of the reviewer's own: Add a finding, Raise as finding on a highlight, the pane's Raise a finding.

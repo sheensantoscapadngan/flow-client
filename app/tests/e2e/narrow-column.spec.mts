@@ -168,11 +168,11 @@ test('How it’s built: on every row, Ask never sits on its Mark read, Read or c
   // On a review each row has Ask and Raise, wider than a build's Ask alone. The demo reviews' walkthroughs touch
   // nothing underneath, so this one reads the build's walkthrough (its database, routes and Also underneath rows).
   await app.evaluate(() => {
-    type F = { file: (n: string, p: string) => Promise<Response>; __file?: F['file'] }
+    type F = { walkthrough: (n: string) => Promise<unknown>; __walkthrough?: F['walkthrough'] }
     const f = (globalThis as unknown as { __flowFixtures: F }).__flowFixtures
-    f.__file ??= f.file.bind(f)
-    const file = f.__file
-    f.file = async (n: string, p: string) => file(n === 'review-search-notes' && p === 'walkthrough.json' ? 'members-csv' : n, p)
+    f.__walkthrough ??= f.walkthrough.bind(f)
+    const read = f.__walkthrough
+    f.walkthrough = async (n: string) => read(n === 'review-search-notes' ? 'members-csv' : n)
   })
   await openCard('review', 'Search your notes')
   await closePane()
@@ -189,9 +189,9 @@ test('How it’s built: on every row, Ask never sits on its Mark read, Read or c
   await shoot('review-built-narrow')
   await closePane()
   await app.evaluate(() => {
-    type F = { file: (n: string, p: string) => Promise<Response>; __file?: F['file'] }
+    type F = { walkthrough: (n: string) => Promise<unknown>; __walkthrough?: F['walkthrough'] }
     const f = (globalThis as unknown as { __flowFixtures: F }).__flowFixtures
-    if (f.__file) f.file = f.__file
+    if (f.__walkthrough) f.walkthrough = f.__walkthrough
   })
 })
 

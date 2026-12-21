@@ -254,8 +254,9 @@ export class ServiceSource implements DataSource {
         })
     )
     tilesListed(mem, new Set(list.map((x) => String(x.name))))
-    // A follow-up's scoped review (review-<branch>-since-<sha>) is listed on its own, but its status is the review's:
-    // one card per task.
+    // Flow lists a card's helper folders (a follow-up round's review, its address and fixes tasks) as part of the card,
+    // never beside it (lib/flowres.py cards). An older Flow on another machine listed a round's folder apart and
+    // answered its status as the review's: still one card per name.
     const seen = new Set<string>()
     return items.filter((x): x is TaskSummary => Boolean(x) && !seen.has(x!.name) && Boolean(seen.add(x!.name)))
   }
@@ -1071,6 +1072,15 @@ export class ServiceSource implements DataSource {
   file(name: string, path: string, range: string | null) {
     return this.request(`${this.t(name)}/files/${path.split('/').map(encodeURIComponent).join('/')}`,
       { headers: range ? { Range: range } : {} })
+  }
+
+  async walkthrough(name: string): Promise<unknown> {
+    const r = await this.request(`${this.t(name)}/walkthrough`)
+    if (r.ok) return ((await r.json()) as { data?: unknown }).data ?? null
+    const body = await r.text()
+    // No walkthrough written yet is an answer; anything else (the card is gone, Flow failed) is said.
+    if (r.status === 404 && /"no_walkthrough"/.test(body)) return null
+    throw new Error(apiError(r.status, body))
   }
 
   chatFile(name: string, chat: string, path: string, range: string | null) {

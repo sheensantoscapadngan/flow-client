@@ -36,6 +36,7 @@ from pathlib import Path
 
 import flowpid
 import flowprogress
+import flowres
 
 ACTIONS = ("start", "stop", "restart", "run-pr")
 STEPS = ("building", "restoring", "starting", "waiting")
@@ -300,7 +301,8 @@ class Preview:
     def tasks_by_worktree(self):
         import flowtickets
         found = {}
-        for f in sorted(self.work.glob("*/state.json")) if self.work.is_dir() else []:
+        for card in sorted(flowres.cards(self.work)):
+            f = card / "state.json"
             try:
                 st = json.loads(f.read_text())
             except (OSError, ValueError):

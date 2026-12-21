@@ -262,7 +262,7 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
 | Endpoint | Does |
 |---|---|
 | `GET /api/machine` | flow version, settings paths, work_dir, `flow doctor --json --offline` (cached) |
-| `GET /api/tasks` | every task with its `phase`, title, running, needs-you count (cached by state.json mtime) |
+| `GET /api/tasks` | every card with its `phase`, title, running, needs-you count (cached by state.json mtime); a card's helper folders are part of it, never listed (below) |
 | `GET /api/tasks/<t>` | `flow status --json` for that task |
 | `GET /api/tasks/<t>/events?after=N` | events after N; long-poll (or SSE) for live updates |
 | `POST /api/cards` | `{repo, description, branch?}`: create branch + worktree, start the plan conversation |
@@ -271,12 +271,38 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
 | `GET /api/tasks/<t>/sessions/<kind>` | the transcript |
 | `POST /api/tasks/<t>/threads/<key>/turn`, `.../decide` | finding threads |
 | `POST /api/tasks/<t>/actions/<approve\|run\|test\|finish\|stop>` | starts the command detached (log to `logs/`), returns at once; progress arrives as events. `stop` sends SIGINT to the lock holder, which flow already handles |
-| `GET /api/tasks/<t>/files/<path>` | task files (pages, shots, videos, Markdown), as `/tasks/` serves today |
+| `GET /api/tasks/<t>/files/<path>` | task files (pages, shots, videos, Markdown), as `/tasks/` serves today; only what a card's pages read (below) |
+| `GET /api/tasks/<t>/walkthrough` | the walkthrough's data (`walkthrough.json`), which the files route does not serve |
 | `GET /api/tasks/<t>/diff` | the code, only when asked ("code behind a click") |
 | `GET/POST /api/browser` | the agent browser for the live pane (below) |
 
 `home_version()` adds any new lib module to its hash, so `flow home start` replaces an old server after an
 update.
+
+**One card per change (0.5.6).** A card can have more task folders than its own: a follow-up round's review
+(`review-<branch>-since-<sha>`), its `flow address` task (`address-<branch>`) and each check of fixes
+(`fixes-<branch>-<snapshot>`). These are the card's helper folders, never cards. One definition says which folders
+belong to which card (lib/flowres.py: `card_of` for a card's resources, `shown_on` and `cards` for what a person
+sees), told by a folder's name and its state together (a build card for a branch named `address-x` is a card), and
+only for the same branch and repository. Everything that lists cards goes through it (`Api.cards`): the boards and
+the sidebar counts (`GET /api/tasks`), search, the record's cards in progress, the inbox's card for a PR, the card of
+a worktree, the board's push. Helper folders left without their card (a `flow review --since` with no full review)
+are one card for the change: the newest of them, the others its helpers. A request that names a helper folder means
+its card (`Api.card_name`, at the route), so nothing is read from or started on a helper folder as if it were a card;
+a command the app starts for a round that is itself the card finds it by name (bin/flow `Task`, FLOW_APP_TASK).
+Tests: tests/cards_test.py, tests/run.py `round_card_test`, `show_stop_test`.
+
+**What the files route serves (0.5.6).** Only what a card's pages read: `.html`, `.md`, images, videos and terminal
+recordings anywhere in the card's folder, and a turn's log straight from `logs/`; never the card's state or data
+files, and nothing under `base-checkout/` (lib/flowhome.py `task_file`). The app holds the same rule
+(`shared/taskfiles.ts`), and the demo data serves by it (`FixtureSource.file`), so a read that works on the demo
+works on a real Flow. Anything else has its own route: the walkthrough is read through
+`GET /api/tasks/<t>/walkthrough` (`DataSource.walkthrough`), and a read that fails is said on the card ("Couldn't read
+the walkthrough: ..."), in the How it's built tab, which shows whenever the status says a walkthrough is written. An
+image attached under a name with no image suffix is kept under its type's, so the route can serve it
+(lib/flowattach.py `store`). Tests: tests/unit/taskfiles.test.ts (the app's rule against the engine's, and every demo
+file), tests/unit/engine-reads.test.ts (the app's reads through its service client against a real engine,
+tests/helpers/real-engine.ts), tests/e2e/how-built-review.spec.mts.
 
 ## 4. Preview and the live browser
 
@@ -3031,12 +3057,11 @@ The person can always ask for evidence that a behaviour works.
     come from (lib/flowshowplan.py `by_screen`, their first `code` ref), so a docs page is one test, not one per
     sentence.
   - A run where every row is already shown, read or not about the app runs nothing: "Nothing to run".
-  - **A follow-up card runs as the PR's.** A follow-up card for the author's new commits
-    (`review-<branch>-since-<sha>`) shares the PR's worktree, slot and tests: `flow test` run for it works in the PR's
-    review folder (bin/flow cmd_test takes the branch's review task; `flow status` for it reads that card too, since
-    FLOW_APP_TASK names only a branch's own build or review folder), and a test run for it starts as the PR's review's
-    (flowapi `start`: its lock, log and events there, so Stop and status find it). The follow-up card's Stop stops a
-    test run in that folder too (`Api.stop`, SIGINT, then SIGTERM to its group; bin/flow treats SIGTERM as Ctrl+C); the
+  - **A follow-up round runs as the PR's.** A follow-up round's folder for the author's new commits
+    (`review-<branch>-since-<sha>`) is part of the PR's review card, never a card (section 3, One card per change): it
+    shares the PR's worktree, slot and tests, and a request that names it means the PR's review (`Api.card_name`), so
+    a test run asked by its name starts as the PR's review's (its lock, log and events there, where Stop and status
+    find it) and Stop stops it (`Api.stop`, SIGINT, then SIGTERM to its group; bin/flow treats SIGTERM as Ctrl+C); the
     run's exit event (`command exit`, code 130) lands in the PR's review's events.jsonl, and the agent stops with it: a
     stopped wait keeps the agent among the command's children, so main's stop reaches it (bin/flow `wait_live`;
     tests/run.py show_stop_test).

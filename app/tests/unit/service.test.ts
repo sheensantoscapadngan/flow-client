@@ -35,7 +35,7 @@ beforeAll(async () => {
         // flow says "reviewing" after the author pushed; the app reads the full status to place it.
         { name: 'r', kind: 'review', branch: 'feature', worktree: '/w/r', title: 'Fix average', phase: 'reviewing', running: [],
           pr: reviewStatus.pr, progress: { done: 3, total: 15 } },
-        // A follow-up's scoped review folder: listed apart, but its status is the review's own.
+        // An older Flow lists a follow-up round's folder apart and answers its status as the review's own.
         { name: 'r-since-abc', kind: 'review', branch: 'feature', worktree: '/w/r', title: 'Fix average', phase: 'reviewing', running: [] },
         { name: 'x', kind: 'other', branch: 'x', title: 'Not a card' },
         ...(reviewStarted ? [{ name: 'review-31', kind: 'review', worktree: '/w/app-worktrees/review-31', title: 'PR 31' }] : [])
