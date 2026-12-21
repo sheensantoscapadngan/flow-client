@@ -811,7 +811,17 @@ def bundled(root):
 # link to a before names it (`before_pass`) and pairs only with that run, and the pass's status can read `stopped`.
 # Also in 26: the Models page's Testing role; an older Flow has no such role, which Settings then leaves out of what
 # it gives that machine (shared/models.ts wholeModels).
-API_LEVEL = 26
+# 27: what a card owes (`owes`: the reviews not current, the end-to-end pass and why, what a pass can be narrowed
+# to), with the card's record of tests in `test` (`changed_since`, a scenario's `gone`) and the evidence page's closed
+# line (`record.page.gone`); a review card's findings sent only once confirmed (`findings.unchecked` counts the rest,
+# `findings.resolved` what a newer review no longer finds, a finding's `changed`; no `findings.stale`), and its phase
+# no longer `reviewing` for reviews of older code; the last attempt that did not finish (`next.last`, a progress's
+# `chosen` and `resumed`), and an action's `args` (Start over); a status lists as `applied` only the requests it
+# shows; pictures on a finding of your own (a point's `pictures`, the `finding.picture.drop` request); the models
+# each tool offers and a typed model checked with it (POST /api/machine/models/check; a stop's and a failed review's
+# `model`); and the inbox's answers numbered (`rev`). The app reads each where it is there and falls back where it
+# is not, so none of it is held back from an older Flow by level.
+API_LEVEL = 27
 
 
 def version(root):
