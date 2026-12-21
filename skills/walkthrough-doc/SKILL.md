@@ -1038,8 +1038,8 @@ gets an `insert_after` of the Revision section's Disputed blockquote after the u
 ## Refresh
 
 The code changed a little since this part was written, and flow wrote again only the chapters and sections about
-the files that changed. This part sums up the whole change (Platform risk), so it was kept as it was and you
-refresh it. Your prompt names the part, the diff of what changed since it was written, the parts written again
+the files that changed. This part sums up the whole change (Platform risk, Worth raising), so it was kept as it
+was and you refresh it. Your prompt names the part, the diff of what changed since it was written, the parts written again
 for it, and the outline. You do not rewrite the part: you list the few edits that make it true for the code now, in
 the Follow-up edits format above, and flow applies them.
 
@@ -1047,7 +1047,7 @@ Edit only what the diff makes wrong or leaves out:
 
 - A sentence the change makes wrong (a number, a name, a step, a limit): replace its unit.
 - A risk row that the change makes untrue: replace it, or remove it when it no longer holds.
-- A new risk the change brings: insert it where it belongs, within the part's budget.
+- A new risk the change brings, or a new point worth raising: insert it where it belongs, within the part's budget.
 - A part that ends with a JSON block: every edit that changes a row or risk also replaces the block, keeping each
   unchanged item's id.
 

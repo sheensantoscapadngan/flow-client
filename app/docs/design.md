@@ -1943,11 +1943,21 @@ status, tests/autodoc_test.py).
 chapter left with none goes), and the changed files no chapter covers get a chapter of their own, **Also changed**. A
 part is copied word for word, its check included, when none of the files it describes changed since it was written
 (each version keeps that in `basis.json`: a chapter's files, the files a section names, the whole change for the
-overview, risks and Feel); the others are written again. The overview and risks, which sum up the whole change, get a
-light refresh: their writer is given what changed and edits only what that makes wrong (the skill's Refresh section),
-and Codex checks only the passages it changed. A one-file commit costs one chapter and two small edits, not the whole
-page. **Update now** (`flow doc --force`) plans the chapters again and writes every part; a card spanning several
-repositories, or a version written before `basis.json`, is written whole (tests/run.py doc_incremental_test). A stale walkthrough is not a banner (section 30): a quiet mark on the headline's line,
+risks, the points to raise and Feel; `doc_part_files`); the others are written again. The risks and the points to
+raise, which sum up the whole change and which any commit can change, always get a light refresh: their writer is
+given what changed and edits only what that makes wrong (the skill's Refresh section), and Codex checks only the
+passages it changed. A one-file commit costs one chapter and two small edits, not the whole page. **Update now**
+(`flow doc --force`) plans the chapters again and writes every part, each beside the one shown and in its place only
+once written, so a part whose writer fails keeps its words; a card spanning several repositories, or a version
+written before `basis.json`, is written whole (tests/run.py doc_incremental_test).
+
+**A follow-up round follows the same rule** (0.5.6, `parts_reached`, the one place that decides it for both). The
+round looks up, in what each part was written on, which parts describe a file its commits changed. It updates only
+those, the parts one of your points names, the risks and the points to raise, and writes the new chapter for files no
+chapter covers. Only parts whose text changed go to Codex's check: a part the round left alone, or whose update
+changed nothing, keeps the check it passed. Feel rests on the test results, not on files: a round whose end-to-end
+pass has new results writes it again from them, and any other round keeps it word for word. The round keeps
+`basis.json` for its version too, so the next round is a lookup as well (tests/run.py followup_parts_test). A stale walkthrough is not a banner (section 30): a quiet mark on the headline's line,
 "Updating soon" while Flow waits to write it again, "Out of date" when its own try did not finish, with when it was
 written ("Written before the latest test pass (2h ago).") in its tooltip and **Update now** a quiet icon button beside
 it. While it is written, the mark is a muted "Updating…" with a spinner (StaleMark.tsx, shared/autodoc.ts

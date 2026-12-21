@@ -8407,8 +8407,44 @@ DOC_BASIS = "basis.json"
 DOC_CARRY = "carry.json"
 # The chapter for files changed since the walkthrough was written that no chapter covers (DocBuilder.carry).
 ALSO_CHANGED = "Also changed"
-# The parts that sum up the whole change: carried to the next version with a light refresh (the skill's Refresh).
-DOC_LIGHT = ("risk",)
+# The parts that sum up the whole change, which a small commit can change whatever files it touches: the next version
+# always refreshes them (the skill's Refresh; in a follow-up round, its update), and never writes them again whole.
+DOC_LIGHT = ("risk", "raise")
+
+
+def doc_part_files(folder, outline, paths):
+    """The code each part in a version's folder describes: {key: its files, or "*" for the whole change}. A chapter
+    describes its outline files; a reading section, the files of the change (`paths`) it names; the risks, the points
+    to raise and Feel, the whole change. Kept with the version as it is written (basis.json), so which parts a later
+    change reaches is looked up, never judged again."""
+    groups = {g["id"]: g.get("files") or [] for g in walk_outline_groups(outline)} if outline.exists() else {}
+    parts = {}
+    for key in doc_parts(folder):
+        parts[key] = "*" if key in DOC_LIGHT or key == "feel" else sorted(groups[key]) if key in groups else \
+            sorted(set(carry_lib().named_files((Path(folder) / brief_name(key)).read_text())) & set(paths))
+    return parts
+
+
+def doc_rests(folder, outline, paths):
+    """doc_part_files as the version recorded it (basis.json), and worked out the same way for a part it has no
+    record of (a version from before the record, or one a follow-up round made before rounds kept it)."""
+    try:
+        kept = json.loads((Path(folder) / DOC_BASIS).read_text()).get("parts")
+    except (OSError, ValueError, AttributeError):
+        kept = None
+    return dict(doc_part_files(folder, outline, paths), **(kept if isinstance(kept, dict) else {}))
+
+
+def parts_reached(keys, rests, chapters, changed):
+    """What the next version does with the last one's parts (`keys`) when the files in `changed` changed since
+    (the one rule, for a version started from the last one and for a follow-up round): (again, light). `again`: the
+    parts that describe one of those files, by what they were written on (`rests`, doc_part_files) and, for a chapter,
+    its files in the outline now (`chapters`); a part with no record of that counts. `light`: the parts that sum up
+    the whole change (DOC_LIGHT), refreshed whenever anything changed. Feel is neither: it follows the test pass."""
+    changed = set(changed)
+    again = [k for k in keys if k not in DOC_LIGHT and k != "feel"
+             and (not isinstance(rests.get(k), list) or (set(rests[k]) | set(chapters.get(k) or ())) & changed)]
+    return again, [k for k in keys if k in DOC_LIGHT and changed]
 
 
 class DocBuilder:
@@ -8646,16 +8682,12 @@ class DocBuilder:
         add_uncovered_chapter(self.outline, changed & paths, ALSO_CHANGED,
                               "the files changed since the walkthrough was written that no other chapter covers")
         now = {g["id"]: set(g.get("files") or []) for g in walk_outline_groups(self.outline)}
-        light, again = [], []
-        for key in doc_parts(old_dir):
+        # Without the chapters whose files all left the change.
+        keys = [k for k in doc_parts(old_dir) if k in now or k in DOC_SECTION_KEYS]
+        again, light = parts_reached(keys, rests, now, changed)
+        for key in keys:
             part = old_dir / brief_name(key)
-            if key in DOC_LIGHT or key == "feel":
-                if key in DOC_LIGHT and changed:
-                    light.append(key)
-            elif key not in now and key not in DOC_SECTION_KEYS:
-                continue  # a chapter whose files all left the change
-            elif not isinstance(rests.get(key), list) or (set(rests[key]) | now.get(key, set())) & changed:
-                again.append(key)
+            if key in again:
                 continue
             # With its time: a part carried word for word links to tests as it did when it was written (doc_written).
             shutil.copy2(str(part), str(self.dir / part.name))
@@ -8721,18 +8753,11 @@ class DocBuilder:
         return changed
 
     def write_basis(self):
-        """basis.json: what each part now in the folder was written on, for the next version to start from (carry).
-        A chapter describes its outline files; a reading section, the files of the change it names; the risks and
-        Feel, the whole change."""
+        """basis.json: what each part now in the folder was written on (doc_part_files), for the next version to start
+        from (carry) and a follow-up round to look up (prepare_refresh)."""
         if self.code is None or linked(self.t):
             return
-        paths = {f["path"] for f in self.t.manifest()}
-        groups = {g["id"]: g.get("files") or [] for g in walk_outline_groups(self.outline)}
-        parts = {}
-        for key in doc_parts(self.dir):
-            part = self.dir / brief_name(key)
-            parts[key] = "*" if key in DOC_LIGHT or key == "feel" else sorted(groups[key]) if key in groups else \
-                sorted(set(carry_lib().named_files(part.read_text())) & paths)
+        parts = doc_part_files(self.dir, self.outline, {f["path"] for f in self.t.manifest()})
         (self.dir / DOC_BASIS).write_text(json.dumps(dict(self.code, parts=parts), indent=1))
 
     def check_yield(self):
@@ -8976,10 +9001,12 @@ class DocBuilder:
 
     def feel(self):
         """Writes Feel once the test pass has run on this code, from its step timings and the states it met, then cuts
-        and checks it like any part. A new test report on the same code writes it again."""
+        and checks it like any part. A new test report on the same code writes it again, and so does a follow-up
+        round's pass: Feel is the part that rests on the test results, so it is written again when they change
+        (`feel.sig` holds the report it was written from) and kept, word for word, when they do not."""
         t = self.t
         report = t.p("test-report.md")
-        if self.edit_dir or not tested_now(t):
+        if not tested_now(t):
             return
         out, sig_file = self.dir / brief_name("feel"), self.dir / "feel.sig"
         sig = file_hash(report)
@@ -10494,9 +10521,6 @@ def doc_followup_points(path):
     try:
         data = agent_json(path)
     except FlowError:
-        done = new_dir / "check" / (key + ".done")
-        if done.exists():
-            done.unlink()
         return None
     return data if isinstance(data.get("points"), list) else None
 
@@ -10518,13 +10542,19 @@ def prepare_refresh(t, builder, n, rdir, old_outline, old_dir, new_outline, new_
     keys = doc_parts(old_dir)
     for key in keys:
         shutil.copy(str(old_dir / brief_name(key)), str(before / brief_name(key)))
-    if (old_dir / DOC_SKILL_SIGS).exists() and not (new_dir / DOC_SKILL_SIGS).exists():
-        shutil.copy(str(old_dir / DOC_SKILL_SIGS), str(new_dir / DOC_SKILL_SIGS))
+    # With what each part was written under and from (the skill, the test report Feel was written from), so a part
+    # carried over still counts as written.
+    for extra in (DOC_SKILL_SIGS, "feel.sig"):
+        if (old_dir / extra).exists() and not (new_dir / extra).exists():
+            shutil.copy(str(old_dir / extra), str(new_dir / extra))
     if (old_dir / "check").exists() and not (new_dir / "check").exists():
         shutil.copytree(str(old_dir / "check"), str(new_dir / "check"))
-    touched = round_files(rdir)
-    affected = DOC_SECTION_KEYS | {g["id"] for g in walk_outline_groups(new_outline)
-                                   if touched & set(g.get("files") or [])}
+    # The parts the round's changes reach, looked up in what each was written on (parts_reached): the ones that
+    # describe a file the round changed, and the risks and the points to raise, which any commit can change.
+    again, light = parts_reached(keys, doc_rests(old_dir, old_outline, {f["path"] for f in t.manifest()}),
+                                 {g["id"]: g.get("files") or [] for g in walk_outline_groups(new_outline)},
+                                 round_files(rdir))
+    affected = set(again) | set(light)
     diff = (rdir / "changes.diff").read_text() if (rdir / "changes.diff").exists() else ""
     added = add_uncovered_chapter(new_outline, re.findall(r"^\+\+\+ b/(.+)$", diff, re.M),
                                   "New in follow-up round %d" % n, "all of the round's changes to these files")
@@ -10550,9 +10580,9 @@ def prepare_refresh(t, builder, n, rdir, old_outline, old_dir, new_outline, new_
 
 
 def plan_updates(plan, assessment):
-    """The update jobs for the final verdicts: a part gets one only when this round changed its chapter's files or one
-    of your points names it (the sections, which cover the whole change, always do), so chapters the
-    round did not touch are carried over untouched."""
+    """The update jobs for the final verdicts: a part gets one only when the round changed code it describes, or one
+    of your points names it (the risks and the points to raise always do: prepare_refresh), so the parts the round did
+    not reach are carried over word for word, with the check they passed."""
     named = {k for v in (doc_followup_points(assessment) or {}).get("points", []) for k in v.get("parts") or []}
     plan["todo"] = [k for k in plan["keys"] if k in plan["affected"] | named
                     and not (plan["new_dir"] / brief_name(k)).exists()]
@@ -10561,14 +10591,16 @@ def plan_updates(plan, assessment):
 
 def finish_refresh(t, builder, plan):
     """Applies every updated part's edits and starts Codex on what the round changed: each edited passage, and in the
-    rest of an updated part the claims about code this round touched. A part the round left alone keeps the check it
-    already passed."""
+    rest of an updated part the claims about code this round touched. A part whose text the round left as it was, one
+    it never updated or one whose update changed nothing, keeps the check it already passed (`check/<key>.done` holds
+    the hash of the text checked). What each part now describes is kept for the next round to look up (basis.json)."""
     rdir, new_dir, edits = plan["rdir"], plan["new_dir"], plan["rdir"] / "edits"
     for key in plan["keys"]:
         part = new_dir / brief_name(key)
         if part.exists():
             continue
-        shutil.copy(str(rdir / "before" / brief_name(key)), str(part))
+        earlier = rdir / "before" / brief_name(key)
+        shutil.copy(str(earlier), str(part))
         if key not in plan["todo"]:
             continue
         failed = apply_part_edits(part, edits / (key + ".md"), edits / (key + ".applied.json"))
@@ -10576,13 +10608,24 @@ def finish_refresh(t, builder, plan):
             print("note: %d edit%s to %s did not match its text and %s left out; see %s"
                   % (len(failed), "" if len(failed) == 1 else "s", key, "was" if len(failed) == 1 else "were",
                      edits / (key + ".applied.json")))
+        if part.read_text().rstrip() == earlier.read_text().rstrip():
+            # Nothing in it changed: it stays byte for byte the text that was checked.
+            shutil.copy(str(earlier), str(part))
+            continue
         log = json.loads((edits / (key + ".applied.json")).read_text()) if (edits / (key + ".applied.json")).exists() else {}
         changed = edits / (key + ".changed.md")
         changed.write_text("\n\n---\n\n".join(c["text"] for c in log.get("changes", []) if c.get("op") != "remove")
-                           or "(no passages changed)")
+                           or "(passages removed only)")
         builder.check_scope[key] = {"changed": changed, "diff": rdir / "changes.diff"}
     builder.dir, builder.outline, builder.edit_dir = new_dir, plan["new_outline"], edits
-    builder.thread = threading.Thread(target=builder.check, daemon=True)
+    builder.code = test_code(t)
+
+    def check():
+        try:
+            builder.check()
+        finally:
+            builder.write_basis()
+    builder.thread = threading.Thread(target=check, daemon=True)
     builder.thread.start()
 
 
