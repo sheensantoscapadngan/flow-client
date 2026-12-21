@@ -249,7 +249,9 @@ def decision_context(q, options):
 
 
 # A reference to a line of code: `path:line` or `path:start-end`, the path with a folder or an extension in it.
-CODE_REF = re.compile(r"^(?:[\w.-]+:)?[\w.@\[\]$/-]*[/.][\w.@\[\]$/-]*:\d+(?:-\d+)?$")
+# The path is read once however long it is: that it has a folder or an extension is looked for ahead, not by trying
+# each `/` and `.` in it as the one that counts.
+CODE_REF = re.compile(r"^(?:[\w.-]+:)?(?=[^:]*[/.])[\w.@\[\]$/-]+:\d+(?:-\d+)?$")
 
 
 def code_refs(item):
@@ -590,11 +592,13 @@ def scenario_lines(task_dir):
     except OSError:
         return {}
     out = {}
-    for m in re.finditer(r"^\s*[-*]\s*\*\*(T\d+)\b(.*)$", text, re.M):
+    # A line's own indent, never the empty lines before it: those would be read again from each of them.
+    for m in re.finditer(r"^[ \t]*[-*][ \t]*\*\*(T\d+)\b(.*)$", text, re.M):
         proves = re.search(r"\bProves:\s*([A-Z]\d+(?:\s*,\s*[A-Z]\d+)*)", m.group(2))
-        expected = re.search(r"\bExpected:\s*(.*?)\s*(?:\bProves:.*)?$", m.group(2))
+        expected = re.search(r"\bExpected:(.*)$", m.group(2))
         out.setdefault(m.group(1), {"proves": re.findall(r"[A-Z]\d+", proves.group(1)) if proves else [],
-                                    "expected": (expected.group(1) or None) if expected else None})
+                                    "expected": (re.split(r"\bProves:", expected.group(1), 1)[0].strip() or None)
+                                    if expected else None})
     return out
 
 
@@ -682,7 +686,9 @@ def stem(word):
 def fact_stems(text, pairs=False):
     """The word stems of a sentence (with `pairs`, also each pair of neighbouring ones: "only space"), without code,
     paths and words that name no fact."""
-    text = re.sub(r"`[^`]*`|\S*/\S*", " ", text or "")
+    # Word by word, so a long text with no path in it is read once (`\S*/\S*` looks for the slash again from every
+    # character of it).
+    text = " ".join(w for w in re.sub(r"`[^`]*`", " ", text or "").split() if "/" not in w)
     stems = [stem(w) for w in terms(text) if w not in MATCH_STOP]
     return set(stems) | ({"%s %s" % pair for pair in zip(stems, stems[1:])} if pairs else set())
 
@@ -1076,16 +1082,17 @@ def scenario_behaviour(sc, name, behaviours):
 # A GitHub review comment's id in a decision's words ("… Answers review comment r1234567890."), as a discussion wrote it
 # from the comment's link before it was told to name a comment by who left it and where (bin/flow address_who). The
 # id means nothing to the person (the nothing-raw rule): the sentence that only names it goes, and a bare id with it.
-COMMENT_ID_SENTENCE = re.compile(r"\s*\b(?:Answers|Addresses|For|Re:?) (?:a |the )?(?:review )?comment r\d{6,}\b\.?",
-                                 re.I)
-COMMENT_ID = re.compile(r"\s*\(?\b(?:review )?(?:comment )?r\d{6,}\b\)?")
+# The spaces before either are taken from where they start (`(?<!\s)`), so a long run of them is read once.
+COMMENT_ID_SENTENCE = re.compile(
+    r"(?<!\s)\s*\b(?:Answers|Addresses|For|Re:?) (?:a |the )?(?:review )?comment r\d{6,}\b\.?", re.I)
+COMMENT_ID = re.compile(r"(?<!\s)\s*\(?\b(?:review )?(?:comment )?r\d{6,}\b\)?")
 
 
 def without_comment_ids(text):
     """`text` without a review comment's GitHub id (COMMENT_ID_SENTENCE); anything else as it was."""
     if not isinstance(text, str) or not re.search(r"\br\d{6,}\b", text):
         return text
-    return re.sub(r"\s+([.,;:])", r"\1", COMMENT_ID.sub("", COMMENT_ID_SENTENCE.sub("", text))).strip()
+    return re.sub(r"(?<!\s)\s+([.,;:])", r"\1", COMMENT_ID.sub("", COMMENT_ID_SENTENCE.sub("", text))).strip()
 
 
 def plain_decision(d):
@@ -1877,8 +1884,10 @@ STAKES = ("Could take down the platform", "Reaches outside the feature", "Breaks
 
 def plain_md(text):
     """Markdown as plain text, as the app's plain() reads a title: no code marks, emphasis, links or tags."""
-    s = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", str(text or ""))
-    s = re.sub(r"<[^>]+>", "", s)
+    # A link's words and address, and a tag, hold no opening mark of their own kind: text with many marks that never
+    # close is then read once, not again from each mark to its end.
+    s = re.sub(r"\[([^\[\]]*)\]\([^()]*\)", r"\1", str(text or ""))
+    s = re.sub(r"<[^<>]+>", "", s)
     return " ".join(re.sub(r"[`*_]+", "", s).split())
 
 
@@ -1893,7 +1902,7 @@ def raise_claim(point):
     claim = re.sub(r"[:.]$", "", plain_md(bold.group(1)))
     if claim.lower() not in [s.lower() for s in STAKES]:
         return claim
-    rest = re.sub(r"\s*`[^`\s]+:\d+(?:-\d+)?`\.?\s*$", "", body[bold.end():].split("\n")[0])
+    rest = re.sub(r"`[^`\s]+:\d+(?:-\d+)?`\.?$", "", body[bold.end():].split("\n")[0].rstrip()).rstrip()
     rest = re.sub(r"(?:^|\s)\**Ask:[\s\S]*$", "", rest.lstrip(":.\u2014- \t"))
     lead = re.split(r"(?<=\.)\s", plain_md(rest))[0].rstrip(".").strip()
     return "%s: %s" % (claim, lead) if lead else claim

@@ -202,9 +202,11 @@ def patterns_test():
 # ------------------------------------------------------------------------------------------- every reader
 
 # The modules that read text from outside: recordings and terminal bytes, the tester's progress and report, agents'
-# output and their logs, what gh prints, a saved request, an agent's answer.
+# output and their logs, what gh prints, a saved request, an agent's answer, the code a browser test ran, the words an
+# agent wrote for a page, the logs a support export reads, and the plan, walkthrough and report a record is built from.
 MODULES = ("flowcast", "flowscenarios", "flowactivity", "flowfailure", "flowgithub", "flowprogress", "flowhttp",
-           "flowinbox", "flowmeaning", "flowexplain", "flowdraft", "flowpty")
+           "flowinbox", "flowmeaning", "flowexplain", "flowdraft", "flowpty", "flowreplay", "flowwriting",
+           "flowsupport", "flowrecord", "flowpage")
 
 
 def as_file(text, name="text.md"):
@@ -242,7 +244,254 @@ def transcript(m, s):
     return m.turns(d, "chat-1")
 
 
+def js_tokens(m, s):
+    """The tokens of `s` as the replay's own reader gives them, else one token a character (most hostile text is not
+    the small JavaScript it takes), so what reads tokens is run on both."""
+    try:
+        return m.tokens(s)
+    except m._Bad:
+        return [("id", c) if c.isalnum() else ("str", c) if c.isspace() else ("p", c) for c in s[:LONG]]
+
+
+def js_reader(m, s):
+    toks = js_tokens(m, s)
+    out = []
+    for run in (lambda r: r.value(), lambda r: r.args(), m._statement):
+        for lead in ([], [("id", "await"), ("id", "page"), ("p", ".")], [("p", "(")]):
+            try:
+                out.append(run(m._Reader(lead + toks)))
+            except (m._Bad, m.Unreplayable):
+                pass
+    return out
+
+
+def capture(m, s):
+    """A test pass's stream as bin/flow hands it to the recording: a browser call and a command, each with its result."""
+    c = m.Capture(TMP / "capture.jsonl", "pass-1", TMP, {"login": "an-invented-word"})
+    use = lambda i, name, inp: {"type": "assistant", "message": {"content": [  # noqa: E731
+        {"type": "tool_use", "id": i, "name": name, "input": inp}]}}
+    result = lambda i, text: {"type": "user", "message": {"content": [  # noqa: E731
+        {"type": "tool_result", "tool_use_id": i, "content": [{"type": "text", "text": text}]}]}}
+    c.line(s)
+    for i, (name, inp, text) in enumerate((
+            ("mcp__playwright__browser_click", {"element": s, "ref": s}, "### Ran Playwright code\n%s\n### Page\n- Page URL: %s" % (s, s)),
+            ("mcp__playwright__browser_type", {"element": "Password " + s, "text": s}, "### Result\n" + s),
+            ("mcp__playwright__browser_fill_form", {"fields": [{"name": s, "value": s}]}, s),
+            ("mcp__playwright__browser_stop_video", {}, "### Result\n[video](%s.webm)" % s),
+            ("mcp__playwright__browser_video_chapter", {"title": s}, "### Result\nok"),
+            ("mcp__flow__scenario_started", {"id": "T1", "name": s}, "ok"),
+            ("Bash", {"command": "cp a.webm T1.webm " + s}, s))):
+        c.event(use(str(i), name, inp))
+        c.line(json.dumps(result(str(i), text)))
+    return c.mask(s), m.read_capture(TMP / "capture.jsonl", "pass-1")
+
+
+def captured(s):
+    """What a capture holds of a pass that recorded one test: its records, the hostile text wherever words go."""
+    act = {"do": "fill", "target": [{"name": s, "text": s, "selector": s}], "text": s}
+    return [{"k": "start"}, {"k": "copy", "videos": {s[:200]: "T1"}},
+            {"k": "browser", "tool": "browser_navigate", "error": False, "url": s, "actions": [act]},
+            {"k": "flow", "tool": "scenario_started", "id": "T1", "name": s},
+            {"k": "browser", "tool": "browser_start_video", "error": False},
+            {"k": "browser", "tool": "browser_video_chapter", "error": False, "chapter": "T1 " + s},
+            {"k": "flow", "tool": "step_started", "id": "T1", "name": s},
+            {"k": "browser", "tool": "browser_click", "error": False, "actions": [act, {"do": "click", "target": [{"selector": s}]}]},
+            {"k": "browser", "tool": "browser_evaluate", "error": False, "why": s, "detail": s},
+            {"k": "browser", "tool": "browser_stop_video", "error": False, "videos": [s[:200]]},
+            {"k": "flow", "tool": "scenario_result", "id": "T1"}]
+
+
+def test_report(s):
+    return {"scenarios": [{"id": "T1", "name": s, "steps": [{"name": s}], "needs": [s], "setup": [
+        {"method": "POST", "url": "/api/" + s, "body": {"name": s}, "save": {"team_id": s}, "what": s}]}],
+        "logins": [{"password": s}], "values": [{"label": s, "value": s, "fresh": True}]}
+
+
+def scrubber(m, s):
+    return m.Scrubber(home="/Users/tester", names={"acme-shop": "repo-1", s[:60]: "card-1"}, secrets=[s[:30]],
+                      keep=[s[:40]])
+
+
+def support_card(s):
+    """A card's folder as a support export reads it: its events and the output of a command the app started."""
+    d = TMP / "support-card"
+    (d / "logs").mkdir(parents=True, exist_ok=True)
+    at = "2026-01-01T00:00:00"
+    (d / "events.jsonl").write_text("\n".join([json.dumps(e) for e in (
+        {"at": at, "type": "command", "command": "run", "status": "start"},
+        {"at": at, "type": "command", "command": "run", "status": "exit", "code": 1, "error": s},
+        {"at": at, "type": "stage", "stage": s, "status": s},
+        {"at": at, "type": "background", "what": s, "command": s, "status": "exit", "error": s},
+        {"at": s, "type": s, "command": s})] + [s]) + "\n", errors="replace")
+    (d / "logs" / "app-run-20260101-000000.log").write_text("Traceback (most recent call last):\n" + s, errors="replace")
+    return d
+
+
+def app_logs(m, s):
+    d = TMP / "app-logs"
+    d.mkdir(exist_ok=True)
+    (d / "main.log").write_text("2026-01-01T00:00:00.000Z [error] %s\n%s\n2026-01-01T00:00:01.000Z [setup] machine %s"
+                                % (s, s, s), errors="replace")
+    return m.app_entries(d, 0)
+
+
+def record_card(s):
+    """A card's folder as the record reads it: the plan, a conversation, the parts an agent wrote."""
+    d = TMP / "record-card"
+    (d / "conversations").mkdir(parents=True, exist_ok=True)
+    (d / "threads").mkdir(exist_ok=True)
+    (d / "plan.md").write_text("- **T1: %s** How: %s Expected: %s Proves: A1, A2\n%s\n```json\n%s\n```\n" % (s, s, s, s, s),
+                               errors="replace")
+    for name in ("plan-1", "discuss-1"):
+        (d / "conversations" / (name + ".jsonl")).write_text(
+            json.dumps({"event": "turn_start", "at": "2026-01-01T00:00:00", "text": "Q1: yes " + s}) + "\n" + s + "\n",
+            errors="replace")
+    return d
+
+
+def rows(s):
+    """A record's behaviours as flowrecord builds them before it links them: a criterion and what shows it."""
+    return [{"id": "A1", "origin": "intended", "kind": "criterion", "statement": s, "_scenarios": ["T1", "T2"], "_short": ""},
+            {"id": "A2", "origin": "intended", "kind": "criterion", "statement": "The list shows 3 orders. " + s,
+             "_scenarios": ["T1"], "_short": s},
+            {"id": "B1", "origin": "built", "kind": "screens", "statement": s, "where": s, "anchor": s, "criteria": [],
+             "_scenarios": ["T9"]},
+            {"id": "B2", "origin": "built", "kind": "existing_users", "situation": s, "statement": s, "before": s,
+             "after": s + ".", "criteria": ["B1"]},
+            {"id": "B3", "origin": "built", "kind": "copy", "statement": "/orders/42 " + s, "_section": "feel"}]
+
+
+def decisions(m, s):
+    status = {"decisions": [{"subject": "plan:Q1", "source": "plan", "question": s, "answer": s, "reason": s,
+                             "at": "2026-01-01T00:00:00"},
+                            {"subject": "discuss:1", "source": "discuss", "question": s, "answer": s, "at": s}],
+              "discuss": {"points": [{"id": 1, "finding": s[:80], "thread": True, "decided": s}]}}
+    walk = {"generated": s, "sections": [{"id": "flows", "raw": "```json\n%s\n```" % json.dumps(
+        {"decisions": [{"id": "D1", "choice": s, "instead_of": s, "why": s, "about": ["A1"], "code": [s]}]})}]}
+    return m.build_decisions(record_card(s), status, walk, rows(s), {})
+
+
+def store(m, s):
+    """The repository's store of records: a card kept, read back, and taken out, by a name and a path that are text."""
+    d = TMP / "store"
+    card = {"card": "card-1", "kind": "build", "repo": "acme/shop", "title": s, "branch": s, "record": {
+        "evidence": [{"id": "E1", "media": {"video": s, "shot": s}}]}}
+    out = [m.save_card(d, record_card(s), card), m.stored_card(d, "card-1"), m.stored_card(d, s),
+           m.media_file([d], "card-1", s), m.media_file([d], s, s), m.forget_card(d, s), m.forget_card(d, "card-1")]
+    try:
+        m.save_card(d, record_card(s), dict(card, card=s))
+    except m.RecordError:
+        pass
+    return out
+
+
+def record_decision(m, s):
+    out = []
+    for body in ({"question": s, "chosen": s, "why": s, "options": [s], "about": [s], "supersedes": s[:100],
+                  "from": {"conversation": "discuss-1", "turn": 1}, "expect": [{"what": s, "via": s}]},
+                 {"question": "Keep the old export?", "chosen": "Yes", "from": {"conversation": s, "turn": 1, "quote": s}},
+                 {"question": "Keep the old export?", "chosen": "Yes", "subject": s}):
+        try:
+            out.append(m.add_decision(record_card(s), body))
+        except m.RecordError:
+            pass
+    return out
+
+
 READERS = {
+    "flowreplay.tokens": lambda m, s: m.tokens(s),
+    "flowreplay._Reader": js_reader,
+    "flowreplay._statement": js_reader,
+    "flowreplay._css": lambda m, s: m._css(s),
+    "flowreplay.parse_code": lambda m, s: [m.parse_code(code) for code in (s, "await page.goto('%s');" % s[:LONG].replace("'", ""))],
+    "flowreplay._why_of": lambda m, s: (m._why_of(None, s), m._why_of(js_tokens(m, s))),
+    "flowreplay._arrow_params": lambda m, s: m._arrow_params(js_tokens(m, s)),
+    "flowreplay.sections": lambda m, s: m.sections("### Ran Playwright code\n" + s),
+    "flowreplay.Capture": capture,
+    "flowreplay._password_fill": lambda m, s: m._password_fill({"do": "fill", "target": [{"name": s, "text": s}], "text": s}),
+    "flowreplay.segment": lambda m, s: m.segment(captured(s)),
+    "flowreplay.build": lambda m, s: m.build(captured(s), test_report(s), {"login": s}, slot={"url": s, "api": "http://" + s}),
+    "flowreplay.clean_setup": lambda m, s: m.clean_setup(test_report(s)["scenarios"][0]["setup"]),
+    "flowreplay._valid_matcher": lambda m, s: m._valid_matcher({"regex": s, "flags": s}),
+    "flowreplay.valid_action": lambda m, s: [m.valid_action(a) for a in (
+        {"do": "fill", "target": [{"selector": s}], "text": s}, {"do": "goto", "url": s}, {"do": s},
+        {"do": "press", "key": s}, {"do": "expect", "target": [{"text": {"regex": s, "flags": s}}], "text": s})],
+    "flowreplay.validate": lambda m, s: [m.validate(d) for d in (
+        {"replay": m.VERSION, "id": "T1", "name": s, "recorded": s, "replayable": False, "why": s, "detail": s},
+        {"replay": m.VERSION, "id": s, "name": s, "recorded": s, "replayable": True, "start": s, "lead_in": [],
+         "steps": [{"name": s, "actions": [{"do": "goto", "url": s}]}], "app": s, "api": s})],
+    "flowwriting.says_plainly": lambda m, s: m.says_plainly(s),
+    "flowwriting.section": lambda m, s: (m.section(s, "Words to leave out"), m.section("## Words to leave out\n" + s, "Words to leave out")),
+    "flowwriting.vague_words": lambda m, s: m.vague_words("## Words to leave out\n- `x` \u2192 y\n" + s),
+    "flowwriting.words": lambda m, s: m.words(s),
+    "flowwriting.sentences": lambda m, s: m.sentences(s),
+    "flowwriting.check_sentence": lambda m, s: [m.check_sentence(s, 30, plain, m.vague_words(), frozenset(["T1"]))
+                                                for plain in (False, True)],
+    "flowwriting.needs_context": lambda m, s: m.needs_context(s),
+    "flowwriting.prose_units": lambda m, s: m.prose_units(s),
+    "flowwriting.lint_behaviours": lambda m, s: m.lint_behaviours([s, "Empty name: " + s]),
+    "flowwriting.names_only_who": lambda m, s: m.names_only_who(s),
+    "flowwriting.lint_titles": lambda m, s: m.lint_titles({"rules": [{"statement": s}], "existing_users": [
+        {"id": "X1", "situation": s, "statement": s, "before": s, "after": s}]}),
+    "flowwriting.lint_units": lambda m, s: [m.lint_units([(s, 30)], plain=plain) for plain in (False, True)],
+    "flowwriting.lint_markdown": lambda m, s: (m.lint_markdown(s), m.lint_markdown("%s\n```json\n%s\n```\n" % (
+        s, json.dumps({"statement": s, "summary": s, "existing_users": [{"situation": s, "before": s}]})))),
+    "flowsupport.Scrubber": lambda m, s: (scrubber(m, s)(s), scrubber(m, s).data({s: [s]})),
+    "flowsupport.repo_key": lambda m, s: m.repo_key(s),
+    "flowsupport._flow_frame": lambda m, s: m._flow_frame(s),
+    "flowsupport._stdlib_frame": lambda m, s: m._stdlib_frame(s),
+    "flowsupport.flow_lines": lambda m, s: [m.flow_lines(text, scrubber(m, ""), service) for service in (False, True)
+                                            for text in (s, "Traceback (most recent call last):\n" + s, "flow: " + s)],
+    "flowsupport.stage_name": lambda m, s: (m.stage_name(s), m.stage_name("review-lane-" + s)),
+    "flowsupport.word": lambda m, s: m.word(s),
+    "flowsupport.version_word": lambda m, s: m.version_word(s),
+    "flowsupport.stamp": lambda m, s: m.stamp(s),
+    "flowsupport.run_lines": lambda m, s: m.run_lines("card-1", support_card(s), 0, scrubber(m, "")),
+    "flowsupport.app_entries": app_logs,
+    "flowsupport.app_log": lambda m, s: m.app_log([("2026-01-01T00:00:00.000Z", "error", ["failed: " + s] + s.splitlines()),
+                                                   ("2026-01-01T00:00:01.000Z", "error", ["x", "    at " + s])], scrubber(m, "")),
+    "flowsupport.setup_results": lambda m, s: m.setup_results([
+        ("2026-01-01T00:00:00.000Z", "setup", [line]) for line in (s, "machine %s tools failed: %s" % (s, s), "tools failed: " + s)],
+        {}, scrubber(m, "")),
+    "flowsupport.tool_versions": lambda m, s: m.tool_versions(lambda argv: subprocess.CompletedProcess(argv, 0, s, s)),
+    "flowrecord.last_block": lambda m, s: (m.last_block(as_file(s)), m.last_block(as_file("```json\n%s\n```\n" % s))),
+    "flowrecord.code_refs": lambda m, s: m.code_refs({"ref": s, "refs": [s], "evidence": {"refs": [s, "cart.js:12"]}}),
+    "flowrecord.quote_turn": lambda m, s: (m.quote_turn(record_card(s), "discuss-1", 1), m.quote_turn(record_card(s), s, 1)),
+    "flowrecord.normal_from": record_decision,
+    "flowrecord.add_decision": record_decision,
+    "flowrecord.own_answer": lambda m, s: (m.own_answer({"quote": s}, "Q1"), m.own_answer({"quote": "Q1: yes %s Q2: no %s" % (s, s)}, "Q2")),
+    "flowrecord.scenario_lines": lambda m, s: m.scenario_lines(record_card(s)),
+    "flowrecord.section_block": lambda m, s: [m.section_block({"raw": raw}) for raw in (s, "```json\n%s\n```" % s, s + "```json\n{}\n```")],
+    "flowrecord.flow_headings": lambda m, s: (m.flow_headings({"raw": s}), m.flow_headings({"md": "### 1. " + s})),
+    "flowrecord.stem": lambda m, s: m.stem(s),
+    "flowrecord.fact_stems": lambda m, s: m.fact_stems(s, pairs=True),
+    "flowrecord.says_unchanged": lambda m, s: (m.says_unchanged(s, s + "!"), m.says_unchanged(s, "Same " + s)),
+    "flowrecord.attach_facets": lambda m, s: m.attach_facets(rows(s), {"A1": ["T1"], "A2": ["T9"]}),
+    "flowrecord.short_names": lambda m, s: m.short_names(rows(s), {"T1": s, "T2": "Empty name, " + s}),
+    "flowrecord.decision_kind": lambda m, s: [m.decision_kind({"source": source, "subject": "plan:Q1", "question": s,
+                                                               "chosen": s, "why": s, "kind": s}, {"Q1": {"kind": s}})
+                                              for source in ("plan", "recorded", "walkthrough", "discuss")],
+    "flowrecord.shot_links": lambda m, s: m.shot_links({"shots": [{"shot": s}, {"shot": "shots/T1-" + s}, s]}),
+    "flowrecord.project_check": lambda m, s: m.project_check({"via": "command", "name": s, "did": s}),
+    "flowrecord.without_comment_ids": lambda m, s: (m.without_comment_ids(s), m.without_comment_ids("r1234567 " + s)),
+    "flowrecord.build_decisions": decisions,
+    "flowrecord.decision_ref": lambda m, s: (m.decision_ref(s, "card-1"), m.decision_ref("card-1/plan:Q1/" + s, "card-1")),
+    "flowrecord.plain_md": lambda m, s: m.plain_md(s),
+    "flowrecord.raise_claim": lambda m, s: (m.raise_claim(s), m.raise_claim("- **%s** %s" % (s, s))),
+    "flowrecord.raise_title": lambda m, s: (m.raise_title(s), m.raise_title("- **Changes what people rely on:** " + s)),
+    "flowrecord.walk_choices": lambda m, s: [m.walk_choices({"sections": [
+        {"id": "risk", "md": s, "raw": raw}, {"id": "raise", "md": s, "raw": s, "data": {"points": [s]}}]})
+        for raw in (s, "```json\n%s\n```" % json.dumps({"decide": [{"id": s, "risk": s, "since": s, "level": s}]}))],
+    "flowrecord.stored_card": store,
+    "flowrecord.save_card": store,
+    "flowrecord.forget_card": store,
+    "flowrecord.media_file": store,
+    "flowrecord.terms": lambda m, s: m.terms(s),
+    "flowrecord.term_in": lambda m, s: m.term_in(s[:200], s),
+    "flowrecord.content_words": lambda m, s: m.content_words(s),
+    "flowpage.raw": lambda m, s: m.raw(s),
+    "flowpage.said": lambda m, s: m.said(s, "(T1) " + s),
+    "flowpage.place_of": lambda m, s: m.place_of([s, "cart.js:12"]),
     "flowcast.plain": lambda m, s: m.plain(as_cast(s)),
     "flowcast.read": cast_file,
     "flowcast.told": lambda m, s: (m.write(TMP / "t.cast", {"version": 2}, [[0.0, s]]), m.told(TMP / "t.cast"))[1],
@@ -355,6 +604,9 @@ EXEMPT = {
     "flowpty.Terminal.end": "the app's terminal: it waits for the shell to go, at most a set time",
     "flowpty.Terminal.run": "the app's terminal: its loop ends with the shell or the app",
     "flowpty.parse": NO_TEXT + "it reads its own command line",
+    "flowrecord._next_id": NO_TEXT + "it counts ids Flow gave, in the card's own record file",
+    "flowrecord.related": NO_TEXT + "it follows links between records Flow keeps, each one once",
+    "flowpage.Builder.broken_rows": NO_TEXT + "its loop joins failures by keys Flow gave, each step nearer the root",
 }
 
 

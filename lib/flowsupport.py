@@ -699,7 +699,8 @@ def tool_versions(run=None):
         except (OSError, subprocess.SubprocessError):
             out[name] = None
             continue
-        m = re.search(r"\d+\.\d+(?:\.\d+)*", (r.stdout or r.stderr or "").strip().split("\n")[0])
+        # The start of its first line: a tool prints what it likes, and a version is never far in.
+        m = re.search(r"\d+\.\d+(?:\.\d+)*", (r.stdout or r.stderr or "").strip().split("\n")[0][:200])
         out[name] = m.group(0) if r.returncode == 0 and m else None
     return out
 

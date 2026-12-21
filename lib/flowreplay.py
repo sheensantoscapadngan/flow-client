@@ -591,7 +591,8 @@ BROWSER_TOOL = re.compile(r"^mcp__(.+?)__(browser_[a-z_]+)$")
 FLOW_TOOL = re.compile(r"^mcp__flow__(scenario_started|scenario_result|step_started)$")
 # What Flow's watchdog (lib/flowmcpwatch.py) answers when it restarted the browser: a new browser, signed out.
 RESTARTED = re.compile(r"^The browser (?:did not answer|stopped|was restarted)")
-WEBM = re.compile(r"""[^\s'"`;|&<>]+\.webm""")
+# What ends a file's name in a command: a space, a quote, what joins or redirects commands.
+NAME_END = re.compile(r"""[\s'"`;|&<>]+""")
 COPIED_AS = re.compile(r"(?:^|/)(?:test|before)-videos/([THXB]\d+)\.webm$")
 
 
@@ -735,7 +736,8 @@ class Capture:
                         self._result(call[0], call[1], text, err)
 
     def _copy(self, command):
-        files = WEBM.findall(command)
+        # Each word of the command once, up to its last `.webm`: a command is as long as the tester made it.
+        files = [w[:w.rfind(".webm") + 5] for w in NAME_END.split(command) if w.rfind(".webm") > 0]
         dest = [f for f in files if COPIED_AS.search(f)]
         if len(dest) == 1:
             sid = COPIED_AS.search(dest[0]).group(1)

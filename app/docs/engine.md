@@ -287,7 +287,10 @@ keep any of it from hanging Flow, each with a test that fails when the layer is 
    never closed and nothing at all, at 20,000 characters and at a recording's full length, under a hard limit of 3 s
    a call; and every pattern written out in a `re.` call in the engine is searched and substituted over the same
    texts at 2,000 characters. A function in one of the test's `MODULES` that uses a pattern or a `while` must be in
-   `READERS` or in `EXEMPT` with why it reads no outside text, or the test fails. Not covered: `bin/flow`'s own
+   `READERS` or in `EXEMPT` with why it reads no outside text, or the test fails. The modules are the ones that
+   read a recording, the tester's progress and report, agents' output and logs, what `gh` prints, a saved request,
+   the code a browser test ran (`flowreplay`), what an agent wrote for a page (`flowwriting`, `flowrecord`,
+   `flowpage`) and the logs a support export reads (`flowsupport`). Not covered: `bin/flow`'s own
    functions (only their patterns), patterns built at run time, and a pattern that is merely quadratic on a long
    run, which is bounded by what its reader hands it (`lib/flowactivity.py` `SAY_READ`, `ARG_READ`).
 3. **A command that spins anyway is bounded and seen.** `flow home` starts every background command in one place,
