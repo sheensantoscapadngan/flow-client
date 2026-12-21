@@ -6,9 +6,13 @@ The git side of `flow update-base` and of what a card's status says about its ba
   from `git merge-tree --write-tree` against the fetched base. Cheap, and it never touches the worktree or the index.
 - `fetch(worktree, base_ref)`: the base branch from its remote, one branch. The service runs it on the PR lookup's
   quiet cadence (FETCH_MAX_AGE), once per repository; `flow status --json` never goes online.
-- `merge` / `rebase` / `abort` / `undo` / `push`: the steps `flow update-base` takes in each repository. A merge is the
-  default, so the person's PR history and its review threads stay as they are; a rebase only when the repository's
-  settings say so (`"update_base": "rebase"`) or the card's command asks for it.
+- `merge` / `rebase` / `carry_on` / `undo` / `push`: the steps `flow update-base` takes in each repository. A merge is
+  the default, so the person's PR history and its review threads stay as they are; a rebase only when the repository's
+  settings say so (`"update_base": "rebase"`) or the card's command asks for it. `in_progress` is a merge or rebase
+  already open in the worktree (one the person began by hand), which the update carries on from.
+- `stop` / `take` / `drop`: how an update that did not finish ends, in one place. `stop` keeps what it had done as a
+  commit of its own (under KEPT_REF, on no branch) and puts the branch back; `take` puts that commit on the branch when
+  the person accepts it; `drop` forgets it. Nothing an update resolved is thrown away unseen.
 - `view(...)`: the card's `base` in status: each repository's state, and the update in progress or waiting.
 
 Nothing here runs an agent or decides what the change means: bin/flow does that (the conflicts' resolution, the
@@ -28,6 +32,10 @@ FETCH_MAX_AGE = 300
 STATE_KEY = "update_base"
 # An update that waits for the person: conflicts Flow resolved, or a merge check that found something, before a push.
 WAITING = ("waiting", "push_failed")
+# An update that stopped with what it had done kept (stop): the person uses it or discards it.
+KEPT = "kept"
+# Where a stopped update's work is kept, per branch: a commit on no branch, so the branch itself is as it was.
+KEPT_REF = "refs/flow/update/%s"
 # How much of a resolved file's diff the status carries for Details.
 DIFF_MAX = 6000
 MARKER = re.compile(r"^(<{7} |>{7} |={7}$|\|{7} )", re.M)
@@ -232,14 +240,128 @@ def merging(worktree):
     return (git_path(worktree, "MERGE_HEAD") or Path("/nonexistent")).exists()
 
 
+def in_progress(worktree):
+    """A merge or rebase open in the worktree: {method, before, onto}, or None. `before` is the commit the branch was
+    at when it began, `onto` the commit being brought in."""
+    for name in ("rebase-merge", "rebase-apply"):
+        folder = git_path(worktree, name)
+        if folder and folder.exists():
+            read = lambda n: (folder / n).read_text().strip() if (folder / n).exists() else None  # noqa: E731
+            return {"method": "rebase", "before": read("orig-head"), "onto": read("onto")}
+    if merging(worktree):
+        return {"method": "merge", "before": out(["rev-parse", "HEAD"], worktree),
+                "onto": out(["rev-parse", "MERGE_HEAD"], worktree)}
+    return None
+
+
+def brings_in(worktree, op, base_ref):
+    """Whether the open merge or rebase `op` (in_progress) is bringing in `base_ref`, as fetched now or as it was
+    earlier: the same update the person began by hand, not a merge of something else."""
+    onto = (op or {}).get("onto")
+    return bool(onto) and git(["merge-base", "--is-ancestor", onto, base_ref], worktree).returncode == 0
+
+
+def carry_on(worktree, method):
+    """Takes an open merge or rebase as far as it goes with what is resolved and staged. Returns as merge() does:
+    conflicts while files are unmerged; else the merge committed, or the rebase continued to its next stop or its
+    end."""
+    files = unmerged(worktree)
+    if files:
+        return "conflicts", files
+    if method == "rebase":
+        return rebase_continue(worktree)
+    r = git(["commit", "--no-edit", "-q"], worktree)
+    return ("clean", []) if r.returncode == 0 else ("failed", first_line(r.stderr or r.stdout) or "git commit failed")
+
+
 def abort(worktree, before):
-    """Puts the worktree back at `before`: the merge or rebase stopped, and nothing of it kept."""
+    """Puts the worktree back at `before`: the merge or rebase stopped, and nothing of it left in the worktree."""
     if rebasing(worktree):
         git(["rebase", "--abort"], worktree)
     if merging(worktree):
         git(["merge", "--abort"], worktree)
     if out(["rev-parse", "HEAD"], worktree) != before:
         git(["reset", "--hard", "-q", before], worktree)
+
+
+def kept_ref(key):
+    return KEPT_REF % re.sub(r"[^A-Za-z0-9._/-]", "-", str(key)).strip("/.")
+
+
+def keep(worktree, key, before, pathspec=("--", ".")):
+    """Saves what an update has done so far as a commit on no branch, under kept_ref(key). An open merge becomes the
+    merge commit it would be (parents: the branch, the base); a rebase stopped on a commit becomes that commit replayed
+    with what is in the worktree, on the commits replayed so far; an update already committed is its own commit.
+    Returns {commit, at, left}, or None with nothing to keep: `at` is the last commit of the branch the kept commit
+    already holds (take replays what follows it), `left` the files that still hold conflict markers."""
+    op = in_progress(worktree)
+    head = out(["rev-parse", "HEAD"], worktree)
+    if not head:
+        return None
+    if not op:
+        if head == before:
+            return None
+        commit, at, left = head, before, []
+    else:
+        left = markers(worktree, unmerged(worktree))
+        if git(["add", "-A"] + list(pathspec), worktree).returncode != 0:
+            return None
+        tree = out(["write-tree"], worktree)
+        if not tree:
+            return None
+        e = env()
+        if op["method"] == "rebase":
+            at = out(["rev-parse", "--verify", "-q", "REBASE_HEAD"], worktree)
+            if not at:
+                return None
+            # The stopped commit's own author, date and message, as the rebase would have written it.
+            who = (out(["show", "-s", "--format=%an%n%ae%n%aI", at], worktree) or "").splitlines()
+            if len(who) == 3:
+                e.update(GIT_AUTHOR_NAME=who[0], GIT_AUTHOR_EMAIL=who[1], GIT_AUTHOR_DATE=who[2])
+            parents, message = [head], out(["show", "-s", "--format=%B", at], worktree) or "flow: the update as it stopped"
+        else:
+            at = head
+            msg = git_path(worktree, "MERGE_MSG")
+            text = msg.read_text() if msg and msg.exists() else ""
+            message = "\n".join(l for l in text.splitlines() if not l.startswith("#")).strip() or "Merge the base branch"
+            parents = [head, op["onto"]]
+        try:
+            r = subprocess.run(["git", "commit-tree", tree, "-m", message] + [x for p in parents for x in ("-p", p)],
+                               cwd=str(worktree), capture_output=True, text=True, env=e, stdin=subprocess.DEVNULL,
+                               timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        commit = r.stdout.strip() if r.returncode == 0 else None
+        if not commit:
+            return None
+    if git(["update-ref", kept_ref(key), commit], worktree).returncode != 0:
+        return None
+    return {"commit": commit, "at": at, "left": left}
+
+
+def stop(worktree, key, before, by_hand=False, pathspec=("--", ".")):
+    """The one way an update that did not finish leaves a repository: what it had done is kept (keep), and the branch
+    is put back at `before`. A merge or rebase the person began by hand stays open as it is: Flow aborts only what it
+    started. Returns keep()'s record, or None with nothing kept."""
+    if by_hand:
+        return None
+    kept = keep(worktree, key, before, pathspec)
+    abort(worktree, before)
+    return kept
+
+
+def take(worktree, kept, method):
+    """Puts a kept update (keep) on the branch, which is where it was before that update. A merge is fast-forwarded to
+    its kept merge commit; a rebase replays the rest of the branch's commits on the kept one. Returns as merge() does."""
+    if method == "rebase":
+        return rebase_result(worktree, git(["rebase", "--onto", kept["commit"], kept["at"]], worktree, timeout=600))
+    r = git(["merge", "--ff-only", "--no-stat", kept["commit"]], worktree, timeout=600)
+    return ("clean", []) if r.returncode == 0 else ("failed", first_line(r.stderr or r.stdout) or "git merge failed")
+
+
+def drop(worktree, key):
+    """Forgets a kept update: its commit is on no branch, so nothing else changes."""
+    git(["update-ref", "-d", kept_ref(key)], worktree)
 
 
 def markers(worktree, files):
@@ -372,17 +494,23 @@ def view(task_dir, repos, update=None):
 
 def update_view(record, heads=None):
     """The update in progress, waiting or last ended, as status shows it: {state, method, started, finished, error,
-    findings, repos: [{name, base, commits, before, after, pushed, push_error, conflicts: [{file, branch, base, kept,
-    diff}]}]}. A waiting update whose branch moved on since (a later commit, a push from elsewhere) reads `moved`, and
-    neither Push nor Undo is offered for it. `heads`: {name: HEAD now}."""
+    findings, usable, repos: [{name, base, commits, before, after, pushed, push_error, left, look: [{file, why,
+    deleted}], conflicts: [{file, branch, base, kept, deleted, diff}]}]}. A waiting update whose branch moved on
+    since (a later commit, a push from elsewhere) reads `moved`, and neither Push nor Undo is offered for it. An update
+    that stopped with its work kept (state `kept`) is `usable` while that work is whole and each branch is still where
+    the update began; `left` are the files it left with conflict markers. `heads`: {name: HEAD now}."""
     if not isinstance(record, dict) or not record.get("state"):
         return None
     out_ = {k: record.get(k) for k in ("state", "method", "started", "finished", "error", "findings", "has_pr")}
-    out_["repos"] = [{k: r.get(k) for k in ("name", "base", "commits", "before", "after", "pushed", "push_error",
-                                            "conflicts", "kept_flow_work")} for r in record.get("repos") or []]
+    items = record.get("repos") or []
+    out_["repos"] = [dict({k: r.get(k) for k in ("name", "base", "commits", "before", "after", "pushed", "push_error",
+                                                  "conflicts", "kept_flow_work", "look")},
+                          left=(r.get("kept") or {}).get("left") or []) for r in items]
     if out_["state"] in WAITING and heads is not None:
-        if any(r.get("after") and heads.get(r.get("name")) != r.get("after") for r in record.get("repos") or []):
+        if any(r.get("after") and heads.get(r.get("name")) != r.get("after") for r in items):
             out_["state"] = "moved"
+    out_["usable"] = out_["state"] == KEPT and bool(record.get("usable")) and (
+        heads is None or all(heads.get(r.get("name")) == r.get("before") for r in items if r.get("kept")))
     return out_
 
 

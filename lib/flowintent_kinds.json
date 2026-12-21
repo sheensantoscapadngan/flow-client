@@ -255,6 +255,10 @@
   "records_only": false,
   "card": true
  },
+ "start.update-base-accept": {
+  "records_only": false,
+  "card": true
+ },
  "start.update-base-push": {
   "records_only": false,
   "card": true

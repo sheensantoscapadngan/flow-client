@@ -76,6 +76,7 @@ const VERBS: Record<string, string> = {
   'update-base': 'bring in the base branch',
   'update-base-push': 'push the update',
   'update-base-undo': 'undo the update',
+  'update-base-accept': 'use what Flow resolved',
   'pr-now': 'open the pull request',
   pr: 'open the pull request',
   'merge-check': 'check the merge',

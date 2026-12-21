@@ -341,11 +341,20 @@ in one line, and nothing changes.
 A clean merge is checked with `review-merge` (as `flow merge-check` would) and pushed to the pull request
 when there is one. When the merge stops on conflicts, an agent (`implement-plan`, mode `resolve-conflicts`)
 is told what the change is for (its plan, behaviours and decisions) and what main did to each conflicted
-file, and resolves them keeping both sides. A resolution that leaves conflict markers or deletes a file of
-the change is refused, and the branch goes back as it was. The resolved merge is then checked, and it
-waits: each file has a sentence for what the change did, what main did and what was kept, with its diff.
-`flow update-base --push` sends it to the pull request; `--undo` resets the branch to where it was before
-the update. `flow update-base --check [--json]` says how far behind each repository is and whether merging
+file, and resolves them judging each file by what both sides intend. A file main deleted that the change
+edited is deleted too when the change's behaviour lives elsewhere, moved when main moved it, and kept
+otherwise; every file the agent deleted, and anything it is unsure of, is listed first for you with its
+reason. The resolved merge is then checked, and it waits: each file has a sentence for what the change did,
+what main did and what was kept, with its diff. `flow update-base --push` sends it to the pull request;
+`--undo` resets the branch to where it was before the update.
+
+An update that stops (the resolution left conflict markers, deleted a file both sides still have, or deleted
+one without a reason; the agent failed; you stopped it) puts the branch back as it was and keeps what it had
+resolved as a commit on no branch (`refs/flow/update/<branch>`). `flow update-base --accept` puts a kept
+resolution that is all there on the branch, where it is checked and waits for your push like any other;
+`--undo` discards it. A merge or rebase of the base branch you began by hand is carried on from where it
+stands: what you resolved stays, the agent resolves only what is still unmerged, and an update that stops
+leaves your merge open. `flow update-base --check [--json]` says how far behind each repository is and whether merging
 would conflict, without touching the worktree (`git merge-tree --write-tree`, including uncommitted work).
 
 ### The review-fix loop

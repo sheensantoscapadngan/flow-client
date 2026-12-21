@@ -56,7 +56,7 @@ ACTIONS = {"approve": ["approve"], "run": ["run"], "test": ["test"], "finish": [
            # The change's branch brought up to date with its base branch (design.md section 36): Update or Resolve,
            # then the person's Push or Undo of an update that waits for them. The click is the confirmation.
            "update-base": ["update-base"], "update-base-push": ["update-base", "--push"],
-           "update-base-undo": ["update-base", "--undo"],
+           "update-base-undo": ["update-base", "--undo"], "update-base-accept": ["update-base", "--accept"],
            # Changing an approved plan (design.md section 25): open it to change, or keep the one approved before. After
            # the build this is the rare Re-plan from scratch; a change in what it does is a decision instead.
            "reopen-plan": ["plan", "--reopen", "--open-only"], "keep-plan": ["plan", "--keep"],
@@ -75,7 +75,7 @@ ACTION_ARGS = ("--skip-plan-review", "--again", "--accept-findings", "--no-run",
 # The flags an action takes when it takes fewer than ACTION_ARGS: the rest are dropped, as unknown ones are.
 ACTION_ONLY_ARGS = {"merge-check": ("--again",), "reopen-plan": (), "keep-plan": (), "revise-plan": (), "update-base": (),
                     "change-match": (), "change-undo": (), "change-here": (), "change-new-card": (),
-                    "update-base-push": (), "update-base-undo": (), "run-code": (), "pr-now": ("--anyway",)}
+                    "update-base-push": (), "update-base-undo": (), "update-base-accept": (), "run-code": (), "pr-now": ("--anyway",)}
 # One merge to check (`merge` in the body of merge-check): a commit by its hash, never a ref or an option.
 MERGE_SHA = re.compile(r"^[0-9a-f]{7,40}$")
 # A test scenario by its id: the plan's T3, a pass's X1, a case the person added H1.

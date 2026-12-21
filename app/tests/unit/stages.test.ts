@@ -316,6 +316,30 @@ describe('the Next panel', () => {
     const s = { ...status('7-finished'), needs_you: [{ code: 'base_update_waiting', title: 'Flow resolved 2 conflicts with main', action: 'update-base', blocks: false, action_label: 'Review the update' }] }
     const v = nextView(s)
     expect(v.notes[0]).toMatchObject({ text: 'Flow resolved 2 conflicts with main', needs: true, act: { kind: 'base', label: 'Review the update' } })
+    // What Flow deleted is said in the note itself, before the person opens anything.
+    const update = { state: 'waiting', repos: [{ name: 'app', base: 'main', conflicts: [], look: [{ file: 'src/old.ts', why: 'Main removed the old page.', deleted: true }] }] }
+    expect(nextView({ ...s, base: { repos: [], update } }).notes[0].text).toBe('Flow resolved 2 conflicts with main. Flow deleted 1 file')
+    // An update that stopped with its work kept is the same kind of note, and the conflicts stay one click from resolved.
+    const repo = { name: 'app', base: 'main', base_ref: 'origin/main', primary: true, behind: 2, ahead: 3, conflicts: true, files: ['a.ts'] }
+    const stopped = nextView({ ...status('7-finished'), base: { repos: [repo], update: { ...update, state: 'kept', usable: true, error: 'it deleted a.ts' } },
+      needs_you: [{ code: 'base_update_waiting', title: 'The update from main stopped', action: 'update-base', blocks: false, action_label: 'Review the update' }] })
+    expect(stopped.notes[0]).toMatchObject({ text: 'The update from main stopped. Flow deleted 1 file', act: { kind: 'base' } })
+    expect(stopped.primary).toEqual({ kind: 'action', label: 'Resolve the conflicts', action: 'update-base' })
+  })
+
+  it('while Flow resolves the conflicts, the panel says the update runs and which step it is at', () => {
+    const repo = { name: 'app', base: 'main', base_ref: 'origin/main', primary: true, behind: 2, ahead: 3, conflicts: true, files: ['a.ts'] }
+    const at = '2026-12-21T10:00:00+00:00'
+    const s = { ...status('7-finished'), running: [{ lock: 'run', command: 'update-base', pid: 1 }], next: { action: 'wait', why: 'update-base is running' },
+      base: { repos: [repo], update: { state: 'running', method: 'merge', repos: [] } },
+      working: { command: 'update-base', phase: 'resolve', step: 2, of: 3, label: 'Resolve the conflicts', steps: ['Bring in the base branch', 'Resolve the conflicts', 'Check the merge'],
+        state: 'running', started: at, command_started: at, estimate_s: 300, took: [2] } }
+    const v = nextView(s as never, { canStop: true })
+    expect(v.state).toBe('running')
+    expect(v.says).toMatch(/^Bringing in the base branch\./)
+    expect(v.working).toMatchObject({ command: 'update-base', phase: 'resolve', label: 'Resolve the conflicts', step: 2, of: 3 })
+    expect(v.primary).toBeNull()
+    expect(v.secondary).toEqual({ kind: 'stop', label: 'Stop' })
   })
 })
 

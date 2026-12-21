@@ -787,7 +787,7 @@ export type StreamLine = Record<string, unknown> & { type: string }
 
 export type ActionName = 'approve' | 'run' | 'test' | 'finish' | 'pr' | 'stop' | 'draft' | 'post' | 'followup' | 'review' | 'merge-check'
   /** Bringing in the base branch (design.md section 36), and the person's Push or Undo of what Flow resolved. */
-  | 'update-base' | 'update-base-push' | 'update-base-undo'
+  | 'update-base' | 'update-base-push' | 'update-base-undo' | 'update-base-accept'
   /** Run their code: allow Flow to run a PR whose author it does not trust, then test it (`flow review --run-code`). */
   | 'run-code'
   /** Changing an approved plan: open it to change, or keep the one approved before. */

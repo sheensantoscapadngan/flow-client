@@ -1,6 +1,6 @@
 ---
 name: implement-plan
-description: Implement an approved flow plan with the smallest correct change and record deviations. In review-fix mode, decides and applies the confirmed review findings before the walk; in test mode, sets up the running app and tests a change end to end once its code has settled; in before mode, sees on the app as it was the existing behaviour the change alters, before the change runs; in verify mode, retests the settled change and runs final verification without editing its code; in resolve-conflicts mode, resolves the conflicts a merge or rebase of the base branch stopped on, keeping both sides' intent. Used by `flow run`, `flow review`, `flow test`, `flow before`, `flow finish`, and `flow update-base`.
+description: Implement an approved flow plan with the smallest correct change and record deviations. In review-fix mode, decides and applies the confirmed review findings before the walk; in test mode, sets up the running app and tests a change end to end once its code has settled; in before mode, sees on the app as it was the existing behaviour the change alters, before the change runs; in verify mode, retests the settled change and runs final verification without editing its code; in resolve-conflicts mode, resolves the conflicts a merge or rebase of the base branch stopped on, judging each file by what both sides intend. Used by `flow run`, `flow review`, `flow test`, `flow before`, `flow finish`, and `flow update-base`.
 ---
 
 # Implement plan
@@ -206,26 +206,46 @@ the base branch did. Work only in the files git stopped on.
 
 1. Read the conflicts file, then each conflicted file in full. Read the plan when the behaviours leave unclear what the
    change needs from a file.
-2. Resolve each conflict in place so that both sides' intended behaviour holds:
+2. Resolve each conflict in place so that both sides' intended behaviour holds. Judge each file by what the two
+   sides meant to do, never by taking one side whole because it is easier:
    - Keep the change's behaviour as its plan, behaviours and decisions describe it.
    - Keep every change the base branch made. Never drop one silently. When the two cannot both hold, keep the base
      branch's change, adapt the change's code to it, and say so in that file's `kept`.
-   - Never resolve a conflict by deleting the change's work: not a file, a function, a case, or a test it added.
+   - Where both sides still have a file, never delete the change's work in it: not the file, a function, a case, or
+     a test it added.
    - Where the base branch renamed, moved or replaced something the change uses, make the change's code use the new
      form.
-3. Leave no conflict marker (`<<<<<<<`, `=======`, `>>>>>>>`). Edit only what the conflicts need: no other fixes,
-   refactors or formatting. A conflicted file that both sides deleted stays deleted; one only the base branch deleted
-   and the change edited is kept, with the change's edits.
-4. Run the narrow checks for the files you resolved (their unit tests, or a type check or lint of those files) when
+   - A conflicted file with no conflict marker left was already resolved by the person (they began the merge by
+     hand): keep their resolution unless it is clearly wrong, and say so in `kept` when you change it.
+3. When the base branch deleted a file the change edited (the conflicts file says which side no longer has it), find
+   out why the base branch deleted it before you decide:
+   - The base branch moved or replaced it: carry the change's edits to where the code lives now, and delete the old
+     file. That new place is part of this conflict, so you may edit it.
+   - The base branch removed the feature: delete the file when the change's behaviour lives in other files or no
+     longer applies. Check first that nothing still imports or routes to it and that the change's edits to the
+     feature are not the only place a behaviour it must keep lives.
+   - Otherwise keep the file, with the change's edits.
+
+   When the change deleted a file the base branch edited, judge it the same way round. A file both sides deleted
+   stays deleted.
+4. Leave no conflict marker (`<<<<<<<`, `=======`, `>>>>>>>`). Edit only what the conflicts need: no other fixes,
+   refactors or formatting.
+5. Run the narrow checks for the files you resolved (their unit tests, or a type check or lint of those files) when
    they run without the app. Do not run full suites: Flow checks the merge after you.
-5. Never stage, commit, continue or abort the merge or rebase, push, or switch branches. Flow does that once you
-   finish.
-6. Write `conflicts-report.md` to the path in your prompt. Say in plain words, for each conflicted file, what the
+6. Never stage, commit, continue or abort the merge or rebase, reset, stash, push, or switch branches. Flow does
+   that once you finish. When a file cannot be resolved safely, resolve the rest, leave that one as it is, and say why
+   in its `kept`: Flow stops there and keeps your work for the person.
+7. Write `conflicts-report.md` to the path in your prompt. Say in plain words, for each conflicted file, what the
    change did to it, what the base branch did to it, and what your resolution keeps. One or two short sentences each,
-   about behaviour, with no code. End with:
+   about behaviour, with no code. For a file you deleted, `kept` says why and where its behaviour went ("Deleted:
+   main removed the old export page, and the joined date is now added in src/export/rows.ts").
+
+   `look_at` lists what the person should read before they push, each with its file and why in one sentence: every
+   file you deleted, and anything you are not sure of (two behaviours that could not both hold, a hand resolution you
+   changed, a check that failed). Flow shows these first. Leave it empty when there is nothing of the kind. End with:
 
 ```json
-{"report": "conflicts", "files": [{"file": "src/export.ts", "branch": "Adds the joined date to each exported row.", "base": "Renames the joined column to joined_at.", "kept": "Both: the export adds the date under the new joined_at name."}], "checks": [{"command": "npm test -- export", "result": "pass"}]}
+{"report": "conflicts", "files": [{"file": "src/export.ts", "branch": "Adds the joined date to each exported row.", "base": "Renames the joined column to joined_at.", "kept": "Both: the export adds the date under the new joined_at name."}, {"file": "src/export/legacy.ts", "branch": "Adds the joined date to the old export page.", "base": "Removes the old export page.", "kept": "Deleted: nothing opens the old page any more, and the joined date is added in src/export.ts."}], "look_at": [{"file": "src/export/legacy.ts", "why": "Deleted with the old export page main removed; the joined date it added is in src/export.ts."}], "checks": [{"command": "npm test -- export", "result": "pass"}]}
 ```
 
 ## A change across repositories

@@ -5135,22 +5135,49 @@ word (a PR that is behind, or dirty) counts too, until the next fetch. While the
 in review offers Resolve the conflicts before Open the pull request.
 
 **Update or Resolve** runs `flow update-base` like any other run: the line says "Bringing in main…", the Next panel
-shows its steps (bring in the base branch, resolve the conflicts, check the merge), and Stop puts the branch back. It
+shows its steps (bring in the base branch, resolve the conflicts, check the merge), and Stop puts the branch back. The
+card reads the same by a rebase: git detaches HEAD while it replays the branch, and the worktree is still that
+branch's (`branch_of`), so its status never fails while the conflicts are resolved. It
 merges by default, so the PR's history and its review threads stay as they are; a repository whose settings say
 `"update_base": "rebase"` is rebased instead. A clean merge is checked for what it broke (section 22's merge check) and
 pushed to the PR by itself; the line then says "Up to date with main". Without a PR, nothing goes anywhere.
 
 **Conflicts** are resolved by Flow, told what the change is for (the plan, its behaviours and its
-decisions) and what main did to each file, with the rule to keep both sides: never drop main's change silently, and
-never delete the person's work. Flow refuses a resolution that leaves conflict markers or deletes a file of the change,
-and puts the branch back as it was; the line then says once, under it, why the last update stopped. A resolution Flow
-accepts is committed and checked, then waits: "Flow resolved 2 conflicts with main · Review", and the same as a note
-in the Next panel that does not hold the card.
+decisions) and what main did to each file, and which side no longer has it. It judges each file by what both sides
+intend (0.5.6): never drop main's change silently, and never delete the person's work in a file both sides still
+have. A file main deleted that the change edited has no fixed answer: where main moved or replaced it, the change's
+edits go to the new place; where main removed the feature, the file is deleted when the change's behaviour lives
+elsewhere or no longer applies; otherwise it is kept. Every file the resolution deleted, and anything the agent is
+unsure of, is in the report's `look_at` with its reason, and the person reads those first. A resolution Flow takes is
+committed and checked, then waits: "Flow resolved 2 conflicts with main · Review", and the same as a note in the Next
+panel that does not hold the card, which says what Flow deleted ("Flow deleted 1 file").
 
-**Review** opens a sheet with each file it resolved, in three short lines: what the change did, what main did, what was
-kept. The code is behind Details. **Push** sends it to the pull request (Keep it, with no PR yet); **Undo** asks once,
-then resets the branch to where it was before the update. A branch that moved on since (a commit, a push from
-elsewhere) offers neither. What the merge check found is in Decisions, as for any merge.
+**Review** opens a sheet. What Flow deleted or marked comes first ("Flow deleted 1 file. Read this first."), each
+with its reason; then each file it resolved, in three short lines: what the change did, what main did, what was kept
+(for a deleted file, why). The code is behind Details. **Push** sends it to the pull request (Keep it, with no PR
+yet); **Undo** asks once, then resets the branch to where it was before the update. A branch that moved on since (a
+commit, a push from elsewhere) offers neither. What the merge check found is in Decisions, as for any merge.
+
+**An update that stops keeps its work** (0.5.6). Every way an update ends short of its merge goes through one place
+(`update_stopped`, `lib/flowupdate.py stop`): a resolution that left conflict markers, one that deleted a file both
+sides still have or deleted one with no reason given, an agent that failed, Stop, Flow quitting part-way. The branch
+goes back as it was, and what the update had done is kept as a commit on no branch (`refs/flow/update/<branch>`): for
+a merge, the merge commit it would have made; for a rebase, the stopped commit replayed with its resolution on the
+commits replayed so far. The line says once why it stopped, with **See what Flow resolved**, which opens the same
+sheet: the reason, what was deleted or marked, each file's three lines. **Use it** is offered when the kept work is
+all there (only one of Flow's own rules stopped it, no conflict marker is left, and the branch is where the update
+began): it puts the kept commit on the branch (a merge fast-forwards to it; a rebase replays the rest of the branch on
+it), checks it, and it waits for Push like any update Flow resolved. **Discard** asks once and forgets the kept
+commit; **Resolve again** starts over, and the kept work is replaced only once the new update has merged or kept
+work of its own (one that could not even fetch the base leaves it as it was). Kept work that can be used is also a
+note in the Next panel ("The update from main stopped"); work that is not all there is shown to read, and says why it
+can't be used. Resolve stays one click away throughout.
+
+**A merge or rebase begun by hand** is carried on from, never started over: when the worktree already has a merge or
+rebase of its base open, the update starts from that state. What the person resolved and staged stays as it is, the
+agent resolves only the files still unmerged (and is told a file with no marker left was resolved by hand), and Undo
+goes back to before their merge. An update that stops there leaves their merge open: Flow aborts only what it began.
+A merge of something other than the base is left alone, and said.
 
 **From the chat.** "Update this against main", "fix the conflicts with main" or "rebase on main" is the person asking
 for Flow's step: the chat offers "Bring this change up to date with main?" with Update and Not now (draft kind
@@ -5163,14 +5190,19 @@ reads "The last update from main is waiting for you", what Flow did, and **Push 
 same place. `flow update-base` in the terminal answers with the reason `ask.update_waiting` and both commands to run
 (`flow update-base --push`, `flow update-base --undo`). Shot: `docs/ux/update-base-chat-waiting-*.png`.
 
-Code: `lib/flowupdate.py` (fetch, compare, merge or rebase, push, undo, the status's `base`), `bin/flow`
-(`cmd_update_base`, `update_one`, `resolve_conflicts`, `base_update_stop`), `lib/flowapi.py` (actions `update-base`,
-`update-base-push`, `update-base-undo`; `base_fetch_later`), `skills/implement-plan` (mode resolve-conflicts),
+Code: `lib/flowupdate.py` (fetch, compare, merge or rebase, `in_progress` and `carry_on`, `stop`/`take`/`drop` for
+kept work, push, undo, the status's `base`), `bin/flow` (`cmd_update_base`, `update_one`, `resolve_conflicts`,
+`update_attempt` and `update_stopped`, `update_settle`, `update_base_accept`, `base_update_stop`), `lib/flowapi.py`
+(actions `update-base`, `update-base-push`, `update-base-undo`, `update-base-accept`; `base_fetch_later`),
+`skills/implement-plan` (mode resolve-conflicts),
 `skills/draft-record` (`update_base`); app `shared/base.ts`, `components/BaseUpdate.tsx`, `components/ChatPlan.tsx`
-(UpdateBaseCard), demo `main/fixtures-base.ts` (`FLOW_APP_DEMO_BASE`). Tests: `tests/run.py update_base_test` and
-`update_base_multi_test`, `tests/draft_test.py`, `app/tests/unit/base.test.ts`, `app/tests/e2e/update-base.spec.mts`. Shots, light and dark:
+(UpdateBaseCard), demo `main/fixtures-base.ts` (`FLOW_APP_DEMO_BASE`). Tests: `tests/run.py update_base_test`,
+`update_base_kept_test` (a file the base deleted, the guard, kept work used and discarded, a merge or rebase begun by
+hand, both methods) and `update_base_multi_test`, `tests/draft_test.py`, `app/tests/unit/base.test.ts`,
+`app/tests/e2e/update-base.spec.mts` and `update-base-kept.spec.mts`. Shots, light and dark:
 `docs/ux/update-base-behind-*.png` and `update-base-conflicts-*.png` (the line), `update-base-resolved-*.png` (the
-sheet, Details open), `update-base-chat-*.png` (the chat's offer).
+sheet, Details open), `update-base-removed-*.png` (a deleted file listed first), `update-base-stopped-*.png` (an
+update that stopped, its work kept), `update-base-chat-*.png` (the chat's offer).
 
 ## 37. Chats: more than one, and before there is a card
 
