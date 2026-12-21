@@ -410,8 +410,23 @@ def tested_since_test():
     fresh = lambda: (json.loads(e.flow("status", "--json")).get("walkthrough") or {}).get("fresh")
     check(fresh() is True, "a walkthrough built for the code as it is is current")
     time.sleep(1.1)
+    wrote = lambda: {k: e.n(k) for k in ("doc-feel", "doc-rules")}  # noqa: E731
+    before = wrote()
     e.flow("test")
-    check(fresh() is False, "a test pass that ran after the walkthrough was built leaves it stale, with the code unchanged")
+    check(fresh() is True and wrote() == {"doc-feel": before["doc-feel"] + 1, "doc-rules": before["doc-rules"]},
+          "a test pass run by itself writes again what the walkthrough says from test results, and only that, so it "
+          "is current (%r)" % wrote())
+    # A pass whose results never reached the walkthrough (another command was writing it): out of date until it is
+    # built again.
+    task = e.work + "/review-feature"
+    record = json.load(open(task + "/test-record.json"))
+    for x in record["scenarios"][:1]:
+        x["result"] = "fail" if x.get("result") == "pass" else "pass"
+    json.dump(record, open(task + "/test-record.json", "w"))
+    state = json.load(open(task + "/state.json"))
+    state["stages"]["test"]["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() + 60))
+    json.dump(state, open(task + "/state.json", "w"))
+    check(fresh() is False, "a test pass whose results the walkthrough does not have leaves it stale, with the code unchanged")
     status = json.loads(e.flow("status", "--json"))
     checks = [x for x in (status.get("record") or {}).get("evidence") or [] if x.get("kind") == "codex"]
     check(status["walkthrough"]["code_fresh"] is True and checks and all(x["fresh"] for x in checks),
