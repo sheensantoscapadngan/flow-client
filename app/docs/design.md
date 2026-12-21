@@ -2373,7 +2373,9 @@ minimised and opened again.
   problem, some wrong) are never listed or counted, on either card, until confirm-findings has checked them against
   the code and folded the repeats. The engine marks one nothing checked yet `confirmation_verdict: "unconfirmed"`:
   current ones (cached_findings) and now stale ones too (stale_findings, a report on older code that no kept
-  confirmation covers). The status keeps them in `findings.open` and leaves them out of every count: a build's
+  confirmation covers). A review card's status sends none of them: `findings.open` holds confirmed findings only and
+  `findings.unchecked` is how many candidates wait for their check (section 32, "Confirmed findings are never
+  hidden"). A build's status keeps them in `findings.open` and leaves them out of every count: a build's
   `findings.blocking` (so no "serious findings need your decision" stop for them) and a review's `triage.groups`
   and `triage.undecided` (its rows, its "to go" and the Next panel's "new findings"). The status starts no
   confirmation; the run does. On a build, shared/rungate.ts `buildFindings` lists only the checked ones (a merge
@@ -4211,6 +4213,8 @@ by itself: the plan's conversation refuses it (`flow plan` says to reopen first;
     every repository of the change is as it reviewed it (bin/flow `on_current_code`: the change's diff across its
     linked worktrees, never Flow's own files such as plan.md, which live in the task folder), whatever plan it was
     checked against. An edit of the plan alone moves nothing under "Not rechecked" in findings.md.
+    That heading is for the person's own change; on a review card the confirmed ones stay in the list, each marked
+    only when its own code changed (section 32, "Confirmed findings are never hidden").
   Tests: `tests/run.py plan_edit_built_test`, `app/tests/unit/stages.test.ts`.
 - **The buttons Claude names are real.** A conversation's first turn names the app's own button for ending it
   (bin/flow `app_session_line`): Send plan for review (or Approve plan) for the plan, Done discussing for the
@@ -4978,6 +4982,29 @@ round, newest first ("Round 2 · 1 new", then "Round 1 · 3"); a review with one
 same rows whatever their round, and the tab can be decided on at once after posting: there is no waiting for the
 author. A finding with `same_as` is not shown to decide (the earlier decision stands); one restating a drop shows in
 Dropped with the drop's note or reason (above). Section 31 has the engine side.
+
+**Confirmed findings are never hidden (2026-12-22).** A push by the author, a review started again, or one stopped
+part-way used to empty the tab ("The reviews are still running. What they find lands here.") although the findings
+Flow had confirmed were still on disk: the status listed only the reports of reviews on the code as it is now. Now a
+finding a finished review confirmed stays listed and can be decided until the person decides it or a newer review
+settles it, whatever runs or stops (bin/flow `earlier_confirmed`: the confirmed findings of each review's last
+finished report, and `keep_listed`, which keeps the list as it stood when a rerun starts, so a report rewritten
+part-way takes nothing off it). What is not confirmed is never sent (`findings.unchecked` is only their number).
+- **While a review runs** the tab keeps its list under the one quiet line "Reviewing again. This updates when it's
+  done." (shared/rungate.ts `runGate`, the "updating" state); the rows take decisions as always. What the run finds
+  joins once confirmed, folded with what is listed and with what was decided (`fold_findings`, `carry_decisions`,
+  same-finding).
+- **A newer review that finishes** takes over its own findings (`listed_before`): one it finds again is the same row
+  with its decision; one it no longer finds leaves the list for the fold **No longer found · N**, each with its
+  reason ("The security review ran again on the newer code and no longer finds it."), in `findings.resolved`.
+- **About code that changed since, per finding and said once.** A finding carries `changed` only when the code it
+  rests on changed after the review that found it read it (bin/flow `finding_changed`, through flowcarry's "Out of
+  date" `holds`: its lines' text read from git at the commit the review saw, wherever they moved to; its file when
+  it names no line), never because the card's diff as a whole moved. The tab says it once above the list, "2
+  findings are about code that changed since Flow checked them. They are last in the list." (shared/findings.ts
+  `changedLine`), and puts those rows last in Needs you; findings.md says it in one line too. They stay decidable. A
+  review stage records the commit it read (`code`); one recorded before that falls back to the files' change times.
+Tests: `tests/run.py findings_kept_test`, `app/tests/unit/findings.test.ts`, `app/tests/e2e/findings-kept.spec.mts`.
 
 **Next panel: one action, one path.** "6 findings to go through" with Go through findings, which opens the tab at the
 first one not decided (Start triage only ever switched tabs; the one-at-a-time judgment mode it led to is gone, as the

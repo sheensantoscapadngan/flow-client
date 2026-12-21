@@ -4250,7 +4250,7 @@ def skip_review(t, name, why):
     t.p(spec["file"]).write_text("# %s\n\nNot run: %s.\n\n## Findings\n\nNone.\n\n```json\n%s\n```\n" % (
         name, why, json.dumps({"review": name, "skipped": why, "findings": []})))
     st.update({"status": "done", "skipped": why, "findings": 0, "inputs": current_inputs(t, name),
-               "finished": now(), "error": None})
+               "finished": now(), "error": None, "code": test_code(t)})
 
 
 def ui_files(t):
@@ -4265,6 +4265,9 @@ def run_reviews(t, names, delta_ok=True, on_report=None):
     is run once more for just those files; if it still leaves any out, the stage fails. `on_report(name)` is called
     as each stage's report is in (or the stage is found not relevant), while the others still run."""
     keep_settled(t)
+    keep_listed(t)
+    # The code every review of this run reads (held for reading throughout), kept with each report (finding_changed).
+    code = test_code(t)
     if t.kind == "build" and not isinstance(t.state.get("lanes"), list):
         t.state["lanes"] = report_stages(t)
         t.save()
@@ -4434,7 +4437,7 @@ def run_reviews(t, names, delta_ok=True, on_report=None):
             accept_pending(t, [spec["file"]])
             suites = (st.get("suites") or []) if in_delta(name) else []
             st.update({"status": "done", "findings": len(data["findings"]), "inputs": current_inputs(t, name),
-                       "finished": now(), "error": None, "skipped": None, "carried": None,
+                       "finished": now(), "error": None, "skipped": None, "carried": None, "code": code,
                        "delta_round": delta["round"] if in_delta(name) else None})
             if name == "review-impact":
                 # A review of one round's fixes names suites for those fixes; the full review's still apply.
@@ -22332,24 +22335,50 @@ def collect_candidates(t):
     return report_findings(t, person=False)
 
 
+def earlier_checks(t, found):
+    """{finding ID: (its check, the confirmation it is in)} for `found`, the candidates of reports on older code:
+    each review's are covered by the newest confirmation that checked exactly that review's candidates and was written
+    once its report was in (a report written again since is not the one checked). Per review, so one review running
+    again, or stopped part-way, never unconfirms what the others found."""
+    folder = t.p("finding-confirmations")
+    lanes = {}
+    for f in found:
+        lanes.setdefault(f["review"], set()).add(f["id"])
+    if not lanes or not folder.exists():
+        return {}
+    fc, kept = carry_lib(), []
+    for path in sorted(folder.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            listed = last_json(path).get("checks") or []
+        except (FlowError, AttributeError):
+            continue
+        kept.append((path, path.stat().st_mtime,
+                     [c for c in listed if isinstance(c, dict) and isinstance(c.get("id"), str)
+                      and c.get("verdict") in ("valid", "not valid", "unsure")]))
+    out = {}
+    for name, ids in lanes.items():
+        prefix = STAGE_SPECS[name]["prefix"]
+        report = t.p(STAGE_SPECS[name]["file"])
+        written_at = report.stat().st_mtime if report.exists() else float("inf")
+        for path, written, listed in kept:
+            mine = {c["id"]: c for c in listed if fc.prefix(c["id"]) == prefix}
+            if set(mine) == ids and written >= written_at:
+                out.update({i: (c, path) for i, c in mine.items()})
+                break
+    return out
+
+
 def stale_findings(t):
-    """Findings in reports of reviews that ran on older code. Nothing checked them against the code since, so they
-    are listed apart, never dropped: a later edit is not evidence that it fixed them. One no confirmation of these
-    reports covers is a raw candidate, `unconfirmed` as cached_findings says it, so the app lists it only once checked."""
+    """Findings in reports of reviews that ran on older code. One no confirmation of its review's report covers
+    (earlier_checks) is a raw candidate, `unconfirmed` as cached_findings says it, never shown as a finding. On a
+    review of someone else's PR the confirmed ones stay on the card's list (earlier_confirmed); on the person's own
+    change they are listed apart, never dropped: a later edit is not evidence that it fixed them."""
     # Matched to their confirmation by the reports' own candidates, before the person's drops (applied at the end).
     found = report_findings(t, current=False, person=False)
-    ids = {f["id"] for f in found}
-    checks = {}
-    # The confirmation of these same reports, from when they were current, still says which claims were disproved.
-    folder = t.p("finding-confirmations")
-    for path in sorted(folder.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True) if folder.exists() else []:
-        listed = last_json(path).get("checks") or []
-        if {c.get("id") for c in listed} == ids:
-            checks = {c["id"]: c for c in listed}
-            break
+    checks = earlier_checks(t, found)
     out = []
     for f in found:
-        check = checks.get(f["id"])
+        check = (checks.get(f["id"]) or (None,))[0]
         if check and check.get("verdict") == "not valid":
             continue
         # The words the confirmation wrote for a person (its plain title among them) when one covers these reports.
@@ -22359,6 +22388,179 @@ def stale_findings(t):
                                           {"confirmation_verdict": "unconfirmed",
                                            "confirmation_evidence": "Not checked against the code yet."})))
     return person_drops(t, out)
+
+
+def stale_apart(t):
+    """The findings of reviews of older code that are listed apart from the card's findings ("Not rechecked"): all of
+    them on the person's own change; on a review of someone else's PR only the candidates no confirmation covers, the
+    confirmed ones being on the list itself (earlier_confirmed)."""
+    stale = stale_findings(t)
+    return [f for f in stale if f.get("confirmation_verdict") == "unconfirmed"] if t.kind == "review" else stale
+
+
+def report_of(st):
+    """What a review's finished report is of, kept with a finding to say later whether its code changed
+    (finding_changed): the code the review read (`code`, test_code), the change's fingerprint then, and when."""
+    st = st or {}
+    return {"code": st.get("code"), "diff": (st.get("inputs") or {}).get("diff"), "finished": st.get("finished")}
+
+
+def file_lines_at(t, rev, name):
+    """A file's lines as they were in `rev` (a commit or a tree of this worktree), or None."""
+    r = subprocess.run(["git", "show", "%s:%s" % (rev, name)], cwd=str(t.worktree), capture_output=True)
+    return r.stdout.decode(errors="replace").splitlines() if r.returncode == 0 and len(r.stdout) <= CARRY_FILE_BYTES \
+        else None
+
+
+def finding_changed(t, f, of):
+    """Whether the code a confirmed finding is about changed since its review read it (`of`, report_of): out of date
+    only on a real change (design.md "Out of date"), per finding and from git, never because the change as a whole
+    moved on or a review stage is not done. A finding at a line rests on the code there (lib/flowcarry.py code_ref:
+    the lines around it as the review read them still stand, wherever they moved to); one about a whole file, on
+    that file; one about no file, on the code the app runs (the part kind). A report from before Flow kept the code it
+    read, and a file in a linked repository, go by the file's own modification time (untouched_since)."""
+    if of.get("diff") and of["diff"] == t.diff_hash():
+        return False
+    name, line = f.get("file"), f.get("line") if isinstance(f.get("line"), int) else None
+    rev = (of.get("code") or {}).get("tree")
+    if not rev or scope_of(t, str(name or "")):
+        return not untouched_since(t, name, of.get("finished")) if name else True
+    cache = rest_cache(t)
+    known, key = cache.setdefault("findings", {}), "%s:%s:%s" % (rev, name or "", line or "")
+    if key not in known:
+        fc, held = carry_lib(), None
+        if name and line:
+            held = fc.holds("code_ref", {"file": name, "code": fc.code_at(file_lines_at(t, rev, name), line)},
+                            {"read": lambda path: change_file_lines(t, path)})
+        if held is None:
+            held = fc.holds("part", {"since": rev, "files": [name] if name else []},
+                            {"changed": lambda r: files_changed_since(t, r)})
+        # files_changed_since keeps its own answer in the same file: read it again before adding this one.
+        cache = rest_cache(t)
+        cache.setdefault("findings", {})[key] = known[key] = held is not True
+        keep_rest_cache(t, cache)
+    return known[key]
+
+
+# The card's confirmed findings as they were listed before its reviews last started again (keep_listed).
+LISTED_BEFORE = "findings-before.json"
+
+
+def keep_listed(t):
+    """Before a review of someone else's PR runs again: keeps the confirmed findings the card lists now, each with
+    what its report was of (report_of), so starting the run, or stopping it part-way, removes nothing the card shows.
+    A review's new report replaces its earlier one as soon as it is in; until its findings are confirmed, the earlier
+    ones stay listed from here (earlier_confirmed), and once they are, each earlier one is the same finding again or
+    resolved (resolved_findings). Never fails the run."""
+    if getattr(t, "kind", None) != "review" or not t.state or reading_ahead():
+        return
+    try:
+        stages = t.state["stages"]
+        listed = [f for f in cached_candidates(t) if f.get("confirmation_verdict") != "unconfirmed"] + earlier_confirmed(t)
+        kept = [{"key": finding_key(f), "of": f.get("of") or report_of(stages.get(f["review"])),
+                 "finding": {k: v for k, v in f.items() if k not in ("changed", "of")}} for f in listed]
+        tmp = t.p(LISTED_BEFORE + ".tmp")
+        tmp.write_text(json.dumps({"at": now(), "findings": kept}, indent=1))
+        os.replace(str(tmp), str(t.p(LISTED_BEFORE)))
+    except Exception as e:  # noqa: BLE001 - worth having, never worth failing a review over
+        print("note: the findings listed before this review were not kept: %s" % e, file=sys.stderr)
+
+
+def listed_before(t, found, checks):
+    """(still listed, resolved): of the findings kept before the reviews last started again (keep_listed), those whose
+    review has written a new report since (or whose results were set aside to run again). While that review's new
+    findings are not confirmed yet (or it has not finished again), each stays listed as it was, with what its report
+    was of (`of`). Once they are, each is either one of the new findings (the same key, or the same place and alike
+    words, lib/flowcarry.py match("finding"); or what the same-finding pass said, `same_as`) and so listed as that
+    one, or resolved: the newer review of the newer code no longer finds it. `found` and `checks`: the candidates of
+    reports on older code and their checks (earlier_checks)."""
+    try:
+        data = json.loads(t.p(LISTED_BEFORE).read_text())
+    except (OSError, ValueError):
+        return [], []
+    before = [e for e in data.get("findings") or [] if isinstance(e, dict) and isinstance(e.get("finding"), dict)
+              and e.get("key") and e["finding"].get("review") in report_stages(t)] if isinstance(data, dict) else []
+    since = str(data.get("at") or "") if before else ""
+    stage = lambda name: t.state["stages"].get(name) or {}  # noqa: E731
+    report = lambda name: t.p(STAGE_SPECS[name]["file"]).exists() and stage(name).get("status") != "pending"  # noqa: E731
+    # A review whose report is still the one these were read from lists its findings itself.
+    before = [e for e in before if not report(e["finding"]["review"])
+              or str(stage(e["finding"]["review"]).get("finished") or "") >= since]
+    if not before:
+        return [], []
+    current = collect_candidates(t)
+    cache = confirmation_cache(t, current) if current else None
+    on_disk = {}
+    for f in current + found:
+        on_disk.setdefault(f["review"], []).append(dict(f, key=finding_key(f)))
+
+    def checked(name):
+        if not report(name):
+            return False
+        if on_current_code(t, name):
+            return not any(f["review"] == name for f in current) or bool(cache and cache.exists())
+        return all(f["id"] in checks for f in on_disk.get(name) or [])
+
+    fc, lines = carry_lib(), {}
+
+    def read(name):
+        if name not in lines:
+            lines[name] = change_file_lines(t, name)
+        return lines[name]
+    restated = set(explain_lib().same_as(t.dir).values())
+    still, resolved = [], []
+    for name in dict.fromkeys(e["finding"]["review"] for e in before):
+        mine = [e for e in before if e["finding"]["review"] == name]
+        if not checked(name):
+            still += [dict(e["finding"], of=e.get("of") or {}) for e in mine]
+            continue
+        now_found = on_disk.get(name) or []
+        keys = {f["key"] for f in now_found}
+        again = fc.match("finding", [fc.mark(f, None) for f in now_found],
+                         [fc.mark(e["finding"], None) for e in mine], {"read": read})
+        same = {p["earlier"] for p in again["of"].values()}
+        resolved += [dict(e["finding"], key=e["key"],
+                          resolved="The %s ran again on the newer code and no longer finds it." % review_name(name))
+                     for i, e in enumerate(mine) if i not in same and e["key"] not in keys | restated]
+    return still, resolved
+
+
+def earlier_confirmed(t):
+    """On a review of someone else's PR: the findings a finished review confirmed that are not in the reports of the
+    code as it is now, and still stand on the card. Confirmed findings are never hidden: they stay listed and
+    decidable whatever happens next (the code moving on, a review starting again or stopping part-way), each with
+    `changed` only when the code it is about changed since (finding_changed), until a newer review of its lane is
+    confirmed in its place (listed_before). Read from the reports and confirmations on disk; never starts a pass. A
+    candidate no confirmation covers is never among them."""
+    if getattr(t, "kind", None) != "review":
+        return []
+    found = report_findings(t, current=False, person=False)
+    checks = earlier_checks(t, found)
+    by_cache = {}
+    for f in found:
+        check, cache = checks.get(f["id"]) or (None, None)
+        if not check or check["verdict"] == "not valid":
+            continue
+        by_cache.setdefault(cache, []).append(dict(
+            f, confirmation_verdict=check["verdict"], confirmation_evidence=check.get("evidence", ""),
+            confirmation_kind=check.get("kind"), confirmation_origin=check.get("origin"), **likelihood_fields(check),
+            **behaviour_fields(f, check), **headline_fields(f, check), **reader_fields(f, check),
+            **confirmation_links(check, cache)))
+    shown = [f for cache, fs in by_cache.items() for f in with_wording(fs, cache)]
+    order = {f["id"]: n for n, f in enumerate(found)}
+    shown = fold_findings(sorted(shown, key=lambda f: order[f["id"]]), {i: c for i, (c, _) in checks.items()})[0]
+    stages = t.state["stages"]
+    out = [dict(f, of=report_of(stages.get(f["review"]))) for f in shown] + listed_before(t, found, checks)[0]
+    return [dict(f, changed=True) if finding_changed(t, f, f["of"]) else f for f in out]
+
+
+def resolved_findings(t):
+    """The findings the card listed that a newer, confirmed review of the newer code no longer finds
+    (listed_before): they leave the open list, each saying so in `resolved`."""
+    if getattr(t, "kind", None) != "review":
+        return []
+    found = report_findings(t, current=False, person=False)
+    return listed_before(t, found, earlier_checks(t, found))[1]
 
 
 FINDING_KINDS = ("judgment", "defect", "cleanup")
@@ -22746,7 +22948,7 @@ def write_merged_confirmation(out, checks, why="Checks merged with a retry for t
 
 
 def collect_findings(t):
-    return review_findings(t, confirmed_findings(t))
+    return review_findings(t, confirmed_findings(t) + earlier_confirmed(t))
 
 
 REPEAT_STOP = {"that", "this", "with", "from", "when", "what", "which", "their", "there", "they", "them", "have",
@@ -23262,10 +23464,22 @@ def findings_lines(t, findings, level="##"):
     return out
 
 
+def changed_note(findings):
+    """The one line that says which listed findings are about code that changed since the review that found them
+    read it (finding_changed), or None: said once for the list, never on each finding."""
+    changed = [f["id"] for f in findings if f.get("changed")]
+    if not changed:
+        return None
+    one = len(changed) == 1
+    return ("%d of these %s about code that changed since Flow checked %s: %s. Each stays open until you decide it or "
+            "a newer review settles it." % (len(changed), "is" if one else "are", "it" if one else "them",
+                                            ", ".join(changed)))
+
+
 def write_findings_file(t, findings, stale=None, folded=None):
     if reading_ahead():
         raise ReadAheadWrite("%s's findings.md" % t.dir.name)
-    stale = stale_findings(t) if stale is None else stale
+    stale = stale_apart(t) if stale is None else stale
     folded = folded_findings(t) if folded is None else folded
     # One that restates a finding already decided (`same_as`) is not triaged again: its earlier decision stands, with
     # the person's note or the reason it was dropped.
@@ -23306,6 +23520,8 @@ def write_findings_file(t, findings, stale=None, folded=None):
             " %d from reviews of older code were not rechecked; they are under \"Not rechecked\"." % len(stale)
             if stale else ""))
         out.append("")
+    if changed_note(findings):
+        out += [changed_note(findings), ""]
     out += findings_lines(t, findings)
     if unchecked:
         out += ["## Not checked yet", "",
@@ -23351,7 +23567,7 @@ def show_findings(t):
     findings = collect_findings(t)
     folded = folded_findings(t)
     write_findings_file(t, findings, folded=folded)
-    stale = stale_findings(t)
+    stale = stale_apart(t)
     counts = {}
     for f in findings:
         if f.get("confirmation_verdict") != "unsure":
@@ -23407,12 +23623,14 @@ def show_findings(t):
               % (len(findings), REVIEW_FIX_ROUNDS))
     if findings:
         print(render_findings(t, findings, min(width, 120)))
+    if changed_note(findings):
+        print("\n" + changed_note(findings))
     if stale:
         print("\nNot rechecked: %d finding%s from reviews of older code. The code changed after they ran, so nothing "
               "has checked them since:\n" % (len(stale), "" if len(stale) == 1 else "s"))
         print(render_findings(t, stale, min(width, 120)))
         summary += "; %d not rechecked" % len(stale)
-    stale_names = {f["review"] for f in stale}
+    stale_names = {f["review"] for f in stale + findings}
     missing = [n for n in report_stages(t) if not fresh(t, n) and n not in stale_names]
     if missing:
         print("\nNot included (failed or not run): %s. `flow logs <name>` shows why." % ", ".join(missing))
@@ -23423,8 +23641,15 @@ def show_findings(t):
 
 
 def cached_findings(t):
-    """Current findings with the confirmation verdicts already on disk, without starting a confirmation run: the
-    finish and PR checks must not launch agents. Candidates no confirmation covers count as open."""
+    """The card's findings with the confirmation verdicts already on disk, without starting a confirmation run: the
+    finish and PR checks must not launch agents. Candidates no confirmation covers count as open. On a review of
+    someone else's PR, the findings confirmed on older code that still stand are among them (earlier_confirmed)."""
+    return with_same_as(t, review_findings(t, cached_candidates(t) + earlier_confirmed(t)))
+
+
+def cached_candidates(t):
+    """The candidates of the reviews of the code as it is now, each with its check when a confirmation on disk covers
+    them (`unconfirmed` otherwise), disproved ones left out and repeats folded."""
     candidates = collect_candidates(t)
     checks, cache = {}, None
     if candidates:
@@ -23446,8 +23671,7 @@ def cached_findings(t):
     if checks:
         out = with_wording(out, cache)
     # The person's drops after the confirmation is found (collect_candidates), so a drop never changes its key.
-    out = person_drops(t, out)
-    return with_same_as(t, review_findings(t, fold_findings(out, checks)[0]))
+    return fold_findings(person_drops(t, out), checks)[0]
 
 
 def autofix_settled(t):
@@ -23504,7 +23728,7 @@ def all_findings(t):
                 out.append(dict(f, key=prefix + finding_key(f), found_in=found_in))
                 repeats[out[-1]["key"]] = {prefix + m["key"] for m in f.get("merged") or []}
         out += [dict(f, key=prefix + finding_key(f), found_in="own_review" if prefix else "stale")
-                for f in stale_findings(task)]
+                for f in stale_apart(task)]
     out += [dict(f, key=finding_key(f), found_in="deferred") for f in loop_deferred(t)
             if "R%d-%s" % (f["round"], f["id"]) not in walked and finding_key(f) not in walked]
     out += [dict(f, key=merge_key(f), found_in="merge") for f in merge_findings(t)]
@@ -23913,11 +24137,12 @@ def finding_items(t, findings=None):
             if i["kind"] == "finding"]
 
 
-def seam_findings_view(t, found, decided):
+def seam_findings_view(t, found, decided, pending=False):
     """How the cross-repository review's findings stand, for the seams it names (lib/flowmulti.py checked_seams):
     {"checked": whether its report is on the code as it is and the confirmation covered it, so a finding missing here
     was disproved or set aside; "findings": {XR id: {verified, decided}}}, a repeat folded under another standing for
-    it. `found`: the findings now (current and older reports); `decided`: {key: the person's choice}."""
+    it. `found`: the findings now (current and older reports); `decided`: {key: the person's choice}; `pending`: the
+    review has candidates nothing checked yet that `found` leaves out (a review card's status sends none)."""
     xr = lambda f: f.get("review") == "review-cross-repo" and not str(f.get("key") or "").startswith("review:")  # noqa: E731
     out = {}
     for f in sorted([f for f in found if xr(f)], key=lambda f: bool(f.get("stale"))):
@@ -23930,7 +24155,7 @@ def seam_findings_view(t, found, decided):
         for m in f.get("merged") or []:
             if isinstance(m, dict) and m.get("id") and m.get("review") in (None, "review-cross-repo"):
                 out.setdefault(m["id"], standing)
-    checked = on_current_code(t, "review-cross-repo") and not any(
+    checked = on_current_code(t, "review-cross-repo") and not pending and not any(
         xr(f) and not f.get("stale") and f.get("confirmation_verdict") == "unconfirmed" for f in found)
     return {"checked": bool(checked), "findings": out}
 
@@ -25458,7 +25683,7 @@ def plan_view(t):
 def compact_finding(f):
     keep = ("key", "id", "review", "severity", "title", "question", "context", "failure_scenario", "problem",
             "consequence", "who", "trigger", "fix", "fix_size", "file",
-            "line", "stale", "round", "deferred_reason", "confirmation_verdict", "confirmation_evidence", "review_title",
+            "line", "stale", "changed", "round", "deferred_reason", "confirmation_verdict", "confirmation_evidence", "review_title",
             "confirmation_reach", "confirmation_reach_why", "confirmation_impact", "confirmation_impact_why")
     out = {k: f.get(k) for k in keep if f.get(k) not in (None, "")}
     out["kind"] = finding_kind(f)
@@ -28178,6 +28403,10 @@ def review_status(t, out, locks):
         error = None
     except FlowError as e:
         findings, folded, error = [], [], str(e)
+    # Only what a confirmation checked against the code reaches the app: a candidate of a review still running, or not
+    # confirmed yet, is counted (`unchecked`: the app says Flow is checking) and never sent.
+    unchecked = [f for f in findings if f.get("confirmation_verdict") == "unconfirmed"]
+    findings = [f for f in findings if f.get("confirmation_verdict") != "unconfirmed"]
     shown = []
     for f in findings:
         item = dict(compact_finding(f), key=finding_key(f), unsure=f.get("confirmation_verdict") == "unsure",
@@ -28194,10 +28423,7 @@ def review_status(t, out, locks):
                     "folded": "the failing test of %s" % f["id"]} for x in f.get("scenarios") or []]
     order = {m["path"]: i for i, m in enumerate(t.manifest())}
     rank = lambda f: (SEVERITY_ORDER.get(f["severity"], 3), order.get(f.get("file"), len(order)), f.get("line") or 0)
-    # Only what the confirmation checked against the code is listed and counted: a candidate of a review still running,
-    # or not confirmed yet, stays in findings.open (the app says it is being checked) and out of the groups.
-    checked = [f for f in shown if f.get("confirmation_verdict") != "unconfirmed"]
-    by_kind = lambda kind: sorted([f for f in checked if not f["unsure"] and f["kind"] == kind], key=rank)
+    by_kind = lambda kind: sorted([f for f in shown if not f["unsure"] and f["kind"] == kind], key=rank)
     impact = {"serious": 0, "moderate": 1, "minor": 2}
     defects = sorted(by_kind("defect"), key=lambda f: impact.get(f.get("confirmation_impact"), 3))
     likelihoods = []
@@ -28209,7 +28435,7 @@ def review_status(t, out, locks):
     groups = [{"name": "judgment", "keys": [f["key"] for f in by_kind("judgment")]},
               {"name": "defect", "keys": [k for g in likelihoods for k in g["keys"]], "by_likelihood": likelihoods},
               {"name": "cleanup", "keys": [f["key"] for f in by_kind("cleanup")]},
-              {"name": "unsure", "keys": [f["key"] for f in sorted(checked, key=rank) if f["unsure"]]}]
+              {"name": "unsure", "keys": [f["key"] for f in sorted(shown, key=rank) if f["unsure"]]}]
     keys = {f["id"]: f["key"] for f in shown}
     notes = t.p("triage-notes.md")
     try:
@@ -28222,8 +28448,10 @@ def review_status(t, out, locks):
     decided = {d["id"] for d in tdecisions if d["decision"] in ("comment", "drop", "ask")}
     # Where the PR's repositories meet, as the cross-repository review's findings stand (lib/flowmulti.py checked_seams).
     if t.p(STAGE_SPECS["review-cross-repo"]["file"]).exists():
-        out["seam_findings"] = seam_findings_view(t, shown, {d["key"]: d["decision"] for d in tdecisions
-                                                             if d["key"] and d["decision"] in ("comment", "drop", "ask")})
+        out["seam_findings"] = seam_findings_view(
+            t, shown, {d["key"]: d["decision"] for d in tdecisions
+                       if d["key"] and d["decision"] in ("comment", "drop", "ask")},
+            pending=any(f.get("review") == "review-cross-repo" for f in unchecked))
     # Each finding's round (design.md section 31): the one it went up with, else the one being decided now. Before
     # rounds were kept, what was decided when the first comments went up is round 1.
     seen, now_round = review.get("rounds_seen") or {}, open_round(review)
@@ -28231,7 +28459,7 @@ def review_status(t, out, locks):
     for f in shown:
         f["round"] = seen.get(f["key"]) or (1 if first and f["id"] in decided else now_round)
     # One that restates a finding of an earlier round (`same_as`) is not new: the earlier decision stands.
-    undecided = [f["key"] for f in checked if f["id"] not in decided and not f.get("same_as")]
+    undecided = [f["key"] for f in shown if f["id"] not in decided and not f.get("same_as")]
     # A finding that turns up after triage was done (a failing case added later) leaves it incomplete again.
     # `notes`: this engine keeps the person's own note on a decision (`said`, `flow decide --said`); an app talking to an
     # older one hides Add a note.
@@ -28368,12 +28596,14 @@ def review_status(t, out, locks):
     for i, d in enumerate(decisions):
         d["status"] = "current" if last[d["subject"]] == i else "superseded"
     labelled_stops(stops)
-    out["open"] = review_open(t, checked, followup, waiting, locks)
+    out["open"] = review_open(t, shown, followup, waiting, locks)
     out.update({"phase": review_phase(t, stops, locks, triage, comments, followup), "needs_you": stops,
                 "pr": pr, "findings": {"open": shown, "folded": [dict(compact_finding(f), key=f.get("key") or finding_key(f),
                                                                               folded=f.get("folded")) for f in folded],
-                                               "stale": [dict(compact_finding(f), key=finding_key(f))
-                                                         for f in stale_findings(t)], "error": error},
+                                               # What a newer, confirmed review of the newer code no longer finds (resolved_findings).
+                                               "resolved": [dict(compact_finding(f), resolved=f["resolved"])
+                                                            for f in resolved_findings(t)],
+                                               "unchecked": len(unchecked), "error": error},
                 "triage": triage, "comments": comments, "followup": followup, "pages": pages, "test": test_view(t),
                 "discuss": {"points": discuss}, "decisions": decisions, "dismissed_stops": dismissed_stops(t),
                 # The PR's slot, as a build's status has it: Show it working needs to know the app can run.

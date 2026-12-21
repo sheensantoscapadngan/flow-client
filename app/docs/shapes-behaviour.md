@@ -85,8 +85,11 @@ risk.data = {part:"risk",                                // the Needs a decision
   plans.
 - `scenarios[]` gain `question` and `proves`.
 
-## Findings (status findings.open / folded / stale)
+## Findings (status findings.open / folded / resolved)
 
+- `changed` (a review card): true when the code the finding rests on changed since the review that found it read
+  it. `findings.resolved[]` are the ones a newer review no longer finds, each with `resolved`, the reason;
+  `findings.unchecked` counts the candidates not checked yet, which are never sent.
 - `question`: behaves|looks|feels|rules. It is absent when the finding is about the code alone.
 - `failure_scenario`: one sentence. Where the confirmation and the review differ, the confirmation's values
   win.

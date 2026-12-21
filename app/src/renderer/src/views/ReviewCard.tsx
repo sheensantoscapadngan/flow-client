@@ -478,7 +478,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           ...t,
           testid: `tab-${t.id}`,
           // Distinct problems still to decide, in any round (what came after your review is up counts too).
-          count: t.id === 'decisions' && !ended && v.stage !== 'reviewing' ? findingsLeft : 0,
+          count: t.id === 'decisions' && !ended ? findingsLeft : 0,
           // What is not read yet, quietly (design.md section 28).
           unread: t.id === 'read' ? reading?.behaviours.unread.length : t.id === 'built' ? reading?.built.unread.length : 0
         }))}

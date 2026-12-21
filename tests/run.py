@@ -780,9 +780,16 @@ def confirmation_test():
     check(e.n("confirm-findings") == 3, "changed review reports invalidate confirmation")
     open(e.repo + "/calc.js", "a").write("d\n")
     out = e.flow("findings")
-    current, _, stale = out.partition("Not rechecked")
-    check("SEC-1" not in current and "SEC-1" in stale and e.n("confirm-findings") == 3,
-          "code changes move stale reports under Not rechecked instead of reusing their confirmation")
+    check("unsure SEC-1" in out and "Not rechecked" not in out and "BUG-1" not in out
+          and "about code that changed" not in out and "review-security" not in out
+          and e.n("confirm-findings") == 3,
+          "on a review, a change elsewhere in the file keeps the checked finding listed as it was, and neither "
+          "brings back the disproven one nor reuses the confirmation as a check of the new code")
+    open(e.repo + "/calc.js", "w").write("A\nb\nc\nd\n")
+    out = e.flow("findings")
+    check("unsure SEC-1" in out and "1 of these is about code that changed since Flow checked it: SEC-1." in out
+          and e.n("confirm-findings") == 3,
+          "and once its own line changed, one line says so")
     e.flow("review", "--only", "bugs,security", "--no-triage")
     check(e.n("confirm-findings") == 4, "reviewing changed code requires fresh confirmation")
     shutil.rmtree(reports)
@@ -7646,6 +7653,184 @@ def round_owes_test():
           "a review of a whole change still runs every lens: only a round goes by what its commits touch (%r)" % out[-300:])
 
 
+def findings_kept_test():
+    print("== someone else's PR: confirmed findings stay listed and decidable whatever starts or stops after")
+    found = {"review-bugs": [{"id": "BUG-1", "file": "orders.js", "line": 30, "severity": "high",
+                              "title": "an order with no items is still charged"}],
+             "review-security": [{"id": "SEC-1", "file": "coupons.js", "line": 30, "severity": "medium",
+                                  "title": "a coupon code is accepted twice"}],
+             "review-impact": [{"id": "IMP-1", "file": "refunds.js", "line": 30, "severity": "medium",
+                                "title": "a refund ignores the currency of its order"}],
+             "*": []}
+    e = Env("findings-kept")
+    e.env.update(FAKE_PR_BRANCH="feature", FAKE_PR_ASSOCIATION="CONTRIBUTOR", FAKE_PR_AUTHOR="outsider",
+                 FAKE_REVIEW_FINDINGS=json.dumps(found))
+    files = ("orders.js", "coupons.js", "refunds.js")
+    lines = lambda name: open(os.path.join(e.repo, name)).read().splitlines()
+    write = lambda name, rows: open(os.path.join(e.repo, name), "w").write("\n".join(rows) + "\n")
+    e.git("init", "-q", "-b", "main")
+    for name in files:
+        write(name, ["%s line %d" % (name, i) for i in range(1, 61)])
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    for name in files:
+        write(name, lines(name)[:29] + ["%s as the pull request has it" % name] + lines(name)[30:])
+    e.commit("change")
+    task = os.path.join(e.work, "review-feature")
+    reviewers = ("simplicity-gate", "review-bugs", "review-bugs-codex", "review-security", "review-impact",
+                 "review-conventions", "review-robustness", "review-maintainability", "review-usability")
+    ran = lambda: {k: e.n(k) for k in reviewers}
+    status = lambda: json.loads(e.flow("status", "--json"))
+    listed = lambda d: sorted(f["id"] for f in d["findings"]["open"])
+    changed = lambda d: sorted(f["id"] for f in d["findings"]["open"] if f.get("changed"))
+    said = lambda d: {x["id"]: x["decision"] for x in d["triage"]["decisions"] if x.get("key")}
+    stage = lambda d, name: next(x["status"] for x in d["stages"] if x["name"] == name)
+
+    def confirmed_only(d, raw=()):
+        """The guard on what the app reads: every finding sent has its confirmation, and no raw candidate's words are
+        anywhere in the status (but in the tail of what the running command prints, its terminal, which is no list
+        of findings)."""
+        sent = d["findings"]["open"] + d["findings"]["resolved"]
+        whole = json.dumps({k: dict(v, output=None) if isinstance(v, dict) and "output" in v else v
+                            for k, v in d.items()})
+        return all(f.get("confirmation_verdict") in ("valid", "unsure") and f.get("confirmation_evidence") for f in sent) \
+            and "stale" not in d["findings"] and not any(words in whole for words in raw)
+
+    def decide(key, how):
+        return json.loads(e.flow("decide", key, how, "--json"))
+
+    def interrupted(env, until):
+        """A review started and stopped part-way, once `until` holds."""
+        p = subprocess.Popen([FLOW, "review", "--yes", "--no-triage", "--no-doc", "--no-test"], cwd=e.repo,
+                             env=dict(e.env, **env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        end = time.time() + 120
+        while time.time() < end and p.poll() is None and not until():
+            time.sleep(0.2)
+        during = status()
+        p.send_signal(signal.SIGINT)
+        p.communicate(timeout=FLOW_TIMEOUT_S)
+        return p.returncode, during
+
+    e.flow("review", "--yes", "--no-triage", "--no-doc")
+    d = status()
+    keys = {f["id"]: f["key"] for f in d["findings"]["open"]}
+    check(listed(d) == ["BUG-1", "IMP-1", "SEC-1"] and not changed(d) and e.n("test") == 0 and confirmed_only(d)
+          and d["findings"]["unchecked"] == 0 and d["findings"]["resolved"] == [],
+          "a finished review lists what it confirmed, with the end-to-end pass left out for an author who is no member")
+    decide(keys["BUG-1"], "drop")
+
+    # (a) Run their code: the permission and the pass, never a reviewer.
+    before = ran()
+    out = e.flow("review", "--run-code", "--yes", "--no-triage")
+    d = status()
+    check(ran() == before and e.n("test") == 1 and e.n("confirm-findings") == 1 and "as you allowed" in out,
+          "Run their code on a reviewed card whose author check failed, before any follow-up round, runs the "
+          "end-to-end pass and no reviewer (%r)" % {k: ran()[k] - before[k] for k in before if ran()[k] != before[k]})
+    check(listed(d) == ["BUG-1", "IMP-1", "SEC-1"] and not changed(d) and said(d) == {"BUG-1": "drop"}
+          and sorted(d["triage"]["undecided"]) == sorted([keys["IMP-1"], keys["SEC-1"]]) and confirmed_only(d),
+          "and every open finding is still listed, with the decision made (%r)" % listed(d))
+
+    # (d) The author pushes: only a finding whose own code changed says so.
+    write("orders.js", ["a new first line"] * 5 + lines("orders.js") + ["a new last line"])
+    write("coupons.js", lines("coupons.js")[:30] + ["the line under the coupon check, rewritten"] + lines("coupons.js")[31:])
+    e.commit("the author pushes")
+    d = status()
+    check(listed(d) == ["BUG-1", "IMP-1", "SEC-1"] and changed(d) == ["SEC-1"] and said(d) == {"BUG-1": "drop"}
+          and confirmed_only(d) and all(stage(d, n) == "stale" for n in ("review-bugs", "review-security")),
+          "after a push every confirmed finding is still listed, and only the one whose code changed carries the "
+          "note: not one whose code only moved, nor one in a file left alone (%r, changed %r)" % (listed(d), changed(d)))
+    got = decide(keys["IMP-1"], "comment")
+    d = status()
+    check(got.get("decision") == "comment" and said(d) == {"BUG-1": "drop", "IMP-1": "comment"}
+          and d["triage"]["undecided"] == [keys["SEC-1"]] and keys["SEC-1"] in json.dumps(d["open"]),
+          "and each can be decided while the reviews are of older code (%r)" % said(d))
+    text = open(os.path.join(task, "findings.md")).read() if e.flow("findings") is not None else ""
+    check(text.count("code that changed since") == 1 and "1 of these is about code that changed since Flow checked it: "
+          "SEC-1." in text and "Not rechecked" not in text,
+          "findings.md says it once, for the one finding, and lists none of them apart")
+
+    # A card reviewed before Flow kept the code each review read goes by each file's own last change.
+    path = os.path.join(task, "state.json")
+    state = json.load(open(path))
+    kept = json.dumps(state)
+    for st in state["stages"].values():
+        st.pop("code", None)
+    json.dump(state, open(path, "w"))
+    d = status()
+    check(listed(d) == ["BUG-1", "IMP-1", "SEC-1"] and changed(d) == ["BUG-1", "SEC-1"],
+          "a card reviewed by an earlier Flow lists them too, marking the ones whose file changed since (%r)" % changed(d))
+    open(path, "w").write(kept)
+
+    # (b) A review again, stopped before any reviewer finishes.
+    before = ran()
+    code, during = interrupted({"FAKE_SLEEP": "120"}, lambda: stage(status(), "review-security") == "running")
+    d = status()
+    check(code == 130 and stage(during, "review-security") == "running" and listed(during) == ["BUG-1", "IMP-1", "SEC-1"]
+          and changed(during) == ["SEC-1"] and confirmed_only(during),
+          "while a review runs again, what the last one confirmed stays listed (%r)" % listed(during))
+    check(listed(d) == ["BUG-1", "IMP-1", "SEC-1"] and changed(d) == ["SEC-1"] and confirmed_only(d)
+          and said(d) == {"BUG-1": "drop", "IMP-1": "comment"} and d["triage"]["undecided"] == [keys["SEC-1"]],
+          "a review stopped part-way leaves every confirmed finding listed, the same one marked, the decisions kept "
+          "(%r, changed %r, %r)" % (listed(d), changed(d), said(d)))
+    saved = e.state("review-feature")["stages"]["review-security"]
+    check(stage(d, "review-security") == "stopped" and saved.get("finished") and saved.get("findings") == 1
+          and os.path.exists(os.path.join(task, "review-security.md")),
+          "the stage it stopped in shows stopped, never running, and keeps its last finished result (%r)"
+          % stage(d, "review-security"))
+    got = decide(keys["SEC-1"], "comment")
+    check(got.get("decision") == "comment" and said(status()).get("SEC-1") == "comment",
+          "and a finding about changed code is decided like any other")
+    decide(keys["SEC-1"], "undecided")
+
+    # A review again that gets one reviewer's new report in before it is stopped: nothing raw reaches the card.
+    raw = "an empty order is still charged for its items"
+    again = dict(found, **{"review-bugs": [dict(found["review-bugs"][0], line=35, title=raw)],
+                           "review-security": [],
+                           "review-conventions": [{"id": "CON-1", "file": "refunds.js", "line": 9, "severity": "low",
+                                                   "title": "the refund helper is named unlike the others"}]})
+    never = os.path.join(e.count, "never")
+    done = lambda name: e.state("review-feature")["stages"][name]["status"] == "done"
+    code, during = interrupted({"FAKE_REVIEW_FINDINGS": json.dumps(again), "FAKE_SLOW": "review-security",
+                                "FAKE_SLOW_UNTIL": never, "FAKE_SLOW_SECS": "120"},
+                               lambda: done("review-bugs") and done("review-conventions") and done("review-impact"))
+    d = status()
+    fresh_titles = (raw, "the refund helper is named unlike the others")
+    check(listed(during) == ["BUG-1", "IMP-1", "SEC-1"] and {f["id"]: f["key"] for f in during["findings"]["open"]} == keys
+          and said(during) == {"BUG-1": "drop", "IMP-1": "comment"},
+          "reviewers whose new report is in do not take their confirmed findings off the card (%r, %r)"
+          % ({f["id"]: f["key"] for f in during["findings"]["open"]}, said(during)))
+    check(during["findings"]["unchecked"] == 3 and confirmed_only(during, fresh_titles),
+          "and what they raised is counted as being checked, never sent (%r being checked, %r)"
+          % (during["findings"]["unchecked"],
+             [(f["id"], f.get("confirmation_verdict")) for f in during["findings"]["open"]]))
+    # Stopping still checks what the finished reviewers raised (it is theirs to show once confirmed).
+    check(set(listed(d)) >= {"BUG-1", "IMP-1", "SEC-1"} and confirmed_only(d)
+          and (d["findings"]["unchecked"] == 0) == ("CON-1" in listed(d)) and len(listed(d)) == len(set(listed(d)))
+          and said(d) == {"BUG-1": "drop", "IMP-1": "comment"},
+          "once it is stopped, the finding of the reviewer that never finished is still listed, each finding once, "
+          "and a new one only when its check is in (%r, %r being checked)" % (listed(d), d["findings"]["unchecked"]))
+
+    # (c) The review again, to its end: one finding confirmed again in other words, one resolved, one new.
+    out = e.flow("review", "--yes", "--no-triage", "--no-doc", "--no-test",
+                 env={"FAKE_REVIEW_FINDINGS": json.dumps(again)})
+    d = status()
+    now_keys = {f["id"]: f["key"] for f in d["findings"]["open"]}
+    resolved = d["findings"]["resolved"]
+    check(listed(d) == ["BUG-1", "CON-1", "IMP-1"] and not changed(d) and now_keys["BUG-1"] != keys["BUG-1"]
+          and now_keys["IMP-1"] == keys["IMP-1"] and d["findings"]["unchecked"] == 0 and confirmed_only(d),
+          "a review that finishes lists what it confirmed: the finding found again once, the new one, none marked "
+          "(%r)" % listed(d))
+    check([(f["key"], f["resolved"]) for f in resolved]
+          == [(keys["SEC-1"], "The security review ran again on the newer code and no longer finds it.")],
+          "the finding the newer review no longer finds leaves the open list, saying why (%r)" % resolved)
+    check(said(d) == {"BUG-1": "drop", "IMP-1": "comment"} and d["triage"]["undecided"] == [now_keys["CON-1"]],
+          "the decisions stand, the one on the finding found again in other words included, and only the new "
+          "finding is left to decide (%r, %r)" % (said(d), d["triage"]["undecided"]))
+
+
+
 def round_code_test():
     print("== follow-up round: whose code it runs is asked as it starts, and Run their code is honoured by the round")
     outsider = {"FAKE_PR_ASSOCIATION": "CONTRIBUTOR", "FAKE_PR_AUTHOR": "outsider"}
@@ -7946,14 +8131,14 @@ def review_status_test():
           "the triage groups come in triage's order and hold every finding once")
     check(d["triage"]["started"] is False and sorted(d["triage"]["undecided"]) == sorted(keys),
           "nothing is decided before triage")
-    # The same candidates before the confirmation checked them (a review still running): kept in findings.open,
-    # marked, and in no group or count. The status starts no confirmation to find out.
+    # The same candidates before the confirmation checked them (a review still running): not sent at all, only
+    # counted as waiting for their check, and in no group. The status starts no confirmation to find out.
     checked = glob.glob(os.path.join(e.work, "*", "finding-confirmations"))[0]
     os.rename(checked, checked + ".away")
     confirms = e.n("confirm-findings")
     raw = json.loads(e.flow("status", "--json"))
     os.rename(checked + ".away", checked)
-    check(raw["findings"]["open"] and all(f["confirmation_verdict"] == "unconfirmed" for f in raw["findings"]["open"])
+    check(raw["findings"]["open"] == [] and raw["findings"]["unchecked"] == len(keys)
           and not [k for g in raw["triage"]["groups"] for k in g["keys"]] and raw["triage"]["undecided"] == []
           and e.n("confirm-findings") == confirms,
           "candidates not checked against the code yet are in no triage group and not counted as undecided")
@@ -16983,7 +17168,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, round_owes_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test, round_card_test)
 selected = set(sys.argv[1:])

@@ -67,6 +67,9 @@ export interface FindingsModel {
   /** The findings a seen failure also shows (the Behaviour page's `claimed_findings`, shared/page.ts): each is decided
    * on its broken row there, so it is in neither list nor the tally here; the row's pane reads it from here. */
   claimed: FindingRow[]
+  /** How many rows still to decide are about code that changed since Flow checked them (`changed`): said once, above
+   * the list (changedLine), never on each row. They sort last among the rows to decide. */
+  changed: number
 }
 
 export interface Tally {
@@ -84,6 +87,17 @@ const IMPACT_RANK: Record<string, number> = { serious: 0, moderate: 1, minor: 2 
 /** The likelihood as a small word on the row ("Likely", "Uncommon", "Unlikely"); null when not judged. */
 export function likelihoodWord(l: string | null | undefined): string | null {
   return l && l !== 'unknown' ? LIKELIHOOD_LABEL[l] ?? null : null
+}
+
+/** A row still to decide whose code changed since Flow checked it: read after the ones whose code stands. */
+const changedOpen = (r: Pick<FindingRow, 'state' | 'finding'>): boolean => r.state === 'open' && Boolean(r.finding?.changed)
+
+/** The one line for the findings about code that changed since ("3 findings are about code that changed since Flow
+ * checked them. They are last in the list."); null when there is none. */
+export function changedLine(n: number): string | null {
+  if (!n) return null
+  return n === 1 ? '1 finding is about code that changed since Flow checked it. It is last in the list.'
+    : `${n} findings are about code that changed since Flow checked them. They are last in the list.`
 }
 
 /** Severity, then likelihood, then impact: the order the rows are read in. */
@@ -265,8 +279,9 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
   }))
   // The newest round first (what is new is what you go through), then severity and likelihood within it.
   const newest = (a: FindingRow, b: FindingRow) => b.round - a.round
-  const sorted = rows.filter((r) => !r.tidy).sort((a, b) => newest(a, b) || rowOrder(a, b))
-  const tidy = rows.filter((r) => r.tidy).sort((a, b) => newest(a, b) || rowOrder(a, b))
+  const stands = (a: FindingRow, b: FindingRow) => Number(changedOpen(a)) - Number(changedOpen(b))
+  const sorted = rows.filter((r) => !r.tidy).sort((a, b) => newest(a, b) || stands(a, b) || rowOrder(a, b))
+  const tidy = rows.filter((r) => r.tidy).sort((a, b) => newest(a, b) || stands(a, b) || rowOrder(a, b))
   // Yours newest first: the one just added is at the top, where you added it (in its round).
   const yours = [...mine].reverse()
   // One place per item: a finding a seen failure also shows is the Behaviour page's broken row, decided there.
@@ -281,7 +296,7 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
     left: all.filter((r) => r.state === 'open').length,
     total: all.length
   }
-  return { rows: [...yours, ...listed].sort(newest), tidy: tidied, folded, tally, claimed }
+  return { rows: [...yours, ...listed].sort(newest), tidy: tidied, folded, tally, claimed, changed: all.filter(changedOpen).length }
 }
 
 /** What a row restating an earlier finding says of the drop that stands for it, with the person's note or the reason:

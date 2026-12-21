@@ -312,6 +312,9 @@ export interface Finding {
   file?: string
   line?: number
   stale?: boolean
+  /** A confirmed finding of a review of older code whose own code (the lines it is about) changed since, worked out
+   * by the engine per finding (bin/flow finding_changed). It stays listed and decidable; the list says it once. */
+  changed?: boolean
   round?: number
   deferred_reason?: string
   confirmation_verdict?: string
@@ -594,6 +597,11 @@ export interface TaskStatus {
    * could not build them, carried for at most a minute. */
   carried?: import('./steady').Carried[]
   findings?: { open: Finding[]; blocking?: string[]; error?: string | null; folded?: unknown[]; stale?: unknown[] | boolean
+    /** A review card: the findings a newer, confirmed review of the newer code no longer finds, each saying so in
+     * `resolved` (bin/flow resolved_findings). */
+    resolved?: (Finding & { resolved: string })[]
+    /** A review card: how many candidates wait for their check against the code. They are counted, never sent. */
+    unchecked?: number
     /** Every finding that needs the person is decided and a fix waits: the fixes start (one pass for all of them). */
     fixes_due?: boolean
     /** The build's reviews or fix rounds still run: what shows is early, needs nobody yet, and `blocking` is empty
