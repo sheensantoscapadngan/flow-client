@@ -4993,9 +4993,51 @@ Behaviour's progress, so one whose result changed in a later round still says so
 line, with a file:line if you know it; ⌘K has it on any tab. Selecting text on Behaviour (its folds too), How it's built or
 the diff offers Raise as finding beside Ask; the browser pane's Raise a finding takes a screenshot and the page's path;
 a finding the chat settles is offered as "Add this to your findings?". Each joins the list as Yours, already your
-comment (POST …/comment-drafts `{own: true, text, file?, line?, screenshot?, path?}`, `own_item`, a discussion point
+comment (POST …/comment-drafts `{own: true, text, file?, line?, screenshot?, path?, pictures?}`, `own_item`, a discussion point
 with source `own`); Flow drafts its comment with the others, it posts with the review and shows in rounds as your
 comment. It counts as decided, never as left to go.
+
+**Pictures on a finding of your own (2026-12-22).** A picture of what you saw says what a line of words cannot, to the
+models first: Add a finding takes pictures (also for a general comment or question on the PR, which is a finding with
+no file).
+- **One attachment mechanism, the chat's.** Paste into the line, drop on it, or pick with the picture button; each is
+  a chip at once, uploaded to the card's `attachments/` as the chat's are (the same route, the same 5 MB and image
+  types, the same refusals in the engine's words), with Remove. The list and its rules are `shared/attachments.ts`,
+  its React side `useAttachments` (`renderer/src/attach.ts`), shown with the composer's own pieces: the chat, New card
+  and Add a finding all use it, and no box uploads by itself (`tests/unit/attachments.test.ts` keeps that so). Add a
+  finding takes pictures only, up to six (`FINDING_PICTURES`; the engine's `PICTURES_MAX`): another file is refused
+  before it is uploaded, in words under the line, with what to do. Add pressed while a picture uploads is taken, and
+  the finding goes when the upload is in, said with Cancel.
+- **They travel with the words.** The point keeps `pictures: [{id, name, file}]` (POST …/comment-drafts `pictures:
+  [attachment id]`), and every model step that reads the finding gets them: placing it in the code (`own_item` names
+  the files in the anchor prompt, and a finding with pictures and no file:line is placed by the agent as a screenshot
+  of a page is), drafting its comment (`draft_pictures_note`; the skill's rule is that the words must stand without
+  the picture), Ask on its row (the thread `own:<point>` opens on the person's words with the pictures as image
+  blocks; before this an own finding's Ask had no thread in the engine at all), and each follow-up round's check of
+  the posted point (the ledger's `pictures`). A draft's pictures are read from its points, never copied, so one
+  removed is gone everywhere.
+- **Where they show.** Thumbnails on the finding's row and, opened, in its detail, each opening full size; on its
+  drafted comment on Comments. In the detail each has Remove until the comment is posted (`finding.picture.drop`,
+  DELETE …/comment-drafts/<point>/pictures/<id>, `flow comment-draft --drop-picture`): gone at once, the file
+  deleted, and the comment due to be drafted again from what is left.
+- **Never posted.** GitHub's API and the `gh` CLI take no image for a comment (the only way in is the web page's own
+  upload, which Flow does not imitate), and Flow puts no picture in the person's repository or on a public host. So
+  only the words go up, and the app says so wherever a comment is posted from: under the pictures on the draft, in
+  the confirm before picked comments go up, in the finding's detail, and under Add a finding while a picture is
+  attached (`picturesNotPosted`). Once posted, each picture has Copy, to paste into the comment on GitHub by hand, as
+  the pane's screenshot has.
+- **The person's own.** Pictures live only in the card's folder, are served by the card's files route, are deleted
+  with the card, and are never read into the logs for support (`tests/support_test.py`).
+- **Left as they are**: Raise as finding on a highlight (it carries the passage it quotes) and the pane's Raise a
+  finding (it carries the screenshot of the page, which now reaches the same model steps as an attached picture).
+- **Left as words only**, deliberately: the note on Comment on it and Drop it, Push back's reason and Adjust on a
+  reviewer's comment, Record a decision, Change what it does, and "also check that…". Each is a line that steers one
+  step whose subject (the finding, the thread, the test) the model already has; a picture there would need its own
+  store and its own path into that step's prompt. A picture for any of them can be given in the card's chat or the
+  item's Ask today, which take pictures already.
+
+Tests: `tests/run.py finding_pictures_test`, `tests/support_test.py`, `app/tests/unit/attachments.test.ts`,
+`findings.test.ts`, `review.test.ts`, `app/tests/e2e/finding-pictures.spec.mts`.
 
 **Behaviour first, under the author's words (2026-12-18).** A review opens on Behaviour the first time (later visits
 remember the last tab; Flow's reviews finishing leaves the page where it is). This reverses the 2026-12-14 choice to

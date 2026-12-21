@@ -13,18 +13,21 @@
 // the newest first ("Round 2 · 5 new"), every row decided the same way at once, without waiting for the author.
 import { ChevronRight, MessageSquarePlus, Plus, X } from 'lucide-react'
 import { Markdown } from '../Markdown'
-import { OpenableImage } from '../Media'
+import { MediaViewer, OpenableImage } from '../Media'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { behaviourModel, changeChoices, type ChangeChoice, type ChoiceMatches } from '../../../../shared/behaviour'
 import { displayText, displayTitle } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
-import { byRound, carriedLine, clearDefects, findingSections, findingsModel, hasRounds, likelihoodWord, nextOpen, otherPlaces, ownFindingOf, sameAsTitle, scenarioParts, sectionOf, stepsToReach, tallyLine, type FindingRow, type FindingSection, type FindingsModel } from '../../../../shared/findings'
+import { byRound, carriedLine, clearDefects, findingSections, findingsModel, hasRounds, likelihoodWord, nextOpen, otherPlaces, ownFindingOf, picturesRemovable, sameAsTitle, scenarioParts, sectionOf, stepsToReach, tallyLine, withoutPicture, type FindingRow, type FindingSection, type FindingsModel } from '../../../../shared/findings'
 import { decisionRequest, EXPLAIN_SIMPLY, repliesLine, type CardRecord } from '../../../../shared/record'
 import { claimedFindings } from '../../../../shared/page'
-import { codeLink, type ReviewView } from '../../../../shared/review'
+import { codeLink, picturesNotPosted, type ReviewView } from '../../../../shared/review'
+import { blocked, FINDING_PICTURES, sentOf } from '../../../../shared/attachments'
 import type { FindingScenario, TaskStatus } from '../../../../shared/types'
 import { checkMark, EXPLAINED_LINE, NOT_CONFIRMED } from '../../../../shared/verified'
 import { fileUrl, flow } from '../../api'
+import { useAttachments, type Upload } from '../../attach'
+import { pastedFiles, PromptInputAddFiles, PromptInputAttachments } from '../../ai-elements/prompt-input'
 import { useIntent } from '../../intent'
 import { triageDecided } from '../../../../shared/deciding'
 import type { Toast } from '../../intent'
@@ -41,6 +44,7 @@ import { CodeText, FileChip, Fold, Severity } from '../panels'
 import { NotChecked } from '../NotChecked'
 import { openGithub } from '../PrChip'
 import { useRowKeys } from './Ask'
+import { Pictures } from './Pictures'
 import { peekFocus, setFocus as focusEntity, watchFocus } from './store'
 
 /** The answer the record holds for a walkthrough choice: under its risk's key, in its words, or in other words that mean
@@ -426,6 +430,8 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
           {r.source === 'own' ? <Badge className="flex-none" data-testid="finding-yours">Yours</Badge> : <Severity s={r.severity ?? undefined} />}
           <span className={cn('min-w-0 flex-1', open ? '[overflow-wrap:anywhere]' : 'truncate', r.state !== 'open' && 'text-muted')} data-testid="finding-title">{displayTitle(r.title)}</span>
         </button>
+        {/* What you attached to it, on the row: each opens full size. */}
+        {r.point?.pictures && <Pictures task={task} pictures={r.point.pictures} small testid="finding-pictures" />}
         {likely && <span className="flex-none text-[12px] text-muted" data-testid="finding-likely">{likely}</span>}
         {r.unsure ? <NotChecked text={NOT_CONFIRMED} /> : r.finding && checkMark(r.finding) && <NotChecked text={checkMark(r.finding)!} />}
         {replies ? <span className="flex-none rounded-full bg-surface-2 px-2 text-[11px] font-medium leading-5 text-muted" data-testid="ask-replies">{repliesLine(replies)}</span> : null}
@@ -547,6 +553,9 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
  * Details. */
 function RowDetail({ task, r, v }: { task: string; r: FindingRow; v: ReviewView }) {
   const [details, setDetails] = useState(false)
+  const { run } = useIntent(task)
+  // What you attached to a finding of your own.
+  const mine = r.point?.pictures ?? []
   const f = r.finding
   const reasons = r.points.map((p) => [p.title, p.body || p.detail].filter(Boolean).join('. ')).filter(Boolean)
   const url = f ? f.link ?? codeLink(v.pr, f.file, f.line) : null
@@ -588,6 +597,16 @@ function RowDetail({ task, r, v }: { task: string; r: FindingRow; v: ReviewView 
       {r.point?.screenshot && (
         <OpenableImage src={fileUrl(task, `attachments/${r.point.screenshot.id}`)} alt={`Screenshot of ${r.point.page ?? 'the page'}`} testid="finding-screenshot"
           className="block max-h-56 max-w-full rounded-md border border-border object-contain" />
+      )}
+      {mine.length > 0 && (
+        <div className="flex min-w-0 flex-col gap-1.5" data-testid="finding-detail-pictures" data-intent-region="">
+          {/* Removable until its comment is posted: the models then read the finding without it. */}
+          <Pictures task={task} pictures={mine} onRemove={picturesRemovable(r) ? (id) => void run('finding.picture.drop', { point: r.point!.id!, picture: id },
+            { target: `picture:${id}`, status: (s) => withoutPicture(s, r.point!.id!, id) }) : undefined} />
+          <p className="m-0 text-[12px] text-muted" data-testid="finding-pictures-note">
+            {mine.length === 1 ? 'Flow reads this picture with your words.' : 'Flow reads these pictures with your words.'} {picturesNotPosted(mine.length, Boolean(r.comment?.posted))}
+          </p>
+        </div>
       )}
       {raw && (
         <div>
@@ -748,35 +767,100 @@ function withDraftBody(s: TaskStatus, n: number, body: string): TaskStatus {
   return c ? { ...s, comments: { ...c, drafts: (c.drafts ?? []).map((d) => (d.n === n ? { ...d, body } : d)) } } : s
 }
 
-/** Something you noticed, in a line: it joins the list as Yours, and Flow drafts the comment with the others. */
+/** Something you noticed, in a line: it joins the list as Yours, and Flow drafts the comment with the others. Pictures
+ * of what you saw go with it (pasted, dropped, or picked: the chat's own attachments, attach.ts useAttachments): every
+ * model that reads the finding gets them, and none is posted. */
 export function AddFinding({ task, toast, onAdded }: { task: string; toast: Toast; onAdded: () => void }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
+  // Add pressed while a picture still uploads: the finding goes once it is in.
+  const [waiting, setWaiting] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  const [viewing, setViewing] = useState<{ src: string; name: string } | null>(null)
   const box = useRef<HTMLInputElement>(null)
+  const upload = useCallback<Upload>((file) => flow().upload(task, file), [task])
+  const { files, setFiles, add, remove, removeLast } = useAttachments(upload, [], FINDING_PICTURES)
+  const uploading = files.some((f) => f.state === 'uploading')
+  const held = blocked(files, 'add the finding', files.length === 1 ? 'the picture' : 'the pictures')
   // ⌘K's Add a finding, and the Next panel's, put the cursor here.
   useEffect(() => {
     const focus = () => box.current?.focus()
     window.addEventListener('flow-add-finding', focus)
     return () => window.removeEventListener('flow-add-finding', focus)
   }, [])
-  const add = async () => {
-    if (!text.trim() || busy) return
+  const attach = (list: File[]) => {
+    add(list)
+    box.current?.focus()
+  }
+  const send = async () => {
     setBusy(true)
-    const res = await flow().ownFinding(task, ownFindingOf(text))
+    const res = await flow().ownFinding(task, ownFindingOf(text, sentOf(files).map((f) => f.id)))
     setBusy(false)
     if (!res.ok) return toast(couldnt('add the finding', res.error))
     setText('')
+    setFiles([])
     onAdded()
   }
+  const submit = () => {
+    if (!text.trim() || busy) return
+    // An upload still running: the click is taken, and the finding goes when it is in. A picture that was not taken
+    // says why under the box, with what to do.
+    if (uploading) return setWaiting(true)
+    if (!held) void send()
+  }
+  const going = useRef(send)
+  going.current = send
+  useEffect(() => {
+    if (!waiting || uploading) return
+    setWaiting(false)
+    if (!files.some((f) => f.state === 'failed')) void going.current()
+  }, [waiting, uploading, files])
   return (
-    <form className="flex min-w-0 items-center gap-2" data-testid="add-finding" onSubmit={(e) => (e.preventDefault(), void add())}>
-      <div className="relative min-w-0 flex-1">
-        <Plus className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" aria-hidden />
-        <input ref={box} value={text} onChange={(e) => setText(e.target.value)} disabled={busy} data-testid="add-finding-text"
-          aria-label="Add a finding" placeholder="Add a finding: something you noticed, in a line (a file:line if you know it)"
-          className="h-8 w-full rounded-md border border-border bg-surface pr-2.5 pl-8 text-[13px] text-text outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60" />
+    <form className={cn('relative flex min-w-0 flex-col gap-1.5 rounded-md', dragging && 'ring-2 ring-ring/60')} data-testid="add-finding"
+      onSubmit={(e) => (e.preventDefault(), submit())}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return
+        e.preventDefault()
+        setDragging(true)
+      }}
+      onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setDragging(false)}
+      onDrop={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return
+        e.preventDefault()
+        setDragging(false)
+        if (e.dataTransfer.files.length) attach([...e.dataTransfer.files])
+      }}>
+      <div className="flex min-w-0 items-center gap-2">
+        <div className="relative min-w-0 flex-1">
+          <Plus className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" aria-hidden />
+          <input ref={box} value={text} onChange={(e) => setText(e.target.value)} disabled={busy} data-testid="add-finding-text"
+            aria-label="Add a finding" placeholder="Add a finding: something you noticed, in a line (a file:line if you know it)"
+            onPaste={(e) => {
+              const pasted = pastedFiles(e)
+              if (pasted.length) (e.preventDefault(), attach(pasted))
+            }}
+            onKeyDown={(e) => e.key === 'Backspace' && !text && files.length > 0 && removeLast()}
+            className="h-8 w-full rounded-md border border-border bg-surface pr-2.5 pl-8 text-[13px] text-text outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60" />
+        </div>
+        <PromptInputAddFiles onFiles={attach} pictures testid="add-finding-file" />
+        <Button type="submit" variant="outline" loading={busy || waiting} disabled={!text.trim()} data-testid="add-finding-go">Add</Button>
       </div>
-      <Button type="submit" variant="outline" loading={busy} disabled={!text.trim()} data-testid="add-finding-go">Add</Button>
+      <PromptInputAttachments files={files} onRemove={remove} onOpen={(f) => f.preview && setViewing({ src: f.preview, name: f.name })} className="" />
+      {(waiting || held) && (
+        <p className={cn('m-0 flex min-w-0 flex-wrap items-center gap-x-2 text-[12px]', !uploading && held ? 'text-failed' : 'text-muted')} data-testid="add-finding-note">
+          <span className="min-w-0">{waiting ? `Adding it once ${files.length === 1 ? 'the picture is' : 'the pictures are'} uploaded…` : held}</span>
+          {waiting && <Button type="button" variant="link" size="sm" className="text-[12px]" onClick={() => setWaiting(false)} data-testid="add-finding-wait-cancel">Cancel</Button>}
+        </p>
+      )}
+      {files.length > 0 && !waiting && !held && (
+        <p className="m-0 text-[12px] text-muted" data-testid="add-finding-pictures-note">
+          {files.length === 1 ? 'Flow reads the picture with your words.' : 'Flow reads the pictures with your words.'} {picturesNotPosted(files.length)}
+        </p>
+      )}
+      {dragging && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-md bg-bg/85 text-[13px] text-text">Drop to attach</div>
+      )}
+      {viewing && <MediaViewer zoom={{ src: viewing.src, caption: viewing.name }} onClose={() => setViewing(null)} />}
     </form>
   )
 }

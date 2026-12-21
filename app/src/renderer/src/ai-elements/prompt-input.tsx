@@ -3,19 +3,13 @@
 // composer whose attachments the chat owns (they upload as soon as they are added); paste and drop anywhere on the
 // chat; Enter sends, Shift+Enter is a new line, Backspace in an empty box removes the last attachment, Esc stops;
 // model pickers, menus, tabs and the AI SDK types are left out.
-import { ArrowUp, FileText, LoaderCircle, Plus, Square, X } from 'lucide-react'
+import { ArrowUp, FileText, ImagePlus, LoaderCircle, Plus, Square, X } from 'lucide-react'
 import { useRef, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react'
+import type { AttachedFile } from '../../../shared/attachments'
 import { cn } from '../ui/cn'
 
-export interface ComposerFile {
-  key: string
-  name: string
-  kind: 'image' | 'file'
-  preview?: string
-  state: 'uploading' | 'ready' | 'failed'
-  error?: string
-  size?: number
-}
+/** A file in a box, as its list keeps it (shared/attachments.ts). */
+export type ComposerFile = AttachedFile
 
 const bytes = (n?: number) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`)
 
@@ -37,10 +31,10 @@ export function PromptInput({ className, children }: { className?: string; child
   )
 }
 
-export function PromptInputAttachments({ files, onRemove, onOpen }: { files: ComposerFile[]; onRemove: (key: string) => void; onOpen?: (f: ComposerFile) => void }) {
+export function PromptInputAttachments({ files, onRemove, onOpen, className }: { files: ComposerFile[]; onRemove: (key: string) => void; onOpen?: (f: ComposerFile) => void; className?: string }) {
   if (!files.length) return null
   return (
-    <div className="flex flex-wrap gap-2 px-3 pt-3" data-testid="composer-attachments">
+    <div className={cn('flex flex-wrap gap-2', className ?? 'px-3 pt-3')} data-testid="composer-attachments">
       {files.map((f) => (
         <div key={f.key} className={cn('group/att relative flex items-center gap-1.5 overflow-hidden border bg-surface-2',
           f.state === 'failed' ? 'border-failed/60' : 'border-border', f.kind === 'image' && f.preview ? 'size-14 rounded-md' : 'h-7 rounded-md pr-6 pl-2')}
@@ -122,19 +116,20 @@ export function PromptInputFooter({ children }: { children: ReactNode }) {
   return <div className="flex items-center gap-1 px-2 pb-2">{children}</div>
 }
 
-/** The + button: pick files to attach. */
-export function PromptInputAddFiles({ onFiles, disabled }: { onFiles: (files: File[]) => void; disabled?: boolean }) {
+/** The + button: pick files to attach. `pictures`: the box takes pictures only, and says so. */
+export function PromptInputAddFiles({ onFiles, disabled, pictures, testid = 'composer-file' }: { onFiles: (files: File[]) => void; disabled?: boolean; pictures?: boolean; testid?: string }) {
   const input = useRef<HTMLInputElement>(null)
+  const label = pictures ? 'Attach pictures' : 'Attach files'
   return (
     <>
-      <input ref={input} type="file" multiple className="hidden" aria-label="Attach files" data-testid="composer-file"
+      <input ref={input} type="file" multiple className="hidden" aria-label={label} data-testid={testid} accept={pictures ? 'image/png,image/jpeg,image/gif,image/webp' : undefined}
         onChange={(e) => {
           if (e.currentTarget.files?.length) onFiles([...e.currentTarget.files])
           e.currentTarget.value = ''
         }} />
-      <button type="button" disabled={disabled} onClick={() => input.current?.click()} aria-label="Attach files" title="Attach files (or paste)"
-        className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted transition-colors duration-150 hover:bg-hover hover:text-text disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4">
-        <Plus />
+      <button type="button" disabled={disabled} onClick={() => input.current?.click()} aria-label={label} title={`${label} (or paste)`}
+        className="inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-md text-muted transition-colors duration-150 hover:bg-hover hover:text-text disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4">
+        {pictures ? <ImagePlus /> : <Plus />}
       </button>
     </>
   )

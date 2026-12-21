@@ -99,6 +99,21 @@ const pickedWords = (comments: number, replies: number) =>
 /** The Comments tab's one Post for the items the person picked: "Post 3 comments", "Post 2 comments and 1 reply". */
 export const postPickedLabel = (comments: number, replies: number): string => `Post ${pickedWords(comments, replies)}`
 
+/** A drafted comment's pictures (in the task's attachments): the screenshot of the screen it was made on, then the
+ * ones the person attached to the findings it raises. */
+export const draftPictures = (d: Pick<Draft, 'screenshot' | 'pictures'>): { id: string; name: string }[] =>
+  [...(d.screenshot ? [d.screenshot] : []), ...(d.pictures ?? [])]
+
+/** That pictures never go up with a comment, said where the comment is posted from: GitHub's API takes no images, so
+ * only the words are posted and the person adds the picture there themselves. `posted`: the comment is up already. */
+export function picturesNotPosted(n: number, posted = false): string | null {
+  if (!n) return null
+  const [these, it] = n === 1 ? ['This picture', 'it'] : ['These pictures', 'them']
+  return posted
+    ? `${these} ${n === 1 ? 'was' : 'were'} not posted: GitHub takes no images from Flow. Add ${it} to the comment on GitHub yourself.`
+    : `${these} ${n === 1 ? 'is' : 'are'} not posted: GitHub takes no images from Flow. Only the words go up; add ${it} on GitHub yourself afterwards.`
+}
+
 /** The one confirm before the picked items go up: what goes up, and how. The comments go up together as one review; each
  * reply goes on its own thread. */
 export function postPickedAsk(comments: number, replies: number): { title: string; line: string } {

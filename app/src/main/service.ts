@@ -526,8 +526,13 @@ export class ServiceSource implements DataSource {
 
   ownFinding(name: string, f: OwnFinding) {
     const body = { own: true, text: f.text, ...(f.file ? { file: f.file } : {}), ...(f.file && f.line ? { line: f.line } : {}),
-      ...(f.screenshot ? { screenshot: f.screenshot } : {}), ...(f.path ? { path: f.path } : {}) }
+      ...(f.screenshot ? { screenshot: f.screenshot } : {}), ...(f.path ? { path: f.path } : {}),
+      ...(f.pictures?.length ? { pictures: f.pictures } : {}) }
     return this.json<CommentDraft>(`${this.t(name)}/comment-drafts`, { method: 'POST', body: JSON.stringify(body) })
+  }
+
+  async dropFindingPicture(name: string, point: string, picture: string) {
+    await this.json(`${this.t(name)}/comment-drafts/${encodeURIComponent(point)}/pictures/${encodeURIComponent(picture)}`, { method: 'DELETE' })
   }
 
   fileAt(name: string, path: string, repo: string, rev: string) {

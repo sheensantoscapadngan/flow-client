@@ -15,6 +15,8 @@ FOLDER = "attachments"
 IMAGE_MAX = 5 * 1024 * 1024
 FILE_MAX = 10 * 1024 * 1024
 UPLOAD_MAX = max(IMAGE_MAX, FILE_MAX)
+# The most pictures one entry of the person's (a finding of their own) keeps.
+PICTURES_MAX = 6
 IMAGE_TYPES = {"png": "image/png", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
 IMAGE_SUFFIXES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif", ".webp": "webp"}
 FILE_SUFFIXES = {
@@ -27,7 +29,7 @@ FILE_SUFFIXES = {
 
 
 class AttachError(Exception):
-    """An attachment flow will not take: `reason` is too_large, unknown_type, empty, or not_found."""
+    """An attachment flow will not take: `reason` is too_large, unknown_type, empty, not_found, or too_many."""
 
     def __init__(self, reason, message):
         Exception.__init__(self, message)
@@ -112,6 +114,38 @@ def find(task_dir, attachment_id):
     if not path.is_file():
         raise AttachError("not_found", "no attachment %s in this task" % attachment_id)
     return info(path)
+
+
+def pictures(task_dir, ids):
+    """The stored pictures with these attachment ids, as an entry of the person's keeps them ({id, name, file}), or
+    raises AttachError: one that is not there, one that is not a picture, or more than an entry takes."""
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise AttachError("not_found", "pictures is a list of attachment ids")
+    ids = list(dict.fromkeys(ids))
+    if len(ids) > PICTURES_MAX:
+        raise AttachError("too_many", "a finding takes up to %d pictures; this has %d" % (PICTURES_MAX, len(ids)))
+    out = []
+    for i in ids:
+        found = find(task_dir, i)
+        if found["kind"] != "image":
+            raise AttachError("unknown_type", "%s is not a picture; attach a png, jpeg, gif or webp" % found["name"])
+        out.append({"id": found["id"], "name": found["name"], "file": found["path"]})
+    return out
+
+
+def kept(pictures):
+    """The pictures of an entry that are still on disk, as attachments a turn takes (info)."""
+    return [info(p["file"]) for p in pictures or [] if isinstance(p, dict) and p.get("file") and Path(p["file"]).is_file()]
+
+
+def picture_note(pictures, whose="The reviewer"):
+    """What a prompt says of an entry's pictures, for an agent that reads files by path: "" with none."""
+    paths = [p["file"] for p in pictures or [] if isinstance(p, dict) and p.get("file") and Path(p["file"]).is_file()]
+    if not paths:
+        return ""
+    return "%s attached %s of what they saw. Read %s before you answer (it is part of what they are saying): %s" % (
+        whose, "a picture" if len(paths) == 1 else "%d pictures" % len(paths), "it" if len(paths) == 1 else "each",
+        ", ".join(paths))
 
 
 def adopt(task_dir, path):

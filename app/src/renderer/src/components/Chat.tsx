@@ -24,14 +24,15 @@ import { LogView } from './LogView'
 import { useStickToBottomContext } from 'use-stick-to-bottom'
 import { Conversation, ConversationContent, ConversationEmptyState, ConversationFooter, ConversationScrollButton } from '../ai-elements/conversation'
 import { Message, MessageAction, MessageActions, MessageContent, MessageResponse, type LinkHandler } from '../ai-elements/message'
-import { PromptInput, PromptInputAddFiles, PromptInputAttachments, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, type ComposerFile } from '../ai-elements/prompt-input'
+import { PromptInput, PromptInputAddFiles, PromptInputAttachments, PromptInputFooter, PromptInputSubmit, PromptInputTextarea } from '../ai-elements/prompt-input'
 import { Reasoning } from '../ai-elements/reasoning'
 import { Shimmer } from '../ai-elements/shimmer'
 import { Tool } from '../ai-elements/tool'
 import { plainError } from '../../../shared/errors'
 import { fileUrl, flow, timeAgo } from '../api'
 import { drivesBrowser, paneAddress, watchTurn } from '../chat-browser'
-import { prepare } from '../attach'
+import { fileKey, useAttachments, type Upload } from '../attach'
+import { blocked, sentOf, type AttachedFile } from '../../../shared/attachments'
 import { onComposerFiles } from '../composer'
 import { Button } from '../ui/button'
 import { Confirm } from '../ui/confirm'
@@ -426,7 +427,7 @@ function Divider({ label, at }: { label: string; at: number | null }) {
     </div>
   )
 }
-const drafts = new Map<string, { text: string; files: (ComposerFile & { id?: string; size?: number })[] }>()
+const drafts = new Map<string, { text: string; files: AttachedFile[] }>()
 /** A card's reading column, the same as its head and tabs: 880 wide with 24 px sides. */
 const COLUMN = 'mx-auto w-full max-w-[880px] px-6'
 
@@ -527,7 +528,9 @@ export function Chat({
   const kept = drafts.get(`${task}\u0000${session}`)
   const [draft, setDraft] = useState(kept?.text ?? '')
   const [asking, setAsking] = useState(Boolean(autoFocus))
-  const [files, setFiles] = useState<(ComposerFile & { id?: string; size?: number })[]>(kept?.files ?? [])
+  // A repository chat keeps its files itself; a card's chats share the card's.
+  const upload = useCallback<Upload>((file) => (session === 'repo' ? flow().repoChats.upload(task, file) : flow().upload(task, file)), [task, session])
+  const { files, setFiles, add, remove, removeLast } = useAttachments(upload, kept?.files ?? [])
   useEffect(() => {
     const ready = files.filter((f) => f.state === 'ready')
     if (draft || ready.length) drafts.set(`${task}\u0000${session}`, { text: draft, files: ready })
@@ -551,37 +554,17 @@ export function Chat({
     }
   }, [pending, task, session])
 
-  const addFiles = useCallback(
-    (list: File[]) => {
-      for (const f of list) {
-        const key = `f${keys++}`
-        setFiles((fs) => [...fs, { key, name: f.name || 'Pasted file', kind: f.type.startsWith('image/') ? 'image' : 'file', state: 'uploading' }])
-        void (async () => {
-          try {
-            const p = await prepare(f)
-            setFiles((fs) => fs.map((x) => (x.key === key ? { ...x, name: p.name, kind: p.kind, preview: p.preview } : x)))
-            // A repository chat keeps its files itself; a card's chats share the card's.
-            const file = { name: p.name, type: p.type, bytes: p.bytes }
-            const r = await (session === 'repo' ? flow().repoChats.upload(task, file) : flow().upload(task, file))
-            if (!r.ok || !r.value) throw new Error(r.error ?? `${p.name} was not accepted.`)
-            const a = r.value
-            setFiles((fs) => fs.map((x) => (x.key === key ? { ...x, id: a.id, kind: a.kind, size: a.size, state: 'ready' } : x)))
-          } catch (e) {
-            setFiles((fs) => fs.map((x) => (x.key === key ? { ...x, state: 'failed', error: String((e as Error)?.message ?? e) } : x)))
-          }
-        })()
-      }
-      box.current?.focus()
-    },
-    [task, session]
-  )
+  const addFiles = useCallback((list: File[]) => {
+    add(list)
+    box.current?.focus()
+  }, [add])
 
   // After Stop, the queued messages come back into the box, after what is already there.
   useEffect(() => {
     if (!snap.returned.length) return
     const back = takeReturned(task, session)
     setDraft((d) => [d.trim(), ...back.map((q) => q.text.trim())].filter(Boolean).join('\n\n'))
-    setFiles((fs) => [...fs, ...back.flatMap((q) => q.files.map((f) => ({ key: `f${keys++}`, id: f.id, name: f.name, kind: f.kind, size: f.size, preview: f.preview, state: 'ready' as const })))])
+    setFiles((fs) => [...fs, ...back.flatMap((q) => q.files.map((f) => ({ key: fileKey(), id: f.id, name: f.name, kind: f.kind, size: f.size, preview: f.preview, state: 'ready' as const })))])
     box.current?.focus()
   }, [snap.returned, task, session])
 
@@ -595,13 +578,14 @@ export function Chat({
     requestAnimationFrame(() => box.current?.focus())
   }) : undefined), [bare, task, addFiles])
 
-  const uploading = files.some((f) => f.state === 'uploading')
-  const failed = files.find((f) => f.state === 'failed')
-  const canSend = !snap.finishing && !uploading && !failed && Boolean(draft.trim() || files.length)
+  // An upload still running, or a file that was not taken: why the message cannot go yet.
+  const held = blocked(files)
+  const failed = files.some((f) => f.state === 'failed')
+  const canSend = !snap.finishing && !held && Boolean(draft.trim() || files.length)
   const send = (text = draft) => {
     const t = text.trim()
-    if (snap.finishing || uploading || failed || (!t && !files.length)) return
-    const sent: Attachment[] = files.map((f) => ({ id: f.id!, name: f.name, kind: f.kind, size: f.size, preview: f.preview }))
+    if (snap.finishing || held || (!t && !files.length)) return
+    const sent = sentOf(files)
     setDraft('')
     setFiles([])
     if (onSend) return onSend(t, sent)
@@ -637,9 +621,7 @@ export function Chat({
   useEffect(() => void (asking && box.current?.focus({ preventScroll: Boolean(autoFocus) })), [asking, autoFocus])
   const reason = snap.finishing
     ? session === 'plan' ? 'Wait for the plan review to finish.' : 'Wait for the check to finish.'
-    : uploading ? 'Waiting for the attachments to upload…'
-    : failed ? `${failed.error ?? `${failed.name} was not accepted.`} Remove it to send.`
-    : null
+    : held
 
   return (
     <ChatFilesContext.Provider value={chatFiles}>
@@ -724,7 +706,7 @@ export function Chat({
                 ))}
               </div>
             )}
-            <PromptInputAttachments files={files} onRemove={(k) => setFiles((fs) => fs.filter((f) => f.key !== k))}
+            <PromptInputAttachments files={files} onRemove={remove}
               onOpen={(f) => f.preview && setViewing({ src: f.preview, name: f.name })} />
             <PromptInputTextarea
               inputRef={box}
@@ -734,7 +716,7 @@ export function Chat({
               onStop={stop}
               busy={busy}
               onPasteFiles={addFiles}
-              onRemoveLast={files.length ? () => setFiles((fs) => fs.slice(0, -1)) : undefined}
+              onRemoveLast={files.length ? removeLast : undefined}
               onFocus={live ? () => warmTurn(task, session) : undefined}
               placeholder={shotHint && files.length ? 'Say what’s wrong with this screen, or what to change' : busy ? 'Queue a message' : placeholder ?? 'Message Flow'}
             />

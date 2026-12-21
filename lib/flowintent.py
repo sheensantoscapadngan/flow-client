@@ -278,6 +278,8 @@ kind("decision.keep", ("POST", "/api/decisions/keep"), body=lambda a: a)
 kind("address.decide", ("POST", "/api/tasks/{card}/address/threads/{key}"), path_args=("key",))
 kind("address.undo", ("POST", "/api/tasks/{card}/address/threads/{key}/undo"), path_args=("key",))
 kind("draft.edit", ("PUT", "/api/tasks/{card}/comments/{n}"), path_args=("n",))
+kind("finding.picture.drop", ("DELETE", "/api/tasks/{card}/comment-drafts/{point}/pictures/{picture}"),
+     path_args=("point", "picture"))
 kind("step.mark", ("POST", "/api/tasks/{card}/scenarios/{case}/mark"), path_args=("case",))
 kind("step.remember", ("POST", "/api/tasks/{card}/scenarios/{case}/remember"), path_args=("case",))
 kind("case.keep", ("POST", "/api/tasks/{card}/scenarios/{case}/keep"), path_args=("case",))

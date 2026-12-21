@@ -7806,6 +7806,9 @@ def thread_keys(t, decisions, known=None):
             key = rounds[d["round"]].get(finding)
         if not key and isinstance(d.get("about"), str):
             key = d["about"]
+        if not key and d.get("source") == "own":
+            # A finding of the person's own: its row's Ask thread (own_point).
+            key = "own:%s" % d.get("id")
         if not key and not finding and not d.get("source") and not re.match(r"D\d+$", str(d.get("id"))):
             # A decision triage's own session wrote, by finding ID.
             if known is None:
@@ -7916,9 +7919,9 @@ def draft_comments(t, raise_, triage_hash, redraft=False, existing=(), on_pr=Non
     body = ("Mode: comment drafts. Follow the skill's section on comment drafts. The decisions to draft are in %s. "
             "Comments reviewers already have on the PR, the user's and others' (%d): %s. "
             "Findings: %s. Triage notes: %s. Discussion notes (points the user raised themselves, IDs D1, D2, ...): "
-            "%s. Review reports: %s. %s%sReturn only the drafts file the skill describes; flow saves it."
+            "%s. Review reports: %s. %s%s%sReturn only the drafts file the skill describes; flow saves it."
             % (source, len(existing), on_pr, t.p("findings.md"), t.p("triage-notes.md"), t.p("discuss-notes.md"),
-               ", ".join(str(t.p(f)) for f in report_files(t)),
+               ", ".join(str(t.p(f)) for f in report_files(t)), draft_pictures_note(raise_),
                "What the user said about these findings in their conversations (each one's own thread, and the "
                "card's chat): %s. " % talk if said else "",
                "A link to code is a permalink in this form, the commit filled in: %s. " % bases if bases else ""))
@@ -7953,6 +7956,30 @@ def draft_comments(t, raise_, triage_hash, redraft=False, existing=(), on_pr=Non
     if talk.exists():
         talk.unlink()
     return comments, already
+
+
+def draft_pictures_note(decisions):
+    """What the drafting is told of the pictures the person attached to their own findings ("" with none): which
+    files to read for which decision, and that none is posted."""
+    seen = [(d["id"], [x["file"] for x in point_pictures(d) if x.get("file") and Path(x["file"]).is_file()])
+            for d in decisions]
+    seen = [(i, paths) for i, paths in seen if paths]
+    if not seen:
+        return ""
+    return ("The user attached pictures of what they saw to some of their own findings. Read each before you draft "
+            "its comment: %s. A picture is never posted, only your words are: say in the comment what the picture "
+            "shows, so it stands without it, and never refer to an attached picture or screenshot. "
+            % "; ".join("%s: %s" % (i, ", ".join(paths)) for i, paths in seen))
+
+
+def draft_pictures(c, points):
+    """The pictures that belong with a drafted or posted comment ({id, name, file}): the screenshot of the screen it
+    was made on, and the ones the person attached to the findings it raises (read from the points, where they are
+    kept: one removed since is gone from here too)."""
+    shot = c.get("screenshot") if isinstance(c.get("screenshot"), dict) else None
+    own = [x for p in points if p.get("id") in (c.get("ids") or []) for x in p.get("pictures") or []
+           if isinstance(x, dict)]
+    return ([shot] if shot else []) + own
 
 
 def draft_heads(t):
@@ -8279,12 +8306,18 @@ def cmd_comments(t, args):
                     "%s%s%s (outside the diff, so in the review's summary)" % (path, at, on))
         return (c, None, text), "general (in %s's summary)" % tg["label"] if len(targets) > 1 else "general (in the review's summary)"
 
+    points = discuss_points(t)
+
     def show(numbers):
         for i in numbers:
             c = comments[i - 1]
             print("\n%d/%d  %s  [%s]\n\n%s" % (i, len(comments), place(c)[1], ", ".join(c["ids"]), c["body"].strip()))
             if isinstance(c.get("screenshot"), dict):
                 print("\nScreenshot of %s: %s" % (c.get("page") or "the app", c["screenshot"].get("file")))
+            mine = [x.get("file") for x in draft_pictures(c, points)[1 if isinstance(c.get("screenshot"), dict) else 0:]]
+            if mine:
+                print("\nYour picture%s (not posted; only the words go up): %s" % ("" if len(mine) == 1 else "s",
+                                                                                  ", ".join(mine)))
 
     show(range(1, len(comments) + 1))
     print("\nDrafts: %s" % drafts_file)
@@ -8392,12 +8425,11 @@ def cmd_comments(t, args):
         total += len(keep)
         went += [{"ids": c["ids"], "url": url} for c in keep]
         print("Posted %d comment%s: %s" % (len(keep), "" if len(keep) == 1 else "s", url))
-        shots = [c for c in keep if isinstance(c.get("screenshot"), dict)]
+        shots = [(x, c) for c in keep for x in draft_pictures(c, points)]
         if shots:
             print("GitHub's API takes no images, so add %s by hand on %s: %s" % (
                 "this screenshot" if len(shots) == 1 else "these screenshots", url,
-                "; ".join("%s (%s)" % (c["screenshot"].get("file"), c["body"].strip().splitlines()[0][:60])
-                          for c in shots)))
+                "; ".join("%s (%s)" % (x.get("file"), c["body"].strip().splitlines()[0][:60]) for x, c in shots)))
     if held:
         print("Held back %d; `%s` shows them again." % (len(held), t.command("comments")))
     if getattr(args, "json", False):
@@ -10225,11 +10257,19 @@ def followup_ledger(t, rounds_done, threads=(), pr_author=None, reviews=(), revi
         ledger["points"].append({"id": "/".join(ids), "keys": keys, "file": file or None,
                                  "line": int(line) if line.isdigit() else None, "body": body or "(text not found)",
                                  "raised": rounds_done, "status": "open", "history": []})
+    # The pictures the person attached to a finding of their own stay with its point through every round.
+    seen = {p.get("id"): [x["file"] for x in p.get("pictures") or [] if isinstance(x, dict) and x.get("file")]
+            for p in discuss_points(t) if p.get("pictures")}
     for p in ledger["points"]:
         if not p.get("thread_url"):
             url = point_thread_url(p, threads, pr_author)
             if url:
                 p["thread_url"] = url
+        pictures = [f for i in str(p.get("id") or "").split("/") for f in seen.get(i, []) if Path(f).is_file()]
+        if pictures:
+            p["pictures"] = pictures
+        else:
+            p.pop("pictures", None)
     return ledger
 
 
@@ -10619,9 +10659,12 @@ def cmd_followup(t, args):
     builder = DocBuilder(t, verbose=True)
     prompt = lambda body: builder.prompt(body)
     common = ("Your points so far (ledger): %s. This round's commits by the author: %s. What they changed, the PR's "
-              "own changes only: %s. The PR's review threads on GitHub, with replies: %s. The PR's author: @%s."
+              "own changes only: %s. The PR's review threads on GitHub, with replies: %s. The PR's author: @%s.%s"
               % (rdir / "ledger-before.json", rdir / "commits.md", rdir / "changes.diff", rdir / "threads.json",
-                 pr["author"]["login"]))
+                 pr["author"]["login"],
+                 " A point's `pictures` are files the user attached to it, of what they saw (never posted, so the "
+                 "author has not seen them): read them with the point." if any(p.get("pictures") for p in ledger["points"])
+                 else ""))
     assessment = rdir / "assessment.md"
     print("Checking each of your points against the new code and the author's replies...")
     failed = builder.run_jobs([("followup-assess", prompt("Part: follow-up assessment, round %d, following the skill's "
@@ -12669,6 +12712,8 @@ def walkthrough_item(t, about):
 
 
 def item_thread_prompt(t, item):
+    if item["kind"] == "own":
+        return own_thread_prompt(t, item)
     what = {"raise": "a point the walkthrough says is worth raising", "disputed": "a claim Codex disputed on the "
             "walkthrough, with Claude's answer", "item": "an item of the walkthrough's %s" % item["part_title"],
             "quote": "a passage of the walkthrough"}[item["kind"]]
@@ -12689,6 +12734,23 @@ def item_thread_prompt(t, item):
             # A point worth raising is answered with its card's two buttons (behaviour/ToDecide.tsx).
             " " + choose_rule("Comment on it or Drop it" if t.kind == "review" else "Raise it or Drop it")
             if item["kind"] == "raise" else "")])
+
+
+def own_thread_prompt(t, item):
+    """The opening of a thread about a finding the reviewer raised themselves: their words, where they put it, and
+    their pictures (which the first turn also carries as images, cmd_thread)."""
+    at = "%s:%s" % (item["file"], item["line"]) if item.get("file") and item.get("line") else item.get("file")
+    return "\n\n".join([
+        "Own finding thread: the user is reviewing someone else's PR and wants to talk through a finding they raised "
+        "themselves, in the Flow desktop app. Each of your replies ends the turn; they answer in the app.",
+        item["text"],
+        "They put it at %s." % at if at else "They named no code; find what it is about.",
+        thread_where(t),
+        "Context:\n" + context_lines(t, intent_lines(t) + [walkthrough_context(t) or "- No walkthrough yet."]),
+        "Read the code it is about before you answer, and answer plainly: whether it holds, what a user or integrator "
+        "would see, and what to ask the author. Do not edit any file. Flow drafts their review comment from the "
+        "finding and this conversation; the pictures stay with Flow and are never posted, so say what they show in "
+        "words wherever the comment will need it."])
 
 
 def record_entity(t, key):
@@ -13335,7 +13397,8 @@ def thread_target(t, key):
     finding), one of them set."""
     # A plan review finding's (`plan-review:PLAN-2`), from its row on Decisions.
     plan_f = plan_review_thread_finding(t, key)
-    item = walkthrough_item(t, key) if not plan_f and items().is_item_key(key) else None
+    own = None if plan_f else own_point(t, key)
+    item = own_point_item(own) if own else walkthrough_item(t, key) if not plan_f and items().is_item_key(key) else None
     entity = None if item or plan_f else record_entity(t, key)
     passage = not item and not entity and not plan_f and bool(PASSAGE_KEY.match(key))
     review = None if item or entity or passage or plan_f else review_thread(t, key)
@@ -13634,6 +13697,9 @@ def cmd_thread(t, args):
         raise FlowError("a thread turn needs a message (--message)")
     hold(t, conversation("thread-" + path.stem), "running.thread", label="thread-" + path.stem)
     first = not info or args.new
+    if first and item and item.get("pictures"):
+        # A finding of the person's own opens with its pictures, as images the agent sees.
+        attached = attach_lib().kept(item["pictures"]) + attached
     if first:
         info = {"key": args.key, "session_id": str(uuid.uuid4()), "created": now()}
         if passage:
@@ -14358,15 +14424,70 @@ def screen_item(page, text):
             "text": "A reviewer's comment made on %s of the PR's running app: %s" % (where, text.strip())}
 
 
-def own_item(text, file=None, line=None, page=None):
+def own_item(text, file=None, line=None, page=None, pictures=()):
     """A finding the reviewer raises themselves, in their own words, as an item to anchor: at the file and line they
-    name, else at the line that draws the page they were on, else on the PR as a whole."""
+    name, else at the line that draws the page they were on or that their pictures show, else on the PR as a whole.
+    Their pictures are named with the words, for the agent to read."""
     words = re.sub(r"\s+", " ", text).strip()
     title = re.split(r"(?<=[.!?])\s", words)[0][:120]
+    seen = attach_lib().picture_note(pictures)
     return {"key": None, "kind": "own", "part": None, "id": None, "title": title,
             "refs": [("", file, line if isinstance(line, int) else 1)] if file else [],
-            "part_title": "your own review",
-            "text": "A finding the reviewer raised themselves%s: %s" % (" on the page %s" % page if page else "", words)}
+            "part_title": "your own review", "pictures": list(pictures),
+            "text": "A finding the reviewer raised themselves%s: %s%s" % (" on the page %s" % page if page else "", words,
+                                                                        "\n\n" + seen if seen else "")}
+
+
+def point_pictures(p):
+    """Every picture a discussion point keeps ({id, name, file}): the screenshot of the screen it was made on, then
+    the ones the person attached to it."""
+    shot = p.get("screenshot") if isinstance(p.get("screenshot"), dict) else None
+    return ([shot] if shot else []) + [x for x in p.get("pictures") or [] if isinstance(x, dict)]
+
+
+def own_point(t, key):
+    """The finding of the reviewer's own a thread key names (`own:D2`, the app's row), or None for another key."""
+    m = re.match(r"^own:(D\d+)$", key or "")
+    if not m or t.kind != "review":
+        return None
+    point = next((p for p in discuss_points(t) if p.get("id") == m.group(1)), None)
+    if not point:
+        raise FlowError("no finding of your own %s on this review" % m.group(1))
+    return point
+
+
+def own_point_item(point):
+    """A finding of the reviewer's own, from its discussion point, as its thread opens on it (own_item)."""
+    words = point.get("note") or point.get("summary") or ""
+    return dict(own_item(words, point.get("file"), point.get("line"), point.get("page"), point_pictures(point)),
+                key="own:%s" % point["id"], file=point.get("file"), line=point.get("line"))
+
+
+def drop_picture(t, pid, picture):
+    """Takes one picture off a finding of the reviewer's own while its comment is not posted, and deletes the file:
+    what the models read from then on is the finding without it."""
+    if any(pid in (c.get("ids") or []) for c in (t.state.get("review") or {}).get("posted") or []):
+        raise FlowError("its comment is already posted; the picture stays with it")
+    notes = t.p("discuss-notes.md")
+    with notes_locked(t):
+        points = [p for p in notes_json(notes, "points") if isinstance(p, dict)] if notes.exists() else []
+        point = next((p for p in points if p.get("id") == pid), None)
+        if not point:
+            raise FlowError("no point %s on this review" % pid)
+        gone = [x for x in point.get("pictures") or [] if x.get("id") == picture]
+        if not gone:
+            raise FlowError("no picture %s on %s" % (picture, pid))
+        point["pictures"] = [x for x in point["pictures"] if x.get("id") != picture]
+        if not point["pictures"]:
+            del point["pictures"]
+        write_notes_points(notes, points)
+    fa = attach_lib()
+    try:
+        Path(fa.find(t.dir, picture)["path"]).unlink()
+    except (fa.AttachError, OSError):
+        pass
+    emit(t, "notice", code="finding_picture_removed", message="A picture was removed from a finding of yours.", point=pid)
+    return point
 
 
 def cmd_comment_draft(t, args):
@@ -14376,11 +14497,17 @@ def cmd_comment_draft(t, args):
     running app: `page` (its path) and `screenshot` (an attachment id of the task) with the text; the screenshot stays
     with the draft through redrafts, and `flow comments` names it to add on GitHub by hand, since GitHub's API takes
     no images. Or a finding of the reviewer's own (`own`): `text` is then their words, kept as the point to raise,
-    with an optional `file` and `line`, page and screenshot; `flow comments` drafts the comment from it with the
-    others."""
+    with an optional `file` and `line`, page and screenshot, and `pictures` (attachment ids of the task: what they
+    saw, kept with the point for every agent that reads it, never posted); `flow comments` drafts the comment from it
+    with the others. `--drop-picture POINT PICTURE` takes one picture off a point whose comment is not posted."""
     t.require()
     if t.kind != "review":
         raise FlowError("comment drafts are for reviews of someone else's PR")
+    if args.drop_picture:
+        print(json.dumps({"point": drop_picture(t, *args.drop_picture)}))
+        return 0
+    if not args.about_file:
+        raise FlowError("flow comment-draft needs --about-file")
     try:
         req = json.loads(Path(args.about_file).read_text())
     except (OSError, ValueError):
@@ -14409,8 +14536,16 @@ def cmd_comment_draft(t, args):
         if shot["kind"] != "image":
             raise FlowError("the screenshot %s is not an image" % shot["name"])
         shot = {"id": shot["id"], "name": shot["name"], "file": shot["path"]}
+    pics = []
+    if req.get("pictures") is not None:
+        try:
+            pics = attach_lib().pictures(t.dir, req["pictures"])
+        except attach_lib().AttachError as e:
+            raise FlowError("cannot keep the pictures: %s" % e)
+        if not own:
+            raise FlowError("pictures go with a finding of your own")
     if own:
-        item = own_item(text, req.get("file"), req.get("line"), page)
+        item = own_item(text, req.get("file"), req.get("line"), page, ([shot] if shot else []) + pics)
     elif about:
         item = walkthrough_item(t, about)
     elif shot or page:
@@ -14423,7 +14558,7 @@ def cmd_comment_draft(t, args):
     patches = diff_patches(t)
     found, how = items().anchor(item["refs"], patches), "reference"
     # A finding of your own with nothing to place it by is on the PR as a whole: no agent is asked.
-    if not found and (not own or shot or page):
+    if not found and (not own or shot or page or pics):
         found, how = anchor_by_agent(t, item, patches), "agent"
     if not found:
         how = "none"
@@ -14438,6 +14573,7 @@ def cmd_comment_draft(t, args):
                                    "note": note, "summary": item["title"], "about": item["key"] or {"quote": about.get(
                                        "quote") if isinstance(about, dict) else None, "part": item["part"]}
                                    if about and not own else None, "page": page, "screenshot": shot,
+                                   "pictures": pics or None,
                                    "source": "own" if own else "walkthrough" if about else "app_screen",
                                    "decided": now()}.items()
                  if v not in (None, "")}
@@ -28245,6 +28381,7 @@ def review_status(t, out, locks):
         cdata = {}
     posted_records = review.get("posted") or []
     todo = [d for d in to_post(t) if comment_key(d) not in posted_keys]
+    own_points = [p for p in discuss_points(t) if p.get("pictures")]
     # A draft whose decision changed or went since it was written, or that Flow wrote before the latest turn of its
     # finding's thread (and nobody edited since): the app drafts those again (only those), once per `stale_key`.
     prints = {d["id"]: decision_print(d) for d in todo}
@@ -28258,6 +28395,7 @@ def review_status(t, out, locks):
         done = [p for p in posted_records if set(p.get("ids") or []) == set(c.get("ids") or [])
                 and p.get("file") == c.get("file") and p.get("line") == c.get("line")]
         shot = c.get("screenshot") if isinstance(c.get("screenshot"), dict) else None
+        mine = draft_pictures(dict(c, screenshot=None), own_points)
         stale = not done and stale_draft(c, prints, sources, threads, talked)
         ids = c.get("ids") or []
         drafts.append({"n": n, "ids": ids, "file": c.get("file"), "line": c.get("line"),
@@ -28269,7 +28407,9 @@ def review_status(t, out, locks):
                        "link": link(c.get("file"), c.get("line")),
                        # A comment made on a screen of the app: its page and screenshot (in the task's attachments).
                        **({"page": c.get("page"), "screenshot": {"id": shot.get("id"), "name": shot.get("name")}}
-                          if shot else {"page": c["page"]} if c.get("page") else {})})
+                          if shot else {"page": c["page"]} if c.get("page") else {}),
+                       # The pictures the person attached to the findings it raises: Flow's context, never posted.
+                       **({"pictures": [{"id": x.get("id"), "name": x.get("name")} for x in mine]} if mine else {})})
     drafted = {i for c in drafts for i in c["ids"]}
     pr = pr_view(t)
     head = pr.get("head_sha")
@@ -33135,7 +33275,8 @@ def main():
     p.add_argument("--attach", action="append", metavar="FILE")
     p = sub.add_parser("comment-draft", help=argparse.SUPPRESS)
     p.add_argument("--json", action="store_true")
-    p.add_argument("--about-file", required=True)
+    p.add_argument("--about-file")
+    p.add_argument("--drop-picture", nargs=2, metavar=("POINT", "PICTURE"))
     p = sub.add_parser("thread", help=argparse.SUPPRESS)
     p.add_argument("key")
     p.add_argument("--turn", action="store_true")

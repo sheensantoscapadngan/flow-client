@@ -547,6 +547,26 @@ def items_api_test():
             {"screenshot": shot["id"], "path": "/x"}, {"screenshot": "nosuch.png", "text": "x"}, {"path": 7, "text": "x"})]
         check(bad == [400, 404, 400], "a screen comment needs its text, a real screenshot, and a page path")
 
+        # A finding of the reviewer's own with a picture of what they saw: kept with it, and removable until posted.
+        code, out = api(t + "/comment-drafts", "POST", {"own": True, "text": "The total stays grey after saving.",
+                                                        "pictures": [shot["id"]]})
+        point = out.get("point") or {}
+        check(code == 201 and [x["id"] for x in point.get("pictures") or []] == [shot["id"]] and point.get("source") == "own",
+              "a finding of your own takes pictures by their attachment ids (%s %r)" % (code, out))
+        bad = [api(t + "/comment-drafts", "POST", b)[0] for b in (
+            {"own": True, "text": "x", "pictures": "nope"}, {"own": True, "text": "x", "pictures": ["nosuch.png"]},
+            {"about": "raise:1", "pictures": [shot["id"]]})]
+        check(bad == [400, 400, 400], "pictures are a list of real pictures, on a finding of your own (%r)" % bad)
+        gone = "/comment-drafts/%s/pictures/%s" % (point.get("id"), shot["id"])
+        code, out = api(t + gone, "DELETE")
+        left = [p_ for p_ in json.loads(re.findall(r"```json\n(.*?)\n```", open(task + "/discuss-notes.md").read(), re.S)[-1])["points"]
+                if p_["id"] == point.get("id")]
+        check(code == 200 and out == {"dropped": shot["id"], "point": point.get("id")} and left and "pictures" not in left[0],
+              "DELETE takes a picture off the finding (%s %r)" % (code, out))
+        check(api(t + gone, "DELETE")[0] == 404 and api(t + "/comment-drafts/D99/pictures/x.png", "DELETE")[0] == 404
+              and api(t + "/comment-drafts/..%2F/pictures/x", "DELETE")[0] == 404,
+              "a picture that is not there is not found")
+
         code, lines = api(t + "/threads/raise:1/turn", "POST", {"message": "Is this worth it?"})
         prompt = json.loads(open(e.count + "/thread-turn-prompts").read().splitlines()[-1])["prompt"]
         result = [x for x in lines if isinstance(x, dict) and x.get("event") == "result"]

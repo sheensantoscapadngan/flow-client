@@ -82,11 +82,11 @@ export function MediaViewer({ zoom, onClose }: { zoom: Zoomed; onClose: () => vo
  * A screenshot shown on its own (a finding's, a drafted comment's, one being attached): a click, Enter or Space opens
  * it full size in the viewer. `testid` stays on the picture.
  */
-export function OpenableImage({ src, alt, className, testid }: { src: string; alt: string; className?: string; testid?: string }) {
+export function OpenableImage({ src, alt, className, testid, label = 'Open the screenshot' }: { src: string; alt: string; className?: string; testid?: string; label?: string }) {
   const [open, setOpen] = useState(false)
   return (
     <>
-      <button type="button" onClick={(e) => (e.stopPropagation(), setOpen(true))} aria-label="Open the screenshot" title="Open the screenshot"
+      <button type="button" onClick={(e) => (e.stopPropagation(), setOpen(true))} aria-label={label} title={label}
         className="w-fit max-w-full flex-none cursor-zoom-in self-start rounded-md p-0 outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
         <img src={src} alt={alt} className={className} data-testid={testid} />
       </button>

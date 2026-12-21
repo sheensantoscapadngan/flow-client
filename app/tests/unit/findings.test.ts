@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { ChangeChoice } from '../../src/shared/behaviour'
-import { byRound, carriedLine, clearDefects, findingSections, findingsModel, hasRounds, laterFindings, likelihoodWord, matchChoice, nextOpen, openRound, ownFindingOf, rowOrder, scenarioParts, sectionOf, stepsToReach, suggestComment, tallyLine } from '../../src/shared/findings'
+import { byRound, carriedLine, clearDefects, findingSections, findingsModel, hasRounds, laterFindings, likelihoodWord, matchChoice, nextOpen, openRound, ownFindingOf, picturesRemovable, rowOrder, scenarioParts, sectionOf, stepsToReach, suggestComment, tallyLine, withoutPicture } from '../../src/shared/findings'
 import { DemoLater, LATER_KEY } from '../../src/main/fixtures-later'
 import { READER_WORDS, withReaderWords } from '../../src/main/fixtures-words'
 import { reviewView } from '../../src/shared/review'
@@ -156,6 +156,42 @@ describe('Add a finding', () => {
     expect(ownFindingOf('  The total has no currency ')).toEqual({ text: 'The total has no currency' })
     expect(ownFindingOf('Off by one in src/calc.js:14 on the last page')).toEqual({ text: 'Off by one in src/calc.js:14 on the last page', file: 'src/calc.js', line: 14 })
     expect(ownFindingOf('Ratio 3:2 looks wrong')).toEqual({ text: 'Ratio 3:2 looks wrong' })
+  })
+})
+
+describe('pictures on a finding of your own', () => {
+  const point = { id: 'D2', decision: 'comment', source: 'own', note: 'The total stays grey.', pictures: [{ id: 'a', name: 'a.png' }, { id: 'b', name: 'b.png' }] }
+  const status = {
+    discuss: { points: [{ id: 'D1', decision: 'comment', note: 'Another.' }, point] },
+    comments: { drafts: [{ n: 1, ids: ['D2'], file: null, line: null, body: 'The total stays grey.', posted: false, pictures: point.pictures }], posted: [] }
+  } as unknown as Pick<TaskStatus, 'discuss' | 'comments'>
+
+  it('go with the words when it is added', () => {
+    expect(ownFindingOf('The total stays grey', ['a', 'b'])).toEqual({ text: 'The total stays grey', pictures: ['a', 'b'] })
+    expect(ownFindingOf('The total stays grey', [])).toEqual({ text: 'The total stays grey' })
+  })
+
+  it('show on its row, from its point', () => {
+    const m = findingsModel({ v: reviewView(snap('3-triage')), points: status.discuss!.points })
+    expect(m.rows.find((r) => r.key === 'own:D2')?.point?.pictures?.map((p) => p.id)).toEqual(['a', 'b'])
+  })
+
+  it('can be removed until its comment is posted, and only from a finding of your own', () => {
+    const row = (posted: boolean, source: 'own' | 'found' = 'own') => ({ source, point, comment: { text: '', drafted: true, posted } })
+    expect(picturesRemovable(row(false))).toBe(true)
+    expect(picturesRemovable(row(true))).toBe(false)
+    expect(picturesRemovable(row(false, 'found'))).toBe(false)
+  })
+
+  it('one removed is off the finding and off its drafted comment at once, and removing it again changes nothing', () => {
+    const once = withoutPicture(status, 'D2', 'a')
+    expect(once.discuss!.points[1].pictures).toEqual([{ id: 'b', name: 'b.png' }])
+    expect(once.comments!.drafts![0].pictures).toEqual([{ id: 'b', name: 'b.png' }])
+    expect(once.discuss!.points[0]).toEqual(status.discuss!.points[0])
+    expect(withoutPicture(once, 'D2', 'a')).toEqual(once)
+    const none = withoutPicture(once, 'D2', 'b')
+    expect('pictures' in none.discuss!.points[1]).toBe(false)
+    expect('pictures' in none.comments!.drafts![0]).toBe(false)
   })
 })
 

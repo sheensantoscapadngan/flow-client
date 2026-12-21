@@ -4,13 +4,13 @@
 // made. What was typed survives closing the dialog; Cancel throws it away.
 import { CloudDownload, FolderGit2, GitBranch, Pencil } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Attachment } from '../../../shared/chat'
+import type { AttachedFile } from '../../../shared/attachments'
 import { branchFor, githubName, matches, okBranch, whereRepo, worktreeFor, type Branches, type MyTickets, type Repo, type RepoSearch } from '../../../shared/repos'
 import { maybeRef, type Connection, type Ticket, type TicketLookup } from '../../../shared/tickets'
 import type { CardRequest, StreamLine } from '../../../shared/types'
 import { flow } from '../api'
-import { prepare } from '../attach'
-import { PromptInput, PromptInputAddFiles, PromptInputAttachments, PromptInputFooter, PromptInputTextarea, type ComposerFile } from '../ai-elements/prompt-input'
+import { useAttachments, type Upload } from '../attach'
+import { PromptInput, PromptInputAddFiles, PromptInputAttachments, PromptInputFooter, PromptInputTextarea } from '../ai-elements/prompt-input'
 import { Button } from '../ui/button'
 import { Page, PageHeader } from '../ui/page'
 import { BUILD_STAGES, steps, type NextView } from '../../../shared/stages'
@@ -34,7 +34,7 @@ import { useEscape } from '../ui/escape'
 import { cardTitle } from '../../../shared/display'
 import { mod, thisMachine } from '../os'
 
-type File_ = ComposerFile & { id?: string; size?: number }
+type File_ = AttachedFile
 
 interface Draft {
   repo: Repo | null
@@ -49,7 +49,8 @@ interface Draft {
 
 // Kept while the app runs, so a stray Esc or click outside loses nothing; Cancel and Start clear it.
 let saved: Draft | null = null
-let fileKeys = 0
+// No card yet: a file waits with flow for the card's first message.
+const uploadForNewCard: Upload = (file) => flow().upload('', file)
 
 /** New change opened with words to start from (Start a new card, for a change of direction decided after a build):
  * they replace the box's text; the repository and the rest stay as last picked. */
@@ -65,7 +66,7 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
   const [base, setBase] = useState<string | null>(saved?.base ?? null)
   const [ticket, setTicket] = useState<Ticket | null>(saved?.ticket ?? null)
   const [text, setText] = useState(saved?.text ?? '')
-  const [files, setFiles] = useState<File_[]>(saved?.files ?? [])
+  const { files, add, remove, removeLast } = useAttachments(uploadForNewCard, saved?.files ?? [])
   // A picture attached opens full size, as everywhere else.
   const [viewing, setViewing] = useState<Zoomed | null>(null)
   const [branch, setBranch] = useState<string | null>(saved?.branch ?? null)
@@ -246,25 +247,9 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
   // ---- description and files
   const box = useRef<HTMLTextAreaElement>(null)
   const addFiles = useCallback((list: File[]) => {
-    for (const f of list) {
-      const key = `n${fileKeys++}`
-      setFiles((fs) => [...fs, { key, name: f.name || 'Pasted file', kind: f.type.startsWith('image/') ? 'image' : 'file', state: 'uploading' }])
-      void (async () => {
-        try {
-          const p = await prepare(f)
-          setFiles((fs) => fs.map((x) => (x.key === key ? { ...x, name: p.name, kind: p.kind, preview: p.preview } : x)))
-          // No card yet: the file waits with flow for the card's first message.
-          const r = await flow().upload('', { name: p.name, type: p.type, bytes: p.bytes })
-          if (!r.ok || !r.value) throw new Error(r.error ?? `${p.name} was not accepted.`)
-          const a: Attachment = r.value
-          setFiles((fs) => fs.map((x) => (x.key === key ? { ...x, id: a.id, kind: a.kind, size: a.size, state: 'ready' } : x)))
-        } catch (e) {
-          setFiles((fs) => fs.map((x) => (x.key === key ? { ...x, state: 'failed', error: String((e as Error)?.message ?? e) } : x)))
-        }
-      })()
-    }
+    add(list)
     box.current?.focus()
-  }, [])
+  }, [add])
   const uploading = files.some((f) => f.state === 'uploading')
   const failed = files.find((f) => f.state === 'failed')
 
@@ -376,12 +361,12 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
 
         <Field label="Description">
           <PromptInput className="rounded-md">
-            <PromptInputAttachments files={files} onRemove={(k) => setFiles((fs) => fs.filter((f) => f.key !== k))}
+            <PromptInputAttachments files={files} onRemove={remove}
               onOpen={(f) => f.preview && setViewing({ src: f.preview, caption: f.name })} />
             {viewing && <MediaViewer zoom={viewing} onClose={() => setViewing(null)} />}
             <div className="[&_textarea]:min-h-[88px]">
               <PromptInputTextarea inputRef={box} value={text} onChange={setText} onSubmit={() => {}} onPasteFiles={addFiles}
-                onRemoveLast={files.length ? () => setFiles((fs) => fs.slice(0, -1)) : undefined}
+                onRemoveLast={files.length ? removeLast : undefined}
                 placeholder={ticket ? 'Add notes (optional)' : 'Describe the change'} />
             </div>
             <PromptInputFooter>

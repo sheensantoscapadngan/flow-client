@@ -103,6 +103,10 @@
   "records_only": true,
   "card": true
  },
+ "finding.picture.drop": {
+  "records_only": true,
+  "card": true
+ },
  "fix.make": {
   "records_only": false,
   "card": true

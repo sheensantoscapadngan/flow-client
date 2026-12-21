@@ -2137,6 +2137,7 @@ def fake_exec(out):
         return
     if skill == "walkthrough-doc" and "Part: follow-up assessment" in prompt:
         bump("followup-assess")
+        open(os.path.join(C, "followup-assess-prompt"), "w").write(prompt)
         ledger = json.load(open(re.search(r"ledger\): (\S+?)\.\s", prompt).group(1)))
         diff = open(re.search(r"own changes only: (\S+?)\.\s", prompt).group(1)).read()
         points = [{"id": p["id"], "status": "addressed", "what_changed": "Fixed as asked.", "reason": "The code now does it.",

@@ -31,6 +31,7 @@ export const INTENT_COVERAGE: Record<IntentKind, 'button' | { why: string }> = {
   'done.merge': 'button',
   'done.reopen': 'button',
   'draft.edit': 'button',
+  'finding.picture.drop': 'button',
   'fix.make': 'button',
   go_ahead: 'button',
   'inbox.hide': 'button',

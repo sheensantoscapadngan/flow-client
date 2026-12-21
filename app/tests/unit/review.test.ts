@@ -13,6 +13,8 @@ import {
   draftPostable,
   keepPicked,
   postingOpen,
+  draftPictures,
+  picturesNotPosted,
   postPickedAsk,
   postPickedLabel,
   allKeys,
@@ -334,5 +336,23 @@ describe('posting several picked at once', () => {
     expect(postPickedAsk(2, 1)).toEqual({ title: 'Post 2 comments and 1 reply to the PR?', line: 'The comments go up together as one review, and the reply on its thread.' })
     expect(postPickedAsk(0, 2)).toEqual({ title: 'Post 2 replies to the PR?', line: 'Each goes on its own thread.' })
     expect(postPickedAsk(1, 2).line).toBe('The comment goes up as a review, and each reply on its own thread.')
+  })
+})
+
+describe('a comment’s pictures are never posted, and the app says so', () => {
+  it('lists the screenshot of its screen, then the pictures attached to its findings', () => {
+    expect(draftPictures({})).toEqual([])
+    expect(draftPictures({ screenshot: { id: 's', name: 'screen.png' }, pictures: [{ id: 'a', name: 'a.png' }] }).map((x) => x.id)).toEqual(['s', 'a'])
+  })
+
+  it('says before posting that only the words go up, and what to do', () => {
+    expect(picturesNotPosted(0)).toBeNull()
+    expect(picturesNotPosted(1)).toBe('This picture is not posted: GitHub takes no images from Flow. Only the words go up; add it on GitHub yourself afterwards.')
+    expect(picturesNotPosted(2)).toBe('These pictures are not posted: GitHub takes no images from Flow. Only the words go up; add them on GitHub yourself afterwards.')
+  })
+
+  it('says after posting that it was not posted', () => {
+    expect(picturesNotPosted(1, true)).toBe('This picture was not posted: GitHub takes no images from Flow. Add it to the comment on GitHub yourself.')
+    expect(picturesNotPosted(3, true)).toContain('These pictures were not posted')
   })
 })

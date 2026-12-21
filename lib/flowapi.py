@@ -3146,8 +3146,9 @@ class Api:
         walkthrough item or passage, or on a screen of the PR's running app (the browser pane's "Comment on this
         screen": `screenshot` is an attachment id from POST /api/tasks/<id>/attachments, `path` the page's path, and
         `text` is then needed), anchored to the line of the PR's diff it is about (`flow comment-draft`). The draft
-        keeps the screenshot in review-comments.md. {own: true, text, file?, line?, screenshot?, path?}: a finding of
-        the reviewer's own, in their words; flow drafts its comment with the others."""
+        keeps the screenshot in review-comments.md. {own: true, text, file?, line?, screenshot?, path?, pictures?}: a
+        finding of the reviewer's own, in their words; flow drafts its comment with the others. `pictures`: attachment
+        ids of what they saw, kept with the finding for every agent that reads it and never posted."""
         d = self.task_dir(name)
         wt = self.worktree(d)
         body = body or {}
@@ -3166,12 +3167,16 @@ class Api:
             raise ApiError(400, "screenshot is the id POST /api/tasks/<id>/attachments gave")
         if body.get("path") is not None and not isinstance(body["path"], str):
             raise ApiError(400, "path is the page's path, such as /settings/members")
+        pictures = body.get("pictures")
+        if pictures is not None and (not own or not isinstance(pictures, list)
+                                     or not all(isinstance(i, str) for i in pictures)):
+            raise ApiError(400, "pictures are the ids POST /api/tasks/<id>/attachments gave, on a finding of your own")
         if screen and not body.get("about") and not (body.get("text") or "").strip():
             raise ApiError(400, "a comment on a screen of the app needs its text")
         path = self.message_file(json.dumps({"about": None if own else body.get("about"), "text": body.get("text"),
                                              "screenshot": body.get("screenshot"), "page": body.get("path"),
-                                             **({"own": True, "file": body.get("file"), "line": body.get("line")}
-                                                if own else {})}))
+                                             **({"own": True, "file": body.get("file"), "line": body.get("line"),
+                                                 "pictures": pictures} if own else {})}))
         try:
             r = self.flow(["comment-draft", "--json", "--about-file", path], wt, name, timeout=900)
         finally:
@@ -3180,12 +3185,25 @@ class Api:
             message = flow_error(r) or "flow comment-draft failed"
             code = 404 if "walkthrough" in message or "no point" in message or "no item" in message \
                 or "not on the walkthrough" in message or "no screenshot" in message else \
-                400 if "is not an image" in message or "page, when given" in message else 409
+                400 if "is not an image" in message or "page, when given" in message \
+                or "cannot keep the pictures" in message else 409
             raise ApiError(code, message)
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
             raise ApiError(500, "flow comment-draft printed no JSON: %s" % r.stdout[-300:])
+
+    def drop_finding_picture(self, name, point, picture):
+        """DELETE /api/tasks/<id>/comment-drafts/<point>/pictures/<picture>: takes one picture off a finding of the
+        reviewer's own while its comment is not posted, and deletes it (`flow comment-draft --drop-picture`)."""
+        if not re.match(r"^D\d{1,6}$", point or "") or not picture or "/" in picture or picture.startswith("."):
+            raise ApiError(404, "no such picture")
+        d = self.task_dir(name)
+        r = self.flow(["comment-draft", "--json", "--drop-picture", point, picture], self.worktree(d), name)
+        if r.returncode != 0:
+            message = flow_error(r) or "flow comment-draft --drop-picture failed"
+            raise ApiError(404 if message.startswith("no ") else 409, message)
+        return {"dropped": picture, "point": point}
 
     def file_at(self, name, query):
         """GET /api/tasks/<id>/file?repo=&path=&rev=: a file of the task's worktrees at a commit (default HEAD)."""
@@ -5530,6 +5548,8 @@ class Api:
                 return 202, self.doc_now(name, [a for a in (body or {}).get("args") or [] if a == "--force"])
             if rest == ["comment-drafts"] and method == "POST":
                 return 201, self.comment_draft(name, body)
+            if len(rest) == 4 and rest[0] == "comment-drafts" and rest[2] == "pictures" and method == "DELETE":
+                return 200, self.drop_finding_picture(name, unquote(rest[1]), unquote(rest[3]))
             if rest == ["file"] and method == "GET":
                 return 200, self.file_at(name, query)
             if rest == ["diff"] and method == "GET":

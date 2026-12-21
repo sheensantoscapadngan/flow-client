@@ -353,6 +353,9 @@ export interface DataSource {
   commentDraft?(name: string, about: CommentAbout | null, text: string | null, screen?: ScreenComment): Promise<CommentDraft>
   /** A finding the reviewer raises themselves (POST …/comment-drafts {own: true}): kept as a comment to draft. */
   ownFinding?(name: string, f: OwnFinding): Promise<CommentDraft>
+  /** Takes one picture off a finding of the person's own whose comment is not posted, and deletes it (DELETE
+   * /api/tasks/<id>/comment-drafts/<point>/pictures/<picture>). */
+  dropFindingPicture?(name: string, point: string, picture: string): Promise<void>
   /** The demo data's own: keeps a point the stand-in comment draft made, as flow keeps it in the review's notes, and
    * says its id. */
   keepPoint?(name: string, p: Omit<DiscussPoint, 'id'>): Promise<string>
