@@ -41,7 +41,7 @@ export const INTENT_COVERAGE: Record<IntentKind, 'button' | { why: string }> = {
   'post.replies': 'button',
   'pr.addition': 'button',
   'pr.addition.drop': 'button',
-  'read.mark': { why: 'Read marks were already optimistic (ReadMark.tsx keeps its own store)' },
+  'read.mark': { why: 'Mark read is a checkbox on rows of the reading tabs, which the tour does not open; never-back.spec.mts marks one' },
   'record.decision': 'button',
   'record.evidence': 'button',
   'repair.send': { why: 'Fix it with Flow is a chat turn: it streams' },

@@ -575,8 +575,11 @@ export interface TaskStatus {
   entries?: import('./intent').RegistryEntry[]
   /** The person's requests on the card still saved, starting or running, and the ones lately not needed or failed. */
   intents?: import('./intent').CardIntent[]
-  /** The ids of the requests the card's owner applied lately: a click's overlay goes once its id is here. */
+  /** The ids of the requests this status shows the result of (the card's owner lists the ones applied before the
+   * status was built): a click's overlay goes once its id is here (shared/intent.ts shownRequests). */
   applied?: string[]
+  /** The engine is building a newer status: this one may be from before what was done since. */
+  stale?: boolean
   /** The owner's revision of the card's live state: a push or read older than the one shown is ignored. */
   rev?: number
   events?: number | false

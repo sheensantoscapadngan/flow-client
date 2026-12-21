@@ -53,7 +53,9 @@ export function useFeedHealthy(key: string): boolean {
 /** One line for one card: laid over its status, or what it names read again; a `board` line: the cards read again. */
 export function onPush({ key, line }: CardPush) {
   if (line.type === 'card') {
-    const prev = taskStatus.get(key).value
+    // Laid over what the engine last said, never over what is shown: a click's own result (its overlay) stays the
+    // click's, to take back if its request fails.
+    const prev = taskStatus.base(key)
     // Nothing shown yet: the whole status is read.
     if (!prev) return void taskStatus.refresh(key)
     taskStatus.seed(key, { ...mergeSections(prev, line.sections), rev: line.rev }, { rev: line.rev })

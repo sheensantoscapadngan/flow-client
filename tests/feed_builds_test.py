@@ -164,7 +164,7 @@ def one_build_per_change_test():
             t.join(5)
         check(counts == [1] * 6, "each change is built once, with the app reading on every line and polling while "
                                  "it is built, reported or not (builds per change: %r)" % counts)
-        s, stale = owner.status(name, stamp, build)
+        s, stale, _ = owner.status(name, stamp, build)
         check(not stale, "the status read after them is current")
 
         # A change made while a build is under way is built once more after it: the same inputs never twice, newer
@@ -178,7 +178,7 @@ def one_build_per_change_test():
         owner.report(name)
         deadline = time.time() + 10
         while time.time() < deadline:
-            s, stale = owner.status(name, stamp, build)
+            s, stale, _ = owner.status(name, stamp, build)
             if not stale:
                 break
             time.sleep(0.02)
@@ -231,7 +231,7 @@ def title_inline_test():
               "it went out within the report (%.0f ms), not after a build of the status" % (took * 1000))
 
         # A read while the status is built again answers with the old status, but the new title and stage on it.
-        s, stale = owner.status(name, stamp, build)
+        s, stale, _ = owner.status(name, stamp, build)
         laid = flowowner.with_head(s, flowowner.head_of(folder))
         check(stale and s["task"]["title"] == "shop export" and laid["task"]["title"] == "shop export, renamed"
               and laid["reached"] == {"stage": "building"},
@@ -279,7 +279,7 @@ def forced_after_write_test():
     def stamp():
         return api.stamp(name)
 
-    first, _ = owner.status(name, stamp, build)
+    first, _, _ = owner.status(name, stamp, build)
     hold[0] = True
     owner.forget_status(name)
     started.wait(5)
@@ -288,7 +288,7 @@ def forced_after_write_test():
     write(d / "state.json", json.dumps(s))
     # An engine that joined the older build would wait for it: let it go after a second rather than hang.
     threading.Timer(1.0, gate.set).start()
-    forced, stale = owner.status(name, stamp, build, force=True)
+    forced, stale, _ = owner.status(name, stamp, build, force=True)
     check(first["task"]["title"] == "Old title" and forced["task"]["title"] == "New title" and not stale,
           "a forced read (a refresh after a write) answers with what was written, not the build already under way")
     gate.set()
@@ -299,6 +299,93 @@ def forced_after_write_test():
     check(not c.building and owner.built(name)[0]["task"]["title"] == "New title",
           "the older build, finishing after it, does not replace the newer status")
     owner.close()
+
+
+def shown_requests_test():
+    """A status lists as applied only the requests it shows: one built before a request was applied never lists it,
+    however late it is read, so the app keeps the click's own result over it; a `card` line, which carries no status,
+    lists none."""
+    name = "ABC-126"
+    d = card(name, "x0")
+    api = FakeApi(TMP / "work")
+    owner = flowowner.Owner(api)
+    started, gate = threading.Event(), threading.Event()
+    hold = [False]
+
+    def build():
+        title = json.loads((d / "state.json").read_text())["title"]
+        if hold[0] and not started.is_set():
+            # This build read its inputs before the request below, and is still running when it is applied.
+            started.set()
+            gate.wait(5)
+        return {"task": {"name": name, "title": title}}
+
+    def stamp():
+        return api.stamp(name)
+
+    def building():
+        c = owner.card(name)
+        deadline = time.time() + 5
+        while time.time() < deadline and c.building:
+            time.sleep(0.01)
+        return c.building
+
+    owner.status(name, stamp, build)
+    q = owner.subscribe([name])
+    hold[0] = True
+    owner.forget_status(name)
+    started.wait(5)
+    got = owner.intent(name, {"id": "c-one", "kind": "card.title", "args": {"title": "x1"}})
+    s, stale, applied = owner.status(name, stamp, build)
+    check(got["state"] == "done" and "c-one" in owner.sections(name)["applied"], "the request is applied")
+    check(s["task"]["title"] == "x0" and stale and "c-one" not in applied,
+          "a status built before the request, read after its answer, does not list it as applied")
+    pushed = [l for l in iter_now(q) if l.get("type") == "card"]
+    check(pushed and all("applied" not in l["sections"] for l in pushed),
+          "the card line pushed for it lists no applied requests: it carries no status")
+    gate.set()
+    check(not building(), "the status is built again after the request")
+    s, stale, applied = owner.status(name, stamp, build)
+    check(s["task"]["title"] == "x1" and not stale and "c-one" in applied,
+          "the status built after the request shows it, and lists it")
+    hold[0] = False
+
+    # Whatever the order of requests, builds and reads: every status that lists a request shows that request's
+    # result or a later one's, never an earlier one.
+    wrong, reads, stop = [], [0], threading.Event()
+
+    def reader():
+        while not stop.is_set():
+            s, _, applied = owner.status(name, stamp, build)
+            reads[0] += 1
+            shown = int(s["task"]["title"][1:])
+            listed = max([int(i[3:]) for i in applied if i.startswith("c-n")] or [0])
+            if shown < listed:
+                wrong.append((shown, listed))
+
+    readers = [threading.Thread(target=reader) for _ in range(4)]
+    for t in readers:
+        t.start()
+    for i in range(2, 42):
+        owner.intent(name, {"id": "c-n%d" % i, "kind": "card.title", "args": {"title": "x%d" % i}})
+        time.sleep(0.003 * (i % 4))
+    check(not building(), "the builds settle")
+    stop.set()
+    for t in readers:
+        t.join()
+    s, stale, applied = owner.status(name, stamp, build)
+    check(not wrong and reads[0] > 40, "over %d reads racing 40 requests, no status listed a request it did not show%s"
+          % (reads[0], (": %s" % wrong[:3]) if wrong else ""))
+    check(s["task"]["title"] == "x41" and "c-n41" in applied, "the last request shows, and is listed, once it settles")
+    owner.unsubscribe([name], q)
+    last = owner.sections(name)["rev"]
+    owner.close()
+    # The service started again: the card's rev goes on above where it ended, so the app, which ignores a status
+    # older than the one it shows, takes the new service's.
+    time.sleep(0.05)
+    again = flowowner.Owner(api)
+    check(again.sections(name)["rev"] > last, "a service started again counts the card's rev on from above the last one")
+    again.close()
 
 
 def iter_now(q):
@@ -323,7 +410,7 @@ def head_test():
 
 
 try:
-    for suite in (one_build_per_change_test, title_inline_test, head_test, forced_after_write_test):
+    for suite in (one_build_per_change_test, title_inline_test, head_test, forced_after_write_test, shown_requests_test):
         suite()
 finally:
     # Status builds still running in the background finish before their cards' folders go.

@@ -1718,8 +1718,8 @@ class Api:
         # the background and pushed to the app (GET /api/feed), and the answer says `stale` meanwhile. Only a card's
         # first read waits for a build, and max_age=0, which always builds it; but a card the service has not built yet
         # since it started answers with the status it saved last time (kept_status), stale, while it is built again.
-        s, stale = self.owner.status(name, lambda: self.stamp(d), lambda: self.status_now(d, wt, name),
-                                     force=not max_age, wait=wait, kept=lambda: self.kept_status(d))
+        s, stale, applied = self.owner.status(name, lambda: self.stamp(d), lambda: self.status_now(d, wt, name),
+                                              force=not max_age, wait=wait, kept=lambda: self.kept_status(d))
         if s is None:
             return None
         if isinstance(s, dict) and "task" in s:
@@ -1728,10 +1728,11 @@ class Api:
             # How far along a running command is, read now: it moves between cached builds.
             s = dict(s, working=flowprogress.current(d), drafting=flowprogress.read(d, name=flowprogress.DRAFTING_FILE))
             # The card's live state from its owner (lib/flowowner.py): what runs (`entries`), the person's requests
-            # (`intents`), the ids applied lately (`applied`) and `rev`. Show it working and Test again that wait
-            # are said the way older apps read them too.
+            # (`intents`) and `rev`. Show it working and Test again that wait are said the way older apps read them
+            # too. `applied` is the requests this status shows, never one applied since it was built: the app takes
+            # a click's own result off the card when its id is here, and must find the status showing it.
             live = self.owner.sections(name)
-            s = dict(s, stale=stale, **live)
+            s = dict(s, stale=stale, **dict(live, applied=applied))
             # Its title and the stage it reached as state.json says them now, as its `card` lines carry them: a read
             # of a status still being built again never takes back a rename the feed already showed.
             import flowowner

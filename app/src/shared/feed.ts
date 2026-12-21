@@ -94,7 +94,8 @@ export interface CardSections {
   entries?: RunEntry[]
   /** Its open and recently ended intents. */
   intents?: IntentItem[]
-  /** The intent ids the owner applied lately (the last 200): an optimistic overlay with one of these is reconciled. */
+  /** From an older Flow: the intent ids its owner applied to date. Never laid over the card (mergeSections): a line
+   * carries no status, so it cannot say which requests the status the app holds shows. */
   applied?: string[]
   /** How far along its lead command is (status `working`, read with toWorking). */
   working?: unknown
@@ -178,7 +179,7 @@ export function feedPath(cards: Iterable<string>, board: boolean): string {
 /** Sections laid over what a card had: each key the line carries replaces the card's own, and its head is laid over
  * the status's title and the stage it reached. */
 export function mergeSections<T extends object>(prev: T, sections: CardSections): T {
-  const { head, ...rest } = sections
+  const { head, applied: _applied, ...rest } = sections
   const out: Record<string, unknown> = { ...prev, ...rest }
   if (head?.title && isObj(out.task)) out.task = { ...out.task, title: head.title }
   if (head?.reached) out.reached = head.reached

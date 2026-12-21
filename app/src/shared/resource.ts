@@ -14,10 +14,20 @@
 //
 // A click shows its result at once (design.md "Clicks answer at once"): `overlay(key, id, apply)` lays the click's
 // expected result over what the engine last said, tagged with the click's intent id. Every value that comes in
-// meanwhile (a poll, a push, another answer) becomes the new base and still has the overlay on top, so nothing older
-// flashes back; the overlay goes when the engine says it applied that intent (`confirmed(value)` lists it, or the
-// caller `drop`s it), or when its hold runs out. A value from a push carries the card's `rev`: one older than the rev
-// held is ignored (`seed(key, value, { rev })`, and `revOf` for reads).
+// meanwhile (a poll, a push, another answer) becomes the new base and still has the overlay on top.
+//
+// What is shown never goes back in time. Two things keep that, for every key alike:
+//   - An overlay goes only when a value comes in that is known to include the click: one that says so itself
+//     (`confirmed(value)` lists the click's id), or one read after the engine answered the click (`answered(key,
+//     id)`: a read already under way then may have been taken before the engine wrote it, so its value still shows
+//     under the overlay). A value the engine marks as behind (`behind(value)`: it is building a newer one) includes
+//     no click, whenever it was read. Or the caller `drop`s it (the request failed: the one visible rollback), or its
+//     hold runs out. Overlays go in the order they were laid: one whose click is included stays while an earlier
+//     click's is still laid (answers come back in any order), so an earlier click's result is never laid over a later
+//     one's.
+//   - A value older than the one held is ignored: by the engine's own count where a value carries it (`revOf`, a
+//     push's `rev`), and by the order reads started in where the person's own action answered with the whole value
+//     (`seed(..., { own })`: every read that started before it is older).
 import { startPoll, windowShown, type Poll } from './poll'
 
 export interface ResourceState<T> {
@@ -47,9 +57,11 @@ export interface ResourceOptions<T, A = void> {
   settle?: (prev: T | undefined, next: T, now: number, since: Record<string, number>) => T
   /** Whether two values show the same (default: equal as JSON), to keep the shown object. */
   same?: (a: T, b: T) => boolean
-  /** The click intents a value from the engine says it has applied (a push or a read that carries them): their
-   * overlays go. */
+  /** The click intents a value from the engine says it shows the result of: their overlays go. */
   confirmed?: (value: T) => string[]
+  /** Whether the engine says a value is behind what it has (a card's status it is building again): such a value
+   * shows, under the overlays, and takes none off. */
+  behind?: (value: T) => boolean
   /** The engine's revision a value was built at (a card's `rev`), when it says: a value older than one held is
    * ignored. */
   revOf?: (value: T) => number | undefined
@@ -104,7 +116,10 @@ export interface Resource<T, A = void> {
    * intent `id` (see `confirmed`), `drop` takes it off, or its hold runs out. Laid again under the same id, it
    * replaces the one before and keeps its place. */
   overlay(key: string, id: string, apply: Overlay<T>, o?: { holdMs?: number }): void
-  /** Takes a click's overlay off: applied (what the engine says now shows it), or failed (rolled back). */
+  /** The engine answered the click `id` done: its overlay goes with the first value known to include it (one that
+   * lists it, or one read from now on, and not behind). Reads now. */
+  answered(key: string, id: string): Promise<void>
+  /** Takes a click's overlay off: failed (rolled back), or no longer the click's to show. */
   drop(key: string, id: string): void
   /** The overlays laid on the key, in order. */
   overlays(key: string): string[]
@@ -140,10 +155,16 @@ interface Entry<T, A> {
   real: T | undefined
   /** The engine's revision of `real`, when it says. */
   rev: number | undefined
-  /** Answers to the person's own actions seeded so far: a read that started before the last one is older than it. */
-  owned: number
-  /** The clicks' overlays, in the order they were laid, each with its hold's timer. */
-  intents: Map<string, { apply: Overlay<T>; timer: ReturnType<typeof setTimeout> }>
+  /** Reads started so far: each read's number, the order they were taken in. */
+  reads: number
+  /** The last read started before the newest answer to the person's own action: it, and every one before it, is
+   * older than what that answer showed. */
+  older: number
+  /** The clicks' overlays, in the order they were laid, each with its hold's timer and, once the engine answered the
+   * click (`answered`), the last read started before that: a later one was taken after the engine applied it. */
+  intents: Map<string, { apply: Overlay<T>; timer: ReturnType<typeof setTimeout>; after?: number
+    /** The engine's value includes the click: the overlay goes once none laid before it is still waiting. */
+    included?: boolean }>
 }
 
 const EMPTY: ResourceState<never> = { value: undefined, error: null, failures: 0, at: null, changed: null, loading: false, pending: [] }
@@ -166,7 +187,7 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
     }
     e = { state: EMPTY as ResourceState<T>, listeners: new Set(), baseListeners: new Set(), wants: new Set(), lives: new Set(), poll: null,
       every: undefined, arg: undefined, version: undefined, shownVersion: undefined, flight: null, again: false, since: {},
-      real: undefined, rev: undefined, owned: 0, intents: new Map() }
+      real: undefined, rev: undefined, reads: 0, older: 0, intents: new Map() }
     entries.set(key, e)
     evict()
     return e
@@ -190,7 +211,7 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
 
   async function once(key: string, e: Entry<T, A>) {
     const version = e.version
-    const owned = e.owned
+    const read = ++e.reads
     if (e.state.value === undefined && !e.state.loading) set(e, { ...e.state, loading: true })
     let next: T
     try {
@@ -201,9 +222,9 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
       throw err
     }
     // An action's own answer came in while this read was out: it is the newer one.
-    if (e.owned !== owned) return
+    if (read <= e.older) return
     e.shownVersion = version
-    accept(e, next, false)
+    accept(e, next, false, undefined, read)
   }
 
   /** Shows `value` (already settled, overlays laid), kept as the same object when it shows the same as what is shown. */
@@ -238,28 +259,42 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
     return v
   }
 
-  /** A value from the engine, whatever brought it (a read, an action's answer, a push): settled against the engine's
-   * last one, and shown with the overlays still on top. One older than the revision held is ignored. */
-  function accept(e: Entry<T, A>, next: T, own: boolean, rev?: number) {
+  /** A value from the engine, whatever brought it (a read with its number, an action's answer, a push): settled
+   * against the engine's last one, and shown with the overlays still on top, but those of the clicks it is known to
+   * include. One older than the revision held is ignored. */
+  function accept(e: Entry<T, A>, next: T, own: boolean, rev?: number, read?: number) {
     const r = rev ?? opts.revOf?.(next)
     if (r !== undefined && e.rev !== undefined && r < e.rev) return
     if (r !== undefined) e.rev = r
     const base = e.real !== undefined ? e.real : e.state.value
     e.real = opts.settle ? opts.settle(base, next, now(), e.since) : next
-    for (const id of opts.confirmed?.(next) ?? []) {
-      const o = e.intents.get(id)
-      if (o) (clearTimeout(o.timer), e.intents.delete(id))
+    if (!opts.behind?.(next)) {
+      const says = opts.confirmed?.(next) ?? []
+      for (const [id, o] of e.intents)
+        if (says.includes(id) || (read !== undefined && o.after !== undefined && read > o.after)) o.included = true
+      sweep(e)
     }
     show(e, laid(e), own)
     e.baseListeners.forEach((l) => l())
   }
 
-  /** An overlay goes (applied, rolled back, or its hold ran out): the engine's value shows with the rest. */
+  /** Takes off the overlays of the clicks the engine's value includes, in the order they were laid, up to the first
+   * one it does not include yet: that one is laid under the later ones, so they stay to keep their place over it. */
+  function sweep(e: Entry<T, A>) {
+    for (const [id, o] of [...e.intents]) {
+      if (!o.included) return
+      clearTimeout(o.timer)
+      e.intents.delete(id)
+    }
+  }
+
+  /** An overlay goes (rolled back, or its hold ran out): the engine's value shows with the rest. */
   function drop(e: Entry<T, A>, id: string) {
     const o = e.intents.get(id)
     if (o === undefined) return
     clearTimeout(o.timer)
     e.intents.delete(id)
+    sweep(e)
     show(e, e.real !== undefined ? laid(e) : e.state.value, true)
     evict()
   }
@@ -268,7 +303,7 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
     const was = e.intents.get(id)
     if (was) clearTimeout(was.timer)
     // Laid again under the same id: in its place (a Map keeps it), with the new result.
-    e.intents.set(id, { apply, timer: setTimeout(() => drop(e, id), holdMs) })
+    e.intents.set(id, { apply, timer: setTimeout(() => drop(e, id), holdMs), after: was?.after, included: was?.included })
     if (e.real === undefined && e.state.value !== undefined) e.real = e.state.value
     show(e, laid(e), true)
   }
@@ -289,11 +324,11 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
           failed = err ?? new Error('failed')
         }
       } while (e.again)
-      if (failed) throw failed
-    })().finally(() => {
+      // Over in the same tick as its last read: a read asked for from here on is a new one, never joined to this.
       e.flight = null
       evict()
-    })
+      if (failed) throw failed
+    })()
     return e.flight
   }
 
@@ -362,11 +397,17 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
     refresh: (key) => run(key, entry(key)).catch(() => {}),
     seed(key, value, o) {
       const e = entry(key)
-      if (o?.own) e.owned++
+      if (o?.own) e.older = e.reads
       accept(e, value, Boolean(o?.own), o?.rev)
     },
     overlay(key, id, apply, o) {
       overlay(entry(key), id, apply, o?.holdMs ?? opts.holdMs ?? HOLD_MS)
+    },
+    answered(key, id) {
+      const e = entry(key)
+      const o = e.intents.get(id)
+      if (o) o.after = e.reads
+      return run(key, e).catch(() => {})
     },
     drop: (key, id) => {
       const e = entries.get(key)

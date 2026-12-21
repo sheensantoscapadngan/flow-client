@@ -16612,8 +16612,9 @@ def feed_latency_test():
             token = started["token"]
             base = "http://127.0.0.1:%d" % port
             code, s = api_call(base, token, "/api/tasks/ABC-123")
-            check(code == 200 and s.get("rev") is not None and s.get("stale") is False,
-                  "a status says its rev and whether it is stale (%r)" % [s.get("rev"), s.get("stale")])
+            check(code == 200 and s.get("rev") is not None and s.get("stale") is False and s.get("applied") == [],
+                  "a status says its rev, whether it is stale, and the requests it shows (%r)"
+                  % [s.get("rev"), s.get("stale"), s.get("applied")])
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
             conn.request("GET", "/api/feed?cards=ABC-123,no-such-card&board=1",
                          headers={"Authorization": "Bearer " + token, "Host": "127.0.0.1:%d" % port})

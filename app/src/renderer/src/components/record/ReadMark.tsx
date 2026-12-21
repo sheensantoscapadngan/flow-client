@@ -5,23 +5,22 @@
 // says so. Each tab has its progress, Next unread (or `n`) and Show unread only; the page counts what is left.
 import { ArrowDown } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type HTMLAttributes, type ReactNode } from 'react'
-import { linkedMarks, meaningAsks, nextUnread, progressLine, readProgress, readState, whatChanged, type MarkChange, type MarkSet, type MeaningAsk, type MeaningMap, type ReadItem, type ReadMarks, type ReadProgress, type ReadSeenMap, type ReadState, type ReadTab } from '../../../../shared/readmarks'
+import { linkedMarks, withMark, meaningAsks, nextUnread, progressLine, readProgress, readState, whatChanged, type MeaningAsk, type MeaningMap, type ReadItem, type ReadMarks, type ReadProgress, type ReadSeenMap, type ReadState, type ReadTab } from '../../../../shared/readmarks'
 import { couldnt } from '../../../../shared/errors'
 import { flow } from '../../api'
+import { intentsOf, latest, runIntent, useIntent } from '../../intent'
+import { useResource } from '../../resource'
+import { readMarks } from '../../resources'
 import { peekFocus, setFocus, watchFocus } from './store'
 import { Checkbox } from '../../ui/checkbox'
 import { cn } from '../../ui/cn'
 
 // ------------------------------------------------------------------------------------------------ the store
 
-interface Entry {
-  /** Null until read; stays null where the engine keeps no marks (older than the route), and nothing offers them. */
-  marks: ReadMarks | null
-  /** What the person saw with each mark, where it was kept: what a changed row says changed. */
-  seen: ReadSeenMap
-  /** The meaning check's verdicts on rows whose words changed since they were read (readmarks.ts meaningPair). */
+/** What the page keeps of a card's reading by itself, this session. */
+interface Local {
+  /** The meaning check's verdicts as they came in (readmarks.ts meaningPair), and the pairs it gave none for. */
   meaning: MeaningMap
-  error: string | null
   /** Read items opened again by a click, this session: they show in full while staying read. */
   peek: Set<string>
   unreadOnly: Set<ReadTab>
@@ -29,7 +28,16 @@ interface Entry {
   at: string | null
 }
 
-const entries = new Map<string, Entry>()
+/** A card's reading as its rows show it: the marks Flow keeps (resources.ts readMarks, each click's own result laid
+ * over them at once, intent.ts), and the page's own. */
+interface Entry extends Local {
+  /** Null until read; stays null where the engine keeps no marks (older than the route), and nothing offers them. */
+  marks: ReadMarks | null
+  /** What the person saw with each mark, where it was kept: what a changed row says changed. */
+  seen: ReadSeenMap
+}
+
+const entries = new Map<string, Local>()
 const listeners = new Set<() => void>()
 const changed = (task: string) => {
   const e = entries.get(task)
@@ -38,84 +46,49 @@ const changed = (task: string) => {
   listeners.forEach((l) => l())
 }
 const subscribe = (l: () => void) => (listeners.add(l), () => void listeners.delete(l))
-const loading = new Map<string, Promise<void>>()
 
-function entry(task: string): Entry {
+const BLANK: Local = { meaning: {}, peek: new Set(), unreadOnly: new Set(), at: null }
+
+function entry(task: string): Local {
   let e = entries.get(task)
-  if (!e) entries.set(task, (e = { marks: null, seen: {}, meaning: {}, error: null, peek: new Set(), unreadOnly: new Set(), at: null }))
+  if (!e) entries.set(task, (e = { meaning: {}, peek: new Set(), unreadOnly: new Set(), at: null }))
   return e
 }
 
-/** Reads the card's marks: the first time they are wanted, and again when the card opens (`fresh`), so a mark made in
- * another window shows. */
-function load(task: string, fresh: boolean) {
-  if (!task || loading.has(task) || (!fresh && entries.get(task)?.marks)) return
-  const p = flow().readMarks(task).then((r) => {
-    const e = entry(task)
-    if (r.ok && r.value) {
-      e.marks = r.value.marks
-      e.seen = r.value.seen
-      e.meaning = { ...e.meaning, ...r.value.meaning }
-    }
-    changed(task)
-  }, () => {}).finally(() => loading.delete(task))
-  loading.set(task, p)
-}
+/** The verdicts on a card's rows: the ones that came with its marks over the ones the page asked for itself. */
+const meaningOf = (task: string): MeaningMap => ({ ...entries.get(task)?.meaning, ...readMarks.get(task).value?.meaning })
 
 /** The card's marks, and how to change one. `marks` is null until read, and where the engine keeps none; `fresh` reads
- * them again (the card's page, as it opens). */
+ * them again (the card's page, as it opens), so a mark made in another window shows. */
 export function useReadMarks(task: string, fresh = false) {
-  useEffect(() => load(task, fresh), [task, fresh])
-  const e = useSyncExternalStore(subscribe, () => entries.get(task) ?? null)
+  const held = useResource(readMarks, task, { every: null, arg: undefined, fresh, on: Boolean(task) })
+  const local = useSyncExternalStore(subscribe, () => entries.get(task) ?? null)
+  const e = useMemo<Entry>(() => ({
+    ...(local ?? BLANK), marks: held.value?.marks ?? null, seen: held.value?.seen ?? {},
+    meaning: { ...local?.meaning, ...held.value?.meaning }
+  }), [local, held.value])
   const set = useCallback((item: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'was'>, read: boolean) => setMark(task, item, read), [task])
-  return { marks: e?.marks ?? null, seen: e?.seen ?? null, meaning: e?.meaning ?? null, error: e?.error ?? null, entry: e, set }
+  return { marks: e.marks, seen: e.seen, meaning: e.meaning, entry: e, set }
 }
 
-/** Marks the item read (or not; unmarked, the Evidence mark it carried over comes off too, readmarks.ts linkedMarks). */
+/** Why the card's last mark was not kept (Flow refused it, and the row went back), in plain words; null otherwise. */
+function useMarkError(task: string): string | null {
+  const failed = latest(useIntent(task).all, (k) => k === 'read.mark')
+  if (failed?.phase !== 'failed') return null
+  return couldnt(failed.args.hash == null ? 'take the mark off' : 'keep the mark', failed.reason?.code === 'failed.engine' ? null : failed.line)
+}
+
+/** Marks the item read (or not; unmarked, the Evidence mark it carried over comes off too, readmarks.ts linkedMarks):
+ * each mark is a click of its own, on the page at once and kept there until Flow's marks show it (intent.ts), so a
+ * mark never comes off and on again while another is on its way; one Flow refuses goes back, and the bar says why. */
 function setMark(task: string, item: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'was'>, read: boolean) {
-  const e = entry(task)
-  if (!e.marks) return
-  return keepMarks(task, linkedMarks(item, read, e.marks), read)
-}
-
-/** Changes these marks: each at once on the page, then to the engine one after another, so the last answer holds
- * them all. */
-async function keepMarks(task: string, changes: MarkChange[], read: boolean) {
-  const e = entry(task)
-  if (!e.marks) return
-  const before = { marks: e.marks, seen: e.seen }
-  const next = { ...before.marks }
-  const seen = { ...before.seen }
-  for (const c of changes) {
-    delete seen[c.key]
-    if (c.hash !== null) {
-      next[c.key] = c.hash
-      if (c.seen) seen[c.key] = c.seen
-    } else delete next[c.key]
-    e.peek.delete(c.key)
-  }
-  e.marks = next
-  e.seen = seen
-  e.error = null
-  changed(task)
-  let last: MarkSet | null = null
-  let failed: string | null = null
-  for (const c of changes) {
-    const r = await flow().markRead(task, c.key, c.hash, c.seen)
-    if (r.ok && r.value) last = r.value
-    else {
-      failed = r.error ?? null
-      break
-    }
-  }
-  const now = entry(task)
-  if (last && failed === null) {
-    now.marks = last.marks
-    now.seen = last.seen
-  } else {
-    now.marks = before.marks
-    now.seen = before.seen
-    now.error = couldnt(read ? 'keep the mark' : 'take the mark off', failed ?? undefined)
+  const marks = readMarks.get(task).value?.marks
+  if (!marks) return
+  // A new mark puts away what an earlier one said of failing.
+  for (const v of intentsOf(task)) if (v.kind === 'read.mark' && v.phase === 'failed') v.dismiss()
+  for (const c of linkedMarks(item, read, marks)) {
+    entry(task).peek.delete(c.key)
+    runIntent(task, 'read.mark', { key: c.key, hash: c.hash, ...(c.seen ? { seen: c.seen } : {}) }, { target: `read:${c.key}`, line: true, marks: (set) => withMark(set, c) })
   }
   changed(task)
 }
@@ -170,16 +143,13 @@ export async function askMeaning(task: string, asks: MeaningAsk[]) {
 /** Reads the marks' verdicts again, a few seconds apart, until every key in `keys` has one or the tries run out. */
 function awaitMeaning(task: string, keys: Set<string>, tries: number) {
   setTimeout(() => {
-    void flow().readMarks(task).then((r) => {
-      const e = entry(task)
-      if (r.ok && r.value?.meaning) {
-        e.meaning = { ...e.meaning, ...r.value.meaning }
-        changed(task)
-      }
-      const left = new Set([...keys].filter((k) => !e.meaning[k]))
+    void readMarks.refresh(task).then(() => {
+      if (readMarks.get(task).error) return gaveUp(task, [...keys])
+      const have = meaningOf(task)
+      const left = new Set([...keys].filter((k) => !have[k]))
       if (left.size && tries > 1) awaitMeaning(task, left, tries - 1)
       else if (left.size) gaveUp(task, [...left])
-    }, () => gaveUp(task, [...keys]))
+    })
   }, MEANING_EVERY)
 }
 
@@ -187,7 +157,8 @@ function awaitMeaning(task: string, keys: Set<string>, tries: number) {
  * say what changed word by word. */
 function gaveUp(task: string, keys: string[]) {
   const e = entry(task)
-  const left = keys.filter((k) => !e.meaning[k])
+  const have = meaningOf(task)
+  const left = keys.filter((k) => !have[k])
   if (!left.length) return
   e.meaning = { ...e.meaning, ...Object.fromEntries(left.map((k) => [k, { failed: true }])) }
   changed(task)
@@ -359,7 +330,8 @@ export function ReadMark({ state, onChange, round, className }: { state: ReadSta
  * shows an item that is folded away before Next unread goes to it.
  */
 export function ReadBar({ task, tab, items, reveal, className }: { task: string; tab: ReadTab; items: ReadItem[]; reveal?: (key: string) => void; className?: string }) {
-  const { marks, seen, meaning, entry: e, error } = useReadMarks(task)
+  const { marks, seen, meaning, entry: e } = useReadMarks(task)
+  const error = useMarkError(task)
   const p = useMemo(() => (marks ? readProgress(items, marks, seen, meaning) : null), [marks, seen, meaning, items])
   const revealRef = useRef(reveal)
   revealRef.current = reveal

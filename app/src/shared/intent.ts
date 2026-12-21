@@ -4,7 +4,7 @@
 // card for work it starts, the row's own result for a record (renderer/src/intent.ts lays it over the card's status in
 // the shared store, shared/resource.ts `overlay`). This file is the pure part: the kinds (the engine's own list,
 // lib/flowintent_kinds.json), their words, the overlay each lays on the card's status, the answer's shape, and when
-// the engine's status has caught up with a click (`caughtUp`), so the overlay goes and nothing flashes back.
+// the engine's status shows a click's request (`shownRequests`, `caughtUp`).
 import KIND_FILE from '../../../lib/flowintent_kinds.json'
 import { waitLine, type Reason } from './reasons'
 import { isReply } from './running'
@@ -198,21 +198,24 @@ export function withStopping(s: TaskStatus, entry?: string | null): TaskStatus {
 export const withoutIntent = (s: TaskStatus, id: string): TaskStatus =>
   ({ ...s, intents: (s.intents ?? []).filter((i) => i.id !== id) })
 
+/** The requests a status shows the result of, as its owner lists them (`applied`, lib/flowowner.py status). One the
+ * engine is building again (`stale`) shows none for sure: an older Flow lists there every request applied to date,
+ * over a status from before them. */
+export const shownRequests = (s: Pick<TaskStatus, 'applied' | 'stale'> | undefined): string[] =>
+  (s && !s.stale && Array.isArray(s.applied) ? s.applied : [])
+
 /**
- * Whether the engine's status already shows a click (its overlay can go without anything flashing back): the owner
- * applied it (`applied`), lists it (a saved request, or the entry carrying it out), or, for an engine without an owner,
- * the status that came back after the answer (`after`: it was read after the engine answered).
+ * Whether the engine's status already shows a click's request: it shows its result (`shownRequests`), or lists it (a
+ * saved request, or the entry carrying it out; what runs and what waits are the owner's live word, on every status).
+ * A record's own result on the card is not judged here: its overlay goes when a status is known to include it
+ * (shared/resource.ts `answered`).
  */
-export function caughtUp(s: TaskStatus | undefined, id: string, phase: IntentPhase, o: { rev?: number; after?: boolean } = {}): boolean {
+export function caughtUp(s: TaskStatus | undefined, id: string, phase: 'saved' | 'started'): boolean {
   if (!s) return false
-  if ((s.applied ?? []).includes(id)) return true
-  if (o.rev !== undefined && typeof s.rev === 'number' && s.rev >= o.rev) {
-    if (phase === 'done') return true
-  }
+  if (shownRequests(s).includes(id)) return true
   if (phase === 'saved') return (s.intents ?? []).some((i) => i.id === id && !i.pending)
   // The work itself, not the place the owner keeps while it starts (a reservation has no process of its own yet).
-  if (phase === 'started') return (s.entries ?? []).some((e) => e.intent === id && !e.pending && !e.reserve)
-  return phase === 'done' && Boolean(o.after)
+  return (s.entries ?? []).some((e) => e.intent === id && !e.pending && !e.reserve)
 }
 
 /** The engine's saved requests, as the card lists them (Next panel): oldest first, the app's pending ones included. */
@@ -242,9 +245,9 @@ export function runningEntries(s: Pick<TaskStatus, 'entries'> | undefined): Regi
  * The one source of truth for a request the app shows: the app's own phase follows it, whatever the kind. */
 export type OwnerWord = { state: CardIntent['state'] | 'gone'; reason: Reason | null }
 
-export function ownerSays(s: Pick<TaskStatus, 'intents' | 'applied' | 'entries' | 'rev'> | undefined, id: string, rev?: number): OwnerWord | null {
+export function ownerSays(s: Pick<TaskStatus, 'intents' | 'applied' | 'entries' | 'rev' | 'stale'> | undefined, id: string, rev?: number): OwnerWord | null {
   if (!s || !Array.isArray(s.intents)) return null
-  if ((s.applied ?? []).includes(id)) return { state: 'done', reason: null }
+  if (shownRequests(s).includes(id)) return { state: 'done', reason: null }
   const listed = s.intents.find((i) => i.id === id && !i.pending)
   if (listed) return { state: listed.state, reason: listed.reason ?? null }
   const running = (s.entries ?? []).some((e) => e.intent === id && !e.pending)

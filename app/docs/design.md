@@ -4473,7 +4473,9 @@ Next panel's next action. Until 2026-12-18 it was a soft gate: "Read through 5 m
 in amber, and "5 items not read yet" with Open it anyway before the PR or the post.
 
 Code: `shared/readmarks.ts` (items, hashes, progress, the words, timings and the meaning check's pairs),
-`components/record/ReadMark.tsx` (the store, the row hook, the checkbox, the tab's bar, asking the meaning check),
+`components/record/ReadMark.tsx` (the row hook, the checkbox, the tab's bar, asking the meaning check; the marks
+themselves are a shared resource, `resources.ts` `readMarks`, and Mark read is a `read.mark` request laid over them at
+once, as every click is, section 43),
 `components/record/reading.ts` (the card's counts), lib/flowmeaning.py and `flow record --meaning` (the check), wired into
 `behaviour/Layers.tsx` and `record/Evidence.tsx` (Behaviour's rows, header line and Not tied items, with
 `shared/evidence.ts`), `record/Decisions.tsx`,
@@ -6040,9 +6042,24 @@ The transport is the caller's: a poll is one source. A push from Flow (renderer/
 `refresh(key)` at any time, and while its subscription is live sets the key's poll with `live(key, every)`: off
 (`null`) or a long fallback. The steady rules run on every value that comes in, whatever brought it. A click's
 expected result is an overlay, `overlay(key, id, apply)`: a function laid over whatever value comes in, in the order
-the clicks were made, until the engine lists the click as applied (`confirmed`, the status's `applied` ids), the
-caller drops it (`drop(key, id)`: the rollback of a failure), or its hold (`HOLD_MS`, a minute) runs out. A value
-that comes in meanwhile shows with the overlays on top, so nothing older flashes back (section 43).
+the clicks were made, until a value comes in that is known to include the click, the caller drops it (`drop(key,
+id)`: the rollback of a failure), or its hold (`HOLD_MS`, a minute) runs out. A value that comes in meanwhile shows
+with the overlays on top.
+
+**What is shown never goes back in time**, on every key of every resource alike. A value includes a click when it
+says so itself (`confirmed`: a status lists the request in `applied`), or when it was read after the engine answered
+the click (`answered(key, id)`: each read has a number, the order they started in; a read under way at the answer may
+have been taken before the engine wrote it, so its value shows under the overlay and takes none off). A value the
+engine marks as behind (`behind`: a status it is building again, `stale`) includes no click, whenever it was read and
+whatever it lists. Overlays go in the order they were laid: one whose click is included stays while an earlier
+click's is still laid (answers come back in any order), so an earlier click's result is never laid over a later one's.
+And a value older than the one held is ignored: by the engine's own count where a value carries it (`revOf`, a push's
+`rev`), and by the order of reads where the person's own action answered with the whole value (`seed(..., { own })`).
+A pushed `card` line is laid over the engine's last value (`base`), never over what is shown, so a click's result stays
+the click's to take back. The one step back is a refused request's: its overlay is dropped, once, and the row says why
+with Try again (section 43). `tests/unit/never-back.test.ts` drives random orders of clicks, answers, refusals, reads,
+pushes and rebuilds against each Flow the app meets and checks every row after every step;
+`tests/e2e/never-back.spec.mts` watches the page in every frame after each kind of click with Flow slow and behind.
 
 ### Steady rules
 
@@ -6149,8 +6166,14 @@ now's "waiting for the code" note comes from the same wait.
 a title, an answer) are written at once. Work that wants resources starts at once when they are free, or is saved
 and started by itself once they are, as the person asked; a saved request that is no longer needed by then is said
 once (`not_needed.*`) and dropped, and one that fails stays failed until the person asks again. `flow home` keeps one
-owner per card that carries out its intents one at a time and keeps the card's `rev`; `POST
-/api/tasks/<card>/intents`, `GET` the same (`{entries, intents, applied, rev}`), `DELETE .../intents/<id>`. An app
+owner per card that carries out its intents one at a time and keeps the card's `rev` (counted up from the clock, so
+a service started again goes on above the last one's: the app ignores a status older than the one it shows); `POST
+/api/tasks/<card>/intents`, `GET` the same (`{entries, intents, applied, rev}`), `DELETE .../intents/<id>`. A card's
+status carries the same live sections, but its `applied` is only the requests that status shows the result of
+(lib/flowowner.py `status`): a current status, those applied before its stamp was read; one still being built again
+(`stale`), those applied before its own build read its inputs, never one applied since. A pushed `card` line lists
+none: it carries no status. So a click's own result is never taken off the card over a status from before the click
+(tests/feed_builds_test.py `shown_requests_test`). An app
 that sends `X-Flow-Intents: 1` gets the older routes answered as the intent they stand for, never a 409 for busy.
 A request merged into one already saved answers with that one (`merged: true`) and the reason `not_needed.saved`
 (`{what}`: what it waits for). Why a saved one is no longer needed: `not_needed.test_ran` (a test pass since ran the
@@ -6189,15 +6212,16 @@ note saying so.
 card's status in the shared store (section 42, `overlay`): a pending entry for work it starts, plus the row's own
 result (a finding decided, a thread answered, a test reading Testing again, a chat closed). The next frame shows it.
 The row's result is laid as Flow will record it, and on a status that already shows it, it changes nothing (a note
-added is not added twice, "can't be proven" reads untested as Flow says it): an engine that lags or lists no applied
-ids is settled by its status showing the same thing, so a result that never matches would hide Flow's own for a
-minute. Then the main process sends it (main/intents.ts `sendIntent`): to the card's owner as an intent, or, on a Flow
+added is not added twice, "can't be proven" reads untested as Flow says it). A click that shows on another
+resource too lays its result there the same way (`address`: the comments on the PR; `marks`: the card's read marks),
+and each resource lets go of it by itself, when it holds a value known to include the click (section 42, "never goes
+back in time"). Then the main process sends it (main/intents.ts `sendIntent`): to the card's owner as an intent, or, on a Flow
 without an owner and on the demo data, by the call the app made before intents, answered the same way. The answer
 settles it:
 
 | Answer | What the person sees |
 |---|---|
-| done | the result stays until a status lists the request applied, then the engine's own value shows |
+| done | the result stays, on each resource it shows on, until that one holds a value known to include it (a status that lists the request applied, or a value read after the answer; never a status still being built again), then the engine's own value shows |
 | started | the pending entry stays until the engine lists the work; past a minute, that it didn't start, with Try again |
 | saved | the request waits, said with what it waits for, roughly how long, and Cancel ("Saved: starts when the review's test pass finishes (about 6 min)") |
 | not needed | the result goes, and why is said once |
@@ -6614,7 +6638,7 @@ One long-lived NDJSON stream per machine (`Api.feed`; the contract is `app/src/s
 ```
 GET /api/feed?cards=ABC-123,ABC-124&board=1
 {"type":"hello","revs":{"ABC-123":412},"api":22,"board":88}
-{"type":"card","card":"ABC-123","rev":413,"sections":{"head":{"title":"Shop export","reached":{"stage":"building"}},"entries":[…],"intents":[…],"applied":[…],"working":{…},"drafting":null,"open":{…}}}
+{"type":"card","card":"ABC-123","rev":413,"sections":{"head":{"title":"Shop export","reached":{"stage":"building"}},"entries":[…],"intents":[…],"working":{…},"drafting":null,"open":{…}}}
 {"type":"stale","card":"ABC-123","rev":414,"what":["status","walkthrough"]}
 {"type":"board","rev":89}
 {"type":"beat"}
@@ -6648,7 +6672,8 @@ three deaths in 30 s, or a 404, mark it unhealthy, and the views poll at their u
 
 In the window, an open card is watched (`renderer/src/push.ts` `useCardPush`, through the preload's `feedWatch`): a
 `card` line is laid over its status in the shared store at once (a line older than the status shown, by `rev`, is
-ignored, and a click's overlay stays on top until the engine lists it applied), and a `stale` line reads again what it
+ignored, and a click's overlay stays on top: a line carries no status, so it never says a click shows, and an
+older Flow's `applied` on it is not laid), and a `stale` line reads again what it
 names. While the card's machine's feed is healthy its status is read only every 30 s as a safety net and the
 one-second progress poll stops (`live.ts`); while it is not (connecting, dying, or an older Flow) both are back. The
 demo data has no feed, as an older Flow, unless `FLOW_APP_DEMO_FEED=1` (`main/fixtures-feed.ts`), which streams

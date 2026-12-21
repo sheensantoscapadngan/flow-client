@@ -385,4 +385,59 @@ describe('a click shows its result at once', () => {
     await vi.advanceTimersByTimeAsync(1100)
     expect(r.get('k')).toMatchObject({ value: { done: false }, pending: [] })
   })
+
+  it('keeps an answered click over a read that started before the answer, and lets go on one that started after', async () => {
+    let truth: V = { done: false, n: 0 }
+    const lands: (() => void)[] = []
+    const r = createResource<V>({ load: () => { const v = { ...truth }; return new Promise((done) => lands.push(() => done(v))) } })
+    r.seed('k', { ...truth })
+    const shown: boolean[] = []
+    r.listen('k', () => shown.push(r.get('k').value!.done))
+    r.overlay('k', 'i5', (v) => ({ ...v, done: true }))
+    // A poll goes out, then the engine applies the click and answers it: the poll took its value before that.
+    void r.refresh('k')
+    truth = { done: true, n: 1 }
+    void r.answered('k', 'i5')
+    lands.shift()!()
+    await new Promise((x) => setTimeout(x, 0))
+    expect(r.base('k')).toEqual({ done: false, n: 0 })
+    expect(r.get('k').value).toMatchObject({ done: true })
+    expect(r.overlays('k')).toEqual(['i5'])
+    // The read made for the answer started after it: it includes the click.
+    lands.shift()!()
+    await new Promise((x) => setTimeout(x, 0))
+    expect(r.overlays('k')).toEqual([])
+    expect(r.get('k').value).toEqual({ done: true, n: 1 })
+    expect(shown.every(Boolean)).toBe(true)
+  })
+
+  it('takes no overlay off on a value the engine marks as behind, whatever it lists', async () => {
+    type B = V & { behind?: boolean; applied?: string[] }
+    let next: B = { done: false, n: 0, behind: true, applied: ['i6'] }
+    const r = createResource<B>({ load: async () => ({ ...next }), confirmed: (v) => v.applied ?? [], behind: (v) => Boolean(v.behind) })
+    r.seed('k', { done: false, n: 0 })
+    r.overlay('k', 'i6', (v) => ({ ...v, done: true }))
+    await r.answered('k', 'i6')
+    expect(r.overlays('k')).toEqual(['i6'])
+    expect(r.get('k').value).toMatchObject({ done: true })
+    next = { done: true, n: 1, applied: ['i6'] }
+    await r.refresh('k')
+    expect(r.overlays('k')).toEqual([])
+  })
+
+  it('keeps a later click over an earlier one still on its way: answers come back in any order', async () => {
+    let truth = { n: 0 }
+    const r = createResource<{ n: number }>({ load: async () => ({ ...truth }) })
+    r.seed('k', { n: 0 })
+    r.overlay('k', 'first', () => ({ n: 1 }))
+    r.overlay('k', 'second', () => ({ n: 2 }))
+    truth = { n: 2 }
+    await r.answered('k', 'second')
+    // The value includes the second click, and the first is not answered yet: laid alone it would show 1 over 2.
+    expect(r.get('k').value).toEqual({ n: 2 })
+    expect(r.overlays('k')).toEqual(['first', 'second'])
+    await r.answered('k', 'first')
+    expect(r.overlays('k')).toEqual([])
+    expect(r.get('k').value).toEqual({ n: 2 })
+  })
 })

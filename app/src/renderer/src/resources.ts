@@ -4,6 +4,8 @@
 import type { BehaviourRead, BehaviourWant } from '../../shared/behaviour'
 import type { AddressView } from '../../shared/address'
 import type { AppState } from '../../shared/browser'
+import type { MarkSet } from '../../shared/readmarks'
+import { shownRequests } from '../../shared/intent'
 import { createResource, type Resource } from '../../shared/resource'
 import { steadyStatus } from '../../shared/steady'
 import type { TaskStatus } from '../../shared/types'
@@ -13,10 +15,11 @@ import { flow } from './api'
 export const STATUS_MS = 1500
 
 /** A card's status, as shown: a part the engine could not build this time is carried over (shared/steady.ts). Up to
- * twenty cards kept (a status can be 300 KB). A click's overlay (renderer/src/intent.ts) goes once the owner lists its
- * id as applied, and a status older than the one shown (its owner's `rev`) is ignored. */
+ * twenty cards kept (a status can be 300 KB). A click's overlay (renderer/src/intent.ts) goes once a status shows its
+ * request (the owner lists it, or the status was read after the answer), never on one the engine is still building
+ * again, and a status older than the one shown (its owner's `rev`) is ignored. */
 export const taskStatus = createResource<TaskStatus>({ load: (name) => flow().task(name), settle: steadyStatus, max: 20,
-  confirmed: (s) => (Array.isArray(s.applied) ? s.applied : []), revOf: (s) => (typeof s.rev === 'number' ? s.rev : undefined) })
+  confirmed: shownRequests, behind: (s) => Boolean(s.stale), revOf: (s) => (typeof s.rev === 'number' ? s.rev : undefined) })
 
 /** A card's walkthrough and plan files, read again when what makes them worth reading moves (the `version`). */
 export const walkthrough = createResource<BehaviourRead, BehaviourWant>({
@@ -34,6 +37,17 @@ export const address = createResource<AddressView | null>({
   },
   // A background read that changed nothing (only when it ran) shows nothing new: no "Updated just now".
   same: (a, b) => JSON.stringify(a && { ...a, refreshing: false, fetchedAt: null }) === JSON.stringify(b && { ...b, refreshing: false, fetchedAt: null }),
+  max: 20
+})
+
+/** A card's read marks (design.md section 28), with what each saw and the meaning check's verdicts: read when first
+ * wanted and when the card's page opens. Stays unread where the engine keeps none (one older than the route). */
+export const readMarks = createResource<MarkSet>({
+  load: async (task) => {
+    const r = await flow().readMarks(task)
+    if (!r.ok || !r.value) throw new Error(r.error ?? 'Flow keeps no read marks.')
+    return r.value
+  },
   max: 20
 })
 

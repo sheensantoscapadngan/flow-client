@@ -11,8 +11,9 @@ The shapes the app reads from a card's owner (`lib/flowowner.py`, `lib/flowinten
 |---|---|---|
 | `entries` | `RegistryEntry[]` | what runs on the card, and what waits for a resource |
 | `intents` | `CardIntent[]` | the person's requests still open or lately ended |
-| `applied` | `string[]` | the ids of the requests the owner applied lately (the last 200): an overlay with one of these goes |
-| `rev` | `number` | the card's revision: a value older than the one shown is ignored |
+| `applied` | `string[]` | the ids of the requests this status shows the result of (of the last 200 applied): an overlay with one of these goes. A status still being built again (`stale`) lists only the ones applied before its build read its inputs; the app takes no overlay off on a stale status at all (an older Flow lists there every request applied to date) |
+| `stale` | `boolean` | the engine is building a newer status: this one may be from before what was done since |
+| `rev` | `number` | the card's revision, counted up from the clock so it goes on across a restart of the service: a value older than the one shown is ignored |
 
 An engine without an owner sends none of them: the app reads `running` and polls, as before.
 
@@ -79,8 +80,8 @@ A refusal is a 422 with `{reason: {code, fields}}`; never a 409 for busy.
 ## The feed
 
 `GET /api/feed?cards=<card>,...` streams one JSON line per change (`src/shared/feed.ts`): `hello` (the revs it starts
-from), `card` (`{card, rev, sections}`: `entries`, `intents`, `applied`, `working`, `drafting`, `open`, laid over the
-status as they are, and `head`, `{title?, reached?: {stage}}` from state.json, laid over the status's `task.title` and
+from), `card` (`{card, rev, sections}`: `entries`, `intents`, `working`, `drafting`, `open`, laid over the
+status as they are (an older Flow's `applied` is not: a line carries no status), and `head`, `{title?, reached?: {stage}}` from state.json, laid over the status's `task.title` and
 `reached`), `stale` (`{card, rev, what}`: read again `status`, `walkthrough`, `address`, `chats` or
 `events`), `board`, and `beat`. The main process keeps one feed per machine and tells the windows `card-push` and
 `feed-state` (`{machine, healthy, why}`); the app polls whenever a machine's feed is not healthy. A status read lays

@@ -459,6 +459,20 @@ export function linkedMarks(item: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'was'
   return [own, ...was]
 }
 
+/** The marks with one change made, as the engine makes it (lib/flowapi.py mark_read): what a click on Mark read
+ * shows at once. */
+export function withMark(set: MarkSet, c: MarkChange): MarkSet {
+  const marks = { ...set.marks }
+  const seen = { ...set.seen }
+  delete marks[c.key]
+  delete seen[c.key]
+  if (c.hash !== null) {
+    marks[c.key] = c.hash
+    if (c.seen) seen[c.key] = c.seen
+  }
+  return { ...set, marks, seen }
+}
+
 export interface ReadProgress {
   total: number
   read: number

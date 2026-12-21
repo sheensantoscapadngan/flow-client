@@ -1,6 +1,7 @@
 // A card's changes pushed by Flow (renderer/src/push.ts): a `card` line lays its sections over the status shown at
 // once, a line older than what is shown is ignored, a `stale` line reads again what it names, a click's overlay stays on
-// top of a push until the engine lists it applied, and the feed's health is kept per machine (unknown: the app polls).
+// top of a push until a status shows the click (a line carries none, so it never takes one off, and never makes a
+// click's result the engine's own), and the feed's health is kept per machine (unknown: the app polls).
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { CardPush, FeedState } from '../../src/shared/feed'
 import type { TaskStatus } from '../../src/shared/types'
@@ -99,18 +100,42 @@ describe('a pushed change', () => {
     expect(reads).toEqual(expect.arrayContaining(['status:shop', 'walkthrough:shop', 'address:shop']))
   })
 
-  it('keeps a click’s result on top of a push until the engine lists it applied', async () => {
+  it('keeps a click’s result on top of a push until a status shows the click', async () => {
     const { onPush, taskStatus } = await load()
     const { runIntent } = await import('../../src/renderer/src/intent')
     taskStatus.seed('shop', structuredClone(base))
+    const shown: number[] = []
+    taskStatus.listen('shop', () => shown.push(taskStatus.get('shop').value?.findings?.open.length ?? -1))
     const v = runIntent('shop', 'decide', { key: 'k1', decision: 'drop' }, { status: (s) => ({ ...s, findings: { ...s.findings!, open: [] } }) })
     onPush(card(5, { entries: [entry] }))
     expect(taskStatus.get('shop').value?.findings?.open).toEqual([])
     expect(taskStatus.get('shop').value?.entries).toEqual([entry])
-    // The engine applied it, and its next status has it: the overlay goes, nothing flashes back.
-    base = { ...base, rev: 6, findings: { open: [] } } as unknown as TaskStatus
+    // The engine applied it and says so on a line (an older Flow lists it there): the line carries no status, and
+    // the one held is from before the click, so the click's result stays on top of it.
     onPush(card(6, { applied: [v.id] }))
+    expect(taskStatus.overlays('shop')).toContain(v.id)
+    expect(taskStatus.base('shop')?.findings?.open.map((f) => f.key)).toEqual(['k1'])
+    // The status it built after the click lists it: the overlay goes, and the row never came back.
+    base = { ...base, rev: 6, applied: [v.id], findings: { open: [] } } as unknown as TaskStatus
+    onPush({ key: 'shop', machine: null, line: { type: 'stale', card: 'shop', rev: 6, what: ['status'] } })
+    await taskStatus.refresh('shop')
     expect(taskStatus.overlays('shop')).not.toContain(v.id)
+    expect(shown.every((n) => n === 0)).toBe(true)
+  })
+
+  it('lays a line over what the engine said, so a click that fails after it still goes back', async () => {
+    const { onPush, taskStatus } = await load()
+    const { runIntent } = await import('../../src/renderer/src/intent')
+    let refuse: (a: object) => void = () => {}
+    ;(window as unknown as { flow: { intent: unknown } }).flow.intent = (_c: string, b: { id: string }) =>
+      new Promise((r) => (refuse = () => r({ id: b.id, state: 'failed', reason: { code: 'failed.engine' } })))
+    taskStatus.seed('shop', structuredClone(base))
+    runIntent('shop', 'decide', { key: 'k1', decision: 'drop' }, { line: true, status: (s) => ({ ...s, findings: { ...s.findings!, open: [] } }) })
+    onPush(card(5, { entries: [entry] }))
+    expect(taskStatus.get('shop').value?.findings?.open).toEqual([])
+    refuse({})
+    await new Promise((r) => setTimeout(r, 0))
+    expect(taskStatus.get('shop').value?.findings?.open.map((f) => f.key)).toEqual(['k1'])
   })
 
   it('keeps the feed’s health per machine, from the watch and from what the feed says after; unknown is not healthy', async () => {

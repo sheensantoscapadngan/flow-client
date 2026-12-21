@@ -3,8 +3,9 @@
 // the card's status in the shared store (shared/resource.ts `overlay`: a pending entry for work it starts, plus the
 // row's own result the caller gives), so the next frame shows it. Then it sends the request (main/intents.ts: to the
 // card's owner, or by its older call, kept while Flow can't be reached), and settles on the answer:
-//   done        the overlay stays until a status shows the engine applied it (`applied`, or the read after the
-//               answer), so nothing older flashes back, then goes
+//   done        the result stays, on every store it was laid on, until that store holds a value known to include it
+//               (shared/resource.ts `answered`: one that lists the request, or one read after the answer), so
+//               nothing older flashes back, then goes
 //   started     the pending entry stays until the engine lists the work (or a run shows); past GAVE_UP_MS it says it
 //               didn't start, with Try again
 //   saved       the request shows waiting, with what it waits for and Cancel (shared/reasons.ts waitLine)
@@ -21,6 +22,7 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { AddressView } from '../../shared/address'
 import { withRecordedChange } from '../../shared/change'
+import type { MarkSet } from '../../shared/readmarks'
 import { actionOfKind, caughtUp, doingWords, ownerSays, sameRequest, savedLine, startsWork, withPending, withSaved, withStopping, withoutRequest, type IntentAnswer, type IntentKind, type IntentPhase, type Waits } from '../../shared/intent'
 import { reasonLine, type Reason } from '../../shared/reasons'
 import type { Overlay } from '../../shared/resource'
@@ -29,7 +31,7 @@ import { GAVE_UP_MS } from '../../shared/starting'
 import { actionVerb, couldnt, plainError } from '../../shared/errors'
 import type { TaskStatus } from '../../shared/types'
 import { flow } from './api'
-import { address, taskStatus } from './resources'
+import { address, readMarks, taskStatus } from './resources'
 
 type Args = Record<string, unknown>
 
@@ -49,6 +51,8 @@ export interface RunOptions {
   status?: Overlay<TaskStatus>
   /** The expected result on the comments on the card's PR (Review comments). */
   address?: Overlay<AddressView | null>
+  /** The expected result on the card's read marks. */
+  marks?: Overlay<MarkSet>
   /** The caller shows the request's line (its reason, Try again, the saved line): no toast for it. */
   line?: boolean
   /** The request's own streamed call, sent instead of an intent. */
@@ -192,23 +196,36 @@ export const whereOf = (s: TaskStatus | undefined): string => (s ? [s.phase, ...
 
 // ------------------------------------------------------------------------------------------------ overlays
 
-function lay(r: Rec) {
+/** The stores a click's result shows on: each takes the result at the click, keeps it until it holds a value known
+ * to include it, and gives it back if the request fails. One list, so a click is settled the same way on all of them. */
+const STORES = [taskStatus, address, readMarks] as const
+
+/** The click's result on the card's status: its pending entry or saved line, and the row's own result. */
+function onStatus(r: Rec): Overlay<TaskStatus> {
   const { kind, id, args } = r
-  taskStatus.overlay(r.card, id, (s) => {
+  return (s) => {
     let v = r.phase === 'saved' ? withSaved(s, kind, id, r.waits, args) : withPending(s, kind, id)
     // A decision recorded on a built change is on the record at once, saying Flow is making the code follow it,
     // whichever button or chat recorded it (shared/change.ts).
     if (kind === 'record.decision') v = withRecordedChange(v, args, id, new Date(r.at).toISOString())
     if (r.o.status) v = r.o.status(v)
     return v
-  }, { holdMs: GAVE_UP_MS })
-  if (r.o.address) address.overlay(r.card, id, r.o.address, { holdMs: GAVE_UP_MS })
+  }
+}
+
+function lay(r: Rec) {
+  const hold = { holdMs: GAVE_UP_MS }
+  taskStatus.overlay(r.card, r.id, onStatus(r), hold)
+  if (r.o.address) address.overlay(r.card, r.id, r.o.address, hold)
+  if (r.o.marks) readMarks.overlay(r.card, r.id, r.o.marks, hold)
 }
 
 function unlay(r: Rec) {
-  taskStatus.drop(r.card, r.id)
-  address.drop(r.card, r.id)
+  for (const store of STORES) store.drop(r.card, r.id)
 }
+
+/** Whether any store still shows the click's own result. */
+const laid = (r: Rec): boolean => STORES.some((store) => store.overlays(r.card).includes(r.id))
 
 // ------------------------------------------------------------------------------------------------ reconciling
 
@@ -220,10 +237,9 @@ function watch(card: string) {
     const s = taskStatus.base(card)
     for (const r of [...(recs.get(card) ?? [])]) settleOn(r, s)
   }
-  // The comments on the PR catch up by their own reads too: a click there lets go when they show it.
-  const offStatus = taskStatus.listenBase(card, check)
-  const offAddress = address.listenBase(card, check)
-  watching.set(card, () => (offStatus(), offAddress()))
+  // Every store catches up by its own reads: a click lets go of each when that one shows it.
+  const offs = STORES.map((store) => store.listenBase(card, check))
+  watching.set(card, () => offs.forEach((off) => off()))
 }
 
 function settleOn(r: Rec, s: TaskStatus | undefined) {
@@ -253,9 +269,9 @@ function settleOn(r: Rec, s: TaskStatus | undefined) {
     const listed = (s.intents ?? []).find((i) => i.id === r.id && !i.pending)
     if (listed && (listed.state === 'starting' || listed.state === 'running')) running(r)
     else if (listed) unlay(r)
-  } else if (r.phase === 'done' && (caughtUp(s, r.id, 'done', { rev: r.rev }) || shows(r))) {
-    // The engine does a card's requests in order: what shows this one holds every earlier one done too.
-    for (const x of [...(recs.get(r.card) ?? [])]) if (x.phase === 'done' && x.at <= r.at) forget(x)
+  } else if (r.phase === 'done' && !laid(r)) {
+    // Every store it showed on now holds a value that includes it: nothing of the click's own is left to show.
+    forget(r)
   }
 }
 
@@ -315,16 +331,6 @@ function notNeeded(r: Rec, reason: Reason | null) {
   r.timer = setTimeout(() => forget(r), 8000)
 }
 
-/** Whether the engine's own status already shows what the click laid (its row's result): then the overlay is the
- * same as what Flow says, and goes without anything flashing back. A status that never converges is bounded by the
- * overlay's hold (GAVE_UP_MS). */
-function shows(r: Rec): boolean {
-  const b = taskStatus.base(r.card)
-  const a = address.base(r.card)
-  return (!r.o.status || b === undefined || JSON.stringify(r.o.status(b)) === JSON.stringify(b))
-    && (!r.o.address || a === undefined || JSON.stringify(r.o.address(a)) === JSON.stringify(a))
-}
-
 // ------------------------------------------------------------------------------------------------ sending
 
 async function send(r: Rec): Promise<IntentAnswer> {
@@ -346,17 +352,14 @@ function answered(r: Rec, a: IntentAnswer) {
   switch (state) {
     case 'done':
       set(r, { phase: 'done', rev: a.rev })
-      // Bounded as its overlay is: a status that never shows it lets go after the hold.
+      // Bounded as its overlay is: a store that never shows it lets go after the hold.
       r.timer = setTimeout(() => forget(r), Math.max(0, r.at + GAVE_UP_MS - Date.now()))
-      // The read after the answer carries what the engine did: once a status shows it (applied, or the same as the
-      // click showed), the overlay goes. A read that is still behind keeps it, so nothing older flashes back.
-      void taskStatus.refresh(r.card).then(async () => {
-        if (!recs.get(r.card)?.includes(r)) return
-        // The comments' view read again, never taken from the answer: answers to clicks made together land in any
-        // order, and a read after this one's answer is never older than it.
-        if (r.o.address) await address.refresh(r.card)
-        settleOn(r, taskStatus.base(r.card))
-      })
+      // Flow did it. Each store it shows on reads again, and lets go of the click's result when it holds a value
+      // known to include it: one read from here on (never the answer itself: answers to clicks made together land
+      // in any order), or one that lists the request. A value that is behind keeps it, so nothing older flashes
+      // back; the request goes once no store shows its result any more (settleOn).
+      for (const store of STORES) if (store.overlays(r.card).includes(r.id)) void store.answered(r.card, r.id)
+      settleOn(r, taskStatus.base(r.card))
       return
     case 'started': {
       set(r, { phase: 'started', rev: a.rev })

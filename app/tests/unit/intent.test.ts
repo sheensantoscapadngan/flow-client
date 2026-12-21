@@ -4,7 +4,7 @@
 // request no longer needed is dropped and said once.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IntentAnswer, IntentBody } from '../../src/shared/intent'
-import { caughtUp, ownerSays, runningEntries, savedLine, savedOf, withPending, withSaved } from '../../src/shared/intent'
+import { caughtUp, ownerSays, shownRequests, runningEntries, savedLine, savedOf, withPending, withSaved } from '../../src/shared/intent'
 import type { TaskStatus } from '../../src/shared/types'
 
 type Answer = (body: IntentBody) => Promise<IntentAnswer>
@@ -381,9 +381,11 @@ describe('the shapes', () => {
     expect(runningEntries({ entries: [{ id: 'a', by: 'flow' }, { id: 'b', by: 'you' }] } as TaskStatus).map((e) => e.id)).toEqual(['b', 'a'])
   })
   it('knows when the engine caught up', () => {
-    expect(caughtUp({ applied: ['c-1'] } as TaskStatus, 'c-1', 'done')).toBe(true)
-    expect(caughtUp({ rev: 5 } as TaskStatus, 'c-1', 'done', { rev: 5 })).toBe(true)
-    expect(caughtUp({ rev: 4 } as TaskStatus, 'c-1', 'done', { rev: 5 })).toBe(false)
+    expect(caughtUp({ applied: ['c-1'] } as TaskStatus, 'c-1', 'started')).toBe(true)
+    // A status the engine is building again shows no request for sure, whatever it lists.
+    expect(caughtUp({ applied: ['c-1'], stale: true } as TaskStatus, 'c-1', 'started')).toBe(false)
+    expect(shownRequests({ applied: ['c-1'], stale: true } as TaskStatus)).toEqual([])
+    expect(shownRequests({} as TaskStatus)).toEqual([])
     expect(caughtUp(withSaved(s, 'test.again', 'c-2', null, {}), 'c-2', 'saved')).toBe(false)
     expect(caughtUp({ intents: [{ id: 'c-2', kind: 'test.again', state: 'saved' }] } as TaskStatus, 'c-2', 'saved')).toBe(true)
   })

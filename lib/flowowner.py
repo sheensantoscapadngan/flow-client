@@ -49,7 +49,10 @@ class CardOwner:
         self.name = name
         self.dir = Path(folder)
         self.lock = threading.RLock()
-        self.rev = 0
+        # Counts up from the clock, never from zero: the app ignores a status older (by `rev`) than the one it
+        # shows, so a service started again must go on above where the last one ended, or an open card would show
+        # what it had for good.
+        self.rev = int(time.time() * 1000)
         self.applied = collections.deque(maxlen=APPLIED_KEEP)
         self.subscribers = set()
         self.sig = None
@@ -57,9 +60,10 @@ class CardOwner:
         self.waiting = {}   # intent id -> flowres.Claim of a saved intent (its place in line)
         self.items = []     # the card's intents (intents.json), oldest first
         self.used = time.time()
-        # Its status: (stamp, value, when built, marks, seq) of the last one built; `marks` counts the changes its
-        # stamp cannot see (forget_status), so one built before the latest of them is not current; `seq` numbers
-        # builds in the order they started, so one that started earlier never replaces one that started later. How it
+        # Its status: (stamp, value, when built, marks, seq, applied) of the last one built; `marks` counts the
+        # changes its stamp cannot see (forget_status), so one built before the latest of them is not current; `seq`
+        # numbers builds in the order they started, so one that started earlier never replaces one that started
+        # later; `applied` is the requests applied before it read its inputs, so the ones it shows. How it
         # is built (the (stamp, build) the last read gave), and a build running in the background (and one more
         # wanted after it).
         self.status = None
@@ -509,7 +513,8 @@ class Owner:
     # ------------------------------------------------------------------------------------------- reads
 
     def sections(self, name):
-        """What the card shows of its live state: {rev, entries, intents, applied}."""
+        """What the card shows of its live state: {rev, entries, intents, applied}. `applied` here is every request
+        applied to date; a status says which of them it shows (status)."""
         c = self.card(name)
         with c.lock:
             return {"rev": c.rev, "entries": [with_progress(c.dir, public_entry(h)) for h in flowres.holders(c.dir)],
@@ -520,7 +525,7 @@ class Owner:
     # ------------------------------------------------------------------------------------------- the status
 
     def status(self, name, stamp, build, force=False, wait=True, kept=None):
-        """(the card's status, stale): the one built last, at once, while what it is built from (`stamp()`) is the
+        """(the card's status, stale, applied): the one built last, at once, while what it is built from (`stamp()`) is the
         same, it was not forgotten (forget_status) and it is under STATUS_TRUST old; otherwise that one still, marked
         stale, while it is built again in the background (once, however many ask), and pushed once built. A card with
         none built yet in this process answers with `kept()` when it gives one (the status saved by an earlier
@@ -528,7 +533,13 @@ class Owner:
         a card with none built yet, or `force`, waits for `build()`; with `wait` False (the board) it does not: (None,
         True), the build started in the background and pushed once done. Every status a card shows comes from here,
         built in one piece: what ran and what its files said, read together (bin/flow Task.at), never one laid over
-        the other from another moment."""
+        the other from another moment.
+
+        `applied` is the ids of the requests this status shows the result of, and nothing a later one did: what the
+        app goes by to take a click's own result off the card (one listed too early would show the card as it was
+        before the click). A current status shows every request applied before its stamp was read just now (what a
+        request wrote of the status moved the stamp, or the route that wrote it said so, forget_status); one being
+        built again shows those applied before its own build read its inputs (_build)."""
         c = self.card(name)
         with c.lock:
             c.status_fns = (stamp, build)
@@ -539,13 +550,13 @@ class Owner:
                 with c.lock:
                     if c.status is None:
                         # No stamp: never current, so built again; until then this is the answer, marked stale.
-                        c.status = (None, saved[0], saved[1], c.marks, 0)
-                    value = c.status[1]
+                        c.status = (None, saved[0], saved[1], c.marks, 0, ())
+                    value, applied = c.status[1], c.status[5]
                 self.rebuild(c)
-                return value, True
+                return value, True, list(applied)
         if have is None and not wait and not force:
             self.rebuild(c)
-            return None, True
+            return None, True, []
         if force:
             # Asked for after a write (a refresh, a route that changed a record): only a build that starts after this
             # request may answer it. One already under way read its inputs before the write: it is waited for (one
@@ -553,18 +564,25 @@ class Owner:
             with c.lock:
                 asked = c.seq
             while True:
-                value, seq = self.api.single_flight(("owner-status", name), lambda: self._build(c, stamp, build))
+                value, seq, applied = self.api.single_flight(("owner-status", name),
+                                                             lambda: self._build(c, stamp, build))
                 if seq > asked:
-                    return value, False
+                    return value, False, list(applied)
         if have is None:
-            return self.api.single_flight(("owner-status", name), lambda: self._build(c, stamp, build))[0], False
+            value, _, applied = self.api.single_flight(("owner-status", name), lambda: self._build(c, stamp, build))
+            return value, False, list(applied)
+        # What was applied, before the stamp is read: a status current for that stamp shows all of it.
+        with c.lock:
+            applied = tuple(c.applied)
         now = stamp()
         with c.lock:
             fresh, coming = self._current(c, now)
             value = c.status[1]
+            if not fresh:
+                applied = c.status[5]
         if not fresh and not coming:
             self.rebuild(c)
-        return value, not fresh
+        return value, not fresh, list(applied)
 
     def _current(self, c, now):
         """(fresh, coming) for the card's status against its stamp `now` (under c.lock): the one built last is still
@@ -600,7 +618,11 @@ class Owner:
         return (have[1], have[2]) if have and isinstance(have[1], dict) else (None, None)
 
     def _build(self, c, stamp, build):
-        """(the status built, its seq), kept as the card's status unless a build that started later is kept already."""
+        """(the status built, its seq, the requests it shows), kept as the card's status unless a build that started
+        later is kept already. The requests it shows are those applied before it read its inputs: a request is
+        applied under the card's lock, written before it is listed, so one listed by then is in what `build()` reads.
+        One applied after that may or may not be: what it wrote moved the stamp (or a mark), so the status is built
+        again."""
         # The marks first: one made while the stamp is read is then built again after this one.
         with c.lock:
             marks = c.marks
@@ -609,11 +631,12 @@ class Owner:
         st = stamp()
         with c.lock:
             c.building_from = (st, marks)
+            applied = tuple(c.applied)
         value = build()
         with c.lock:
             if c.status is None or c.status[4] < seq:
-                c.status = (st, value, time.time(), marks, seq)
-        return value, seq
+                c.status = (st, value, time.time(), marks, seq, applied)
+        return value, seq, applied
 
     def rebuild(self, c):
         """Builds the card's status again in the background, and pushes it once built (a `stale` line for the status,
@@ -713,6 +736,8 @@ class Owner:
             return
         live = self.sections(c.name)
         live.pop("rev", None)
+        # A `card` line carries no status: it cannot say which requests the status the app holds shows.
+        live.pop("applied", None)
         sections = dict(live, head=head_of(c.dir), **progress_of(c.dir))
         if open_ is not None:
             sections["open"] = open_
