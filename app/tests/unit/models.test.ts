@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { nextView } from '@shared/stages'
 import type { TaskStatus } from '@shared/types'
+import { failedSays, failedSwitch } from '@shared/failed'
 import { changed, checkLine, MIX, offerNote, patchFor, preChecked, refusedModelStop, roleRow, specWords, toolLine, toolOptions, wholeModels, type ModelsView } from '@shared/models'
 
 // The engine's own answer (lib/flowmodels.py view()) for a Mac with Claude Code and Codex set up, Gemini not installed.
@@ -174,6 +175,23 @@ describe('the Models section (design.md section 33)', () => {
     // An engine from before this sends no `model`: the stop reads as it always did.
     const old = nextView({ ...base, next: { action: 'run', why: '', state: 'stopped', stopped: { ...stopped, model: undefined } } })
     expect(old.primary).toEqual({ kind: 'action', label: 'Try again', action: 'run' })
+  })
+  it('a review that did not finish because its tool refused its model says the same reason, with the same switch', () => {
+    const model = { role: 'code_review', label: 'Code review', tool: 'claude' as const, model: 'claude-opus-4', to: 'Opus 5.5', switch: { runner: 'claude' as const, model: 'opus', effort: null } }
+    const refused = { lane: 'review-security', name: 'security review', cause: 'model', line: 'model_not_found', log: 'logs/review-security.log',
+      says: 'Claude Code no longer accepts claude-opus-4, the model Code review is set to.', model }
+    expect(failedSays([refused])).toBe("The security review didn't finish. Claude Code no longer accepts claude-opus-4, the model Code review is set to.")
+    expect(failedSwitch([refused], 'review')).toEqual(refusedModelStop(model, 'The review', 'review').act)
+    // Any other failure, and an engine from before this, keep Try again.
+    expect(failedSwitch([{ ...refused, model: null }], 'review')).toBeNull()
+    const base: TaskStatus = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'status', '6-ready-to-test.json'), 'utf8'))
+    const stop = { code: 'review_failed', title: 'Security review did not finish', reviews: [refused] }
+    const v = nextView({ ...base, needs_you: [stop], next: { ...base.next!, state: 'needs_you', stopped: null } } as TaskStatus)
+    expect(v.says).toContain('Claude Code no longer accepts claude-opus-4, the model Code review is set to.')
+    expect(v.primary).toEqual({ kind: 'model', label: 'Switch Code review to Opus 5.5 and try again', doing: 'Switching Code review to Opus 5.5…', role: 'code_review', spec: model.switch, then: 'run' })
+    expect(v.secondary).toEqual({ kind: 'details', label: 'Show details' })
+    const plain = nextView({ ...base, needs_you: [{ ...stop, reviews: [{ ...refused, model: undefined }] }], next: { ...base.next!, state: 'needs_you', stopped: null } } as TaskStatus)
+    expect(plain.primary).toEqual({ kind: 'action', label: 'Try again', action: 'run' })
   })
   it('words a setting as a person reads it', () => {
     expect(specWords({ runner: 'codex', model: null, effort: 'high' }, engine())).toBe('Codex · its default model · high')

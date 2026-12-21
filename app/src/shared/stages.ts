@@ -16,7 +16,7 @@ import { stopOnceText, stopText } from './signins'
 import { tallyLine, type Tally } from './findings'
 import { findingsStopSays, fixesWaiting } from './deciding'
 import { baseLine, lookWords, toBase } from './base'
-import { failedNames, failedReviews, failedSays } from './failed'
+import { failedNames, failedReviews, failedSays, failedSwitch } from './failed'
 import { settingUp } from './unblock'
 import { planFindingKey, planReviewSection, planReviewWalk } from './planreview'
 import { onlyChangesPending } from './change'
@@ -459,8 +459,9 @@ function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string
     case 'rework_alarm':
       return { says: 'The fixes keep needing fixes. Keep patching that code, or rethink it?', act: { kind: 'tab', label: 'Decide in the chat', tab: 'conversation' } }
     case 'review_failed':
-      // Try again is `flow run`: it reruns only the reviews that are not current, then goes on.
-      return { says: failedSays(failedReviews(n)), act: { kind: 'action', label: 'Try again', action: 'run' }, second: SHOW_DETAILS }
+      // Try again is `flow run`: it reruns only the reviews that are not current, then goes on. A review whose tool
+      // refused its model has the card stop's own switch in its place (shared/failed.ts failedSwitch).
+      return { says: failedSays(failedReviews(n)), act: failedSwitch(failedReviews(n), 'run') ?? { kind: 'action', label: 'Try again', action: 'run' }, second: SHOW_DETAILS }
     case 'test_needs_you': {
       // It needs the person, at least to unblock it (shared/step.ts), unless Flow is setting it up by itself now.
       const x = stepStopSays(s, n.scenarios, many(n.scenarios))
@@ -957,7 +958,7 @@ function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number], s: Task
   switch (n.code) {
     case 'review_failed':
       // Which reviews, and why; Try again is `flow review`, which reruns only the reviews that are not current.
-      return { says: failedSays(failedReviews(n)), act: { kind: 'action', label: 'Try again', action: 'review' }, second: SHOW_DETAILS }
+      return { says: failedSays(failedReviews(n)), act: failedSwitch(failedReviews(n), 'review') ?? { kind: 'action', label: 'Try again', action: 'review' }, second: SHOW_DETAILS }
     case 'pr_moved':
       return { says: 'The pull request moved past the code you went through. Review the new commits before posting.', act: { kind: 'action', label: 'Review them', action: 'review' } }
     case 'test_needs_you': {

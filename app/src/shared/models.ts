@@ -255,11 +255,14 @@ export function preChecked(tools: Partial<Record<ToolId, { installed?: boolean; 
  * one click that switches the role and starts the same step again (`action`, when the step can be started again). */
 export function refusedModelStop(m: RefusedModel, what: string, action: string | null): { says: string; act: SwitchModelAct } {
   const tool = AI_TOOLS.find((t) => t.id === m.tool)?.title ?? m.tool
-  return {
-    says: `${what} stopped: ${tool} no longer accepts ${m.model}, the model ${m.label} is set to.`,
-    act: { kind: 'model', label: `Switch ${m.label} to ${m.to}${action ? ' and try again' : ''}`, doing: `Switching ${m.label} to ${m.to}…`,
-      role: m.role, spec: m.switch, then: action }
-  }
+  return { says: `${what} stopped: ${tool} no longer accepts ${m.model}, the model ${m.label} is set to.`, act: switchModelAct(m, action) }
+}
+
+/** The one click for a refused model, wherever it is said (a card's stop, a review that did not finish): the role set
+ * to its family's current model, then `action` started again when there is one. */
+export function switchModelAct(m: RefusedModel, action: string | null): SwitchModelAct {
+  return { kind: 'model', label: `Switch ${m.label} to ${m.to}${action ? ' and try again' : ''}`, doing: `Switching ${m.label} to ${m.to}…`,
+    role: m.role, spec: m.switch, then: action }
 }
 
 /** The panel's button for a refused model: set the role to `spec`, then start the step again. */

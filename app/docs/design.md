@@ -5279,7 +5279,10 @@ the tool has it, with no Flow release. What follows from that:
   `model_not_found`; another tool's error line, read as `lib/flowfailure.py` reads one) stops the card with the
   reason naming the tool, the model and the role, and one button: Switch <role> to the family's current model (the
   tool's replacement for it, else its moving name, else the tool's own default) and try again. The stop goes once the
-  role is set to anything else. A chat turn says the same and points at Settings.
+  role is set to anything else. A chat turn says the same and points at Settings. A review that did not finish
+  because its tool refused its model says the same reason and has the same button in place of Try again (the stage
+  keeps what was refused, `refused_run`; `failed_reviews` gives each such review `model`, by the one `refused_model`
+  the card's stop reads; shared/failed.ts `failedSwitch`).
 - **Nothing changes by itself.** A machine whose settings hold an exact id keeps it. Its row says once, quietly, when
   the tool now has another model for that family ("Claude Code now offers …"), with Switch to it.
 

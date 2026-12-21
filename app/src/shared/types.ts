@@ -82,6 +82,9 @@ export interface FailedReview {
   says?: string | null
   /** Its run's log, in the card's logs folder. */
   log?: string | null
+  /** Its tool refused the model its role is set to (bin/flow refused_model): `says` is then the plain reason naming
+   * the tool, the model and the role, and this is what the role would switch to, as on a card's own stop. */
+  model?: import('./models').RefusedModel | null
 }
 
 export interface OpenDecision {

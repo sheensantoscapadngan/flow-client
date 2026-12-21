@@ -3784,9 +3784,48 @@ def failed_reviews(t):
         log = st.get("log") or failure_lib().log_of(st.get("error"))
         if why is None:
             why = failure_lib().explain_log(st.get("error"), log, st.get("agent"))
-        out.append({"lane": name, "name": review_name(name), "line": why.get("line"), "cause": why.get("cause"),
-                    "says": why.get("says"), "log": log})
+        item = {"lane": name, "name": review_name(name), "line": why.get("line"), "cause": why.get("cause"),
+                "says": why.get("says"), "log": log}
+        # Its tool refused the model its role is set to: the same plain reason and switch as the card's own stop
+        # (refused_model), until the role is set to something else.
+        refused = refused_model(st.get("refused"))
+        if refused:
+            item.update({"says": refused["says"] + ".", "model": refused["model"]})
+        out.append(item)
     return out
+
+
+def refused_run(proc, why):
+    """For a run that failed (`why`, lib/flowfailure.py explain): {role, label, tool, model, effort} when its tool
+    refused the model its role is set to (the run's own events said so, or the line it ended on), else None. As
+    note_models reads it for the command's stop."""
+    info = PROC_INFO.get(proc) or {}
+    said = info.get("said")
+    if not info.get("asked") or not (getattr(said, "rejected", False) or why.get("cause") == "model"):
+        return None
+    return {"role": runners_lib().role_of(info["label"]), "label": info["label"], "tool": info["runner"],
+            "model": info["asked"], "effort": info.get("effort")}
+
+
+def refused_model(ms):
+    """A model a tool refused ({role, label, tool, model, effort}: a command's stop, a review's failure) as the card
+    says it, or None once the role is set to something else: {"says": the plain reason naming the tool, the model and
+    the role, "model": {role, label, tool, model, switch, to}} with what the role would switch to (lib/flowmodels.py
+    switch)."""
+    if not (isinstance(ms, dict) and ms.get("model")):
+        return None
+    fm, fr = models_lib(), runners_lib()
+    # Still what that step would run on (as a step made for Claude or as a second opinion): a role since set to
+    # another model has nothing left to switch.
+    settings = machine_settings()
+    now_on = [fr.resolve(settings, ms.get("label") or "", builtin=b) for b in ("claude", "codex")]
+    if ms.get("tool") not in fr.TOOLS or not any((c.runner, c["model"]) == (ms["tool"], ms["model"]) for c in now_on):
+        return None
+    role = fr.role(ms["role"] if ms.get("role") in fr.ROLE_IDS else "default")
+    to = fm.switch(stack_dirs()[0].parent, ms["tool"], ms["model"], ms.get("effort"))
+    return {"says": fm.refused_words(ms["tool"], role["label"], ms["model"]),
+            "model": {"role": role["id"], "label": role["label"], "tool": ms["tool"], "model": ms["model"],
+                      "switch": to["spec"], "to": to["words"]}}
 
 
 def failed_reviews_stop(t, failed, action):
@@ -4471,9 +4510,11 @@ def run_reviews(t, names, delta_ok=True, on_report=None):
             out = job_out(job)
 
             def failed(e, why):
-                # Why, in plain words (lib/flowfailure.py), kept with the stage for the card and `flow status`.
+                # Why, in plain words (lib/flowfailure.py), kept with the stage for the card and `flow status`; and
+                # when its tool refused the model its role is set to, which (failed_reviews: the reason and the switch).
                 st.update({"status": "failed", "error": str(e), "log": str(log),
-                           "agent": (PROC_INFO.get(proc) or {}).get("runner"), "failure": why})
+                           "agent": (PROC_INFO.get(proc) or {}).get("runner"), "failure": why,
+                           "refused": refused_run(proc, why)})
                 errors.append("%s%s" % (e, " (%s)" % why["says"] if why.get("says") else ""))
                 t.save()
 
@@ -30517,23 +30558,14 @@ def note_models(t, command, failed):
 
 def model_stop_view(t):
     """The card's refused-model stop as its panel shows it, or None once the role is set to something else: the plain
-    reason naming the role and the model, and what the role would switch to (lib/flowmodels.py switch)."""
+    reason naming the role and the model, and what the role would switch to (refused_model)."""
     ms = t.state.get("model_stop") if t.state else None
-    if not (isinstance(ms, dict) and ms.get("command") and ms.get("model")):
+    refused = refused_model(ms) if isinstance(ms, dict) and ms.get("command") else None
+    if not refused:
         return None
-    fm, fr = models_lib(), runners_lib()
-    # Still what that step would run on (as a step made for Claude or as a second opinion): a role since set to
-    # another model has nothing left to switch.
-    settings = machine_settings()
-    now_on = [fr.resolve(settings, ms.get("label") or "", builtin=b) for b in ("claude", "codex")]
-    if ms.get("tool") not in fr.TOOLS or not any((c.runner, c["model"]) == (ms["tool"], ms["model"]) for c in now_on):
-        return None
-    cmd, role = ms["command"], fr.role(ms["role"] if ms.get("role") in fr.ROLE_IDS else "default")
-    to = fm.switch(stack_dirs()[0].parent, ms["tool"], ms["model"], ms.get("effort"))
-    return {"command": cmd, "why": "failed", "error": fm.refused_words(ms["tool"], role["label"], ms["model"]),
-            "action": cmd if cmd in RESTARTABLE else "run" if cmd == "next" else None,
-            "model": {"role": role["id"], "label": role["label"], "tool": ms["tool"], "model": ms["model"],
-                      "switch": to["spec"], "to": to["words"]}}
+    cmd = ms["command"]
+    return {"command": cmd, "why": "failed", "error": refused["says"],
+            "action": cmd if cmd in RESTARTABLE else "run" if cmd == "next" else None, "model": refused["model"]}
 
 
 MACHINES_USAGE = """Usage: flow machines [--json]

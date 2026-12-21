@@ -6979,6 +6979,33 @@ def model_stop_test():
               and ran["runner"] == "claude" and ran["asked"] == "opus" and ran["model"] == "stand-in",
               "the run carries on on the moving name, and the Models page says the exact model that answered")
 
+    # A review whose tool refuses its role's model: the review that did not finish says the same reason, with the
+    # same switch, as a card's own stop does.
+    r = Env("model-stop-review")
+    r.env["FAKE_PR_BRANCH"] = "feature"
+    r.git("init", "-q", "-b", "main")
+    open(r.repo + "/calc.js", "w").write("orig\n")
+    r.git("add", ".")
+    r.commit("init")
+    r.git("checkout", "-qb", "feature")
+    open(r.repo + "/calc.js", "w").write("changed\n")
+    r.commit("change")
+    with machine_settings({"agents": {"code_review": {"runner": "claude", "model": "claude-opus-6-2"}}}):
+        r.flow("models", "refresh", "claude", env=offered)
+        r.flow("review", "--yes", "--no-triage", "--no-test", "--no-doc", env={"FAKE_MODEL_REJECT": "claude-opus-6-2"},
+               expect=None)
+        failed = [x for n in status_json(r)["needs_you"] if n["code"] == "review_failed" for x in n["reviews"]]
+        want = "Claude Code no longer accepts claude-opus-6-2, the model Code review is set to."
+        check(failed and all(x["says"] == want and x["model"] == {
+            "role": "code_review", "label": "Code review", "tool": "claude", "model": "claude-opus-6-2", "to": "Opus 7.1",
+            "switch": {"runner": "claude", "model": "opus", "effort": None}} for x in failed),
+            "each review its tool refused says the plain reason naming the role and the model, with the switch (%r)"
+            % [(x["lane"], x.get("says"), x.get("model")) for x in failed][:2])
+        r.flow("models", "set", json.dumps({"roles": {"code_review": failed[0]["model"]["switch"]}}) if failed else "{}")
+        left = [x for n in status_json(r)["needs_you"] if n["code"] == "review_failed" for x in n["reviews"]]
+        check(left and not any(x.get("model") for x in left) and all(x["says"] != want for x in left),
+              "once the role is switched, the failed reviews no longer offer a switch (%r)" % [x.get("says") for x in left][:1])
+
 
 def status_json_test():
     print("== status --json: the whole task as data, at every phase of a build")

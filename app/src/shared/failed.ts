@@ -3,6 +3,7 @@
 // cause it knows (lib/flowfailure.py CAUSES), else the first useful line the tool printed. Show details opens each one's
 // log; Try again reruns only those (the engine reruns the reviews that are not current). No I/O: unit tested.
 import type { FailedReview, NeedsYou } from './types'
+import { switchModelAct, type SwitchModelAct } from './models'
 import { stageName } from './logic'
 
 const MAX_NAMED = 3
@@ -58,4 +59,14 @@ export function failedSays(list: FailedReview[]): string {
   const first = list.find((r) => failedWhy(r))!
   const name = upperFirst(first.name || stageName(first.lane))
   return first.says ? `${who} ${name}: ${failedWhy(first)}` : `${who} The ${lowerFirst(name)} ended with: ${stripEnd(first.line ?? '')}.`
+}
+
+/**
+ * The switch for a review whose tool refused the model its role is set to, as on a card's own stop (shared/models.ts):
+ * the role set to its family's current model, then `action` (the command that runs the failed reviews again). Null
+ * for any other failure. `list`: the first refused one's, since one switch is one role.
+ */
+export function failedSwitch(list: FailedReview[], action: string | null): SwitchModelAct | null {
+  const refused = list.find((r) => r.model)
+  return refused?.model ? switchModelAct(refused.model, action) : null
 }
