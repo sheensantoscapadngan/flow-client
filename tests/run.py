@@ -7219,9 +7219,16 @@ def home_access_checks(e, base, port, token, started):
           "a ?k= key moves into the path (the rest of the query kept) for a day's reading, and sets no cookie: "
           "a browser would send one to every other server on localhost")
     prefix = "/k/%s.%s" % session.groups()
+    # A card with a page of its own to link: a pass that could not run writes no report, so this one is given one.
+    report = os.path.join(e.work, "TEST-50", "test-report.html")
+    made = not os.path.exists(report)
+    if made:
+        open(report, "w").write("<p>Export orders as CSV: passed</p>")
     code, headers, body = home_request(base, prefix + "/")
-    check(code == 200 and b"flow on" in body and b'href="tasks/' in body and b'fetch("login/' in body
-          and headers.get("Referrer-Policy") == "no-referrer",
+    if made:
+        os.remove(report)
+    check(code == 200 and b"flow on" in body and b'href="tasks/TEST-50/test-report.html"' in body
+          and b'fetch("login/' in body and headers.get("Referrer-Policy") == "no-referrer",
           "the key in the path opens the home page, whose links and password fetch are relative so they carry it")
     check(no_follow(prefix)[:2] == (302, prefix + "/"), "the bare key gets its trailing slash, for relative links")
     opened = [home_request(base, prefix + p, m, headers={"X-Flow-Home": "1"})[0]
