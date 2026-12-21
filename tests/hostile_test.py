@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""Text from outside can't hang a reader. Agent output, recordings, logs, gh output and terminal bytes are whatever
+they are: every function that reads them must end on any of it. Each one is run here over hostile text (control
+characters, backspaces, carriage returns, escape sequences whole and cut short, very long lines, markers never
+closed, nothing at all) under a hard limit per call, and so is every regular expression the engine compiles.
+
+Two lists say what is run:
+  READERS   "module.function" -> how to call it with a text. A function in one of MODULES that matches or loops
+            (uses a regular expression or a `while`) must be here, or in
+  EXEMPT    "module.function" -> why it never reads text from outside.
+A new function of that kind in those modules fails this test until it is in one of them.
+
+What this does not cover is said at the end of the run and in app/docs/engine.md ("Text from outside").
+
+    python3 tests/hostile_test.py
+"""
+import ast
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
+TMP = Path(tempfile.mkdtemp(prefix="flow-hostile-tests-"))
+# The longest one call may take. A reader that is linear takes a few milliseconds on these texts.
+LIMIT_S = 3.0
+# How long the hostile texts are: for a reader, more than any line it is given and enough for a reader that is
+# quadratic to run past the limit; for a pattern alone, enough for one that backtracks without end (exponential, or a
+# power above two) to run past it, while one that is only quadratic on a long run (`\s+x` over spaces) does not: those
+# are bounded by what their readers hand them, which the readers' own run checks.
+LONG = 20000
+PATTERN_LONG = 2000
+# As much as a recording keeps of a command's output (lib/flowcast.py MAX_BYTES): the readers are run on these texts
+# at that length too.
+BIG = 256 * 1024
+BIG_TEXTS = ("text then as many backspaces", "escape sequences cut short", "long run of spaces", "many short lines",
+             "brackets never closed", "paths", "at signs", "carriage returns", "one long word, then not", "mixed")
+failures = []
+
+
+def check(cond, msg):
+    print(("PASS " if cond else "FAIL ") + msg)
+    if not cond:
+        failures.append(msg)
+
+
+class TookTooLong(Exception):
+    pass
+
+
+def _alarm(*_):
+    raise TookTooLong()
+
+
+def bounded(fn, limit=LIMIT_S):
+    """fn() under a hard limit: (seconds it took, None), or (limit, "took too long"). An error it raises is its answer
+    to bad input, not a hang, and counts as ending."""
+    signal.signal(signal.SIGALRM, _alarm)
+    started = time.time()
+    signal.setitimer(signal.ITIMER_REAL, limit)
+    try:
+        fn()
+    except TookTooLong:
+        return limit, "took too long"
+    except RecursionError:
+        return time.time() - started, None
+    except Exception:  # noqa: BLE001 - see above
+        return time.time() - started, None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    return time.time() - started, None
+
+
+def hostile(LONG=LONG):
+    """{name: text}: what a reader may be handed, its long runs `LONG` characters."""
+    esc = "\x1b"
+    texts = {
+        "nothing": "",
+        "one line end": "\n",
+        "backspaces": "shop> lsit\x08\x08\x08ist orders\x08",
+        "only backspaces": "\x08" * LONG,
+        "text then as many backspaces": "x" * LONG + "\x08" * LONG,
+        "carriage returns": "10%\r20%\r30%\r" * (LONG // 12),
+        "control characters": "".join(chr(i) for i in range(32)) * (LONG // 32) + "\x7f",
+        "escape sequences": (esc + "[31mred" + esc + "[0m" + esc + "]0;title\x07" + esc + "[2K" + esc + "(B") * (LONG // 30),
+        "escape sequences cut short": (esc + "[" + esc + "]" + esc) * (LONG // 5) + esc + "[12;",
+        "one long word": "a" * LONG,
+        "one long word, then not": "a" * LONG + "!",
+        "digits, then not": "1" * LONG + "x",
+        "words and spaces, then not": "a " * (LONG // 2) + "!",
+        "one long line of words": "word " * (LONG // 5),
+        "long run of spaces": " " * LONG + "x",
+        "long run of spaces, then nothing": "x" + " " * LONG,
+        "many empty lines": "\n" * LONG,
+        "many short lines": "- T1: pass\n" * (LONG // 11),
+        "ids one after another": "T1, " * (LONG // 4),
+        "ids with and": "T1 and " * (LONG // 7),
+        "brackets never closed": "(" * LONG,
+        "square brackets never closed": "[" * LONG,
+        "braces never closed": "{" * LONG,
+        "brackets closed and never opened": ")" * LONG + "]" * 100,
+        "code fences never closed": "```json\n" * (LONG // 8),
+        "emphasis never closed": "**" * (LONG // 2),
+        "quotes never closed": '"' * LONG,
+        "single quotes never closed": "'" * LONG,
+        "backticks": "`" * LONG,
+        "backslashes": "\\" * LONG,
+        "slashes": "/" * LONG,
+        "paths": "/Users/" + "a/" * (LONG // 2),
+        "dashes": "-" * LONG,
+        "table bars": "| " * (LONG // 2),
+        "colons": ": " * (LONG // 2),
+        "dots": "." * LONG,
+        "commas": ", " * (LONG // 2),
+        "hashes": "#" * LONG,
+        "angle brackets": "<" * LONG + ">" * 10,
+        "tags never closed": "<a " * (LONG // 3),
+        "digits": "1" * LONG,
+        "equals": "=" * LONG,
+        "underscores": "_" * LONG,
+        "at signs": "a@" * (LONG // 2),
+        "dollars and braces": "${" * (LONG // 2),
+        "urls": "https://example.com/" + "a%20" * (LONG // 4),
+        "result words": "pass fail " * (LONG // 10),
+        "secret words": "token=" * (LONG // 6),
+        "bearer": "Authorization: Bearer " * (LONG // 22),
+        "json cut short": '{"a": [' * (LONG // 7),
+        "a traceback cut short": "Traceback (most recent call last):\n" + '  File "x.py", line 1, in f\n' * 500,
+        "diff headers": "diff --git a/x b/x\n+++ b/x\n@@ -1 +1 @@\n" * 400,
+        "not text": "\udcff\ufffd\x00\u202e\u200b" * (LONG // 5),
+        "mixed": ("## T3 (new, added later in the pass) \u2014 Export\r\n- **Rerunning:** T1, X2\x08\x1b[K\t| a | b |\n> " * 200),
+    }
+    return texts
+
+
+# ------------------------------------------------------------------------------------------- every pattern
+
+def patterns():
+    """(file, line, compiled) for every regular expression the engine writes out as a string: the first argument of
+    a call to re.<function>. A pattern built from parts at run time (`"..." % x`) is compiled as it is written when
+    that compiles; the rest are counted and left to the readers below."""
+    found, skipped = [], 0
+    for path in [ROOT / "bin" / "flow"] + sorted((ROOT / "lib").glob("*.py")):
+        for n in ast.walk(ast.parse(path.read_text())):
+            if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+                    and n.func.value.id == "re" and n.args and n.func.attr in (
+                        "compile", "sub", "subn", "match", "search", "finditer", "findall", "fullmatch", "split")):
+                continue
+            arg = n.args[0]
+            if isinstance(arg, ast.BinOp) and isinstance(arg.left, ast.Constant):
+                arg = arg.left
+            text = arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
+            if text is None and isinstance(arg, ast.JoinedStr):
+                text = "".join(v.value if isinstance(v, ast.Constant) else "x" for v in arg.values)
+            if text is None:
+                skipped += 1
+                continue
+            flags = 0
+            for extra in list(n.args[1:]) + [k.value for k in n.keywords if k.arg == "flags"]:
+                for name in ast.walk(extra):
+                    if isinstance(name, ast.Attribute) and isinstance(name.value, ast.Name) and name.value.id == "re" \
+                            and name.attr in ("I", "M", "S", "X", "IGNORECASE", "MULTILINE", "DOTALL", "VERBOSE"):
+                        flags |= getattr(re, name.attr)
+            try:
+                found.append((path.name, n.lineno, re.compile(text.replace("%s", "x").replace("%d", "1"), flags)))
+            except re.error:
+                skipped += 1
+    return found, skipped
+
+
+def patterns_test():
+    print("== every regular expression the engine writes ends on hostile text")
+    texts = hostile(PATTERN_LONG)
+    found, skipped = patterns()
+    slow = []
+    started = time.time()
+    for name, line, p in found:
+        for what, text in texts.items():
+            for run in (p.search, lambda t, p=p: p.sub("", t)):
+                took, why = bounded(lambda: run(text))
+                if why:
+                    slow.append("%s:%d %r on %s" % (name, line, p.pattern[:70], what))
+                    break
+            else:
+                continue
+            break
+    for s in slow:
+        print("  " + s)
+    check(len(found) > 300 and not slow,
+          "%d patterns searched and substituted over %d texts of %d characters, none past %.0f s (%d built at run "
+          "time are left to the readers; %.0f s in all)" % (len(found), len(texts), PATTERN_LONG, LIMIT_S, skipped,
+                                                           time.time() - started))
+
+
+# ------------------------------------------------------------------------------------------- every reader
+
+# The modules that read text from outside: recordings and terminal bytes, the tester's progress and report, agents'
+# output and their logs, what gh prints, a saved request, an agent's answer.
+MODULES = ("flowcast", "flowscenarios", "flowactivity", "flowfailure", "flowgithub", "flowprogress", "flowhttp",
+           "flowinbox", "flowmeaning", "flowexplain", "flowdraft", "flowpty")
+
+
+def as_file(text, name="text.md"):
+    path = TMP / name
+    path.write_text(text, errors="replace")
+    return path
+
+
+def as_log(text):
+    return as_file("--- prompt ---\nthe prompt\n--- output ---\n" + text, "test-20260101-000000.log")
+
+
+def as_cast(text):
+    return {"header": {"version": 2}, "events": [[0.0, text[:len(text) // 2]], [0.1, text[len(text) // 2:]]]}
+
+
+def hider(m, s):
+    h = m.Hider()
+    data = s.encode("utf-8", "replace")
+    return [h.feed(data[i:i + 4096]) for i in range(0, len(data), 4096)] + [h.end()]
+
+
+def cast_file(m, s):
+    path = TMP / "x.cast"
+    m.write(path, {"version": 2}, [[0.0, s]])
+    return m.plain(m.read(path))
+
+
+def transcript(m, s):
+    d = TMP / "card"
+    (d / "conversations").mkdir(parents=True, exist_ok=True)
+    (d / "conversations" / "chat-1.jsonl").write_text("\n".join(json.dumps(x) for x in (
+        {"type": "flow", "event": "turn_start", "message": s}, {"type": "assistant", "message": {"content": [
+            {"type": "text", "text": s}]}}, {"type": "flow", "event": "exit", "code": 0})) + "\n")
+    return m.turns(d, "chat-1")
+
+
+READERS = {
+    "flowcast.plain": lambda m, s: m.plain(as_cast(s)),
+    "flowcast.read": cast_file,
+    "flowcast.told": lambda m, s: (m.write(TMP / "t.cast", {"version": 2}, [[0.0, s]]), m.told(TMP / "t.cast"))[1],
+    "flowcast.Hider": hider,
+    "flowcast.may_hold_secret": lambda m, s: m.may_hold_secret(s),
+    "flowcast.forced_cut": lambda m, s: m.forced_cut(s),
+    "flowscenarios.person_skipped": lambda m, s: m.person_skipped({"result": "needs-you", "note": s, "by": s}),
+    "flowscenarios.hide_secrets": lambda m, s: m.hide_secrets(s),
+    "flowscenarios.cases": lambda m, s: m.cases({"id": "T1", "name": s, "did": s, "saw": s, "result": "pass", "checks": [
+        {"what": s, "result": "pass", "saw": s, "input": s, "actual": s}]}),
+    "flowscenarios.self_doable": lambda m, s: m.self_doable({"result": "needs-you", "note": s, "your_step": s}),
+    "flowscenarios.given_parts": lambda m, s: m.given_parts(s),
+    "flowscenarios._said": lambda m, s: [m._said(line) for line in s.splitlines()[:200] or [s]],
+    "flowscenarios.heard": lambda m, s: m.heard(as_log(s), ["T1", "T3", "X2"]),
+    "flowscenarios.chosen": lambda m, s: m.chosen(s),
+    "flowscenarios.broad_change": lambda m, s: m.broad_change(s.splitlines()[:500] or [s]),
+    "flowscenarios._after_id": lambda m, s: m._after_id("T1" + s, m.PROGRESS_ID.match("T1")),
+    "flowscenarios._plain": lambda m, s: m._plain(s),
+    "flowscenarios._outline": lambda m, s: m._outline(s),
+    "flowscenarios.progress_of": lambda m, s: m.progress_of(s),
+    "flowscenarios.tried": lambda m, s: m.tried(as_file(s), [("T1", s), ("T3", None)], output=as_log(s)),
+    "flowscenarios.retest_progress": lambda m, s: m.retest_progress(as_file("- Rerunning: T1, T3\n" + s), [("T1", s)]),
+    "flowscenarios.report_scenarios": lambda m, s: m.report_scenarios(as_file(s)),
+    "flowscenarios.diff_parts": lambda m, s: m.diff_parts(s),
+    "flowactivity.is_plain": lambda m, s: m.is_plain(s),
+    "flowactivity.plain": lambda m, s: m.plain(s),
+    "flowactivity.unnamed": lambda m, s: m.unnamed(s),
+    "flowactivity.own_file": lambda m, s: m.own_file(s, str(TMP)),
+    "flowactivity.file_words": lambda m, s: m.file_words(s, str(TMP), [str(TMP)]),
+    "flowactivity.own_words": lambda m, s: m.own_words(s),
+    "flowactivity.first_sentence": lambda m, s: m.first_sentence(s),
+    "flowactivity.unwrap": lambda m, s: m.unwrap(s),
+    "flowactivity.segments": lambda m, s: m.segments(s),
+    "flowactivity._file_arg": lambda m, s: m._file_arg(s.split()[:200] or [s]),
+    "flowactivity._kind_of": lambda m, s: m._kind_of(["cat"] + (s.split()[:200] or [s]), str(TMP), [str(TMP)]),
+    "flowactivity.command_reading": lambda m, s: m.command_reading(s, str(TMP), [str(TMP)]),
+    "flowactivity.agent_words": lambda m, s: m.agent_words(s),
+    "flowactivity.tool_action": lambda m, s: [m.tool_action(tool, {"command": s, "file_path": s, "pattern": s, "url": s,
+                                                                 "description": s, "prompt": s, "query": s},
+                                                          str(TMP), [str(TMP)]) for tool in ("Bash", "Read", "Grep", "WebFetch", "Task")],
+    "flowactivity.error_words": lambda m, s: m.error_words(s, "claude"),
+    "flowactivity.heading": lambda m, s: m.heading(s),
+    "flowactivity.codex_text": lambda m, s: [m.codex_text(line, {}) for line in s.splitlines()[:200] or [s]],
+    "flowfailure._clean": lambda m, s: m._clean(s),
+    "flowfailure.last_line": lambda m, s: m.last_line(s),
+    "flowfailure.cause": lambda m, s: m.cause(s, "claude"),
+    "flowfailure.explain": lambda m, s: m.explain(s, s, "claude"),
+    "flowfailure.log_of": lambda m, s: m.log_of(s),
+    "flowgithub.normalise": lambda m, s: m.normalise({"title": s, "body": s, "url": s, "state": s, "headRefName": s,
+                                                     "statusCheckRollup": [{"name": s, "conclusion": s}],
+                                                     "reviews": [{"body": s, "state": s, "author": {"login": s}}]}),
+    "flowgithub.problem": lambda m, s: m.problem(s, "acme"),
+    "flowprogress.seconds": lambda m, s: m.seconds(s),
+    "flowprogress.lane_name": lambda m, s: m.lane_name(s, {}),
+    "flowprogress.tail": lambda m, s: m.tail(as_log(s)),
+    "flowprogress.text_of": lambda m, s: m.text_of({"type": "assistant", "message": {"content": [{"type": "text", "text": s}]}}),
+    "flowhttp.fill": lambda m, s: m.fill(s, {"name": s}),
+    "flowhttp.hide_headers": lambda m, s: m.hide_headers([(s, s), ("Authorization", s)], [s[:40]]),
+    "flowhttp._text": lambda m, s: m._text(s.encode("utf-8", "replace"), "text/plain", 65536),
+    "flowinbox.parse_key": lambda m, s: m.parse_key(s),
+    "flowinbox.org_errors": lambda m, s: m.org_errors([{"message": s, "type": "FORBIDDEN"}]),
+    "flowinbox.parse_diff": lambda m, s: m.parse_diff(s),
+    "flowinbox.underneath": lambda m, s: m.underneath(s.splitlines()[:300] or [s], m.parse_diff(s)),
+    "flowinbox.agent_answer": lambda m, s: m.agent_answer(s),
+    "flowmeaning.pairs_of": lambda m, s: m.pairs_of({"pairs": [{"key": "b1", "was": s, "now": s + "."}]}),
+    "flowmeaning.parse": lambda m, s: m.parse({"verdicts": [{"id": "1", "same": False, "change": s}]},
+                                              [{"key": "b1", "kind": "behaviour", "was": s, "now": s}]),
+    "flowexplain.clean_title": lambda m, s: m.clean_title(s, "T1"),
+    "flowdraft.turns": transcript,
+    "flowdraft._norm": lambda m, s: m._norm(s),
+    "flowdraft._quoted": lambda m, s: m._quoted({"turns": [{"turn": 1, "person": s, "claude": s}]}, s[:200], 1),
+    "flowdraft.plain_mentions": lambda m, s: m.plain_mentions(s, {"turns": [{"turn": 1, "person": s, "claude": s}]}),
+    "flowdraft._names": lambda m, s: m._names({"turn": 1, "person": s, "claude": s},
+                                              {"id": "F1", "key": "k1", "title": s, "file": s[:200]}),
+    "flowpty.frames": lambda m, s: m.frames(bytearray(s.encode("utf-8", "replace"))),
+}
+
+NO_TEXT = "reads no text from outside: "
+EXEMPT = {
+    "flowcast.record": "runs the command it is given; what that prints goes through Hider, which is a reader here",
+    "flowcast.end_group": NO_TEXT + "it waits for a process group to go, at most a set time",
+    "flowcast.base_checkout": NO_TEXT + "its names are Flow's own (a commit, a repository's folder)",
+    "flowcast.next_name": NO_TEXT + "it counts up to the first free name in the card's folder",
+    "flowscenarios._before_of": NO_TEXT + "it matches an id Flow gave (B1) in full",
+    "flowscenarios.draft_input": "builds the draft pass's input from the card's own lists; the person's words are cut to length first",
+    "flowscenarios.store_draft": NO_TEXT + "it numbers a case the draft pass returned, already parsed",
+    "flowscenarios.added_by": NO_TEXT + "it matches an id Flow gave in full",
+    "flowscenarios.test_log": NO_TEXT + "it matches the names of Flow's own log files",
+    "flowscenarios._next": NO_TEXT + "it counts ids Flow gave",
+    "flowscenarios.registry": NO_TEXT + "it reads scenarios.json, which Flow writes",
+    "flowscenarios.record": NO_TEXT + "it takes a report's scenarios already parsed, and matches ids Flow gave",
+    "flowscenarios.registry_lines": NO_TEXT + "it words scenarios.json, which Flow writes",
+    "flowgithub.target": NO_TEXT + "it matches a PR's address the person or Flow gave, in full",
+    "flowprogress.Ticker._loop": "the progress thread's loop: it waits on a timer and ends with its command",
+    "flowprogress.prune_entries": NO_TEXT + "it matches the names of Flow's own progress files",
+    "flowprogress.current_all": NO_TEXT + "it matches the names of Flow's own progress files",
+    "flowhttp.session_files": NO_TEXT + "it matches a session's name in full and refuses any other",
+    "flowhttp.next_name": NO_TEXT + "it counts up to the first free name in the card's folder",
+    "flowinbox.gh_graphql": "runs gh with a timeout; what it prints is JSON, read by json.loads",
+    "flowinbox.Inbox.get": "waits on a timer, at most WAIT_MAX",
+    "flowinbox.Inbox.start": "the inbox's refresh loop: it waits on a timer",
+    "flowinbox.fetch_diff": "runs gh with a timeout and a size limit; the diff is read by parse_diff, a reader here",
+    "flowinbox.Glances.path": NO_TEXT + "it makes a file name from a key Flow built",
+    "flowmeaning.cache": NO_TEXT + "it reads the verdicts Flow kept",
+    "flowmeaning.waiting": NO_TEXT + "it reads the pairs Flow kept",
+    "flowdraft.transcript_name": NO_TEXT + "it matches a session's name the app gave, in full",
+    "flowdraft._pending_path": NO_TEXT + "it makes a file name from a session's name",
+    "flowdraft._thread_path": NO_TEXT + "it makes a file name from a thread's key",
+    "flowpty.Terminal.drain": "the app's terminal: it reads its own pseudo-terminal until that has nothing more",
+    "flowpty.Terminal.end": "the app's terminal: it waits for the shell to go, at most a set time",
+    "flowpty.Terminal.run": "the app's terminal: its loop ends with the shell or the app",
+    "flowpty.parse": NO_TEXT + "it reads its own command line",
+}
+
+
+def matchers(module):
+    """The functions of a module that match or loop: "module.function" (a method as "module.Class.method") for each
+    one whose body calls a regular expression (re.<function>, or a pattern the module compiled) or has a `while`."""
+    tree = ast.parse((ROOT / "lib" / (module + ".py")).read_text())
+    compiled = {n.targets[0].id for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+                and isinstance(n.value, ast.Call) and getattr(n.value.func, "attr", "") == "compile"}
+
+    def uses(fn):
+        for n in ast.walk(fn):
+            if isinstance(n, ast.While):
+                return True
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) \
+                    and n.func.attr in ("sub", "subn", "match", "search", "finditer", "findall", "fullmatch", "split") \
+                    and (n.func.value.id == "re" or n.func.value.id in compiled):
+                return True
+        return False
+    out = []
+
+    def visit(node, prefix):
+        for n in node.body:
+            if isinstance(n, ast.ClassDef):
+                visit(n, prefix + n.name + ".")
+            elif isinstance(n, ast.FunctionDef) and uses(n):
+                out.append(prefix + n.name)
+    visit(tree, module + ".")
+    return out
+
+
+def listed_test():
+    print("== every function that matches or loops in the modules that read outside text is run here, or says why not")
+    found = [name for module in MODULES for name in matchers(module)]
+    covered = lambda name: name in READERS or name in EXEMPT or (  # noqa: E731 - a class's methods run under its name
+        name.rsplit(".", 1)[0] in READERS and name.count(".") == 2)
+    missing = [n for n in found if not covered(n)]
+    check(not missing, "none is left out (%s)%s" % (", ".join(missing) or "none", (
+        "\n  Add each to READERS in tests/hostile_test.py with how to call it on a text, or to EXEMPT with why it never "
+        "reads text from outside.") if missing else ""))
+    known = set(found) | {"%s.%s" % (m, n) for m in MODULES for n in dir(__import__(m))}
+    gone = [n for n in list(READERS) + list(EXEMPT) if n not in known and ".".join(n.split(".")[:2]) not in known]
+    check(not gone, "and every one listed still exists (%s)" % (", ".join(gone) or "none"))
+    both = sorted(set(READERS) & set(EXEMPT))
+    check(not both, "none is both run and exempt (%s)" % (", ".join(both) or "none"))
+
+
+BENIGN = "## T3 Export orders\n- T1: pass, the list shows 3 orders\nAuthorization: Bearer abc\nRead cart.js and ran the tests.\n"
+
+
+def readers_test(texts):
+    print("== every reader ends on hostile text, within %.0f s a call" % LIMIT_S)
+    big = hostile(BIG)
+    texts = dict(texts, **{"%s, as long as a recording" % k: big[k] for k in BIG_TEXTS})
+    slow, broken, calls, started = [], [], 0, time.time()
+    for name, call in sorted(READERS.items()):
+        module = __import__(name.split(".")[0])
+        try:
+            call(module, BENIGN)
+        except (TypeError, AttributeError, KeyError, IndexError, NameError) as e:
+            # The call is written wrong, so hostile text would prove nothing.
+            broken.append("%s: %s: %s" % (name, type(e).__name__, e))
+            continue
+        except Exception:  # noqa: BLE001 - a reader may refuse a text (its own error): that is an answer
+            pass
+        for what, text in texts.items():
+            took, why = bounded(lambda: call(module, text))
+            calls += 1
+            if why:
+                slow.append("%s on %s" % (name, what))
+    for line in slow + broken:
+        print("  " + line[:300])
+    check(not broken, "each is called as it is meant to be (%d readers)" % len(READERS))
+    check(not slow, "%d calls over %d texts, none past the limit (%.0f s in all)" % (calls, len(texts), time.time() - started))
+
+
+def main():
+    texts = hostile()
+    try:
+        listed_test()
+        readers_test(texts)
+        patterns_test()
+    finally:
+        shutil.rmtree(str(TMP), ignore_errors=True)
+    print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED" % len(failures)))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

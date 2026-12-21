@@ -387,17 +387,78 @@ def read(path):
     return {"header": header, "events": events}
 
 
+# What a recording's output is made of, read in one pass: every character belongs to exactly one of these, so the pass
+# always moves forward. A sequence that moves the cursor or erases inside a line is applied (LINE_MOVES); any other
+# escape sequence or control character is left out.
+TOKEN = re.compile(r"(?P<osc>%s)|\x1b\[(?P<args>[0-9;?<>=!]*)(?P<mid>[ -/]*)(?P<final>[@-~])|(?P<esc>%s)"
+                   r"|(?P<text>[^\x00-\x1f\x7f]+)|(?P<ctl>[\x00-\x1f\x7f])" % (OSC.pattern, OTHER_ESC.pattern))
+LINE_MOVES = "CDGKPX@"
+
+
+class Line:
+    """One line of a terminal as it ends up: text written at the cursor over what was there, the cursor moved by a
+    backspace, a carriage return and the sequences in LINE_MOVES, never left of the first column."""
+
+    def __init__(self):
+        self.cells, self.col = [], 0
+
+    def put(self, text):
+        self.cells += " " * (self.col - len(self.cells))
+        self.cells[self.col:self.col + len(text)] = text
+        self.col += len(text)
+
+    def move(self, final, n):
+        """One of LINE_MOVES, with its count (None when the sequence gave none)."""
+        count = max(1, n or 1)
+        if final == "C":
+            self.col += count
+        elif final == "D":
+            self.col = max(0, self.col - count)
+        elif final == "G":
+            self.col = count - 1
+        elif final == "K":
+            if not n:
+                del self.cells[self.col:]
+            else:
+                upto = len(self.cells) if n == 2 else min(self.col + 1, len(self.cells))
+                self.cells[:upto] = " " * upto
+        elif final == "P":
+            del self.cells[self.col:self.col + count]
+        elif final == "X":
+            upto = min(self.col + count, len(self.cells))
+            self.cells[self.col:upto] = " " * (upto - self.col)
+        elif final == "@":
+            if self.col < len(self.cells):
+                self.cells[self.col:self.col] = " " * count
+
+    def text(self):
+        """The line as it shows: blanks at its end (what an erase left, or a cursor moved past) are not text."""
+        return "".join(self.cells).rstrip(" ")
+
+
 def plain(cast):
-    """What a recording printed, as plain text: colours and cursor moves left out, a line a carriage return rewrote
-    as it ended up."""
-    text = "".join(t for _, t in (cast or {}).get("events") or [])
-    text = OTHER_ESC.sub("", CSI.sub("", OSC.sub("", text))).replace("\r\n", "\n")
-    lines = []
-    for line in text.split("\n"):
-        while "\b" in line:
-            line = re.sub(r"[^\b]?\b", "", line, count=1)
-        lines.append(line.rsplit("\r", 1)[-1] if "\r" in line.rstrip("\r") else line.rstrip("\r"))
-    return "\n".join(lines).strip("\n")
+    """What a recording printed, as plain text: colours left out, and each line as the terminal left it (a backspace
+    and a carriage return move the cursor, what is typed next overwrites, an erase removes)."""
+    lines, line = [], Line()
+    for m in TOKEN.finditer("".join(t for _, t in (cast or {}).get("events") or [])):
+        kind = m.lastgroup
+        if kind == "text":
+            line.put(m.group())
+        elif kind == "ctl":
+            c = m.group()
+            if c == "\n":
+                lines.append(line.text())
+                line = Line()
+            elif c == "\r":
+                line.col = 0
+            elif c == "\b":
+                line.col = max(0, line.col - 1)
+            elif c == "\t":
+                line.put(c)
+        elif kind == "final" and m.group("final") in LINE_MOVES and not m.group("mid") \
+                and (m.group("args").isdigit() or not m.group("args")):
+            line.move(m.group("final"), int(m.group("args")) if m.group("args") else None)
+    return "\n".join(lines + [line.text()]).strip("\n")
 
 
 def facts(cast, src):
@@ -435,20 +496,42 @@ def base_of(rel):
     return rel[:-len(SUFFIX)] + BASE_SUFFIX if rel.endswith(SUFFIX) and not rel.endswith(BASE_SUFFIX) else None
 
 
+# What each recording says, by the file as it is now: {path: (size, time written, {header, text} or None)}. A
+# recording is written once and whole (write), so it is read and turned into text once for as long as it stays the
+# same, however often a card's status or page is built (flow home builds them in one process); the newest TOLD_KEPT.
+_TOLD = {}
+TOLD_KEPT = 400
+
+
+def told(path):
+    """What a recording file says, for reader(): {header, text: what it printed as plain text, credentials hidden},
+    or None for a file that is not a recording. Read once per file as it is (_TOLD)."""
+    try:
+        st = os.stat(str(path))
+    except OSError:
+        return None
+    key, stamp = str(path), (st.st_size, st.st_mtime_ns)
+    hit = _TOLD.get(key)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    cast = read(path)
+    value = {"header": cast["header"], "text": flowscenarios.hide_secrets(plain(cast))} if cast else None
+    _TOLD.pop(key, None)
+    while len(_TOLD) >= TOLD_KEPT:
+        _TOLD.pop(next(iter(_TOLD)))
+    _TOLD[key] = (stamp, value)
+    return value
+
+
 def reader(task_dir, holds=None):
     """rel path -> the exchange a recording says (or a request `flow http` saved, test-http/<name>.http: lib/flowhttp.py
     exchange), for lib/flowscenarios.py exchanges(): {kind: "cli", request (the
     command), response (what it printed), status (its exit code), cast: {src, exit, duration, cut, base: {...} | null}},
     or None when Flow does not read it (inside()) or `holds(rel)` says it is not this scenario's. The recording beside it
     from the base branch (base_of) is its `base`, when there is one."""
-    kept = {}
-
     def one(rel):
-        if rel not in kept:
-            path = inside(task_dir, rel)
-            cast = read(path) if path and (holds is None or holds(rel)) else None
-            kept[rel] = cast
-        return kept[rel]
+        path = inside(task_dir, rel)
+        return told(path) if path and (holds is None or holds(rel)) else None
 
     def exchange(rel):
         if isinstance(rel, str) and rel.endswith(".http"):
@@ -464,7 +547,7 @@ def reader(task_dir, holds=None):
         before = one(b) if b else None
         info["base"] = facts(before, b) if before else None
         out = {"kind": "cli", "request": flowscenarios.hide_secrets(command) if isinstance(command, str) else "",
-               "response": flowscenarios.hide_secrets(plain(cast)), "cast": info}
+               "response": cast["text"], "cast": info}
         if info["exit"] is not None:
             out["status"] = info["exit"]
         return out

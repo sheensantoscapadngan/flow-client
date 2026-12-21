@@ -144,6 +144,7 @@ def wait_turn_test():
         check(len(said) == 1 and said[0]["res"] == "app" and (said[0]["what"] or {}).get("code") == "running.review.test",
               "a waiter says once what it waits for: the app, behind the review's test pass")
         check(len(waiting) == 1 and waiting[0]["waits"]["res"] == "app", "the waiter is on the card's registry as waiting")
+        check(fr.waiting_now(), "and this process knows it waits its turn (its silence meanwhile is no stall)")
         time.sleep(0.3)
         check("at" not in got, "it does not start while the holder holds")
         freed = time.time()
@@ -152,6 +153,7 @@ def wait_turn_test():
         check("at" in got and got["at"] - freed < 0.5, "it starts within half a second of the holder ending (%.2fs)"
               % (got.get("at", 99) - freed))
         check(len(said) == 1, "it said it waits only once")
+        check(not fr.waiting_now(), "once it has its turn it no longer waits")
         got["claim"].release()
     finally:
         if a.poll() is None:

@@ -380,6 +380,21 @@ def command_failed(r, status, default):
 REASON_LINE = "flow-reason: "
 
 
+def end_group(proc, grace=5):
+    """Ends a command flow home started and everything it started (its process group), as Stop does: asked first, and
+    killed when it has not gone `grace` seconds later."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except OSError:
+            return
+        try:
+            proc.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def flow_error(r):
     """Why a flow command failed, for the app, which shows the first line: from its `flow: ` error on, when it printed
     one, so a line printed before it (a note) cannot stand in for the reason; else all it printed."""
@@ -477,6 +492,8 @@ class Api:
         self.env = dict(env or {})
         self._cache = {}
         self._flights = {}
+        # latest_flight's lanes: {lane: {lock, waiting: {key: flight}}}.
+        self._lanes = {}
         # The base fetches in flight, by card, and when each repository's base was last fetched (base_fetch_later).
         self._fetching = set()
         self._fetched = {}
@@ -677,6 +694,93 @@ class Api:
                 self._flights.pop(key, None)
             flight["done"].set()
         return flight["value"]
+
+    def latest_flight(self, lane, key, compute):
+        """compute() for `key`, one at a time per `lane`, and never queued twice: a call that comes while another of
+        the lane runs waits for it to end and then runs once, and every call for the same `key` that comes while
+        that one waits shares its run and its answer (or its error). So work asked for again and again while it
+        runs (the check after each reply of a card's chat) runs once more with the latest there is to read, never
+        once per ask, as a card's status is built again (lib/flowowner.py rebuild)."""
+        with self._lock:
+            turn = self._lanes.setdefault(lane, {"lock": threading.Lock(), "waiting": {}})
+            flight = turn["waiting"].get(key)
+            leader = flight is None
+            if leader:
+                flight = turn["waiting"][key] = {"done": threading.Event()}
+        if not leader:
+            flight["done"].wait()
+            if "error" in flight:
+                raise flight["error"]
+            return flight["value"]
+        try:
+            with turn["lock"]:
+                with self._lock:
+                    # From here it runs: one that asks now reads what this run may not, and runs after it.
+                    del turn["waiting"][key]
+                flight["value"] = compute()
+        except BaseException as e:
+            flight["error"] = e
+            raise
+        finally:
+            flight["done"].set()
+        return flight["value"]
+
+    def start_command(self, what, args, cwd, kind, name=None, log=None, env=None, capture=False):
+        """The one place flow home starts a flow command that runs in the background: detached, its output in a log
+        (the card's logs/app-<what>-<time>.log unless `log` names another file), its start and end in the card's
+        events (a `background` event each: {what, command, group (its kind), status: start|exit, pid, log, and at its end code,
+        seconds, error?}), and never left running silently: a kind with a deadline (lib/flowprogress.py LIMITS: a
+        short check nobody waits on) is ended once it passes it, and its end says so. Work a person started has no
+        deadline and is never ended for them: its own progress says when it shows no sign of work, with Stop
+        (lib/flowprogress.py judge). `name` is the card it runs for (none yet for a review being started).
+
+        Returns the process; with `capture`, waits for it and returns how it ended instead (a CompletedProcess: what
+        it printed, and its errors, which the log keeps too)."""
+        d = self.work / name if name else None
+        log = Path(log) if log else self.app_log(d, what)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        deadline = flowprogress.LIMITS[kind]["deadline_s"]
+        with open(str(log), "a") as out:
+            proc = subprocess.Popen(self.flow_cmd + list(args), cwd=str(cwd), env=dict(self.command_env(name), **(env or {})),
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if capture else out,
+                                    stderr=subprocess.PIPE if capture else subprocess.STDOUT, universal_newlines=True,
+                                    start_new_session=True)
+        began = time.time()
+        said = {"what": what, "command": " ".join(a for i, a in enumerate(args[:2]) if not i or a.startswith("--")),
+                "group": kind, "pid": proc.pid}
+
+        def record(status, **fields):
+            if d is not None and d.is_dir():
+                import flowdone
+                flowdone.emit(d, "background", status=status, **dict(said, **fields))
+
+        def finish():
+            error = None
+            try:
+                printed, errors = proc.communicate(timeout=deadline)
+            except subprocess.TimeoutExpired:
+                error = "ended after %d s with no answer, the longest it may take" % deadline
+                end_group(proc)
+                printed, errors = proc.communicate()
+            record("exit", code=proc.returncode, seconds=int(time.time() - began), **({"error": error} if error else {}))
+            if errors or error:
+                with open(str(log), "a") as f:
+                    f.write((errors or "") + ("\nflow home: %s\n" % error if error else ""))
+            if error:
+                print("flow home: %s (%s, pid %d) %s; see %s" % (what, name or "no card", proc.pid, error, log),
+                      file=sys.stderr, flush=True)
+            return subprocess.CompletedProcess(proc.args, proc.returncode, printed or "", (errors or "") + (
+                "\nflow: the check %s" % error if error else ""))
+
+        try:
+            shown = str(log.relative_to(d)) if d is not None else log.name
+        except ValueError:
+            shown = log.name
+        record("start", log=shown, **({"deadline_s": deadline} if deadline else {}))
+        if capture:
+            return finish()
+        threading.Thread(target=finish, daemon=True, name="flow-command-%s" % what).start()
+        return proc
 
     def cached(self, key, stamp, compute, max_age):
         """compute()'s value for `key`, kept `max_age` seconds while `stamp` stays the same, and built once for
@@ -1349,13 +1453,9 @@ class Api:
                 return False
         except (OSError, ValueError):
             return False
-        logs = self.work / ".app-logs"
-        logs.mkdir(parents=True, exist_ok=True)
-        with open(str(logs / ("done-%s-%s.log" % (name, time.strftime("%Y%m%d-%H%M%S")))), "w") as out:
-            proc = subprocess.Popen(self.flow_cmd + ["done", name, "--json"], cwd=str(self.work),
-                                    env=self.command_env(name), stdin=subprocess.DEVNULL, stdout=out,
-                                    stderr=subprocess.STDOUT, start_new_session=True)
-        threading.Thread(target=proc.wait, daemon=True).start()
+        # Its log outlives the card's folder, which it removes.
+        proc = self.start_command("done", ["done", name, "--json"], self.work, "upkeep", name, log=self.work / ".app-logs" / (
+            "done-%s-%s.log" % (name, time.strftime("%Y%m%d-%H%M%S"))))
         print("flow home: %s is merged or closed on GitHub; cleaning up after it (pid %d)" % (name, proc.pid),
               file=sys.stderr, flush=True)
         return True
@@ -1494,13 +1594,8 @@ class Api:
 
     def keep_record_later(self, name, wt):
         """Starts `flow record --save` detached in the task's worktree, which keeps the card's record in the store."""
-        logs = self.task_dir(name) / "logs"
-        logs.mkdir(exist_ok=True)
-        with open(str(logs / ("app-record-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "w") as out:
-            proc = subprocess.Popen(self.flow_cmd + ["record", "--save"], cwd=wt, env=self.command_env(name),
-                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                    start_new_session=True)
-        threading.Thread(target=proc.wait, daemon=True).start()
+        self.task_dir(name)
+        self.start_command("record", ["record", "--save"], wt, "upkeep", name)
 
     def ticket_lookup(self, name, force=False):
         """The task's ticket as its tracker has it now (the source's details()), cached in the task folder's
@@ -2320,15 +2415,8 @@ class Api:
         # its turn for those (said once, on the card's registry), and Open the PR now beside finishing says that
         # finishing opens the pull request itself (bin/flow cmd_pr_now). The owner saves an intent instead while its
         # resources are taken (lib/flowowner.py).
-        logs = d / "logs"
-        logs.mkdir(exist_ok=True)
-        log = logs / ("app-%s-%s.log" % (action, time.strftime("%Y%m%d-%H%M%S")))
-        with open(str(log), "w") as out:
-            proc = subprocess.Popen(self.flow_cmd + ACTIONS[action] + list(extra), cwd=wt,
-                                    env=dict(self.command_env(name), **(env or {})),
-                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                    start_new_session=True)
-        threading.Thread(target=proc.wait, daemon=True).start()
+        log = self.app_log(d, action)
+        proc = self.start_command(action, ACTIONS[action] + list(extra), wt, "work", name, log=log, env=env)
         with self._lock:
             now = time.time()
             for pid, (p, at) in list(self._procs.items()):
@@ -2934,14 +3022,8 @@ class Api:
                     known.update(gave_up)
                     pending = []
                 else:
-                    logs = d / "logs"
-                    logs.mkdir(exist_ok=True)
-                    with open(str(logs / ("app-meaning-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "w") as out:
-                        proc = subprocess.Popen(self.flow_cmd + ["record", "--meaning", "--json"], cwd=wt,
-                                                env=self.command_env(name), stdin=subprocess.DEVNULL, stdout=out,
-                                                stderr=subprocess.STDOUT, start_new_session=True)
+                    proc = self.start_command("meaning", ["record", "--meaning", "--json"], wt, "check", name)
                     flowmeaning.started(folder, proc.pid)
-                    threading.Thread(target=proc.wait, daemon=True).start()
         return {"meaning": known, "pending": pending}
 
     def mark_read(self, name, body):
@@ -3353,13 +3435,7 @@ class Api:
                     wt = self.worktree(d)
                 except ApiError:
                     continue
-                log = self.app_log(d, "address-prepare")
-                log.parent.mkdir(parents=True, exist_ok=True)
-                with open(str(log), "w") as f:
-                    procs[url] = subprocess.Popen(self.flow_cmd + ["address", "--prepare"], cwd=wt,
-                                                  env=self.command_env(name), stdin=subprocess.DEVNULL, stdout=f,
-                                                  stderr=subprocess.STDOUT, start_new_session=True)
-                threading.Thread(target=procs[url].wait, daemon=True).start()
+                procs[url] = self.start_command("address-prepare", ["address", "--prepare"], wt, "prepare", name)
                 seen[url] = keys
 
     def review_cards(self):
@@ -3585,12 +3661,8 @@ class Api:
                                                          if a in ("--light", "--no-test", "--force")]
 
         def launch(extra):
-            with open(str(log), "a") as out:
-                proc = subprocess.Popen(self.flow_cmd + args + extra, cwd=str(target), env=self.command_env(),
-                                        stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                        start_new_session=True)
-            threading.Thread(target=proc.wait, daemon=True).start()
-            return proc
+            # No card yet: the review makes it, and writes its own start there (bin/flow EVENT_COMMANDS).
+            return self.start_command("review", args + extra, target, "work", log=log)
         if related:
             def work():
                 paths = flowmulti.prepare_related(self, related, log)
@@ -4558,14 +4630,8 @@ class Api:
                            refusal="failed.no_browser")
         self.browser_start()
         wt = self.worktree(d)
-        logs = d / "logs"
-        logs.mkdir(exist_ok=True)
-        log = logs / ("app-replay-%s-%s.log" % (sid, time.strftime("%Y%m%d-%H%M%S")))
-        with open(str(log), "w") as out:
-            proc = subprocess.Popen(self.flow_cmd + ["replay", name, sid], cwd=wt, env=self.command_env(name),
-                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                    start_new_session=True)
-        threading.Thread(target=proc.wait, daemon=True).start()
+        proc = self.start_command("replay", ["replay", name, sid], wt, "work", name,
+                                  log=self.app_log(d, "replay-%s" % sid))
         return {"started": "replay", "scenario": sid, "pid": proc.pid}
 
     def replay_stop(self, name, body):
@@ -4742,17 +4808,28 @@ class Api:
         body = body or {}
         if not isinstance(body.get("session"), str) or not body["session"]:
             raise ApiError(400, "session names the conversation: plan, discuss, thread:<key> or chat:<id>")
-        path = self.message_file(json.dumps(body))
-        try:
-            r = self.flow(["record", "--draft", name, "--draft-body", path, "--json"], d, name, timeout=300)
-        finally:
-            os.unlink(path)
-        if r.returncode != 0:
-            raise ApiError(400, flow_error(r) or "flow record failed")
-        try:
-            return json.loads(r.stdout.strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            raise ApiError(500, "flow record printed no JSON: %s" % r.stdout[-300:])
+        # What waits, or the person's answer to one, is a read or a write of a moment (bin/flow record_draft); anything
+        # else may be a pass, which runs in the background of the card like every other (start_command).
+        quick = bool(body.get("pending") or body.get("answered"))
+
+        def check():
+            path = self.message_file(json.dumps(body))
+            args = ["record", "--draft", name, "--draft-body", path, "--json"]
+            try:
+                r = self.flow(args, d, name) if quick else self.start_command("draft", args, d, "check", name, capture=True)
+            finally:
+                os.unlink(path)
+            if r.returncode != 0:
+                raise ApiError(400, flow_error(r) or "flow record failed")
+            try:
+                return json.loads(r.stdout.strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                raise ApiError(500, "flow record printed no JSON: %s" % r.stdout[-300:])
+        if set(body) <= {"session"}:
+            # The check after a reply, which nobody asked for: one at a time on the card, and asked again while one
+            # runs it runs once more when that one ends, never once per reply or per comment saved.
+            return self.latest_flight(("draft", name), body["session"], check)
+        return check()
 
     def scenario_cases(self, name, body=None, case=None, op=None):
         """The cases a person adds to a card's tests (lib/flowscenarios.py), listed in status (test.added):
@@ -4956,13 +5033,7 @@ class Api:
             return out
         todo = [th for th in out["threads"] if not th.get("decision") and not th.get("proposal")]
         if todo and not out.get("preparing"):
-            log = self.app_log(d, "address-prepare")
-            log.parent.mkdir(parents=True, exist_ok=True)
-            with open(str(log), "w") as f:
-                proc = subprocess.Popen(self.flow_cmd + ["address", "--prepare", "--saved"], cwd=self.worktree(d),
-                                        env=self.command_env(name), stdin=subprocess.DEVNULL, stdout=f,
-                                        stderr=subprocess.STDOUT, start_new_session=True)
-            threading.Thread(target=proc.wait, daemon=True).start()
+            self.start_command("address-prepare", ["address", "--prepare", "--saved"], self.worktree(d), "prepare", name)
             out["preparing"] = True
         return out
 

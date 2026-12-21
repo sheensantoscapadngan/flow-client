@@ -2982,8 +2982,10 @@ def rec_test():
     e.commit("init")
     base = e.git("rev-parse", "HEAD")
     e.git("checkout", "-qb", "feature")
+    # The command also shows a prompt whose input was typed and corrected (a backspace in the recording).
     open(e.repo + "/cli/shop.py", "w").write('import sys\nprint("Exported 3 orders, total 42.00")\n'
-                                             'print("token=flow-test-not-a-real-token")\nsys.exit(4)\n')
+                                             'print("token=flow-test-not-a-real-token")\n'
+                                             'print("shop> lsit\\b\\b\\bist orders")\nsys.exit(4)\n')
     e.commit("change")
     open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
     e.flow("test", env={"FAKE_REC": "python3 cli/shop.py", "FAKE_REC_BASE": "1"})
@@ -3008,6 +3010,12 @@ def rec_test():
           and ex[0]["cast"]["base"]["src"] == "test-casts/T2-run.base.cast"
           and "typed by hand" not in json.dumps(ex) and "REENACTMENT" not in json.dumps(ex),
           "the exchange is what the recording says, never the typed text, and one outside the card is left out (%r)" % ex)
+    started = time.time()
+    drafted = e.flow("record", "--draft", "review-feature", "--session", "discuss", "--json")
+    check("\\b" in after and "shop> list orders" in ex[0]["response"] and "\b" not in ex[0]["response"]
+          and drafted.strip().startswith("{") and time.time() - started < FLOW_TIMEOUT_S / 2,
+          "a recording with a backspace reads as the terminal left it, and the card's status and its draft check end "
+          "promptly (%r, %.1f s)" % (drafted[:200], time.time() - started))
     page = json.loads(e.flow("record", "--page", "--json"))
     obs = (page or {}).get("observations") or {}
     c1, c2 = obs.get("T2/c1") or {}, obs.get("T2/c2") or {}

@@ -4578,6 +4578,11 @@ page does not say how or when.
   tense is made up), with the panel's one Stop; the line above stops repeating the time. An older engine, which says
   nothing of its agents, shows what it showed before ("No output for 6 min, still running"; opened, "Last output 20 s
   ago", never the output itself) and no live line.
+  A step is also stalled once its command has worked alone with nothing to show for that long (0.5.6): no agent or
+  process works for it, it waits for no turn, and it has printed nothing and moved no step or count. What the card's
+  other commands write meanwhile (a chat's reply, the check after it) no longer counts as its sign of work, so a
+  command that finished its work and never exited is said, with Stop, instead of "longer than usual" for as long as
+  the person keeps chatting (engine.md "Text from outside, and commands that never end").
 - **Far past its usual time is said, never acted on** (2026-12-19, after reviewers ran for hours with the card saying
   only "longer than usual"). The engine calls a step `late` once it has run 3 times its estimate and at least 15
   minutes past it (lib/flowprogress.py `judge`, `LATE_FACTOR`, `LATE_MIN_S`; a round's estimate inside a round), with

@@ -28,6 +28,9 @@ KINDS = ("read", "edit", "run", "search", "web", "browser", "say", "helper", "pl
 SAY_MAX = 100
 # How much of an agent's own text is looked at for its first sentence.
 SAY_READ = 4000
+# How much of a tool call's command, path or other text is read to say what it does: what a command runs and the file
+# it names are at its start, and a command that writes a file inline (a heredoc) can be as long as the file.
+ARG_READ = 20000
 
 # ------------------------------------------------------------------------------------------------ the plain-words gate
 
@@ -83,7 +86,8 @@ def _path(m):
 
 def plain(text):
     """Text with every file path cut to its base name and every URL to its host, whitespace collapsed."""
-    text = URL.sub(lambda m: m.group(1) or "a web page", str(text or ""))
+    # An action's words are a line: what is read of a text is bounded, as the words made of it are (first_sentence).
+    text = URL.sub(lambda m: m.group(1) or "a web page", str(text or "")[:SAY_READ])
     text = SLASHED.sub(_path, text)
     return " ".join(text.split())
 
@@ -121,7 +125,7 @@ ID_BARE = re.compile(r"\s*\b(?:(?:base|commit|revision|sha)\s+)?%s\b" % _KEY)
 def unnamed(text):
     """Text without the engine's ids and commit hashes, the sentence mended: "Checked orders.js at base 7fbe269."
     reads "Checked orders.js.", "(from commit a6fc261)" and "(BUG-1, T2)" go, "F2: the total" reads "the total"."""
-    s = ID_BRACKET.sub("", str(text or ""))
+    s = ID_BRACKET.sub("", " ".join(str(text or "")[:SAY_READ].split()))
     s = ID_LABEL.sub("", s)
     s = ID_AFTER.sub("", s)
     s = ID_BARE.sub(" ", s)
@@ -216,10 +220,11 @@ def file_words(path, task=None, roots=None):
     With no roots known (a run outside a card), a file is named unless it is in a hidden folder (a tool's settings,
     ~/.config): a guess, kept only where it is safe."""
     # A worktree inside the task folder (a chat reading a branch) is the code, not Flow's notes.
+    path = str(path or "")[:ARG_READ]
     own = own_file(path, None if roots and in_roots(path, roots) else task)
     if own:
         return own, True
-    path = str(path or "").strip().strip("'\"`")
+    path = path.strip().strip("'\"`")
     full = os.path.abspath(os.path.expanduser(path)) if path.startswith(("/", "~")) else None
     if roots is None or not in_roots(path, roots):
         if full and any(f.startswith(TEMP) for f in _forms(full)):
@@ -248,7 +253,7 @@ def own_words(text):
         if IDLIKE.search(os.path.splitext(m.group(1))[0]):
             return "a file"
         return m.group(0)
-    text = NAMED_FILE.sub(named, str(text or ""))
+    text = NAMED_FILE.sub(named, str(text or "")[:SAY_READ])
 
     def skill(m):
         # A skill's name ("confirm-findings", "maintainability"); "Read skill, plan" is no name, and stays.
@@ -327,7 +332,7 @@ BUILDERS = {"tsc", "webpack", "esbuild", "rollup", "parcel", "vite", "next", "sw
 
 def unwrap(command):
     """The command a shell wrapper runs (`/bin/zsh -lc 'npm test'` is `npm test`), as one string."""
-    command = str(command or "").strip()
+    command = str(command or "")[:ARG_READ].strip()
     for _ in range(3):
         try:
             words = shlex.split(command)
@@ -343,7 +348,7 @@ def unwrap(command):
 def segments(command):
     """Each simple command in a shell line, as its words without leading variable assignments or sudo."""
     out = []
-    for part in re.split(r"&&|\|\||;|\||\n", command):
+    for part in re.split(r"&&|\|\||;|\||\n", command[:ARG_READ]):
         try:
             words = shlex.split(part, comments=True)
         except ValueError:
@@ -592,7 +597,7 @@ def tool_action(name, inp, task=None, roots=None):
     """(kind, text) for one tool call. `task`: the task folder, whose files are Flow's own; `roots`: the card's
     worktrees, the only folders whose files are named (file_words)."""
     name = str(name or "")
-    inp = inp if isinstance(inp, dict) else {}
+    inp = {k: v[:ARG_READ] if isinstance(v, str) else v for k, v in inp.items()} if isinstance(inp, dict) else {}
     path = inp.get("file_path") or inp.get("notebook_path") or inp.get("path")
     if name == "Read":
         return "read", reading(path, task, roots)

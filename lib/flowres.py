@@ -92,6 +92,7 @@ _seq = itertools.count(1)
 _mine = {}          # claim id -> Claim held by this process
 _work = {}          # card folder -> this process's own entry on that card (work)
 _mine_lock = threading.RLock()
+_claims = set()     # every Claim of this process not yet released, holding or waiting (waiting_now)
 
 
 class Cancelled(Exception):
@@ -552,6 +553,8 @@ class Claim:
                       "intent": intent if intent is not None else os.environ.get("FLOW_INTENT") or None,
                       "label": label, "command": command, "reserve": bool(reserve),
                       "progress": {"file": "progress/p%d.json" % self.pid}, "lock": str(self.lock_path)}
+        with _mine_lock:
+            _claims.add(self)
         if not reserve and self.entry["intent"] and self.entry["intent"] == os.environ.get("FLOW_INTENT"):
             # Work carried out for an intent keeps the intent's place in line: when it was asked, and by whom.
             try:
@@ -714,6 +717,7 @@ class Claim:
 
     def release(self):
         with _mine_lock:
+            _claims.discard(self)
             _mine.pop(self.id, None)
             if _work.get(str(self.card)) is self:
                 _work.pop(str(self.card), None)
@@ -725,6 +729,13 @@ class Claim:
             except OSError:
                 pass
             self.fd = None
+
+
+def waiting_now():
+    """Whether this process waits its turn for something now (a claim of its own that says what it waits for, `waits`):
+    the card says so from that entry, so its silence meanwhile is no sign that it is stuck."""
+    with _mine_lock:
+        return any(c.entry.get("waits") and not c.entry.get("reserve") for c in _claims)
 
 
 def _pgid(pid):

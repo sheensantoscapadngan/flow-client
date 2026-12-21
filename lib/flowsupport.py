@@ -555,6 +555,21 @@ def run_lines(label, d, cutoff, scrub):
                     row["error"] = scrub(e["error"].strip().splitlines()[0][:LINE_MAX])
                 if e.get("signin_expired") in ("claude", "codex", "gemini"):
                     row["signin_expired"] = e["signin_expired"]
+        elif kind == "background" and word(e.get("what")):
+            # A command flow home started in the background (lib/flowapi.py start_command), by its process.
+            key = ("background", e.get("pid"))
+            if e.get("status") == "start":
+                row = {"type": "background", "card": label, "command": e["what"], "group": word(e.get("group")),
+                       "start": at, "end": None, "seconds": None, "code": None}
+                open_runs[key] = row
+                out.append(row)
+            elif e.get("status") == "exit" and key in open_runs:
+                row = open_runs.pop(key)
+                row["end"] = at
+                row["seconds"] = e.get("seconds") if isinstance(e.get("seconds"), int) else None
+                row["code"] = e.get("code") if isinstance(e.get("code"), int) else None
+                if isinstance(e.get("error"), str) and e["error"]:
+                    row["error"] = scrub(e["error"].strip().splitlines()[0][:LINE_MAX])
         elif kind == "stage" and stage_name(e.get("stage")):
             row = {"type": "stage", "card": label, "at": at, "stage": stage_name(e["stage"]),
                    "status": word(e.get("status")), "was": word(e.get("was"))}
