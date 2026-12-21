@@ -75,7 +75,7 @@ export function useWalkthrough(task: string, kind: 'build' | 'review', s: TaskSt
   const has = hasWalkthrough(s)
   const wantPlan = kind === 'build' && Boolean(s.plan?.exists) && !hasCriteria(s)
   const st = useResource(walkthrough, task, {
-    every: null, arg: { walkthrough: has !== false, plan: wantPlan }, version: `${readKey(s)}\n${has}\n${wantPlan}`, on: enabled
+    every: null, arg: { walkthrough: has !== false, written: has === true, plan: wantPlan }, version: `${readKey(s)}\n${has}\n${wantPlan}`, on: enabled
   })
   const read = st.value ?? null
   const error = st.error ? couldnt('read the walkthrough', st.error) : null

@@ -1,9 +1,10 @@
 // Reads what the Behaviour view needs from a task folder, through the data source (the service or the fixtures):
 // flow's walkthrough data, and plan.md when status does not carry the plan's criteria yet. The renderer maps it
 // (src/shared/behaviour.ts); this file only fetches.
-import { plain, toWalkthrough, type BehaviourRead, type CommentAbout, type CommentDraft, type FileAt } from '../shared/behaviour'
+import { plain, toWalkthrough, type BehaviourRead, type BehaviourWant, type CommentAbout, type CommentDraft, type FileAt } from '../shared/behaviour'
 import type { OwnFinding } from '../shared/types'
 import type { DataSource } from './datasource'
+import { apiError } from '../shared/errors'
 import { drop } from './http'
 import { staleDemo } from './fixtures-autodoc'
 import { stoppedDemo } from './fixtures-docstopped'
@@ -15,28 +16,26 @@ declare global {
   var __flowDocRuns: { name: string; force: boolean }[] | undefined
 }
 
+/** A page file of the card as text; null when the card has no such file. A read that fails any other way throws:
+ * the card says so instead of showing nothing. */
 async function text(ds: DataSource, name: string, path: string): Promise<string | null> {
-  try {
-    const r = await ds.file(name, path, null)
-    if (r.ok) return await r.text()
-    drop(r)
-    return null
-  } catch {
-    return null
-  }
+  const r = await ds.file(name, path, null)
+  if (r.ok) return await r.text()
+  if (r.status !== 404) throw new Error(apiError(r.status, await r.text()))
+  drop(r)
+  return null
 }
 
-export async function readBehaviour(ds: DataSource, name: string, want: { walkthrough?: boolean; plan?: boolean }): Promise<BehaviourRead> {
+/** Flow's status says the walkthrough is written and the read brought none back: said, never shown as not written. */
+export const WALKTHROUGH_GONE = 'Flow wrote it, but it did not come back when the card asked for it'
+
+/** The walkthrough comes from its own route (ds.walkthrough), never the files route, which serves pages only
+ * (shared/taskfiles.ts). A failed read rejects, and the view shows why. */
+export async function readBehaviour(ds: DataSource, name: string, want: BehaviourWant): Promise<BehaviourRead> {
   const out: BehaviourRead = { walkthrough: null, plan: null }
   if (want.walkthrough) {
-    const json = await text(ds, name, 'walkthrough.json')
-    if (json) {
-      try {
-        out.walkthrough = stoppedDemo(name, JSON.parse(json), Boolean(standIn.docs.get(name)?.done))
-      } catch {
-        // A half-written file: no walkthrough until the next read.
-      }
-    }
+    out.walkthrough = stoppedDemo(name, await ds.walkthrough(name), Boolean(standIn.docs.get(name)?.done))
+    if (want.written && out.walkthrough == null) throw new Error(WALKTHROUGH_GONE)
   }
   if (want.plan) out.plan = await text(ds, name, 'plan.md')
   return out

@@ -1,7 +1,7 @@
 // What the card's views ask Flow for, each one store per card (shared/resource.ts), shared by every view that shows it
 // and kept across tab switches and a card opened again (design.md "Never blank"). Keys are the card keys the renderer
 // already uses (another machine's cards carry their machine), so nothing crosses cards or machines.
-import type { BehaviourRead } from '../../shared/behaviour'
+import type { BehaviourRead, BehaviourWant } from '../../shared/behaviour'
 import type { AddressView } from '../../shared/address'
 import type { AppState } from '../../shared/browser'
 import { createResource, type Resource } from '../../shared/resource'
@@ -19,7 +19,7 @@ export const taskStatus = createResource<TaskStatus>({ load: (name) => flow().ta
   confirmed: (s) => (Array.isArray(s.applied) ? s.applied : []), revOf: (s) => (typeof s.rev === 'number' ? s.rev : undefined) })
 
 /** A card's walkthrough and plan files, read again when what makes them worth reading moves (the `version`). */
-export const walkthrough = createResource<BehaviourRead, { walkthrough: boolean; plan: boolean }>({
+export const walkthrough = createResource<BehaviourRead, BehaviourWant>({
   load: (task, want) => flow().behaviour(task, want),
   max: 20
 })

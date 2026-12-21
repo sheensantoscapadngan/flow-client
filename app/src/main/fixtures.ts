@@ -11,6 +11,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join, normalize } from 'node:path'
 import { summarize } from '../shared/logic'
+import { servedTaskFile } from '../shared/taskfiles'
 import type {
   ActionName,
   ActionOptions,
@@ -1932,21 +1933,36 @@ export class FixtureSource implements DataSource {
     return new Response(readFileSync(target), { headers: { 'Content-Type': type } })
   }
 
-  async file(name: string, path: string) {
-    // Uploaded attachments live in memory, at the path the engine keeps them under.
-    const upload = path.startsWith('attachments/') ? this.files.get(path.slice('attachments/'.length)) : undefined
-    if (upload) return new Response(upload.bytes as Uint8Array<ArrayBuffer>, { headers: { 'Content-Type': upload.type || 'application/octet-stream' } })
-    // A demo card's own Behaviour files (fixtures/behaviour/<card>/, scripts/make-behaviour-fixtures.py) come first.
+  /** Where a demo card keeps `path`, or null when it has no such file: its own Behaviour files
+   * (fixtures/behaviour/<card>/, scripts/make-behaviour-fixtures.py) come first, then the files every card of its
+   * kind shares. */
+  private taskPath(name: string, path: string): string | null {
     const own = join(this.dir, 'behaviour', name)
     const mine = normalize(join(own, path))
     const root = mine.startsWith(own + '/') && existsSync(mine) ? own : join(this.dir, this.cards.get(name)?.kind === 'review' ? 'review/task' : 'task')
     const target = normalize(join(root, path))
-    if (!target.startsWith(root + '/') || !existsSync(target)) return new Response('Not found', { status: 404 })
+    return target.startsWith(root + '/') && existsSync(target) ? target : null
+  }
+
+  /** As the engine's files route: only what a card's pages read (shared/taskfiles.ts), so nothing works here that a
+   * real Flow refuses. */
+  async file(name: string, path: string) {
+    if (!servedTaskFile(path)) return new Response('Not found', { status: 404 })
+    // Uploaded attachments live in memory, at the path the engine keeps them under.
+    const upload = path.startsWith('attachments/') ? this.files.get(path.slice('attachments/'.length)) : undefined
+    if (upload) return new Response(upload.bytes as Uint8Array<ArrayBuffer>, { headers: { 'Content-Type': upload.type || 'application/octet-stream' } })
+    const target = this.taskPath(name, path)
+    if (!target) return new Response('Not found', { status: 404 })
     const type = target.endsWith('.png') ? 'image/png' : target.endsWith('.webm') ? 'video/webm'
-      : target.endsWith('.mp4') ? 'video/mp4' : target.endsWith('.md') || target.endsWith('.cast') ? 'text/plain; charset=utf-8' : target.endsWith('.html') ? 'text/html; charset=utf-8'
-      : target.endsWith('.json') ? 'application/json' : 'application/octet-stream'
-    if (path === 'walkthrough.json') return new Response(this.multi.walkthrough(name, readFileSync(target, 'utf8')), { headers: { 'Content-Type': type } })
+      : target.endsWith('.mp4') ? 'video/mp4' : target.endsWith('.md') || target.endsWith('.cast') || target.endsWith('.log') ? 'text/plain; charset=utf-8'
+      : target.endsWith('.html') ? 'text/html; charset=utf-8' : 'application/octet-stream'
     return new Response(readFileSync(target), { headers: { 'Content-Type': type } })
+  }
+
+  /** As GET /api/tasks/<card>/walkthrough: the demo card's walkthrough.json, null when it has none. */
+  async walkthrough(name: string): Promise<unknown> {
+    const target = this.taskPath(name, 'walkthrough.json')
+    return target ? JSON.parse(this.multi.walkthrough(name, readFileSync(target, 'utf8'))) : null
   }
 
   /** A file in a demo chat's own folder: fixtures/chat-files/<card>/<chat>/ or fixtures/chat-files/<repo chat id>/. */

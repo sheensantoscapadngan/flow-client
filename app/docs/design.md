@@ -264,7 +264,8 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
 | `GET /api/tasks/<t>/sessions/<kind>` | the transcript |
 | `POST /api/tasks/<t>/threads/<key>/turn`, `.../decide` | finding threads |
 | `POST /api/tasks/<t>/actions/<approve\|run\|test\|finish\|stop>` | starts the command detached (log to `logs/`), returns at once; progress arrives as events. `stop` sends SIGINT to the lock holder, which flow already handles |
-| `GET /api/tasks/<t>/files/<path>` | task files (pages, shots, videos, Markdown), as `/tasks/` serves today |
+| `GET /api/tasks/<t>/files/<path>` | task files (pages, shots, videos, Markdown), as `/tasks/` serves today; only what a card's pages read (below) |
+| `GET /api/tasks/<t>/walkthrough` | the walkthrough's data (`walkthrough.json`), which the files route does not serve |
 | `GET /api/tasks/<t>/diff` | the code, only when asked ("code behind a click") |
 | `GET/POST /api/browser` | the agent browser for the live pane (below) |
 
@@ -283,6 +284,18 @@ are one card for the change: the newest of them, the others its helpers. A reque
 its card (`Api.card_name`, at the route), so nothing is read from or started on a helper folder as if it were a card;
 a command the app starts for a round that is itself the card finds it by name (bin/flow `Task`, FLOW_APP_TASK).
 Tests: tests/cards_test.py, tests/run.py `round_card_test`, `show_stop_test`.
+
+**What the files route serves (0.5.6).** Only what a card's pages read: `.html`, `.md`, images, videos and terminal
+recordings anywhere in the card's folder, and a turn's log straight from `logs/`; never the card's state or data
+files, and nothing under `base-checkout/` (lib/flowhome.py `task_file`). The app holds the same rule
+(`shared/taskfiles.ts`), and the demo data serves by it (`FixtureSource.file`), so a read that works on the demo
+works on a real Flow. Anything else has its own route: the walkthrough is read through
+`GET /api/tasks/<t>/walkthrough` (`DataSource.walkthrough`), and a read that fails is said on the card ("Couldn't read
+the walkthrough: ..."), in the How it's built tab, which shows whenever the status says a walkthrough is written. An
+image attached under a name with no image suffix is kept under its type's, so the route can serve it
+(lib/flowattach.py `store`). Tests: tests/unit/taskfiles.test.ts (the app's rule against the engine's, and every demo
+file), tests/unit/engine-reads.test.ts (the app's reads through its service client against a real engine,
+tests/helpers/real-engine.ts), tests/e2e/how-built-review.spec.mts.
 
 ## 4. Preview and the live browser
 

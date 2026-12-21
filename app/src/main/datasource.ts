@@ -208,8 +208,12 @@ export interface DataSource {
   /** A review card's "Add a related PR" (design.md section 20): another repository's PR checked out and linked to the
    * review, streaming its progress; absent where the engine cannot. */
   relatedPr?(name: string, pr: string, onLine: (l: StreamLine) => void): Promise<void>
-  /** A task file (screenshot, video, report) as an HTTP response, for the flow-file:// protocol. */
+  /** A task file (screenshot, video, report) as an HTTP response, for the flow-file:// protocol: only what a card's
+   * pages read (shared/taskfiles.ts); anything else is 404, on the demo data as on a real Flow. */
   file(name: string, path: string, range: string | null): Promise<Response>
+  /** The card's walkthrough as Flow wrote it (GET /api/tasks/<card>/walkthrough's `data`); null when it has none.
+   * Throws when it could not be read. */
+  walkthrough(name: string): Promise<unknown>
   /** A file in a chat's own folder (design.md section 37), as an HTTP response: `chat` is the card's chat (`main`,
    * `c1`...) with `name` its card, or `repo` with `name` a repository chat's id. Absent where the engine cannot. */
   chatFile?(name: string, chat: string, path: string, range: string | null): Promise<Response>

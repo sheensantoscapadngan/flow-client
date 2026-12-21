@@ -10,7 +10,7 @@ import type { CardChat, ChatBranches, ChatBrief, ChatRepoRequest, RepoChat } fro
 import type { Connection, TicketLookup } from '../shared/tickets'
 import type { Branches, MyTickets, RepoSearch } from '../shared/repos'
 import { contextBridge, ipcRenderer } from 'electron'
-import type { BehaviourRead, CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
+import type { BehaviourRead, BehaviourWant, CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
 import type { PatchEntry } from '../shared/diff'
 import type { RepliesPosted, RoundReply } from '../shared/rounds'
 import type { CommentsPosted } from '../shared/review'
@@ -233,7 +233,7 @@ const api = {
     streamed((id) => ipcRenderer.invoke('related-pr', id, name, pr), onLine),
   diff: (name: string, since?: string | null): Promise<PatchEntry[]> => ipcRenderer.invoke('diff', name, since ?? null),
   /** The Behaviour view's walkthrough data (walkthrough.json, or the page's embedded data) and plan.md when asked. */
-  behaviour: (name: string, want: { walkthrough?: boolean; plan?: boolean }): Promise<BehaviourRead> => ipcRenderer.invoke('behaviour', name, want),
+  behaviour: (name: string, want: BehaviourWant): Promise<BehaviourRead> => ipcRenderer.invoke('behaviour', name, want),
   /** Writes the walkthrough again for the code as it is now (Behaviour's Update); progress comes through events. */
   behaviourDoc: (name: string, force = false): Promise<void> => ipcRenderer.invoke('behaviour-doc', name, force),
   /** A review comment draft on a walkthrough item or quote, anchored to the line it is about. */

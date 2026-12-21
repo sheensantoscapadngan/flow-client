@@ -1074,6 +1074,15 @@ export class ServiceSource implements DataSource {
       { headers: range ? { Range: range } : {} })
   }
 
+  async walkthrough(name: string): Promise<unknown> {
+    const r = await this.request(`${this.t(name)}/walkthrough`)
+    if (r.ok) return ((await r.json()) as { data?: unknown }).data ?? null
+    const body = await r.text()
+    // No walkthrough written yet is an answer; anything else (the card is gone, Flow failed) is said.
+    if (r.status === 404 && /"no_walkthrough"/.test(body)) return null
+    throw new Error(apiError(r.status, body))
+  }
+
   chatFile(name: string, chat: string, path: string, range: string | null) {
     const where = chat === 'repo' ? `/api/chats/${encodeURIComponent(name)}` : `${this.chatPath(name, chat)}`
     return this.request(`${where}/files/${path.split('/').map(encodeURIComponent).join('/')}`, { headers: range ? { Range: range } : {} })

@@ -200,6 +200,14 @@ function readWalkthrough(raw: unknown): Walkthrough | null {
   }
 }
 
+/** What a view asks the main process to read (src/main/behaviour.ts): the walkthrough, with `written` when the card's
+ * status says Flow wrote one (a read that then brings none back is a failure, said on the card), and plan.md. */
+export interface BehaviourWant {
+  walkthrough?: boolean
+  written?: boolean
+  plan?: boolean
+}
+
 /** What the main process reads from a task folder for the Behaviour view (src/main/behaviour.ts). */
 export interface BehaviourRead {
   /** DocBuilder's `data`, as written; null when the task has no walkthrough. */
