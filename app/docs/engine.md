@@ -264,6 +264,57 @@ passed to `flowapi.Api` as `engine`), not as one `flow status --json` per read. 
   `bin/flow Refusal(code, message)` through its `flow-reason:` line), except where the app still reads an older word
   there (replay's `no_browser`, `not_replayable`): an intent that fails on it records the code either way.
 
+## Text from outside, and commands that never end (0.5.6)
+
+A recording, an agent's output, a log, what `gh` prints and a terminal's bytes are whatever they are. Three layers
+keep any of it from hanging Flow, each with a test that fails when the layer is broken:
+
+1. **Two shapes of code are refused** (`tests/patterns_test.py`, which reads the syntax tree of `bin/flow` and
+   `lib/*.py`): a backspace written as a word boundary (in a pattern `\b` is a backspace only inside `[...]`; a
+   pattern with both, or a word boundary in a function that also handles a real `"\x08"`, needs an entry in the test's
+   `REVIEWED` with the reason), and a `while` whose body only substitutes (`re.sub`, `.replace`), which ends only when
+   the substitution stops matching. Write one `re.sub` with no count, one pass over the characters
+   (`lib/flowcast.py` `plain`), or a bounded `for`.
+2. **Every reader ends on hostile text** (`tests/hostile_test.py`): each function in its `READERS` list is called
+   with control characters, backspaces, carriage returns, escape sequences whole and cut short, long lines, markers
+   never closed and nothing at all, at 20,000 characters and at a recording's full length, under a hard limit of 3 s
+   a call; and every pattern written out in a `re.` call in the engine is searched and substituted over the same
+   texts at 2,000 characters. A function in one of the test's `MODULES` that uses a pattern or a `while` must be in
+   `READERS` or in `EXEMPT` with why it reads no outside text, or the test fails. Not covered: `bin/flow`'s own
+   functions (only their patterns), patterns built at run time, and a pattern that is merely quadratic on a long
+   run, which is bounded by what its reader hands it (`lib/flowactivity.py` `SAY_READ`, `ARG_READ`).
+3. **A command that spins anyway is bounded and seen.** `flow home` starts every background command in one place,
+   `flowapi.Api.start_command(what, args, cwd, kind, name)`: a log (`logs/app-<what>-<time>.log`), a `background`
+   event at its start and at its end in the card's `events.jsonl` (`{what, command, group, status: start|exit, pid,
+   log, deadline_s?}`, then `code`, `seconds`, `error?`), and its kind's limits from one table,
+   `flowprogress.LIMITS`:
+
+   | kind | what | deadline | limit on silence |
+   | --- | --- | --- | --- |
+   | `check` | a cheap pass nobody waits on: the check after a reply, a rewritten row's meaning | 300 s, then ended (asked, then killed) and its end says so | none |
+   | `prepare` | work done ahead of the person: a draft answer for each thread of their PR | 1800 s, then ended the same way | none |
+   | `upkeep` | the record kept, a merged card cleaned up | 1800 s, then ended the same way | none |
+   | `work` | what a person started: a build, a review, a test pass, a replay | none: never ended for them | 300 s, then the card says so, with Stop |
+
+   The check after a reply runs one at a time on a card (`Api.latest_flight`): asked again while one runs, it runs
+   once more when that one ends, each conversation's once, and everyone who asked meanwhile gets that answer.
+   A turn the person waits on (`stream`, `turn_stream`) is streamed to them and is not a background command.
+
+   **Stalled.** `flowprogress.judge` calls a running step stalled after `LIMITS["work"]["quiet_s"]` in two cases.
+   As before: nothing written in the card's logs or pending folder and no agent action for that long, with no tool
+   call open. New: the command has worked alone with nothing to show for that long (`alone_since` in
+   progress.json). The logs folder is every command's (a chat's turn and a check after a reply write there), so its
+   newest file says nothing about a command that nothing works for. The Ticker asks the command each tick whether
+   anything works for it (`helped`: an agent or live turn it waits on, a turn it waits for on the card
+   (`flowres.waiting_now`), or any process it started (`flowpid.children`)); when nothing does, only what the
+   command shows itself counts: what it printed, its pending files, and its step, count and detail. Not covered: a
+   command waiting on a process of its own that hangs (a `git` or `gh` call with no timeout) still counts as helped,
+   and is stalled only by the first rule.
+
+   **A status read renders a recording once.** `flowcast.reader` keeps what each recording says by its file's size
+   and time (`told`), so `flow home` reads and renders a recording once while it stays the same; a `flow status` in a
+   terminal renders each once per run, in one pass that is linear in its length (at most `READ_MAX`).
+
 ## What is fragile for an app (to fix in the engine)
 
 These are the places where today's behavior is printed text or Markdown scraping, which an app cannot

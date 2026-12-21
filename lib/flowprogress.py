@@ -16,7 +16,8 @@ For a task, the running command keeps `progress.json` in the task folder current
 doing (its stages in state.json, the agents it started and the files they wrote) every few seconds and at once on
 every stage change, and appends a progress event whenever the step or a count changes. `last_output` is the last time
 the command's agents wrote anything (its logs), kept in progress.json only. judge() turns that file into what status
-shows: still running, stalled (nothing written for STALL_S while the process lives), or stopped (the process is gone).
+shows: still running, stalled (nothing written for STALL_S while the process lives, or the command at work alone with
+nothing to show for that long: `alone_since`, Ticker.look_alone), or stopped (the process is gone).
 Drafting a review's comments (`flow comments --draft-only`) runs beside the card's other commands, a test pass among
 them, so it keeps its own file, DRAFTING_FILE; status reads both (current()).
 
@@ -35,6 +36,7 @@ import calendar
 import json
 import os
 import re
+import stat
 import statistics
 import threading
 import time
@@ -54,6 +56,21 @@ FILE = "progress.json"
 # The progress of drafting a review's comments, which runs beside whatever else runs on the card.
 DRAFTING_FILE = "progress-drafting.json"
 STALL_S = 300
+# How long each kind of command flow home starts may go on, in one place (lib/flowapi.py start_command):
+#   deadline_s  the longest it may run; past it flow home ends it and its end says so. Only for what nobody waits on
+#               or watches: a check after a reply, a record kept in the background.
+#   quiet_s     how long it may show no sign of work (nothing its agents wrote, no step or count moved) before the
+#               card says so and offers Stop (judge). Work a person started is never ended for them.
+LIMITS = {
+    # A cheap pass that reads and proposes: what a conversation settled, what a rewritten row means.
+    "check": {"deadline_s": 300, "quiet_s": None},
+    # Work done ahead of the person, an agent's pass per item: a draft answer for each thread of their PR.
+    "prepare": {"deadline_s": 1800, "quiet_s": None},
+    # Keeping what is already decided: the card's record saved, a merged card cleaned up.
+    "upkeep": {"deadline_s": 1800, "quiet_s": None},
+    # What a person started and follows on the card: a build, a review, a test pass, a replay.
+    "work": {"deadline_s": None, "quiet_s": STALL_S},
+}
 # A step (or a running review) is late, far past its usual time, at LATE_FACTOR times its estimate and at least LATE_MIN_S
 # past it: a 2-minute step at 6 minutes is only longer than usual.
 LATE_FACTOR = 3
@@ -164,6 +181,10 @@ class Progress:
         self.began = self.clock()
         self.step_began = self.began
         self.last_output = self.began
+        # When the step, a count or what is inside the step last moved, and since when the command has worked alone
+        # with nothing to show for it (alone()), or None while something works for it.
+        self.moved = self.began
+        self.alone_since = None
         self.tail = []
         self.took = []  # each finished step's length, in seconds
         self.state = "running"
@@ -199,6 +220,7 @@ class Progress:
                 "rework": self.rework}
 
     def _changed(self):
+        self.moved = self.clock()
         ev = self.event()
         if self.emit:
             try:
@@ -211,7 +233,8 @@ class Progress:
         paths = [Path(p) for p in [self.path] + self.also if p]
         if not paths:
             return
-        out = dict(ev or self.event(), written=stamp(self.clock()), output=self.tail)
+        out = dict(ev or self.event(), written=stamp(self.clock()), output=self.tail,
+                   alone_since=stamp(self.alone_since) if self.alone_since else None)
         seen = self.seen
         if seen:
             out.update(activity=seen["activity"], actions=seen["actions"], last_activity=seen["last_activity"],
@@ -358,6 +381,16 @@ class Progress:
                 self.last_output = at
                 if tail is not None:
                     self.tail = tail
+                self._write()
+
+    def alone(self, since):
+        """Nothing works for the command but itself (no agent, no process it started, no turn it waits for), and it
+        has had nothing to show since `since` (epoch seconds): kept in progress.json, where judge() calls the step
+        stalled once that has lasted LIMITS["work"]["quiet_s"]. None once something works for it again."""
+        with self.lock:
+            since = max(since, self.moved) if since is not None else None
+            if since != self.alone_since and self.state == "running":
+                self.alone_since = since
                 self._write()
 
     def end(self, state="done", spans=None):
@@ -633,8 +666,12 @@ class Ticker:
     folders, whose newest file is the last output."""
 
     def __init__(self, command, task_dir, logs, pending, stages, procs, emit, repo=None, clock=time.time, name=FILE,
-                 names=None, rework=None, lanes=None, also=(), wrote=None):
+                 names=None, rework=None, lanes=None, also=(), wrote=None, helped=None):
         self.rules = steps_for(command)
+        # helped() -> whether anything works for the command besides itself now: an agent or a live turn it waits on,
+        # a process it started, or a turn it waits for (bin/flow start_progress). The last time it said so.
+        self.helped = helped
+        self.last_help = clock()
         self.task_dir, self.logs, self.pending = Path(task_dir), logs, pending
         self.stages, self.procs, self.names = stages, procs, names
         # lanes() -> the change's review lanes (Snap.lanes), or None.
@@ -673,6 +710,10 @@ class Ticker:
 
     def poke(self):
         try:
+            self.look_alone()
+        except Exception:  # noqa: BLE001 - progress never fails the command
+            pass
+        try:
             snap = self.snap()
             reached = max([i for i, r in enumerate(self.rules) if i == 0 or (r[3] and r[3](snap))])
             if reached + 1 > self.progress.n:
@@ -698,6 +739,27 @@ class Ticker:
             self.look(force=True)
         except Exception:  # noqa: BLE001 - progress never fails the command
             pass
+
+    def look_alone(self):
+        """Says since when the command has worked alone with nothing to show (Progress.alone). The card's logs folder
+        is every command's (a chat's turn, a check after a reply write there too), so its newest file is no sign
+        that this command works once nothing works for it: then only what it shows itself counts, which is what it
+        printed (its own output, when that goes to a file), its pending files, and its step, count and detail."""
+        if self.helped is None:
+            return
+        now = self.progress.clock()
+        if self.helped():
+            self.last_help = now
+            self.progress.alone(None)
+            return
+        own = [self.last_help, latest_file([self.pending])[0] or 0]
+        for fd in (1, 2):
+            try:
+                st = os.fstat(fd)
+                own.append(st.st_mtime if stat.S_ISREG(st.st_mode) else 0)
+            except OSError:
+                pass
+        self.progress.alone(min(max(own), now))
 
     def look(self, force=False):
         """The light look, every ACTIVITY_S: reads what the agents' activity files gained since the last look, and
@@ -969,9 +1031,15 @@ def judge(working, now=None, is_alive=alive):
         out["over"] = out["late"] = False
         return out
     going = (isinstance(out.get("activity"), dict) and out["activity"].get("open") is True) or out.get("busy") is True
+    quiet = LIMITS["work"]["quiet_s"]
+    alone = seconds(out.get("alone_since"))
     if not is_alive(out.get("pid")):
         out["state"] = "stopped"
-    elif out["idle_s"] >= STALL_S and not going:
+    elif alone and now - alone >= quiet:
+        # Nothing works for it but itself, and it has shown nothing for that long: stalled, whatever the card's other
+        # commands wrote meanwhile (Ticker.look_alone).
+        out["state"], out["idle_s"] = "stalled", max(0, int(now - alone))
+    elif out["idle_s"] >= quiet and not going:
         out["state"] = "stalled"
     began = seconds(out.get("started")) or now
     est = out.get("estimate_s")

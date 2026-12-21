@@ -31,6 +31,24 @@ def alive(pid):
     return not zombie(pid)
 
 
+def children(pid):
+    """The processes `pid` started that still run (their pids; zombies left out), or None when it cannot tell. Asks
+    `ps`, so this is for a look every few seconds, never for every status read."""
+    import subprocess
+    try:
+        r = subprocess.run(["ps", "-axo", "pid=,ppid=,stat="], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    out = []
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[1] == str(pid) and not parts[2].startswith("Z") and parts[0].isdigit():
+            out.append(int(parts[0]))
+    return out
+
+
 def zombie(pid):
     """Whether `pid` has exited and waits for its parent to reap it. False when it cannot tell."""
     if sys.platform.startswith("linux"):
