@@ -249,15 +249,10 @@ def ticker_test():
     os.utime(str(log), (later, later))
     t.poke()
     kept = json.loads((d / fp.FILE).read_text())
-    check(kept["last_output"] == fp.stamp(later) and kept["output"] == ["line"],
-          "the newest log is the last output, its last lines kept with it")
-    log.write_text("$ claude -p\n\n--- prompt ---\nsecret prompt\n--- output ---\n\x1b[36mRead calc.js\x1b[0m\n\nEdited calc.js\n")
-    os.utime(str(log), (later + 30, later + 30))
-    t.poke()
-    check(json.loads((d / fp.FILE).read_text())["output"] == ["Read calc.js", "Edited calc.js"],
-          "only what the agent wrote, after its prompt, without colours")
-    log.write_text("$ claude -p\n\n--- prompt ---\nsecret prompt\n")
-    check(fp.tail(log) == [], "a log with only its prompt so far shows nothing")
+    check(kept["last_output"] == fp.stamp(later) and "line" not in json.dumps(kept),
+          "the newest log is when it last wrote; what it wrote stays in the log")
+    earlier = dict(kept, output=["a line an agent wrote"])
+    check("output" not in fp.judge(earlier), "and a progress file an earlier version kept its last lines in is sent without them")
     t.end("done")
     check(events[-1]["state"] == "done" and fp.read(d)["state"] == "done", "the end is kept")
 

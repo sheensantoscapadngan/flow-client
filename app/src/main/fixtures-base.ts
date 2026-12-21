@@ -135,7 +135,7 @@ export class DemoBase {
       const working = { command: 'update-base', of: 3, steps: ['Bring in the base branch', 'Resolve the conflicts', 'Check the merge'],
         phase: conflicts ? 'resolve' : 'merge', step: conflicts ? 2 : 1, label: conflicts ? 'Resolve the conflicts' : 'Bring in the base branch',
         count: null, detail: null, started: at, command_started: at, estimate_s: conflicts ? 300 : 30, later_s: 300, last_output: at, pid: 1,
-        state: 'running', output: [], at, took: conflicts ? [2] : [] }
+        state: 'running', at, took: conflicts ? [2] : [] }
       return { ...out, running: [{ lock: 'run', command: 'update-base', pid: 1 }], working, next: { action: 'wait', why: 'update-base is running' } } as TaskStatus
     }
     if (c.update?.state === 'waiting' || (c.update?.state === 'kept' && c.update.usable))

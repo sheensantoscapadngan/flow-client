@@ -4,7 +4,7 @@ import type { TaskStatus } from '../../src/shared/types'
 
 const working = (command: string, phase: string, step: number, state = 'running') => ({
   command, phase, step, of: 3, label: phase, steps: [], count: null, started: null, command_started: null,
-  estimate_s: null, later_s: 0, last_output: null, pid: 1, state, output: [], at: null, took: []
+  estimate_s: null, later_s: 0, last_output: null, pid: 1, state, at: null, took: []
 })
 const finding = (key: string, verdict: string) => ({ key, id: key, severity: 'high', title: key, confirmation_verdict: verdict })
 const review = (over: Partial<TaskStatus> & Record<string, unknown> = {}): TaskStatus => ({

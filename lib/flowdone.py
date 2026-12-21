@@ -521,7 +521,7 @@ class Cleanup:
                 if self.progress and count.get("of"):
                     self.progress.count(count.get("done") or 0, count["of"], count.get("unit") or "")
                 if self.progress and said.get("label"):
-                    self.progress.output(tail=[said["label"]])
+                    self.progress.output()
         p.wait()
         errs.seek(0)
         err = errs.read()

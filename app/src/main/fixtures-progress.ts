@@ -192,7 +192,6 @@ export class DemoProgress {
       took: r.steps.slice(0, i).map((s) => (f ? Math.round(s[2] * 0.8) : Math.round(ms / 1000))),
       last_output: local(f ? now - f.idle * 1000 : now - 1000), pid: f?.state === 'stopped' ? 0 : process.pid,
       state: finished ? 'done' : f?.state === 'stopped' ? 'stopped' : f && f.idle >= 300 ? 'stalled' : 'running',
-      output: ['Read src/auth/login.ts', 'Edited src/auth/login.ts', '$ npm test -- login', 'Tests: 14 passed'],
       at: local(now)
     }
   }

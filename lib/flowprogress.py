@@ -191,7 +191,6 @@ class Progress:
         # with nothing to show for it (alone()), or None while something works for it.
         self.moved = self.began
         self.alone_since = None
-        self.tail = []
         self.took = []  # each finished step's length, in seconds
         self.state = "running"
         # Each step's estimate, and whether it is a median of earlier runs (estimate_known).
@@ -245,7 +244,7 @@ class Progress:
         paths = [Path(p) for p in [self.path] + self.also if p]
         if not paths:
             return
-        out = dict(ev or self.event(), written=stamp(self.clock()), output=self.tail,
+        out = dict(ev or self.event(), written=stamp(self.clock()),
                    alone_since=stamp(self.alone_since) if self.alone_since else None)
         seen = self.seen
         if seen:
@@ -400,15 +399,14 @@ class Progress:
                 self.inside, self.counted = inside, counted
                 self._changed()
 
-    def output(self, at=None, tail=None):
-        """The command wrote something (at `at`, epoch seconds; `tail`, its last lines): kept in progress.json, not as
-        an event."""
+    def output(self, at=None):
+        """The command wrote something (at `at`, epoch seconds): when, kept in progress.json, not as an event. Never
+        what it wrote: a status says what a command is doing from what it knows (the step, its detail, its agents'
+        actions), and an agent's own words (a reviewer's unchecked finding among them) stay in its log."""
         with self.lock:
             at = self.clock() if at is None else at
             if at > self.last_output + 1:
                 self.last_output = at
-                if tail is not None:
-                    self.tail = tail
                 self._write()
 
     def alone(self, since):
@@ -771,7 +769,7 @@ class Ticker:
             self.progress.detail(inside, counted)
             newest, path = latest_file([self.logs, self.pending])
             if newest:
-                self.progress.output(newest, tail(path) if path else None)
+                self.progress.output(newest)
             # The step or its detail may have changed which agents and items the activity belongs to.
             self.look(force=True)
         except Exception:  # noqa: BLE001 - progress never fails the command
@@ -855,27 +853,6 @@ def latest_file(folders):
         except OSError:
             pass
     return (newest or None), path
-
-
-ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-
-
-def tail(path, lines=12):
-    """The last lines a log has, after its prompt (flow's logs hold the prompt first, then `--- output ---`)."""
-    try:
-        with open(str(path), "rb") as f:
-            f.seek(0, os.SEEK_END)
-            size = f.tell()
-            f.seek(max(0, size - 8000))
-            text = f.read().decode("utf-8", "replace")
-    except OSError:
-        return []
-    if "--- output ---" in text:
-        text = text.split("--- output ---", 1)[1]
-    elif "--- prompt ---" in text:
-        return []
-    out = [ANSI.sub("", l).rstrip()[:300] for l in text.splitlines()]
-    return [l for l in out if l.strip()][-lines:]
 
 
 # ------------------------------------------------------------------------------------------------ what the agents do
@@ -1060,6 +1037,7 @@ def judge(working, now=None, is_alive=alive):
         return None
     out = dict(working)
     out.pop("written", None)
+    out.pop("output", None)  # a progress.json an earlier version wrote: its agents' last lines are never sent
     now = time.time() if now is None else now
     last = max([x for x in (seconds(out.get("last_output")), seconds(out.get("last_activity"))) if x] or
                [seconds(out.get("started")) or now])
@@ -1111,19 +1089,6 @@ def free(task_dir, pid=None, name=FILE):
     live process's command is running there."""
     w = read(task_dir, name=name)
     return not w or w.get("state") not in ("running", "stalled") or w.get("pid") == (pid or os.getpid())
-
-
-def text_of(line):
-    """The words a streamed line carries (Claude's text, or a command's output line), as lines; [] for anything else."""
-    if not isinstance(line, dict):
-        return []
-    if line.get("type") == "flow" and line.get("event") == "output":
-        return [ANSI.sub("", str(line.get("text") or "")).rstrip()[:300]]
-    if line.get("type") == "assistant":
-        blocks = (line.get("message") or {}).get("content") or []
-        text = "\n".join(b.get("text") or "" for b in blocks if isinstance(b, dict) and b.get("type") == "text")
-        return [l.rstrip()[:300] for l in text.splitlines() if l.strip()]
-    return []
 
 
 def read(task_dir, now=None, is_alive=alive, name=FILE):

@@ -357,7 +357,7 @@ def board_ticket(ticket):
 def cloned(progress, event):
     """A clone's progress line ({phase, percent, message}) as the start's: its percent, and its words."""
     if event.get("message"):
-        progress.output(tail=[str(event["message"])[:300]])
+        progress.output()
     if isinstance(event.get("percent"), (int, float)):
         progress.count(int(event["percent"]), 100, "percent")
 
@@ -2794,7 +2794,7 @@ class Api:
             p = flowprogress.Progress("fix", flowprogress.STEPS["fix"], repo=self.task_state(d).get("repo"),
                                       emit=lambda ev: put(dict(ev, type="flow", event="progress")),
                                       path=d / flowprogress.FILE if flowprogress.free(d) else None)
-            said, again, i = [], False, 0
+            again, i = False, 0
             while i < len(steps):
                 step, args, cleanup = steps[i]
                 if step == "next":
@@ -2809,8 +2809,7 @@ class Api:
                     else:
                         if line.get("type") == "flow" and line.get("event") == "done":
                             checked = line
-                        said = (said + flowprogress.text_of(line))[-12:]
-                        p.output(tail=said)
+                        p.output()
                         put(line)
                 end = dict(end or {"type": "flow", "event": "exit", "code": 1, "error": "no exit"}, step=step)
                 if end["code"] or end.get("stopped") or i == len(steps) - 1:

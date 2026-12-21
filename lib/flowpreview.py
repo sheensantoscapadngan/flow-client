@@ -697,7 +697,7 @@ class Preview:
                 if about:
                     progress.expect(int(about.group(1)) * 60)
                     yield from self.progress_lines(task_dir)
-                progress.output(tail=[l for l in text if l.strip()][-12:])
+                progress.output()
             if line.strip():
                 yield {"type": "flow", "event": "output", "text": line}
         code = proc.wait()

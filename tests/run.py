@@ -8236,11 +8236,10 @@ def findings_kept_test():
 
     def confirmed_only(d, raw=()):
         """The guard on what the app reads: every finding sent has its confirmation, and no raw candidate's words are
-        anywhere in the status (but in the tail of what the running command prints, its terminal, which is no list
-        of findings)."""
+        anywhere in the status, the running command's progress included (it says the step and what its agents do,
+        never what they wrote)."""
         sent = d["findings"]["open"] + d["findings"]["resolved"]
-        whole = json.dumps({k: dict(v, output=None) if isinstance(v, dict) and "output" in v else v
-                            for k, v in d.items()})
+        whole = json.dumps(d)
         return all(f.get("confirmation_verdict") in ("valid", "unsure") and f.get("confirmation_evidence") for f in sent) \
             and "stale" not in d["findings"] and not any(words in whole for words in raw)
 

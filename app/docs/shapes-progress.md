@@ -146,8 +146,8 @@ does: its progress ends `stopped` and its exit event is written.
 
 ## Status
 
-`flow status --json` and the board items of GET /api/tasks carry the current one as `working`: the same fields,
-plus `output` (the last lines its agents wrote, after their prompt) and as judged now:
+`flow status --json` and the board items of GET /api/tasks carry the current one as `working`: the same fields, as judged now (never what its agents wrote: that stays in
+their logs, and `last_output` says only when):
 
 - `state`: running; stalled (nothing written and no action for 5 min while its process lives, and no action still
   going); stopped (the process is gone and no end was written); done; failed. An action still going (`activity.open`,
@@ -243,7 +243,7 @@ otherwise on every repository, otherwise the step's default. A step that failed 
   "1 of 3: review it · 5 of 10 reviews done · security and impact still running · about 4 min left", "2 of 3: try
   it end to end · trying “Export members as CSV” (3 of 9) · 1 passed, 1 failed · about 20 min left". The line opens
   to the steps with their times, the current step's reviews or scenarios each with how it stands ("done in 4 min",
-  "running, 2 min so far", "waiting"; "passed", "failed", "trying now"), and the latest output, folded.
+  "running, 2 min so far", "waiting"; "passed", "failed", "trying now"). Never the command's raw output.
 - **Board tile:** the same bar along its bottom edge, with the line on hover.
 - **Buttons:** a button that started long work (Finish, Run tests, Start review, Update) shows its step and time
   inside it, with a bar along its bottom edge, instead of a spinner. Make the fixes shows the line under it.

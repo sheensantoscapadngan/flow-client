@@ -26,7 +26,7 @@ export function forwardDemo(name: string, s: TaskStatus): TaskStatus {
   if (process.env.FLOW_APP_DEMO_FORWARD !== '1') return s
   const began = T()
   const base = { command: 'run', of: 5, steps: RUN_STEPS, count: null, command_started: stamp(began - 70 * 60_000), later_s: 900,
-    last_output: stamp(began - 20_000), pid: 1, state: 'running', output: [], at: stamp(began) }
+    last_output: stamp(began - 20_000), pid: 1, state: 'running', at: stamp(began) }
   if (name === 'members-csv') {
     return { ...s, phase: 'building', running: [{ lock: 'run', command: 'run', pid: 1 }], needs_you: [],
       next: { action: 'run', why: 'reviews to run', state: 'running' } as TaskStatus['next'], reached: { stage: 'discussion' },

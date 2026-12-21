@@ -39,8 +39,6 @@ export interface Working {
   state: 'running' | 'stalled' | 'stopped' | 'done' | 'failed' | 'cancelled'
   /** On a run that follows an attempt that did not finish: what it keeps of it (bin/flow resumed_as). */
   resumed?: Resume | null
-  /** The last lines its agents wrote, newest last (status only). */
-  output: string[]
   /** When this was written (an event's `at`). */
   at: string | null
   /** How long each step before this one took, in seconds. */
@@ -170,7 +168,6 @@ export function toWorking(v: unknown): Working | null {
     // A stop the person chose (the engine's `chosen`) is over, whatever state its command ended in.
     state: x.chosen && x.state !== 'done' ? 'cancelled' : (STATES as readonly string[]).includes(String(x.state)) ? (x.state as Working['state']) : 'running',
     resumed: toResume(x.resumed),
-    output: Array.isArray(x.output) ? x.output.map(String).slice(-40) : [],
     at: str(x.at),
     took: Array.isArray(x.took) ? x.took.map((t) => Number(t) || 0) : [],
     round: toRound(x.round),
