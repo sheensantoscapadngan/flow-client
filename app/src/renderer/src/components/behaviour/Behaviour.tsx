@@ -32,7 +32,7 @@ import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { Banner, Skeleton } from '../../ui/feedback'
 import { usePublished } from '../record/store'
-import { ProofProvider, type ProofSetup } from '../record/Evidence'
+import { ProofProvider, ProofRunTests, type ProofSetup } from '../record/Evidence'
 import { BehaviourProvider, type AskKind, type BehaviourCtx, type Quote } from './context'
 import { MediaViewer, type Zoomed } from '../Media'
 import { askChapter } from './DetailsByArea'
@@ -107,7 +107,8 @@ export function Behaviour({ task, kind, s, session, proof = null }: BehaviourPro
       </div>
     )
   const shows = behaviourShows(s, { walkthrough: Boolean(w), proven: plan.proven, kind })
-  return shell(shows === 'reading' ? <ReviewReading s={s} /> : shows === 'intended' ? <IntendedView plan={plan} /> : <NoPage />)
+  // No page and something built: the tests can still be run from here (Run the tests, Retest.tsx).
+  return shows === 'reading' ? shell(<ReviewReading s={s} />) : withProof(shell(<><ProofRunTests className="mt-2" />{shows === 'intended' ? <IntendedView plan={plan} /> : <NoPage />}</>))
 }
 
 /** Something built and no page to show: Flow could not build it, or a newer Flow wrote one this app cannot read. One

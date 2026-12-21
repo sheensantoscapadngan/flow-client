@@ -64,6 +64,7 @@ import { toDraft, type DraftAsk } from '../shared/draft'
 import { fixtureDraft } from './fixtures-draft'
 import { DemoTests } from './fixtures-tests'
 import { DemoTrust } from './fixtures-trust'
+import { owesDemo } from './fixtures-owes'
 import { DemoFailed } from './fixtures-failed'
 import { DemoPlanReview } from './fixtures-planreview'
 import { CHANGE_CARD, changeCardOn, DemoChange, madeAfterBuild } from './fixtures-change'
@@ -567,7 +568,8 @@ export class FixtureSource implements DataSource {
     // `working` stays the test pass's.
     const drafts = working?.command === 'draft-comments'
     // A replay that broke, called out until the person acts (fixtures-replay.ts).
-    const called = this.replayDemo.over(c.name, out)
+    // What the card owes for the code as it is (FLOW_APP_DEMO_OWES, fixtures-owes.ts).
+    const called = this.replayDemo.over(c.name, owesDemo(c.name, out))
     const shown = working ? { ...called, ...(drafts ? { drafting: working } : {}), ...(drafts && this.tests.running(c.name) ? {} : { working }) } : called
     return pageWaiting(this.prNowDemo.status(c.name, this.chatsDemo.status(c.name, this.baseDemo.status(c.name, this.chatDemo.status(c.name, shown)))))
   }

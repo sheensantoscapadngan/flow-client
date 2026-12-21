@@ -218,12 +218,14 @@ async function run(task: string, ask: TryAsk) {
 // ------------------------------------------------------------------------------------------------ the pane
 
 /** Try it's pane for anything but a web UI: what fits the kind, under a toolbar that names it. */
-export function TryPane({ task, status, app: appState, held }: {
+export function TryPane({ task, status, app: appState, held, notice = null }: {
   task: string
   status: TaskStatus | null
   app: ReturnType<typeof useAppState>
   /** Why there is nothing to try yet, in place of the terminal or the log (BrowserPane's `held`, while it shows). */
   held?: ReactNode
+  /** One row under the toolbar (BrowserPane's `notice`): the tests the card owes, with Run the tests. */
+  notice?: ReactNode
 }) {
   const { app } = appState
   const kind: SoftwareKind = app?.kind ?? 'cli'
@@ -235,6 +237,7 @@ export function TryPane({ task, status, app: appState, held }: {
         <span className="flex-1" />
         {startsOnTry(kind) && !held && <SoftwareState app={appState} />}
       </div>
+      {!held && notice}
       {held ? (
         <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto bg-bg px-4 pt-16">{held}</div>
       ) : app?.state === 'no_setup' ? (

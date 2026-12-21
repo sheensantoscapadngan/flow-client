@@ -100,6 +100,8 @@ A read-only snapshot computed by flow (never starts an agent), one JSON object:
   trigger, file, line, source review; plus `blocking` keys.
 - `test`: scenarios from `test-report.md` with `video` (via `scenario_video`) and screenshots, status,
   skipped reason, slot URL.
+- `owes`: what the card owes for the code as it is (section 24): `reviews`, `reviews_changed`,
+  `test {why, needs, said}` or null, `scopes {all, failing, unseen}`.
 - `discuss`: points from `discuss-notes.md`.
 - `decisions`: the merged decision list (below).
 - `pr`: url, draft title.
@@ -3195,12 +3197,12 @@ reruns any test whenever they like, on the code as it is, and is never told to w
   test in All N tests Flow ran. It is a button where the row fails and a quiet link elsewhere. It reruns just that item's tests
   (`flow test --only`). The row says "Testing it again…", and its test says "Testing again…". The row updates by
   itself when the result lands.
-- **Test everything again** sits in Behaviour's header line. The Next panel offers it
+- **Test everything again** sits in the row at the top of Behaviour (Run the tests, below). The Next panel offers it
   too, in one quiet row, before the last step: opening the pull request, merging, or posting a review. It reruns every
   test, the cases the person added too, afresh: `flow test --again` never resumes a pass stopped partway and never
   keeps a result from older code. While it runs, the list's one line says so, and each row and the summary in All N
   tests Flow ran update as results come in.
-- **The code changed since the last full test**: a quiet line under the header and in the Next panel, shown only when
+- **The code changed since the last full test**: a quiet line in that row and in the Next panel, shown only when
   it did. A pass of every test records the diff it ran on (status `test.full {at, fresh}`). Older engines fall back on
   the pass being out of date (shared/retest.ts `fullLine`).
 - **Never refused.** Asked while something else runs on the card, a Test again waits its turn and its row says
@@ -3216,10 +3218,27 @@ reruns any test whenever they like, on the code as it is, and is never told to w
   the lock is free (lib/flowapi.py `queue_next`): every test first, else what waits as one `flow test --only` run,
   with Show it working's behaviours (`--show X --only Y`). Status carries `test.retest_queue {all, scenarios}`.
 - **Whose code runs.** A review card runs someone else's pull request. One hook decides whether Flow may run a card's
-  code when asked: `may_run_code` in lib/flowapi.py (a 403 otherwise) and `mayRunCode` in shared/retest.ts. A rule
-  such as "trusted authors only, else Run their code" belongs there. Until it exists, every card may.
+  code when asked: `may_run_code` in lib/flowapi.py (lib/flowtrust.py's verdict; a 403 with `untrusted_code`
+  otherwise, and a `test.again` request fails with that reason) and `mayRunCode` in shared/retest.ts (the status'
+  `run_code.allowed`). Where it may not, nothing offers a test: the way on is **Run their code** (section 6).
+- **Run the tests, by themselves** (components/record/Retest.tsx `RunTests`, shared/owes.ts). One row at the top of
+  Behaviour, on changes and reviews: why the end-to-end pass is owed when it is (the engine's account, section 24),
+  then the whole pass (**Test everything again**, or **Run every test** when none ran yet) and each narrower way
+  that holds something and is narrower than the whole: **Only the N that fail** and **Only the N not seen on this
+  code** (`owes.scopes`, each `flow test --only`). An opened behaviour has Test again for just the tests that prove
+  it. The Try it pane shows the same row under its toolbar while a pass is owed and can start. All of them are the
+  `test.again` request, so a click shows at once, and one asked while something else holds the card waits its turn,
+  said in words with Cancel. With no way to run the change yet, the row offers **Set up how it runs** instead; on a
+  PR Flow may not run it is not shown, and the Run their code notice is.
+  - A pass by itself is only the pass: no review runs again, findings and the decisions on them are not touched,
+    results are replaced per scenario, and its progress is the test pass's own ("Start the app", "Try each
+    scenario"). Afterwards the walkthrough's one part written from test results (How it feels) is written again and
+    the page put together (bin/flow `pass_alone`: `run_test` then `doc_after_test`); nothing else of it is. A
+    walkthrough another command is writing at that moment is left to it, never held up or cut short
+    (tests/norefuse_test.py). tests/run.py `tests_alone_test` holds the rest.
 - Review cards have the same buttons, run against the PR's slot.
-- Demo: `FLOW_APP_DEMO_RETEST=<card>` makes one test fail and the last full test old (main/fixtures-retest.ts).
+- Demo: `FLOW_APP_DEMO_RETEST=<card>` makes one test fail and the last full test old (main/fixtures-retest.ts);
+  `FLOW_APP_DEMO_OWES=<card>[:<why>]` makes a card owe only its pass (main/fixtures-owes.ts, tests/e2e/run-tests.spec.mts).
 - Views: docs/ux/retest-next-*.png, docs/ux/retest-failed-*.png, docs/ux/retest-retesting-*.png,
   docs/ux/retest-queued-*.png, docs/ux/retest-running-*.png.
 
@@ -3969,6 +3988,30 @@ moving past what was triaged); one that doesn't is a note. No way to run the app
 **Set up how to run it** and **Not needed for this review**. A review merged or closed on GitHub ticks every step and
 offers Mark done under them, as a change does.
 
+**The Next panel offers what the card owes** (bin/flow `card_owes`, status `owes`; shared/owes.ts). The engine keeps
+one account of what a card owes for the code as it is: `reviews` (the reviews that are not current), `reviews_changed`
+(each of them finished, on code that changed since), `test` (null, or why the end-to-end pass is owed and what stands
+before it) and `scopes` (what a pass can be narrowed to). The app reads it and works nothing out again.
+- **Only the pass is owed** (the reviews are current; the pass was skipped, had no way to run then, did not start,
+  ran only the project's own tests, stopped part-way, or its results are of older code): the way on is running the
+  tests, never a review of everything. On a review before your comments are up, the panel's sentence starts with why
+  ("The test results are of older code.") and its button is **Test everything again** (or **Run every test**), with
+  what it offered before beside it; later, and on a change in Discussion or In review, it is one quiet line with
+  the button. The row that offers a last full retest steps aside for it, so it is offered once (`offersTests`).
+- **Something stands before the pass**: Run their code (`needs: run_code`) and the setup (`needs: setup`) keep
+  their own lines; no test button is shown that could not run.
+- **Nothing is owed while a pass-running command holds the card**, on a light review, and once the stop for a
+  missing setup was set aside (Not needed for this review).
+- **"Flow's review didn't finish" is only said of a review that did not finish.** When every review finished and the
+  code changed since, the panel says "The code changed since Flow's review, so the review is of older code." A
+  linked repository this change does not touch is no change: it is left out of the code's fingerprint (bin/flow
+  `_hash_code`, `DIFF_HASH_V` 3; fingerprints saved by the version before are carried over once, so nothing goes
+  stale by the upgrade).
+- **Review again** is the full rerun, and asks first: what it runs again for this card (the reviews that are not
+  current, the tests when they are owed, the walkthrough) and that the decisions made on findings are kept, a
+  finding that comes back being matched to the earlier decision (`reviewAgainSays`). It gives no time, since none
+  is measured for the card.
+
 **A review that did not finish** (a lane of Flow's review on a review card, or of the review that runs during a
 build) is a stop that holds the card, `review_failed`. Its sentence names the reviews that failed, as the app names
 lanes elsewhere ("The security and usability reviews didn't finish."; past three, "The bugs, security and 3 other
@@ -4254,6 +4297,9 @@ and ⌘B too) says why, with the way on:
   app meanwhile, whatever opened the pane (`mayStart`). When that approval is already saved behind a round that runs,
   both places say what it waits for with Cancel instead of offering the button again (`savedOf`, shared/intent.ts).
   Once allowed, the pane starts the app by itself, as on any review.
+
+**The tests the card owes** show as one row under the pane's toolbar while the end-to-end pass is owed and can start
+(section 19, Run the tests): why, and the button that runs them. It goes while a pass runs and once nothing is owed.
 
 It opens what fits the software, which the stack profile
 says (`kind` in stack.json, STACK.md; stack-init sets it; a profile without one is `web`):

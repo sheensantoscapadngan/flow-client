@@ -9,7 +9,7 @@ import { couldnt, offlineLine } from '../../../shared/errors'
 import { reasonLine } from '../../../shared/reasons'
 import { displayText } from '../../../shared/display'
 import { chatRefs } from '../../../shared/chatrefs'
-import { BUILD_STAGES, nextView, shownStage, steps, type NextAct, type NextNote } from '../../../shared/stages'
+import { BUILD_STAGES, nextView, offersTests, shownStage, steps, type NextAct, type NextNote } from '../../../shared/stages'
 import { passedOver, PR_NOW_LABEL, prNowLine } from '../../../shared/prnow'
 import { endOffer } from '../../../shared/done'
 import { flow, usePrRefresh } from '../api'
@@ -92,7 +92,7 @@ import { useMinePr } from '../components/address/mine'
 import { useYourStep } from '../components/YourStep'
 import { stepMessage } from '../../../shared/step'
 import { useCardReading } from '../components/record/reading'
-import { FullRetest, useRetest } from '../components/record/Retest'
+import { FullRetest, RunTests, useRetest } from '../components/record/Retest'
 import { fullState, lastStep, retestState, type RetestOutcome } from '../../../shared/retest'
 import { goToNextUnread } from '../components/record/ReadMark'
 import { RunGate } from '../components/RunGate'
@@ -417,13 +417,15 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     : panel === 'tests' ? openView('behaviour', `test:${id.replace(/^test:/, '')}`)
     : panel === 'behaviour' || panel === 'decisions' ? openView(panel, id) : pick(panel as TabId)
 
+  // Set up how it runs, in the pane beside the card.
+  const setUp = () => {
+    openStackSetup(name)
+    if (pane.layout === 'closed') pane.cycle()
+  }
   const go = (p: Primary) => {
     if (p.kind === 'action') void act(p.action)
     else if (p.kind === 'fix') void fix(null)
-    else if (p.kind === 'setup') {
-      openStackSetup(name)
-      if (pane.layout === 'closed') pane.cycle()
-    }
+    else if (p.kind === 'setup') setUp()
     else if (p.kind === 'link') void (isGithubUrl(p.url) ? flow().openGithub(p.url) : flow().openExternal(p.url))
     else if (p.kind === 'tab' && p.tab === 'preview') {
       // Trying the change happens in the browser pane, beside the card.
@@ -620,6 +622,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       return b ? void prove(b) : undefined
     }
     if (a.kind === 'read') return nextUnread()
+    if (a.kind === 'tests') return void runTests(null)
     go(a)
   }
   // The first thing not read yet, on its tab: Behaviour's, then Decisions'.
@@ -690,6 +693,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   return (
     <BrowserSplit layout={pane.layout} ratio={pane.ratio} onLayout={pane.set}
       pane={<BrowserPane task={name} layout={pane.layout} onLayout={(l) => pane.set({ layout: l })} kind="build" status={s} app={app}
+        notice={s && !ended ? <RunTests s={s} retest={retest} place="pane" /> : null}
         held={held && { state: held, title: 'Not built yet', line: 'Flow hasn’t built this change, so there is nothing of it to try yet. The app can be started as it is now.',
           action: <Button variant="outline" size="sm" loading={app.busy != null} onClick={() => void app.act('start')} data-testid="start-app"><Play strokeWidth={1.75} />Start it as it is</Button> }}
         onCapture={(shot, path) => {
@@ -790,7 +794,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
             <SignInAgain tool={signingIn} onDone={() => (setSigningIn(null), next.secondary?.kind === 'action' && go(next.secondary))} />
           ) : s.stack_setup?.left.length && s.phase !== 'finished' ? <SetupLeft left={s.stack_setup.left} />
             // Before opening the pull request or merging: a last Test everything again (shared/retest.ts).
-            : retest && lastStep(next.primary) && s.test?.scenarios.length ? <FullRetest retest={retest} place="next" /> : null} />
+            : retest && lastStep(next.primary) && s.test?.scenarios.length && !offersTests(next) ? <FullRetest retest={retest} /> : null} />
         </FixHost>
       )}
 
@@ -831,7 +835,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       <TabView>
       {tab === 'behaviour' && (
         <Behaviour task={name} kind="build" s={s} session={sess} proof={record ? {
-          record, change: { s, kind: 'build' }, retest, built: canTest || built,
+          record, change: { s, kind: 'build' }, retest, built: canTest || built, setUp,
           // While the plan is being changed, the old build's step waits with its other stops (shared/replan.ts).
           steps: ended || replanning ? null : { steps: step.steps, groups: step.groups, at: step.at, onMarked: refresh,
             onWalk: (st) => (pick('conversation'), setPending({ message: stepMessage(st), nonce: nonce++, send: false })),

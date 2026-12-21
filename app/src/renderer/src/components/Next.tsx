@@ -103,7 +103,7 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
     a && (
       <Button key={a.label} variant={primary ? 'default' : 'outline'} size="sm" loading={busy === actKey(a)} disabled={disabled}
         onClick={() => onAct(a)} data-testid={own?.testid ?? (primary ? 'primary' : a.kind === 'stop' ? 'stop-run' : 'next-secondary')} title={own?.title}
-        data-intent={a.kind === 'action' ? startKind(a.action) : a.kind === 'keep' ? 'start.keep-plan' : a.kind === 'stop' ? 'stop' : undefined}
+        data-intent={a.kind === 'action' ? startKind(a.action) : a.kind === 'tests' ? 'test.again' : a.kind === 'keep' ? 'start.keep-plan' : a.kind === 'stop' ? 'stop' : undefined}
         // ⌘K offers what the page offers (design.md section 22): Check the merge, from wherever it shows.
         data-palette={actKey(a) === 'merge-check' ? a.label : undefined}
         kbd={primary && actKey(a) === 'approve' ? '⌘↵' : undefined}>
@@ -129,7 +129,7 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
                       <button type="button" onClick={() => onNote(n)} data-testid="next-note" data-palette={n.act?.label}
                         // A note that starts something spins from the press while it is the one starting; nothing holds
                         // it while other work runs.
-                        data-intent={n.act && (n.act as Act).kind === 'action' ? startKind((n.act as Act & { action: string }).action) : undefined}
+                        data-intent={n.act && (n.act as Act).kind === 'action' ? startKind((n.act as Act & { action: string }).action) : n.act?.kind === 'tests' ? 'test.again' : undefined}
                         aria-busy={n.act && busy === actKey(n.act as A) ? true : undefined}
                         className={cn('inline-flex min-w-0 cursor-pointer items-center gap-0.5 rounded-sm text-left outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2 disabled:cursor-default disabled:no-underline',
                           n.needs ? 'text-text' : 'text-muted')}>

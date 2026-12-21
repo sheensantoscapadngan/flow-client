@@ -16868,6 +16868,272 @@ def results_kept_test():
           "and asking for one test there says why nothing runs, not that the test is unknown")
 
 
+def tests_alone_test():
+    print("== the test pass by itself: what a card owes is one account, and a pass run alone touches nothing else")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+
+    def pr_env(name, stack=True, **env):
+        e = Env(name)
+        e.env.update(dict({"FAKE_PR_BRANCH": "feature", "FAKE_PR_ASSOCIATION": "COLLABORATOR"}, **env))
+        e.git("init", "-q", "-b", "main")
+        open(e.repo + "/calc.js", "w").write("one\n")
+        if stack:
+            open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+        e.git("add", ".")
+        e.commit("init")
+        e.git("checkout", "-qb", "feature")
+        open(e.repo + "/calc.js", "w").write("two\n")
+        e.commit("change")
+        return e
+
+    status = lambda e: json.loads(e.flow("status", "--json"))  # noqa: E731
+    rows = lambda d: {x["id"]: x for x in d["test"]["scenarios"]}  # noqa: E731
+    owed = lambda d: (d["owes"]["reviews"], (d["owes"]["test"] or {}).get("why"), (d["owes"]["test"] or {}).get("needs"))  # noqa: E731
+
+    def kept(e):
+        """Everything of the card's review a pass run alone must leave as it is, byte for byte: each review's stage
+        and report, the findings as the card lists them, and what the person decided on them."""
+        task = os.path.join(e.work, "review-feature")
+        st, d = e.state("review-feature"), status(e)
+        files = {n: open(os.path.join(task, n), "rb").read() for n in sorted(os.listdir(task))
+                 if n.endswith(".md") and (n.startswith("review-") or n in ("gate.md", "triage-notes.md", "findings.md"))}
+        return json.dumps({"stages": {k: v for k, v in st["stages"].items() if k != "test"},
+                           "selected": st.get("selected"), "current": st["review"].get("current"),
+                           "findings": d["findings"]["open"], "decisions": d["triage"]["decisions"],
+                           "phase": d["phase"]}, sort_keys=True).encode() + b"".join(
+            k.encode() + v for k, v in files.items())
+
+    work = ("simplicity-gate", "review-bugs", "review-security", "review-impact", "review-maintainability",
+            "confirm-findings", "doc-outline", "doc-flow")
+    counts = lambda e: {k: e.n(k) for k in work}  # noqa: E731
+
+    # A review whose reviews and pass both ran owes nothing.
+    e = pr_env("tests-alone")
+    e.flow("review", "--yes", "--no-triage")
+    task = os.path.join(e.work, "review-feature")
+    d = status(e)
+    check(owed(d) == ([], None, None) and d["owes"]["scopes"] == {"all": 2, "failing": [], "unseen": []},
+          "a card reviewed and tested on this code owes nothing, and says what a pass could be narrowed to (%r)" % d["owes"])
+    key = d["findings"]["open"][0]["key"] if d["findings"]["open"] else None
+    if key:
+        e.flow("decide", key, "drop", "--note", "rare")
+    before, ran, feel = kept(e), counts(e), e.n("doc-feel")
+    walk = json.load(open(task + "/walkthrough.json"))
+    parts = {x["id"]: x["md"] for x in walk["sections"] if x["id"] != "feel"}
+    chapters = [c["raw"] for c in walk["chapters"]]
+
+    # One scenario again: its result is replaced, the other's stands, and nothing of the review moves.
+    seen = len(events(e, "review-feature"))
+    e.flow("test", "--only", "T2")
+    d = status(e)
+    check(e.n("test") == 2 and kept(e) == before and counts(e) == ran,
+          "one test run again leaves every review's stage and report, the findings and the decisions on them byte for "
+          "byte as they were, and runs no review and no check of findings (%r)"
+          % {k: counts(e)[k] - ran[k] for k in ran if counts(e)[k] != ran[k]})
+    prog = [x for x in events(e, "review-feature")[seen:] if x["type"] == "progress"]
+    check(prog and {x["command"] for x in prog} == {"test"} and prog[-1]["state"] == "done"
+          and prog[0]["steps"] == ["Start the app", "Try each scenario"],
+          "its progress is a run of its own, with the pass's own steps (%r)" % (prog and prog[0].get("steps")))
+    check(e.n("doc-feel") == feel + 1, "and the walkthrough's part written from the results is written from the new ones")
+    ran_at, feel = {i: x["ran_at"] for i, x in rows(d).items()}, e.n("doc-feel")
+
+    # Every scenario again: results replaced, the walkthrough's part written from them rewritten, nothing else.
+    time.sleep(1.1)
+    e.flow("test", "--again", env={"FAKE_T2": "fail"}, expect=None)
+    d = status(e)
+    got = rows(d)
+    walk = json.load(open(task + "/walkthrough.json"))
+    check(e.n("test") == 3 and got["T2"]["result"] == "fail" and got["T1"]["result"] == "pass"
+          and all(got[i]["ran_at"] != ran_at[i] and got[i]["fresh"] for i in got),
+          "the whole pass again replaces each scenario's result (%r)" % [(i, x["result"]) for i, x in got.items()])
+    check(counts(e) == ran and e.n("doc-feel") == feel + 1
+          and {x["id"]: x["md"] for x in walk["sections"] if x["id"] != "feel"} == parts
+          and [c["raw"] for c in walk["chapters"]] == chapters
+          and {x["id"]: x["result"] for x in walk["tests"]} == {"T1": "pass", "T2": "fail"},
+          "the walkthrough takes the new results and rewrites only the part written from them: every other part "
+          "and chapter reads as it did, and no reviewer ran (feel %d -> %d)" % (feel, e.n("doc-feel")))
+    check(not key or any(x.get("key") == key and x["decision"] == "drop" for x in d["triage"]["decisions"]),
+          "a decision made on a finding stands after a pass that failed a scenario")
+    check(d["owes"]["scopes"]["failing"] == ["T2"] and owed(d) == ([], None, None),
+          "the failing scenario is a scope a pass can be narrowed to (%r)" % d["owes"]["scopes"])
+    e.flow("test", "--only", "T2")
+    check(rows(status(e))["T2"]["result"] == "pass" and status(e)["owes"]["scopes"]["failing"] == [],
+          "run alone and passing, it leaves that scope empty")
+
+    # Results of older code, the reviews current: only the pass is owed, narrowed to what was not seen on this code.
+    open(e.repo + "/calc.js", "w").write("three\n")
+    e.commit("author pushes")
+    d = status(e)
+    check(d["owes"]["reviews"] and d["owes"]["reviews_changed"] and d["owes"]["test"]["why"] == "older_code",
+          "code that moved on owes the reviews and the pass, and says the reviews finished on the code before (%r)" % (owed(d),))
+    e.flow("review", "--yes", "--no-triage", "--no-test")
+    d = status(e)
+    check(owed(d) == ([], "older_code", None) and d["owes"]["scopes"]["unseen"] == ["T1", "T2"] and d["phase"] != "reviewing",
+          "once the reviews are current and the results are of older code, the card owes the tests only (%r)" % (owed(d),))
+    before, ran = kept(e), counts(e)
+    e.flow("test", "--only", "T1")
+    d = status(e)
+    check(kept(e) == before and counts(e) == ran and d["owes"]["scopes"]["unseen"] == ["T2"]
+          and owed(d) == ([], "older_code", None),
+          "the ones not seen on this code, run one at a time, leave the rest still owed (%r)" % d["owes"]["scopes"])
+    e.flow("test", "--only", "T2")
+    check(owed(status(e)) == ([], None, None), "and once each ran on this code, nothing is owed")
+
+    # The pass could not start its app: reviews current, tests only.
+    e = pr_env("tests-alone-busy")
+    e.flow("review", "--yes", "--no-triage", env={"FAKE_SLOT_BUSY": "1"}, expect=None)
+    d = status(e)
+    check(owed(d) == ([], "not_started", None) and d["owes"]["test"]["said"] and d["phase"] != "reviewing",
+          "a review whose pass could not start its app owes the tests only, with why (%r)" % (d["owes"],))
+    # Asked while a review holds the card, it is taken at once and waits its turn, saying for what, with Cancel.
+    api = flowapi.Api([FLOW], e.work, "t", "test")
+    folder, until = os.path.join(e.work, "review-feature"), os.path.join(e.count, "held")
+    open(folder + "/.lock", "w").write("%d review" % outside_holder(until))
+    passes = e.n("test")
+    got = api.owner.intent("review-feature", {"kind": "test.again", "args": {"scenarios": ["T1"]}})
+    more = api.owner.intent("review-feature", {"kind": "test.again", "args": {}})
+    check(got["state"] == "saved" and (got.get("waits") or {}).get("res") and str((got.get("reason") or {}).get("code")).startswith("wait.")
+          and more["id"] == got["id"] and more.get("merged") and e.n("test") == passes,
+          "the tests asked for while a review runs are saved, saying what they wait for; a second ask joins the "
+          "first (%r)" % ((got.get("state"), got.get("waits"), more.get("merged")),))
+    check(status(e)["owes"]["test"] is None, "and while that review holds the card, the pass is under way, not owed")
+    gone = api.owner.cancel("review-feature", got["id"])
+    os.remove(until)
+    os.unlink(folder + "/.lock")
+    time.sleep(0.5)
+    check(gone["state"] == "cancelled" and e.n("test") == passes and not [i for i in api.owner.card("review-feature").items
+                                                                       if i.get("state") in ("saved", "running", "starting")],
+          "Cancel takes it back, and nothing starts once the card is free (%r)" % gone["state"])
+
+    before, ran = kept(e), counts(e)
+    e.flow("test", "--again")
+    d = status(e)
+    check(e.n("test") == 1 and owed(d) == ([], None, None) and kept(e) == before and counts(e) == ran
+          and sorted(rows(d)) == ["T1", "T2"],
+          "running the tests then runs the pass alone, and the card owes nothing after it")
+
+    # Someone else's PR whose code may not run: the pass needs the person's say first.
+    e = pr_env("tests-alone-untrusted", FAKE_PR_ASSOCIATION="CONTRIBUTOR", FAKE_PR_AUTHOR="outsider")
+    e.flow("review", "--yes", "--no-triage")
+    d = status(e)
+    check(owed(d) == ([], "not_allowed", "run_code"),
+          "a PR whose code Flow may not run owes the tests, and what stands before them is Run their code (%r)" % (owed(d),))
+    api = flowapi.Api([FLOW], e.work, "t", "test")
+    try:
+        api.route("POST", "/api/tasks/review-feature/retest", {}, {})
+        refused = None
+    except flowapi.ApiError as err:
+        refused = err
+    got = api.owner.intent("review-feature", {"kind": "test.again", "args": {"scenarios": ["T1"]}})
+    for _ in range(100):
+        if got.get("state") not in ("started", "saved"):
+            break
+        time.sleep(0.05)
+        got = next((i for i in api.owner.card("review-feature").items if i["id"] == got["id"]), got)
+    check(refused is not None and refused.code == 403 and "Run their code" in str(refused)
+          and got.get("state") == "failed" and (got.get("reason") or {}).get("code") == "failed.untrusted_code"
+          and e.n("test") == 0 and status(e)["test"]["skipped_code"] == "untrusted_author",
+          "asked to run them there, the service refuses by the engine's own rule and starts nothing (%r)"
+          % ((got.get("state"), got.get("reason")),))
+    e.flow("review", "--run-code", "--yes", "--no-triage")
+    check(owed(status(e)) == ([], None, None) and e.n("test") == 1, "Run their code runs the pass, and nothing is owed")
+
+    # No way to run it: the pass waits on the setup; once that is there, it can start.
+    e = pr_env("tests-alone-setup", stack=False)
+    e.flow("review", "--yes", "--no-triage", expect=None)
+    d = status(e)
+    check(owed(d) == ([], "no_setup", "setup"), "with no way to run the app, the tests are owed and wait on the setup (%r)" % (owed(d),))
+    open(os.path.join(e.repo, ".git", "info", "exclude"), "a").write("docker-compose.dev.yml\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    d = status(e)
+    check(owed(d) == ([], "no_setup", None) and d["phase"] != "reviewing",
+          "once it is set up, the reviews are still current and the tests can run (%r)" % (owed(d),))
+
+    # The project's own tests stood in for the app.
+    e = pr_env("tests-alone-stand-in", stack=False, FAKE_HAS_APP="1")
+    open(e.repo + "/package.json", "w").write('{"scripts": {"test": "node test.js"}}\n')
+    e.git("add", ".")
+    e.commit("tests")
+    e.flow("review", "--yes", "--no-triage", expect=None)
+    d = status(e)
+    check(owed(d) == ([], "stand_in", "setup") and d["test"]["suite_only"],
+          "a pass that ran the project's own tests in place of the app still owes the real one (%r)" % (owed(d),))
+    open(os.path.join(e.repo, ".git", "info", "exclude"), "a").write("docker-compose.dev.yml\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    check(owed(status(e)) == ([], "stand_in", None), "and can run it once the app is set up")
+    e.flow("test", "--again")
+    d = status(e)
+    check(owed(d) == ([], None, None) and not d["test"]["suite_only"], "run then, it is the real pass (%r)" % (owed(d),))
+
+    # A light review asks for no pass.
+    e = pr_env("tests-alone-light")
+    e.flow("review", "--yes", "--no-triage", "--light")
+    check(status(e)["owes"]["test"] is None, "a light review owes no end-to-end pass")
+
+    # A repository linked so its app can run, changing nothing, is no part of the change.
+    e = pr_env("tests-alone-linked", stack=False)
+    e.flow("review", "--yes", "--no-triage", expect=None)
+    before, ran, phase = kept(e), counts(e), status(e)["phase"]
+    # (The tests' stack profile is that of any folder named "repo".)
+    os.makedirs(os.path.join(TMP, "tests-alone-linked", "server", "repo"))
+    other = os.path.realpath(os.path.join(TMP, "tests-alone-linked", "server", "repo"))
+    g = lambda *a: subprocess.run(["git"] + list(a), cwd=other, env=e.env, capture_output=True, text=True,  # noqa: E731
+                                  check=True).stdout.strip()
+    g("init", "-q", "-b", "main")
+    open(other + "/server.js", "w").write("serve\n")
+    open(other + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    g("add", ".")
+    g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+    e.flow("link", other)
+    d = status(e)
+    check(owed(d) == ([], "no_setup", None) and d["phase"] == phase and kept(e) == before,
+          "linking a repository that changes nothing leaves every review current: only the tests are owed, and they "
+          "can run now (%r, %s)" % (owed(d), d["phase"]))
+    # A card whose state holds the fingerprint from before (every linked repository named in it) is moved over once.
+    hashed = subprocess.run([sys.executable, "-c", "import hashlib,sys;h=hashlib.sha256();"
+                             "h.update(sys.stdin.buffer.read());h.update(b'repo');print(h.hexdigest()[:16])"],
+                            input=subprocess.run(["git", "diff", "--binary", "main"], cwd=e.repo, capture_output=True).stdout,
+                            capture_output=True).stdout.decode().strip()
+    st = e.state("review-feature")
+    now = st["stages"]["review-bugs"]["inputs"]["diff"]
+    old = json.loads(json.dumps(st).replace(now, hashed))
+    old["diff_hash_v"] = 2
+    json.dump(old, open(os.path.join(e.work, "review-feature", "state.json"), "w"))
+    d = status(e)
+    st = e.state("review-feature")
+    check(hashed != now and st["diff_hash_v"] == 3 and st["stages"]["review-bugs"]["inputs"]["diff"] == now
+          and owed(d)[0] == [],
+          "a card reviewed before that keeps its reviews current: its fingerprint is moved over once (%r)" % owed(d)[0])
+    open(other + "/server.js", "w").write("serve more\n")
+    d = status(e)
+    check(d["owes"]["reviews"] and d["owes"]["reviews_changed"],
+          "a linked repository that does change the code is part of the change, and its reviews are owed")
+
+    # A build card: built, reviewed and tested owes nothing; before it is built, this account says nothing.
+    b = Env("tests-alone-build")
+    b.env["FAKE_AUTOFIX"] = "none"
+    b.git("init", "-q", "-b", "main")
+    open(b.repo + "/calc.js", "w").write("orig\n")
+    open(b.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    b.git("add", ".")
+    b.commit("init")
+    b.git("checkout", "-qb", "TEST-1")
+    b.flow("plan", "TEST-1", env={"FAKE_PLAN_ANSWER": "yes"})
+    d = json.loads(b.flow("status", "--json"))
+    check(d["owes"]["reviews"] == [] and d["owes"]["test"] is None, "a change not built yet owes no review and no pass here")
+    b.flow("approve")
+    b.flow("run", env={"FAKE_SLOT_BUSY": "1"}, expect=None)
+    d = json.loads(b.flow("status", "--json"))
+    check(owed(d) == ([], "not_started", None),
+          "a build whose pass could not start its app owes the tests only (%r)" % (owed(d),))
+    lanes = {k: b.n(k) for k in work}
+    b.flow("test", "--again", expect=None)
+    d = json.loads(b.flow("status", "--json"))
+    check(owed(d) == ([], None, None) and {k: b.n(k) for k in work} == lanes and b.n("implement") == 1,
+          "running them alone on a build runs no review and builds nothing again (%r)" % (owed(d),))
+
+
 def followup_parts_test():
     print("== a follow-up round rewrites and re-checks only the walkthrough parts its changes reach, the new chapter, "
           "the risks and the points to raise")
@@ -16983,7 +17249,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, round_owes_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, round_owes_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test, round_card_test)
 selected = set(sys.argv[1:])

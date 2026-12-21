@@ -21,6 +21,7 @@ import { changedSinceLook, lookHash, lookKey, pageEntity, pageItems, seenOnLine,
 import { displayText } from '../../../../../shared/display'
 import type { CardRecord } from '../../../../../shared/record'
 import { cn } from '../../../ui/cn'
+import { ProofRunTests } from '../../record/Evidence'
 import { useReadMarks } from '../../record/ReadMark'
 import { peekFocus, scroller, takeFocus, watchFocus } from '../../record/store'
 import { FrameView } from './Frame'
@@ -110,6 +111,7 @@ export function EvidencePage({ task, page, record, ended }: { task: string; page
         <ItemPane task={task} page={page} items={items} at={detail.key} watch={detail.watch} record={record} ended={ended}
           onMove={(key) => setOpen({ key, watch: false, detail: true })} onClose={back} />
       ) : (<>
+      <ProofRunTests />
       <div className="flex flex-col gap-2">
         {page.change.length > 0
           ? <TheChange task={task} shifts={page.change} shown={shown} onShow={showShift} />
