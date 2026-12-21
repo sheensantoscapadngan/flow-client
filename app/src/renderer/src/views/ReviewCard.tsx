@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { codeNotRun, runs, summarize } from '../../../shared/logic'
 import { replying } from '../../../shared/running'
-import { commentsFree, defaultReviewTab, drafting, draftsDueKey, prRef, reviewSecondary, reviewTabNow, reviewView, togetherReady, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
-import { REVIEW_STAGES, reviewNextView, reviewStage, steps, type NextNote, type ReviewAct } from '../../../shared/stages'
+import { REVIEW_AGAIN, commentsFree, defaultReviewTab, drafting, draftsDueKey, prRef, reviewSecondary, reviewTabNow, reviewView, togetherReady, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
+import { REVIEW_STAGES, offersTests, reviewNextView, reviewStage, steps, type NextNote, type ReviewAct } from '../../../shared/stages'
 import { endOffer } from '../../../shared/done'
 import type { ActionName } from '../../../shared/types'
 import { savedLine, savedOf, startKind, type CardIntent } from '../../../shared/intent'
@@ -24,6 +24,7 @@ import { CommentsPanel, OverviewPanel, usePosting, useTogether } from '../compon
 import { FindingChoices, Findings, firstOpen, useFindings } from '../components/record/Findings'
 import { Button } from '../ui/button'
 import { Confirm } from '../ui/confirm'
+import { reviewAgainSays } from '../../../shared/owes'
 import { MoreMenu } from '../ui/menu'
 import { TabView } from '../ui/tab-view'
 import { CardSkeleton, HeadLink, TabRow } from '../ui/card-parts'
@@ -70,7 +71,7 @@ import { stepMessage } from '../../../shared/step'
 import { cn } from '../ui/cn'
 import { offerShot, setFocus as focusEntity, useCardRecord, type OpenView } from '../components/record/store'
 import { useCardReading } from '../components/record/reading'
-import { FullRetest, useRetest } from '../components/record/Retest'
+import { FullRetest, RunTests, useRetest } from '../components/record/Retest'
 import { lastStep } from '../../../shared/retest'
 import { proveError } from '../../../shared/record'
 import { goToNextUnread, useReadRounds } from '../components/record/ReadMark'
@@ -149,6 +150,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   // Show details on a review that did not finish: each failed review's log, under the panel.
   const [failLog, setFailLog] = useState(false)
   const [confirmStop, setConfirmStop] = useState(false)
+  const [confirmAgain, setConfirmAgain] = useState(false)
   // View changes; `since`: opened on what changed since your last review.
   const [changes, setChanges] = useState<false | 'all' | 'since'>(false)
   const [relating, setRelating] = useState(false)
@@ -284,6 +286,11 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const ended = cardEnded(s)
   const noStack = !ended && (s.needs_you ?? []).find((x) => x.code === 'no_stack' && !notNeeded)
   const runTests = async (ids: string[] | null) => void (await retest?.start(ids))
+  // Set up how it runs, in the pane beside the card.
+  const setUp = () => {
+    openStackSetup(name)
+    if (pane.layout === 'closed') pane.cycle()
+  }
   // Someone else's PR Flow has not run (lib/flowtrust.py): nothing of it runs until Run their code.
   const notRun = ended ? null : codeNotRun(s)
   // Run their code, the same wherever it is offered (Behaviour's notice, the pane Try it opens): the button, or the
@@ -342,10 +349,14 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
     if (a.kind === 'action' && a.action === 'test') return act('test')
     if (a.kind === 'step') return (setTab('read'), step.show())
     if (a.kind === 'read') return nextUnread()
+    if (a.kind === 'tests') return void runTests(null)
+    // Review again is the full rerun: it says what it runs again, and what becomes of your decisions, first.
+    if (a.kind === 'action' && a.action === 'review' && a.label === REVIEW_AGAIN) return setConfirmAgain(true)
     go(a)
   }
   const onNote = (n: NextNote) => {
     if (n.act?.kind === 'read') return nextUnread()
+    if (n.act?.kind === 'tests') return void runTests(null)
     // A case you added that fails: the finding it shows, opened and marked; its test on Behaviour when no finding has it.
     if (n.focus?.startsWith('scenario:')) {
       const id = n.focus.slice('scenario:'.length)
@@ -387,6 +398,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   return (
     <BrowserSplit layout={pane.layout} ratio={pane.ratio} onLayout={pane.set}
       pane={<BrowserPane task={name} layout={pane.layout} onLayout={(l) => pane.set({ layout: l })} kind="review" status={s} app={app}
+        notice={ended ? null : <RunTests s={s} retest={retest} place="pane" />}
         // You started this review: its pane runs the PR's app itself, unless Flow may not run their code yet: then it
         // says why, with Run their code.
         runsItself={!ended && !notRun}
@@ -452,17 +464,14 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           onRetry={shown.working?.command === 'review' ? () => act('review') : undefined}
           extra={failed && failLog ? <FailedReviews task={name} reviews={failed} /> : noStack ? (
             <NoStackReview name={name} title={noStack.title}
-              onSetUp={() => {
-                openStackSetup(name)
-                if (pane.layout === 'closed') pane.cycle()
-              }}
+              onSetUp={setUp}
               // Gone at once; an engine older than setting it aside answers false, and this app keeps it instead.
               onNotNeeded={() => void run('stop.dismiss', { code: 'no_stack' }, {
                 status: (x) => ({ ...x, needs_you: (x.needs_you ?? []).filter((n) => n.code !== 'no_stack') }),
                 onAnswer: (a) => a.state === 'done' && a.result === false && setNotNeeded(true)
               })} />
           // Before posting the review: a last Test everything again (shared/retest.ts).
-          ) : retest && lastStep(next.primary) && s.test?.scenarios.length ? <FullRetest retest={retest} place="next" /> : null} />
+          ) : retest && lastStep(next.primary) && s.test?.scenarios.length && !offersTests(next) ? <FullRetest retest={retest} /> : null} />
         </FixHost>
       )}
 
@@ -531,7 +540,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       {current === 'read' && (
         <RunGate s={s} kind="review" tab="behaviour">
           <OverviewPanel s={s} v={v} proof={record ? {
-            record, change: { s, kind: 'review' }, retest,
+            record, change: { s, kind: 'review' }, retest, setUp,
             // A finding a seen failure shows is decided on its broken row of the Behaviour page, with Findings' choices.
             finding: findings ? (key) => <FindingChoices s={s} v={v} model={findings} findingKey={key} toast={toast} onChanged={refresh} /> : null,
             steps: ended ? null : { steps: step.steps, groups: step.groups, at: step.at, onMarked: refresh,
@@ -571,6 +580,13 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
         onCancel={() => posting.setAll(null)}
         onConfirm={() => (posting.setAll(null), act('post'))}>
         The Flow this review runs on posts every drafted comment together, as one review. Update Flow there to post them one at a time.
+      </Confirm>
+    )}
+    {confirmAgain && (
+      <Confirm title="Review again?" action={REVIEW_AGAIN} testid="confirm-review-again" onCancel={() => setConfirmAgain(false)}
+        onConfirm={() => (setConfirmAgain(false), act('review'))}>
+        <span data-testid="review-again-runs">{reviewAgainSays(s).runs}</span>{' '}
+        <span data-testid="review-again-keeps">{reviewAgainSays(s).keeps}</span>
       </Confirm>
     )}
     {confirmStop && secondary && (

@@ -129,10 +129,11 @@ export function lastStep(a: { kind: string; action?: string } | null | undefined
 
 /**
  * Whether Flow may run this card's code (its tests, its app) when the person asks: the app's one hook for it, as the
- * engine's `may_run_code` (lib/flowapi.py) is the engine's. A build card's code is the person's own. A review card runs
- * someone else's pull request: a rule about whose code runs without asking (a trusted author, or Run their code chosen
- * once) is decided here, and every Test again button asks this first. Until such a rule exists, every card may.
+ * engine's `may_run_code` (lib/flowapi.py) is the engine's, both by the engine's own rule (lib/flowtrust.py, status
+ * `run_code`). A build card's code is the person's own. A review card runs someone else's pull request: only when its
+ * author is trusted, or once the person chose Run their code, which is what is offered in a test button's place until
+ * then. An engine that says nothing of it (an older one) lets every card.
  */
-export function mayRunCode(_s: Pick<TaskStatus, 'task'> | null | undefined): boolean {
-  return true
+export function mayRunCode(s: Pick<TaskStatus, 'run_code'> | null | undefined): boolean {
+  return s?.run_code?.allowed !== false
 }

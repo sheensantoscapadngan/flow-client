@@ -5,8 +5,9 @@ import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import { scenariosFor, type CardRecord } from '../../../../shared/record'
 import type { TaskStatus } from '../../../../shared/types'
 import type { YourStep } from '../../../../shared/step'
+import { cardEnded } from '../Done'
 import { useShowIt, type ShowIt } from './ShowIt'
-import type { Retest } from './Retest'
+import { RunTests, type Retest } from './Retest'
 
 /** What the Behaviour page needs from its card to act on a row: what runs the tests, and the steps only the person can do. */
 export interface ProofSetup {
@@ -17,6 +18,8 @@ export interface ProofSetup {
   built?: boolean
   /** Test again (Retest.tsx) on a row's tests; null where the card cannot test now. */
   retest?: Retest | null
+  /** Set up how the change runs, where the card can (its pane): what Run the tests leads to while there is no way. */
+  setUp?: (() => void) | null
   /** Your step (YourStep.tsx): the tests Flow couldn't finish, each in the detail of what waits on it. */
   steps?: StepSetup | null
   /** On a review, a finding's Comment on it, Drop it and Ask (Findings.tsx FindingChoices): what a broken row of the
@@ -52,4 +55,12 @@ export function ProofProvider({ task, setup, children }: { task: string; setup: 
   const kept = change.s.test?.added?.scenarios ?? []
   const show = useShowIt(task, change.s, (id) => [...(scenariosOf.get(id) ?? []), ...kept.filter((c) => c.proves?.includes(id)).map((c) => c.id)])
   return <ProofCtx.Provider value={{ setup, show }}>{children}</ProofCtx.Provider>
+}
+
+/** Run the tests at the top of the Behaviour tab (Retest.tsx RunTests), from the card's own setup; nothing on a card
+ * that has ended or has nothing built. */
+export function ProofRunTests({ className }: { className?: string }) {
+  const setup = useProof()?.setup
+  if (!setup || setup.built === false || cardEnded(setup.change.s)) return null
+  return <RunTests s={setup.change.s} retest={setup.retest ?? null} place="behaviour" setUp={setup.setUp} className={className} />
 }

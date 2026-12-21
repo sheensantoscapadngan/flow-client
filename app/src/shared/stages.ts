@@ -23,6 +23,7 @@ import { cardNeeds, nothingNeeded, openOf, planFindingsOpen, questionsOpen } fro
 import { afterPrLine, openedEarly, PR_NOW_LABEL, prNowLine, prNowWaiting } from './prnow'
 import { engineLine } from './display'
 import { refusedModelStop, type RefusedModel, type SwitchModelAct } from './models'
+import { owesOf, testsOnly, testsOnlyNote } from './owes'
 
 // ------------------------------------------------------------------------------------------------ stages
 
@@ -175,6 +176,9 @@ export type NextAct =
   | SwitchModelAct
   /** A review that did not finish: its log, under the panel (components/FailedReviews.tsx). */
   | { kind: 'details'; label: string }
+  /** The end-to-end pass by itself, every test on the code as it is (the `test.again` request, shared/owes.ts): what
+   * the card owes when its reviews are current. */
+  | { kind: 'tests'; label: string }
   /** A change decided after the build that changes what the change is for: New change, with its words (design.md
    * section 25); once that card exists, this change leaves this one decision (`flow change --new-card --decision`). */
   | { kind: 'newcard'; label: string; text: string; decision?: string | null }
@@ -656,6 +660,10 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
   // Only Flow's own changes wait to be made: the engine's "make the fixes" step is not the person's either.
   const flowsOnly = (s.needs_you ?? []).some(flowMakes) && !blocking.some((n) => n.code === 'fixes_pending')
   const notes = [...quiet, ...notesOf(stage, ctx, skip)]
+  // The reviews are current and only the end-to-end pass is owed (shared/owes.ts): running the tests is offered, in
+  // one line, unless a stop already offers it (the app didn't start: Try again).
+  const owed = stage === 'discussion' || stage === 'in_review' ? testsOnlyNote(s) : null
+  if (owed && !(s.needs_you ?? []).some((n) => n.code === 'app_not_started')) notes.push(owed)
 
   // Comments on the person's own pull request come first in review: they are what the reviewers are waiting on.
   if (stage === 'in_review' && ctx.comments) {
@@ -778,7 +786,7 @@ function prLink(s: TaskStatus): NextAct | null {
 /** A review's Next panel buttons: its own actions and tabs (shared/review.ts), its tests again, Stop, and its end. */
 export type ReviewAct = Exclude<ReviewPrimary, { kind: 'wait' }> | { kind: 'action'; label: string; action: 'test' } | SwitchModelAct
   | { kind: 'stop'; label: string } | { kind: 'merge'; label: string } | { kind: 'clean'; label: string } | { kind: 'step'; label: string } | { kind: 'read'; label: string }
-  | { kind: 'details'; label: string }
+  | { kind: 'details'; label: string } | { kind: 'tests'; label: string }
 
 export interface ReviewNextView {
   state: NextState
@@ -863,25 +871,41 @@ export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
   // What the running app does against what the change sets out to do is something to read, never what holds a review:
   // a note to Behaviour (the review's `read` tab), as is a case you added that fails, which opens the finding it shows
   // (`scenario:<id>`).
-  const notes = stops.filter((n) => n.blocks === false || n.code === 'decision_not_followed').flatMap((n): NextNote[] => {
+  const quiet = stops.filter((n) => n.blocks === false || n.code === 'decision_not_followed')
+  const notesOf = (list: typeof stops) => list.flatMap((n): NextNote[] => {
     const x = reviewStopSays(n, s)
     const failed = n.code === 'added_test_failed' ? n.scenarios?.[0] : undefined
     return x ? [{ text: stripEnd(x.says), tab: x.act?.kind === 'tab' ? x.act.tab as TabId : 'behaviour', needs: true, ...(failed ? { focus: `scenario:${failed}` } : {}) }] : []
   })
+  const notes = notesOf(quiet)
   const holding = stops.find((n) => n.blocks !== false && n.code !== 'decision_not_followed')
   if (holding) {
     const x = reviewStopSays(holding, s)
     return { ...base, state: x?.working && stops.filter((n) => n.blocks !== false && n.code !== 'decision_not_followed').length === 1 ? 'running' : 'needs_you', notes, says: x?.says ?? 'Flow needs you before it can go on.', primary: x?.act ?? null, secondary: x?.second ?? null,
       ...fixStop(holding, x?.act) }
   }
-  const out = reviewStageView(v, primary, author, ctx.merge, ctx.findings ?? null)
+  const out = reviewStageView(v, primary, author, ctx.merge, ctx.findings ?? null, owesOf(s)?.reviews_changed === true)
   // The findings are what you post; reading is the person's own tool, never a step before posting (design.md section
   // 28): how far it is stays a quiet line with the way to the next unread.
   const r = ctx.read
   const reading: NextNote[] = ['ready_to_read', 'triage', 'comments'].includes(v.stage) && r && r.total > 0 && r.read < r.total
     ? [{ text: progressRead(r), act: { kind: 'read', label: 'Next unread' } }] : []
-  return { ...base, ...out, notes: [...reading, ...notes] }
+  // The panel offers what the card owes (shared/owes.ts): with the reviews current and only the end-to-end pass owed,
+  // running the tests is the way on, said first. Before your review is up it is the button, with what was the way on
+  // beside it; after, a line of its own. The stop that says the same (the app didn't start) is not said twice.
+  const owed = testsOnly(s)
+  if (!owed) return { ...base, ...out, notes: [...reading, ...notes] }
+  const rest = notesOf(quiet.filter((n) => n.code !== 'app_not_started'))
+  if (!['reviewing', 'ready_to_read', 'triage'].includes(v.stage))
+    return { ...base, ...out, notes: [...reading, { text: stripEnd(owed.says), act: owed.act }, ...rest] }
+  return { ...base, state: 'needs_you', says: [owed.says, v.stage === 'reviewing' ? '' : out.says].filter(Boolean).join(' '),
+    primary: owed.act as ReviewAct, secondary: out.primary ?? null, notes: [...reading, ...rest] }
 }
+
+/** Whether the panel already offers running the tests (its button, or a line's): the last full retest's own row
+ * (components/record/Retest.tsx FullRetest) steps aside then, so it is offered once. */
+export const offersTests = (v: { primary?: { kind: string } | null; notes?: NextNote[] }): boolean =>
+  v.primary?.kind === 'tests' || (v.notes ?? []).some((n) => n.act?.kind === 'tests')
 
 const progressRead = (r: { read: number; total: number }) => `${r.read} of ${r.total} read`
 
@@ -920,7 +944,7 @@ function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number], s: Task
 
 /** A review's sentence and buttons at its step, once nothing holds it. */
 function reviewStageView(v: ReviewView, primary: ReviewAct | null, author: string, merge?: { ready: boolean; canMerge?: boolean } | null,
-  found: Tally | null = null): Pick<ReviewNextView, 'state' | 'says' | 'primary'> & { secondary?: ReviewAct | null } {
+  found: Tally | null = null, reviewedOlder = false): Pick<ReviewNextView, 'state' | 'says' | 'primary'> & { secondary?: ReviewAct | null } {
   // Go through findings opens the Findings tab at the first one not decided (ReviewCard).
   const through: ReviewAct = { kind: 'tab', label: 'Go through findings', tab: 'decisions' }
   // Once your review is up, what came after it (a case you added that fails, a round's own findings) is new to decide.
@@ -930,7 +954,8 @@ function reviewStageView(v: ReviewView, primary: ReviewAct | null, author: strin
   const sincePosted = `${news === 1 ? '1 new finding' : `${news} new findings`} since you posted.`
   switch (v.stage) {
     case 'reviewing':
-      return { state: 'needs_you', says: "Flow's review didn't finish.", primary }
+      // Every review finished, on code that changed since (the engine's account, shared/owes.ts): never "didn't finish".
+      return { state: 'needs_you', says: reviewedOlder ? "The code changed since Flow's review, so the review is of older code." : "Flow's review didn't finish.", primary }
     case 'ready_to_read':
     case 'triage': {
       if (posted && news > 0) return { state: 'needs_you', says: sincePosted, primary: them }

@@ -432,6 +432,9 @@ export function commentsFree(s: TaskStatus): boolean {
 
 /** The one thing next on a review. It never posts: each comment and reply goes up from its own Post on Comments
  * (design.md section 31), so after the findings it leads to what is left to look at there. */
+/** The full rerun's label: the card asks first (owes.ts reviewAgainSays). */
+export const REVIEW_AGAIN = 'Review again'
+
 export function reviewPrimary(s: TaskStatus, v: ReviewView): ReviewPrimary {
   const none: ReviewPrimary = { kind: 'wait', label: '' }
   if (v.running) {
@@ -444,7 +447,7 @@ export function reviewPrimary(s: TaskStatus, v: ReviewView): ReviewPrimary {
   }
   switch (v.stage) {
     case 'reviewing':
-      return { kind: 'action', label: 'Review again', action: 'review' }
+      return { kind: 'action', label: REVIEW_AGAIN, action: 'review' }
     case 'ready_to_read':
       return v.triage.complete ? none : { kind: 'tab', label: 'Go through findings', tab: 'decisions' }
     case 'triage':

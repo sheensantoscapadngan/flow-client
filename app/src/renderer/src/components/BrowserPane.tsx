@@ -426,6 +426,9 @@ export interface PaneProps {
    * or starting, with the way on when there is one. A PR's code Flow may not run yet is started by nothing here
    * (mayStart), whatever opened the pane. */
   held?: PaneHeld | null
+  /** One row under the toolbar while the card's software shows: the tests it owes, with Run the tests (Retest.tsx
+   * RunTests). */
+  notice?: ReactNode
 }
 
 /** What the pane says while there is nothing to try yet: a title, why in a line, and the way on (Run their code). */
@@ -442,7 +445,7 @@ function HeldNote({ held }: { held: PaneHeld }) {
 
 const RESET: Partial<Tab> = { src: null, partition: null, base: null, url: '', wc: null, title: '', favicon: null, back: false, forward: false, failed: null, next: undefined }
 
-export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: appState, overlay, layout, onLayout, runsItself = false, held: heldBy = null }: PaneProps) {
+export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: appState, overlay, layout, onLayout, runsItself = false, held: heldBy = null, notice = null }: PaneProps) {
   const { app, busy, act } = appState
   // What holds Try it back, while it shows (never over an app that runs or starts anyway).
   const held = heldBy && heldNow(heldBy.state, app) ? heldBy : null
@@ -892,7 +895,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   // Anything but a web UI opens Try it's own pane: a terminal, a run log, a job's output (TryIt.tsx). With files or
   // pages opened beside it, it is the first tab.
   const tryPane = ownPane(app) && !driving
-  if (tryPane && !extra) return <TryPane task={task} status={status} app={appState} held={held && <HeldNote held={held} />} />
+  if (tryPane && !extra) return <TryPane task={task} status={status} app={appState} held={held && <HeldNote held={held} />} notice={notice} />
 
   return (
     <div ref={root} className="relative flex min-h-0 flex-1 flex-col border-l border-border bg-surface" data-testid="browser-pane" data-state={app?.state ?? 'loading'}>
@@ -967,6 +970,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
       </div>
       )}
 
+      {onApp && !tryPane && !held && notice}
       {changed && (
         <div className="flex h-7 flex-none items-center gap-2 border-b border-border bg-surface-2 px-3 text-xs text-muted" data-testid="code-changed">
           <span>Code changed</span>
@@ -1012,7 +1016,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
         {live ? (
           <LiveView task={task} taken={taken} onTaken={setTaken} onPath={setLivePath} base={appTab?.base ?? null} driving={who === 'flow'} />
         ) : onApp && tryPane ? (
-          <div className="absolute inset-0 flex [&>[data-testid=try-pane]]:border-l-0"><TryPane task={task} status={status} app={appState} held={held && <HeldNote held={held} />} /></div>
+          <div className="absolute inset-0 flex [&>[data-testid=try-pane]]:border-l-0"><TryPane task={task} status={status} app={appState} held={held && <HeldNote held={held} />} notice={notice} /></div>
         ) : tab?.kind === 'new' ? (
           <NewTabPage items={items} marked={marked} onPick={choose} />
         ) : tab?.kind === 'page' && !tab.src && !tab.failed ? (

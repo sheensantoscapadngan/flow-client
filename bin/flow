@@ -707,6 +707,11 @@ def branch_of(top):
     return name
 
 
+# The kind of fingerprint a task's state records for its code (Task.diff_hash): 2 counts untracked files as added, 3
+# leaves out a linked repository that changes nothing. A task on an earlier kind is moved over once (_migrate_diff_hash).
+DIFF_HASH_V = 3
+
+
 class Task:
     def __init__(self, kind=None, since=None, fix_base=None):
         top = sh(["git", "rev-parse", "--show-toplevel"]).strip()
@@ -861,7 +866,7 @@ class Task:
         if not self.state:
             # A new task's fingerprints are the current kind from the start (diff_hash_v: nothing to migrate).
             self.state = {"ticket": ticket or self.branch, "branch": self.branch, "worktree": str(self.worktree), "repo": self.repo,
-                          "created": now(), "stages": {}, "diff_hash_v": 2}
+                          "created": now(), "stages": {}, "diff_hash_v": DIFF_HASH_V}
             self.save()
 
     def init_review(self):
@@ -870,7 +875,7 @@ class Task:
         if not self.state:
             self.state = {"kind": "review", "ticket": self.branch, "branch": self.branch,
                           "worktree": str(self.worktree), "repo": self.repo, "created": now(), "stages": {}, "review": {},
-                          "diff_hash_v": 2}
+                          "diff_hash_v": DIFF_HASH_V}
             if self.since:
                 self.state["review"]["since"] = self.since
             self.kind = "review"
@@ -884,7 +889,7 @@ class Task:
         if not self.state:
             self.state = {"kind": "fixes", "ticket": self.branch, "branch": self.branch,
                           "worktree": str(self.worktree), "repo": self.repo, "created": now(), "stages": {},
-                          "fixes": {"base": self.fix_base, "origin": origin}, "diff_hash_v": 2}
+                          "fixes": {"base": self.fix_base, "origin": origin}, "diff_hash_v": DIFF_HASH_V}
             self.kind = "fixes"
             self.save()
         lines = ["# What the fixes were for", "",
@@ -913,7 +918,7 @@ class Task:
         if not self.state:
             self.state = {"kind": "address", "ticket": self.branch, "branch": self.branch,
                           "worktree": str(self.worktree), "repo": self.repo, "created": now(), "stages": {}, "address": {},
-                          "diff_hash_v": 2}
+                          "diff_hash_v": DIFF_HASH_V}
             self.kind = "address"
             self.save()
 
@@ -1094,14 +1099,18 @@ class Task:
                            l.get("since")) for l in links))
             code = repos_lib().remembered([str(self.worktree)] + [str(l["worktree"]) for l in links], what,
                                           self._hash_code)
-        if self.state is not None and self.state.get("diff_hash_v") != 2:
+        if self.state is not None and self.state.get("diff_hash_v") != DIFF_HASH_V:
             if getattr(READING, "on", False):
                 # A read never writes (EngineReads): the service reads this card through the command, once.
                 raise ReadOutsideCard("%s's state still has the old fingerprint of its code" % self.dir.name)
             self._migrate_diff_hash(code)
         return code
 
-    def _hash_code(self):
+    def _hash_code(self, every_link=False):
+        """The fingerprint of the change: the card's own diff, and each linked repository's that has one. A linked
+        repository that changes nothing (one linked only so its app can run) is no part of the change, so linking it
+        leaves the fingerprint, and with it every review and test result, as it was. `every_link`: as fingerprints
+        were before that (version 2), for the one migration."""
         h = hashlib.sha256()
         if self.since or self.kind == "fixes":
             h.update(self.base().encode())
@@ -1110,10 +1119,11 @@ class Task:
         h.update(own)
         parts = {"": part(own)}
         for link in linked(self):
-            h.update(link["name"].encode())
             diff = worktree_diff(link["worktree"], [linked_base(link)], self.pathspec(link["worktree"]),
                                  linked_untracked(self, link))
-            h.update(diff)
+            if diff or every_link:
+                h.update(link["name"].encode())
+                h.update(diff)
             parts[link["name"]] = part(diff)
         self._code_parts = parts
         return h.hexdigest()[:16]
@@ -1150,25 +1160,25 @@ class Task:
     def _migrate_diff_hash(self, new):
         """Once per task: where the state or a folder name records the old fingerprint of the code as it is now, it
         takes the new one, so work done before the fingerprint changed still counts as current."""
-        legacy = self._legacy_diff_hash()
+        legacy = self._hash_code(every_link=True) if self.state.get("diff_hash_v") == 2 else self._legacy_diff_hash()
         with open(str(self.dir / ".state.lock"), "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             disk = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
-            if disk.get("diff_hash_v") != 2:
+            if disk.get("diff_hash_v") != DIFF_HASH_V:
                 if legacy != new:
                     disk = json.loads(json.dumps(disk).replace(legacy, new))
                     for path in sorted(self.dir.rglob("*%s*" % legacy), key=lambda p: -len(p.parts)):
                         target = path.with_name(path.name.replace(legacy, new))
                         if not target.exists():
                             os.replace(str(path), str(target))
-                disk["diff_hash_v"] = 2
+                disk["diff_hash_v"] = DIFF_HASH_V
                 tmp = self.state_path.with_suffix(".tmp")
                 tmp.write_text(json.dumps(disk, indent=2) + "\n")
                 os.replace(str(tmp), str(self.state_path))
         if legacy != new:
             self.state = json.loads(json.dumps(self.state).replace(legacy, new))
             self._loaded = json.loads(json.dumps(self._loaded).replace(legacy, new))
-        self.state["diff_hash_v"] = self._loaded["diff_hash_v"] = 2
+        self.state["diff_hash_v"] = self._loaded["diff_hash_v"] = DIFF_HASH_V
 
     def manifest(self):
         out = sh(["git", "diff", "--name-status", "-M"] + self.diff_range() + self.pathspec(), cwd=self.worktree)
@@ -24452,23 +24462,34 @@ def checkout_at(top, target, commit):
 
 
 def doc_after_test(t):
-    """What a test pass that ran by itself owes the walkthrough (run_their_code): only what is written from its
+    """What a test pass that ran by itself owes the walkthrough (pass_alone): only what is written from its
     results. The Feel part comes from the report's timings and states, and walkthrough.json links the pass; every
-    other part stays as written. A card with no walkthrough for this code gets none here."""
+    other part stays as written. A card with no walkthrough for this code gets none here, and one whose walkthrough
+    another command is writing now is left to it: that write-up ends with Feel from the report as it is then, and
+    is never held up or cut short by a pass."""
     outline, folder = doc_paths(t)
-    if not outline.exists() or not folder.is_dir():
+    if not outline.exists() or not folder.is_dir() or holding_res(t, "walkthrough"):
         return
-    with step(t, WALKTHROUGH, "writeup"):
+    with step(t, WALKTHROUGH, "running.doc"):
         DocBuilder(t).feel()
         assemble_doc(t)
+
+
+def pass_alone(t, **how):
+    """The end-to-end pass run by itself, because the person asked for it and nothing else (`flow test`, the app's
+    Run the tests and Test again, Run their code on a card already reviewed): the pass (run_test, `how`), then only
+    what the walkthrough says from test results (doc_after_test). No review runs, and no finding, decision or other
+    part of the walkthrough is written again: the reviews the card has stay as they are, current or not."""
+    run_test(t, **how)
+    doc_after_test(t)
 
 
 def run_their_code(t, args):
     """Run their code on a card already reviewed: what was left out for lack of permission, and nothing else. The
     approval is recorded at once; a review or round running on the card that has not yet got to its end-to-end pass
-    runs it there (allow_code), and otherwise this runs the pass now on the code as reviewed, then updates what is
-    written from test results (doc_after_test). The reviews are never run again here: where they are of older code,
-    this says so and leaves starting them to the person."""
+    runs it there (allow_code), and otherwise this runs the pass now on the code as reviewed, by itself (pass_alone).
+    The reviews are never run again here: where they are of older code, this says so and leaves starting them to the
+    person."""
     runner = allow_code(t)
     print("Flow runs this PR's code from now on, as you allowed: the test pass, and the slot its app runs in.")
     if runner:
@@ -24477,8 +24498,7 @@ def run_their_code(t, args):
         return 0
     start_progress(t, "run-code")
     t._diff_hash = None
-    run_test(t, narrow=True)
-    doc_after_test(t)
+    pass_alone(t, narrow=True)
     behind = [n for n in report_stages(t) if not fresh(t, n)]
     if behind:
         notify("The reviews on this card are of older code (%s). Nothing was reviewed again; `flow review` does "
@@ -25217,7 +25237,7 @@ def cmd_test(t, args):
         try:
             picked = list(dict.fromkeys(show_scenarios(t, args.show) + (only or [])))
             if picked:
-                run_test(t, hand_off=True, only=picked)
+                pass_alone(t, hand_off=True, only=picked)
             else:
                 # Every row is shown by a test that already ran on this code, read in its file, or not about the app.
                 print("Nothing to run: each of %s is shown already or needs no test in the app." % args.show)
@@ -25226,7 +25246,7 @@ def cmd_test(t, args):
             t.stage("test").pop("show", None)
             t.save()
     elif only:
-        run_test(t, hand_off=True, only=only)
+        pass_alone(t, hand_off=True, only=only)
     elif waiting_on_you(t) and not args.again:
         print("The last pass is current and waiting on you; picking up those scenarios. `flow test --again` reruns it all.")
         hand_off_test(t)
@@ -25234,7 +25254,7 @@ def cmd_test(t, args):
     else:
         # --again (the app's Test everything again) is a fresh pass: every scenario runs on the code as it is, even
         # where a pass on this same code stopped partway.
-        run_test(t, hand_off=True, anew=bool(args.again))
+        pass_alone(t, hand_off=True, anew=bool(args.again))
     failures = test_findings(t)
     for f in failures:
         print("  %-8s %s" % (f["id"], f["title"]))
@@ -25910,6 +25930,67 @@ def running_scoped(t, st):
     progress = fs.progress_of(rest)
     progress.update(fs.results_said(said))
     return {"only": ids if ids is not None else list(scope.get("must") or []), "progress": progress}
+
+
+# The commands that run the end-to-end pass themselves: while one holds the card, the pass is under way, not owed.
+PASS_RUNNERS = ("approve", "run", "next", "test", "finish", "review", "followup")
+
+
+def card_owes(t, test, locks):
+    """What the card still owes for the code as it is, as one account (design.md section 24, "The Next panel offers
+    what the card owes"): the app's Next panel, Behaviour tab and Try it pane read it and work nothing out themselves.
+      reviews  the review lanes that are not current for this code (fresh: their own report, or what a follow-up
+               round covered since); none while the change is not built yet, which the build itself is for.
+               `reviews_changed`: each of them finished, on code that changed since (never one that did not finish).
+      test     None when the results shown are of this code (tested_now) from the app itself, or while a command that
+               runs the pass holds the card. Else {why, needs, said}: `why` is not_allowed (Flow may not run this PR's
+               code), no_setup (there was no way to run it), not_started (the app did not start), stand_in (the
+               project's own tests ran in place of the app), stopped (a pass ended part-way), older_code (the results
+               are of code that changed since) or never; `needs` what stands before a pass now: run_code (the
+               person's say, Run their code), setup (no way to run it yet), or None when it can start; `said` the
+               pass's own words for why it did not run.
+      scopes   what a pass can be narrowed to, from the last results: how many scenarios there are (`all`), the
+               `failing` ones (never a failure the person accepted) and the ones not seen on this code (`unseen`).
+    A review run light, or with its end-to-end pass set aside by the person (Not needed for this review), owes none."""
+    built = t.kind == "review" or (t.state["stages"].get("implement") or {}).get("status") == "done"
+    reviews = [n for n in report_stages(t) if not fresh(t, n)] if built else []
+    scenarios = [sc for sc in (test or {}).get("scenarios") or [] if sc.get("id")]
+    scopes = {"all": len(scenarios),
+              "failing": [sc["id"] for sc in scenarios if sc.get("result") == "fail" and not sc.get("accepted")],
+              "unseen": [sc["id"] for sc in scenarios if not sc.get("fresh")]}
+    # Behind only because the code changed since (each finished on the code it read), never because one did not finish.
+    changed = bool(reviews) and all((t.state["stages"].get(n) or {}).get("status") == "done" for n in reviews)
+    return {"reviews": reviews, "reviews_changed": changed, "test": test_owed(t, locks) if built else None,
+            "scopes": scopes}
+
+
+def test_owed(t, locks):
+    """The end-to-end pass the card owes (card_owes `test`), or None."""
+    if {l.get("command") for l in locks} & set(PASS_RUNNERS):
+        return None
+    st = t.state["stages"].get("test") or {}
+    review = t.state.get("review") or {}
+    if t.kind == "review" and (review.get("light") or not any(n in t.state["stages"] for n in report_stages(t))):
+        return None
+    stood_in = bool(st.get("suite_only") and st.get("has_app"))
+    if st.get("skipped"):
+        why = {trust_lib().SKIPPED: "not_allowed", "no_stack": "no_setup", "slot_failed": "not_started"}.get(
+            st.get("skipped_code"), "stopped")
+    elif stood_in:
+        why = "stand_in"
+    elif not st:
+        why = "never"
+    elif shown_status(t, "test") in ("stopped", "failed", "running", "pending"):
+        why = "stopped"
+    elif not tested_now(t):
+        why = "older_code"
+    else:
+        return None
+    if why in ("no_setup", "stand_in") and stop_dismissed(t, "no_stack"):
+        return None
+    needs = "run_code" if not code_trust(t)["allowed"] else None if slot_worktree(t) or (
+        why not in ("no_setup", "stand_in") and project_suites(t.worktree)) else "setup"
+    return {"why": why, "needs": needs, "said": st.get("skipped_cause") or st.get("skipped") or None}
 
 
 def added_failed_stop(t):
@@ -26636,6 +26717,8 @@ def status_snapshot(t):
                 "before": before_view(t),
                 # Open the PR now: what it passes over while it is offered, and what still runs once it opened the PR.
                 "pr_now": pr_now_view(t, locks, findings, points, stops)})
+    # What the card owes for the code as it is: the reviews behind, the end-to-end pass, what a pass can be narrowed to.
+    out["owes"] = card_owes(t, out["test"], locks)
     # A walkthrough choice that restates a finding, open or decided, is decided there (fold_choices).
     out = with_record(t, out, targets=choice_targets(t, every) if built_once(t) and not findings_error else None)
     # The choices still to answer and the conflicts, which only the record knows, join what needs the person.
@@ -28548,6 +28631,8 @@ def review_status(t, out, locks):
                 "run_code": code_trust(t),
                 # The befores' base and the Before pass's last run (lib/flowbefore.py), as a build's status has it.
                 "before": before_view(t)})
+    # What the card owes for the code as it is (card_owes), as a build's status has it.
+    out["owes"] = card_owes(t, out["test"], locks)
     return out
 
 

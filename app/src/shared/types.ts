@@ -647,6 +647,9 @@ export interface TaskStatus {
    * a member or a collaborator (`by: member`), or once the person allowed it (`by: you`); otherwise `why` says so and
    * Run their code (the run-code action) allows it. Absent from an engine older than that rule. */
   run_code?: RunCode | null
+  /** What the card owes for the code as it is: the reviews that are not current, the end-to-end pass and why, and what
+   * a pass can be narrowed to (bin/flow card_owes; read with shared/owes.ts). Absent from an engine before it. */
+  owes?: import('./owes').Owes | null
   /** On the card that set its repository up, when the setup left the person something to do (STACK.md). */
   stack_setup?: { left: string[]; summary: string | null } | null
   /** The card's cleanup once it is done (lib/flowdone.py view; read with toDone, shared/done.ts). */

@@ -485,7 +485,9 @@ can't be done any more it stops there and says which and why, leaving the page a
 
 Each failing scenario becomes a `TEST-N` finding next to the reviews' findings, for the walk, triage,
 or `flow address --findings`. If no slot is free, flow says so and skips the pass. `flow test` runs it
-on demand, on any branch, with or without a plan or a PR. `flow finish` still retests what changed since
+on demand, on any branch, with or without a plan or a PR: only the pass (no review runs again, and
+findings and decisions stay as they are), then the walkthrough's part written from test results.
+`flow status --json` says what a card owes (`owes`), so a skipped pass is offered by itself. `flow finish` still retests what changed since
 the pass, and `flow review --no-test` skips the pass.
 
 The gate and the Codex reviews go through every file in `manifest.md` and account for each one in
@@ -621,7 +623,8 @@ The other repository's files join the manifest as `<name>:<path>` (the name is t
 against its own base. Every review reads both worktrees and checks the contracts between them (a field
 one side sends and the other rejects, a renamed route the other side still calls). `flow comments`
 posts one review per PR, each comment on the PR of the repository its file is in.  A linked worktree
-is reviewed as it stands locally; flow does not pull it during a review.
+is reviewed as it stands locally; flow does not pull it during a review. Linking a repository the
+change does not touch (only so its app can run) leaves the reviews current.
 
 **The setup question.** In a terminal, `flow review` first shows what it knows (the PR, anything
 linked) and asks one open question: another repository's worktree that is part of this change, a

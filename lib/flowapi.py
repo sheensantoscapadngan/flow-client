@@ -31,6 +31,7 @@ import flowpid
 import flowprogress
 import flowreasons
 import flowres
+import flowtrust
 
 # Commands the app starts with a button. Each runs detached in the task's worktree and reports through the task's
 # events.jsonl; its output goes to logs/app-<command>-<time>.log.
@@ -2000,12 +2001,12 @@ class Api:
     SHOW_QUEUE_MAX = 100
 
     def may_run_code(self, name, d):
-        """Whether Flow may run this card's code (its tests, its app) when the person asks: the one place that decides
-        it. A build card's code is the person's own. A review card's is someone else's pull request: a rule about whose
-        code runs without asking (its author trusted, or the person chose "Run their code" once) belongs here, and
-        every route that runs a card's code on the person's click (Test again, Show it working) asks this first. Until
-        such a rule exists, every card may."""
-        return True
+        """Whether Flow may run this card's code (its tests, its app) when the person asks: the one place the service
+        decides it, by the engine's own rule (lib/flowtrust.py). A build card's code is the person's own. A review
+        card's is someone else's pull request: run only when its author is trusted, or once the person chose Run their
+        code. Every way a click runs a card's code (Test again, Run the tests, Show it working) asks this first, so
+        one that may not ends saying so, with nothing started and the last results as they were."""
+        return flowtrust.verdict(self.task_state(d))["allowed"]
 
     def require_run_code(self, name, d):
         if not self.may_run_code(name, d):
@@ -2058,6 +2059,7 @@ class Api:
     def retest_now(self, name, args):
         """Starts the Test again an intent asked for (`flow test --only …`, or `--again` for every scenario)."""
         ids = args.get("scenarios")
+        self.require_run_code(name, self.task_dir(name))
         return self.start(name, "test", ["--only", ",".join(ids)] if ids else ["--again"])
 
     def retest_moot(self, name, args):
@@ -2117,6 +2119,7 @@ class Api:
 
     def show_now(self, name, args):
         """Starts the Show it working an intent asked for."""
+        self.require_run_code(name, self.task_dir(name))
         return self.start(name, "test", ["--show", ",".join(args.get("show") or [])] +
                           (["--only", ",".join(args["only"])] if args.get("only") else []))
 
