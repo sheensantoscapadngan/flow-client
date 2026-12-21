@@ -168,6 +168,12 @@ def frame_of(exchange):
     return {"kind": "exchange", "exchange": exchange}
 
 
+def seen_on(obs):
+    """{commit} for a row: the commit its out-of-date observations were seen on (bin/flow seen_on), when they agree."""
+    commits = {o.get("commit") for o in obs if not o.get("fresh") or o.get("older")}
+    return {"commit": commits.pop()} if len(commits) == 1 and None not in commits else {}
+
+
 def with_twin(frame, twin, stale, steps=None, before=None):
     """A frame with its base twin: the same check seen before the change (`base`: a frame of its own kind, a
     screenshot, a saved request or a recording, with what was seen there), whether it is out of date (`stale`: seen
@@ -348,6 +354,7 @@ class Builder:
                     "on_base": fact.get("on_base"), "main": fact.get("main") is True,
                     "at": ev.get("at") or view.get("ran_at"), "fresh": bool(ev.get("fresh", True)),
                     **({"older": True} if ev.get("older") else {}),
+                    **({"commit": ev["commit"]} if ev.get("commit") else {}),
                     **({"kept": ev["kept"]} if ev.get("kept") else {}),
                     **({"accepted": ev["accepted"]} if ev.get("accepted") else {})}
             self.slow_steps(sc, sid, kind, steps, items_of.get(sid, []), parts, how, ev, shots)
@@ -539,6 +546,7 @@ class Builder:
                 "frames": [f for o in obs for f in o["frames"]], "items": items,
                 "findings": [f["key"] for f in review + tests], "decisions": [],
                 "fresh": all(o["fresh"] for o in obs), **({"older": True} if any(o.get("older") for o in obs) else {}),
+                **seen_on(obs),
                 "parts": list(dict.fromkeys(p for o in obs for p in o["parts"])),
                 "_cause": [o.get("cause") for o in obs if o.get("cause")] + [
                     {"file": f.get("file"), "line": f.get("line")} for f in fs if f.get("file")]}
@@ -615,6 +623,7 @@ class Builder:
                 "items": [i for i in dict.fromkeys(i for o in obs for i in o["items"]) if i not in faults],
                 "findings": [], "decisions": [], "fresh": all(o["fresh"] for o in obs),
                 **({"older": True} if any(o.get("older") for o in obs) else {}),
+                **seen_on(obs),
                 "parts": list(dict.fromkeys(p for o in obs for p in o["parts"]))}
 
     # ------------------------------------------------------------------------------------------- the rest
@@ -894,7 +903,9 @@ def text(page):
         lines += ["", "The change in action:"] + ["  %d. %s" % (i, f["caption"]) for i, f in
                                                   enumerate(page["action"]["frames"], 1)]
     if page["working"]:
-        lines += ["", "Seen working:"] + ["  - %s%s" % (r["title"], " (ran on older code)" if r.get("older") else "")
+        lines += ["", "Seen working:"] + ["  - %s%s" % (r["title"], " (seen on commit %s; the code has changed since)" % r["commit"]
+                                                         if r.get("commit") and not r.get("fresh", True) else
+                                                         " (ran on older code)" if r.get("older") else "")
                                          for r in page["working"]]
     if page["broken"]:
         lines += ["", "Doesn't work:"]

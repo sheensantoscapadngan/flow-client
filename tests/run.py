@@ -195,9 +195,10 @@ def build_tests():
     scenarios = d.get("test", {}).get("scenarios") or []
     check(len(stops) == 1 and stops[0]["action"] == "stack_init" and stops[0]["action_label"] == "Set up how it runs"
           and stops[0]["blocks"] is False and d["phase"] != "needs_you"
-          and d["test"]["skipped_code"] == "no_stack" and scenarios
-          and all(x["result"] == "untestable" and not x.get("note") and not x.get("did") for x in scenarios),
-          "a repo with no stack is one no_stack stop that does not hold the card, and its scenarios say nothing more")
+          and d["test"]["skipped_code"] == "no_stack" and not scenarios
+          and not os.path.exists(os.path.join(e.work, "TEST-1", "test-report.md")),
+          "a repo with no stack is one no_stack stop that does not hold the card, and a pass that saw nothing writes "
+          "no report and invents no scenario")
     no_stack = [x for x in events(e, "TEST-1") if x["type"] == "needs_you" and x.get("code") == "no_stack"]
     check(len(no_stack) == 1 and no_stack[0]["action"] == "stack_init", "the skipped pass emits the no_stack stop once")
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
@@ -3532,12 +3533,14 @@ def e2e_test():
     check("does not answer; restarting it" in out and open(e.count + "/slot-revived").read() == "up --keep-data"
           and "NOT TESTED end to end" not in out and e.n("test") == 10,
           "a running slot whose app does not answer is restarted, keeping its data, before the pass runs")
+    before_skip = open(task + "/test-report.md").read()
     out = e.flow("test", env={"FAKE_SLOT_BUSY": "1"})
     report = open(task + "/test-report.md").read()
-    check(e.n("test") == 10 and "NOT TESTED end to end" in out and '"result": "untestable"' in report
-          and '"result": "pass"' not in report and os.path.exists(task + "/test-report.html"),
-          "without a free slot, the pass is skipped, and its report marks every scenario untestable instead of "
-          "keeping an older pass's results")
+    check(e.n("test") == 10 and "NOT TESTED end to end" in out and report == before_skip
+          and "stay on the card" in out and os.path.exists(task + "/test-report.html")
+          and json.loads(e.flow("status", "--json"))["test"]["skipped_code"] == "slot_failed",
+          "without a free slot, the pass is skipped and says so on the test step, and the last pass's report stays "
+          "as it was (results_kept_test covers what the card then shows)")
 
     b = Env("e2e-build")
     b.env["FAKE_AUTOFIX"] = "none"
@@ -4758,8 +4761,10 @@ def doc_test():
     checked = open(checks_file).read().splitlines()
     seen = open(e.count + "/doc-update-seen").read().splitlines()
     check(e.n("followup-revise") == 1 and updated.count("G1") == 1 and seen[-len(updated):].count("G1 partly") == 1
-          and "G1 scoped" in checked and json.load(open(task + "/followup/ledger.json"))["points"][0]["status"] == "partly",
-          "when Codex corrects a verdict, each part is updated once, after the correction, and Codex checks what the round changed")
+          and new[0]["id"] in checked and "G1 scoped" not in checked
+          and json.load(open(task + "/followup/ledger.json"))["points"][0]["status"] == "partly",
+          "when Codex corrects a verdict, each part is updated once, after the correction, and Codex checks what the "
+          "round changed: its new chapter, not a part whose update left its words as they were (%s)" % checked)
     check(e.n("test") == tests_before + 1, "rerunning a round on the same code reuses its end-to-end pass")
     check("Running round 2 again" in out and "Round 2: 1 new commit" in out and e.n("followup-assess") == 3
           and e.state("review-feature")["review"]["followup"]["round"] == 2 and os.path.isdir(task + "/followup/round-2.previous")
@@ -4775,12 +4780,14 @@ def doc_test():
     check(e.n("test") == tests_before + 1 and "Failing end to end 0" in out, "flow followup --no-test skips the pass")
     updated, checked = open(keys_file).read().split(), open(checks_file).read().splitlines()
     new_id = [c for c in data["chapters"] if c["title"] == "New in follow-up round 2"][0]["id"]
-    check(e.n("doc-surface") == surface_writes + 1 and "surface" not in updated and "flows" in updated and "risk" in updated,
-          "a round writes a reading section the last version lacks in full, and updates the others as edits")
+    check(e.n("doc-surface") == surface_writes + 1 and "surface" not in updated and "flows" not in updated
+          and "risk" in updated and "raise" in updated,
+          "a round writes a reading section the last version lacks in full, and of the sections that sum up the whole "
+          "change updates only the risks and the points to raise (%s)" % updated)
     check("Round 3" in out and "G1" not in updated and new_id in updated and "overview" not in updated
-          and "testing" not in updated and not any(c.startswith("G1") for c in checked) and "%s scoped" % new_id in checked
-          and e.n("doc-gone") == 0,
-          "a round updates and checks only the parts whose files it changed, and never a part Flow no longer writes")
+          and "testing" not in updated and checked == [] and e.n("doc-gone") == 0,
+          "a round updates only the parts whose files it changed, checks only the ones whose words changed, and "
+          "never touches a part Flow no longer writes (%s)" % checked)
     e.git("checkout", "-q", "main")
     open(e.repo + "/mainonly.js", "w").write("someone else's work\n")
     e.git("add", "mainonly.js")
@@ -15552,8 +15559,8 @@ def no_auto_test_test():
 
 
 def doc_incremental_test():
-    print("== a walkthrough update rewrites only the parts whose files changed, refreshes the risks, and "
-          "Update now writes everything")
+    print("== a walkthrough update rewrites only the parts whose files changed, refreshes the risks and the points "
+          "to raise, and Update now writes everything")
     e = Env("doc-incremental")
     e.env.update(FAKE_PR_BRANCH="feature", FAKE_DOC_GROUPS="file")
     e.git("init", "-q", "-b", "main")
@@ -15592,11 +15599,11 @@ def doc_incremental_test():
     check(open("%s/%s.md" % (second, cart)).read() == open("%s/%s.md" % (first, cart)).read()
           and open(second + "/surface.md").read() == open(first + "/surface.md").read(),
           "the other chapter and the sections read word for word as before")
-    check(e.n("doc-refresh") == n["doc-refresh"] + 1
-          and open(e.count + "/doc-refresh-keys").read().split() == ["risk"]
-          and "Refreshed for the new commit." in open(second + "/risk.md").read(),
-          "the risks get a light refresh for what changed")
-    check(sorted(keys) == sorted([by_file["orders.js"], "risk scoped"]),
+    check(e.n("doc-refresh") == n["doc-refresh"] + 2
+          and sorted(open(e.count + "/doc-refresh-keys").read().split()) == ["raise", "risk"]
+          and all("Refreshed for the new commit." in open("%s/%s.md" % (second, k)).read() for k in ("risk", "raise")),
+          "the risks and the points to raise, which any commit can change, get a light refresh for what changed")
+    check(sorted(keys) == sorted([by_file["orders.js"], "raise scoped", "risk scoped"]),
           "Codex checks only what was written or refreshed, the refreshed parts only where they changed (%s)" % keys)
     page = json.load(open(task + "/walkthrough.json"))
     check(len(page["chapters"]) == 2 and json.loads(e.flow("status", "--json"))["walkthrough"]["fresh"]
@@ -16649,6 +16656,253 @@ def feed_latency_test():
             e.flow("home", "stop")
 
 
+def results_kept_test():
+    print("== nothing shown is lost: a skipped or failed test pass leaves the last results, pictures and all, marked "
+          "with the commit they were seen on")
+    e = Env("results-kept")
+    e.env.update(FAKE_PR_BRANCH="feature", FAKE_PR_ASSOCIATION="COLLABORATOR")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("one\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("two\n")
+    e.commit("change")
+    task = e.work + "/review-feature"
+    status = lambda: json.loads(e.flow("status", "--json"))  # noqa: E731
+    rows = lambda d: {x["id"]: x for x in d["test"]["scenarios"]}  # noqa: E731
+    walk = lambda: {x["id"]: x for x in json.load(open(task + "/walkthrough.json"))["tests"]}  # noqa: E731
+    e.flow("review", "--yes", "--no-triage")
+    seen_on = e.git("rev-parse", "HEAD")[:12]
+    first, report = rows(status()), open(task + "/test-report.md").read()
+    video = first["T1"]["video"]
+    check(e.n("test") == 1 and first["T1"]["screenshots"] == ["test-shots/T1-1-end.png"] and video
+          and all(x["fresh"] and "commit" not in x for x in first.values())
+          and not os.listdir(task + "/.pending/test-shots") and not os.listdir(task + "/.pending/test-videos"),
+          "(a pass ran: its screenshots and recording were taken beside the card's and moved into place with its report)")
+    # A page an older Flow wrote, linking a picture the walkthrough holds and one it does not.
+    open(task + "/test-shots/T1-0-older.png", "w").write("png")
+    open(task + "/walkthrough.html", "w").write(
+        '<img src="test-shots/T1-1-end.png"><img src="test-shots/T1-0-older.png"><video src="%s">' % video)
+
+    # The author pushes, and the pass cannot run on the new commit.
+    open(e.repo + "/calc.js", "w").write("three\n")
+    e.commit("author pushes")
+    out = e.flow("review", "--yes", "--no-triage", env={"FAKE_SLOT_BUSY": "1"}, expect=None)
+    d = status()
+    got = rows(d)
+    check(e.n("test") == 1 and "NOT TESTED end to end" in out and "stay on the card" in out
+          and d["test"]["skipped_code"] == "slot_failed" and d["test"]["skipped"],
+          "the skip is recorded on the test step, with why")
+    check(open(task + "/test-report.md").read() == report and "end-to-end pass" not in json.dumps(got),
+          "a skipped pass writes nothing over the last report and invents no scenario")
+    check(sorted(got) == ["T1", "T2"] and [got[i]["result"] for i in ("T1", "T2")] == ["pass", "pass"]
+          and got["T1"]["screenshots"] == ["test-shots/T1-1-end.png"] and got["T1"]["video"] == video
+          and os.path.exists(task + "/" + video),
+          "the card still shows the earlier scenarios with their results, screenshots and recording (%r)" % got)
+    check(all(x["fresh"] is False and x.get("commit") == seen_on for x in got.values()),
+          "each is marked out of date, with the commit it was seen on (%r)"
+          % [(x["id"], x["fresh"], x.get("commit")) for x in got.values()])
+    w = walk()
+    check(sorted(w) == ["T1", "T2"] and w["T1"]["screenshots"] == ["test-shots/T1-1-end.png"] and w["T1"]["video"] == video
+          and all(x["fresh"] is False and x.get("commit") == seen_on for x in w.values()),
+          "the walkthrough's tests are the last real report's, with the same out-of-date mark (%r)"
+          % [(x["id"], x.get("fresh"), x.get("commit")) for x in w.values()])
+    ev = {x["id"]: x for x in d["record"]["evidence"] if x.get("kind") == "test"}
+    check(sorted(ev) == ["test:T1", "test:T2"] and all(x["fresh"] is False and x.get("commit") == seen_on
+                                                       for x in ev.values())
+          and ev["test:T1"]["media"]["screenshots"] == ["test-shots/T1-1-end.png"],
+          "the Behaviour tab's evidence keeps them, out of date and with their commit (%r)"
+          % [(k, x.get("fresh"), x.get("commit")) for k, x in ev.items()])
+    seen = [r for r in (d["record"].get("page") or {}).get("working") or [] if "T1/c0" in r.get("obs", []) or
+            any(str(o).startswith("T1/") for o in r.get("obs", []))]
+    check(seen and all(r["fresh"] is False and r.get("commit") == seen_on and r["frames"] for r in seen),
+          "the Behaviour page's row for it keeps its picture and carries the commit (%r)"
+          % [(r["key"], r.get("fresh"), r.get("commit"), len(r["frames"])) for r in seen])
+    check(not [f for f in d.get("findings", {}).get("items", []) if f.get("review") == "test"]
+          and not [s for s in d["needs_you"] if s["code"] == "added_test_failed"],
+          "results of older code raise nothing as if they were of this code")
+    check(os.path.exists(task + "/walkthrough.html"),
+          "a page an older Flow wrote stays while it links a picture the walkthrough does not hold")
+    os.remove(task + "/test-shots/T1-0-older.png")
+    e.flow("doc")
+    check(not os.path.exists(task + "/walkthrough.html") and walk()["T1"]["screenshots"] == ["test-shots/T1-1-end.png"],
+          "and goes once the walkthrough holds every picture of it that is left")
+
+    # Update now writes every part again beside the ones shown: a part whose writer fails keeps its words.
+    chapter = json.load(open(task + "/walkthrough.json"))["chapters"][0]
+    out = e.flow("doc", "--force", env={"FAKE_DOC_FAIL": "1"}, expect=1)
+    after = json.load(open(task + "/walkthrough.json"))["chapters"][0]
+    check("could not be written" in out and chapter["raw"] and after["raw"] == chapter["raw"] and not after["missing"],
+          "Update now whose chapter cannot be written leaves that chapter as it read, never a gap in its place")
+
+    # The same skip on the same code as a pass: nothing changed, so nothing is out of date.
+    e.flow("test")
+    full = e.git("rev-parse", "HEAD")[:12]
+    report = open(task + "/test-report.md").read()
+    e.flow("test", env={"FAKE_SLOT_BUSY": "1"}, expect=None)
+    got = rows(status())
+    check(open(task + "/test-report.md").read() == report and all(x["fresh"] and "commit" not in x for x in got.values()),
+          "a pass skipped on the very code the last one ran on leaves its results current")
+
+    # A pass that fails partway: what it wrote stays beside the card's, and half-written files are never read.
+    open(e.repo + "/calc.js", "w").write("four\n")
+    e.commit("author pushes again")
+    open(task + "/test-shots/T1-9-extra.png", "w").write("png")
+    out = e.flow("test", env={"FAKE_TEST_STOP": "1"}, expect=1)
+    open(task + "/.pending/test-report.md", "w").write("# Test report\n\n```json\n{\"report\": \"test-report\", \"scen")
+    open(task + "/walkthrough.json.tmp", "w").write("{\"title\": \"half")
+    d = status()
+    got = rows(d)
+    check("stopped before writing test-report.md" in out and open(task + "/test-report.md").read() == report
+          and sorted(got) == ["T1", "T2"] and got["T1"]["screenshots"] == ["test-shots/T1-1-end.png"]
+          and got["T1"]["video"] == video and all(x["fresh"] is False and x.get("commit") == full for x in got.values())
+          and os.path.exists(task + "/.pending/test-shots/T1-0-setup.png")
+          and not os.path.exists(task + "/test-shots/T1-0-setup.png"),
+          "a failed pass leaves the scenarios, screenshots and recording shown and marked out of date; what it took "
+          "waits beside them (%r)" % [(x["id"], x["fresh"], x.get("commit")) for x in got.values()])
+    check(sorted(walk()) == ["T1", "T2"] and d["test"]["status"] == "failed",
+          "a report and a walkthrough cut short mid-write are never read: the last whole ones stand")
+
+    # A new pass replaces only the scenarios it has results for.
+    e.flow("test", "--only", "T2", env={"FAKE_T2": "fail"}, expect=None)
+    got = rows(status())
+    now = e.git("rev-parse", "HEAD")[:12]
+    check(got["T2"]["result"] == "fail" and got["T2"]["fresh"] and "commit" not in got["T2"]
+          and got["T1"]["result"] == "pass" and got["T1"]["fresh"] is False and got["T1"].get("commit") == full
+          and os.path.exists(task + "/test-shots/T1-9-extra.png") and now != full,
+          "a rerun of one scenario replaces that scenario's result; the other keeps its own, its pictures and its "
+          "commit (%r)" % [(x["id"], x["result"], x["fresh"], x.get("commit")) for x in got.values()])
+    e.flow("test")
+    got = rows(status())
+    check(all(x["fresh"] and "commit" not in x for x in got.values()) and got["T1"]["screenshots"] == ["test-shots/T1-1-end.png"]
+          and not os.path.exists(task + "/test-shots/T1-9-extra.png"),
+          "a pass of every scenario replaces them all, and only then do the pictures it did not take go (%r)"
+          % sorted(os.listdir(task + "/test-shots")))
+
+    # A card where a Flow before this rule skipped a pass: the report it wrote in the results' place is no result.
+    open(task + "/test-report.md", "w").write(
+        "# Test report\n\nThe end-to-end pass did not run: no slot is free. Nothing in this change was exercised "
+        "against a running app.\n\n```json\n%s\n```\n" % json.dumps({"report": "test-report", "scenarios": [
+            {"id": "X1", "name": "end-to-end pass", "result": "untestable", "screenshots": []}]}))
+    e.flow("doc")
+    check(rows(status()) == {} and walk() == {},
+          "the stand-in report an older Flow left is never shown as a test")
+
+    # Someone else's PR that Flow has not run: nothing is made up for the pass that did not run.
+    u = Env("results-kept-untrusted")
+    u.env.update(FAKE_PR_BRANCH="feature", FAKE_PR_ASSOCIATION="CONTRIBUTOR", FAKE_PR_AUTHOR="outsider")
+    u.git("init", "-q", "-b", "main")
+    open(u.repo + "/calc.js", "w").write("one\n")
+    open(u.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    u.git("add", ".")
+    u.commit("init")
+    u.git("checkout", "-qb", "feature")
+    open(u.repo + "/calc.js", "w").write("two\n")
+    u.commit("change")
+    utask = u.work + "/review-feature"
+    out = u.flow("review", "--yes", "--no-triage")
+    d = json.loads(u.flow("status", "--json"))
+    check(u.n("test") == 0 and d["test"]["skipped_code"] == "untrusted_author" and d["test"]["scenarios"] == []
+          and not os.path.exists(utask + "/test-report.md")
+          and json.load(open(utask + "/walkthrough.json"))["tests"] == [],
+          "a pass that never ran leaves no report and no scenario of Flow's own making, only why on the test step")
+    out = u.flow("test", "--only", "X1", expect=1)
+    check(u.n("test") == 0 and "flow review --run-code" in out,
+          "and asking for one test there says why nothing runs, not that the test is unknown")
+
+
+def followup_parts_test():
+    print("== a follow-up round rewrites and re-checks only the walkthrough parts its changes reach, the new chapter, "
+          "the risks and the points to raise")
+    e = Env("followup-parts")
+    e.env.update(FAKE_PR_BRANCH="feature", FAKE_DOC_GROUPS="file")
+    e.git("init", "-q", "-b", "main")
+    for name in ("cart.js", "orders.js"):
+        open(e.repo + "/" + name, "w").write("a\nb\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    for name in ("cart.js", "orders.js"):
+        open(e.repo + "/" + name, "w").write("a\nB\n")
+    e.commit("change")
+    task = e.work + "/review-feature"
+    e.flow("review", "--no-triage", "--no-test")
+    e.flow("discuss", "the", "name", "is", "unclear")
+    e.flow("comments", stdin="y\n")
+    first = e.state("review-feature")["doc"]["dir"]
+    groups = json.loads(re.findall(r"```json\n(.*?)\n```", open(latest(task + "/walk-outline", ".md")).read(),
+                                   re.S)[-1])["groups"]
+    by_file = {g["files"][0]: g["id"] for g in groups}
+    basis = json.load(open(first + "/basis.json"))["parts"]
+    check(by_file == {"cart.js": "G1", "orders.js": "G2"} and basis["G1"] == ["cart.js"] and basis["G2"] == ["orders.js"]
+          and basis["risk"] == "*" and basis["raise"] == "*" and basis["surface"] == [],
+          "(each part is written with the code it describes: a chapter its files, the risks and the points to raise "
+          "the whole change: %r)" % basis)
+    keys_file, checks_file = e.count + "/doc-update-keys", e.count + "/doc-check-keys"
+    open(keys_file, "w").close(); open(checks_file, "w").close()
+    writes = {k: e.n(k) for k in ("doc-surface", "doc-flows", "doc-rules", "doc-underneath", "doc-risk", "doc-raise")}
+
+    def push(name, text, new=None):
+        open(e.repo + "/" + name, "w").write(text)
+        if new:
+            open(e.repo + "/" + new, "w").write("new\n")
+            e.git("add", new)
+        e.commit("author changes " + name)
+
+    # The round changes the code behind one chapter and adds a file no chapter covers.
+    push("cart.js", "a\nB\nc\n", new="payments.js")
+    out = e.flow("followup", "--no-test")
+    second = e.state("review-feature")["review"]["followup"]["doc_dir"]
+    updated, checked = sorted(open(keys_file).read().split()), sorted(open(checks_file).read().splitlines())
+    check("Updating 3 parts of the walkthrough" in out and updated == ["G1", "raise", "risk"],
+          "only the chapter whose code the round changed is rewritten, with the risks and the points to raise (%s)"
+          % updated)
+    data = json.load(open(task + "/walkthrough.json"))
+    new = [c for c in data["chapters"] if c["title"] == "New in follow-up round 1"]
+    check(new and new[0]["files"] == ["payments.js"] and e.n("doc-chapter") == 3,
+          "the file no chapter covered gets the round's new chapter, the only one written whole")
+    check(checked == ["G1 scoped", new[0]["id"]] and "Checking 2 parts against the code" in out,
+          "only the rewritten chapter and the new one go to the check; a part whose text did not change keeps the "
+          "check it passed (%s)" % checked)
+    same = [k for k in ("G2", "surface", "flows", "rules", "underneath", "risk", "raise")
+            if open("%s/%s.md" % (second, k)).read() == open("%s/%s.md" % (first, k)).read()
+            and open("%s/check/%s.done" % (second, k)).read() == open("%s/check/%s.done" % (first, k)).read()]
+    check(same == ["G2", "surface", "flows", "rules", "underneath", "risk", "raise"]
+          and all(e.n(k) == v for k, v in writes.items()) and "now with the fix" in open(second + "/G1.md").read(),
+          "every other part reads word for word as before, with its earlier check (%s)" % same)
+    basis = json.load(open(second + "/basis.json"))["parts"]
+    check(basis.get("G1") == ["cart.js"] and basis.get(new[0]["id"]) == ["payments.js"] and basis.get("risk") == "*",
+          "the round keeps what each part now describes, for the next round to look up (%r)" % basis)
+
+    # The next round changes the code behind the other chapter: looked up in what the last round kept.
+    open(keys_file, "w").close(); open(checks_file, "w").close()
+    push("orders.js", "a\nB\nc\n")
+    out = e.flow("followup", "--no-test")
+    updated, checked = sorted(open(keys_file).read().split()), sorted(open(checks_file).read().splitlines())
+    check(updated == ["G2", "raise", "risk"] and checked == [] and e.n("doc-chapter") == 3,
+          "the next round rewrites only the other chapter, the risks and the points to raise, and checks nothing "
+          "whose text it left as it was (%s, %s)" % (updated, checked))
+
+    # Feel rests on the test results: a round whose pass has new ones writes it again, and no other round does.
+    feel = e.n("doc-feel")
+    open(checks_file, "w").close()
+    push("orders.js", "a\nB\nc\nd\n")
+    out = e.flow("followup")
+    third = e.state("review-feature")["review"]["followup"]["doc_dir"]
+    check(e.n("test") == 1 and e.n("doc-feel") == feel + 1 and os.path.exists(third + "/feel.md")
+          and "feel" in open(checks_file).read().split()
+          and [x["id"] for x in json.load(open(task + "/walkthrough.json"))["sections"] if x["md"]].count("feel") == 1,
+          "a round whose end-to-end pass ran writes Feel from its results, and checks it")
+    push("orders.js", "a\nB\nc\nd\ne\n")
+    e.flow("followup", "--no-test")
+    last = e.state("review-feature")["review"]["followup"]["doc_dir"]
+    check(e.n("doc-feel") == feel + 1 and open(last + "/feel.md").read() == open(third + "/feel.md").read(),
+          "a round with no new test results keeps Feel word for word")
+
+
 def latest(folder, suffix=""):
     """The newest entry of a folder (ending in `suffix`), by when it was written."""
     found = [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(suffix)]
@@ -16663,7 +16917,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, round_owes_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, round_owes_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test, round_card_test)
 selected = set(sys.argv[1:])

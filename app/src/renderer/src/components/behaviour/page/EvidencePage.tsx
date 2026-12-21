@@ -17,7 +17,7 @@
 // its detail, its line unfolded for the way back when it is in a folded group, and the words are marked where they show.
 import { ChevronRight, Play } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { changedSinceLook, lookHash, lookKey, pageEntity, pageItems, shiftMark, shiftNumber, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
+import { changedSinceLook, lookHash, lookKey, pageEntity, pageItems, seenOnLine, shiftMark, shiftNumber, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
 import { displayText } from '../../../../../shared/display'
 import type { CardRecord } from '../../../../../shared/record'
 import { cn } from '../../../ui/cn'
@@ -208,15 +208,16 @@ function Cover({ task, f }: { task: string; f: PageFrame | null }) {
   return f ? <FrameView task={task} f={f} /> : <span className="block size-full bg-surface-2" aria-hidden />
 }
 
-/** What a row says besides its words: the shift of The change it shows, it ran on older code, and its results changed
- * since the person looked. */
+/** What a row says besides its words: the shift of The change it shows, the commit it was seen on when the code has
+ * changed since (shared/page.ts seenOnLine), and its results changed since the person looked. */
 function Marks({ row, changed, shows }: { row: PageRow; changed: boolean; shows: string | null }) {
-  if (!row.older && !changed && !shows) return null
+  const seenOn = seenOnLine(row)
+  if (!seenOn && !changed && !shows) return null
   return (
     <span className="flex flex-wrap gap-x-2 text-[11px]">
       {shows && <span className="text-muted" data-testid="item-shift">{shows}</span>}
       {changed && <span className="font-medium text-needs" data-testid="changed-since-look">Changed since you looked</span>}
-      {row.older && <span className="text-muted" data-testid="item-older">Ran on older code</span>}
+      {seenOn && <span className="text-muted" data-testid="item-older">{seenOn}</span>}
     </span>
   )
 }

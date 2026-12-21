@@ -101,6 +101,19 @@ export interface PageObservation {
   at: string | null
   fresh: boolean
   older: boolean
+  /** The commit it was seen on, once the code is no longer that (bin/flow seen_on). */
+  commit: string | null
+}
+
+/**
+ * What a row or an observation says when it was not seen on the code as it is now: the commit it was seen on and that
+ * the code has changed since, when its result no longer stands; "Ran on older code" when the changes since do not
+ * reach it (or an older engine named no commit). Null for one seen on this code. A skipped or failed test pass leaves
+ * the last results on the page, so this line is what tells them from current ones.
+ */
+export function seenOnLine(x: { fresh: boolean; older: boolean; commit: string | null }): string | null {
+  if (!x.older) return null
+  return !x.fresh && x.commit ? `Seen on commit ${x.commit.slice(0, 7)}. The code has changed since.` : 'Ran on older code'
 }
 
 export interface PageRow {
@@ -119,6 +132,8 @@ export interface PageRow {
   against: string[]
   fresh: boolean
   older: boolean
+  /** The commit its out-of-date observations were seen on (lib/flowpage.py seen_on), read by seenOnLine. */
+  commit: string | null
   parts: string[]
   /** The shifts of The change this row shows (its items hold what a shift proves). */
   shifts: string[]
@@ -283,7 +298,8 @@ function toObservation(id: string, v: unknown): PageObservation | null {
     finding: strOrNull(o.finding),
     at: strOrNull(o.at),
     fresh: o.fresh !== false,
-    older: o.older === true || o.fresh === false
+    older: o.older === true || o.fresh === false,
+    commit: strOrNull(o.commit)
   }
 }
 
@@ -304,6 +320,7 @@ function toRow(v: unknown, group: 'working' | 'broken'): PageRow | null {
     against: group === 'broken' ? strs(o.against) : [],
     fresh: o.fresh !== false,
     older: o.older === true || o.fresh === false,
+    commit: strOrNull(o.commit),
     parts: strs(o.parts),
     shifts: strs(o.shifts)
   }

@@ -272,6 +272,16 @@ const BRANCHES: Record<string, string[]> = {
   default: ['main', 'develop', 'release/2.0', 'fix/flaky-export']
 }
 
+/** A demo page as the engine builds it once the code moved past its test pass (lib/flowpage.py): each observation a
+ * test made, and each row that rests on one, out of date with the commit it was seen on. */
+function seenOn(page: Record<string, unknown>, commit: string): Record<string, unknown> {
+  const observations = Object.fromEntries(Object.entries((page.observations ?? {}) as Record<string, Record<string, unknown>>)
+    .map(([id, o]) => [id, o.source === 'test' ? { ...o, fresh: false, commit } : o]))
+  const stale = (rows: unknown) => ((rows ?? []) as Record<string, unknown>[]).map((r) =>
+    ((r.obs ?? []) as string[]).some((id) => observations[id]?.fresh === false) ? { ...r, fresh: false, commit } : r)
+  return { ...page, observations, working: stale(page.working), broken: stale(page.broken) }
+}
+
 /** The description of a demo PR that has its own (the evidence page's review, FLOW_APP_DEMO_SHOP). */
 const OWN_PR_BODY: Record<number, string> = {
   24: 'Search your orders by a word. Results come ten at a time, newest first, with Older and Newer to page through them.\n\n- The search keeps its word when you come back\n- `shop orders search` takes `--page`'
@@ -571,6 +581,8 @@ export class FixtureSource implements DataSource {
    * runtime. "Search your orders" reads the engine's own fixture page (fixtures/record/shop-orders-page.json, written by
    * tests/page_test.py --write-app-fixture). FLOW_APP_DEMO_NO_PAGE=<card>,<card> leaves those cards' pages out, as when the
    * engine could not build it; FLOW_APP_DEMO_NO_PAGE=newer gives every card a page from a newer Flow.
+   * FLOW_APP_DEMO_SEEN_ON=<commit> gives "Search your orders" the page the engine builds after a test pass that could
+   * not run on a new commit: every test's result is the last pass's, out of date, with the commit it was seen on.
    */
   private demoPage(name: string): unknown {
     const none = process.env.FLOW_APP_DEMO_NO_PAGE?.split(',') ?? []
@@ -578,7 +590,9 @@ export class FixtureSource implements DataSource {
     if (none.includes(name)) return null
     if (!this.pages.has(name)) {
       const path = name === 'review-shop-orders' ? join(this.dir, 'record', 'shop-orders-page.json') : join(this.dir, 'record', 'pages', `${name}.json`)
-      this.pages.set(name, existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null)
+      const page = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null
+      const commit = process.env.FLOW_APP_DEMO_SEEN_ON
+      this.pages.set(name, page && commit && name === 'review-shop-orders' ? seenOn(page, commit) : page)
     }
     return this.pages.get(name) ?? null
   }

@@ -11,7 +11,7 @@ import { ArrowLeft, MessageSquare, Play } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
-import { isPicture, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, RESULT_WORD, rowObservations, rowVideo, seconds, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
+import { isPicture, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, RESULT_WORD, rowObservations, rowVideo, seconds, seenOnLine, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
 import type { CardRecord, RecDecision } from '../../../../../shared/record'
 import { rowChoices } from '../../../../../shared/attention'
 import { ChoiceWhy } from '../../record/ChoiceWhy'
@@ -145,7 +145,7 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
           {row.expected && <div><span className="text-muted">Expected: </span>{displayText(row.expected)}</div>}
         </div>
       )}
-      {row.older && <p className="m-0 mb-2 text-[12px] text-needs" data-testid="pane-older">Ran on older code.</p>}
+      {row.older && <p className="m-0 mb-2 text-[12px] text-needs" data-testid="pane-older">{seenOnLine(row)}</p>}
       <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions">
         {video && !playing && (
           <Button variant="outline" size="sm" onClick={() => setPlaying(true)} data-testid="watch-recording"><Play />Watch the recording</Button>
@@ -229,7 +229,7 @@ function ObservationList({ task, obs, pictures = true }: { task: string; obs: Pa
           {o.what && o.what !== o.caption && <div className="mt-1 text-[12px] text-muted">Checked: {displayText(o.what)}</div>}
           {o.input && <div className="mt-0.5 text-[12px] text-muted">With: {displayText(o.input)}</div>}
           {o.step && <div className="mt-0.5 text-[12px] text-muted" data-testid="pane-step">{displayText(o.step.name)}{o.step.ms != null ? ` · ${seconds(o.step.ms)}` : ''}</div>}
-          {o.older && <div className="mt-0.5 text-[12px] text-needs">Ran on older code</div>}
+          {o.older && <div className="mt-0.5 text-[12px] text-needs" data-testid="obs-older">{seenOnLine(o)}</div>}
           {pictures && o.frames.length > 0 && <div className="mt-2"><Frames task={task} frames={o.frames} /></div>}
         </div>
       ))}

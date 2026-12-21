@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourShows, changedSinceLook, claimedFindings, isPicture, itemAsk, itemLines, lookHash, lookKey, pageItems, pageOf, picturesOf, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page, type PageFrame } from '../../src/shared/page'
+import { behaviourShows, changedSinceLook, claimedFindings, isPicture, itemAsk, itemLines, lookHash, lookKey, pageItems, pageOf, picturesOf, seenOnLine, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page, type PageFrame } from '../../src/shared/page'
 import { pageDocs } from '../../src/shared/search'
 import { passageKey } from '../../src/shared/record'
 import { findingsModel } from '../../src/shared/findings'
@@ -16,6 +16,35 @@ const raw = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtu
 const fixture = { page: raw }
 const page = toPage(raw)!
 const BUG = 'BUG-1@a1b2c3'
+
+describe('results the code has moved past', () => {
+  // A skipped or failed test pass leaves the last results on the page (lib/flowpage.py): the app says which commit
+  // each was seen on, and keeps its pictures.
+  const stale = toPage({ ...raw,
+    observations: Object.fromEntries(Object.entries(raw.observations as Record<string, object>).map(([id, o]) => [id, id.startsWith('T1/') ? { ...o, fresh: false, commit: 'a1b2c3d4e5f6' } : o])),
+    working: (raw.working as { key: string }[]).map((r) => (r.key === 'scenario:T1' ? { ...r, fresh: false, commit: 'a1b2c3d4e5f6' } : r)) })!
+
+  it('says the commit a result was seen on once the code has changed since, and nothing on a current one', () => {
+    const t1 = stale.working.find((r) => r.key === 'scenario:T1')!
+    expect(t1).toMatchObject({ fresh: false, older: true, commit: 'a1b2c3d4e5f6' })
+    expect(seenOnLine(t1)).toBe('Seen on commit a1b2c3d. The code has changed since.')
+    expect(seenOnLine(stale.observations[t1.obs[0]])).toBe('Seen on commit a1b2c3d. The code has changed since.')
+    expect(seenOnLine(stale.working.find((r) => r.key === 'scenario:T2')!)).toBeNull()
+    expect(page.working.every((r) => r.commit === null && seenOnLine(r) === null)).toBe(true)
+  })
+
+  it('keeps the screenshots and the recording of a result that is out of date', () => {
+    const [now, then] = [page, stale].map((p) => p.working.find((r) => r.key === 'scenario:T1')!)
+    expect(then.frames).toEqual(now.frames)
+    expect(then.frames.length).toBeGreaterThan(0)
+    expect(stale.action).toEqual(page.action)
+  })
+
+  it('says "Ran on older code" where the changes since do not reach the result, or an older engine named no commit', () => {
+    expect(seenOnLine({ fresh: true, older: true, commit: 'a1b2c3d4e5f6' })).toBe('Ran on older code')
+    expect(seenOnLine({ fresh: false, older: true, commit: null })).toBe('Ran on older code')
+  })
+})
 
 describe('reading the page', () => {
   it('reads every group, its observations and the claimed findings', () => {
