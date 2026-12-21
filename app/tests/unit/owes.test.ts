@@ -152,6 +152,9 @@ describe('the Next panel on a review', () => {
     expect(reviewAgainSays({}).runs).toContain('the reviews that are not current for this code')
     for (const x of [both, reviewAgainSays({})]) {
       expect(x.keeps).toContain('The decisions you made on findings are kept.')
+      // As the findings list does it during and after the rerun: nothing listed leaves until a newer review settles it.
+      expect(x.keeps).toContain('The findings listed now stay')
+      expect(x.keeps).toContain('one it no longer finds moves to No longer found, with why.')
       expect(`${x.runs} ${x.keeps}`).not.toMatch(/\d+\s*(min|sec|hour)|about \d/i)
     }
   })

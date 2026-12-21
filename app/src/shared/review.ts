@@ -173,6 +173,8 @@ export interface ReviewView {
   running: boolean
   pr: PrInfo | null
   findings: Map<string, Finding>
+  /** What a newer, confirmed review no longer finds: off the open list, each with why (`resolved`). */
+  resolved: (Finding & { resolved: string })[]
   groups: Record<TriageGroupName, string[]>
   byLikelihood: { likelihood: string; keys: string[] }[] | null
   /** `notes`: the engine keeps the person's own note on a decision (Add a note); false with an older one. */
@@ -278,6 +280,7 @@ export function reviewView(s: TaskStatus): ReviewView {
     // The author as a login, whether flow gives a login or (with the PR's details) a person.
     pr: s.pr ? { ...s.pr, author: typeof s.pr.author === 'string' ? s.pr.author : ((s.pr.author as { login?: string } | null)?.login ?? null) } : null,
     findings,
+    resolved: (s.findings?.resolved ?? []).filter((f) => f && typeof f.resolved === 'string'),
     groups,
     byLikelihood,
     triage: { started: Boolean(s.triage?.started), complete: Boolean(s.triage?.complete), notes: Boolean(s.triage?.notes) },

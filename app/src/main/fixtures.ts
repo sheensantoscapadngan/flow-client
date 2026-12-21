@@ -84,6 +84,7 @@ import { DemoDone } from './fixtures-done'
 import { withDemoChecks } from './fixtures-checks'
 import { DemoRounds } from './fixtures-rounds'
 import { DemoLater } from './fixtures-later'
+import { keptCards, keptOver } from './fixtures-kept'
 import { withReaderWords } from './fixtures-words'
 import type { RoundReply } from '../shared/rounds'
 import type { CommentsPosted } from '../shared/review'
@@ -762,7 +763,9 @@ export class FixtureSource implements DataSource {
     }
     if (this.rounds.has(c.name) && c.at >= RAT['7-author-pushed']) return this.rounds.over(s, c.at === RAT['8-followup'], c.number ?? 7)
     if (this.later.has(c.name) && c.at === RAT['6-waiting']) return this.later.over(c.name, s)
-    return s
+    // Confirmed findings kept through a stopped review or a push (FLOW_APP_DEMO_KEPT, fixtures-kept.ts).
+    const kept = c.at === RAT['3-triage'] ? keptCards().get(c.name) : undefined
+    return kept ? keptOver(kept, s) : s
   }
 
   private reviewKeys(c: Card): string[] {

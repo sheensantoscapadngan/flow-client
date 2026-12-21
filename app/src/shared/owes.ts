@@ -121,9 +121,11 @@ export function testsOnlyNote(s: (Status & Pick<TaskStatus, 'run_code'>) | null 
 
 /**
  * What Review again asks first (it is the full rerun): what it runs again for this card, and what becomes of the
- * decisions already made on findings, as the engine does it (bin/flow cmd_review: only the reviews that are not
- * current run again; the pass runs when its results are not of this code; a finding that comes back is matched to the
- * earlier decision, match_earlier). No time is given: none is known that an earlier run measured.
+ * findings already listed and the decisions made on them, as the engine does it (bin/flow cmd_review: only the
+ * reviews that are not current run again; the pass runs when its results are not of this code; what a finished review
+ * confirmed stays listed and decidable while it runs, keep_listed; a finding found again is the same row with its
+ * decision, and one the newer review no longer finds moves to No longer found with the reason, listed_before). No
+ * time is given: none is known that an earlier run measured.
  */
 export function reviewAgainSays(s: Pick<TaskStatus, 'owes'> | null | undefined): { runs: string; keeps: string } {
   const o = owesOf(s)
@@ -132,6 +134,6 @@ export function reviewAgainSays(s: Pick<TaskStatus, 'owes'> | null | undefined):
   const tests = !o || o.test ? ', then the end-to-end tests' : ''
   return {
     runs: `Flow runs ${reviews} again${tests}, and writes the walkthrough again for the code as it is.${o && !o.test ? ' The test results are of this code and stay.' : ''}`,
-    keeps: 'The decisions you made on findings are kept. A finding that comes back is matched to your earlier decision, so only new findings are asked.'
+    keeps: 'The findings listed now stay, and you can go on deciding them while it runs. The decisions you made on findings are kept. A finding it finds again keeps its row and your decision, so only new findings are asked; one it no longer finds moves to No longer found, with why.'
   }
 }

@@ -4,10 +4,11 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { ChangeChoice } from '../../src/shared/behaviour'
-import { byRound, carriedLine, clearDefects, findingSections, findingsModel, hasRounds, laterFindings, likelihoodWord, matchChoice, nextOpen, openRound, ownFindingOf, picturesRemovable, rowOrder, scenarioParts, sectionOf, stepsToReach, suggestComment, tallyLine, withoutPicture } from '../../src/shared/findings'
+import { byRound, carriedLine, changedLine, clearDefects, findingSections, findingsModel, hasRounds, laterFindings, likelihoodWord, matchChoice, nextOpen, openRound, ownFindingOf, picturesRemovable, rowOrder, scenarioParts, sectionOf, stepsToReach, suggestComment, tallyLine, withoutPicture } from '../../src/shared/findings'
 import { DemoLater, LATER_KEY } from '../../src/main/fixtures-later'
 import { READER_WORDS, withReaderWords } from '../../src/main/fixtures-words'
 import { reviewView } from '../../src/shared/review'
+import { runGate, unconfirmed } from '../../src/shared/rungate'
 import type { DiscussPoint, Finding, RoundFinding, TaskStatus, TriageDecision } from '../../src/shared/types'
 
 const snap = (n: string): TaskStatus =>
@@ -344,5 +345,66 @@ describe('a finding that reads on its own (confirm-findings, "Words a person rea
     }
     const s = withReaderWords(snap('3-triage'))
     expect(s.findings!.open.find((f) => f.key === 'BUG-1@69097f')).toMatchObject(READER_WORDS['BUG-1@69097f'])
+  })
+})
+
+// Confirmed findings are never hidden (design.md section 32): whatever starts or stops after the review that confirmed
+// them, they stay listed and decidable; out of date is per finding, and said once.
+describe('confirmed findings through a rerun, a stop and a push', () => {
+  const base = snap('3-triage')
+  const ids = (rows: { key: string }[]) => rows.map((r) => r.key.split('@')[0])
+  const pushed = (changed: string[]): TaskStatus => ({ ...base, phase: 'reviewing',
+    stages: (base.stages ?? []).map((st) => (st.name.startsWith('review-') ? { ...st, status: 'stale' } : st)),
+    findings: { ...base.findings!, open: base.findings!.open.map((f) => (changed.includes(f.id) ? { ...f, changed: true } : f)) } })
+
+  it('lists every confirmed finding while the reviews are of older code, in the same rows, still to decide', () => {
+    const was = findingsModel({ v: reviewView(base) })
+    const m = findingsModel({ v: reviewView(pushed([])) })
+    expect(reviewView(pushed([])).stage).toBe('reviewing')
+    expect(ids(m.rows)).toEqual(ids(was.rows))
+    expect(ids(m.tidy)).toEqual(ids(was.tidy))
+    expect(m.tally).toEqual(was.tally)
+    expect(m.changed).toBe(0)
+    expect(changedLine(m.changed)).toBeNull()
+  })
+
+  it('says once how many are about code that changed since, and reads those last among the rows to decide', () => {
+    const m = findingsModel({ v: reviewView(pushed(['CDX-1', 'SEC-1', 'CON-1'])) })
+    expect(m.changed).toBe(3)
+    expect(changedLine(m.changed)).toBe('3 findings are about code that changed since Flow checked them. They are last in the list.')
+    expect(changedLine(1)).toBe('1 finding is about code that changed since Flow checked it. It is last in the list.')
+    expect(ids(m.rows)).toEqual(['BUG-1', 'IMP-1', 'ROB-1', 'UX-1', 'CDX-1', 'SEC-1'])
+    expect(ids(m.tidy)).toEqual(['QUA-1', 'CON-1'])
+    // No row says it for itself: the row is as any other, and can be decided.
+    expect(m.rows.find((r) => r.key.startsWith('SEC-1'))).toMatchObject({ state: 'open', clear: true, finding: { changed: true } })
+  })
+
+  it('a decided finding about changed code is not counted: the note is about what is still to decide', () => {
+    const m = findingsModel({ v: reviewView(pushed(['BUG-1'])) })
+    expect(m.rows.find((r) => r.key.startsWith('BUG-1'))!.state).toBe('comment')
+    expect(m.changed).toBe(0)
+    expect(ids(m.rows)[0]).toBe('BUG-1')
+  })
+
+  it('a review running again keeps the listed findings under one slim line; with none confirmed the tab waits', () => {
+    const running = { running: [{ lock: 'run', command: 'review', pid: 7 }], stages: [{ name: 'review-bugs', status: 'running' }] }
+    expect(runGate({ ...base, ...running } as TaskStatus, 'review', 'decisions')).toMatchObject({ state: 'updating', again: 'review' })
+    const raw = { ...base, ...running, findings: { open: [], unchecked: 3 } } as TaskStatus
+    expect(runGate(raw, 'review', 'decisions').state).toBe('waiting')
+    // The parts written at the run's end still wait for it.
+    expect(runGate({ ...base, ...running } as TaskStatus, 'review', 'built').state).toBe('waiting')
+  })
+
+  it('candidates waiting for their check are a count, never rows; what a newer review no longer finds is listed apart', () => {
+    const gone = { ...base.findings!.open.find((f) => f.id === 'UX-1')!, resolved: 'The usability review ran again on the newer code and no longer finds it.' }
+    const s: TaskStatus = { ...base, findings: { ...base.findings!, open: base.findings!.open.filter((f) => f.id !== 'UX-1'), unchecked: 2, resolved: [gone] },
+      triage: { ...base.triage!, groups: base.triage!.groups.map((g) => ({ ...g, keys: g.keys.filter((k) => !k.startsWith('UX-1')) })) } }
+    const v = reviewView(s)
+    const m = findingsModel({ v })
+    expect(ids(m.rows)).not.toContain('UX-1')
+    expect(m.rows).toHaveLength(5)
+    expect(v.resolved.map((f) => [f.id, f.resolved])).toEqual([['UX-1', 'The usability review ran again on the newer code and no longer finds it.']])
+    expect(unconfirmed(s)).toBe(true)
+    expect(unconfirmed(base)).toBe(false)
   })
 })

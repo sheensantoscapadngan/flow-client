@@ -17,16 +17,17 @@ export type Gate =
   | { state: 'open' }
   /** Nothing finished yet to show: the tab waits, saying what Flow is doing. */
   | { state: 'waiting'; working: Working | null }
-  /** A later round runs: the last round's content stays, under a slim line. */
+  /** A later round runs, or a review runs again: what finished before stays, under a slim line. */
   | { state: 'updating'; working: Working | null; again: 'followup' | 'review' }
 
 const OPEN: Gate = { state: 'open' }
 
 type Status = Pick<TaskStatus, 'running' | 'working' | 'findings' | 'stages' | 'followup' | 'comments'> & Partial<Pick<TaskStatus, 'run'>>
 
-/** Review candidates nothing has checked against the code yet (bin/flow cached_findings: "unconfirmed"). */
+/** Review candidates nothing has checked against the code yet (bin/flow cached_findings: "unconfirmed"). A review
+ * card's status only counts them (`unchecked`); a build's, and an older engine's, sends them among the open ones. */
 export function unconfirmed(s: Pick<TaskStatus, 'findings'>): boolean {
-  return (s.findings?.open ?? []).some((f) => f.confirmation_verdict === 'unconfirmed')
+  return Boolean(s.findings?.unchecked) || (s.findings?.open ?? []).some((f) => f.confirmation_verdict === 'unconfirmed')
 }
 
 /** The run's progress, when it is this command's and still going. */
@@ -106,5 +107,8 @@ export function runGate(s: Status, kind: 'build' | 'review', tab: GateTab): Gate
   const w = workingOf(s, 'review')
   // Decisions open once the findings are checked (the walkthrough may still be writing); the rest at the run's end.
   if (tab === 'decisions' && !reviewsRunning(s, w) && !unconfirmed(s)) return OPEN
-  return finishedBefore(s) ? { state: 'updating', working: w, again: 'review' } : { state: 'waiting', working: w }
+  // What an earlier review confirmed is never hidden by a review running again: it stays listed and decidable under
+  // the slim line, and what this run finds joins it once checked.
+  const listed = tab === 'decisions' && (s.findings?.open ?? []).some((f) => f.confirmation_verdict !== 'unconfirmed')
+  return finishedBefore(s) || listed ? { state: 'updating', working: w, again: 'review' } : { state: 'waiting', working: w }
 }

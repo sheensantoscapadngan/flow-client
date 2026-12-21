@@ -18,7 +18,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { behaviourModel, changeChoices, type ChangeChoice, type ChoiceMatches } from '../../../../shared/behaviour'
 import { displayText, displayTitle } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
-import { byRound, carriedLine, clearDefects, findingSections, findingsModel, hasRounds, likelihoodWord, nextOpen, otherPlaces, ownFindingOf, picturesRemovable, sameAsTitle, scenarioParts, sectionOf, stepsToReach, tallyLine, withoutPicture, type FindingRow, type FindingSection, type FindingsModel } from '../../../../shared/findings'
+import { byRound, carriedLine, changedLine, clearDefects, findingSections, findingsModel, hasRounds, likelihoodWord, nextOpen, otherPlaces, ownFindingOf, picturesRemovable, sameAsTitle, scenarioParts, sectionOf, stepsToReach, tallyLine, withoutPicture, type FindingRow, type FindingSection, type FindingsModel } from '../../../../shared/findings'
 import { decisionRequest, EXPLAIN_SIMPLY, repliesLine, type CardRecord } from '../../../../shared/record'
 import { claimedFindings } from '../../../../shared/page'
 import { codeLink, picturesNotPosted, type ReviewView } from '../../../../shared/review'
@@ -85,9 +85,10 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
   onTogether?: (ids: string[] | null) => void
 }) {
   const task = s.task!.name
-  // Decided at any step once Flow's review is in: what comes after your review is up is decided at once, without
-  // waiting for the author (a posted comment keeps its decision).
-  const editable = !cardEnded(s) && v.stage !== 'reviewing'
+  // Decided at any step: every row here is confirmed (a review's raw candidates never reach the card), so it stays
+  // decidable while a review runs again, after one stopped part-way, and once the code has moved on; what comes after
+  // your review is up is decided at once, without waiting for the author (a posted comment keeps its decision).
+  const editable = !cardEnded(s)
   // An older Flow (on another machine) does not keep a note on a decision: its rows decide in one click, no note.
   const notes = editable && Boolean(v.triage.notes)
   const rounds = hasRounds(model)
@@ -161,6 +162,9 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
   }
 
   const tally = tallyLine(model.tally)
+  const listed = model.rows.length + model.tidy.length > 0
+  const changed = changedLine(model.changed)
+  const [resolvedOpen, setResolvedOpen] = useState(false)
   const sections = findingSections(model)
   const tidyLeft = model.tidy.filter((r) => r.state === 'open').length
   // Your comments not on the pull request yet: each goes up from its own Post on Comments.
@@ -208,6 +212,7 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
           )}
         </div>
       )}
+      {changed && <p className="m-0 text-[12px] text-muted" data-testid="findings-changed">{changed}</p>}
       {model.rows.length > 0 && (
         <div className="flex flex-col gap-4" data-testid="findings-list">
           <section className="flex flex-col gap-2" data-testid="findings-needs">
@@ -243,13 +248,29 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
           )}
         </div>
       )}
-      {!model.rows.length && !model.tidy.length && (
+      {!listed && (
         <p className="m-0 text-[13px] text-muted" data-testid="findings-none">{v.stage === 'reviewing' ? 'The reviews are still running. What they find lands here.' : 'Flow found nothing worth a comment. Anything you notice, add above.'}</p>
       )}
       {model.tidy.length > 0 && (
         <FoldedRows sec="tidy" label={`Tidy-ups · ${model.tidy.length}${tidyLeft ? ` · ${tidyLeft} to go` : ''}`} open={folds.has('tidy')} onToggle={toggleFold}>
           <div className="flex flex-col gap-3">{list(model.tidy, true)}</div>
         </FoldedRows>
+      )}
+      {/* What a newer review of the newer code no longer finds: off the list to decide, each saying why. */}
+      {v.resolved.length > 0 && (
+        <section className="flex flex-col gap-2" data-testid="findings-resolved">
+          <Fold open={resolvedOpen} onToggle={() => setResolvedOpen((x) => !x)} testid="findings-resolved-toggle">No longer found · {v.resolved.length}</Fold>
+          {resolvedOpen && (
+            <ul className="m-0 flex list-none flex-col divide-y divide-border rounded-[10px] border border-border bg-surface p-0">
+              {v.resolved.map((f) => (
+                <li key={f.key} className="flex min-w-0 flex-col gap-0.5 px-4 py-2 text-[13px]" data-testid="finding-resolved">
+                  <span className="min-w-0 text-muted [overflow-wrap:anywhere]">{displayTitle(f.title)}</span>
+                  <span className="text-[12px] text-muted">{displayText(f.resolved)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       )}
     </div>
   )
@@ -322,7 +343,7 @@ export function FindingChoices({ s, v, model, findingKey, toast, onChanged }: {
   onChanged: () => void
 }) {
   const task = s.task!.name
-  const editable = !cardEnded(s) && v.stage !== 'reviewing'
+  const editable = !cardEnded(s)
   const notes = editable && Boolean(v.triage.notes)
   const { decide, saveNote } = useFindingDecide(task, v, notes, onChanged, toast)
   const [open, setOpen] = useState(false)
@@ -421,7 +442,7 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
   const canEdit = editable && !r.comment?.posted && !r.comment?.drafted && r.source === 'found'
   return (
     <div className="group/row flex min-w-0 flex-col outline-none focus-visible:bg-hover data-[focused=true]:bg-hover data-[focused=true]:shadow-[inset_2px_0_0_var(--accent)]" data-testid="finding-row" data-entity={r.key}
-      data-ask-row={r.key} data-state={r.state} data-source={r.source} data-round={r.round} tabIndex={0} data-intent-region="">
+      data-ask-row={r.key} data-state={r.state} data-source={r.source} data-round={r.round} data-changed={r.finding?.changed || undefined} tabIndex={0} data-intent-region="">
       {/* In a narrow window the buttons go under the title rather than squeezing it to a letter a line. */}
       <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2 text-[13px]">
         <button type="button" onClick={onToggle} aria-expanded={open} data-testid="finding-open"

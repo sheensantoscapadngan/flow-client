@@ -260,7 +260,9 @@ rounds (the walkthrough leaves them out), so `flow run` prints them, and on your
 as a point with its `finding` key. Open means confirmed (or not yet confirmed) and settled neither by
 the loop nor by a decision. That includes findings from reviews of older code: a review goes stale
 when the code changes, and its findings move to "Not rechecked" in `findings.md` instead of
-disappearing, keeping any "not valid" verdict from when they were confirmed. It also includes the
+disappearing, keeping any "not valid" verdict from when they were confirmed (on a review of someone
+else's PR the confirmed ones stay in the list instead, and one line says which are about code that
+changed since). It also includes the
 findings of a `flow review` of your own branch (keys `review:...`). `flow finish` and `flow pr` refuse
 while a high-severity one (including a failing end-to-end scenario) has no decision
 (`--accept-findings` overrides); medium and low ones are left open and listed. Keys are the ID
