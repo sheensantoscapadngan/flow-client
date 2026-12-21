@@ -247,8 +247,53 @@ def base_test():
           "the card's cleanup removes its base checkouts, from git's list too")
 
 
+def bounded(fn, seconds=5):
+    """fn()'s answer, or None when it has not ended in `seconds`: a read that loops fails its check instead of hanging
+    the suite (the thread is a daemon, so the run still ends)."""
+    import threading
+    got = []
+    t = threading.Thread(target=lambda: got.append(fn()), daemon=True)
+    t.start()
+    t.join(seconds)
+    return got[0] if got else None
+
+
+def plain_test():
+    print("== a recording as plain text: each line as the terminal left it")
+    plain = lambda *chunks: bounded(lambda: fc.plain({"events": [[i, c] for i, c in enumerate(chunks)]}))
+    for raw, want, what in (
+            ("ab\bc", "ac", "a backspace moves back, and what is typed next overwrites"),
+            ("shop> lsit\b \b\b \b\b \bist orders\r\n", "shop> list orders",
+             "input typed and corrected at a prompt (each erase echoed as back, space, back)"),
+            ("shop> lsit\b\x1b[K\b\x1b[K\b\x1b[Kist\r\n", "shop> list",
+             "input corrected by a line editor (back, then erase to the end of the line)"),
+            ("\b\babc", "abc", "a backspace at the start of a line has nothing to move over"),
+            ("abc\b\b\b\b\b\bxy", "xyc", "a run of backspaces longer than the line stops at its start"),
+            ("\b", "", "a line that is only a backspace"),
+            ("abc\b", "abc", "a backspace alone erases nothing"),
+            ("10%\r20%\r\x1b[KDone\r\n", "Done", "a line a carriage return rewrote, erased first"),
+            ("Downloading\rDone", "Doneloading", "a carriage return without an erase overwrites only what is typed"),
+            ("total 42.00\r\x1b[2Ktotal 43\r\n", "total 43", "erasing the whole line leaves blanks to write over, and none at its end"),
+            ("abcdef\x1b[3D\x1b[1PX", "abcXf", "cursor moves and a deleted character inside a line"),
+            ("ab\x1b[5Gcd", "ab  cd", "a jump to a column past the end fills the gap with spaces"),
+            ("\x1b[32mgreen\x1b[0m\x1b]0;title\x07 \x1b(Bplain\x1b[?25l", "green plain",
+             "colours, a window title and modes are left out"),
+            ("a\x07b\x00c\x7fd\x1b", "abcd", "a bell and other control characters are left out"),
+            ("a\tb", "a\tb", "a tab is kept"),
+            ("one\r\ntwo\b\bo\nthree", "one\ntoo\nthree", "each line stands alone")):
+        got = plain(raw)
+        check(got == want, "%s (%r -> %r)" % (what, raw, got))
+    check(plain("ab", "\b", "c") == "ac", "a backspace that came in a read of its own")
+    long = "x" * 100000 + "\b" * 100000 + "y\r\n"
+    started = time.time()
+    check(plain(long * 2) == "\n".join(["y" + "x" * 99999] * 2) and time.time() - started < 5,
+          "a long line with as many backspaces is read in one pass")
+    check(plain() == "" and bounded(lambda: fc.plain(None)) == "", "no output is an empty text")
+
+
 def main():
     try:
+        plain_test()
         hider_test()
         record_test()
         paths_test()
