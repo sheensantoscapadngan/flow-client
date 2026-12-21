@@ -45,6 +45,9 @@ export interface ReviewThread {
   key: string
   id: string
   url: string
+  /** The repository whose PR it is on: null for the card's own, else the linked repository's name (a card across
+   * repositories, design.md section 20). */
+  repo: string | null
   path: string
   line: number | null
   outdated: boolean
@@ -97,6 +100,8 @@ export interface Answered {
   text: string
   by: 'flow' | 'github'
   author: string | null
+  /** As a thread's (ReviewThread.repo). */
+  repo: string | null
   path: string | null
   line: number | null
   /** The reviewer's comment, its first line. */
@@ -106,8 +111,20 @@ export interface Answered {
   status: string | null
 }
 
+/** One PR on the card whose comments are listed: the card's own first, then each linked repository's. */
+export interface AddressPr {
+  /** The repository's name, as `<repo>:<path>` names its files; null from an engine before PRs were listed. */
+  name: string | null
+  primary: boolean
+  url: string | null
+  /** Its last read from GitHub failed: its comments are as read before (plain words), or null. */
+  error: string | null
+}
+
 export interface AddressView {
   pr: { number: number; url: string } | null
+  /** Every PR on the card whose comments are here (one on a card with one repository). */
+  prs: AddressPr[]
   threads: ReviewThread[]
   answered: Answered[]
   /** Threads whose reply is drafted and not posted. */
@@ -146,7 +163,7 @@ function toPushBack(v: unknown): PushBack | null {
 
 function toAnswered(a: Raw): Answered {
   return { key: str(a.key), url: str(a.url) || null, text: str(a.text), by: a.by === 'github' ? 'github' : 'flow',
-    author: str(a.author) || null, path: str(a.path) || null, line: typeof a.line === 'number' ? a.line : null,
+    author: str(a.author) || null, repo: str(a.repo) || null, path: str(a.path) || null, line: typeof a.line === 'number' ? a.line : null,
     said: str(a.said) || null, about: str(a.about) || null, decision: action(a.decision), status: str(a.status) || null }
 }
 
@@ -180,7 +197,7 @@ function toThread(r: Raw): ReviewThread | null {
   const p = r.proposal && typeof r.proposal === 'object' ? (r.proposal as Raw) : null
   const d = r.decision && typeof r.decision === 'object' ? (r.decision as Raw) : null
   return {
-    key, id: str(r.id) || key.replace(/-\d+$/, ''), url: str(r.url), path: str(r.path),
+    key, id: str(r.id) || key.replace(/-\d+$/, ''), url: str(r.url), repo: str(r.repo) || null, path: str(r.path),
     line: typeof r.line === 'number' ? r.line : null, outdated: r.outdated === true, diffHunk: str(r.diff_hunk),
     comments: list(r.comments).map((c) => ({ author: str(c.author) || 'someone', body: str(c.body), url: str(c.url) || null, created: str(c.created) || null })),
     proposal: p ? { action: action(p.action), about: str(p.about), change: str(p.change), reply: str(p.reply), brief: str(p.brief), sameAs: str(p.same_as) || null,
@@ -200,6 +217,7 @@ export function toAddress(raw: unknown): AddressView {
   const push = r.push && typeof r.push === 'object' ? (r.push as Raw) : null
   return {
     pr: pr && typeof pr.number === 'number' ? { number: pr.number, url: str(pr.url) } : null,
+    prs: list(r.prs).map((p) => ({ name: str(p.name) || null, primary: p.primary === true, url: str(p.url) || null, error: str(p.error) || null })),
     threads: list(r.threads).map(toThread).filter((t): t is ReviewThread => t !== null),
     answered: list(r.answered).map(toAnswered).filter((a) => a.key),
     waiting: Array.isArray(r.waiting) ? r.waiting.filter((k): k is string => typeof k === 'string') : [],
@@ -313,8 +331,17 @@ export const SUGGEST_WORDS: Record<AddressAction, string> = { fix: 'Fix it', rep
  * or it does not and the reply waits on the person (they post it anyway, or change it). */
 export const pushBackHolds = (p: ThreadProposal | null): boolean => !p?.pushBack || p.pushBack.holds
 
-/** Where a thread is, as a person reads it: `format.ts:42`. */
-export const whereOf = (t: ReviewThread) => `${t.path.split('/').at(-1) ?? t.path}${t.line ? `:${t.line}` : ''}`
+/** A thread's file as findings name one: `src/format.ts`, or `api:handlers/orders.go` on a linked repository's PR. */
+export const fileOf = (t: { repo: string | null; path: string | null }) => (t.repo ? `${t.repo}:${t.path ?? ''}` : t.path ?? '')
+
+/** Where a thread is, as a person reads it: `format.ts:42`, or `api:orders.go:42` on a linked repository's PR (only a
+ * card across repositories has one). */
+export const whereOf = (t: { repo: string | null; path: string | null; line: number | null }) =>
+  t.path ? `${t.repo ? `${t.repo}:` : ''}${t.path.split('/').at(-1) ?? t.path}${t.line ? `:${t.line}` : ''}` : ''
+
+/** A file a push commits, as the confirm sheet names it: `format.ts`, or `api:orders.go` in a linked repository (the
+ * engine names those `<repo>:<path>`, PushView.files). */
+export const pushFile = (f: string) => f.replace(/^((?:[^/:]+:)?).*\//, '$1')
 
 /** What a decision on a group sends for each of its threads: the reply is each thread's own draft, else the lead's. */
 export function decisionsFor(g: ThreadGroup, act: AddressAction, reply?: string): { key: string; action: AddressAction; reply: string }[] {
@@ -343,9 +370,12 @@ export function fixMessage(threads: ReviewThread[]): string {
     // The comment by who left it and where, never its GitHub link or id: the discussion may write what it is told on
     // the record, which people read (bin/flow address_who).
     const who = t.comments.find((c) => c.author && c.author !== 'someone')?.author
-    return `${i + 1}. ${t.path}${t.line ? `:${t.line}` : ''}, ${who ? `${who}’s comment` : 'a reviewer’s comment'}. The reviewer said: "${said.slice(0, 600)}". The change: ${t.proposal?.change || t.reply || 'as the reviewer asks'}`
+    return `${i + 1}. ${fileOf(t)}${t.line ? `:${t.line}` : ''}, ${who ? `${who}’s comment` : 'a reviewer’s comment'}. The reviewer said: "${said.slice(0, 600)}". The change: ${t.proposal?.change || t.reply || 'as the reviewer asks'}`
   })
-  return `Make these fixes for the review comments on my PR, together, then tell me in a few lines what you changed:\n\n${lines.join('\n')}\n\nChange only what these need; do not commit, push or post anything.`
+  // A comment on a linked repository's PR is fixed in that repository's own worktree, never the card's.
+  const linked = threads.some((t) => t.repo)
+    ? '\n\nA file named `<repository>:<path>` is in that linked repository: make its fix in its own worktree.' : ''
+  return `Make these fixes for the review comments on my PR${linked ? 's' : ''}, together, then tell me in a few lines what you changed:\n\n${lines.join('\n')}${linked}\n\nChange only what these need; do not commit, push or post anything.`
 }
 
 /** The replies "Post n replies and push" sends: exactly the drafts shown, each under its thread. */
@@ -382,21 +412,54 @@ export interface AddressDecision {
   push_back?: boolean
 }
 
-/** POST /api/tasks/<task>/address/post: what was posted, where it stopped, and drafts whose thread moved on. */
+type Failed = { key: string; error: string } | null
+
+/** What a post did on one PR of the card: each PR's replies go on their own, and what stops one stops no other. */
+export interface PostedPr {
+  name: string | null
+  primary: boolean
+  posted: { key: string; url: string | null }[]
+  failed: Failed
+}
+
+/** POST /api/tasks/<task>/address/post: what was posted, where it stopped, and drafts whose thread moved on; `prs`
+ * says it per PR (empty from an engine before a card's PRs were posted to one by one). */
 export interface AddressPosted {
   posted: { key: string; url: string | null }[]
-  failed: { key: string; error: string } | null
+  failed: Failed
   stale: string[]
+  prs: PostedPr[]
+}
+
+const toPostedList = (v: unknown) => list(v).map((p) => ({ key: str(p.key), url: str(p.url) || null })).filter((p) => p.key)
+const toFailed = (v: unknown): Failed => {
+  const f = v && typeof v === 'object' ? (v as Raw) : null
+  return f ? { key: str(f.key), error: str(f.error) || 'GitHub did not take it.' } : null
 }
 
 export function toPosted(raw: unknown): AddressPosted {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Raw
-  const f = r.failed && typeof r.failed === 'object' ? (r.failed as Raw) : null
   return {
-    posted: list(r.posted).map((p) => ({ key: str(p.key), url: str(p.url) || null })).filter((p) => p.key),
-    failed: f ? { key: str(f.key), error: str(f.error) || 'GitHub did not take it.' } : null,
-    stale: Array.isArray(r.stale) ? r.stale.filter((k): k is string => typeof k === 'string') : []
+    posted: toPostedList(r.posted),
+    failed: toFailed(r.failed),
+    stale: Array.isArray(r.stale) ? r.stale.filter((k): k is string => typeof k === 'string') : [],
+    prs: list(r.prs).map((p) => ({ name: str(p.name) || null, primary: p.primary === true, posted: toPostedList(p.posted), failed: toFailed(p.failed) }))
   }
+}
+
+/** Each reply GitHub refused, one per PR it stopped on (the first only, from an engine before `prs`). */
+export const postFailures = (v: AddressPosted): NonNullable<Failed>[] => {
+  const each = v.prs.map((p) => p.failed).filter((f): f is NonNullable<Failed> => Boolean(f))
+  return each.length ? each : v.failed ? [v.failed] : []
+}
+
+/** On a post across PRs that stopped on one: what went up anyway, PR by PR ("2 replies on shop’s PR and 1 on api’s PR
+ * went up."), so a failure never reads as if nothing was posted; null otherwise. */
+export function postedElsewhere(v: AddressPosted): string | null {
+  const up = v.prs.filter((p) => p.posted.length && p.name)
+  if (!postFailures(v).length || !up.length) return null
+  const n = (p: PostedPr, i: number) => `${p.posted.length}${i ? '' : ` ${p.posted.length === 1 ? 'reply' : 'replies'}`}`
+  return `${up.map((p, i) => `${n(p, i)} on ${p.name}’s PR`).join(' and ')} went up.`
 }
 
 /** "Fix it" for Review comments: what the discussion is told, and no run resumed after (the person pushes with Post).

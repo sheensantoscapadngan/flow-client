@@ -623,6 +623,7 @@ export class FixtureSource implements DataSource {
     s.ticket = c.ticket ?? null
     if (s.pr?.url) Object.assign(s.pr, demoPrDetails(s.pr.number ?? 42, 'demo-person', false))
     if (s.pr?.url && this.addressDemo.has(c.name)) s.pr.reviews = this.addressDemo.reviews(s.pr.reviews as { login: string }[])
+    if (this.addressDemo.has(c.name)) Object.assign(s, this.addressDemo.repos(s))
     // The stand-in's slot URL answers nothing here; demo cards show the stand-in app once there is a change to try.
     s.slot = c.at >= AT['5-needs-you'] && c.at < AT['7-finished'] ? this.demoSlot() : null
     if (c.busy) {

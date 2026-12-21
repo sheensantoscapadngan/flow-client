@@ -3422,8 +3422,10 @@ The person chooses: **Fix it**, **Push back**, **Answer** or **Skip**, and can c
 proposals not written yet); `POST .../address/threads/<key>` `{action, reply, note, applied, push_back}`; `POST
 .../address/threads/<key>/redraft` `{hint}`; `POST .../address/threads/<key>/push-back` `{reason}` (`flow address
 --push-back KEY --reason-file F`, intent `address.push_back`); `POST .../address/post` `{replies: [{key, text}],
-push}`, the only GitHub write. Each thread's `proposal` is {action, about, right, evidence, change, reply, same_as,
-needs_you, push_back}; each `answered` entry adds {author, path, line, said, about, decision, status}, kept from when
+push}`, the only GitHub write, answering {posted, failed, stale, prs} (`prs`: per PR, {name, primary, url, posted,
+failed, stale}). The view carries `prs` (every PR on the card: {name, primary, url, error}) and each thread its `repo`.
+Each thread's `proposal` is {action, about, right, evidence, change, reply, same_as,
+needs_you, push_back}; each `answered` entry adds {author, repo, path, line, said, about, decision, status}, kept from when
 the reply went up (the address task's `posted_info`). It posts only the drafts as saved, only for threads still waiting, and only when no fix is unsettled.
 API_LEVEL 5. Since 0.4.3 the reads and the decisions run on the threads the last read of GitHub saved (threads.json,
 `--saved`), GitHub is read again in the background at most once a minute, and `?fresh=1` reads it now (section 42,
@@ -3447,7 +3449,8 @@ with the code at the thread's line when it was drafted beside it (`<brief>.seen.
 
 Demo data: `FLOW_APP_DEMO_REVIEWERS=1` (four threads on "Show reports in the viewer's timezone"), `=signed-out` (the
 same, with gh signed out), `=decided` (a fifth thread restating a finding you dropped; docs/ux/reviewers-decided-*.png),
-`=made` (an earlier Flow's fix of the two exports, waiting on Keep or Take it out; docs/ux/reviewers-made-*.png).
+`=made` (an earlier Flow's fix of the two exports, waiting on Keep or Take it out; docs/ux/reviewers-made-*.png),
+`=linked` (the same card across the app and its api, whose PR has two threads of its own).
 Tests: `tests/run.py` address_app_test, thread_match_test, `tests/inbox_test.py`,
 `app/tests/unit/address.test.ts`, `app/tests/e2e/reviewers.spec.mts`. Shots, `docs/ux/reviewers-*-{light,dark}.png`:
 `board` (the chip on the tile), `thread` (one comment with Flow's read and the four choices), `push-back` (the line
@@ -3498,6 +3501,39 @@ built, and written back once by the next command that may write (bin/flow `addre
 Tests: `tests/run.py` address_suggest_test (the guard: reading, preparing and the service's read ahead decide,
 edit and post nothing; push back), address_flow_left_test, `tests/progress_test.py` fix_check_steps_test,
 `tests/inbox_test.py` unit_test.
+
+**A card across repositories: the PRs on a card (2026-12-21).** A card that spans repositories (section 20) has a PR
+in each, and the comments on all of them are the card's: one list, one count, one Post. bin/flow `card_prs` is the
+one list of them, from the card's own links (`linked`, read from the build task even for the address task, so the
+address work sees the linked worktrees too: their code, their diff, the fix check over them), the card's own first.
+- **Read per PR, in its own worktree.** `address_fetch` reads each PR's threads with `gh` in that repository's
+  worktree. A linked repository's thread carries `repo` (its name; null for the card's own) and is named
+  `<repo>:<path>`, as findings name its files (`address_file`): in comments.md, the read ahead, the proposal's code,
+  the app's rows (`api:orders.go:42`; shared/address.ts `whereOf`, `fileOf`). Keys are GitHub's node ids, which no two
+  PRs share. comments.md gives a linked thread its repository and worktree, and the read ahead and the skill read,
+  check and fix its code there, never in the card's own.
+- **A PR that can't be read just now** keeps the threads its last read found, and the view's `prs` says why
+  (`error`); the app says "Couldn't read the comments on api's PR just now: they're as last read." The others are read
+  as usual. Only the card's own PR missing is an error, as before.
+- **Fix it** tells the discussion the file as `<repo>:<path>` and that its fix is made in that repository's own
+  worktree (shared/address.ts `fixMessage`). The fix check covers every worktree of the card, as it does for the build.
+- **Post goes PR by PR** (bin/flow `confirmed_replies`): each PR's fixes are committed and pushed in its own worktree
+  to its own branch, its threads checked live, its replies posted with `gh` there. What stops one PR (a push, a
+  reply GitHub refuses, its threads unread) stops only that one; only when every PR is stopped is the click refused,
+  as on a card with one PR. The answer says per PR what went up and what did not (`prs`), and the app says both: "Couldn't
+  post the reply on api:orders.go:58: … 2 replies on shop's PR went up." The confirm sheet names the linked files
+  `api:orders.go` and says the fixes go to each PR's own branch.
+- **Waits per worktree.** A post waits only for what conflicts in the repositories whose PRs it answers
+  (`post_wait`): a turn editing only another repository of the card, or edits owed their check only there, hold it
+  not (`code_editing` with each repository's part of the code's fingerprint, `code_at_repos`; `edits_since_check`
+  per repository). A check of the fixes running holds every post: it may edit any of them.
+- **Counted together.** The board's chip, the sidebar and the Next panel count the comments waiting on every PR of the
+  card (shared/inbox.ts `mineFor` over `cardPrUrls`: the card's PR and each repository's in `repos`). A post settles
+  the inbox's count of every PR it went to, and the service reads ahead once per card when any of its PRs has new
+  comments (lib/flowapi.py `build_cards_by_pr`, `address_prs_read`).
+- **What was saved before** (threads.json with no `prs`, a card with one PR) reads as the card's own PR's: nothing to
+  move. Tests: `tests/run.py` address_linked_test, address_old_saved_test; `app/tests/unit/address.test.ts`;
+  `app/tests/e2e/reviewers.spec.mts` (`FLOW_APP_DEMO_REVIEWERS=linked`).
 
 ## 22. What the terminal does, the app does too (2026-12-13)
 
@@ -5993,6 +6029,9 @@ same resource in modes that conflict (`COMPAT`); the card itself is never a reso
 | `browser` (the machine's) | tab (shared), whole | a chat turn takes a tab; a replay takes the whole browser |
 | `conversation:<id>` | turn | one agent conversation: a chat, a thread, the build, the review, a round of comments |
 | `post`, `walkthrough`, `merge-check` | x | posting to GitHub, writing the walkthrough, one merge check |
+
+`code` is per worktree on a card across repositories too: a post of review replies waits only for what holds the code
+of the repositories whose PRs it answers (bin/flow `post_wait`, section 21).
 
 A command holds its conversation for its life and takes the rest step by step (bin/flow `hold`, `step`,
 `holds_while`): `flow review` holds its reviews' code read, then the app for its test pass, and only the walkthrough

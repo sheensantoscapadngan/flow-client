@@ -10,9 +10,9 @@
 import { ChevronRight, ExternalLink } from 'lucide-react'
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import {
-  answeredState, commentState, commentsNeed, decided, decidedLine, decisionsFor, fixMessage, groupsOf, postNote, pushBackHolds, replyMissing,
-  STATE_WORDS, SUGGEST_WORDS, threadsOf, toPosted, whereOf, type AddressAction, type AddressView, type Answered, type CommentsNeed, type CommentState,
-  type ReviewThread, type ThreadGroup
+  answeredState, commentState, commentsNeed, decided, decidedLine, decisionsFor, fileOf, fixMessage, groupsOf, postedElsewhere, postFailures,
+  postNote, pushFile, pushBackHolds, replyMissing, STATE_WORDS, SUGGEST_WORDS, threadsOf, toPosted, whereOf, type AddressAction, type AddressView,
+  type CommentsNeed, type CommentState, type ReviewThread, type ThreadGroup
 } from '../../../../shared/address'
 import { threadDecided, threadUndone } from '../../../../shared/address-overlay'
 import { couldnt } from '../../../../shared/errors'
@@ -69,7 +69,7 @@ function useAddress(task: string, waiting: number, steady: number | null = ADDRE
 /** What the comments on the card's PR need of the person, for the Decisions tab's count and the Next panel: the same
  * reading the list goes by. Null until the comments were read once (the inbox's count stands in). */
 export function useCommentsNeed(task: string, s: TaskStatus | undefined): CommentsNeed | null {
-  const mine = useMinePr(s?.pr?.url)
+  const mine = useMinePr(s)
   const { view } = useAddress(task, mine?.waiting ?? 0, null)
   return view ? commentsNeed(view) : null
 }
@@ -127,7 +127,7 @@ const postableOf = (v: AddressView): Postable[] =>
     .map((t) => ({ key: t.key, text: t.reply!, thread: t }))
 
 export function ReviewComments({ task, s }: { task: string; s: TaskStatus }) {
-  const mine = useMinePr(s.pr?.url)
+  const mine = useMinePr(s)
   const { view, freshness } = useAddress(task, mine?.waiting ?? 0)
   const { run, all } = useIntent(task)
   const { send: sendPost, request: postRequest } = usePost(task)
@@ -270,6 +270,12 @@ export function ReviewComments({ task, s }: { task: string; s: TaskStatus }) {
     <Section freshness={<Freshness {...freshness} couldnt="Couldn't check for new comments just now" />} github={allOnGithub} line={line}>
       <div className="flex flex-col gap-3" data-testid="review-comments-list" data-intent-region="">
         {note && <div className="text-[12px] text-failed" data-testid="reviewers-error">{note}</div>}
+        {/* A linked repository's PR that could not be read just now: its comments stay as last read, and it says so. */}
+        {view.prs.filter((p) => p.error && !p.primary).map((p) => (
+          <div key={p.name ?? p.url} className="text-[12px] text-muted" data-testid="pr-unread">
+            Couldn’t read the comments on {p.name}’s PR just now: they’re as last read.
+          </div>
+        ))}
         {failures.map((f) => (
           <div key={f.id} className="flex flex-wrap items-center gap-x-2 text-[12px] text-failed" role="alert" data-testid="reviewers-error">
             <span className="min-w-0">{f.line}</span>
@@ -305,7 +311,7 @@ export function ReviewComments({ task, s }: { task: string; s: TaskStatus }) {
                   onFix={state === 'to_fix' ? () => makeFix(g) : undefined} />
               )
             })}
-            {answered.map((a) => <CommentRow key={a.key} state={answeredState(a)} who={a.author ?? 'someone'} where={answeredWhere(a)} url={a.url}
+            {answered.map((a) => <CommentRow key={a.key} state={answeredState(a)} who={a.author ?? 'someone'} where={whereOf(a)} url={a.url}
               what={a.about || firstLine(a.said ?? '') || 'A review comment'} also={0} reply={a.text} posted objection={null} progress={null} pick={null} made={null} missing={null} />)}
           </ul>
         )}
@@ -326,8 +332,6 @@ export function ReviewComments({ task, s }: { task: string; s: TaskStatus }) {
 
 /** The reply a fix posts once it is made, when Flow's read suggested no fix (it is the person's choice). */
 const fixReply = (g: ThreadGroup) => (g.lead.proposal?.action === 'fix' && g.lead.proposal.reply) || 'Done.'
-
-const answeredWhere = (a: Answered) => (a.path ? `${a.path.split('/').at(-1) ?? a.path}${a.line ? `:${a.line}` : ''}` : '')
 
 /** Where the comments sit on the Decisions tab: a heading, the way to all of them on GitHub, then the list. */
 function Section({ line, freshness, github, empty, children }: { line?: string | null; freshness: ReactNode; github: ReactNode; empty?: boolean; children?: ReactNode }) {
@@ -505,7 +509,7 @@ export function Choosing({ g, at, of, me, onChoose, onPushBack, onRedraft, pushi
           <div className="mt-1.5 flex flex-col gap-2" data-testid="thread-hunks">
             {threadsOf(g).map((x) => (
               <div key={x.key}>
-                <div className="mb-0.5 font-mono text-[11px] text-muted">{x.path}{x.line ? `:${x.line}` : ''}{x.outdated ? ' (outdated)' : ''}</div>
+                <div className="mb-0.5 font-mono text-[11px] text-muted">{fileOf(x)}{x.line ? `:${x.line}` : ''}{x.outdated ? ' (outdated)' : ''}</div>
                 {x.diffHunk && <pre className="m-0 max-h-48 overflow-auto rounded-md bg-surface-2 p-2 font-mono text-[11px] leading-snug">{x.diffHunk}</pre>}
               </div>
             ))}
@@ -612,9 +616,13 @@ function ReplyMissing({ t, onUse, onRedraft, redrafting }: {
   )
 }
 
-/** What a post's answer leaves to say: a reply GitHub refused, or threads that moved on while the person read. */
+/** What a post's answer leaves to say: a reply GitHub refused (one per PR it stopped on, and what went up on the
+ * others), or threads that moved on while the person read. */
 function postedNote(v: ReturnType<typeof toPosted>, list: Postable[]): string | null {
-  if (v.failed) return couldnt(`post the reply on ${whereOf(list.find((x) => x.key === v.failed!.key)?.thread ?? list[0].thread)}`, v.failed.error)
+  const failed = postFailures(v)
+  if (failed.length)
+    return [...failed.map((f) => couldnt(`post the reply on ${whereOf(list.find((x) => x.key === f.key)?.thread ?? list[0].thread)}`, f.error)),
+      postedElsewhere(v)].filter(Boolean).join(' ')
   if (v.stale.length) return `${plural(v.stale.length, 'thread')} moved on while you read: read ${v.stale.length === 1 ? 'it' : 'them'} again.`
   return null
 }
@@ -645,7 +653,7 @@ export function PostSheet({ view, list, onCancel, onPost }: { view: AddressView;
           ))}
           {pushes && (
             <div className="text-muted" data-testid="post-push">
-              First, the fixes are committed as you and pushed to the PR's own branch{push!.files.length ? `: ${push!.files.map((f) => f.split('/').at(-1)).join(', ')}` : ''}.
+              First, the fixes are committed as you and pushed to {new Set(list.map((x) => x.thread.repo)).size > 1 ? "each PR's" : "the PR's"} own branch{push!.files.length ? `: ${push!.files.map(pushFile).join(', ')}` : ''}.
             </div>
           )}
           {note && <div className="text-muted" data-testid="post-note">{note}.</div>}

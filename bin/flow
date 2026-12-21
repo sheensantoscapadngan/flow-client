@@ -970,6 +970,7 @@ class Task:
         made in `flow discuss` do not count while the code is exactly as that session left it: the reviews, triage,
         and walk are of the author's code, and the fixes check reviews those edits."""
         if self._diff_hash is None or fresh:
+            self._code_parts = None
             self._raw_hash = self._code_hash()
             edits = self.kind == "review" and (self.state or {}).get("review", {}).get("local_edits")
             self._diff_hash = edits["before"] if edits and self._raw_hash == edits["after"] else self._raw_hash
@@ -1004,12 +1005,25 @@ class Task:
         h = hashlib.sha256()
         if self.since or self.kind == "fixes":
             h.update(self.base().encode())
-        h.update(worktree_diff(self.worktree, self.diff_range(), self.pathspec(), self.untracked()))
+        part = lambda diff: hashlib.sha256(diff).hexdigest()[:16]  # noqa: E731
+        own = worktree_diff(self.worktree, self.diff_range(), self.pathspec(), self.untracked())
+        h.update(own)
+        parts = {"": part(own)}
         for link in linked(self):
             h.update(link["name"].encode())
-            h.update(worktree_diff(link["worktree"], [linked_base(link)], self.pathspec(link["worktree"]),
-                                   linked_untracked(self, link)))
+            diff = worktree_diff(link["worktree"], [linked_base(link)], self.pathspec(link["worktree"]),
+                                 linked_untracked(self, link))
+            h.update(diff)
+            parts[link["name"]] = part(diff)
+        self._code_parts = parts
         return h.hexdigest()[:16]
+
+    def code_parts(self):
+        """Each repository's part of the code's fingerprint as diff_hash last worked it out: {"": the card's own,
+        <linked repository's name>: its own}, so what changed in one repository is told apart from another (a turn
+        editing one of them, code_editing). None when that fingerprint came from a status build's memory
+        (flowrepos.remembered) rather than the code."""
+        return getattr(self, "_code_parts", None)
 
     def _legacy_diff_hash(self):
         """The fingerprint before untracked files counted as added: `git add` changed it."""
@@ -3636,8 +3650,27 @@ def renamed(parts):
 
 
 def linked(t):
-    """The other worktrees this task's change spans, one per repository (see `link_worktree`)."""
-    return (t.state or {}).get("linked", []) if getattr(t, "state", None) else []
+    """The other worktrees this task's change spans, one per repository (see `link_worktree`). The comments on the
+    card's own PRs (the address task) are the same card's work: its repositories are its build task's, never a list
+    of its own."""
+    state = getattr(t, "state", None)
+    if not state:
+        return []
+    if state.get("kind") == "address":
+        if getattr(t, "_card_links", None) is None:
+            build = card_build(t)
+            t._card_links = (build.state or {}).get("linked", []) if build else []
+        return t._card_links
+    return state.get("linked", [])
+
+
+def card_build(t):
+    """The build task of the card an address task belongs to (its branch's), or None when the branch has none."""
+    try:
+        build = t.sibling("build")
+    except (FlowError, OSError, TypeError):
+        return None
+    return build if build.state and build.state.get("kind", "build") == "build" else None
 
 
 def linked_base(link):
@@ -3785,7 +3818,14 @@ def parent_task_for(top):
 
 def check_links(t):
     """Stops before a command works on the wrong code: every linked worktree must still exist and be on the branch
-    it was linked on. In a terminal you choose what to do; otherwise flow says how to fix it."""
+    it was linked on. In a terminal you choose what to do; otherwise flow says how to fix it. On an address task, the
+    links checked and changed are its card's (linked)."""
+    if (t.state or {}).get("kind") == "address":
+        build = card_build(t)
+        if not build:
+            return
+        t._card_links = None
+        t = build
     changed = False
     for link in list(linked(t)):
         here = Path(link["worktree"]).is_dir()
@@ -12339,7 +12379,7 @@ def review_thread_prompt(t, address, th):
         "Review thread: the user wants to talk through one reviewer's comment on their own PR, in the Flow desktop "
         "app. Each of your replies ends the turn; they answer in the app.",
         "The thread is %s (key `%s`, at %s:%s). Every comment on it, the code it was written on, and its screenshot "
-        "paths are in %s.%s" % (th["url"], th["key"], th["path"], th.get("line") or "", address.p("comments.md"),
+        "paths are in %s.%s" % (th["url"], th["key"], address_file(th), th.get("line") or "", address.p("comments.md"),
                                 " Flow's proposal for it is in %s." % brief if brief.exists() else ""),
         thread_where(t),
         "Context:\n" + context_lines(t, intent_lines(t)),
@@ -12962,10 +13002,10 @@ def comment_items(address):
         said = [[c.get("author") or "a reviewer", " ".join(str(c.get("body") or "").split())]
                 for c in th.get("comments") or [] if isinstance(c, dict)]
         first = said[0] if said else ["a reviewer", ""]
-        where = "%s:%s" % (th.get("path"), th["line"]) if th.get("line") else th.get("path") or "the PR"
+        where = address_where(th) if th.get("path") else "the PR"
         words = first[1] if len(first[1]) <= 80 else first[1][:79].rsplit(" ", 1)[0] + "…"
         out.append({"key": "pr:%s" % th["id"], "thread": th["key"], "title": "%s on %s: %s" % (first[0], where, words),
-                    "file": th.get("path"), "line": th.get("line"), "said": said,
+                    "file": address_file(th), "line": th.get("line"), "said": said,
                     "proposal": address_proposal(folder / brief_name(th["key"])), "outdated": th.get("outdated"),
                     "diff_hunk": th.get("diff_hunk")})
     return out
@@ -14207,35 +14247,108 @@ IMAGE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "
 ADDRESS_DECISIONS = ("fix", "reply", "skip")
 
 
-def open_pr(t):
-    r = subprocess.run(["gh", "pr", "view", "--json", "number,url,title,author,headRefName,headRefOid"],
-                       cwd=str(t.worktree), capture_output=True, text=True)
-    if r.returncode != 0:
-        raise FlowError("branch %s has no PR on GitHub; push it and open one first (`gh pr view`: %s)"
-                        % (t.branch, ((r.stderr or r.stdout).strip().splitlines() or [""])[-1]))
-    pr = json.loads(r.stdout)
+# ------------------------------------------------------------------------------------ the PRs on a card
+# A card's change can span repositories (linked worktrees, section 20): each has its own worktree, branch and PR.
+# Everything done with the comments on the person's own PRs works per PR, in that repository's own worktree: reading
+# the threads, reading the code a thread is on, making a fix, committing and pushing it, and posting the reply. A
+# thread carries its repository (`repo`: a linked repository's name, none for the card's own), as a finding's file
+# does (`<repo>:<path>`); thread keys are GitHub's own node ids, unique across every repository.
+
+PR_FIELDS = "number,url,title,author,headRefName,headRefOid"
+
+
+def card_repos(t):
+    """The card's repositories, its own first: [{name, worktree, branch, primary, link}], `link` the linked worktree's
+    record (linked) for each other one. The one list the work per repository goes through."""
+    import flowmulti
+    own = {"name": flowmulti.short_name(str(t.worktree)), "worktree": str(t.worktree), "branch": t.branch,
+           "primary": True, "link": None}
+    return [own] + [{"name": l["name"], "worktree": l["worktree"], "branch": l.get("branch"), "primary": False,
+                     "link": l} for l in linked(t)]
+
+
+def repo_pr(r):
+    """The PR of one of the card's repositories (card_repos) as gh has it, with its owner and repo. The card's own is
+    its branch's PR, and having none is an error; a linked repository's is the one `flow link` or `flow pr` recorded,
+    else its branch's, and None when it has none."""
+    known = (r["link"] or {}).get("pr") or {}
+    by_number = [str(known["number"]), "-R", "%s/%s" % (known["owner"], known["repo"])] \
+        if known.get("number") and known.get("owner") and known.get("repo") else []
+    res = subprocess.run(["gh", "pr", "view"] + by_number + ["--json", PR_FIELDS], cwd=r["worktree"],
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        why = ((res.stderr or res.stdout).strip().splitlines() or [""])[-1]
+        if r["primary"]:
+            raise FlowError("branch %s has no PR on GitHub; push it and open one first (`gh pr view`: %s)"
+                            % (r["branch"], why))
+        if by_number:
+            raise FlowError("%s's PR %s could not be read: %s" % (r["name"], known.get("url"), why))
+        return None
+    pr = json.loads(res.stdout)
     owner, repo, _ = PR_URL.match(pr["url"]).groups()
     pr.update({"owner": owner, "repo": repo})
     return pr
 
 
-def fetch_threads(t, pr):
+def open_pr(t):
+    """The card's own PR (repo_pr of its own repository)."""
+    return repo_pr(card_repos(t)[0])
+
+
+def card_prs(t):
+    """The PRs on the card, its own first: each repository of card_repos that has one, with it as `pr`; a linked one
+    whose PR could not be read is listed with `pr` None and the `error` (its PR's own work goes on without it). A linked
+    PR follow-ups found merged or closed is left out. The card's own PR must be there (repo_pr raises)."""
+    out = []
+    for r in card_repos(t):
+        if (r["link"] or {}).get("closed"):
+            continue
+        try:
+            pr = repo_pr(r)
+        except FlowError as e:
+            if r["primary"]:
+                raise
+            out.append(dict(r, pr=None, error=str(e).splitlines()[0]))
+            continue
+        if pr:
+            out.append(dict(r, pr=pr, error=None))
+    return out
+
+
+def thread_name(r):
+    """What a thread on repository `r`'s PR carries as its `repo`: a linked repository's name, none for the card's
+    own (as a finding's file has no prefix there)."""
+    return None if r["primary"] else r["name"]
+
+
+def address_file(th):
+    """A thread's file as the change's manifest and its findings name it: `<repo>:<path>` in a linked repository."""
+    return "%s:%s" % (th["repo"], th.get("path")) if th.get("repo") else th.get("path")
+
+
+def repo_of_thread(repos, th):
+    """The repository (card_repos) a thread is on, or None when the card no longer has it."""
+    return next((r for r in repos if thread_name(r) == (th.get("repo") or None)), None)
+
+
+def fetch_threads(t, pr, worktree=None):
     nodes, after = [], None
     while True:
         cmd = ["gh", "api", "graphql", "-f", "query=" + ADDRESS_QUERY, "-f", "owner=" + pr["owner"],
                "-f", "repo=" + pr["repo"], "-F", "number=%d" % pr["number"]] + (["-f", "after=" + after] if after else [])
-        page = json.loads(sh(cmd, cwd=str(t.worktree)))["data"]["repository"]["pullRequest"]["reviewThreads"]
+        page = json.loads(sh(cmd, cwd=str(worktree or t.worktree)))["data"]["repository"]["pullRequest"]["reviewThreads"]
         nodes += page["nodes"]
         if not page["pageInfo"]["hasNextPage"]:
             return nodes
         after = page["pageInfo"]["endCursor"]
 
 
-def pending_threads(t, pr, nodes):
+def pending_threads(t, pr, nodes, repo=None):
     """Unresolved threads where someone other than the PR's author has the last word, in manifest order; on a
     repository only the author can push to, also the threads they started and nobody answered (they review their own
     PR there: lib/flowgithub.py waits_on_author). A thread's key changes when someone comments on it, so a new comment
-    reopens a thread already decided."""
+    reopens a thread already decided. `repo`: the linked repository the PR is in (thread_name), carried by each
+    thread."""
     gh = github_lib()
     author = lambda c: (c.get("author") or {}).get("login") or "ghost"
     me = pr["author"]["login"]
@@ -14249,13 +14362,15 @@ def pending_threads(t, pr, nodes):
         comments = node["comments"]["nodes"]
         if not gh.waits_on_author(author(comments[-1]), len(comments), me, alone):
             continue
-        threads.append({"id": node["id"], "key": "%s-%s" % (node["id"], comments[-1]["databaseId"]),
-                        "url": comments[0]["url"], "path": node["path"], "line": node["line"] or node["originalLine"],
-                        "outdated": node["isOutdated"], "diff_hunk": comments[0].get("diffHunk") or "",
-                        "own_review": author(comments[-1]) == me,
-                        "comments": [{"author": author(c), "body": c["body"] or "", "url": c["url"],
-                                      "created": c["createdAt"]} for c in comments]})
-    threads.sort(key=lambda th: (order.get(th["path"], len(order)), th["path"], th["line"] or 0))
+        threads.append(dict({"id": node["id"], "key": "%s-%s" % (node["id"], comments[-1]["databaseId"]),
+                             "url": comments[0]["url"], "path": node["path"],
+                             "line": node["line"] or node["originalLine"],
+                             "outdated": node["isOutdated"], "diff_hunk": comments[0].get("diffHunk") or "",
+                             "own_review": author(comments[-1]) == me,
+                             "comments": [{"author": author(c), "body": c["body"] or "", "url": c["url"],
+                                           "created": c["createdAt"]} for c in comments]},
+                            **({"repo": repo} if repo else {})))
+    threads.sort(key=lambda th: (order.get(address_file(th), len(order)), th["path"], th["line"] or 0))
     return threads
 
 
@@ -14293,28 +14408,54 @@ def address_decisions(notes):
             if isinstance(d, dict) and d.get("key") and d.get("decision") in ADDRESS_DECISIONS}
 
 
-def write_comments(t, pr, threads, decided):
+def write_comments(t, prs, threads, decided):
+    """comments.md: the threads waiting on the person, for the session and the read ahead. `prs`: the PRs on the card
+    (card_prs) whose threads these are; a thread on a linked repository's PR says which repository, its worktree and
+    its base, since its code is read, and fixed, there."""
     earlier = {d.get("thread"): d for d in decided.values()}
+    read = [p for p in prs if p.get("pr")]
+    own = read[0]["pr"] if read else {}
+    mine = (own.get("author") or {}).get("login") or "you"
+    head = ("PR: [#%d %s](%s)." % (own["number"], own["title"], own["url"]) if len(read) <= 1 else
+            "PRs: this change spans repositories, each with its own PR: %s." % "; ".join(
+                "%s [#%d %s](%s)%s" % ("the card's own," if p["primary"] else "the linked repository %s's," % p["name"],
+                                       p["pr"]["number"], p["pr"]["title"], p["pr"]["url"],
+                                       "" if p["primary"] else ", its worktree %s" % p["worktree"]) for p in read))
     lines = ["# Review comments to address", "",
-             "PR: [#%d %s](%s). %d unresolved thread%s where someone other than @%s has the last word, in "
-             "manifest order. Resolved threads and threads you replied to last are left out."
-             % (pr["number"], pr["title"], pr["url"], len(threads), "" if len(threads) == 1 else "s", pr["author"]["login"]), ""]
+             "%s %d unresolved thread%s where someone other than @%s has the last word, in manifest order. Resolved "
+             "threads and threads you replied to last are left out." % (head, len(threads), "" if len(threads) == 1
+                                                                      else "s", mine), ""]
     try:
         # What the PR changed is `git diff <base>...HEAD`; a problem already there at the base predates it.
         lines += ["Base commit, where the branch leaves its base branch (what the PR introduced is "
                   "`git diff %s...HEAD`): `%s`" % ((t.pr_base(),) * 2), ""]
     except FlowError:
         pass
+    bases = {}
+    for p in read:
+        if p["primary"]:
+            continue
+        try:
+            bases[p["name"]] = linked_base(p["link"])
+        except (FlowError, KeyError):
+            bases[p["name"]] = None
     for i, th in enumerate(threads, 1):
-        where = "%s:%s" % (th["path"], th["line"]) if th["line"] else th["path"]
         if th["key"] in decided:
             status = "decided: %s" % decided[th["key"]]["decision"]
         elif th["id"] in earlier:
             status = "updated: new comments since your earlier decision (%s)" % earlier[th["id"]]["decision"]
         else:
             status = "new"
-        lines += ["## %d. %s%s" % (i, where, " (outdated: the code has changed since the comment)" if th["outdated"] else ""), "",
+        lines += ["## %d. %s%s" % (i, address_where(th), " (outdated: the code has changed since the comment)"
+                                   if th["outdated"] else ""), "",
                   "- **Thread:** %s" % th["url"], "- **Key:** `%s`" % th["key"], "- **Status:** %s" % status]
+        r = next((p for p in read if thread_name(p) == th.get("repo")), None) if th.get("repo") else None
+        if r:
+            lines.append("- **Repository:** the linked repository %s, on its own PR %s. Read and fix its code in its "
+                         "worktree, %s, never this one; `%s:<path>` names its files%s" % (
+                             r["name"], r["pr"]["url"], r["worktree"], r["name"],
+                             "; what its PR introduced is `git -C %s diff %s...HEAD`" % (r["worktree"], bases[r["name"]])
+                             if bases.get(r["name"]) else ""))
         if th.get("own_review"):
             lines.append("- **Reviewer:** you, on your own PR: nobody else can push to this repository, so treat the "
                          "comment as a reviewer's")
@@ -14323,13 +14464,14 @@ def write_comments(t, pr, threads, decided):
             lines += ["Code when the first comment was written:", "", "~~~~diff", th["diff_hunk"], "~~~~", ""]
         for c in th["comments"]:
             lines += ["**@%s** (%s):" % (c["author"], c["created"][:10]), "", "~~~~markdown", c["body"].strip(), "~~~~", ""]
-            lines += ["- Screenshot: %s" % path for path in c["images"]]
-            lines += ["- Screenshot that could not be downloaded: %s" % url for url in c["missing_images"]]
-            if c["images"] or c["missing_images"]:
+            lines += ["- Screenshot: %s" % path for path in c.get("images") or []]
+            lines += ["- Screenshot that could not be downloaded: %s" % url for url in c.get("missing_images") or []]
+            if c.get("images") or c.get("missing_images"):
                 lines.append("")
-    summary = [{k: th[k] for k in ("key", "id", "url", "path", "line", "outdated")}
-               for th in threads]
-    lines += ["```json", json.dumps({"pr": pr["url"], "threads": summary}), "```", ""]
+    summary = [dict({k: th[k] for k in ("key", "id", "url", "path", "line", "outdated")},
+                    **({"repo": th["repo"]} if th.get("repo") else {})) for th in threads]
+    lines += ["```json", json.dumps({"pr": own.get("url"), "prs": [p["pr"]["url"] for p in read], "threads": summary}),
+              "```", ""]
     t.p("comments.md").write_text("\n".join(lines))
 
 
@@ -14367,10 +14509,10 @@ def stamp_brief(t, folder, th, **extra):
     """Keeps what a thread's proposal is drafted on, beside it: the code at the thread's line now (lib/flowcarry.py
     thread_seen), and for one Flow wrote from a decision, which decision (`extra`)."""
     try:
-        code = carry_lib().thread_seen(change_file_lines(t, th.get("path")), th.get("line"))
+        code = carry_lib().thread_seen(change_file_lines(t, address_file(th)), th.get("line"))
         folder.mkdir(parents=True, exist_ok=True)
         brief_seen_path(folder, th["key"]).write_text(json.dumps(dict(
-            {"path": th.get("path"), "line": th.get("line"), "code": code, "at": now()}, **extra)))
+            {"path": address_file(th), "line": th.get("line"), "code": code, "at": now()}, **extra)))
     except (OSError, ValueError) as e:
         print("note: what the proposal for %s was drafted on was not kept: %s" % (th.get("key"), e), file=sys.stderr)
 
@@ -14395,7 +14537,7 @@ def thread_decisions(t, threads):
             if name not in lines:
                 lines[name] = change_file_lines(t, name)
             return lines[name]
-        items = [{"key": th["key"], "file": th.get("path"), "line": th.get("line"),
+        items = [{"key": th["key"], "file": address_file(th), "line": th.get("line"),
                   "said": th["comments"][0]["body"] if th.get("comments") else ""} for th in threads]
         found = carry_lib().match_threads(items, earlier, read)
     except Exception as e:  # noqa: BLE001 - knowing a thread restates a decision is worth having, never a broken view
@@ -14469,7 +14611,7 @@ def address_refresh(t, threads, decided):
                 # Drafted by an earlier Flow, on the code checked out now (address_version): kept, and what it was
                 # drafted on is kept from now.
                 stamp_brief(t, folder, th)
-            elif fc.thread_code_stands(change_file_lines(t, th.get("path")), seen.get("code"), th.get("line")) is False:
+            elif fc.thread_code_stands(change_file_lines(t, address_file(th)), seen.get("code"), th.get("line")) is False:
                 os.replace(str(brief), str(brief) + ".stale")
                 seen_path.unlink()
                 if hint.exists():
@@ -14510,7 +14652,11 @@ def address_prefetch(t, notes, threads, batch, version, item="thread", source="c
         th = threads[index[key] - 1]
         body = ("Brief mode: prepare %s %d/%d (key `%s`, %s) from %s, following the skill's brief mode, and write "
                 "the text with the Write tool to {out}. Write no other file."
-                % (item, index[key], len(threads), key, th["path"], t.p(source)))
+                % (item, index[key], len(threads), key, address_file(th), t.p(source)))
+        where = next((l["worktree"] for l in linked(t) if l["name"] == th.get("repo")), None) if th.get("repo") else None
+        if where:
+            body += ("\n\nThis thread is on the PR of the linked repository %s: read the code it is about in that "
+                     "repository's worktree, %s." % (th["repo"], where))
         if against:
             body += "\n\nWhat a fix must not go against, for `needs_you`:\n" + "\n".join(against)
         if hint:
@@ -15169,29 +15315,44 @@ def cmd_address_findings(t, args):
 ADDRESS_THREADS_FILE = "threads.json"
 
 
-def address_save_threads(t, pr, threads):
+def address_save_threads(t, prs, threads):
     """What this read of GitHub found, kept for the app's reads without GitHub (`--saved`): threads.json in the
-    address task, {pr, threads, fetched_at} (app/docs/shapes-address.md). Written whole, so a reader never sees half."""
+    address task, {pr, prs, threads, fetched_at} (app/docs/shapes-address.md): `pr` the card's own PR, `prs` every PR
+    on the card that was read (address_pr_list). Written whole, so a reader never sees half."""
+    own = next((p for p in prs if p["primary"]), {})
     path = t.p(ADDRESS_THREADS_FILE)
     tmp = Path(str(path) + ".tmp")
-    tmp.write_text(json.dumps({"pr": pr, "threads": threads, "fetched_at": time.time()}) + "\n")
+    tmp.write_text(json.dumps({"pr": own.get("pr"), "prs": address_pr_list(prs), "threads": threads,
+                               "fetched_at": time.time()}) + "\n")
     os.replace(str(tmp), str(path))
 
 
+def address_pr_list(prs):
+    """The PRs on the card as the address task keeps them: [{name, primary, number, url, owner, repo, error}], its
+    own first; `error` says why a linked one could not be read just now."""
+    return [dict({"name": p["name"], "primary": p["primary"], "error": p.get("error")},
+                 **{k: (p.get("pr") or {}).get(k) for k in ("number", "url", "owner", "repo")}) for p in prs]
+
+
 def address_saved(t):
-    """threads.json as address_save_threads wrote it, or None when there is none (or it cannot be read)."""
+    """threads.json as address_save_threads wrote it, or None when there is none (or it cannot be read). One an
+    earlier Flow saved, for the card's own PR alone ({pr, threads, fetched_at}), reads with that PR as its `prs`."""
     try:
         data = json.loads(t.p(ADDRESS_THREADS_FILE).read_text())
     except (OSError, ValueError):
         return None
     ok = isinstance(data, dict) and isinstance(data.get("pr"), dict) and isinstance(data.get("threads"), list)
+    if ok and not isinstance(data.get("prs"), list):
+        data["prs"] = [dict({"name": None, "primary": True, "error": None},
+                            **{k: data["pr"].get(k) for k in ("number", "url", "owner", "repo")})]
     return data if ok else None
 
 
-def address_answered_elsewhere(t, pr, nodes, threads, decided):
+def address_answered_elsewhere(t, pr, nodes, threads, decided, repo=None):
     """The threads the person decided and then answered on GitHub themselves: a decided thread no longer waiting on
     them whose last comment is theirs, newer than the one they decided on, and not a reply Flow posted. [{key, url,
-    text, at}], for the view's `answered` (by: github)."""
+    text, at}], for the view's `answered` (by: github). `nodes` are one PR's (in linked repository `repo`, or the
+    card's own), so only that PR's threads are found."""
     me = pr["author"]["login"]
     live = {th["key"] for th in threads}
     posted = set(t.state["address"].get("posted", []))
@@ -15205,25 +15366,46 @@ def address_answered_elsewhere(t, pr, nodes, threads, decided):
         last = comments[-1]
         if ((last.get("author") or {}).get("login") or "ghost") != me or key == "%s-%s" % (n["id"], last.get("databaseId")):
             continue
-        th = {"key": key, "path": n.get("path"), "line": n.get("line") or n.get("originalLine"),
-              "comments": [{"author": (c.get("author") or {}).get("login") or "ghost", "body": c.get("body") or ""}
-                           for c in comments]}
+        th = dict({"key": key, "path": n.get("path"), "line": n.get("line") or n.get("originalLine"),
+                   "comments": [{"author": (c.get("author") or {}).get("login") or "ghost", "body": c.get("body") or ""}
+                                for c in comments]}, **({"repo": repo} if repo else {}))
         out.append(dict(address_summary(t, th, me), decision=d.get("decision"), status=d.get("status"),
                         key=key, url=last.get("url"), text=last.get("body") or "", at=last.get("createdAt")))
     return out
 
 
-def address_fetch(t, pr):
-    """The PR's unresolved threads waiting on the user, with their screenshots, written to comments.md and saved for
-    the app (threads.json); and the decisions made so far."""
-    nodes = fetch_threads(t, pr)
-    threads = pending_threads(t, pr, nodes)
-    download_images(t, threads)
-    address_save_threads(t, pr, copy.deepcopy(threads))
+def address_fetch(t, prs):
+    """The unresolved threads waiting on the user on every PR on the card (card_prs), each read in its own
+    repository's worktree, with their screenshots, written to comments.md and saved for the app (threads.json); and
+    the decisions made so far. A linked PR that cannot be read just now keeps the threads its last read found, and
+    says why (its `error`); the card's own PR failing fails the read, as before."""
+    saved = address_saved(t) or {}
+    earlier = t.state["address"].get("answered_elsewhere") or []
     decided = address_decisions(t.p("address-notes.md"))
-    write_comments(t, pr, threads, decided)
-    t.state["address"]["pr"] = {k: pr[k] for k in ("number", "url", "owner", "repo")}
-    t.state["address"]["answered_elsewhere"] = address_answered_elsewhere(t, pr, nodes, threads, decided)
+    threads, answered = [], []
+    for p in prs:
+        name = thread_name(p)
+        if p.get("pr"):
+            try:
+                nodes = fetch_threads(t, p["pr"], p["worktree"])
+            except (FlowError, ValueError, KeyError, TypeError) as e:
+                if p["primary"]:
+                    raise
+                p["error"] = ("the review threads of %s's PR could not be read: %s" % (p["name"], e)).splitlines()[0]
+            else:
+                found = pending_threads(t, p["pr"], nodes, name)
+                threads += found
+                answered += address_answered_elsewhere(t, p["pr"], nodes, found, decided, name)
+                continue
+        # Not read just now: what its last read found stands.
+        threads += [th for th in saved.get("threads") or [] if isinstance(th, dict) and th.get("repo") == name]
+        answered += [a for a in earlier if isinstance(a, dict) and a.get("repo") == name]
+    download_images(t, threads)
+    address_save_threads(t, prs, copy.deepcopy(threads))
+    write_comments(t, prs, threads, decided)
+    own = next(p["pr"] for p in prs if p["primary"])
+    t.state["address"]["pr"] = {k: own[k] for k in ("number", "url", "owner", "repo")}
+    t.state["address"]["answered_elsewhere"] = answered
     t.save()
     # Proposals kept while their code stands, and the findings already decided that threads restate.
     address_refresh(t, threads, decided)
@@ -15241,13 +15423,18 @@ def cmd_address(t, args):
     # Decisions Flow made alone before it stopped deciding by itself wait on the person now (address_settle_flow).
     address_settle_flow(t)
     hold(t, conversation("address"), "running.address.session", label="address")
-    pr = open_pr(t)
-    head = sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip()
-    if head != pr["headRefOid"]:
-        print("note: this branch is at %s and the PR at %s; comments are addressed in the local code"
-              % (head[:8], pr["headRefOid"][:8]))
-    print("Fetching unresolved review threads on %s..." % pr["url"])
-    threads, decided = address_fetch(t, pr)
+    prs = card_prs(t)
+    pr = prs[0]["pr"]
+    for p in prs:
+        if not p.get("pr"):
+            print("note: %s" % p["error"])
+            continue
+        head = sh(["git", "rev-parse", "HEAD"], cwd=p["worktree"]).strip()
+        if head != p["pr"]["headRefOid"]:
+            print("note: %s is at %s and its PR at %s; comments are addressed in the local code"
+                  % ("this branch" if p["primary"] else p["worktree"], head[:8], p["pr"]["headRefOid"][:8]))
+    print("Fetching unresolved review threads on %s..." % ", ".join(p["pr"]["url"] for p in prs if p.get("pr")))
+    threads, decided = address_fetch(t, prs)
     notes, replies = t.p("address-notes.md"), t.p("replies.md")
     todo = [th for th in threads if th["key"] not in decided]
     sources = [t.p("comments.md"), notes]
@@ -15269,7 +15456,12 @@ def cmd_address(t, args):
                                                               staged_notes(t, "replies.md"))
     lines = ["Use the address-comments skill: %s" % (SKILLS / "address-comments" / "SKILL.md"), NO_IDS,
              "Context:\n" + context_lines(t, [
-                 "- PR: %s (#%d %s), opened by you, @%s" % (pr["url"], pr["number"], pr["title"], pr["author"]["login"]),
+                 "- PR: %s (#%d %s), opened by you, @%s" % (pr["url"], pr["number"], pr["title"], pr["author"]["login"])]
+                 + ["- The linked repository %s's PR: %s (#%d %s), worktree %s. Its threads say so in the threads "
+                    "file: read and fix their code in that worktree" % (p["name"], p["pr"]["url"], p["pr"]["number"],
+                                                                        p["pr"]["title"], p["worktree"])
+                    for p in prs if p.get("pr") and not p["primary"]] + [
+                 "- Threads, with every comment, the code they were written on, and screenshot paths: %s" % t.p("comments.md"),
                  "- Threads, with every comment, the code they were written on, and screenshot paths: %s" % t.p("comments.md"),
                  "- Progress file (create or update it): %s" % notes_copy,
                  "- Reply drafts (create or update it): %s" % replies_copy,
@@ -15333,27 +15525,50 @@ ADDRESS_REPLY_MUTATION = """mutation($thread: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { url } } }"""
 
 
-def unpublished_fixes(t, todo):
-    """What keeps reviewers from seeing the fixes these replies describe: changed files that are not committed, and
-    commits that are not pushed."""
+def address_groups(t, keys, threads=None):
+    """Thread keys by the repository (card_repos) their thread is on, the card's own first: [(repo, [keys])]. `threads`
+    {key: thread}, by default what the last read of GitHub saved. A thread an earlier Flow saved carries no repository:
+    it is the card's own. One on a repository the card no longer has comes last, with repo None."""
+    if threads is None:
+        threads = {th.get("key"): th for th in (address_saved(t) or {}).get("threads") or [] if isinstance(th, dict)}
+    repos = card_repos(t)
+    found = [(repo_of_thread(repos, threads.get(k) or {}), k) for k in keys]
+    out = [(r, [k for x, k in found if x is r]) for r in repos]
+    gone = [k for x, k in found if x is None]
+    return [(r, ks) for r, ks in out if ks] + ([(None, gone)] if gone else [])
+
+
+def repo_label(r, line):
+    """`line` said of repository `r`: as it is for the card's own, after the name for a linked one."""
+    return line if r["primary"] else "%s: %s" % (r["name"], line)
+
+
+def unpublished_fixes(t, todo, r=None):
+    """What keeps reviewers from seeing the fixes these replies describe, in repository `r` (card_repos; the card's own
+    by default), whose threads they answer: changed files that are not committed, and commits that are not pushed."""
+    r = r or card_repos(t)[0]
+    own = "%s:" % r["name"]
     decided = address_decisions(t.p("address-notes.md"))
-    files = sorted({f for r in todo for f in (decided.get(r["key"]) or {}).get("files") or []})
+    files = sorted({f[len(own):] if not r["primary"] and f.startswith(own) else f
+                    for x in todo for f in (decided.get(x["key"]) or {}).get("files") or []})
     problems = []
     if files:
-        dirty = sh(["git", "status", "--porcelain", "--"] + files, cwd=str(t.worktree)).splitlines()
-        problems += ["not committed: %s" % line[3:] for line in dirty if line.strip()]
-    unpushed = subprocess.run(["git", "rev-list", "--count", "@{u}..HEAD"], cwd=str(t.worktree),
+        dirty = sh(["git", "status", "--porcelain", "--"] + files, cwd=r["worktree"]).splitlines()
+        problems += [repo_label(r, "not committed: %s" % line[3:]) for line in dirty if line.strip()]
+    unpushed = subprocess.run(["git", "rev-list", "--count", "@{u}..HEAD"], cwd=r["worktree"],
                               capture_output=True, text=True)
     if unpushed.returncode != 0:
-        problems.append("this branch has no upstream; push it first")
+        problems.append(repo_label(r, "this branch has no upstream; push it first"))
     elif unpushed.stdout.strip() != "0":
-        problems.append("%s commit(s) not pushed" % unpushed.stdout.strip())
+        problems.append(repo_label(r, "%s commit(s) not pushed" % unpushed.stdout.strip()))
     return problems
 
 
-def post_reply(t, thread_id, text):
+def post_reply(t, thread_id, text, worktree=None):
+    """Posts one reply on its thread (GitHub's node id names the thread on whichever PR it is), from the worktree of
+    the repository whose PR it is on."""
     r = subprocess.run(["gh", "api", "graphql", "-f", "query=" + ADDRESS_REPLY_MUTATION, "-f", "thread=" + thread_id,
-                        "-f", "body=" + text], cwd=str(t.worktree), capture_output=True, text=True)
+                        "-f", "body=" + text], cwd=str(worktree or t.worktree), capture_output=True, text=True)
     if r.returncode != 0:
         return None, ((r.stderr or r.stdout).strip().splitlines() or ["gh exited %d" % r.returncode])[-1]
     try:
@@ -15378,10 +15593,31 @@ def mark_posted(t, posted, key, th=None, me=None):
     t.save()
 
 
+def live_threads(t, prs):
+    """The threads waiting on the person on each PR on the card (card_prs) as GitHub has them now: ({key: thread},
+    {key: the PR's author}, {repository name: why its PR's threads could not be read})."""
+    live, me, failed = {}, {}, {}
+    for p in prs:
+        if not p.get("pr"):
+            failed[p["name"]] = p.get("error") or "its PR could not be read"
+            continue
+        try:
+            found = pending_threads(t, p["pr"], fetch_threads(t, p["pr"], p["worktree"]), thread_name(p))
+        except (FlowError, ValueError, KeyError, TypeError) as e:
+            if p["primary"]:
+                raise
+            failed[p["name"]] = str(e).splitlines()[0]
+            continue
+        for th in found:
+            live[th["key"]] = th
+            me[th["key"]] = p["pr"]["author"]["login"]
+    return live, me, failed
+
+
 def copy_replies(t, todo, threads, posted):
     for i, r in enumerate(todo, 1):
         th = threads.get(r["key"], {})
-        where = "%s:%s" % (th.get("path"), th.get("line")) if th.get("line") else th.get("path", "")
+        where = address_where(th) if th.get("path") else ""
         print("\n%d/%d  %s\n%s\n\n%s\n" % (i, len(todo), where, r.get("url") or th.get("url", ""), r["text"].strip()))
         how = copy_text(r["text"].strip())
         try:
@@ -15416,12 +15652,17 @@ def cmd_replies(t, args):
         print("No drafted replies are waiting. `flow address` drafts them as you go through the comments.")
         return 0
     threads = {th["key"]: th for th in notes_json(t.p("comments.md"), "threads")}
+    me = {}
     if not args.clipboard:
         # Drafts are only as fresh as the last `flow address`. A thread answered by hand, resolved, or commented on
-        # since then is no longer waiting on this draft, and posting it would reply twice or out of turn.
-        pr = open_pr(t)
-        live = {th["key"]: th for th in pending_threads(t, pr, fetch_threads(t, pr))}
-        stale = [r for r in todo if r["key"] not in live]
+        # since then is no longer waiting on this draft, and posting it would reply twice or out of turn. Each PR on
+        # the card is read again; one that cannot be read keeps its drafts for later.
+        live, me, failed = live_threads(t, card_prs(t))
+        for name, why in failed.items():
+            print("note: not posting on %s's PR now: %s" % (name, why))
+        unread = {k for r, ks in address_groups(t, [x["key"] for x in todo], threads) if r and r["name"] in failed
+                  for k in ks}
+        stale = [r for r in todo if r["key"] not in live and r["key"] not in unread]
         if stale:
             print("Not posting %d draft%s: %s thread%s resolved, already answered, or has a newer comment on GitHub."
                   % (len(stale), "" if len(stale) == 1 else "s", "its" if len(stale) == 1 else "their",
@@ -15431,7 +15672,8 @@ def cmd_replies(t, args):
         if not todo:
             print("No drafted replies are waiting on an open thread.")
             return 0
-    problems = unpublished_fixes(t, todo)
+    groups = address_groups(t, [r["key"] for r in todo], threads)
+    problems = [x for r, ks in groups if r for x in unpublished_fixes(t, [y for y in todo if y["key"] in ks], r)]
     if args.clipboard:
         if problems:
             print("note: reviewers won't see these fixes on GitHub yet (%s)." % "; ".join(problems))
@@ -15439,7 +15681,7 @@ def cmd_replies(t, args):
     else:
         for i, r in enumerate(todo, 1):
             th = threads.get(r["key"], {})
-            where = "%s:%s" % (th.get("path"), th.get("line")) if th.get("line") else th.get("path", "")
+            where = address_where(th) if th.get("path") else ""
             print("\n%d/%d  %s\n%s\n\n%s" % (i, len(todo), where, r.get("url") or th.get("url", ""), r["text"].strip()))
         if problems:
             print("\nNot posting: the replies describe fixes reviewers can't see on GitHub yet.")
@@ -15461,17 +15703,25 @@ def cmd_replies(t, args):
                 return 0
             held = {int(n) for n in numbers}
         progress_to("replies", "post")
+        # Each PR's replies go on their own: a reply GitHub refuses stops that PR's, never another's.
+        where = {k: r for r, ks in groups for k in ks}
+        stopped, code = set(), 0
         for i, r in enumerate(todo, 1):
-            if i in held:
+            repo = where.get(r["key"])
+            if i in held or not repo or repo["name"] in stopped:
                 continue
             thread_id = (threads.get(r["key"]) or {}).get("id") or r["key"].rsplit("-", 1)[0]
-            url, error = post_reply(t, thread_id, r["text"].strip())
+            url, error = post_reply(t, thread_id, r["text"].strip(), repo["worktree"])
             if error:
-                print("%d/%d not posted: %s\nStopped here; `flow replies` picks up with the replies not posted yet."
-                      % (i, len(todo), error))
-                return 1
-            mark_posted(t, posted, r["key"], threads.get(r["key"]), pr["author"]["login"])
+                print("%d/%d not posted: %s\nStopped %s; `flow replies` picks up with the replies not posted yet."
+                      % (i, len(todo), error, "here" if len(groups) == 1 else "the replies on %s's PR" % repo["name"]))
+                stopped.add(repo["name"])
+                code = 1
+                continue
+            mark_posted(t, posted, r["key"], threads.get(r["key"]), me.get(r["key"]))
             print("%d/%d posted: %s" % (i, len(todo), url))
+        if code:
+            return code
     left = [r for r in address_replies(t) if r["key"] not in posted]
     print("\n%s" % ("All drafted replies are posted." if not left else
                     "%d repl%s not posted yet; `flow replies` shows them again." % (len(left), "y" if len(left) == 1 else "ies")))
@@ -15545,12 +15795,13 @@ def address_missing_replies(t, decided=None):
     return {k for k, d in decided.items() if d.get("decision") in ("fix", "reply") and k not in written}
 
 
-def address_view(t, threads, decided, version):
-    """{pr, threads, answered, waiting, problems, preparing} for the app. Every thread is listed with Flow's
+def address_view(t, threads, decided, version, prs=None):
+    """{pr, prs, threads, answered, waiting, problems, preparing} for the app. Every thread is listed with Flow's
     suggestion (`proposal`: the comment read and checked against the code ahead), the person's decision and draft, and
     what to weigh (`needs_you`; for one decided with no reply text, `reply_missing`). Flow decides nothing itself: what
     it decided alone in earlier versions shows as a suggestion again, and a fix it already made as `made`
-    (address_flow_left). Writes nothing."""
+    (address_flow_left). Each thread says which repository's PR it is on (`repo`: a linked repository's name, null for
+    the card's own); `prs` are the PRs on the card the threads were read from. Writes nothing."""
     folder = t.p("address-briefs") / version
     left = address_flow_left(t, decided)
     decided, made = left["decided"], left["made"]
@@ -15568,6 +15819,7 @@ def address_view(t, threads, decided, version):
         earlier.add(th["key"])
         gap = bool(d) and th["key"] in missing and th["key"] not in posted
         out.append(dict({k: th[k] for k in ("key", "id", "url", "path", "line", "outdated", "diff_hunk")},
+                        repo=th.get("repo") or None,
                         comments=[{k: c.get(k) for k in ("author", "body", "url", "created", "images")}
                                   for c in th["comments"]],
                         proposal=proposal,
@@ -15596,15 +15848,18 @@ def address_view(t, threads, decided, version):
     answered += [dict(blank, **dict(a, by="github")) for a in t.state["address"].get("answered_elsewhere") or []
                  if a.get("key") not in posted and a.get("key") not in live]
     waiting = [r for r in drafts.values() if r["key"] not in posted and r["key"] in live]
-    wait = post_wait(t, [r["key"] for r in waiting]) if waiting else None
-    return {"pr": t.state["address"].get("pr"), "threads": out, "answered": answered,
-            "waiting": [r["key"] for r in waiting], "problems": unpublished_fixes(t, waiting) if waiting else [],
+    keys = [r["key"] for r in waiting]
+    groups = [(r, ks) for r, ks in address_groups(t, keys, {th["key"]: th for th in threads}) if r] if waiting else []
+    wait = post_wait(t, keys) if waiting else None
+    return {"pr": t.state["address"].get("pr"), "prs": prs or [], "threads": out, "answered": answered,
+            "waiting": keys, "problems": [x for r, ks in groups
+                                          for x in unpublished_fixes(t, [y for y in waiting if y["key"] in ks], r)],
             # What a click on Post waits for now, in a line (post_wait): Post is never refused for it, the click
             # waits its turn (and runs an owed check first).
             "held": wait["line"] if wait else None,
             # Held only because the edits are owed their check and nothing runs it: Post checks them first.
             "check_offer": bool(wait) and wait["code"] == "wait.check",
-            "push": push_view(t) if waiting else None,
+            "push": push_view(t, [r for r, _ in groups]) if waiting else None,
             "preparing": bool(holding_res(t, "conversation:address-prepare"))}
 
 
@@ -15747,11 +16002,11 @@ def address_app(t, args):
     # Decisions Flow made alone in an earlier version wait on the person now, written back once here.
     address_settle_flow(t)
     if args.saved:
-        saved = address_saved(t) or {"pr": (t.state.get("address") or {}).get("pr") or {}, "threads": [],
-                                     "fetched_at": None}
+        saved = address_saved(t) or address_nothing_saved(t)
         pr = saved["pr"]
     else:
-        pr = open_pr(t)
+        prs = card_prs(t)
+        pr = prs[0]["pr"]
     version = address_version(t)
     with contextlib.redirect_stdout(sys.stderr):
         if args.saved:
@@ -15759,7 +16014,7 @@ def address_app(t, args):
             # Local files only: the proposals kept while their code stands, the findings the threads restate.
             address_refresh(t, threads, decided)
         else:
-            threads, decided = address_fetch(t, pr)
+            threads, decided = address_fetch(t, prs)
             saved = address_saved(t) or {}
         by_key = {th["key"]: th for th in threads}
         result = None
@@ -15787,11 +16042,16 @@ def address_app(t, args):
                     raise FlowError("--push-back needs --reason-file: why you disagree with the reviewer, in a line")
                 result = address_rewrite(t, threads, version, key, push_back=reason)
             decided = address_decisions(t.p("address-notes.md"))
-        out = address_view(t, threads, decided, version)
+        out = address_view(t, threads, decided, version, saved.get("prs"))
     out.update(fetched_at=saved.get("fetched_at"), folder=t.dir.name)
     if result is not None:
         out["result"] = result
     return address_show(out, args)
+
+
+def address_nothing_saved(t):
+    """What a read with nothing saved yet answers: no threads, never read, and the PR the address task last knew."""
+    return {"pr": (t.state.get("address") or {}).get("pr") or {}, "prs": [], "threads": [], "fetched_at": None}
 
 
 def address_show(out, args):
@@ -15806,7 +16066,7 @@ def address_show(out, args):
 def address_print(out):
     for th in out["threads"]:
         p = th["proposal"] or {}
-        print("%s  %s:%s  %s" % (th["key"], th["path"], th["line"] or "", (th["decision"] or {}).get("decision")
+        print("%s  %s:%s  %s" % (th["key"], address_file(th), th["line"] or "", (th["decision"] or {}).get("decision")
                                  or ("fix already made, yours to keep or take out" if th.get("made") else None)
                                  or ("suggested %s: %s" % (p["action"], p.get("change") or p.get("reply"))
                                      if p.get("action") else "not prepared yet")))
@@ -15816,13 +16076,12 @@ def address_saved_view(t):
     """`flow address --threads --saved`: the threads as the last read of GitHub saved them (threads.json), with the
     decisions and proposals made since, from local files only: never GitHub, and nothing of that read written again.
     Also read inside the service (EngineReads.address)."""
-    saved = address_saved(t) or {"pr": (t.state.get("address") or {}).get("pr") or {}, "threads": [],
-                                 "fetched_at": None}
+    saved = address_saved(t) or address_nothing_saved(t)
     version = address_version(t)
     threads, decided = saved["threads"], address_decisions(t.p("address-notes.md"))
     # Local files only: the proposals kept while their code stands, the findings the threads restate.
     address_refresh(t, threads, decided)
-    out = address_view(t, threads, decided, version)
+    out = address_view(t, threads, decided, version, saved.get("prs"))
     out.update(fetched_at=saved.get("fetched_at"), folder=t.dir.name)
     return out
 
@@ -15953,10 +16212,14 @@ def address_undo(t, th):
 
 
 def address_dirty(t):
+    """The changed files not committed in each of the card's repositories, a linked one's as `<repo>:<path>`."""
     build = Task(kind="build")
-    spec = build.pathspec(t.worktree) if build.state else []
-    return {line[3:] for line in sh(["git", "status", "--porcelain"] + spec, cwd=str(t.worktree)).splitlines()
-            if line.strip()}
+    out = set()
+    for r in card_repos(t):
+        spec = build.pathspec(r["worktree"]) if build.state else []
+        out |= {line[3:] if r["primary"] else "%s:%s" % (r["name"], line[3:])
+                for line in sh(["git", "status", "--porcelain"] + spec, cwd=r["worktree"]).splitlines() if line.strip()}
+    return out
 
 
 def address_said(th):
@@ -15964,7 +16227,7 @@ def address_said(th):
 
 
 def address_where(th):
-    return "%s:%s" % (th["path"], th["line"]) if th["line"] else th["path"]
+    return "%s:%s" % (address_file(th), th["line"]) if th.get("line") else address_file(th)
 
 
 def address_who(th):
@@ -16006,7 +16269,7 @@ def address_card_fix(t, message, label, on_step=None):
 
 
 # What the view's `answered` says of a thread beside its reply (address_summary).
-ADDRESS_SUMMARY = ("author", "path", "line", "said", "about", "decision", "status")
+ADDRESS_SUMMARY = ("author", "repo", "path", "line", "said", "about", "decision", "status")
 
 
 def address_summary(t, th, me=None):
@@ -16021,36 +16284,44 @@ def address_summary(t, th, me=None):
     said = (last.get("body") or "").strip().split("\n")[0][:200]
     d = address_decisions(t.p("address-notes.md")).get(key) or {} if key else {}
     proposal = address_proposal(t.p("address-briefs") / ADDRESS_BRIEFS / brief_name(key)) if key else None
-    return {"author": last.get("author") if isinstance(last.get("author"), str) else None, "path": th.get("path"),
+    return {"author": last.get("author") if isinstance(last.get("author"), str) else None,
+            "repo": th.get("repo") or None, "path": th.get("path"),
             "line": th.get("line"), "said": said or None, "about": (proposal or {}).get("about") or None,
             "decision": d.get("decision"), "status": d.get("status")}
 
 
-def push_needs(t):
-    """What pushing as the person needs that only they can set up: their own git identity and gh signed in to GitHub.
-    [{problem, fix}], the command for them to run; flow never sets either for them."""
+def push_needs(t, worktree=None):
+    """What pushing as the person needs that only they can set up: their own git identity (as `worktree`, the card's
+    own by default, sees it) and gh signed in to GitHub. [{problem, fix}], the command for them to run; flow never sets
+    either for them."""
+    worktree = str(worktree or t.worktree)
     needs = []
     for key, example in (("user.name", "Your Name"), ("user.email", "you@example.com")):
-        if not subprocess.run(["git", "config", key], cwd=str(t.worktree), capture_output=True, text=True).stdout.strip():
+        if not subprocess.run(["git", "config", key], cwd=worktree, capture_output=True, text=True).stdout.strip():
             needs.append({"problem": "Git has no %s to sign your commit with." % key.split(".")[1],
                           "fix": 'git config --global %s "%s"' % (key, example)})
-    r = subprocess.run(["gh", "auth", "status"], cwd=str(t.worktree), capture_output=True, text=True,
+    r = subprocess.run(["gh", "auth", "status"], cwd=worktree, capture_output=True, text=True,
                        env=dict(os.environ, GH_PROMPT_DISABLED="1"))
     if r.returncode != 0:
         needs.append({"problem": "gh is not signed in to GitHub.", "fix": "gh auth login"})
     return needs
 
 
-def push_view(t):
-    """What "Post replies and push" would push: the changed files not committed yet and the commits not pushed."""
+def push_view(t, repos=None):
+    """What "Post replies and push" would push in the repositories (card_repos; the card's own by default) whose PRs
+    the replies answer: the changed files not committed yet (a linked repository's as `<repo>:<path>`), the commits
+    not pushed (None when a branch has no upstream), and what only the person can set up first."""
     build = Task(kind="build")
-    spec = build.pathspec(t.worktree) if build.state else []
-    dirty = [line[3:] for line in sh(["git", "status", "--porcelain"] + spec, cwd=str(t.worktree)).splitlines()
-             if line.strip()]
-    ahead = subprocess.run(["git", "rev-list", "--count", "@{u}..HEAD"], cwd=str(t.worktree), capture_output=True,
-                           text=True)
-    return {"files": dirty, "commits": int(ahead.stdout.strip()) if ahead.returncode == 0 else None,
-            "needs": push_needs(t)}
+    files, commits, needs = [], 0, []
+    for r in repos or card_repos(t)[:1]:
+        spec = build.pathspec(r["worktree"]) if build.state else []
+        files += [line[3:] if r["primary"] else "%s:%s" % (r["name"], line[3:])
+                  for line in sh(["git", "status", "--porcelain"] + spec, cwd=r["worktree"]).splitlines() if line.strip()]
+        ahead = subprocess.run(["git", "rev-list", "--count", "@{u}..HEAD"], cwd=r["worktree"], capture_output=True,
+                               text=True)
+        commits = None if commits is None or ahead.returncode != 0 else commits + int(ahead.stdout.strip() or 0)
+        needs += [n for n in push_needs(t, r["worktree"]) if n not in needs]
+    return {"files": files, "commits": commits, "needs": needs}
 
 
 FIXES_UNCHECKED = "Your edits haven't been checked yet"
@@ -16068,8 +16339,11 @@ def post_wait(t, keys):
       an edit to the code in progress (code_editing),
       edits owed their check with nothing checking them (wait.check; the click runs the check first).
     A chat turn that only answers holds the code in case it edits, and a test pass only reads it: neither changes
-    what gets committed, so neither holds the post. Local files and the registry only: also read inside the service
-    (EngineReads.post_wait), where the card's owner keeps a click on Post waiting until this is None."""
+    what gets committed, so neither holds the post. Per worktree: the post commits and pushes only the repositories
+    whose PRs the replies answer, so a turn editing another repository of the card, or edits owed their check only
+    there, hold it not; a check of the fixes may edit any of them, so it holds every post. Local files and the registry
+    only: also read inside the service (EngineReads.post_wait), where the card's owner keeps a click on Post waiting
+    until this is None."""
     decided = address_decisions(t.p("address-notes.md"))
     waiting = [k for k in keys if (decided.get(k) or {}).get("decision") == "fix"
                and decided[k].get("status") != "applied"]
@@ -16085,41 +16359,52 @@ def post_wait(t, keys):
         what = entry.get("what") or {"code": "running.other"}
         return {"code": "wait.entry", "what": what, "behind": entry.get("id"),
                 "line": line % reasons_lib().words(what.get("code"))}
+    # The repositories the post commits and pushes: "" the card's own, else a linked one's name (code_parts).
+    repos = {"" if r["primary"] else r["name"] for r, _ in address_groups(t, keys) if r}
     for entry in holding_res(build, "conversation:fix-check"):
         return running(entry, "Waiting for %s to finish")
-    for entry in code_editing(build):
+    for entry in code_editing(build, repos):
         return running(entry, "Waiting for %s to finish changing the code")
     # Owed only while the code really changed since the check began, and nothing is checking it. A turn that may edit
     # begins a check as it starts (begin_fix_check): while it has changed nothing, nothing is owed for the post.
     pending = pending_fix_check(build)
-    if pending and edits_since_check(build, pending):
+    if pending and edits_since_check(build, pending, repos):
         return {"code": "wait.check", "what": None, "behind": None, "line": FIXES_UNCHECKED}
     return None
 
 
-def edits_since_check(t, pending):
-    """Whether the code changed since the check `pending` began (its snapshot), the linked repositories' included;
-    writes nothing (settle_fix_check is the one that drops a check no longer owed). One carried over from a check
-    stopped with findings undecided is owed whatever the code."""
+def edits_since_check(t, pending, repos=None):
+    """Whether the code changed since the check `pending` began (its snapshot), the linked repositories' included, or
+    only in `repos` ("" the card's own, else a linked one's name); writes nothing (settle_fix_check is the one that
+    drops a check no longer owed). One carried over from a check stopped with findings undecided is owed whatever the
+    code."""
     if pending.get("carried"):
         return True
     try:
-        return code_trees(t) != snapshot_trees(t, pending)
+        now, then = code_trees(t), snapshot_trees(t, pending)
     except (FlowError, subprocess.CalledProcessError, OSError):
         return True
+    names = [""] + [l["name"] for l in linked(t)]
+    return any(a != b for n, a, b in zip(names, now, then) if repos is None or n in repos)
 
 
-def code_editing(t):
+def code_editing(t, repos=None):
     """The other entries changing the card's code now. One that holds the code only in case its turn edits (a turn of
     a chat or of the discussion that may edit: `code_at`, the code's fingerprint as its turn began, code_turn_began)
-    counts once the code moved from that; any other holder of the code (the build, a check's fixes, a session in a
-    terminal, bringing in the base branch) counts while it holds it."""
-    out, now = [], None
+    counts once the code moved from that, and with `repos` ("" the card's own, else a linked repository's name) only
+    once it moved in one of them (`code_at_repos`, each repository's part); any other holder of the code (the build, a
+    check's fixes, a session in a terminal, bringing in the base branch) counts while it holds it, wherever it may
+    edit."""
+    out, now, parts = [], None, None
     for entry in holding_res(t, "code", "write"):
         at = entry.get("code_at")
         if at:
-            now = t.diff_hash(fresh=True) if now is None else now
+            if now is None:
+                now, parts = t.diff_hash(fresh=True), t.code_parts()
             if now == at:
+                continue
+            was = entry.get("code_at_repos")
+            if repos is not None and parts and isinstance(was, dict) and all(parts.get(n) == was.get(n) for n in repos):
                 continue
         out.append(entry)
     return out
@@ -16127,32 +16412,34 @@ def code_editing(t):
 
 def code_turn_began(t, fingerprint):
     """Says on this command's entry that its turn, which holds the code in case it edits, began on the code as
-    `fingerprint` (Task.diff_hash) has it: until the code moves from there it is answering, not editing
-    (code_editing)."""
+    `fingerprint` (Task.diff_hash) has it, and each repository's part of it (Task.code_parts): until the code moves
+    from there it is answering, not editing (code_editing)."""
     try:
-        entry_of(t).update(code_at=fingerprint)
+        entry_of(t).update(code_at=fingerprint, code_at_repos=t.code_parts())
     except OSError:
         pass
 
 
-def push_fixes(t, pr):
-    """Commits what the fixes changed, as the person, and pushes it to the PR's own branch, never with force."""
+def push_fixes(t, r, pr):
+    """Commits what the fixes changed in repository `r` (card_repos), as the person, and pushes it to its PR's own
+    branch, never with force."""
     build = Task(kind="build")
-    spec = build.pathspec(t.worktree) if build.state else []
-    if sh(["git", "status", "--porcelain"] + spec, cwd=str(t.worktree)).strip():
-        sh(["git", "add", "-A"] + spec, cwd=str(t.worktree))
-        r = subprocess.run(["git", "commit", "-q", "-m", "Address review comments"], cwd=str(t.worktree),
-                           capture_output=True, text=True)
-        if r.returncode != 0:
+    wt = r["worktree"]
+    spec = build.pathspec(wt) if build.state else []
+    if sh(["git", "status", "--porcelain"] + spec, cwd=wt).strip():
+        sh(["git", "add", "-A"] + spec, cwd=wt)
+        res = subprocess.run(["git", "commit", "-q", "-m", "Address review comments"], cwd=wt, capture_output=True,
+                             text=True)
+        if res.returncode != 0:
             raise FlowError("committing the fixes failed, so nothing was posted: %s"
-                            % ((r.stderr or r.stdout).strip().splitlines() or ["git commit failed"])[-1])
-    remote = subprocess.run(["git", "config", "branch.%s.remote" % t.branch], cwd=str(t.worktree), capture_output=True,
+                            % ((res.stderr or res.stdout).strip().splitlines() or ["git commit failed"])[-1])
+    remote = subprocess.run(["git", "config", "branch.%s.remote" % r["branch"]], cwd=wt, capture_output=True,
                             text=True).stdout.strip() or "origin"
-    r = subprocess.run(["git", "push", "-u", remote, "HEAD:refs/heads/%s" % pr["headRefName"]], cwd=str(t.worktree),
-                       capture_output=True, text=True)
-    if r.returncode != 0:
+    res = subprocess.run(["git", "push", "-u", remote, "HEAD:refs/heads/%s" % pr["headRefName"]], cwd=wt,
+                         capture_output=True, text=True)
+    if res.returncode != 0:
         raise FlowError("pushing to %s failed, so nothing was posted: %s"
-                        % (pr["headRefName"], ((r.stderr or r.stdout).strip().splitlines() or ["git push failed"])[-1]))
+                        % (pr["headRefName"], ((res.stderr or res.stdout).strip().splitlines() or ["git push failed"])[-1]))
 
 
 def post_waits_its_turn(t, keys, poll=0.5):
@@ -16178,7 +16465,11 @@ def post_waits_its_turn(t, keys, poll=0.5):
 def confirmed_replies(t, args):
     """`flow replies --only-file F --json`: posts exactly the replies the person confirmed in the app ([{key, text}],
     the texts they were shown), after the same checks `flow replies` makes: each is still the saved draft, its thread
-    still waits on it, and the fixes it describes are on GitHub. Prints {posted, failed, stale}."""
+    still waits on it, and the fixes it describes are on GitHub. Each PR on the card the replies answer goes on its
+    own, in its repository's own worktree: what stops one (its push, a reply GitHub refuses, its threads unread) never
+    stops another's, and only when none can go is the refusal the command's. Prints {posted, failed, stale, prs}: `prs`
+    says per PR what went up and what did not ({name, primary, url, posted, failed, stale}); `failed` is the first that
+    did not."""
     try:
         asked = json.loads(Path(args.only_file).read_text())
     except (OSError, ValueError) as e:
@@ -16199,35 +16490,79 @@ def confirmed_replies(t, args):
         raise FlowError("Not posting: %s. A reply that describes a fix goes once the fix is in what gets pushed."
                         % held["line"])
     with contextlib.redirect_stdout(sys.stderr):
-        pr = open_pr(t)
+        prs = card_prs(t)
+    by_name = {p["name"]: p for p in prs}
+    out = {"posted": [], "failed": None, "stale": [], "prs": []}
+    work = []
+    for r, keys in address_groups(t, [r["key"] for r in todo]):
+        p = by_name.get(r["name"]) if r else None
+        one = {"name": r["name"] if r else None, "primary": bool(r and r["primary"]),
+               "url": ((p or {}).get("pr") or {}).get("url"), "posted": [], "failed": None, "stale": []}
+        out["prs"].append(one)
+        work.append((p, [x for x in todo if x["key"] in keys], one))
+    refused = []
+
+    def each(step):
+        # One step for every PR still going; what stops one PR's stops only that one.
+        for p, replies, one in work:
+            if one["failed"]:
+                continue
+            try:
+                if not p or not p.get("pr"):
+                    raise FlowError((p or {}).get("error") or "that repository is no longer part of this card")
+                step(p, replies, one)
+            except FlowError as e:
+                one["failed"] = {"key": replies[0]["key"], "error": str(e)}
+                refused.append(e)
+
+    def push(p, replies, one):
+        needs = push_needs(t, p["worktree"])
+        if needs:
+            raise FlowError("Not posting: %s" % " ".join("%s Run: %s" % (n["problem"], n["fix"]) for n in needs))
+        push_fixes(t, p, p["pr"])
+
+    def check_live(p, replies, one):
+        live = {th["key"]: th for th in pending_threads(t, p["pr"], fetch_threads(t, p["pr"], p["worktree"]),
+                                                       thread_name(p))}
+        one["stale"] = [r["key"] for r in replies if r["key"] not in live]
+        replies[:] = [dict(r, thread=live[r["key"]]) for r in replies if r["key"] in live]
+        problems = unpublished_fixes(t, replies, p)
+        if problems:
+            raise FlowError("Not posting: the replies describe fixes reviewers can't see on GitHub yet (%s). Commit "
+                            "and push first." % "; ".join(problems))
+
+    def post(p, replies, one):
+        for r in replies:
+            url, error = post_reply(t, r["thread"]["id"], r["text"].strip(), p["worktree"])
+            if error:
+                one["failed"] = {"key": r["key"], "error": error}
+                return
+            mark_posted(t, posted, r["key"], r["thread"], p["pr"]["author"]["login"])
+            one["posted"].append({"key": r["key"], "url": url})
+
+    with contextlib.redirect_stdout(sys.stderr):
         if args.push:
-            needs = push_needs(t)
-            if needs:
-                raise FlowError("Not posting: %s" % " ".join("%s Run: %s" % (n["problem"], n["fix"]) for n in needs))
-            push_fixes(t, pr)
+            each(push)
             progress_to("replies-push", "check")
-        live = {th["key"]: th for th in pending_threads(t, pr, fetch_threads(t, pr))}
-    stale = [r["key"] for r in todo if r["key"] not in live]
-    todo = [r for r in todo if r["key"] in live]
-    problems = unpublished_fixes(t, todo)
-    if problems:
-        raise FlowError("Not posting: the replies describe fixes reviewers can't see on GitHub yet (%s). Commit and "
-                        "push first." % "; ".join(problems))
+        each(check_live)
+    if refused and len(refused) == len(work):
+        # Nothing can go up anywhere: the refusal is the command's, as it is on a card with one PR.
+        raise refused[0]
     progress_to("replies", "post")
     progress_to("replies-push", "post")
-    out = {"posted": [], "failed": None, "stale": stale}
-    for r in todo:
-        url, error = post_reply(t, live[r["key"]]["id"], r["text"].strip())
-        if error:
-            out["failed"] = {"key": r["key"], "error": error}
-            break
-        mark_posted(t, posted, r["key"], live[r["key"]], pr["author"]["login"])
-        out["posted"].append({"key": r["key"], "url": url})
+    each(post)
+    for _, _, one in work:
+        out["posted"] += one["posted"]
+        out["stale"] += one["stale"]
+        out["failed"] = out["failed"] or one["failed"]
     if args.json:
         print(json.dumps(out))
     else:
-        print("%d posted%s." % (len(out["posted"]), "; stopped at %s: %s" % (out["failed"]["key"], out["failed"]["error"])
-                                if out["failed"] else ""))
+        for one in out["prs"]:
+            print("%s%d posted%s." % ("%s: " % one["name"] if len(out["prs"]) > 1 and one["name"] else "",
+                                       len(one["posted"]), "; stopped at %s: %s" % (one["failed"]["key"],
+                                                                                    one["failed"]["error"])
+                                       if one["failed"] else ""))
     return 1 if out["failed"] else 0
 
 

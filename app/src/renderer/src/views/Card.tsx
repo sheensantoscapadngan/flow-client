@@ -267,7 +267,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const readiness = useReadiness(name, offer.kind === 'open')
   // Comments on the person's own PR waiting on them (Review comments, design.md section 21): what needs them, as the
   // Decisions tab's section reads it once the comments were read; the inbox's count until then.
-  const mine = useMinePr(s?.pr?.url)
+  const mine = useMinePr(s)
   const commentsNeed = useCommentsNeed(name, s)
   // One count wherever it shows: the engine's open list when it lists them (shared/open.ts commentsOpen).
   const commentsLeft = cardNeeds(s, commentsNeed ? commentsNeed.comments : mine?.waiting ?? 0).comments

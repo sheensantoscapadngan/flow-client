@@ -205,7 +205,7 @@ export function App() {
   const waiting = waitingTiles(inbox.inbox, tasks).length
   // The same inbox says which of your own PRs have reviewers waiting on you (design.md section 21): a card reads it.
   useEffect(() => publishInbox(inbox.inbox, inbox.refresh), [inbox.inbox, inbox.refresh])
-  const reviewersWaiting = (t: TaskSummary) => (mineFor(inbox.inbox, t.pr?.url)?.waiting ?? 0) > 0
+  const reviewersWaiting = (t: TaskSummary) => (mineFor(inbox.inbox, t)?.waiting ?? 0) > 0
   // Build counts the cards that need you; Review counts its "Your turn" column, as the board shows it,
   // and the PRs waiting for you.
   // Cards whose command is working now, for the sidebar's running mark, and the Dock's bar for the furthest along.
