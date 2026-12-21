@@ -19294,9 +19294,10 @@ def untrusted_stop(t):
             "action": "run-code", "action_label": "Run their code", "blocks": False}
 
 
-def refuse_untrusted(t):
-    """Stops a command that would run the PR's code on a review card Flow does not trust yet."""
-    trust = code_trust(t)
+def refuse_untrusted(t, trust=None):
+    """Stops a command that would run the PR's code on a review card Flow does not trust yet. `trust`: the verdict
+    already asked for (trust_now), for a command that waited its turn first."""
+    trust = trust or code_trust(t)
     if not trust["allowed"]:
         raise Refusal("failed.untrusted_code", "%s Run their code in the app, or with `flow review --run-code`, to "
                       "allow it for this PR." % trust["why"])
@@ -19739,14 +19740,20 @@ def queue_pass(t):
     t.save()
 
 
-def pass_trust(t):
-    """Whether Flow may run this card's code in the pass about to start (code_trust), decided once per pass. The
-    card's state is read again first, so a Run their code given while this command did its earlier work counts; and
-    the stage is marked decided in that same save, so one given later knows this command no longer waits for it and
-    runs the pass itself (allow_code)."""
-    t.stage("test")["trust_checked"] = now()
+def trust_now(t):
+    """Whether Flow may run this card's code (code_trust), asked of the card as it is now: its state is read again
+    first (a save takes what other processes wrote since this one loaded it), so a Run their code given while this
+    command waited its turn or did its earlier work counts. The one place a test command asks."""
     t.save()
     return code_trust(t)
+
+
+def pass_trust(t):
+    """Whether Flow may run this card's code in the pass about to start (trust_now), decided once per pass; and
+    the stage is marked decided in that same save, so a Run their code given later knows this command no longer
+    waits for it and runs the pass itself (allow_code)."""
+    t.stage("test")["trust_checked"] = now()
+    return trust_now(t)
 
 
 def allow_code(t):
@@ -19786,7 +19793,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     if not trust["allowed"]:
         # Someone else's PR whose author Flow does not trust: reviewed from the code alone until the person allows it.
         if only:
-            refuse_untrusted(t)
+            refuse_untrusted(t, trust)
         print("NOT RUN: %s The reviews read the code; `flow review --run-code` runs it.%s" % (
             trust["why"], earlier_results_line(t)))
         skip_test(t, trust["why"], trust_lib().SKIPPED)
@@ -24978,7 +24985,9 @@ def cmd_test(t, args):
               "PR's code; the report says which results they could change." % review_edits_names(t))
     if getattr(args, "only", None):
         # Why nothing can run comes before which test was meant: a PR whose code Flow has not run has no test yet.
-        refuse_untrusted(t)
+        # Asked now that this command has its turn (trust_now), as the pass itself asks (pass_trust), and without
+        # marking the pass decided: a refusal starts none.
+        refuse_untrusted(t, trust_now(t))
     only = test_only(t, args.only) if getattr(args, "only", None) else None
     if getattr(args, "show", None):
         # Show these behaviours working: their scenarios in the app, drafting the ones they lack (the rows' "Testing…"

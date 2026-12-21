@@ -7815,6 +7815,25 @@ def run_code_test():
     check(all("--dangerously-skip-permissions" in h and "dontAsk" not in h for h in head("review-bugs")[-1:])
           and all("--ignore-user-config" not in h for h in head("review-security")[-1:]),
           "and its reviews keep every tool they use, as on a member's PR (%r)" % head("review-bugs")[-1:])
+    # Run their code given while a rerun of one scenario waits its turn counts: the command asks once it has its
+    # turn, of the card as it is then, never of what it read as it started.
+    late = pr_env("run-code-late", FAKE_PR_ASSOCIATION="CONTRIBUTOR", FAKE_PR_AUTHOR="outsider")
+    late.flow("review", "--yes", "--no-triage")
+    folder = os.path.join(late.work, "review-feature")
+    until, seen = os.path.join(late.count, "only-waits"), len(events(late, "review-feature"))
+    open(folder + "/.lock", "w").write("%d run" % outside_holder(until))
+    p = subprocess.Popen([FLOW, "test", "--only", "X1"], cwd=late.repo, env=late.env, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+    waited = said_waiting(late, "review-feature", seen, alive=lambda: p.poll() is None)
+    state = json.load(open(folder + "/state.json"))
+    state["review"]["run_code"] = {"at": "2026-10-03T00:00:00"}
+    json.dump(state, open(folder + "/state.json", "w"))
+    os.remove(until)
+    out, err = p.communicate(timeout=FLOW_TIMEOUT_S)
+    os.unlink(folder + "/.lock")
+    check(waited and "flow review --run-code" not in out + err and "--only takes the ids" in err,
+          "a rerun of one scenario that waited its turn sees a Run their code given meanwhile, and goes on to which "
+          "scenario was meant (%r)" % err[-300:])
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
     import flowapi
     check(flowapi.ACTIONS.get("run-code") == ["review", "--run-code", "--yes", "--no-triage"],
