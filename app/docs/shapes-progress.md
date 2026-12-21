@@ -93,7 +93,7 @@ The steps, by command:
 | finish | Run the tests again, Check what changed (test-report.md written), Write the PR description (pr.md written) |
 | doc | Write the walkthrough (parts count) |
 | review | Review it (count), Try it end to end, Write the walkthrough |
-| followup (a review's follow-up round) | Check your comments, Review the new commits (each review listed), Confirm findings, Update the walkthrough, Try it end to end, Check the walkthrough. The round moves them itself from what it has finished (`RoundSteps`): the step shown is the earliest work not yet over, since its parts run side by side |
+| followup (a review's follow-up round) | Check your comments, Review the new commits (each review listed), Confirm findings, Update the walkthrough, Try it end to end, Check the walkthrough. The round moves them itself from what it has finished (`RoundSteps`): the step shown is the earliest work not yet over, since its parts run side by side. A step with no work in this round is skipped with why, never shown as done: Update the walkthrough when the round's changes reach no part of it (or there is none yet), Check the walkthrough when no part's words changed and Feel was not written again |
 | run-code (Run their code on a card already reviewed) | Try it end to end |
 | stack-init | Work out how to run the app |
 | machine-add | Install what Flow needs, Check the sign-ins, Put Flow there, Turn on updates, Send your settings, Check the machine |

@@ -16870,7 +16870,11 @@ def followup_parts_test():
 
     # The round changes the code behind one chapter and adds a file no chapter covers.
     push("cart.js", "a\nB\nc\n", new="payments.js")
+    seen = len(events(e, "review-feature"))
     out = e.flow("followup", "--no-test")
+    walkthrough_skips = lambda: [x["step"] for x in round_progress(e, seen)[-1]["skipped"] if x["step"] in (4, 6)]  # noqa: E731
+    check(walkthrough_skips() == [], "a round that rewrote and checked parts shows both walkthrough steps as done (%r)"
+          % round_progress(e, seen)[-1]["skipped"])
     second = e.state("review-feature")["review"]["followup"]["doc_dir"]
     updated, checked = sorted(open(keys_file).read().split()), sorted(open(checks_file).read().splitlines())
     check("Updating 3 parts of the walkthrough" in out and updated == ["G1", "raise", "risk"],
@@ -16896,8 +16900,12 @@ def followup_parts_test():
     # The next round changes the code behind the other chapter: looked up in what the last round kept.
     open(keys_file, "w").close(); open(checks_file, "w").close()
     push("orders.js", "a\nB\nc\n")
+    seen = len(events(e, "review-feature"))
     out = e.flow("followup", "--no-test")
     updated, checked = sorted(open(keys_file).read().split()), sorted(open(checks_file).read().splitlines())
+    check(walkthrough_skips() == [6] and "changed no words" in round_progress(e, seen)[-1]["skipped"][-1]["why"],
+          "a round whose updates changed no words shows the walkthrough's check as skipped, with why, never as done "
+          "(%r)" % round_progress(e, seen)[-1]["skipped"])
     check(updated == ["G2", "raise", "risk"] and checked == [] and e.n("doc-chapter") == 3,
           "the next round rewrites only the other chapter, the risks and the points to raise, and checks nothing "
           "whose text it left as it was (%s, %s)" % (updated, checked))
@@ -16906,12 +16914,15 @@ def followup_parts_test():
     feel = e.n("doc-feel")
     open(checks_file, "w").close()
     push("orders.js", "a\nB\nc\nd\n")
+    seen = len(events(e, "review-feature"))
     out = e.flow("followup")
     third = e.state("review-feature")["review"]["followup"]["doc_dir"]
     check(e.n("test") == 1 and e.n("doc-feel") == feel + 1 and os.path.exists(third + "/feel.md")
           and "feel" in open(checks_file).read().split()
           and [x["id"] for x in json.load(open(task + "/walkthrough.json"))["sections"] if x["md"]].count("feel") == 1,
           "a round whose end-to-end pass ran writes Feel from its results, and checks it")
+    check(walkthrough_skips() == [], "and its walkthrough check, which checked Feel, shows as done (%r)"
+          % round_progress(e, seen)[-1]["skipped"])
     push("orders.js", "a\nB\nc\nd\ne\n")
     e.flow("followup", "--no-test")
     last = e.state("review-feature")["review"]["followup"]["doc_dir"]

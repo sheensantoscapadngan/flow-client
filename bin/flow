@@ -8620,6 +8620,8 @@ class DocBuilder:
         self.edit_dir = None
         # In a follow-up round, the per-part scope of Codex's check: the passages the round changed, and its diff.
         self.check_scope = {}
+        # The parts this builder sent to the check (check), for a command whose progress says whether it checked any.
+        self.checked = set()
         self.outline, self.dir = doc_paths(t)
         self.outline.parent.mkdir(parents=True, exist_ok=True)
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -9069,6 +9071,7 @@ class DocBuilder:
                 "message is the check's JSON block; flow saves it." % (key, part, scope)), report, True))
         if not todo:
             return
+        self.checked.update(job[2].stem for job in todo)
         self.say("Checking %d part%s against the code with Codex..." % (len(todo), "" if len(todo) == 1 else "s"))
         failures = self.run_jobs(todo)
         revise, worded = [], {}
@@ -10566,9 +10569,14 @@ def cmd_followup(t, args):
         if updates:
             print("Updating %d part%s of the walkthrough..." % (len(updates), "" if len(updates) == 1 else "s"))
             builder.run_jobs(updates)
-    elif old_dir is None:
+        elif not plan["jobs"]:
+            steps.skip("doc", "Nothing the walkthrough describes changed in this round.")
+    else:
+        # The round's two walkthrough steps are work it does: with none to do, each says so (and why) instead of
+        # passing as done.
         for phase in ("doc", "doc-check"):
-            steps.skip(phase, "This review has no walkthrough yet.")
+            steps.skip(phase, "This review has no walkthrough yet." if old_dir is None else
+                       "The walkthrough is already of this code.")
     points = doc_followup_points(assessment) or {"points": [], "other_changes": []}
 
     by_id = {p["id"]: p for p in ledger["points"]}
@@ -10639,6 +10647,11 @@ def cmd_followup(t, args):
     out = render_followup_page(t, n)
     if refreshed:
         builder.finish()
+        if not builder.checked:
+            # Only a part whose words changed is checked again (finish_refresh), and Feel when the pass had new
+            # results (DocBuilder.feel): a round that left every word as it was checks none, and says so.
+            steps.skip("doc-check", "This round changed no words of the walkthrough, so the check it passed stands."
+                       if CONFIG.get("doc_verify", True) else "Checking the walkthrough is turned off in your settings.")
     else:
         assemble_doc(t)
     steps.done("doc-check")
