@@ -17778,10 +17778,6 @@ def merge_hook_script():
             "exit 0\n" % (MERGE_HOOK_MARK, shlex_quote(sys.executable), shlex_quote(str(ROOT / "bin" / "flow"))))
 
 
-def shlex_quote(s):
-    return "'" + s.replace("'", "'\\''") + "'"
-
-
 def ensure_merge_hooks(t):
     """Installs the hooks that start `flow merge-check` after a merge, leaving alone any hook flow did not write."""
     if not CONFIG.get("merge_check_hook", True) or t.kind != "build":
@@ -23742,7 +23738,7 @@ def findings_lines(t, findings, level="##"):
     return out
 
 
-def changed_note(findings):
+def changed_findings_note(findings):
     """The one line that says which listed findings are about code that changed since the review that found them
     read it (finding_changed), or None: said once for the list, never on each finding."""
     changed = [f["id"] for f in findings if f.get("changed")]
@@ -23798,8 +23794,8 @@ def write_findings_file(t, findings, stale=None, folded=None):
             " %d from reviews of older code were not rechecked; they are under \"Not rechecked\"." % len(stale)
             if stale else ""))
         out.append("")
-    if changed_note(findings):
-        out += [changed_note(findings), ""]
+    if changed_findings_note(findings):
+        out += [changed_findings_note(findings), ""]
     out += findings_lines(t, findings)
     if unchecked:
         out += ["## Not checked yet", "",
@@ -23901,8 +23897,8 @@ def show_findings(t):
               % (len(findings), REVIEW_FIX_ROUNDS))
     if findings:
         print(render_findings(t, findings, min(width, 120)))
-    if changed_note(findings):
-        print("\n" + changed_note(findings))
+    if changed_findings_note(findings):
+        print("\n" + changed_findings_note(findings))
     if stale:
         print("\nNot rechecked: %d finding%s from reviews of older code. The code changed after they ran, so nothing "
               "has checked them since:\n" % (len(stale), "" if len(stale) == 1 else "s"))

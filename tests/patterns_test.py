@@ -115,6 +115,15 @@ def loop_findings(path, tree):
             if isinstance(n, ast.While) and n.body and all(substitutes(s) for s in n.body)]
 
 
+def top_level(tree):
+    """{name: [line, ...]} for the functions and classes at a module's top level."""
+    out = {}
+    for n in tree.body:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out.setdefault(n.name, []).append(n.lineno)
+    return out
+
+
 HOW = ("\n  Write a backspace as \"\\x08\" in a normal string, and replace every match with one re.sub (no count), one "
        "pass over the characters, or a bounded for. See this file's first lines.")
 
@@ -132,6 +141,8 @@ def self_test():
                      '    for _ in range(3):\n        s = s.replace("a", "")\n    return re.sub("[^\\x08]?\\x08", "", s)\n')
     check(not backspace_findings(here, fine) and not loop_findings(here, fine),
           "a word boundary on its own, a loop that moves forward and a bounded one are fine")
+    check(top_level(ast.parse("def a():\n    pass\ndef b():\n    def a():\n        pass\ndef a():\n    pass\n")) == {"a": [1, 6], "b": [3]},
+          "a name defined twice at the top level is seen, and one inside a function is not counted")
     check(boundaries(r"[\b]x\b") == (1, 1) and boundaries(r"[]\b]") == (0, 1) and boundaries(r"\\b") == (0, 0),
           "\\b is told apart by where it stands, and an escaped backslash before a b is neither")
 
@@ -147,6 +158,13 @@ def main():
         print("  " + f)
     check(not found, "no backspace written as a word boundary and no loop that waits on a substitution, in %d files%s"
           % (len(FILES), HOW if found else ""))
+    # Two functions of one name at a file's top level: the later one silently replaces the earlier for every caller
+    # (two changes each adding a helper of the same name merge without a conflict).
+    twice = ["%s: %s (lines %s)" % (path.name, name, ", ".join(str(n) for n in lines))
+             for path in FILES for name, lines in top_level(ast.parse(path.read_text())).items() if len(lines) > 1]
+    for f in twice:
+        print("  " + f)
+    check(not twice, "no file defines a top-level function or class twice (%d found)" % len(twice))
     used = {(p.name, n) for p in FILES for n, _ in scopes(ast.parse(p.read_text()))}
     stale = [k for k in REVIEWED if (k[0], k[1]) not in used]
     check(not stale, "every reviewed exception still names a function that exists (%s)" % stale)
