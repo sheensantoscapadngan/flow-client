@@ -7,7 +7,9 @@
 - the check after a reply runs one at a time on a card, and asked again while it runs, once more, never once per ask;
 - work a person started is never ended for them: once nothing works for it but itself and it shows nothing for its
   kind's limit, the card says so (stalled, with Stop), whatever the card's other commands write meanwhile;
-- a recording is read and turned into text once for as long as its file stays the same.
+- a recording is read and turned into text once for as long as its file stays the same;
+- the engine's own background commands (bin/flow start_background) are held to the same: one place starts them, each
+  leaves its start and end on the card, and one with a deadline ends itself and what it started when it passes it.
 
 The "flow" here is a small stand-in script, so nothing depends on the engine or on an agent.
 
@@ -344,9 +346,115 @@ def recording_once_test():
         flowcast.plain = plain
 
 
+ENGINE_STUB = TMP / "engine-stub.py"
+ENGINE_STUB.write_text('''import importlib.machinery, importlib.util, os, subprocess, sys, time
+# The engine's own entry (bin/flow background_run) around a stand-in for a command's work: it starts a helper, as a
+# command starts an agent, then spins or ends.
+loader = importlib.machinery.SourceFileLoader("flow_engine", os.environ["ENGINE"])
+spec = importlib.util.spec_from_loader("flow_engine", loader)
+flow = importlib.util.module_from_spec(spec)
+loader.exec_module(flow)
+def work():
+    helper = subprocess.Popen(["sleep", "300"])
+    open(os.environ["STUB_HELPER"], "w").write(str(helper.pid))
+    print("inherits its own mark: %s" % (flow.BACKGROUND_ENV in os.environ), flush=True)
+    while os.environ.get("STUB_SPIN") == "1":
+        pass
+    helper.kill()
+    return int(os.environ.get("STUB_CODE", "0"))
+sys.exit(flow.background_run(work))
+''')
+
+
+def load_engine():
+    import importlib.machinery
+    import importlib.util
+    os.environ.update(HOME=str(TMP / "home"), FLOW_CONFIG_DIR=str(TMP / "config"), FLOW_WORK_DIR=str(WORK))
+    for name in ("home", "config"):
+        (TMP / name).mkdir(exist_ok=True)
+    (TMP / "config" / "machine.json").write_text("{}")
+    loader = importlib.machinery.SourceFileLoader("flow_engine", str(ROOT / "bin" / "flow"))
+    spec = importlib.util.spec_from_loader("flow_engine", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def engine_test():
+    print("== the engine starts its own background commands in one place")
+    source = (ROOT / "bin" / "flow").read_text()
+    # A process the engine starts that is not a command's background work, by the function that starts it.
+    allowed = {"start_background": "the one place",
+               "home_start_stop": "flow home itself, the service: it runs until it is stopped"}
+    found = []
+    for fn in ast.walk(ast.parse(source)):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for n in ast.walk(fn):
+            if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "Popen"):
+                continue
+            detached = any(k.arg in ("start_new_session", "preexec_fn") for k in n.keywords)
+            command = ast.dump(n.args[0]) if n.args else ""
+            if detached and ("FLOW_CMD" in command or "'flow'" in command) and fn.name not in allowed:
+                found.append("bin/flow:%d %s()" % (n.lineno, fn.name))
+    check(not found, "no flow command is started detached in the engine anywhere but start_background (%s)%s" % (
+        ", ".join(sorted(set(found))) or "none",
+        "\n  Start it with start_background(t, what, args, kind): it gets a log, its start and end in the card's "
+        "events, and its kind's deadline (lib/flowprogress.py LIMITS), which it keeps itself." if found else ""))
+    flow = load_engine()
+    flow.FLOW_CMD = [sys.executable, str(ENGINE_STUB)]
+    helper = TMP / "helper.pid"
+    os.environ.update(ENGINE=str(ROOT / "bin" / "flow"), STUB_HELPER=str(helper))
+
+    def task(name):
+        d = card(name)
+        return d, type("T", (), {"dir": d, "worktree": d / "worktree", "state": None, "p": lambda self, n: d / n})()
+    d, t = task("ABC-7")
+    proc = flow.start_background(t, "record-check", ["record", "--check", "plan:Q1"], "check")
+    check(until(lambda: len(events(d)) == 2, 30), "a check that ends leaves two events on its card (%s)" % events(d))
+    start, end = (events(d) + [{}, {}])[:2]
+    check(start.get("status") == "start" and start.get("what") == "record-check" and start.get("group") == "check"
+          and start.get("command") == "record --check" and start.get("pid") == proc.pid
+          and start.get("deadline_s") == fp.LIMITS["check"]["deadline_s"] and (d / str(start.get("log"))).is_file(),
+          "its start says what it is, its kind, its deadline and where its log is (%s)" % start)
+    check(end.get("status") == "exit" and end.get("pid") == proc.pid and end.get("code") == 0 and "error" not in end
+          and isinstance(end.get("seconds"), int), "its end is written by the command itself, with how it ended (%s)" % end)
+    check("inherits its own mark: False" in (d / start["log"]).read_text(),
+          "what it starts in turn is not taken for a background command of that kind")
+    rows = [r for r in flowsupport.run_lines("card-1", d, 0, lambda s: s) if r.get("type") == "background"]
+    check(len(rows) == 1 and rows[0]["command"] == "record-check" and rows[0]["code"] == 0 and rows[0]["end"],
+          "the support log reads it as one run, as it reads flow home's (%s)" % rows)
+
+    print("== an engine check that spins ends itself at its deadline, with what it started, and says so")
+    d, t = task("ABC-8")
+    os.environ["STUB_SPIN"] = "1"
+    try:
+        with limits("check", deadline_s=1):
+            proc = flow.start_background(t, "record-check", ["record", "--check", "plan:Q1"], "check")
+        gone = until(lambda: proc.poll() is not None, 20)
+        end = next((e for e in events(d) if e["status"] == "exit"), {})
+        check(gone and "ended after 1 s" in (end.get("error") or "") and end.get("code") == 124,
+              "nobody waits on it, so it ends itself, and its end says it was ended and after how long (%s)" % end)
+        check(until(lambda: helper.exists() and not flowpid.alive(int(helper.read_text())), 10),
+              "what it had started is gone with it")
+        check("ended after 1 s" in (d / events(d)[0]["log"]).read_text(), "and its log says the same")
+        print("== the card's own work started by the engine is never ended for the person")
+        d, t = task("ABC-9")
+        with limits("check", deadline_s=1):
+            proc = flow.start_background(t, "set-up-blocked", ["test", "--set-up-blocked"], "work")
+        time.sleep(3)
+        check(proc.poll() is None and "deadline_s" not in events(d)[0] and len(events(d)) == 1,
+              "it has no deadline and still runs (%s)" % events(d))
+        flowapi.end_group(proc, grace=2)
+        check(until(lambda: not flowpid.alive(int(helper.read_text())), 10), "until it is stopped")
+    finally:
+        os.environ.pop("STUB_SPIN", None)
+
+
 def main():
     try:
         one_place_test()
+        engine_test()
         recorded_test()
         coalesced_test()
         deadline_test()

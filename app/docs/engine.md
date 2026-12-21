@@ -307,6 +307,17 @@ keep any of it from hanging Flow, each with a test that fails when the layer is 
    once more when that one ends, each conversation's once, and everyone who asked meanwhile gets that answer.
    A turn the person waits on (`stream`, `turn_stream`) is streamed to them and is not a background command.
 
+   **What the engine starts itself.** A command of `bin/flow` that leaves another `flow` command running behind it
+   (the plain words and the check after a test pass, a finding's confirmation, findings told apart from earlier
+   ones, a rewritten row's meaning, a session carried into a new one, setup started for a card that waits on it)
+   starts it in one place too, `start_background(t, what, args, kind)`: the same log, the same `background` events
+   and the same table. Nothing waits on such a command, so it keeps its own deadline: it is started with what it is
+   in `FLOW_BACKGROUND`, and `background_run` (around `main`) writes its end and, for a kind with a deadline, ends
+   the command and everything it started once that passes (asked, then killed; code 124, its `error` saying so).
+   Setup for a waiting card is `work`: the person follows it on the card and stops it there, so it is never ended
+   for them. `tests/background_test.py` reads the syntax tree of both: a detached start of a `flow` command anywhere
+   else in `lib/flowapi.py` or `bin/flow` fails it (`flow home`'s own start is the one named exception).
+
    **Stalled.** `flowprogress.judge` calls a running step stalled after `LIMITS["work"]["quiet_s"]` in two cases.
    As before: nothing written in the card's logs or pending folder and no agent action for that long, with no tool
    call open. New: the command has worked alone with nothing to show for that long (`alone_since` in

@@ -449,6 +449,91 @@ def emit(t, kind, **fields):
     owner_report(t, {"type": "event", "seq": seq, "event": kind, "folder": t.dir.name})
 
 
+# ------------------------------------------------------------------------- commands started in the background
+# A flow command starts others that outlive it: the check after a reply, the plain words after a test pass, a
+# conversation moved to a new session. start_background is the one place that does (tests/background_test.py holds
+# every detached start in this file to it), as lib/flowapi.py start_command is for flow home: each gets a log, its start
+# and end in the card's events (the same `background` event), and its kind's deadline from the one table
+# (lib/flowprogress.py LIMITS). Nothing waits on such a command, so it keeps its own deadline: started with what it
+# is (BACKGROUND_ENV), it writes its own end and, past the deadline, ends itself and what it started.
+BACKGROUND_ENV = "FLOW_BACKGROUND"
+BACKGROUND_GRACE_S = 5
+
+
+def start_background(t, what, args, kind, env=None):
+    """Starts `flow ARGS` for card `t`, detached, as `what` of `kind` (lib/flowprogress.py LIMITS: `check`,
+    `prepare`, `upkeep` have a deadline; `work`, what a person follows on the card and stops themselves, has none and
+    is never ended for them). Its output goes to the card's logs/<what>-<time>.log. Returns the process."""
+    logs = t.p("logs")
+    logs.mkdir(exist_ok=True)
+    log = logs / ("%s-%s.log" % (what, time.strftime("%Y%m%d-%H%M%S")))
+    deadline = progress_lib().LIMITS[kind]["deadline_s"]
+    said = {"what": what, "command": " ".join(a for i, a in enumerate(args[:2]) if not i or a.startswith("--")),
+            "group": kind}
+    mark = dict(said, deadline_s=deadline, card=t.dir.name)
+    with open(str(log), "a") as out:
+        proc = subprocess.Popen(FLOW_CMD + list(args), cwd=str(t.worktree),
+                                env=dict(os.environ, FLOW_APP_TASK=t.dir.name, **dict(env or {}, **{
+                                    BACKGROUND_ENV: json.dumps(mark)})),
+                                start_new_session=True, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+    emit(t, "background", status="start", pid=proc.pid, log="logs/" + log.name,
+         **dict(said, **({"deadline_s": deadline} if deadline else {})))
+    return proc
+
+
+def background_run(run):
+    """Runs this command (`run`, main), as the background command it was started as when it was (start_background):
+    its end is written in the card's events, with how it ended and how long it took, and one with a deadline that
+    passes it ends itself and everything it started, saying so. Any other command just runs."""
+    raw = os.environ.pop(BACKGROUND_ENV, None)  # this command's alone: never what it starts in turn
+    try:
+        mark = json.loads(raw) if raw else None
+    except ValueError:
+        mark = None
+    if not isinstance(mark, dict) or not mark.get("card"):
+        return run()
+    card = argparse.Namespace(dir=WORK / str(mark["card"]), state=None)
+    began, once, ended = time.time(), threading.Lock(), []
+
+    def end(code, error=None):
+        with once:
+            if ended:
+                return
+            ended.append(True)
+        emit(card, "background", status="exit", pid=os.getpid(), code=code, seconds=int(time.time() - began),
+             **dict({k: mark.get(k) for k in ("what", "command", "group")}, **({"error": error} if error else {})))
+
+    def overdue():
+        error = "ended after %d s with no answer, the longest it may take" % mark["deadline_s"]
+        print("flow: %s %s" % (mark.get("what"), error), file=sys.stderr, flush=True)
+        end(124, error)
+        # Itself and what it started (its agents share its group, which is its own: it was started detached), as Stop
+        # does: asked first, then ended.
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(os.getpgrp(), sig)
+            except OSError:
+                os._exit(124)
+            time.sleep(BACKGROUND_GRACE_S)
+
+    if isinstance(mark.get("deadline_s"), (int, float)) and mark["deadline_s"] > 0:
+        timer = threading.Timer(mark["deadline_s"], overdue)
+        timer.daemon = True
+        timer.start()
+    code = 1
+    try:
+        code = run()
+        return code
+    except KeyboardInterrupt:
+        code = 130
+        raise
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
+        raise
+    finally:
+        end(code or 0)
+
+
 def notify(message, t=None, kind="notice", code=None, logged=None, **data):
     """Says what a command reached: printed as `>> message`, and with a task, an event in its log as a `kind` event
     (needs_you, ready, done, notice) with a machine-readable `code` and `data`, which the app shows; `logged` words it
@@ -5124,12 +5209,7 @@ def after_agent_turn(t, kind, sid, agent, agent_first, ended, seen, code):
 def rollover_later(t, kind, sid):
     """Starts `flow session-rollover` for conversation `sid` in the background, detached: the person reads the reply
     meanwhile, and their next message goes to the new session (session_rollover)."""
-    logs = t.p("logs")
-    logs.mkdir(exist_ok=True)
-    with open(str(logs / ("session-rollover-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "a") as log:
-        subprocess.Popen(FLOW_CMD + ["session-rollover", "--kind", kind, "--session", sid], cwd=str(t.worktree),
-                         env=dict(os.environ, FLOW_APP_TASK=t.dir.name), start_new_session=True,
-                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    start_background(t, "session-rollover", ["session-rollover", "--kind", kind, "--session", sid], "upkeep")
 
 
 # What a rollover keeps word for word: the last exchanges, up to this many characters (about 8k tokens).
@@ -9879,14 +9959,7 @@ def ask_choice_meaning(t):
         fm, folder = meaning_lib(), t.dir / "marks"
         if not queue_choice_meaning(t) or fm.running(folder):
             return
-        logs = t.p("logs")
-        logs.mkdir(exist_ok=True)
-        with open(str(logs / ("record-meaning-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "a") as log:
-            proc = subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "record", "--meaning", "--json"],
-                                    cwd=str(t.worktree), env=dict(os.environ, FLOW_APP_TASK=t.dir.name),
-                                    start_new_session=True, stdin=subprocess.DEVNULL, stdout=log,
-                                    stderr=subprocess.STDOUT)
-        fm.started(folder, proc.pid)
+        fm.started(folder, start_background(t, "record-meaning", ["record", "--meaning", "--json"], "check").pid)
     except (OSError, ValueError, KeyError) as e:
         print("note: the check of earlier answers did not start: %s" % e, file=sys.stderr)
 
@@ -11611,12 +11684,7 @@ def confirm_later(t):
     t.diff_hash(fresh=True)
     if not confirmation_due(t):
         return False
-    logs = t.p("logs")
-    logs.mkdir(exist_ok=True)
-    with open(str(logs / ("findings-confirm-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "a") as log:
-        subprocess.Popen(FLOW_CMD + ["findings", "--confirm"], cwd=str(t.worktree),
-                         env=dict(os.environ, FLOW_APP_TASK=t.dir.name), start_new_session=True,
-                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    start_background(t, "findings-confirm", ["findings", "--confirm"], "prepare")
     return True
 
 
@@ -13140,12 +13208,8 @@ def set_up_later(t, waiting):
     ids = fu.candidates(waiting, t.dir, setup_pass(t), your_step)
     if not ids:
         return []
-    logs = t.p("logs")
-    logs.mkdir(exist_ok=True)
-    with open(str(logs / ("set-up-blocked-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "a") as log:
-        proc = subprocess.Popen(FLOW_CMD + ["test", "--set-up-blocked"],
-                                cwd=str(t.worktree), env=dict(os.environ, FLOW_APP_TASK=t.dir.name, **{AUTO_SETUP_ENV: "1"}),
-                                start_new_session=True, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    # The card's own work, shown on it with Stop, each setup within its own minutes (auto_setup_cmd): no deadline.
+    proc = start_background(t, "set-up-blocked", ["test", "--set-up-blocked"], "work", env={AUTO_SETUP_ENV: "1"})
     for sid in ids:
         fu.write_auto(t.dir, sid, state="queued", **{"pass": setup_pass(t), "driver": proc.pid, "summary": None,
                                                      "why": None, "went_ahead": None})
@@ -21783,12 +21847,7 @@ def explain_failures(t):
 
 def findings_later(t, flag):
     """Runs `flow findings <flag>` for this card in the background, so the command that asks stays fast."""
-    logs = t.p("logs")
-    logs.mkdir(exist_ok=True)
-    with open(str(logs / ("findings%s-%s.log" % (flag.replace("--", "-"), time.strftime("%Y%m%d-%H%M%S")))), "a") as log:
-        subprocess.Popen(FLOW_CMD + ["findings", flag], cwd=str(t.worktree),
-                         env=dict(os.environ, FLOW_APP_TASK=t.dir.name), start_new_session=True,
-                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    start_background(t, "findings" + flag.replace("--", "-"), ["findings", flag], "prepare")
 
 
 def explain_later(t):
@@ -21825,12 +21884,7 @@ def plain_later(t):
     if not CONFIG.get("plain_words", True) or not (plain_lib().todo(t.dir, report_scenarios(t))
                                                    or page_lib().pending(t.dir) or attention_lib().pending(t.dir)):
         return
-    logs = t.p("logs")
-    logs.mkdir(exist_ok=True)
-    with open(str(logs / ("record-plain-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "a") as log:
-        subprocess.Popen(FLOW_CMD + ["record", "--plain"], cwd=str(t.worktree),
-                         env=dict(os.environ, FLOW_APP_TASK=t.dir.name), start_new_session=True,
-                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    start_background(t, "record-plain", ["record", "--plain"], "prepare")
 
 
 def record_plain(t):
@@ -26836,12 +26890,7 @@ def check_later(t, subjects):
     subjects = [s for s in dict.fromkeys(subjects) if s]
     if not subjects:
         return
-    logs = t.p("logs")
-    logs.mkdir(exist_ok=True)
-    with open(str(logs / ("record-check-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "a") as log:
-        subprocess.Popen(FLOW_CMD + ["record"] +
-                         [a for s in subjects for a in ("--check", s)], cwd=str(t.worktree), start_new_session=True,
-                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    start_background(t, "record-check", ["record"] + [a for s in subjects for a in ("--check", s)], "check")
 
 
 def record_check(t, subjects):
@@ -33444,4 +33493,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(background_run(main))
