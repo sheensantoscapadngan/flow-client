@@ -4108,9 +4108,10 @@ before it) and `scopes` (what a pass can be narrowed to). The app reads it and w
   review that has not finished is the ordinary next step, "Flow's review isn't finished yet.", with the quiet line
   that says what became of the attempt; and the panel never says the review is ready, or every finding decided,
   while one of its reviews has not finished. A
-  linked repository this change does not touch is no change: it is left out of the code's fingerprint (bin/flow
-  `_hash_code`, `DIFF_HASH_V` 3; fingerprints saved by the version before are carried over once, so nothing goes
-  stale by the upgrade).
+  linked repository this change does not touch is no change: it is left out of the code's fingerprint, and its notes
+  for reviews are left out of what a review's freshness is keyed on (bin/flow `_hash_code`, `changing_links`,
+  `notes_hash`, `DIFF_HASH_V` 3; fingerprints and notes saved by the version before are carried over once, so
+  nothing goes stale by the upgrade). Once it does change code, both count.
 - **Review again** is the full rerun, and asks first: what it runs again for this card (the reviews that are not
   current, the tests when they are owed, the walkthrough), that the findings listed stay and can be decided while it
   runs, and that the decisions made on them are kept: a finding found again keeps its row and decision, and one the

@@ -708,7 +708,8 @@ def branch_of(top):
 
 
 # The kind of fingerprint a task's state records for its code (Task.diff_hash): 2 counts untracked files as added, 3
-# leaves out a linked repository that changes nothing. A task on an earlier kind is moved over once (_migrate_diff_hash).
+# leaves out a linked repository that changes nothing, its code and its notes for reviews alike. A task on an earlier
+# kind is moved over once (_migrate_diff_hash).
 DIFF_HASH_V = 3
 
 
@@ -1089,22 +1090,34 @@ class Task:
     def _code_hash(self):
         self._fix_head = None
         if self.kind == "fixes" or not repos_lib().looking():
-            code = self._hash_code()
+            code, changing = self._fingerprint()
         else:
             # Inside the service's status build, kept across builds while every worktree it hashes, and what each is
             # compared against, is as it was (flowrepos.remembered): a rebuild with the code unchanged asks no git.
             links = linked(self)
-            what = ("code-hash", self.kind, tuple(self.diff_range()), tuple(self.pathspec()),
+            what = ("code-fingerprint", self.kind, tuple(self.diff_range()), tuple(self.pathspec()),
                     tuple((l["name"], str(l["worktree"]), linked_base(l), tuple(self.pathspec(l["worktree"])),
                            l.get("since")) for l in links))
-            code = repos_lib().remembered([str(self.worktree)] + [str(l["worktree"]) for l in links], what,
-                                          self._hash_code)
+            code, changing = repos_lib().remembered([str(self.worktree)] + [str(l["worktree"]) for l in links], what,
+                                                    self._fingerprint)
+        self._changing = list(changing)
         if self.state is not None and self.state.get("diff_hash_v") != DIFF_HASH_V:
             if getattr(READING, "on", False):
                 # A read never writes (EngineReads): the service reads this card through the command, once.
                 raise ReadOutsideCard("%s's state still has the old fingerprint of its code" % self.dir.name)
             self._migrate_diff_hash(code)
         return code
+
+    def _fingerprint(self):
+        """(the fingerprint of the change, the linked repositories that are part of it), worked out together."""
+        code = self._hash_code()
+        return code, list(self._with_diff)
+
+    def changing_links(self):
+        """The names of the linked repositories that are part of the change: the ones with a diff of their own
+        (_hash_code). What a stage's freshness is keyed on leaves the others out, their code and their notes alike."""
+        self.diff_hash()
+        return self._changing
 
     def _hash_code(self, every_link=False):
         """The fingerprint of the change: the card's own diff, and each linked repository's that has one. A linked
@@ -1126,6 +1139,7 @@ class Task:
                 h.update(diff)
             parts[link["name"]] = part(diff)
         self._code_parts = parts
+        self._with_diff = [link["name"] for link in linked(self) if parts[link["name"]] != part(b"")]
         return h.hexdigest()[:16]
 
     def code_parts(self):
@@ -1161,12 +1175,15 @@ class Task:
         """Once per task: where the state or a folder name records the old fingerprint of the code as it is now, it
         takes the new one, so work done before the fingerprint changed still counts as current."""
         legacy = self._hash_code(every_link=True) if self.state.get("diff_hash_v") == 2 else self._legacy_diff_hash()
+        # The notes a review's inputs record followed every linked repository too: moved over with the code's.
+        notes = ['"notes": %s' % json.dumps(notes_hash_of(self, names)) for names in (None, self._changing)]
+        moved = lambda state: json.loads(json.dumps(state).replace(legacy, new).replace(*notes))  # noqa: E731
         with open(str(self.dir / ".state.lock"), "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             disk = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
             if disk.get("diff_hash_v") != DIFF_HASH_V:
-                if legacy != new:
-                    disk = json.loads(json.dumps(disk).replace(legacy, new))
+                if legacy != new or notes[0] != notes[1]:
+                    disk = moved(disk)
                     for path in sorted(self.dir.rglob("*%s*" % legacy), key=lambda p: -len(p.parts)):
                         target = path.with_name(path.name.replace(legacy, new))
                         if not target.exists():
@@ -1175,9 +1192,8 @@ class Task:
                 tmp = self.state_path.with_suffix(".tmp")
                 tmp.write_text(json.dumps(disk, indent=2) + "\n")
                 os.replace(str(tmp), str(self.state_path))
-        if legacy != new:
-            self.state = json.loads(json.dumps(self.state).replace(legacy, new))
-            self._loaded = json.loads(json.dumps(self._loaded).replace(legacy, new))
+        if legacy != new or notes[0] != notes[1]:
+            self.state, self._loaded = moved(self.state), moved(self._loaded)
         self.state["diff_hash_v"] = self._loaded["diff_hash_v"] = DIFF_HASH_V
 
     def manifest(self):
@@ -2811,9 +2827,16 @@ def notes_hash(t):
     """The repository's own notes for reviews (repo_notes), which change what a review checks, so editing them makes
     the review rerun. Flow's own skills and shared rules are never part of a stage's inputs: updating Flow leaves every
     review, finding and decision as it was (design.md section 35), and the next review simply uses the newer skills.
-    None without notes."""
+    None without notes. A linked repository that is no part of the change (Task.changing_links) is left out, as it
+    is of the code's fingerprint: its notes are for reviews of its own code, and none of it is under review here."""
+    return notes_hash_of(t, t.changing_links())
+
+
+def notes_hash_of(t, names):
+    """notes_hash over the card's own repository and the linked ones in `names` (None: every one, as it was before
+    DIFF_HASH_V 3, for the one migration)."""
     h, any_notes = hashlib.sha256(), False
-    for where in [t.worktree] + [l["worktree"] for l in linked(t)]:
+    for where in [t.worktree] + [l["worktree"] for l in linked(t) if names is None or l["name"] in names]:
         notes = repo_notes(where)
         if notes:
             h.update(notes.read_bytes())

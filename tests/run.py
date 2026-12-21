@@ -17997,10 +17997,38 @@ def tests_alone_test():
     check(hashed != now and st["diff_hash_v"] == 3 and st["stages"]["review-bugs"]["inputs"]["diff"] == now
           and owed(d)[0] == [],
           "a card reviewed before that keeps its reviews current: its fingerprint is moved over once (%r)" % owed(d)[0])
-    open(other + "/server.js", "w").write("serve more\n")
-    d = status(e)
-    check(d["owes"]["reviews"] and d["owes"]["reviews_changed"],
-          "a linked repository that does change the code is part of the change, and its reviews are owed")
+    # Its notes for reviews are for reviews of its own code: while it changes nothing, they move no review either.
+    g("remote", "add", "origin", "https://github.com/acme/server.git")
+    notes_dir = os.path.join(HOME, ".config", "flow", "repos", "server")
+    os.makedirs(notes_dir)
+    try:
+        json.dump({"remote": "acme/server"}, open(notes_dir + "/repo.json", "w"))
+        open(notes_dir + "/notes.md", "w").write("Check every handler for a timeout.\n")
+        d = status(e)
+        check(owed(d)[0] == [] and e.state("review-feature")["stages"]["review-bugs"]["inputs"].get("notes") is None,
+              "notes on a linked repository that changes nothing leave every review current (%r)" % owed(d)[0])
+        # A card reviewed before that recorded those notes in its reviews' inputs: moved over with the fingerprint.
+        st = e.state("review-feature")
+        legacy = hashlib.sha256(open(notes_dir + "/notes.md", "rb").read()).hexdigest()[:16]
+        for stage in st["stages"].values():
+            if isinstance(stage.get("inputs"), dict) and "notes" in stage["inputs"]:
+                stage["inputs"]["notes"] = legacy
+        old = json.loads(json.dumps(st).replace(now, hashed))
+        old["diff_hash_v"] = 2
+        json.dump(old, open(os.path.join(e.work, "review-feature", "state.json"), "w"))
+        d = status(e)
+        st = e.state("review-feature")
+        check(st["diff_hash_v"] == 3 and st["stages"]["review-bugs"]["inputs"]["notes"] is None and owed(d)[0] == [],
+              "and a card reviewed while they counted keeps its reviews current (%r)" % owed(d)[0])
+        open(other + "/server.js", "w").write("serve more\n")
+        d = status(e)
+        check(d["owes"]["reviews"] and d["owes"]["reviews_changed"],
+              "a linked repository that does change the code is part of the change, and its reviews are owed")
+        e.flow("review", "--yes", "--no-triage", expect=None)
+        check(e.state("review-feature")["stages"]["review-bugs"]["inputs"].get("notes") == legacy,
+              "and its notes then count for the reviews of it")
+    finally:
+        shutil.rmtree(notes_dir, ignore_errors=True)
 
     # A build card: built, reviewed and tested owes nothing; before it is built, this account says nothing.
     b = Env("tests-alone-build")
