@@ -213,6 +213,35 @@ def status_test():
     out = {"stages": [{"name": "implement", "status": flow.shown_status(t, "implement")}], "running": [], "working": None}
     check(flow.stopped_view(t, out) == {"command": "run", "why": "interrupted", "error": None, "action": "run"},
           "a build left running by a process that is gone is interrupted, and Start again runs it")
+    # Run their code is one pass under its own name, though the command is the review's: named so on the stage it
+    # starts, and started again as that pass, never as a whole review.
+    folder = card({"reviews": {"status": "done"}}, kind="review")
+
+    class Named:
+        progress = type("P", (), {"command": "run-code"})()
+
+        def poke(self):
+            pass
+    real_emit, real_progress = flow.emit, flow.PROGRESS
+    flow.emit, flow.PROGRESS = (lambda *a, **k: None), Named()
+    try:
+        t = flow.Task.at(folder)
+        t.stage("test").update({"status": "running", "started": "2026-01-05T09:30:00"})
+        t.save()
+    finally:
+        flow.emit, flow.PROGRESS = real_emit, real_progress
+    state_ = json.loads((folder / "state.json").read_text())
+    named = dict(state_["stages"]["test"]["runner"])
+    state_["stages"]["test"]["runner"]["pid"] = dead_pid()
+    (folder / "state.json").write_text(json.dumps(state_))
+    t = flow.Task.at(folder)
+    out = {"stages": [{"name": "test", "status": flow.shown_status(t, "test")}], "running": [], "working": None}
+    by_stage = flow.stopped_view(t, out)
+    by_progress = flow.stopped_view(t, dict(out, working={"state": "stopped", "command": "run-code"}))
+    want = {"command": "run-code", "why": "interrupted", "error": None, "action": "run-code"}
+    check(named.get("command") == "run-code" and by_stage == want and by_progress == want,
+          "Run their code killed part-way is started again as that one pass, by its stage or by its progress "
+          "(%r, %r, %r)" % (named, by_stage, by_progress))
 
 
 def other_records_test():

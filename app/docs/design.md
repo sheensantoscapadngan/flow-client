@@ -66,7 +66,9 @@ A read-only snapshot computed by flow (never starts an agent), one JSON object:
   through one rule (bin/flow `run_live`): running only while the process that started it (`runner`, named by
   `Task.save`) still has an entry on the card's registry; for a stage an earlier Flow saved, while any command but a
   chat's turn runs on the card. The plan's revision, the update from the base branch and `test.running` go by the
-  same rule. A stage that stopped this way is an interrupted command (`next.stopped`), started again the same way.
+  same rule. A stage that stopped this way is an interrupted command (`next.stopped`), started again the same way:
+  the runner is named as the card names the work (`running_as`: Run their code is `run-code`, though the command is
+  `flow review`), so one pass killed part-way starts again as that pass, never as a whole review.
 - `next`: `{action, why}` from `next_action()`, with `state` and `stopped` for the Next panel (section 24):
   - `state`: `running` (Flow works; nothing needed), `needs_you`, `ready` (the next step is the person's to start), or
     `stopped`.
