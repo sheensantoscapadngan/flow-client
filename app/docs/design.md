@@ -2291,7 +2291,8 @@ screen. Where it conflicts with an earlier section, it wins.
       chat with "<what the stop says> What does this need from me?" ready in the box (Discuss when the engine says to
       discuss it).
     - What a test pass ran: Behaviour's "All N tests Flow ran" fold, its line ("Tested 8 cases: 7 passed, 1 couldn't
-      be tested") and each test's result and when it ran; a test kept from an earlier pass says "Not tested again".
+      be tested") and each test's result and when it ran; a result of older code says so on its row ("Seen on
+      commit 1a2b3c4. The code has changed since.", or "Ran on older code" where the changes since don't reach it).
     - The review rounds: Decisions' findings ledger ("N found, M fixed"). The plan review: Decisions, and the Next
       panel's plan review line while it asks for changes.
     - What the person did (approved the plan, reopened it, a step done, a comment edited): where it was done (the
@@ -3244,9 +3245,10 @@ round's pass (`flow followup`), when the person starts them; Flow's own check of
   changes since <commit> could affect". The section lists each kept test and why. A reason given only in the
   progress file is read from there (`kept_reasons`).
 - **Kept is not fresh.** A kept result keeps its `scenario_diffs`, so it stays out of date as evidence, as any result
-  from older code is. Status gives it `kept {why, commit}`. Its test line says "Not tested again: <why> · ran on
-  commit 1a2b3c4" in place of "out of date" (shared/tests.ts `staleNote`). The evidence chip says "Earlier commit",
-  with the same line as its title. The pass itself is current (`test.inputs`), because it chose what to rerun, so
+  from older code is. Status gives it `kept {why, commit}`, and how it stands now comes from the one place every
+  result's does (`seen_on`, "Nothing shown is lost" below): its row on the Behaviour page says "Ran on older code"
+  while the changes since don't reach it, and "Seen on commit 1a2b3c4. The code has changed since." once they do
+  (shared/page.ts `seenOnLine`). The pass itself is current (`test.inputs`), because it chose what to rerun, so
   Flow does not start another pass for the same code. The last full pass (`test.full`) stays the older one, so "The
   code changed since the last full test" still shows. Test everything again is always one click away.
 - **What the card says while it runs.** The test step's progress detail carries `retest {of, rerun, because}`
@@ -3254,12 +3256,12 @@ round's pass (`flow followup`), when the person starts them; Flow's own check of
   in the progress file. The review card's sentence says "Retesting 10 of 59 scenarios the new commits could affect,
   4 done". Before the pass chooses, it says "Working out which of the 59 scenarios the new commits could affect". A
   broad change gives "Retesting all 59 scenarios, as dependencies changed (package-lock.json)". The progress line
-  under any card says the same, with "the changes" (shared/progress.ts `retestWords`). A follow-up round now keeps
-  progress of its own: "Check your comments against them", then "Try it end to end". While it runs, the status's
+  under any card says the same, with "the changes" (shared/progress.ts `retestWords`). A follow-up round keeps
+  progress of its own (docs/shapes-progress.md), where this is the step "Try it end to end". While it runs, the status's
   `test.running.only` is the tests it chose (bin/flow `running_scoped`).
-- The stage event still carries `tested.kept` ("Tested 3 cases again: 3 passed; 56 others kept from earlier, as the
-  changes don't reach them", shared/tests.ts `testedLine`); with no Activity tab (section 19) the app shows each kept
-  test's own "Not tested again" line instead.
+- The stage event still carries `tested.kept` (how many results the pass kept from earlier). No line of the app
+  reads it as a sentence since the Activity tab went (section 19): each kept test says how it stands on its own row
+  (`seenOnLine`).
 - **The person's own tests run everything.** `flow test`, `flow test --again` (Test everything again) and
   `flow review --force` run every test, as before. Test again on one test is `--only`, as before.
 
