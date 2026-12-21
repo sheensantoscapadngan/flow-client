@@ -16368,13 +16368,15 @@ def board_never_waits_test():
             check(tile.get("kind") == "build" and tile.get("title") and "phase" not in tile,
                   "the tile says what the listing knows, and no phase it does not know yet")
             release.set()
+            # As the board does: it reads its tiles again at each push. A push goes out for any change in a card's
+            # folder, so one may come before the build ends; the one after it brings the phase.
             pushed, deadline = False, time.time() + 60
-            while not pushed and time.time() < deadline:
+            while not (pushed and tile.get("phase")) and time.time() < deadline:
                 try:
-                    pushed = q.get(timeout=1).get("type") == "board"
+                    if q.get(timeout=1).get("type") == "board":
+                        pushed, tile = True, next((x for x in api.tasks() if x["name"] == "ABC-123"), {})
                 except queue.Empty:
                     pass
-            tile = next((x for x in api.tasks() if x["name"] == "ABC-123"), {})
             check(pushed and not tile.get("building") and tile.get("phase"),
                   "once built, the board hears of it, and the tile has its phase (%r)" % tile.get("phase"))
             api.owner.unsubscribe([], q, board=True)
