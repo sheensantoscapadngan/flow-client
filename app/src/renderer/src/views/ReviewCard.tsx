@@ -25,6 +25,7 @@ import { FindingChoices, Findings, firstOpen, useFindings } from '../components/
 import { Button } from '../ui/button'
 import { Confirm } from '../ui/confirm'
 import { MoreMenu } from '../ui/menu'
+import { TabView } from '../ui/tab-view'
 import { CardSkeleton, HeadLink, TabRow } from '../ui/card-parts'
 import { Page, PageHeader } from '../ui/page'
 import { CardEnd, cardEnded, cardEndLine, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
@@ -507,6 +508,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       {/* Highlight anything on these tabs and ask about it in line, or raise it as a finding (design.md section 19). */}
       {!chat && (
       <InlineAsk task={name} kind="review" session="discuss" place={TABS.find((t) => t.id === current)?.label ?? 'Review'} passages={s.passages} threads={s.threads}>
+      {/* One column under the tab bar; a view opened inside it (a behaviour's detail) takes all of it (ui/tab-view.tsx). */}
+      <TabView>
       {/* What the review run is still writing waits for it (design.md "Progress, not machinery"): Do the step and the
           chat stay outside. */}
       {/* Flow has not run their code: why, and Run their code, at the top of Behaviour. */}
@@ -554,6 +557,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       )}
       {/* What others said on the PR's conversation, under your threads with the author. */}
       {current === 'comments' && <PrComments d={details} className="mt-6" />}
+      </TabView>
       </InlineAsk>
       )}
     </Page>

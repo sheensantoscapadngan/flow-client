@@ -30,6 +30,7 @@ import { useBehaviour } from '../context'
 import { RefChip } from '../Md'
 import { BeforeAfter } from '../Parts'
 import { typingIn, useEscape } from '../../../ui/escape'
+import { FULL_VIEW } from '../../../ui/tab-view'
 import { scroller } from '../../record/store'
 import { FrameView } from './Frame'
 
@@ -94,7 +95,8 @@ export function ItemPane({ task, page, items, at, record, watch, ended, onMove, 
     c.ask({ text: q.text, where: q.where, about: q.about, thread: q.thread }, 'ask')
   }
   return (
-    <section ref={self} aria-label={displayText(title)} className="flex min-w-0 flex-col" data-testid="item-pane">
+    // The whole tab while it shows (ui/tab-view.tsx): what the card renders above the page belongs to the page.
+    <section ref={self} aria-label={displayText(title)} className="flex min-w-0 flex-col" data-testid="item-pane" {...FULL_VIEW}>
       {/* In view as the detail scrolls: the way back, what this is and where it is among the items. The item's place for
           a link to it (Card.tsx cursorTo) is its head, so going there shows it from the top. */}
       <header className="sticky top-0 z-10 -mt-4 flex flex-col gap-1 border-b border-border bg-bg pt-4 pb-3" data-entity={pageEntity(at)}>

@@ -71,6 +71,7 @@ import { Confirm } from '../ui/confirm'
 import { Play } from 'lucide-react'
 import { Button } from '../ui/button'
 import { MoreMenu } from '../ui/menu'
+import { TabView } from '../ui/tab-view'
 import { CardSkeleton, HeadLink, RepoBranch, TabRow } from '../ui/card-parts'
 import { Page, PageHeader } from '../ui/page'
 import { CardEnd, cardEnded, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
@@ -825,6 +826,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       {!chat && (
       // Highlight anything on these tabs and ask about it in line (design.md section 19).
       <InlineAsk task={name} kind="build" session={sess} place={TABS.find((t) => t.id === tab)?.label ?? 'Change'} passages={s.passages} threads={s.threads}>
+      {/* One column under the tab bar; a view opened inside it (a behaviour's detail) takes all of it (ui/tab-view.tsx). */}
+      <TabView>
       {tab === 'behaviour' && (
         <Behaviour task={name} kind="build" s={s} session={sess} proof={record ? {
           record, change: { s, kind: 'build' }, retest, built: canTest || built,
@@ -876,6 +879,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           what needs the person: it is reference, not the question. */}
       {tab === 'decisions' && s.phase === 'planning' && <FromRecord repos={recordRepos(s)} query={recordQuery(s)} task={name} className="mt-6" />}
       {tab === 'built' && <HowBuilt task={name} kind="build" s={s} session={sess} record={record} />}
+      </TabView>
       </InlineAsk>
       )}
     </Page>

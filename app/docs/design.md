@@ -6515,6 +6515,13 @@ Never seen running is never a fault or a finding: what was only read in the code
   in the click's own frame: every frame the column's width (up to 960 px), the recording (it plays only on "Watch the
   recording"), each check with its result, the before and after of its items, its decisions, Test again, Show it
   running and the person's step; words keep a readable line length.
+- **An opened item is the whole tab.** Whatever a card renders in the tab around the page belongs to the page: on a
+  review, "The author says", Run their code's notice and the line that says a later round runs. None of it shows
+  above an opened item, whose header starts right under the tab bar, so the detail reads as its own view and never as
+  one more block of the list. One rule for every card and every tab (`TabView` and `FULL_VIEW` in ui/tab-view.tsx, a
+  line of CSS in styles.css): the tab's content is one column, and while something in it is marked as a full view
+  (the item's detail), the column's other blocks are hidden, not removed, so the way back finds them as they were,
+  at the same scroll position. Tests: `app/tests/e2e/item-view.spec.mts`.
 - **A seen failure is decided on its row.** A finding a broken row shows (`claimed_findings`, and each broken row's own
   `finding`) is decided in that row's detail with Comment on it, Drop it and Ask, by the Findings tab's own code
   (`FindingChoices`); the Findings tab (reviews) and Decisions (builds, `shared/rungate.ts` `buildFindings`) leave it
