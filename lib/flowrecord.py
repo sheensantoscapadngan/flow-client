@@ -1160,6 +1160,8 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests=No
                     # does not reach it, which the app counts in its one line over the list.
                     "at": test_at, "fresh": view["fresh"] if isinstance(view.get("fresh"), bool) else test_fresh,
                     **({"older": True} if view.get("older") else {}),
+                    # The commit it was seen on, once the code is no longer that (bin/flow seen_on).
+                    **({"commit": view["commit"]} if isinstance(view.get("commit"), str) else {}),
                     **({"accepted": view["accepted"]} if view.get("accepted") else {}),
                     # A replay of it couldn't do a step, and the person has not acted yet (bin/flow test_view,
                     # lib/flowplay.py callout): its proof counts as out of date meanwhile (evidence_state).

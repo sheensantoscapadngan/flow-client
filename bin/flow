@@ -1290,15 +1290,67 @@ def validate_test_report(path, plan_ids):
     return data, missing, [i for i, r in results.items() if r == "fail"]
 
 
-def accept_pending(t, names):
+# The folders a test pass's screenshots and recordings are shown from, by the paths its report lists.
+TEST_MEDIA = ("test-shots", "test-videos")
+
+
+def test_media(t, anew=False):
+    """Where a test pass writes its screenshots and recordings: beside the ones the card shows, never over them
+    (design.md section 19, "Nothing shown is lost"). They take their place only once the pass's report is accepted
+    (accept_pending), so a pass that is skipped, fails or stops leaves every earlier result with its pictures. `anew`
+    empties them first, for a pass that does not continue one stopped partway. Returns (screenshots, videos)."""
+    out = []
+    for name in TEST_MEDIA:
+        folder = t.pending / name
+        if anew and folder.exists():
+            shutil.rmtree(str(folder))
+        folder.mkdir(parents=True, exist_ok=True)
+        out.append(folder)
+    return tuple(out)
+
+
+def land_test_media(t):
+    """Moves what a pass wrote beside the card's screenshots and recordings (test_media) into place, each file over
+    the one of the same name: a scenario's pictures are replaced only by a pass that has new ones for it. A new
+    recording also takes away the cut video and the thumbnail made from the one it replaces. Returns, per folder, the
+    names now in place from this pass."""
+    landed = {}
+    for name in TEST_MEDIA:
+        src, dst = t.pending / name, t.p(name)
+        landed[name] = set()
+        for f in sorted(src.rglob("*")) if src.is_dir() else []:
+            if not f.is_file():
+                continue
+            to = dst / f.relative_to(src)
+            to.parent.mkdir(parents=True, exist_ok=True)
+            if name == "test-videos" and f.suffix == ".webm":
+                for made in (to.with_suffix(".mp4"), to.with_suffix(".jpg")):
+                    if made.exists():
+                        made.unlink()
+            os.replace(str(f), str(to))
+            landed[name].add(str(to.relative_to(dst)))
+    return landed
+
+
+def accept_pending(t, names, every=False):
+    """Puts the finished files of a step in place of the ones the card shows, each in one move, so nothing is ever
+    read half written. A test report takes its pass's screenshots and recordings with it (land_test_media): they go in
+    first, so the report never lists a picture that is not there yet. `every`: the pass ran every scenario, so the
+    pictures no scenario of it took are the last thing to go, once its report is the one shown."""
     # What each scenario id meant before this report replaces the last one (seeded from that one on a card from before
     # the registry), so the new report is compared with it (register_scenarios).
-    before = scenarios_lib().registry(t.dir) if "test-report.md" in names and (t.pending / "test-report.md").exists() \
-        else None
+    tested = "test-report.md" in names and (t.pending / "test-report.md").exists()
+    before = scenarios_lib().registry(t.dir) if tested else None
+    landed = land_test_media(t) if tested else {}
     for name in names:
         src = t.pending / name
         if src.exists():
             os.replace(str(src), str(t.p(name)))
+    if tested and every:
+        for name, kept in landed.items():
+            for f in sorted(t.p(name).rglob("*")) if t.p(name).is_dir() else []:
+                if f.is_file() and str(f.relative_to(t.p(name))) not in kept:
+                    f.unlink()
     if "test-report.md" in names:
         if before is not None:
             register_scenarios(t, before)
@@ -8384,14 +8436,13 @@ class DocBuilder:
         self.outline, self.dir = doc_paths(t)
         self.outline.parent.mkdir(parents=True, exist_ok=True)
         self.dir.mkdir(parents=True, exist_ok=True)
-        if force:
-            for p in self.dir.glob("*.md"):
-                p.unlink()
-            # An outline carried from the last version is planned again too, so its chapters are regrouped.
-            if (self.dir / DOC_CARRY).exists():
-                (self.dir / DOC_CARRY).unlink()
-                if self.outline.exists():
-                    self.outline.unlink()
+        # `force` writes every part again, each beside the one shown and in its place only once it is written
+        # (collect): a build that stops or gives way keeps every part it did not reach, as it read before.
+        self.again = set(doc_parts(self.dir)) if force else set()
+        # An outline carried from the last version is planned again too, so its chapters are regrouped.
+        self.replan = bool(force and (self.dir / DOC_CARRY).exists() and self.outline.exists())
+        if force and (self.dir / DOC_CARRY).exists():
+            (self.dir / DOC_CARRY).unlink()
         # The Claude session that last wrote or updated each part, so its revision can continue that session.
         try:
             sessions_file = self.dir / "sessions.json"
@@ -8443,6 +8494,10 @@ class DocBuilder:
             if out.parent == self.dir or out == self.outline:
                 tmp.write_text(extract_part(tmp.read_text()))
             os.replace(str(tmp), str(out))
+            if out.parent == self.dir:
+                self.again.discard(out.stem)
+            elif out == self.outline:
+                self.replan = False
             self.say("  wrote %s" % out.name)
             # A part's writer, or in a follow-up round its updater (whose output is the edits file named after it).
             if sid and (out.parent == self.dir or label.startswith("doc-update-")):
@@ -8477,7 +8532,8 @@ class DocBuilder:
         """Whether a part is written and its skill's instructions for it are unchanged since. A part written before
         flow kept track counts as out of date, so a rerun writes it under the skill as it reads now."""
         stem = Path(brief_name(key)).stem
-        return (self.dir / brief_name(key)).exists() and doc_sig_current(stem, self.skill_sigs().get(stem))
+        return stem not in self.again and (self.dir / brief_name(key)).exists() \
+            and doc_sig_current(stem, self.skill_sigs().get(stem))
 
     def build(self):
         try:
@@ -8485,7 +8541,7 @@ class DocBuilder:
             # Started from the last version now, or by an earlier run of this one that gave way or stopped.
             self.carried = self.carry() if not self.force and not self.outline.exists() else \
                 (self.dir / DOC_CARRY).exists()
-            if not self.outline.exists():
+            if self.replan or not self.outline.exists():
                 self.say("Planning the chapters...")
                 job = self.spawn("doc-outline", self.prompt(
                     "Part: the outline. Write it as the skill's Outline section says. Your final message is the "
@@ -8507,6 +8563,10 @@ class DocBuilder:
                 self.say("Writing %d part%s of the walkthrough with Claude..." % (len(todo), "" if len(todo) == 1 else "s"))
             failures = self.run_jobs([(label, self.prompt(body + PART_OUTPUT), self.dir / brief_name(key), False)
                                       for key, label, body in todo])
+            # A chapter the outline planned again no longer has goes now that the ones in its place are written.
+            for stem in sorted(self.again - DOC_SECTION_KEYS - {g["id"] for g in groups}):
+                (self.dir / brief_name(stem)).unlink()
+                self.again.discard(stem)
             # Carried from the last version: the risks refreshed for what changed, once the parts written again are
             # there to point to.
             refreshed = self.refresh([key for key, _, _ in todo])
@@ -8919,7 +8979,7 @@ class DocBuilder:
         and checks it like any part. A new test report on the same code writes it again."""
         t = self.t
         report = t.p("test-report.md")
-        if self.edit_dir or not report.exists() or not fresh(t, "test"):
+        if self.edit_dir or not tested_now(t):
             return
         out, sig_file = self.dir / brief_name("feel"), self.dir / "feel.sig"
         sig = file_hash(report)
@@ -9484,9 +9544,12 @@ def strip_agent_preamble(text):
 
 def assemble_doc(t):
     """walkthrough.json: the parts of the walkthrough for the current code, as the app (shared/behaviour.ts), the
-    record (lib/flowrecord.py) and the agents that talk about the change read them, with the test pass they link to and
-    every item by its key. Nothing else is written: Flow has no page of its own for it (0.5.3), and one an older Flow
-    wrote is removed, so nothing reads words about older code. Returns its path."""
+    record (lib/flowrecord.py) and the agents that talk about the change read them, with the tests they link to and
+    every item by its key. The tests are the last pass that ran, whatever happened since (a pass that was skipped or
+    failed writes none): each says whether its result still stands and, when the code changed since, the commit it
+    was seen on (seen_on), with its screenshots and recording. Nothing else is written: Flow has no page of its own
+    for it (0.5.3), and one an older Flow wrote goes once this one holds every picture that one showed
+    (page_carried). Returns its path."""
     outline, folder = doc_paths(t)
     if not outline.exists():
         raise FlowError("there is no outline for the current code")
@@ -9509,10 +9572,12 @@ def assemble_doc(t):
     tests = []
     registry = scenarios_lib().registry(t.dir)
     reported = scenarios_lib().report_scenarios(t.p("test-report.md"))
-    if t.p("test-report.md").exists() and fresh(t, "test"):
+    if results_stand(t):
         tests = last_json(t.p("test-report.md")).get("scenarios", [])
         links = plan_scenario_links(t)
+        st, ctx = t.state["stages"].get("test") or {}, rests_ctx(t)
         for sc in tests:
+            sc.update(seen_on(t, st, str(sc.get("id")), ctx))
             sc["screenshots"] = [p for p in sc.get("screenshots") or [] if isinstance(p, str) and (t.dir / p).is_file()]
             # The same states on the base commit: the Before pass's screenshots of the befores this scenario's checks
             # repeat (lib/flowbefore.py), and an older pass's own before shots.
@@ -9573,10 +9638,29 @@ def assemble_doc(t):
     tmp.write_text(json.dumps(dict(data, diff=t.diff_hash(), kind=t.kind, items=items().listing(data),
                                    heads=walkthrough_heads(t))) + "\n")
     os.replace(str(tmp), str(record))
-    if t.p("walkthrough.html").exists():
+    if t.p("walkthrough.html").exists() and page_carried(t, t.p("walkthrough.html"), tests):
         t.p("walkthrough.html").unlink()
     ask_choice_meaning(t)
     return record
+
+
+# A screenshot or a recording of a test pass, as a page links it.
+PAGE_MEDIA = re.compile(r"(?:%s)/[\w./-]*\w" % "|".join(TEST_MEDIA))
+
+
+def page_carried(t, page, tests):
+    """Whether the walkthrough's `tests` hold every screenshot and recording still on disk that the page an older
+    Flow wrote links: only then does that page go, so no picture is left with nothing that shows it."""
+    try:
+        linked_to = {m for m in PAGE_MEDIA.findall(page.read_text(errors="replace")) if (t.dir / m).is_file()}
+    except OSError:
+        return False
+    held = {p for sc in tests if isinstance(sc, dict)
+            for p in list(sc.get("screenshots") or []) + list(sc.get("before_screenshots") or []) + [sc.get("video")]
+            if isinstance(p, str)}
+    # A recording is shown cut (mp4) where the page linked it as recorded (webm): the same recording.
+    stems = {str(Path(p).with_suffix("")) for p in held}
+    return all(m in held or str(Path(m).with_suffix("")) in stems for m in linked_to)
 
 
 def queue_choice_meaning(t):
@@ -10410,6 +10494,9 @@ def doc_followup_points(path):
     try:
         data = agent_json(path)
     except FlowError:
+        done = new_dir / "check" / (key + ".done")
+        if done.exists():
+            done.unlink()
         return None
     return data if isinstance(data.get("points"), list) else None
 
@@ -10494,9 +10581,6 @@ def finish_refresh(t, builder, plan):
         changed.write_text("\n\n---\n\n".join(c["text"] for c in log.get("changes", []) if c.get("op") != "remove")
                            or "(no passages changed)")
         builder.check_scope[key] = {"changed": changed, "diff": rdir / "changes.diff"}
-        done = new_dir / "check" / (key + ".done")
-        if done.exists():
-            done.unlink()
     builder.dir, builder.outline, builder.edit_dir = new_dir, plan["new_outline"], edits
     builder.thread = threading.Thread(target=builder.check, daemon=True)
     builder.thread.start()
@@ -17342,14 +17426,15 @@ def cmd_finish(t, args):
     extra = ["- Mode: verify",
              "- Walk notes with full context: %s" % t.p("walkthrough-notes.md"),
              "- Review reports: %s" % ", ".join(str(t.p(f)) for f in report_files(t)),
-             "- Current test report: %s" % t.p("test-report.md"),
-             "- Screenshots folder: %s (list them in the report relative to the task folder, as test-shots/...)"
-             % t.p("test-shots"),
+             "- Current test report: %s" % (t.p("test-report.md") if t.p("test-report.md").exists() else "none yet"),
+             "- Screenshots folder: %s (list each in the report as test-shots/<its file name>: flow moves them "
+             "there once the report is in)" % test_media(t)[0],
              "- Final verification suites are in the JSON block of: %s" % t.p("review-impact.md"),
              "- PR draft skill: %s" % (SKILLS / "raise-pr" / "SKILL.md"),
              "- Write the updated test-report.md to: %s" % (t.pending / "test-report.md"),
              "- Write the PR draft to: %s" % (t.pending / "pr.md"),
              "- Write finish-report.md to: %s" % (t.pending / "finish-report.md")]
+    extra += untested_lines(t)
     extra += scenarios_lib().registry_lines(t.dir)
     kept = kept_failures(t)
     if kept:
@@ -17377,7 +17462,6 @@ def cmd_finish(t, args):
     if slot:
         # A card across repositories retests against every repository's app, and says which each scenario used.
         extra += slot_lines(t, slot) + [test_tooling_line(t, slot)] + group_test_lines(t)
-    t.p("test-shots").mkdir(exist_ok=True)
     print("Retesting and running final verification. Log in %s" % t.logs)
     trees = code_trees(t)
     # Its own `flow http` cookies and saved values, as every pass has.
@@ -17756,7 +17840,7 @@ def pr_now_left(t, locks, findings, points, stops=()):
     if "tests" not in running:
         test = stages.get("test") or {}
         failed = test.get("failed") or []
-        if not fresh(t, "test") or test.get("skipped"):
+        if not tested_now(t):
             left.append("tests not run")
         elif failed:
             left.append("%d test%s failing" % (len(failed), "" if len(failed) == 1 else "s"))
@@ -18583,7 +18667,8 @@ def retest_scope(t, suites):
     of which scenarios a change reaches."""
     st = t.stage("test")
     report = t.p("test-report.md")
-    if st.get("status") != "done" or st.get("skipped") or not report.exists():
+    # A pass that could not run since leaves the last one that did to build on (skip_test).
+    if st.get("status") != "done" or not results_stand(t):
         return None
     fs = scenarios_lib()
     added = {str(s.get("id")) for s in fs.kept(t.dir)[0]}
@@ -18775,12 +18860,9 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
         # Someone else's PR whose author Flow does not trust: reviewed from the code alone until the person allows it.
         if only:
             refuse_untrusted(t)
-        write_untested_report(t, trust["why"], quiet=True)
-        print("NOT RUN: %s The reviews read the code; `flow review --run-code` runs it." % trust["why"])
-        st.update({"status": "done", "skipped": trust["why"], "skipped_code": trust_lib().SKIPPED, "skipped_cause": None,
-                   "failed": [], "inputs": current_inputs(t, "test"), "finished": now(), "scenario_diffs": {},
-                   "suite_only": False, "has_app": None, "tested": None})
-        t.save()
+        print("NOT RUN: %s The reviews read the code; `flow review --run-code` runs it.%s" % (
+            trust["why"], earlier_results_line(t)))
+        skip_test(t, trust["why"], trust_lib().SKIPPED)
         emit(t, "needs_you", **untrusted_stop(t))
         return
     # The repository's stack profile may have been written by its setup while this step waited for it (profile).
@@ -18798,13 +18880,8 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     if not slot and not suites and only:
         raise FlowError("cannot rerun %s: %s" % (", ".join(only), why))
     if not slot and not suites:
-        write_untested_report(t, why, quiet=code == "no_stack")
-        print("NOT TESTED end to end: %s. test-report.md marks every scenario untestable, so the walkthrough and "
-              "the PR say so." % why)
-        st.update({"status": "done", "skipped": why, "skipped_code": code, "skipped_cause": cause, "failed": [],
-                   "inputs": current_inputs(t, "test"), "finished": now(), "scenario_diffs": {}, "suite_only": False,
-                   "has_app": None, "tested": None})
-        t.save()
+        print("NOT TESTED end to end: %s. The card says so on its test step.%s" % (why, earlier_results_line(t)))
+        skip_test(t, why, code, cause)
         stop = no_stack_stop() if code == "no_stack" else app_not_started_stop(t)
         emit(t, "needs_you", **stop)
         if stop["blocks"]:
@@ -18853,16 +18930,14 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     else:
         regression = ("- Impact review from an earlier version of the change, as a starting point for regression "
                       "checks: %s" % impact)
-    shots, videos, progress = t.p("test-shots"), t.p("test-videos"), t.p("test-progress.md")
+    progress = t.p("test-progress.md")
     # A pass that stopped partway on this code continues: its setup, finished scenarios, screenshots, and videos stay.
     # A finished pass or older code runs every scenario again, reusing the setup recorded in the progress file.
     same_code = not anew and progress.exists() and not finished \
         and st.get("progress_inputs") == current_inputs(t, "test")
-    for folder in (shots, videos):
-        # A rerun of some scenarios keeps the others' screenshots and videos.
-        if not same_code and not only and not scoped and not leave and folder.exists():
-            shutil.rmtree(str(folder))
-        folder.mkdir(exist_ok=True)
+    # Its screenshots and videos are taken beside the ones the card shows, and replace them when its report is in
+    # (accept_pending): until then every earlier result keeps its pictures, whatever becomes of this pass.
+    shots, videos = test_media(t, anew=not same_code)
     if same_code:
         resume = ("- Progress file (an earlier pass on this same code stopped partway; read it and continue from it): %s"
                   % progress)
@@ -18944,8 +19019,8 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     if suites:
         extra += suite_lines(t, suites)
     else:
-        extra += ["- Screenshots folder: %s (list them in the report relative to the task folder, as test-shots/...)"
-                  % shots,
+        extra += ["- Screenshots folder: %s (list each in the report as test-shots/<its file name>: flow moves them "
+                  "there once the report is in)" % shots,
                   "- Videos folder: %s (record each UI scenario as the skill's test mode says and copy its recording "
                   "here as `<scenario ID>.webm`; flow cuts the pauses and attaches it to the scenario)" % videos
                   ] + slot_lines(t, slot, test_browser_prompt_line(t), may_reset=True) + [test_tooling_line(t, slot)] \
@@ -19052,13 +19127,14 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
         st.update({"status": "failed", "error": str(e)})
         t.save()
         raise
-    accept_pending(t, ["test-report.md"])
-    cut_test_videos(t)
-    t._diff_hash = None
-    ran = [str(sc.get("id")) for sc in data.get("scenarios") or [] if isinstance(sc, dict)]
     # What ran in this pass: `only` on a rerun, what the pass chose on a scoped one, else every scenario.
     # A pass that left out tests whose replay broke is a rerun of the rest.
     partial = bool(only or scoped or leave)
+    # A rerun of some scenarios keeps the others' screenshots and videos.
+    accept_pending(t, ["test-report.md"], every=not partial)
+    cut_test_videos(t)
+    t._diff_hash = None
+    ran = [str(sc.get("id")) for sc in data.get("scenarios") or [] if isinstance(sc, dict)]
     redone = list(only) if only else rerun if scoped or leave else ran
     stamp_before_links(t.p("test-report.md"), redone, befores_from)
     if capture is not None:
@@ -20312,23 +20388,60 @@ def no_stack_stop(t=None):
             "action": "stack_init", "action_label": "Set up how it runs", "blocks": False}
 
 
-def write_untested_report(t, why, quiet=False):
-    """A skipped pass still leaves a report, so a report from older code is not read as current and every stage
-    after it shows the scenarios as not tested rather than finding no test results at all. `quiet` (no stack: the
-    task's one no_stack stop says why) leaves the reason off each scenario and gives it once, at the top."""
-    planned = [] if t.kind == "review" else validate_plan(t.p("plan.md"))["test_scenarios"]
-    note = "" if quiet else why
-    scenarios = [{"id": s["id"], "name": s.get("name", ""), "via": "", "did": "" if quiet else "not run",
-                  "expected": "" if quiet else "as in plan.md", "actual": "" if quiet else "not run",
-                  "result": "untestable", "note": note, "screenshots": []} for s in planned]
-    if not scenarios:
-        scenarios = [{"id": "X1", "name": "end-to-end pass", "via": "", "did": "" if quiet else "not run",
-                      "expected": "", "actual": "" if quiet else "not run", "result": "untestable", "note": note,
-                      "screenshots": []}]
-    body = ("# Test report\n\nThe end-to-end pass did not run: %s. Nothing in this change was exercised against a "
-            "running app.\n\n```json\n%s\n```\n" % (why, json.dumps({"report": "test-report", "scenarios": scenarios})))
-    (t.pending / "test-report.md").write_text(body)
-    accept_pending(t, ["test-report.md"])
+# How the report a Flow before 0.5.6 wrote in place of a pass that could not run begins. It held no result.
+UNTESTED_REPORT = "# Test report\n\nThe end-to-end pass did not run: "
+
+
+def results_stand(t):
+    """Whether test-report.md holds what a pass saw. A pass that cannot run writes no report (skip_test), so a report
+    is always a real one, except the one a Flow before 0.5.6 wrote over the results in its place (UNTESTED_REPORT)."""
+    try:
+        return not t.p("test-report.md").read_text(errors="replace").startswith(UNTESTED_REPORT)
+    except OSError:
+        return False
+
+
+def tested_now(t):
+    """Whether the results the card shows are of the code as it is: the last end-to-end pass finished on it. After a
+    pass that could not run (settled for this code too: nothing tries it again by itself), they are the last pass's
+    that did, current only when every scenario of it ran on this very code."""
+    st = t.state["stages"].get("test") or {}
+    if not st.get("skipped"):
+        return fresh(t, "test") and results_stand(t)
+    diffs = st.get("scenario_diffs") or {}
+    return st.get("status") == "done" and bool(diffs) and results_stand(t) \
+        and all(d == t.diff_hash() for d in diffs.values())
+
+
+def skip_test(t, why, code, cause=None):
+    """Records that the end-to-end pass could not run on this code, and why, on the test stage alone (design.md
+    section 19, "Nothing shown is lost"): the last pass's report, its screenshots and recordings, and what the stage
+    keeps about each scenario's result (the commit it ran on, what failed) stay as they are, so the card goes on
+    showing them, each as old as the code it was seen on. No report is written for a pass that saw nothing."""
+    st = t.stage("test")
+    st.update({"status": "done", "skipped": why, "skipped_code": code, "skipped_cause": cause,
+               "inputs": current_inputs(t, "test"), "finished": now()})
+    if not results_stand(t):
+        st.update({"failed": [], "scenario_diffs": {}, "tested": None, "suite_only": False, "has_app": None})
+    t.save()
+
+
+def earlier_results_line(t):
+    """For the terminal, after a pass that could not run: that the earlier results stay, when there are any."""
+    return " The results of the last pass that ran stay on the card, marked with the commit they were seen on." \
+        if results_stand(t) else ""
+
+
+def untested_lines(t):
+    """For the final verification, which retests from the last report: that the end-to-end pass could not run on the
+    code as it is, and why, so it knows the report's results are of older code, or that there is none."""
+    st = t.state["stages"].get("test") or {}
+    if not st.get("skipped"):
+        return []
+    return ["- The end-to-end pass did not run on this code: %s %s" % (
+        str(st["skipped"]).rstrip(".") + ".",
+        "The test report holds the last pass that did run, on older code: say so wherever you use its results."
+        if results_stand(t) else "Nothing was tested end to end, and there is no test report: say so.")]
 
 
 def scenarios_with(t, result):
@@ -20350,7 +20463,7 @@ def your_step(sc):
 
 def waiting_on_you(t):
     """The scenarios of the current test pass waiting on the person (your_step); none when the pass is not current."""
-    if not (fresh(t, "test") and t.p("test-report.md").exists()):
+    if not tested_now(t):
         return []
     return [sc for sc in last_json(t.p("test-report.md")).get("scenarios", []) if your_step(sc)]
 
@@ -20536,8 +20649,7 @@ def print_test_summary(t):
 
 def test_findings(t):
     """Failing scenarios of the current end-to-end pass, as findings for triage, the walk, and address."""
-    st = t.state["stages"].get("test", {})
-    if not fresh(t, "test") or st.get("skipped"):
+    if not tested_now(t):
         return []
     return scenario_findings(t)
 
@@ -23769,6 +23881,9 @@ def cmd_test(t, args):
     if t.kind == "review" and review_edits(t):
         print("note: the worktree holds your uncommitted edits from `flow discuss` (%s), so the app runs them with the "
               "PR's code; the report says which results they could change." % review_edits_names(t))
+    if getattr(args, "only", None):
+        # Why nothing can run comes before which test was meant: a PR whose code Flow has not run has no test yet.
+        refuse_untrusted(t)
     only = test_only(t, args.only) if getattr(args, "only", None) else None
     if getattr(args, "show", None):
         # Show these behaviours working: their scenarios in the app, drafting the ones they lack (the rows' "Testing…"
@@ -24277,6 +24392,16 @@ def rests_ctx(t):
     return {"diff": t.diff_hash(), "changed": None if linked(t) else (lambda rev: files_changed_since(t, rev))}
 
 
+def seen_on(t, st, sid, ctx):
+    """How scenario `sid`'s result, from the last pass that ran it, stands now (the one place that says so, for the
+    card and the walkthrough): {fresh, older?: it ran on other code that does not reach it, commit?: the commit it
+    was seen on, once the code is no longer that}."""
+    held, older = test_rests(t, st, sid, ctx)
+    head = ((st.get("scenario_code") or {}).get(sid) or {}).get("head")
+    return dict({"fresh": held}, **({"older": True} if older else {}),
+                **({"commit": head[:12]} if head and (older or not held) else {}))
+
+
 def test_rests(t, st, sid, ctx):
     """(fresh, older) for scenario `sid` of the last pass (design.md "Out of date only on a real change"): `fresh`
     when what its result rests on is unchanged (lib/flowcarry.py test kind: the same code, or only docs and tests
@@ -24309,7 +24434,9 @@ def accepted_failures(t):
 def test_view(t):
     st = t.state["stages"].get("test") or {}
     scenarios = []
-    if t.p("test-report.md").exists():
+    # The last pass that ran, whatever happened since: a pass that was skipped or failed leaves its results here, each
+    # as old as the code it was seen on (skip_test).
+    if results_stand(t):
         try:
             scenarios = last_json(t.p("test-report.md")).get("scenarios") or []
         except FlowError:
@@ -24358,16 +24485,15 @@ def test_view(t):
         item["ran_at"] = (st.get("scenario_ran") or {}).get(str(sc.get("id"))) or st.get("finished")
         # Out of date only when what it rested on changed (test_rests): `fresh`, and `older` when it ran on other
         # code that does not reach it. The app says how many in one line over the list, never per row.
-        item["fresh"], older = test_rests(t, st, str(sc.get("id")), ctx)
-        if older:
-            item["older"] = True
+        # `commit`: the commit it was seen on, once the code is no longer that (seen_on).
+        item.update(seen_on(t, st, str(sc.get("id")), ctx))
+        older = item.get("older")
         kept = (st.get("kept") or {})
         # A result kept from an earlier pass is this scenario's only while its id still means what it meant when it ran.
         if str(sc.get("id")) in kept and (older or not item["fresh"]) and fs.link_holds(
                 registry["items"].get(str(sc.get("id"))), item["ran_at"]):
             # A pass that reran only what the changes could affect kept this result: why, and the commit it ran on.
-            ran_on = ((st.get("scenario_code") or {}).get(str(sc.get("id"))) or {}).get("head")
-            item["kept"] = {"why": kept[str(sc.get("id"))], "commit": ran_on[:12] if ran_on else None}
+            item["kept"] = {"why": kept[str(sc.get("id"))], "commit": item.get("commit")}
         if sc.get("result") == "fail" and str(sc.get("id")) in accepted:
             # The person accepted this failure (a discuss point on its failing-test finding: drop or note): it reads
             # "Failed · you accepted it", and Run the failed ones and the added-case stop leave it out.
@@ -24431,7 +24557,7 @@ def added_failed_stop(t):
     """A case the person added that fails in the current test pass: a stop that does not hold the card. On a build
     card they start a fix from it; on a review card it is already one of the findings to raise. A failure the person
     accepted (accepted_failures) is not one to stop on."""
-    if not fresh(t, "test") or not t.p("test-report.md").exists():
+    if not tested_now(t):
         return None
     added = {s["id"] for s in scenarios_lib().kept(t.dir)[0]}
     failed = [sc for sc in scenarios_with(t, "fail") if str(sc.get("id")) in added]

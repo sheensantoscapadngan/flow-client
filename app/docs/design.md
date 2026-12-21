@@ -3189,6 +3189,35 @@ round's pass (`flow followup`), when the person starts them; Flow's own check of
 - **The person's own tests run everything.** `flow test`, `flow test --again` (Test everything again) and
   `flow review --force` run every test, as before. Test again on one test is `--only`, as before.
 
+### Nothing shown is lost (0.5.6)
+
+Starting or skipping work never removes what the card already shows. What a round writes goes beside the current
+version and takes its place only when it is complete.
+
+- **A pass that cannot run records only that** (bin/flow `skip_test`). The test step keeps `skipped`, `skipped_code`
+  and `skipped_cause`. No report is written, and no scenario is made up to stand for the pass. The last report, its
+  screenshots and recordings, and what the step knows about each result (`scenario_diffs`, `scenario_code`, `failed`,
+  the counts) stay as they are. A card whose first pass could not run has no report and no test rows, only why.
+- **A pass writes beside what is shown.** Its report goes to the card's pending folder, and so do its screenshots and
+  recordings (`test_media`: `.pending/test-shots`, `.pending/test-videos`). When the report is accepted
+  (`accept_pending`), the pictures move into place first, each over the one of the same name, then the report, each
+  in one move. Only a pass of every scenario then removes the pictures it did not take. A pass that fails or stops
+  leaves every earlier result with its pictures; what it took waits in the pending folder for the pass that continues
+  it.
+- **One result per scenario, as old as its own pass.** A scenario's result is replaced only by a pass that has a
+  result for it. `seen_on` is the one place that says how a result stands: `fresh`, and `commit`, the commit it was
+  seen on, once the code is no longer that. The status's test rows, the record's evidence and the Behaviour page's
+  rows carry it. The page says "Seen on commit 1a2b3c4. The code has changed since." on the row and in its detail
+  (shared/page.ts `seenOnLine`), and the screenshots and the recording stay viewable.
+- **Two questions, kept apart.** `tested_now` says whether the last pass ran on the code as it is: findings from
+  failing tests, the added-case stop, steps waiting on you and Feel read it, so results of older code raise nothing as
+  if they were current. `results_stand` says whether there are results to show at all.
+- **The walkthrough's tests are the last real report's**, each with the same mark, whatever happened to the pass
+  since. A page an older Flow wrote (`walkthrough.html`) is removed only once the walkthrough holds every screenshot
+  and recording it links (`page_carried`).
+- Tests: tests/run.py results_kept_test, app/tests/unit/page.test.ts, app/tests/e2e/seen-on.spec.mts (the demo's
+  FLOW_APP_DEMO_SEEN_ON).
+
 ### A test's id names one test for good (0.5.0)
 
 Everything that shows a test links to it by its id: a walkthrough row's `scenarios`, a Feel row's `scenario`, a
