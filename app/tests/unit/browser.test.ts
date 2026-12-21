@@ -2,7 +2,7 @@
 // the session per slot, the ⌘B layout, and when Claude is the one driving.
 import { describe, expect, it } from 'vitest'
 import {
-  claudeDriving, displayAddress, dragTo, elapsed, firstPage, fitPath, linkTarget, middle, paneMayHave, stopNote, nextLayout, partitionFor, plainError, readMemory, toggleLayout,
+  claudeDriving, liveBlank, testEntry, testingLine, testRuns, displayAddress, dragTo, elapsed, firstPage, fitPath, linkTarget, middle, paneMayHave, stopNote, nextLayout, partitionFor, plainError, readMemory, toggleLayout,
   resolveAddress, stepRows, toAppState, toggleDot
 } from '../../src/shared/browser'
 import { LocalResolver, toAppLine } from '../../src/main/preview.ts'
@@ -192,12 +192,58 @@ describe('layout', () => {
 })
 
 describe('who drives', () => {
-  const testing = { running: [{ lock: '.lock', command: 'test', pid: 1 }], stages: [{ name: 'test', status: 'running' }] }
+  const testing = { running: [{ lock: '.lock', command: 'test', pid: 1 }] }
+  // A build's or a review's test step: the command is the build, and the engine reports the pass while it is alive.
+  const pass = { only: null, progress: {} }
+  const test = (status: string, running: typeof pass | null) => ({ status, skipped: null, failed: [], report: null, scenarios: [], running })
+  const inRun = { running: [{ lock: '.lock', command: 'run', pid: 1 }], test: test('running', pass) }
   it('is Claude while a test runs in the agent browser', () => {
     expect(claudeDriving(testing, true)).toBe(true)
     expect(claudeDriving(testing, false)).toBe(false)
-    expect(claudeDriving({ running: [{ lock: '.lock', command: 'run', pid: 1 }], stages: [{ name: 'implement', status: 'running' }] }, true)).toBe(false)
+    expect(claudeDriving(inRun, true)).toBe(true)
+    expect(claudeDriving({ running: [{ lock: '.lock', command: 'ui', pid: 1 }] }, true)).toBe(true)
+    expect(claudeDriving({ running: [{ lock: '.lock', command: 'run', pid: 1 }] }, true)).toBe(false)
     expect(claudeDriving(null, true)).toBe(false)
+  })
+  it('is nobody when a test stage only says running: a pass killed part-way leaves it so, with no process', () => {
+    // What an engine from before the stage's status was checked still sends: the stage "running", nothing alive.
+    const dead = { running: [{ lock: 'chat', command: 'chat', pid: 7 }], stages: [{ name: 'test', status: 'running' }, { name: 'ui', status: 'running' }],
+      test: test('running', null) }
+    expect(testRuns(dead)).toBe(false)
+    expect(claudeDriving(dead, true)).toBe(false)
+    expect(testRuns({ running: [], test: test('stopped', null) })).toBe(false)
+    expect(testRuns(inRun)).toBe(true)
+  })
+  it('says what the running test is on, from its progress', () => {
+    const working = (detail: Record<string, unknown>, over: Record<string, unknown> = {}) => ({
+      command: 'test', phase: 'test', step: 1, of: 2, label: 'Try it end to end', steps: ['Try it end to end', 'Write it up'], state: 'running', detail, ...over })
+    const items = [{ id: 'T1', name: 'Add a mug to the basket', state: 'pass' }, { id: 'T2', name: 'Pay for order 42', state: 'trying' }, { id: 'T3', name: 'Refund it', state: 'waiting' }]
+    expect(testingLine({ working: working({ unit: 'scenarios', now: 'trying', listed: true, items }) })).toBe('Testing 2 of 3: Pay for order 42')
+    // A pass that picks its scenarios as it goes has no "of".
+    expect(testingLine({ working: working({ unit: 'scenarios', now: 'trying', listed: false, items }) })).toBe('Testing: Pay for order 42')
+    expect(testingLine({ working: working({ unit: 'scenarios', now: 'setup', listed: true, items: [] }) })).toBe('Setting up the app and its data')
+    expect(testingLine({ working: working({ unit: 'scenarios', now: 'report', listed: true, items }) })).toBe('Writing up what it found')
+    // The test runs beside another command whose progress leads the card: its own entry's progress says it.
+    expect(testingLine({ working: working({ unit: 'reviews', items: [] }, { command: 'doc' }),
+      entries: [{ id: 'w-1', working: working({ unit: 'scenarios', now: 'trying', listed: true, items }) }] })).toBe('Testing 2 of 3: Pay for order 42')
+    // Nothing known yet, no scenario named, or a pass that ended: the plain line.
+    expect(testingLine(null)).toBe('Flow is trying it')
+    expect(testingLine({ working: working({ unit: 'scenarios', now: 'trying', listed: true, items: [{ id: 'T1', name: null, state: 'trying' }] }) })).toBe('Flow is trying it')
+    expect(testingLine({ working: working({ unit: 'scenarios', now: 'trying', listed: true, items }, { state: 'stopped' }) })).toBe('Flow is trying it')
+  })
+  it('finds the entry that tests, for Stop', () => {
+    const entries = [{ id: 'w-1', what: { code: 'running.doc' } }, { id: 'w-2', what: { code: 'running.run.test' } }]
+    expect(testEntry({ entries })?.id).toBe('w-2')
+    expect(testEntry({ entries: [{ id: 'w-3', what: { code: 'running.test' } }] })?.id).toBe('w-3')
+    expect(testEntry({ entries: [{ id: 'w-4', what: { code: 'running.review.test' } }] })?.id).toBe('w-4')
+    expect(testEntry({ entries: [{ id: 'w-5', what: { code: 'running.test' }, pending: true }, { id: 'w-6', what: { code: 'running.run.implement' } }] })).toBeNull()
+    expect(testEntry(null)).toBeNull()
+  })
+  it('knows a browser with no page open', () => {
+    expect(liveBlank({ state: 'live', url: 'about:blank' })).toBe(true)
+    expect(liveBlank({ state: 'live' })).toBe(true)
+    expect(liveBlank({ state: 'live', url: 'http://localhost:3000/orders/42' })).toBe(false)
+    expect(liveBlank({ state: 'connecting' })).toBe(false)
   })
   it('puts a dot on the closed toggle for running, starting or driving, and failed', () => {
     expect(toggleDot('running', false)).toBe('running')

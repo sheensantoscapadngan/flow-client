@@ -7,7 +7,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  claudeDriving, displayAddress, dragTo, elapsed, readMemory, stopNote, SHEET_BELOW, stepRows, toggleDot, toggleLayout,
+  claudeDriving, displayAddress, dragTo, elapsed, readMemory, stopNote, SHEET_BELOW, liveBlank, stepRows, testEntry, testingLine, testRuns, toggleDot, toggleLayout,
   type AppLine, type AppState, type PaneLayout, type PaneMemory
 } from '../../../shared/browser'
 import { LIVE_TAB, type PaneTarget, type StackPage } from '../../../shared/pane-tabs'
@@ -40,6 +40,7 @@ import { ownPane, startsOnTry, TryPane } from './TryIt'
 import { active, whenWords, type Working } from '../../../shared/progress'
 import { keys, mod, thisMachine } from '../os'
 import { setPaneAddress, useChatDriving } from '../chat-browser'
+import { stopWork } from '../intent'
 import { newTerminalIn } from './Terminal'
 import { ReplayTab } from './Replay'
 import { loadReplays } from '../replay'
@@ -471,7 +472,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   }, [])
 
   // Is Claude's browser open? Asked while a test may be running.
-  const testing = claudeDriving(status, true)
+  const testing = testRuns(status)
   useEffect(() => {
     if (!testing) return setAgent(false)
     let alive = true
@@ -716,8 +717,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   // A review the person started runs its PR's app by itself: no Run this PR to press (shared/tryit.ts startsByItself).
   // Once while the pane shows the card, until it runs, so a start that fails or is stopped shows that, with its button,
   // instead of starting over and over.
-  const flowTesting = (status?.stages ?? []).some((st) => st.name === 'test' && st.status === 'running')
-  const selfStart = startsByItself({ runsItself, app, stoppedByYou: stoppedByYou(task), flowStarting: driving || flowTesting })
+  const selfStart = startsByItself({ runsItself, app, stoppedByYou: stoppedByYou(task), flowStarting: testing })
   const [selfTried, setSelfTried] = useState<string | null>(null)
   useEffect(() => {
     if (app?.state === 'running' && selfTried === task) setSelfTried(null)
@@ -811,6 +811,8 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   const live = testLive || onLive
   // Whoever drives it now: Flow while it tests or a chat uses it, the person once they take over.
   const who = liveDriver(testLive || chatDriving, taken)
+  // The entry that runs the test, which the toolbar's Stop ends.
+  const tester = testEntry(status)
   const appUp = onApp && readyOf(tab.repo) && Boolean(tab.src)
   // The shown tab has a page of its own (not the app's empty state, not the new tab's suggestions).
   const showPage = !live && tab != null && tab.kind !== 'new' && (onApp ? appUp : Boolean(tab.src))
@@ -901,10 +903,18 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
       {!(tryPane && onApp) && !onReplay && (
       <div className="flex h-9 flex-none items-center gap-1 border-b border-border px-2" data-testid="browser-toolbar">
         {live && who === 'flow' ? (
-          <span className="flex flex-none items-center gap-1.5 px-1.5 text-xs text-text" data-testid="claude-driving">
-            <span className="size-1.5 rounded-full bg-running animate-[pulse_2s_ease-in-out_infinite]" />
-            {testLive ? 'Flow is trying it' : 'Flow is using it'}
-          </span>
+          <>
+            {/* What Flow is on, from the running pass's own progress, and a way to end it. */}
+            <span className="flex min-w-0 max-w-[55%] flex-none items-center gap-1.5 px-1.5 text-xs text-text" data-testid="claude-driving">
+              <span className="size-1.5 flex-none rounded-full bg-running animate-[pulse_2s_ease-in-out_infinite]" />
+              <span className="truncate">{testLive ? testingLine(status) : 'Flow is using it'}</span>
+            </span>
+            {testLive && tester?.stopping && <span className="flex-none px-1.5 text-xs text-muted" data-testid="stop-test" data-state="stopping">Stopping</span>}
+            {testLive && tester && !tester.stopping && (
+              <Button variant="ghost" size="sm" data-testid="stop-test" data-intent="stop"
+                onClick={() => void stopWork(task, tester.id, (text) => setNote({ text, ok: false, testid: 'stop-note' }))}>Stop</Button>
+            )}
+          </>
         ) : live && who === 'idle' ? (
           <span className="flex-none px-1.5 text-xs text-muted" data-testid="live-idle">{LIVE_TAB}</span>
         ) : (
@@ -1270,6 +1280,7 @@ export function LiveView({ task, taken, onTaken, onPath, base, driving = true, p
     return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }
   }
   const send = (input: Parameters<ReturnType<typeof flow>['live']['input']>[0]) => void flow().live.input(input)
+  const blank = !taken && liveBlank(status)
   const handlers = taken
     ? {
         onMouseDown: (e: React.MouseEvent) => {
@@ -1306,7 +1317,13 @@ export function LiveView({ task, taken, onTaken, onPath, base, driving = true, p
       className="absolute inset-0 flex items-center justify-center overflow-hidden bg-surface-2 p-2 outline-none">
       {/* Claude's page is its own size (1280 wide, as the test pass sees it), shown whole: scaled to fit the pane both
           ways, on a neutral ground, so a pane taller than the page doesn't read as a blank page under it. */}
-      {frame ? (
+      {blank ? (
+        // No page is open in it: said, never a blank frame that reads as a broken page.
+        <Centered>
+          <Empty testid={driving ? 'live-blank' : 'live-nothing'} title={driving ? 'Flow hasn’t opened a page yet' : 'Nothing is using Flow’s browser'}
+            line={driving ? 'The page shows here once it does.' : 'It has no page open. Take over to open one yourself.'} />
+        </Centered>
+      ) : frame ? (
         <img ref={img} src={`data:image/jpeg;base64,${frame.data}`} alt="Flow’s browser" draggable={false} data-testid="live-frame"
           className={cn('block h-auto max-h-full w-auto max-w-full select-none rounded-sm shadow-sm ring-1 ring-border', !taken && 'pointer-events-none')} />
       ) : (

@@ -10,7 +10,7 @@
 // of its input, and full-screen programs (an editor, a pager) are not for this pane.
 import { CornerDownLeft, Play, Square, SquareTerminal } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { claudeDriving, SOFTWARE_KINDS, toggleDot, type AppState, type PaneLayout, type SoftwareKind } from '../../../shared/browser'
+import { testRuns, SOFTWARE_KINDS, toggleDot, type AppState, type PaneLayout, type SoftwareKind } from '../../../shared/browser'
 import { heldNow, paneControl, startsOnTry, toTryLine, TRY_TITLE, tryButton, trySuggestions, type TryAsk, type TryHeld } from '../../../shared/tryit'
 import { queuedCommandLine } from '../../../shared/waiting'
 import type { TaskStatus } from '../../../shared/types'
@@ -52,7 +52,7 @@ export function TryItButton({ task, app, status, pane, live, held = null }: {
   held?: TryHeld | null
 }) {
   const open = pane.layout !== 'closed'
-  const testing = claudeDriving(status, true) && app.app?.state === 'running'
+  const testing = testRuns(status) && app.app?.state === 'running'
   const control = paneControl(live, open, testing)
   // Closed, with something to try: the pane opens and starts it. With nothing to try yet, it opens to say why.
   const click = control === 'try' && !open && !heldNow(held, app.app) ? () => tryIt(task) : pane.toggle

@@ -27,7 +27,7 @@ export type Phase =
 
 export interface StageInfo {
   name: string
-  status: string // pending | running | done | failed | blocked | incomplete | stale | revise
+  status: string // pending | running | done | failed | blocked | incomplete | stale | revise | stopped (saved as running, its process gone)
   error?: string
   skipped?: string
   findings?: number

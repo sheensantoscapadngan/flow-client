@@ -89,7 +89,10 @@ can save concurrently):
 ticket, request, branch, worktree, repo, created, kind ("build" default), linked[], rework[], findings_summary
 stages.<name> = {status: pending|running|done|failed|blocked|incomplete, started, finished, error,
                  inputs: {plan, diff, ...}   <- freshness fingerprint; a done stage with changed inputs is "stale"
-                 session_id                  <- Claude session (plan, discuss, implement, test, finish...)}
+                 session_id                  <- Claude session (plan, discuss, implement, test, finish...)
+                 runner: {pid, command}      <- the process that set it running (Task.save names it); a stage saved
+                                                as running shows as "stopped" once that process has no entry on the
+                                                card's registry (bin/flow run_live, shown_status)}
 stages.plan-review = {verdict: approve|revise, plan: <plan hash>, round}
 stages.approve     = {plan: <plan hash>, plan_review: approve|answered|skipped}
 stages.implement   = {mode, attempt, snapshot{ref,commit}, gate_report}
