@@ -203,7 +203,7 @@ def session_test():
             ok = True
         check(ok, "a session name Flow did not make is refused (%r)" % bad[:10])
     check(fh.folder_for(True) == "before-http" and fh.folder_for(False) == fh.FOLDER
-          and fh.next_name(card, "before-http") == "req-1",
+          and fh.next_name("before-http", card) == "req-1",
           "the Before pass's requests have their own folder")
 
 

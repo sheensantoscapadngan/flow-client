@@ -622,11 +622,12 @@ def drop_base_checkouts(task_dir):
     return n
 
 
-def next_name(task_dir):
-    """rec-1, rec-2, ...: the first name no recording of the card has."""
-    folder = Path(task_dir) / CASTS
+def next_name(*roots):
+    """rec-1, rec-2, ...: the first name no recording under any of `roots` has (the card folder, and the folder a
+    running pass keeps its own in until they join the card)."""
+    folders = [Path(r) / CASTS for r in roots]
     n = 1
-    while (folder / ("rec-%d%s" % (n, SUFFIX))).exists() or (folder / ("rec-%d%s" % (n, BASE_SUFFIX))).exists():
+    while any((f / ("rec-%d%s" % (n, x))).exists() for f in folders for x in (SUFFIX, BASE_SUFFIX)):
         n += 1
     return "rec-%d" % n
 

@@ -721,13 +721,36 @@ def land_media_test():
           "a test whose result it doesn't give keeps all of its earlier pass's media; what this pass took of it is "
           "dropped")
     check(not [f for f in t.pending.rglob("*") if f.is_file()]
-          and landed == {"test-shots": {"T1-1.png", "loose.png"}, "test-videos": {"T3.webm"}},
+          and landed == {"test-shots": {"T1-1.png", "loose.png"}, "test-videos": {"T3.webm"}, "test-casts": set(),
+                         "test-http": set()},
           "nothing of the pass waits behind once its report is in (%r)" % landed)
     put(".pending/test-videos/T1.webm", "a pass of every test")
     flow.land_test_media(t, record, ["T1", "T2", "T3"])
     left = sorted(str(f.relative_to(t.dir)) for f in t.dir.rglob("*") if f.is_file())
     check(left == ["test-videos/T1.webm"],
           "a pass with a result for every test replaces all of their media: only what it took stays (%s)" % left)
+    # The commands it recorded (`flow rec`) and the requests it sent (`flow http`) land the same way, by the names its
+    # exchanges give, a command's base branch recording with it.
+    for path in ("test-casts/T1-run.cast", "test-casts/T2-run.cast", "test-casts/T2-run.base.cast",
+                 "test-http/T2-order.http", "test-casts/B1-export.base.cast"):
+        put(path, "earlier")
+    for path in ("test-casts/T1-run.cast", "test-casts/T1-run.base.cast", "test-casts/T2-run.cast",
+                 "test-casts/T2-run.base.cast", "test-http/T2-order.http", "test-http/T3-list.http"):
+        put(".pending/" + path, "this pass")
+    record = {"scenarios": [{"id": "T1", "exchanges": [{"kind": "cli", "cast": "test-casts/T1-run.cast"}]},
+                            {"id": "T2", "exchanges": [{"kind": "cli", "cast": "test-casts/T2-run.cast"},
+                                                       {"kind": "http", "http": "test-http/T2-order.http"}]},
+                            {"id": "T3", "exchanges": [{"kind": "http", "http": "test-http/T3-list.http"}, "typed"]}]}
+    flow.land_test_media(t, record, ["T1", "T3"])
+    check(read("test-casts/T1-run.cast") == "this pass" and read("test-casts/T1-run.base.cast") == "this pass"
+          and read("test-http/T3-list.http") == "this pass",
+          "a command's recording, with its base branch's, and a request land with the result that names them")
+    check(read("test-casts/T2-run.cast") == "earlier" and read("test-casts/T2-run.base.cast") == "earlier"
+          and read("test-http/T2-order.http") == "earlier" and not [f for f in t.pending.rglob("*") if f.is_file()],
+          "those of a result the card keeps stay as they were, and what this pass made of them is dropped")
+    flow.land_test_media(t, record, ["T1", "T2", "T3"])
+    check(read("test-casts/B1-export.base.cast") == "earlier" and read("test-casts/T2-run.cast") == "earlier",
+          "a pass of every test removes no recording it did not make: the Before pass keeps its own beside them")
     check(flow.recorded_by_id(t, "../T1") == [], "an id that is not a plain name finds no file to remove")
 
 

@@ -3468,22 +3468,27 @@ version and takes its place only when it is complete.
   (`scenario_diffs`, `scenario_code`, `failed`, the counts) stay as they are. A card whose first pass could not run
   has no report and no test rows, only why.
 - **A pass writes beside what is shown.** Its report goes to the card's pending folder, and so do its screenshots and
-  recordings (`test_media`: `.pending/test-shots`, `.pending/test-videos`). When the report is accepted
-  (`accept_pending`), its results are merged into the card's record ("The story of the change" above), the pictures of
-  the results that join it move into place first, each over the one of the same name, then the report and the record,
-  each in one move (`land_test_media`, "One pass's media" below). Only a pass with a result for every scenario of the
-  record then removes the pictures it did not take. A pass that fails or stops leaves every earlier result with its
-  pictures; what it took waits in the pending folder for the pass that continues it.
+  recordings (`test_media`: `.pending/test-shots`, `.pending/test-videos`), and the commands and requests it keeps
+  with `flow rec` and `flow http` (`.pending/test-casts`, `.pending/test-http`; `pass_folder`, for a test, hand-off or
+  verify pass, which sets `FLOW_PASS_PENDING`). When the report is accepted (`accept_pending`), its results are merged
+  into the card's record ("The story of the change" above), the pictures of the results that join it move into place
+  first, each over the one of the same name, then the report and the record, each in one move (`land_test_media`,
+  "One pass's media" below). Only a pass with a result for every scenario of the record then removes the pictures it
+  did not take; commands and requests stay, since the Before pass keeps its base branch recordings beside them. A
+  pass that fails or stops leaves every earlier result with its pictures, recordings and requests; what it took waits
+  in the pending folder for the pass that continues it. Outside a pass (`flow rec` in a terminal, and the Before pass)
+  they go straight into the card's folder.
 - **One pass's media (0.5.9).** Everything the card shows of a test is of the pass whose result it shows, never a mix
-  of two. A screenshot is a result's by its path (the result lists it). A video (`test-videos/<ID>.mp4`, or `.webm` as
+  of two. A screenshot, a command's recording (with the base branch's beside it) and a request are a result's by
+  their paths (the result lists them, `result_files`). A video (`test-videos/<ID>.mp4`, or `.webm` as
   recorded), its poster (`<ID>.jpg`) and its replay steps (`test-replays/<ID>.json`) are the test's by its id, so a
   result that lands takes with it every one of them an earlier pass left (`recorded_by_id`), whether or not its own
   pass recorded one. A pass that keeps no recordings (in the terminal, the hand-off of a step, finish's verify pass)
   or recorded no video of a test leaves no older video or steps beside its result, and the test says plainly that
   Flow didn't keep its steps (`cant_replay.not_kept`, section 41) with Test again, which records it. What a pass took
-  of a test whose result it doesn't give (a video under its id, a screenshot by a name that result shows) is dropped,
+  of a test whose result it doesn't give (a video under its id, a file by a name that result shows) is dropped,
   never landed over the kept result's. Tests: tests/unit_test.py `land_media_test`, tests/run.py `results_kept_test`,
-  tests/play_test.py `view_test`.
+  `rec_test`, `http_cmd_test`, tests/play_test.py `view_test`.
 - **One result per scenario, as old as its own pass.** A scenario's result is replaced only by a pass that has a
   result for it. `seen_on` is the one place that says how a result stands: `fresh`, and `commit`, the commit it was
   seen on, once the code is no longer that. The status's test rows, the record's evidence and the Behaviour page's

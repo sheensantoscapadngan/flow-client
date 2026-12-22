@@ -1024,10 +1024,13 @@ class Task:
             env["FLOW_API_URL"] = self.slot["api"]
         if getattr(self, "http_session", None):
             # A test or verify pass's own cookies and saved values for `flow http` (lib/flowhttp.py sessions): none
-            # carry over from the Before pass's old app, or from an earlier pass.
+            # carry over from the Before pass's old app, or from an earlier pass. What it keeps with `flow rec` and
+            # `flow http` joins the card with the results that name it (pass_folder).
             env["FLOW_HTTP_SESSION"] = self.http_session
+            env["FLOW_PASS_PENDING"] = "1"
         else:
             env.pop("FLOW_HTTP_SESSION", None)
+            env.pop("FLOW_PASS_PENDING", None)
         env.pop("FLOW_BEFORE_PASS", None)
         if self.slot and self.slot.get("number"):
             # The guard hook limits docker commands to this slot's containers and the profile's helper services.
@@ -1513,21 +1516,34 @@ def validate_test_report(path, plan_ids):
 
 # The folders a test pass's screenshots and recordings are shown from, by the paths its report lists.
 TEST_MEDIA = ("test-shots", "test-videos")
+# Where `flow rec` and `flow http` keep a pass's commands and requests (lib/flowcast.py CASTS, lib/flowhttp.py FOLDER),
+# shown by the paths its exchanges name. The Before pass keeps its base branch recordings in test-casts/ too.
+TEST_EXCHANGES = ("test-casts", "test-http")
 
 
 def test_media(t, anew=False):
-    """Where a test pass writes its screenshots and recordings: beside the ones the card shows, never over them
-    (design.md section 19, "Nothing shown is lost"). They take their place only once the pass's report is accepted
-    (accept_pending), so a pass that is skipped, fails or stops leaves every earlier result with its pictures. `anew`
-    empties them first, for a pass that does not continue one stopped partway. Returns (screenshots, videos)."""
-    out = []
-    for name in TEST_MEDIA:
+    """Where a test pass writes its screenshots and recordings, and `flow rec` and `flow http` keep its commands and
+    requests (pass_folder): beside the ones the card shows, never over them (design.md section 19, "Nothing shown is
+    lost"). They take their place only once the pass's report is accepted (accept_pending), so a pass that is skipped,
+    fails or stops leaves every earlier result with its pictures. `anew` empties them first, for a pass that does not
+    continue one stopped partway. Returns (screenshots, videos)."""
+    for name in TEST_MEDIA + TEST_EXCHANGES:
         folder = t.pending / name
         if anew and folder.exists():
             shutil.rmtree(str(folder))
         folder.mkdir(parents=True, exist_ok=True)
-        out.append(folder)
-    return tuple(out)
+    return tuple(t.pending / name for name in TEST_MEDIA)
+
+
+def result_files(sc):
+    """The files a scenario's result shows, relative to the card folder: its screenshots, and the recordings and
+    requests its exchanges name, each command's with the base branch's beside it (lib/flowcast.py base_of)."""
+    out = [p for k in ("screenshots", "before_screenshots") if isinstance(sc.get(k), list) for p in sc[k]]
+    for ex in sc.get("exchanges") if isinstance(sc.get("exchanges"), list) else []:
+        if isinstance(ex, dict):
+            out += [ex.get("cast"), cast_lib().base_of(ex["cast"]) if isinstance(ex.get("cast"), str) else None,
+                    ex.get("http")]
+    return {p for p in out if isinstance(p, str)}
 
 
 def recorded_by_id(t, sid):
@@ -1542,30 +1558,30 @@ def recorded_by_id(t, sid):
 
 
 def land_test_media(t, record, ids):
-    """Moves what a pass wrote beside the card's screenshots and recordings (test_media) into place for the scenarios
-    whose results join the card's record (`ids`, merged into `record`), each file over the one of the same name, so
-    all the card shows of a scenario is of the pass whose result it shows, never a mix of two (design.md section 19,
-    "One pass's media"). For each of them, every recording an earlier pass left under its id goes (recorded_by_id),
-    whether or not this pass recorded one: a pass that keeps no recordings (in the terminal, verify mode) or recorded
-    no video of it leaves no older one beside its result. What it made for a result the card keeps from an earlier
-    pass is dropped, never landed over it: a video of another scenario, and a screenshot by a name such a result
-    shows. A pass with a result for every scenario of the record then removes every file it did not take. Returns, per
+    """Moves what a pass wrote beside the card's screenshots, recordings, commands and requests (test_media) into place
+    for the scenarios whose results join the card's record (`ids`, merged into `record`), each file over the one of
+    the same name, so all the card shows of a scenario is of the pass whose result it shows, never a mix of two
+    (design.md section 19, "One pass's media"). For each of them, every recording an earlier pass left under its id
+    goes (recorded_by_id), whether or not this pass recorded one: a pass that keeps no recordings (in the terminal,
+    verify mode) or recorded no video of it leaves no older one beside its result. What it made for a result the card
+    keeps from an earlier pass is dropped, never landed over it: a video of another scenario, and a file by a name such
+    a result shows (result_files). A pass with a result for every scenario of the record then removes every screenshot
+    and video it did not take; commands and requests stay, since the Before pass keeps its own there. Returns, per
     folder, the names now in place from this pass."""
     ids = {str(i) for i in ids}
     shows = {True: set(), False: set()}
     for sc in record.get("scenarios") or []:
-        shows[str(sc.get("id")) in ids].update(p for k in ("screenshots", "before_screenshots")
-                                               if isinstance(sc.get(k), list) for p in sc[k] if isinstance(p, str))
+        shows[str(sc.get("id")) in ids].update(result_files(sc))
 
     def lands(name, rel):
-        # A video is its scenario's by its id; a screenshot is the pass's unless a result it doesn't replace shows it.
+        # A video is its scenario's by its id; any other file is the pass's unless a result it doesn't replace shows it.
         if name == "test-videos" and len(rel.parts) == 1:
             return rel.stem in ids
         path = "%s/%s" % (name, rel.as_posix())
         return path in shows[True] or path not in shows[False]
 
     landed = {}
-    for name in TEST_MEDIA:
+    for name in TEST_MEDIA + TEST_EXCHANGES:
         src, dst = t.pending / name, t.p(name)
         landed[name] = set()
         for f in sorted(src.rglob("*")) if src.is_dir() else []:
@@ -1584,9 +1600,9 @@ def land_test_media(t, record, ids):
             if f.is_file() and f.name not in landed.get(f.parent.name, ()):
                 f.unlink()
     if all(str(sc.get("id")) in ids for sc in record.get("scenarios") or []):
-        for name, took in landed.items():
+        for name in TEST_MEDIA:
             for f in sorted(t.p(name).rglob("*")) if t.p(name).is_dir() else []:
-                if f.is_file() and str(f.relative_to(t.p(name))) not in took:
+                if f.is_file() and str(f.relative_to(t.p(name))) not in landed[name]:
                     f.unlink()
     return landed
 
@@ -33714,9 +33730,9 @@ REC_USAGE = """Usage: flow rec [--base] [--as NAME] [--max-seconds N] -- COMMAND
        flow rec --base-dir
 
 Runs COMMAND in a terminal of its own, in this folder, shows its output as it comes, and keeps a recording of it in
-the card's folder (test-casts/NAME.cast) for the card's evidence. Credentials in the output are hidden in the
-recording. Output past 256 KB, or a run past 10 minutes, is cut, and the recording says so. It ends with COMMAND's
-exit code.
+the card's folder (test-casts/NAME.cast) for the card's evidence; in a test pass, it takes its place there with the
+result that names it. Credentials in the output are hidden in the recording. Output past 256 KB, or a run past 10
+minutes, is cut, and the recording says so. It ends with COMMAND's exit code.
 
   --as NAME          the recording's name, such as T3-export (default: rec-1, rec-2, ...); the same name again
                      replaces it
@@ -33747,6 +33763,17 @@ def rec_card():
     if not t.state:
         raise FlowError("this worktree has no card, and flow rec keeps its recordings in a card's folder")
     return t, top
+
+
+def pass_folder(t):
+    """Where `flow rec` and `flow http` keep what they make, as test-casts/ and test-http/ beneath it: in a pass whose
+    results join the card with its report (FLOW_PASS_PENDING: a test, hand-off or verify pass), beside what the card
+    shows (test_media), so it takes its place only with a result that names it (land_test_media) and a pass that stops,
+    or keeps another pass's result, leaves the card's own as they were; else the card folder. The Before pass keeps
+    its own in the card folder, apart from the test pass's (before-http/, NAME.base.cast)."""
+    if os.environ.get("FLOW_PASS_PENDING") and not os.environ.get("FLOW_BEFORE_PASS"):
+        return t.pending
+    return t.dir
 
 
 def rec_base(t, top):
@@ -33813,8 +33840,9 @@ def cmd_rec(argv):
         if base_dir:
             print(run_in)
             return 0
-    name = name or fc.next_name(t.dir)
-    out = t.p(fc.CASTS) / (name + (fc.BASE_SUFFIX if base else fc.SUFFIX))
+    root = pass_folder(t)
+    name = name or fc.next_name(t.dir, root)
+    out = root / fc.CASTS / (name + (fc.BASE_SUFFIX if base else fc.SUFFIX))
     try:
         r = fc.record(command, str(run_in), out, max_seconds=max_s or fc.MAX_SECONDS, base=commit if base else None)
     except fc.CastError as e:
@@ -33832,7 +33860,8 @@ HTTP_USAGE = """Usage: flow http [--as NAME] [-H "NAME: VALUE" ...] [--data TEXT
 
 Makes the request itself, prints the answer, and keeps exactly what went and came back in the card's folder
 (test-http/NAME.http; before-http/NAME.http in the Before pass) for the card's evidence, credentials hidden. A test's
-exchange that names the file shows it. Each pass Flow runs has its own cookies and saved values.
+exchange that names the file shows it; in a test pass, the file takes its place with that result. Each pass Flow runs
+has its own cookies and saved values.
 
   METHOD URL         GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS, and the address: a full http(s) address, or a
                      path on the app's API address while Flow runs the app (/api/v1/orders/42)
@@ -33965,8 +33994,9 @@ def cmd_http(argv):
         if secret:
             secrets.append(value if isinstance(value, str) else json.dumps(value))
     kept = fh.hidden(got, secrets)
-    name = name or fh.next_name(t.dir, folder)
-    out = t.p(folder) / (name + fh.SUFFIX)
+    root = pass_folder(t)
+    name = name or fh.next_name(folder, t.dir, root)
+    out = root / folder / (name + fh.SUFFIX)
     fh.save(out, kept)
     _, response = fh.shown(kept)
     print(response)

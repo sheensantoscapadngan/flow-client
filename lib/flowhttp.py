@@ -386,10 +386,11 @@ def exchange(task_dir, rel):
     return out
 
 
-def next_name(task_dir, folder=FOLDER):
-    """req-1, req-2, ...: the first name no saved exchange in the card's `folder` has."""
-    folder = Path(task_dir) / folder
+def next_name(folder, *roots):
+    """req-1, req-2, ...: the first name no saved exchange in `folder` under any of `roots` has (the card folder, and
+    the folder a running pass keeps its own in until they join the card)."""
+    folders = [Path(r) / folder for r in roots]
     n = 1
-    while (folder / ("req-%d%s" % (n, SUFFIX))).exists():
+    while any((f / ("req-%d%s" % (n, SUFFIX))).exists() for f in folders):
         n += 1
     return "req-%d" % n
