@@ -10,7 +10,7 @@ import { displayText, nameOf } from './display'
 import { openOf, tabCount } from './open'
 import type { Page } from './page'
 import { fillBlobLinks, LIKELIHOOD_LABEL, type ReviewView } from './review'
-import type { CarriedDecision, DiscussPoint, Finding, FindingScenario, OwnFinding, RoundFinding, TaskStatus } from './types'
+import type { CarriedDecision, DiscussPoint, Finding, FindingScenario, OwnFinding, Restated, RoundFinding, TaskStatus } from './types'
 
 export type RowState = 'open' | 'comment' | 'drop'
 
@@ -39,6 +39,9 @@ export interface FindingRow {
   points: ChangeChoice[]
   /** The walkthrough's own risk or point, on a row of its own. */
   choice: ChangeChoice | null
+  /** What else the row covers, beyond `points`: the faults the walkthrough states that are the same problem, and on a
+   * choice's own row the points under it. Its one answer settles them all. */
+  covers?: Restated[]
   /** The person's own point (a finding of their own). */
   point: DiscussPoint | null
   state: RowState
@@ -209,6 +212,8 @@ export interface FindingsInput {
   /** Where the engine placed each choice that restates a finding or a risk (the record's `choices`, bin/flow
    * fold_choices); absent from an older engine, when the app matches them itself (matchChoice). */
   under?: Map<string, ChoiceUnder>
+  /** What else each choice covers (the engine's too: ChoiceMatches `covers`). */
+  covers?: Map<string, Restated[]>
   /** The Behaviour page (shared/page.ts): the findings its Doesn't work rows decide (`claimed`) are left out of the
    * lists here, and counted with what is left, row by row. */
   page?: Pick<Page, 'broken' | 'claimed'> | null
@@ -216,7 +221,7 @@ export interface FindingsInput {
 
 const isOwn = (p: DiscussPoint) => !p.finding && !p.round && (p.decision === 'comment' || p.decision === 'ask')
 
-export function findingsModel({ v, points = [], choices = [], answered = () => null, under: placed, page }: FindingsInput): FindingsModel {
+export function findingsModel({ v, points = [], choices = [], answered = () => null, under: placed, covers, page }: FindingsInput): FindingsModel {
   const keys = (['judgment', 'defect', 'cleanup', 'unsure'] as const).flatMap((g) => v.groups[g])
   const found = keys.map((k) => v.findings.get(k)).filter((f): f is Finding => Boolean(f))
   // A comment's text: the draft once written (posted or not), else the point you raise.
@@ -247,6 +252,7 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
   const foundRow = (f: Finding, state: RowState, note: string | null | undefined, round: number, draftId: string, said?: string | null,
     decidedIn?: 'thread'): FindingRow => {
     const ps = under.get(f.key) ?? []
+    const faults = (f.choices ?? []).filter((c) => c.kind === 'fault')
     return {
       key: f.key, source: 'found', title: f.title, what: f.failure_scenario || f.consequence || f.problem || null,
       who: f.who || f.trigger || f.likelihood_why || null, severity: f.severity ?? null, likelihood: f.likelihood ?? null,
@@ -254,6 +260,7 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
       finding: f, scenarios: f.scenarios ?? [], points: ps, choice: null, point: null, state,
       comment: state === 'comment' ? comment(draftId, note, f.title) : null,
       suggested: suggestComment(f, ps, f.title), round, draftId, said: said?.trim() || null, carried: null,
+      ...(faults.length ? { covers: faults } : {}),
       ...(state !== 'open' && decidedIn === 'thread' ? { inConversation: true } : {})
     }
   }
@@ -298,7 +305,7 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
       unsure: false, clear: false, finding: null, scenarios: [], points: [], choice: c, point: p, state,
       comment: state === 'comment' ? comment(p?.id ?? c.id, p?.note, c.title) : null,
       suggested: suggestComment(null, [c], [c.title, c.detail].filter(Boolean).join('. ')), round: 1, draftId: p?.id ?? null,
-      said: null, carried: null
+      said: null, carried: null, ...(covers?.get(c.id)?.length ? { covers: covers.get(c.id) } : {})
     })
   }
   const mine: FindingRow[] = ownPoints.filter((p) => !alone.some((c) => aboutChoice(p, c))).map((p) => ({

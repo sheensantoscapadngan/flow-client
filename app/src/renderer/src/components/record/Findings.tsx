@@ -17,6 +17,7 @@ import { ChevronRight, MessageSquarePlus, Plus, X } from 'lucide-react'
 import { Markdown } from '../Markdown'
 import { MediaViewer, OpenableImage } from '../Media'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { restatedBy } from '../../../../shared/also'
 import { behaviourModel, changeChoices, type ChangeChoice, type ChoiceMatches } from '../../../../shared/behaviour'
 import { displayText, displayTitle } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
@@ -71,7 +72,7 @@ export function useFindings(task: string, s: TaskStatus | null | undefined, v: R
   // The findings the Behaviour page decides on its broken rows: left out here, read by that row's pane, and counted
   // with what is left, row by row.
   const page = useMemo(() => pageOf(s), [s])
-  return useMemo(() => (v ? findingsModel({ v, points, choices, answered: (c) => answerOf(matches, c), under: matches?.under, page }) : null), [v, points, choices, matches, page])
+  return useMemo(() => (v ? findingsModel({ v, points, choices, answered: (c) => answerOf(matches, c), under: matches?.under, covers: matches?.covers, page }) : null), [v, points, choices, matches, page])
 }
 
 /** The first row still to decide: where Go through findings goes. */
@@ -303,7 +304,7 @@ function useFindingDecide(task: string, v: ReviewView, notes: boolean, onChanged
     } else if (r.source === 'point' && r.choice && choice !== 'undecided') {
       const c = r.choice
       const chosen = choice === 'comment' ? 'Comment on it' : 'Drop it'
-      const req = decisionRequest({ task, question: c.question, chosen, why: said, options: c.options, conversation: 'discuss', kind: 'process', subject: c.subject })
+      const req = decisionRequest({ task, question: c.question, chosen, why: said, options: c.options, conversation: 'discuss', kind: 'process', subject: c.subject, covers: r.covers })
       // A comment on the walkthrough's point: noted at the line it is about, with what the person said it should say
       // (Flow drafts it with the others), and the answer recorded. The row shows it answered from the click (its
       // request's `decision`, rowState).
@@ -674,6 +675,7 @@ function RowDetail({ task, r }: { task: string; r: FindingRow }) {
   const steps = stepsToReach(f)
   const raw = Boolean(f?.confirmation_evidence || steps || r.scenarios.some((x) => x.did) || r.point?.page)
   const parts = Boolean(r.who || r.scenarios.length || reasons.length || f?.fix)
+  const restated = restatedBy({ choices: r.covers })
   return (
     <div className="flex min-w-0 flex-col gap-3.5 px-4 pb-4 pl-10 text-[13px]" data-testid="finding-detail">
       {f?.explained && <p className="m-0 text-[12px] text-muted" data-testid="finding-explained">{EXPLAINED_LINE}</p>}
@@ -684,6 +686,8 @@ function RowDetail({ task, r }: { task: string; r: FindingRow }) {
           {whatShown && displayText(r.what ?? '')}
         </p>
       )}
+      {/* The same problem in other words, folded here: this row's answer settles it too. */}
+      {restated && <p className="m-0 text-[12px] text-muted [overflow-wrap:anywhere]" data-testid="finding-restated">{displayText(restated)}</p>}
       {parts && (
         <dl className="m-0 grid min-w-0 grid-cols-[96px_minmax(0,1fr)] gap-x-5 gap-y-3.5 border-t border-border pt-3.5 max-[640px]:grid-cols-1 max-[640px]:gap-y-1">
           {r.who && <Line label="Who it hits" testid="finding-who">{displayText(r.who)}</Line>}

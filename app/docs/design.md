@@ -2398,7 +2398,9 @@ screen. Where it conflicts with an earlier section, it wins.
        - **A conflict**, shown only here (its Settle it / Keep both in place), never also under Worth a second look.
        - **A fault no test showed** (open item `fault:<id>`, record/FaultRow.tsx): its plain title, what goes wrong,
          that it was read in the code and no test has shown it yet, and its places in the code behind its `</>`
-         control (each opens beside the view).
+         control (each opens beside the view). When the walkthrough says the same problem again (another fault, a
+         risk, a point), there is one row, which says so: "The walkthrough also raises this as a fault: …"
+         (`restatedBy`), and its one answer settles them all.
          **Raise it / Drop it** on a build, **Comment on it / Drop it** on a review, recorded as a decision
          (`record.decision`, question "Fault: <title>", subject `fault:<id>`): Raise it makes a pending fix, Comment
          on it a draft comment. At the click the row folds where it is to one line saying the answer (**Raised**,
@@ -2537,7 +2539,10 @@ screen. Where it conflicts with an earlier section, it wins.
   - **A newer decision settles a conflict it answers.** Newest wins beyond one subject: a decision takes the place of
     an earlier one of the card when the person records it on the same question in the same words (a risk answered
     again; tier b of "Answered once", below), or when its own conflict check (the same cheap pass, given the card's standing conflicts as
-    `card_conflicts`) says it answers that one again (`replaces`). The earlier one is superseded, so the conflict it
+    `card_conflicts`) says it answers that one again (`replaces`). An answer to one item (a risk, a point, a fault, a
+    plan question, a finding) never takes the place of the answer to another, whatever its check says: both stay
+    answered (lib/flowrecord.py `same_item`, applied where the record is read, so a card where two answers had
+    replaced each other reads as answered). The earlier one is superseded, so the conflict it
     stood in no longer stands: the stop and the amber line go. The newer decision says so in one quiet line, "Settles
     a conflict: it replaces ‘Yes, an error’, which went against ‘Kept an empty export as a file’.", and what it
     replaced folds under it as any earlier answer does (lib/flowrecord.py `answered_again`, `settled_conflicts`;
@@ -3228,6 +3233,12 @@ of item, with one model, one similarity and one set of thresholds; the app rende
   the choice is not asked or counted on its own, the finding's row says "The walkthrough also raises this as a risk:
   …" (`restatedBy`), and the risk's card "Also a point worth raising: …". The app places by itself only for an engine
   that sends no `choices`. `docs/ux/choices-under-*.png`.
+- **Faults no test showed are deduplicated the same way** (lib/flowattention.py `fold_problems`, bin/flow
+  `fold_choices`; docs/shapes-decisions.md "One problem, one row"). A fault that states a finding's problem goes under
+  the finding; two faults, or a fault and a risk or point, that are one problem are one row, on the word of the
+  same-decisions pass, of an answer's own check when both were answered alike, or of the registry's `problem` kind. An
+  answer keeps what its row said it covers (`covers`), so each of those items stays answered even when the walkthrough
+  is written again without the repeat, and makes one fix or one comment. Two answered differently are never folded.
 - **Points worth raising keep their key** (`raise:RP1`). The walkthrough's Worth raising part writes its points with
   ids in a `points` block and keeps an id for the same point on a later pass; the engine stamps each point's `since`
   as for risks (bin/flow `raise_since`), and an answer is recorded under the key (`subject`), so a reworded or

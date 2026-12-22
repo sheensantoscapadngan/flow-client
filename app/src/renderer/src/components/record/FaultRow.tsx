@@ -7,6 +7,7 @@
 // the shared click mechanism lays the answer over the card's status (renderer/src/intent.ts), so the tab's count drops
 // in the same frame and Flow records it in the background. A failure opens the row again, saying why, with Try again.
 import { FAULT_ANSWERED, FAULT_ANSWERS, faultRequest, withFaultAnswered, type FaultItem } from '../../../../shared/attention'
+import { restatedBy } from '../../../../shared/also'
 import { parseRef } from '../../../../shared/codeproof'
 import type { CodeRef } from '../../../../shared/behaviour'
 import { displayText } from '../../../../shared/display'
@@ -40,7 +41,7 @@ export function FaultRow({ task, f, chosen = null, answer: decision = null, open
   const target = f.key
   const failed = intents.forTarget(target).find((i) => i.phase === 'failed') ?? null
   const answer = (to: string) => intents.run('record.decision', faultRequest(task, f, to), {
-    target, line: true, status: (s) => withFaultAnswered(s, f.key, to, f.title)
+    target, line: true, status: (s) => withFaultAnswered(s, f.key, to, f.title, undefined, f.choices)
   })
   // Where it is in the code, behind the row's `</>` control (CodePlaces.tsx), each opening beside the view.
   const places = useCodePlaces([{
@@ -50,6 +51,7 @@ export function FaultRow({ task, f, chosen = null, answer: decision = null, open
     })
   }], 'pl-4')
   const [act, drop] = FAULT_ANSWERS[f.ask]
+  const restated = restatedBy(f)
   if (chosen && !open) return (
     <div className="flex min-w-0 items-center gap-2.5 rounded-[10px] border border-border bg-surface px-4 py-2.5 outline-none" data-testid="fault-row"
       data-entity={f.key} data-answered={chosen} data-decision={decision ?? undefined} data-intent-region="">
@@ -72,6 +74,8 @@ export function FaultRow({ task, f, chosen = null, answer: decision = null, open
           <div className="mt-0.5 text-muted [overflow-wrap:anywhere]" data-testid="fault-detail">
             {f.detail ? `${displayText(f.detail)} ` : ''}Read in the code; no test has shown it yet.
           </div>
+          {/* The same problem in other words, folded here: this row's answer settles it too. */}
+          {restated && <p className="m-0 mt-1 text-[12px] text-muted [overflow-wrap:anywhere]" data-testid="fault-restated">{displayText(restated)}</p>}
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2 pl-4">

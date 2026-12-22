@@ -82,10 +82,14 @@ test.beforeAll(async () => {
         const items = (shop.open.items as { key: string; needs: boolean; tab: string; kind: string }[]).filter((i) => !answered.has(i.key))
         const kinds: Record<string, { needs: number; look: number }> = {}
         for (const i of items) (kinds[i.kind] ??= { needs: 0, look: 0 }).needs++
-        const att = shop.record.attention as { look: { id: string }[]; rest: { ids: string[] } }
+        const att = shop.record.attention as { look: { id: string }[]; rest: { ids: string[] }; off_page: { key: string }[] }
+        // The walkthrough says the fault again in other words: the engine folded that one under it.
+        const twin = { id: 'fault:R14', kind: 'fault', title: 'Older keeps the search that was typed before' }
+        const offPage = [...att.off_page.map((o) => (o.key === 'fault:DC2' ? { ...o, choices: [twin] } : o)),
+          { key: twin.id, item: 'R14', title: twin.title, detail: null, refs: [], fault_of: 'fault:DC2' }]
         return { ...s, open: { items, counts: { tabs: { decisions: items.length }, needs: items.length, look: 0, kinds, blocks: {} }, choices_listed: true },
           record: { ...shop.record, decisions: [...(shop.record.decisions as { id: string }[]).map((d) => (kept.has(d.id) ? { ...d, accepted: { at: null, key: null } } : d)), ...mine],
-            attention: { ...att, look: att.look.filter((x) => !kept.has(x.id)), rest: { ...att.rest, ids: [...att.rest.ids, ...[...kept]] } } } }
+            attention: { ...att, off_page: offPage, look: att.look.filter((x) => !kept.has(x.id)), rest: { ...att.rest, ids: [...att.rest.ids, ...[...kept]] } } } }
       }
       if (n !== 'members-csv') return s
       const rec = s.record as { decisions: Record<string, unknown>[]; page: { working: Record<string, unknown>[]; broken: Record<string, unknown>[] } }
@@ -369,8 +373,12 @@ test('on a review, a fault is commented on or dropped, and a comment drafted on 
   await expect(f.getByTestId('fault-act')).toHaveText('Comment on it')
   await expect(f.getByTestId('fault-drop')).toHaveText('Drop it')
   await expect(needs().getByRole('heading').first()).toHaveText('Needs your answer')
+  // The same problem said twice is one row, which says so, and one answer settles both.
+  await expect(f.getByTestId('fault-restated')).toHaveText('The walkthrough also raises this as a fault: Older keeps the search that was typed before.')
+  await expect(fault('fault:R14')).toHaveCount(0)
   await f.getByTestId('fault-drop').click()
   await expect(f.getByTestId('fault-answered')).toHaveText('Dropped')
+  await expect(fault('fault:R14')).toHaveCount(0)
   await expect(f.getByTestId('fault-drop')).toHaveCount(0)
   // Nothing else here needs an answer: it is under a heading that says it was answered, still first, and no heading
   // says anything needs one.
@@ -380,6 +388,8 @@ test('on a review, a fault is commented on or dropped, and a comment drafted on 
   await expectShownOnce(page)
   await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __recorded: Record<string, unknown>[] }).__recorded.map((d) => d.subject)))
     .toContain('fault:DC2')
+  expect(await app.evaluate(() => (globalThis as unknown as { __recorded: Record<string, unknown>[] }).__recorded.find((d) => d.subject === 'fault:DC2')?.covers))
+    .toEqual([{ id: 'fault:R14', kind: 'fault', title: 'Older keeps the search that was typed before' }])
   await page.getByTestId('tab-read').click()
   await page.getByTestId('tab-decisions').click()
   await expect(answeredFaults().locator('[data-testid=fault-row][data-entity="fault:DC2"]').getByTestId('fault-answered')).toHaveText('Dropped')

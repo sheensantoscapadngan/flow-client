@@ -447,27 +447,57 @@ register("choice", text=lambda x: [x.get("title") or "", "%s %s" % (x.get("title
          key=lambda x: None, anchor=choice_anchor)
 
 
+def problem_anchor(e, x, ctx):
+    """A fault the walkthrough states beside another one, a risk or a point: near when any code the two name is within
+    CHOICE_LINES lines in one file, else only the kind is in common, so only the same words are the same problem."""
+    near = [w for a in e.get("refs") or [] for b in x.get("refs") or []
+            for w in [choice_anchor({"ref": a}, {"ref": b}, ctx)] if w[0] == "near"]
+    return min(near, key=lambda w: w[1]) if near else ("kind", 0)
+
+
+# Two problems the person is asked about on their own, at least one a fault (lib/flowattention.py fold_problems). Two
+# faults of one screen read much alike and are still two ("archived orders", "cancelled orders"), so words fold them only
+# at one place, or when they are the same, and never when a number or a negation differs; the same-decisions pass tells
+# the rest.
+register("problem", text=KINDS["choice"].text, key=lambda x: None, anchor=problem_anchor,
+         rests_on=lambda e, x, ctx: not says_other(e.get("title"), x.get("title")))
+
+
 CHOICE_ANSWER = re.compile(r"^(Risk|Raise): ")
 
 
 def choice_answers(decisions):
-    """The record's current answers to the walkthrough's choices ("Risk: …", "Raise: …"), oldest first; one answered
-    again counts once, the newer answer standing. `then` is what the choice said beyond its title when it was answered
-    (a risk's detail, kept as the decision's quote), when known."""
-    replaced = {d.get("supersedes") for d in decisions if d.get("supersedes")}
+    """The record's answers to the walkthrough's choices ("Risk: …", "Raise: …"), oldest first; one answered again
+    counts once, the newer answer standing. An answer another item's row gave for a choice it also covers (`covers`,
+    lib/flowattention.py fold_problems) is one of them. Only a newer answer to the choice takes its answer away: one
+    that a decision on no choice replaced, or that lost a conflict (`lost_to`), still answers it (`replaced`), so it is
+    not asked again. `then` is what the choice said beyond its title when it was answered (a risk's detail, kept as the
+    decision's quote), when known."""
+    by_id = {d.get("id"): d for d in decisions}
+    newer = {d["supersedes"]: d for d in decisions if d.get("supersedes")}
     out = []
     for d in decisions:
+        if d.get("chosen") is None:
+            continue
         q = str(d.get("question") or d.get("title") or "")
         m = CHOICE_ANSWER.match(q)
-        if not m or d.get("chosen") is None or d.get("superseded_by") or d.get("id") in replaced:
-            continue
         subject = d.get("subject") if d.get("subject") not in (None, "", d.get("id")) else None
         quote = (d.get("from") or {}).get("quote") if isinstance(d.get("from"), dict) else None
-        a = {"id": d.get("id"), "kind": m.group(1).lower(), "title": q[m.end():], "chosen": d.get("chosen"),
-             "subject": subject, "at": d.get("at"), "then": quote if isinstance(quote, str) and quote else None}
-        out = [x for x in out if not (x["kind"] == a["kind"] and ((a["subject"] and x["subject"] == a["subject"])
-                                                                   or same_words(x["title"]) == same_words(a["title"])))]
-        out.append(a)
+        given = [(m.group(1).lower(), q[m.end():], subject, quote)] if m else []
+        given += [(str(c.get("id")).split(":")[0], str(c.get("title") or ""), c["id"], None)
+                  for c in d.get("covers") or [] if str(c.get("id") or "").startswith(("risk:", "raise:"))]
+        by = by_id.get(d.get("superseded_by")) or newer.get(d.get("id"))
+        if (by is None and d.get("superseded_by")) or (
+                by is not None and not d.get("lost_to") and CHOICE_ANSWER.match(str(by.get("question") or ""))):
+            continue
+        for kind, title, key, then in given:
+            a = {"id": d.get("id"), "kind": kind, "title": title, "chosen": d.get("chosen"), "subject": key,
+                 "at": d.get("at"), "then": then if isinstance(then, str) and then else None}
+            if by is not None:
+                a["replaced"] = True
+            out = [x for x in out if not (x["kind"] == kind and ((key and x["subject"] == key)
+                                                                 or same_words(x["title"]) == same_words(title)))]
+            out.append(a)
     return out
 
 
@@ -539,7 +569,7 @@ def choice_standing(cards, decisions, meaning=None):
     for c in cards:
         if c["id"] not in out:
             out[c["id"]] = {"isNew": True} if fresh(c) else {}
-    return {"cards": out, "orphans": [a for a in answers if a["id"] not in used]}
+    return {"cards": out, "orphans": [a for a in answers if a["id"] not in used and not a.get("replaced")]}
 
 
 def meaning_asks(standing):

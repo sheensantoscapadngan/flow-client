@@ -178,7 +178,7 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   const inPlace = extra?.inPlace
   const { v, changes } = useMemo(() => {
     const mine = kind === 'build' ? all.rest.filter((e) => changeStatus(e.d, s)) : []
-    return { v: recordApart(all, record, { changes: mine.map((e) => e.d.id), faults: answered.map((f) => f.answer), choices: inPlace ?? [],
+    return { v: recordApart(all, record, { changes: mine.map((e) => e.d.id), faults: answered.flatMap((f) => [f.answer, ...(f.also ?? [])]), choices: inPlace ?? [],
       questions: planned.map((a) => a.decision) }), changes: mine }
   }, [all, s, kind, answered, record, inPlace, planned])
   const root = useFocus(task)

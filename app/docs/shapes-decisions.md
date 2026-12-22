@@ -65,7 +65,8 @@ record.attention = {v: 1,
   notes: [decision ids],
   faults: [{id, fault_of: finding key | broken row key | "raise:RP1" | null}],
   off_page: [{key: "fault:<item id>", item, title, detail: text | null, refs: ["path:line"],
-              fault_of: finding key | "raise:RP1" | null}],
+              fault_of: finding key | "raise:RP1" | "risk:RK1" | "fault:<item id>" | null,
+              choices?: [{id, kind: "risk" | "raise" | "fault", title}]}],   // what is folded under it
   from: {verdicts: hash | null, pairs: hash | null}}
 
 look: {id: decision id,
@@ -119,12 +120,15 @@ counts as fine.
 
 A walkthrough item marked `fault` that no failure showed (`flowpage` leaves it off the page) is in `off_page`
 (`{key: "fault:<item id>", item, title, detail, refs, fault_of}`), with the finding, Doesn't work row or point worth raising
-at its place (`fault_of`), else `null`. A choice is a fault (`role: fault`, listed in `faults: [{id, fault_of}]`) when
+at its place, or the risk, point or other fault that is the same problem (`fault_of`), else `null`. A choice is a
+fault (`role: fault`, listed in `faults: [{id, fault_of}]`) when
 its row says `fault`, when its code is a few lines (`flowcarry.CHOICE_LINES`) from a confirmed finding or a failure's
 cause, or when it is only about faults; its `fault_of` is the nearest of those places. "At its place" is that near
 rule, never a whole changed function, so a real choice beside a fault stays a choice. It always reaches the person:
 - `fault_of` a finding: decided with that finding;
-- `fault_of` a point worth raising: that point is asked (it needs the person, as one with a stake does);
+- `fault_of` a point worth raising or a risk: that one is asked (a point then needs the person, as one with a stake
+  does);
+- `fault_of` another fault: that fault is asked, and its row says what else it covers (`choices`);
 - `null`: the open list gets an item of its own, kind `fault`, key `fault:<item id>`, on the Decisions tab, with
   `ask: "decision"` (a build: Raise it or Drop it) or `ask: "finding"` (a review: Comment on it or Drop it), and the
   entry's `detail` and `refs`. It needs the person and holds no gate. `detail` says what goes wrong: for a choice that
@@ -135,19 +139,38 @@ rule, never a whole changed function, so a real choice beside a fault stays a ch
 The answer is recorded like a walkthrough point's: POST /api/decisions (intent `record.decision`, `flow record
 --add-decision`) with
 `{task, question: "Fault: <title>", options: ["Raise it", "Drop it"] | ["Comment on it", "Drop it"], chosen,
-subject: "fault:<item id>"}`. Then:
+subject: "fault:<item id>", covers?: [{id, title}]}`. `covers` is what the row said it also covers: the answer is an
+answer to each of those items too. Then:
 - a build's Raise it is a fix to make: a pending `change` point in the discussion's notes (`risk: "fault:<id>"`,
   `sync_risk_fixes`, as a risk's Fix it first), made with the other fixes; the answer comes back with `fix: "pending"`;
 - a review's Comment on it is a `comment` point in the discussion's notes (`fault: "fault:<id>"`, at the fault's place,
   `sync_fault_comments`), drafted and posted with the review's other comments (`flow comments`);
 - Drop it is answered and nothing more; a later answer under the same subject replaces it (and takes back a fix or
-  comment not made or posted yet).
+  comment not made or posted yet);
+- one answer that covers several items makes one fix, whose words name each, or one comment.
 
 The row leaves at once (the intent's overlay, `withFaultAnswered`): the item is gone from the open list, the count
 drops by one, and the answer is in the rest. `flow`'s answered-once check (`answered_decisions`) skips `Fault: `
 answers, as it does `Risk: ` and `Raise: `: they answer a fault, not a question a later plan asks again.
 
 A point a fault is at, and a `fault:` key with no answer under it, are in `needs`.
+
+### One problem, one row (`fold_problems`)
+
+The walkthrough can state one problem more than once: as two rules, as a rule and a limit, as a risk and a fault. Each
+is an item the person would be asked about, so `flowattention.fold_problems` folds the risks, points and faults that are
+one problem before anything counts them, by the evidence every other fold uses, strongest first:
+1. the same-decisions pass said so (`decision`), or said not (`different`, `disagree`), which has the last word. Every
+   pair with a fault in it that is still apart is asked, whatever its files;
+2. the check of an answer said it answers the other one again (`replaces`), when the person answered both alike;
+3. their words, by the registry (`flowcarry`, kind `problem`): alike enough for how close their code is, in one file;
+   in different files only the same words.
+
+Two the person answered differently (one Raise it, one Drop it) are never folded: each keeps its row and its answer,
+and neither is asked again. The lead is an answered one, else a risk, a point, a fault, in that order. A fault points at
+its lead with `fault_of`; a risk or point under an answered fault has `under: {choice: "fault:<id>"}` in
+`record.choices.cards`; the lead lists them in `choices` (an `off_page` entry's, or its card's). A fault that is a
+finding's problem goes under the finding (`fold_choices`), as a risk does, unless the person already answered it.
 
 ## `row.against` (`record.page`)
 
@@ -198,7 +221,10 @@ not judged while it is about what people see.
 
 One decision from several sources is one entry. In order:
 1. **Links.** A walkthrough row's `settles: <decision id>` (or `against: <id>`, which is a conflict), a decision's
-   `supersedes`, the conflict check's `replaces`. A person's answer to a question of the walkthrough's or a deviation's
+   `supersedes`, the conflict check's `replaces`. `replaces` never reaches across items: an answer about one risk,
+   point, fault, plan question or finding never takes away the answer about another (`flowrecord.same_item`), whatever
+   the check said. It holds for a new answer to the same item, and for a decision about no item (the person's own words,
+   a change to what's built), which can answer any of them again. A person's answer to a question of the walkthrough's or a deviation's
    in the same words, the other way, is a conflict too: Flow's row says how the code goes, so the change does not
    follow the answer.
 2. **Words.** The same question in the same words (a person's answer given again), or alike words about the same
@@ -228,7 +254,7 @@ Input, `record-checks/same-decisions-ask.json` (40 pairs a run):
  pairs: [{a: "plan:Q1", b: "rec:1"}]}
 ```
 A risk or point and a finding go in as two of Flow's decisions: the choice's title and detail, and the finding's title
-and problem as its question and answer.
+and problem as its question and answer. Two problems (a fault beside a fault, a risk or a point) go in the same way.
 Answer:
 ```
 {"pairs": [{"a": "plan:Q1", "b": "rec:1", "same": "decision" | "disagree" | "different", "why": "..."}]}

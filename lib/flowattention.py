@@ -188,13 +188,15 @@ def answered_again(decisions, by_id):
     """The person answered a question again: a recorded decision on the question an earlier one asked, in the same
     words (lib/flowcarry.py's decision kind: tier b on the question, design.md "Answered once"; a risk answered
     again), or one its conflict check found answers that one again (`replaces`, skills/check-decision). Each earlier
-    one is superseded by it, so a conflict the earlier one stood in no longer stands (settled_conflicts). Never a
-    later decision, nor one already superseded, nor, by words alone, a row of Flow's the answer goes against: that row
-    says how the code goes, and the conflict stays until the code follows the answer (fold_same)."""
+    one is superseded by it, so a conflict the earlier one stood in no longer stands (settled_conflicts). Never the
+    answer to another item the person was asked about, whatever the check says (lib/flowrecord.py same_item): each
+    answer to an item stands until that item is answered again. Never a later decision, nor one already superseded, nor,
+    by words alone, a row of Flow's the answer goes against: that row says how the code goes, and the conflict stays
+    until the code follows the answer (fold_same)."""
     asked = {}
     for d in decisions:
         q = flowcarry.same_words(d.get("question"))
-        earlier = [by_id[r] for r in d.get("replaces") or [] if r in by_id]
+        earlier = [by_id[r] for r in d.get("replaces") or [] if r in by_id and fr.same_item(d, by_id[r])]
         e = asked.get(q)
         # Every change asked with Change what's built shares one question ("What should be different?", or an older
         # Flow's "What should it do differently?"), each its own fix (bin/flow sync_change_fixes): one replaces another
@@ -204,7 +206,7 @@ def answered_again(decisions, by_id):
         shared = e is not None and fr.is_change_question(d.get("question")) \
             and flowcarry.same_words(e.get("chosen")) != flowcarry.same_words(d.get("chosen"))
         against = e is not None and e.get("source") in FLOWS and e["id"] in (d.get("conflicts") or [])
-        if d["source"] == "recorded" and e is not None and not shared and not against \
+        if d["source"] == "recorded" and e is not None and not shared and not against and fr.same_item(d, e) \
                 and (flowcarry.pair("decision", e, d) or {}).get("tier") == flowcarry.CARRIED:
             earlier.append(e)
         for e in earlier:
@@ -391,8 +393,88 @@ def choice_input(c, f):
             "b": side(f["key"], f.get("title"), f.get("problem"), code=at)}
 
 
+# What an answer to a risk, a point or a fault does: act on it (fix it, raise it, comment on it), or leave it.
+ACTS = ("Fix it first", "Raise it", "Comment on it")
+
+
+def problem_input(a, b):
+    """What the same-decisions pass reads of two problems the person is asked about, at least one a fault, as decisions
+    Flow made (choice_input): always in one order, so an answer never makes it a new pair."""
+    a, b = sorted((a, b), key=lambda x: x["id"])
+    of = lambda x: side(x["id"], x.get("title"), x.get("detail"), code=x.get("refs") or ())  # noqa: E731
+    return {"id": "%s|%s" % (a["id"], b["id"]), "a": of(a), "b": of(b)}
+
+
+def answered_as_one(decisions):
+    """The pairs of items one answer's check said another's answers again (`replaces`), as {frozenset of two keys}:
+    neither takes the other's place (lib/flowrecord.py same_item), and it is a sign that the two are one problem."""
+    by_id = {d["id"]: d for d in decisions}
+    pairs = {frozenset((fr.item_of(d), fr.item_of(by_id[r]))) for d in decisions for r in d.get("replaces") or []
+             if r in by_id and fr.item_of(d) and fr.item_of(by_id[r])}
+    return {p for p in pairs if len(p) == 2}
+
+
+def fold_problems(off_page, listed, cards, decisions, verdicts=None, asks=None):
+    """The faults the page does not show (`off_page`), with the walkthrough's risks and points the person is asked about
+    (`listed`, their standing in `cards`), each problem once: place_choices' rule, for a fault beside another item of
+    its kind. A fault that restates another, or a risk or a point, goes under it (`fault_of`), and a risk or point that
+    restates a fault already answered goes under that fault (`under: {choice: "fault:..."}`), so one answer settles
+    both. The lead says what else it covers (`choices`: [{id, kind, title}], as a finding's row does).
+
+    Two are one problem when the same-decisions pass said so (every such pair is asked of it, and its answer stands over
+    the rest); until it has answered, when they read alike at one place, or in the same words (lib/flowcarry.py
+    `problem`), or when both are answered and one answer's check said it answers the other again. Two the person
+    answered differently are never one: each keeps its row and its answer, and neither is asked again.
+
+    The lead is the item the person answered, else one whose row covered it (`covers`), else a risk, a point, a fault,
+    in the walkthrough's order. An item joins a lead it restates itself, never one through another."""
+    said, one = fr.answers_now(decisions), answered_as_one(decisions)
+    items = [dict(c, refs=[c["ref"]] if c.get("ref") else [], answer=cards[c["id"]].get("carried"))
+             for c in listed or () if c["id"] in cards and (c.get("stake") or c.get("kind") == "raise")]
+    items += [dict(o, id=o["key"], kind="fault", answer=said.get(o["key"])) for o in off_page if o["fault_of"] is None]
+
+    covered = {(d["id"], c["id"]) for d in decisions for c in d.get("covers") or []}
+
+    def rank(x):
+        return 2 if not x["answer"] else 1 if (x["answer"]["id"], x["id"]) in covered else 0
+
+    def restates(a, b):
+        if "fault" not in (a["kind"], b["kind"]):
+            return False  # a point beside a risk: place_choices
+        both = bool(a["answer"] and b["answer"])
+        if both and (a["answer"]["chosen"] in ACTS) != (b["answer"]["chosen"] in ACTS):
+            return False
+        given = problem_input(a, b)
+        v = (verdicts or {}).get(input_key(given))
+        if v is None and asks is not None and {"given": given} not in asks.setdefault("same_decisions", []):
+            asks["same_decisions"].append({"given": given})
+        if v and v.get("same"):
+            return v["same"] == "decision"
+        return (both and frozenset((a["id"], b["id"])) in one) or \
+            (flowcarry.pair("problem", a, b) or {}).get("tier") == flowcarry.CARRIED
+
+    leads, off = [], {o["key"]: o for o in off_page}
+    for x in sorted(items, key=rank):
+        lead = next((g for g in leads if restates(g, x)), None)
+        if lead is None:
+            leads.append(x)
+        elif x["kind"] == "fault":
+            off[x["id"]]["fault_of"] = lead["id"]
+        else:
+            cards[x["id"]]["under"] = {"choice": lead["id"]}
+    # What each lead covers, a fault placed under a point by its place in the code too.
+    known = {x["id"]: x for x in items}
+    for x in items + [dict(o, id=o["key"], kind="fault") for o in off_page if o["key"] not in known]:
+        of = off[x["id"]]["fault_of"] if x["kind"] == "fault" else (cards[x["id"]].get("under") or {}).get("choice")
+        row = off.get(of) or cards.get(of)
+        if row is not None:
+            row.setdefault("choices", []).append({"id": x["id"], "kind": x["kind"], "title": x["title"]})
+
+
 def place_choices(cards, findings=(), verdicts=None, asks=None):
-    """Where each walkthrough choice that restates something else goes, by card id, by the same rule as fold_same:
+    """Where each walkthrough choice that restates something else goes, by card id, by the same rule as fold_same. A
+    fault the page does not show (kind `fault`) goes under a finding as a risk does, and beside the other choices is
+    fold_problems':
     {"finding": key} for a risk or a point worth raising linked to a finding (it names the finding's key, or code at
     its place: lib/flowcarry.py choice_finding), or one that restates a finding; {"choice": id} for a point that
     restates a risk in alike words (lib/flowcarry.py `choice` kind), the risk leading.
@@ -708,13 +790,17 @@ def build(task_dir, record, status, walk, behaviours, asks=None):
     # The rest, less what a Doesn't work row goes against: that decision is on its row, in one place.
     rest = [d for d in current if d.get("role") in ("choice", "answer") and d["id"] not in listed
             and d["id"] not in against]
-    # A fault the page does not show needs the person until they answer it: the point worth raising it is at, else
-    # the fault itself (its key is the subject of their answer).
-    answered = {d.get("subject") for d in current}
-    forced = {f["fault_of"] for f in fault_list + off_page if str(f.get("fault_of") or "").startswith("raise:")}
+    # A fault the page does not show needs the person until they answer it: the risk or the point worth raising it is
+    # under, else the fault itself (its key is the subject of their answer).
+    said = fr.answers_now(decisions)
+    choices = (record.get("choices") or {}).get("cards") or {}
+    fold_problems(off_page, fr.walk_choices(walk) if choices else (), choices, decisions, pairs, asks)
+    asked_as = lambda f: str(f.get("fault_of") or "").startswith(("raise:", "risk:"))  # noqa: E731
+    forced = {f["fault_of"] for f in fault_list if asked_as(f)} | {
+        o["fault_of"] for o in off_page if asked_as(o) and o["key"] not in said}
+    settled = {k for k in forced if (choices[k].get("carried") or choices[k].get("under") if k in choices else k in said)}
     needs = [d["id"] for d in decisions if d.get("status") == "open" and d["id"] not in claimed] + \
-        [o["key"] for o in off_page if o["fault_of"] is None and o["key"] not in answered] + \
-        sorted(forced - answered)
+        [o["key"] for o in off_page if o["fault_of"] is None and o["key"] not in said] + sorted(forced - settled)
     # One place: what the person must answer is only under what needs them.
     look = [x for x in look if x["id"] not in needs]
     out = {"v": V, "needs": needs, "look": look,
@@ -774,7 +860,8 @@ def text(record, items=()):
             return "%s: %s" % (d.get("question") or "", d["chosen"]) if d.get("chosen") else d.get("question") or ""
         if i in off:
             return off[i]["title"]
-        return "A point worth raising: %s" % "; ".join(o["title"] for o in off.values() if o.get("fault_of") == i)
+        return "%s: %s" % ("A risk to decide" if i.startswith("risk:") else "A point worth raising",
+                           "; ".join(o["title"] for o in off.values() if o.get("fault_of") == i))
     lines = ["Needs you (%d)" % len(att["needs"])] + ["  - %s" % said(i) for i in att["needs"]]
     lines += ["", "Worth a second look (%d)" % len(att["look"])]
     for x in att["look"]:
@@ -791,9 +878,13 @@ def text(record, items=()):
         lines += ["", "Notes about the work (%d)" % len(att["notes"])] + ["  - %s" % said(i) for i in att["notes"]]
     if att["off_page"]:
         lines += ["", "Faults the Behaviour page does not show (%d)" % len(att["off_page"])]
-        # Needs you only while it is unanswered (its key, or the point it is at, is in `needs`).
-        of = lambda o: ("needs you" if (o["fault_of"] or o["key"]) in att["needs"] else "answered") \
-            if o["fault_of"] is None or o["fault_of"].startswith("raise:") else \
-            "shown on its Doesn't work row" if o["fault_of"].startswith("problem:") else "shown with its finding"
+        # Needs you only while it is unanswered (its key, or that of the item it is under, is in `needs`).
+        def of(o):
+            lead = o["fault_of"]
+            if lead in off:
+                return "the same problem as \u201c%s\u201d: %s" % (off[lead]["title"], of(off[lead]))
+            if lead is None or lead.startswith(("raise:", "risk:")):
+                return "needs you" if (lead or o["key"]) in att["needs"] else "answered"
+            return "shown on its Doesn't work row" if lead.startswith("problem:") else "shown with its finding"
         lines += ["  - %s (%s)" % (o["title"], of(o)) for o in att["off_page"]]
     return "\n".join(lines)

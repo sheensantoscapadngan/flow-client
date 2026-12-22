@@ -317,6 +317,235 @@ def faults_test():
     check(line(after).endswith("(answered)"), "and the CLI says it is answered, not that it needs you (%s)" % line(after))
 
 
+# One problem the walkthrough stated twice, as a rule and as a limit, in other words and in other files, and a risk that
+# says it a third way. Each row a person answers is one item (`fault:R20`, `risk:RK2`).
+CLICKS = "A shopper who clicks Refund two times gets the money back twice"
+AT_ONCE = "Nothing locks an order while its refund is paid, so requests that arrive together each pay it out"
+PAID_TWICE = "One order can be refunded more than once"
+
+
+def problems_card(name, risk=False, faults=((CLICKS, "src/refunds/button.js:12"), (AT_ONCE, "src/refunds/pay.js:40"))):
+    """The build card with `faults` (statement, code) as the walkthrough's rules R20, R21, ..., and with `risk` the risk
+    RK2 to decide beside them: (task folder, status, the faults' keys)."""
+    d, status = card("build", name)
+    walk = json.loads((d / "walkthrough.json").read_text())
+    section = lambda i: next(s for s in walk["sections"] if s["id"] == i)
+    keys = []
+    for n, (says, at) in enumerate(faults, 20):
+        section("rules")["data"]["rules"].append({"id": "R%d" % n, "kind": "limit", "change": "new", "statement": says,
+                                                  "evidence": {"scenarios": [], "refs": [at]}, "fault": True})
+        keys.append("fault:R%d" % n)
+    if risk:
+        part = section("risk")
+        part["md"] = part["md"].replace("\n\n<details>", "\n| %s | Needs attention | The shop loses money. |\n\n<details>"
+                                        % PAID_TWICE, 1)
+        part["data"]["decide"].append({"id": "RK2", "risk": PAID_TWICE, "level": "Needs attention",
+                                       "what": "The shop loses money."})
+    (d / "walkthrough.json").write_text(json.dumps(walk))
+    return d, status, keys
+
+
+def answer(d, key, says, chosen, replaces=(), covers=(), **more):
+    """The person's answer to an item, with what its check said it answers again: the decision's id."""
+    kind = {"fault": "Fault", "risk": "Risk", "raise": "Raise"}[key.split(":")[0]]
+    options = ["Fix it first", "Accept it"] if kind == "Risk" else ["Raise it", "Drop it"]
+    body = dict({"subject": key, "question": "%s: %s" % (kind, says), "options": options, "chosen": chosen}, **more)
+    if covers:
+        body["covers"] = [{"id": k, "title": t} for k, t in covers]
+    out = fr.add_decision(d, body, "abc")
+    fr.set_check(d, out["id"], {"at": "2026-12-23T09:00:00", "verdict": "clear"}, replaces=list(replaces))
+    return out["id"]
+
+
+def say_same(d, status, same="decision"):
+    """Keeps the same-decisions pass's answers for the pairs it is asked: `same` for two of the problem's own items
+    (problems_card's), `different` for one of them beside anything else on the card."""
+    asks = {}
+    build(d, status, asks)
+    ours = {"fault:R20", "fault:R21", "risk:RK2"}
+    fa.keep(d, fa.SAME_FILE, {fa.input_key(a["given"]): {
+        "same": same if set(a["given"]["id"].split("|")) <= ours else "different", "why": "x"}
+        for a in asks.get("same_decisions") or [] if "fault:" in a["given"]["id"]})
+
+
+def stays_answered_test():
+    print("== an answered item stays answered: an answer to one item never takes away another item's")
+    d, status, (a, b) = problems_card("crossed")
+    before = set(build(d, status)["attention"]["needs"])
+    check({a, b} <= before, "two faults no failure showed both need an answer (%s)" % sorted(before))
+    one = answer(d, a, CLICKS, "Raise it")
+    two = answer(d, b, AT_ONCE, "Raise it", replaces=[one])
+    rec = build(d, status)
+    ds, att = by_id(rec), rec["attention"]
+    check(ds[one]["status"] == ds[two]["status"] == "current" and not {a, b} & set(att["needs"])
+          and set(att["needs"]) == before - {a, b},
+          "the second fault's check says it answers the first again: both stay answered, and neither is asked again "
+          "(%s, needs %s)" % ({k: ds[k]["status"] for k in (one, two)}, att["needs"]))
+    # A card caught in the loop: each answer's check named the other's, over and over, then one of each.
+    d, status, (a, b) = problems_card("caught")
+    last = answer(d, a, CLICKS, "Drop it", replaces=["BUG-1@a1b2c3"])
+    for key, says, chosen in ((b, AT_ONCE, "Drop it"), (a, CLICKS, "Drop it"), (b, AT_ONCE, "Drop it")):
+        last = answer(d, key, says, chosen, replaces=[last])
+    one = answer(d, a, CLICKS, "Raise it")
+    two = answer(d, b, AT_ONCE, "Raise it", replaces=[one])
+    rec = build(d, status)
+    now = {x["subject"]: x["id"] for x in rec["decisions"] if x.get("subject") in (a, b) and x["status"] == "current"}
+    check(now == {a: one, b: two} and not {a, b} & set(rec["attention"]["needs"]),
+          "a record with the crossed answers reads as answered, each with its newest answer (%s, needs %s)"
+          % (now, rec["attention"]["needs"]))
+    # A risk and a fault, either way round.
+    for first in ("fault", "risk"):
+        d, status, (a, b) = problems_card("risk-%s" % first, risk=True)
+        items = [(a, CLICKS, "Raise it"), ("risk:RK2", PAID_TWICE, "Fix it first")]
+        (k1, t1, c1), (k2, t2, c2) = items if first == "fault" else items[::-1]
+        one = answer(d, k1, t1, c1)
+        two = answer(d, k2, t2, c2, replaces=[one])
+        rec = build(d, status)
+        ds, cards = by_id(rec), rec["choices"]["cards"]
+        check(ds[one]["status"] == ds[two]["status"] == "current" and a not in rec["attention"]["needs"]
+              and (cards["risk:RK2"].get("carried") or {}).get("chosen") == "Fix it first",
+              "a %s and then the other answered, with a check that says it answers the first again: both stay answered "
+              "(%s)" % (first, {k: ds[k]["status"] for k in (one, two)}))
+
+
+def replaced_test():
+    print("== the same question answered again still replaces the earlier answer")
+    d, status, (a, _) = problems_card("again", risk=True)
+    one = answer(d, a, CLICKS, "Raise it")
+    two = answer(d, a, CLICKS + ", again", "Drop it", replaces=[one])
+    asked = lambda q, c, **more: fr.add_decision(d, dict({"question": q, "chosen": c}, **more), "abc")["id"]  # noqa: E731
+    keeps = asked("How long are exported files kept?", "30 days")
+    longer = asked("When does an export expire?", "After 90 days")
+    fr.set_check(d, longer, {"verdict": "clear"}, replaces=[keeps])
+    change = asked(fr.CHANGE_QUESTIONS[0], "Leave out archived orders", after_build="asked")
+    other = asked(fr.CHANGE_QUESTIONS[0], "Show the shop's name", after_build="asked")
+    back = asked(fr.CHANGE_QUESTIONS[0], "Keep archived orders after all", after_build="asked")
+    fr.set_check(d, back, {"verdict": "clear"}, replaces=[change])
+    ds = by_id(build(d, status))
+    check(ds[one]["superseded_by"] == two and ds[two]["status"] == "current",
+          "a fault answered again under its key: the newer answer stands (%s)" % ds[one]["superseded_by"])
+    check(ds[keeps]["superseded_by"] == longer, "a decision on no item that its check says answers another again takes "
+          "its place (%s)" % ds[keeps]["superseded_by"])
+    check(ds[change]["superseded_by"] == back and ds[other]["status"] == "current",
+          "a change to what's built replaces the one its check names, and no other (%s)"
+          % {k: ds[k]["status"] for k in (change, other, back)})
+    check(fr.replaced_ids(fr.own(d)["decisions"]) == {keeps, change, one},
+          "the commands that read the record's file alone go by the same rule (%s)"
+          % sorted(fr.replaced_ids(fr.own(d)["decisions"])))
+    # A decision on no item takes a risk's answer's place in the record, and the risk is still not asked again.
+    risk = answer(d, "risk:RK2", PAID_TWICE, "Accept it")
+    later = asked("Can an order be refunded two times?", "No, the second one is refused")
+    fr.set_check(d, later, {"verdict": "clear"}, replaces=[risk])
+    rec = build(d, status)
+    standing = rec["choices"]["cards"]["risk:RK2"]
+    check(by_id(rec)[risk]["superseded_by"] == later and (standing.get("carried") or {}).get("id") == risk
+          and not rec["choices"]["orphans"],
+          "a decision on no item replaces a risk's answer, and the risk stays answered (%s)" % standing)
+
+
+def one_problem_test():
+    print("== one problem, one row: a fault that restates another, or a risk, goes under it, and one answer settles both")
+    d, status, (a, b) = problems_card("twice")
+    asks = {}
+    att = build(d, status, asks)["attention"]
+    asked = [x["given"]["id"] for x in asks["same_decisions"] if "fault:" in x["given"]["id"]]
+    check({a, b} <= set(att["needs"]) and "%s|%s" % (a, b) in asked,
+          "two faults in other words, in other files, stay apart until the same-decisions pass has judged them (%s)"
+          % asked)
+    off = lambda r: {o["key"]: o for o in r["attention"]["off_page"]}  # noqa: E731
+    pair = next(x for x in asks["same_decisions"] if x["given"]["id"] == "%s|%s" % (a, b))
+    fa.keep(d, fa.SAME_FILE, fa.parse_same({"pairs": [{"a": b, "b": a, "same": "decision", "why": "One lock settles both."}]},
+                                           [pair]))
+    rec = build(d, status)
+    check(a in rec["attention"]["needs"] and b not in rec["attention"]["needs"] and off(rec)[b]["fault_of"] == a
+          and off(rec)[a]["choices"] == [{"id": b, "kind": "fault", "title": AT_ONCE}],
+          "once it says they are one problem, they are one row, which says what else it covers (%s)" % off(rec)[a])
+    check("the same problem as \u201c%s\u201d: needs you" % CLICKS in fa.text(rec), "and the CLI says so too")
+    one = answer(d, a, CLICKS, "Raise it", covers=[(b, AT_ONCE)])
+    rec = build(d, status)
+    check(not {a, b} & set(rec["attention"]["needs"]) and off(rec)[b]["fault_of"] == a, "one answer settles both")
+    # Both keep that answer when a later walkthrough words them so that nothing says they are one any more.
+    os.remove(str(d / fa.CHECKS / fa.SAME_FILE))
+    rec = build(d, status)
+    check(not {a, b} & set(rec["attention"]["needs"]),
+          "and both stay answered once nothing folds them any more (%s)" % rec["attention"]["needs"])
+    # Answered again on its own, only that one changes.
+    two = answer(d, b, AT_ONCE, "Drop it")
+    ds = by_id(build(d, status))
+    check(ds[one]["status"] == ds[two]["status"] == "current" and {k: x["id"] for k, x in fr.answers_now(
+        list(ds.values())).items() if k in (a, b)} == {a: one, b: two},
+          "an answer that covered two stands on the one not answered again")
+    three = answer(d, a, CLICKS, "Drop it", covers=[(b, AT_ONCE)])
+    ds = by_id(build(d, status))
+    check(ds[one]["superseded_by"] == ds[two]["superseded_by"] == three,
+          "a newer answer whose row covered both replaces each one's earlier answer")
+
+    # Either was answered before they were known to be one: that answer settles the other, whichever leads.
+    d, status, (a, b) = problems_card("second-first")
+    answer(d, b, AT_ONCE, "Drop it")
+    say_same(d, status)
+    rec = build(d, status)
+    check(off(rec)[a]["fault_of"] == b and not {a, b} & set(rec["attention"]["needs"]),
+          "the fault the person answered leads the one they did not (%s)" % off(rec)[a]["fault_of"])
+
+    # A risk leads a fault; an answered fault leads the risk.
+    d, status, (a, b) = problems_card("with-risk", risk=True)
+    say_same(d, status)
+    rec = build(d, status)
+    cards = rec["choices"]["cards"]
+    check(off(rec)[a]["fault_of"] == off(rec)[b]["fault_of"] == "risk:RK2" and "risk:RK2" in rec["attention"]["needs"]
+          and not {a, b} & set(rec["attention"]["needs"])
+          and [c["id"] for c in cards["risk:RK2"]["choices"]] == [a, b],
+          "faults that restate a risk go under it, and the risk's row says so (%s)" % cards["risk:RK2"])
+    d, status, (a, b) = problems_card("before-risk", risk=True)
+    answer(d, a, CLICKS, "Raise it")
+    say_same(d, status)
+    rec = build(d, status)
+    check(rec["choices"]["cards"]["risk:RK2"]["under"] == {"choice": a} and off(rec)[b]["fault_of"] == a
+          and not {a, b, "risk:RK2"} & set(rec["attention"]["needs"]),
+          "a risk that restates a fault already answered goes under the fault, not asked again (%s)"
+          % rec["choices"]["cards"]["risk:RK2"])
+
+
+def different_answers_test():
+    print("== two items answered differently keep both answers, and a weak sign folds nothing")
+    d, status, (a, b) = problems_card("differ")
+    one, two = answer(d, a, CLICKS, "Raise it"), answer(d, b, AT_ONCE, "Drop it")
+    say_same(d, status)
+    fr.set_check(d, two, {"verdict": "clear"}, replaces=[one])
+    rec = build(d, status)
+    ds, off = by_id(rec), {o["key"]: o for o in rec["attention"]["off_page"]}
+    check(ds[one]["status"] == ds[two]["status"] == "current" and off[a]["fault_of"] is None and off[b]["fault_of"] is None
+          and not {a, b} & set(rec["attention"]["needs"]) and not fr.conflict_groups(rec),
+          "one problem answered two ways: both rows stay, each with its own answer, and nothing is asked (%s)"
+          % {k: off[k]["fault_of"] for k in (a, b)})
+    # Answered alike, the check's word that one answers the other again folds them, until the pass says otherwise.
+    d, status, (a, b) = problems_card("alike")
+    one = answer(d, a, CLICKS, "Raise it")
+    answer(d, b, AT_ONCE, "Raise it", replaces=[one])
+    off = {o["key"]: o for o in build(d, status)["attention"]["off_page"]}
+    check(off[b]["fault_of"] == a, "answered alike, with a check that says one answers the other again: one row (%s)"
+          % off[b]["fault_of"])
+    say_same(d, status, "different")
+    off = {o["key"]: o for o in build(d, status)["attention"]["off_page"]}
+    check(off[b]["fault_of"] is None, "the pass, asked exactly that, has the last word")
+    # Words alone: at one place or the same, never a sentence alike about something else.
+    archived, cancelled = "A shop with archived orders gets no export", "A shop with cancelled orders gets no export"
+    for name, faults, one_row in (
+            ("alike elsewhere", ((archived, "src/a.js:10"), (cancelled, "src/b.js:90")), False),
+            ("same words", ((archived, "src/a.js:10"), (archived + ".", "src/b.js:90")), True),
+            ("one place", (("A shop with archived orders gets an empty export", "src/a.js:10"),
+                           ("The export of a shop with archived orders is empty", "src/a.js:11")), True),
+            ("another number", (("An export over 10 MB is empty", "src/a.js:10"),
+                                ("An export over 100 MB is empty", "src/a.js:11")), False)):
+        d, status, (a, b) = problems_card("words " + name, faults=faults)
+        needs = set(build(d, status)["attention"]["needs"])
+        check((b not in needs) is one_row and a in needs, "%s: %s until the pass answers" % (
+            name, "one row" if one_row else "two rows"))
+        say_same(d, status, "different")
+        check({a, b} <= set(build(d, status)["attention"]["needs"]), "%s: two rows once the pass says so" % name)
+
+
 def keep_test():
     print("== Keep it / Fine as is: a choice kept as it is leaves Worth a second look until it changes")
     d, status, rec = answered("review")
@@ -584,6 +813,10 @@ def main():
             fold_test()
             attention_test()
             faults_test()
+            stays_answered_test()
+            replaced_test()
+            one_problem_test()
+            different_answers_test()
             keep_test()
             look_test()
             text_test()

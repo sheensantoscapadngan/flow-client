@@ -290,6 +290,15 @@ export interface RunView {
 
 /** One place a folded finding was also found (bin/flow also_entry): the current reviews, a review of older code, the
  * branch's own `flow review`, the fix rounds' deferred list, a merge check, or a failing test. */
+/** Something the walkthrough raises that is the same problem as the row it is folded under (lib/flowattention.py
+ * fold_problems, bin/flow fold_choices): the row says it, and one answer settles both. */
+export interface Restated {
+  /** Its key: `risk:RK1`, `raise:RP1`, `fault:J1`. */
+  id: string
+  kind: 'risk' | 'raise' | 'fault'
+  title: string
+}
+
 export interface FindingAlso {
   found_in: 'current' | 'stale' | 'own_review' | 'deferred' | 'merge' | 'test'
   review?: string
@@ -378,9 +387,9 @@ export interface Finding {
   /** Where else the same problem was found, folded under this one (bin/flow fold_sources, design.md "Answered
    * once"): its row says "Also found by …" once, and a decision on it settles them all. */
   also?: FindingAlso[]
-  /** The walkthrough's risks and points worth raising that restate it (bin/flow fold_choices): decided with it, never
-   * asked on their own. */
-  choices?: { id: string; kind: 'risk' | 'raise'; title: string }[]
+  /** The walkthrough's risks, points worth raising and faults that restate it (bin/flow fold_choices): decided with it,
+   * never asked on their own. */
+  choices?: Restated[]
   /** With `same_as`: the decision that stands for it, with the person's note on it or the reason it was dropped
    * (bin/flow carried_from). A drop shows in Dropped with its reason. */
   carried?: CarriedDecision

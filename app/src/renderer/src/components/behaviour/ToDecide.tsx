@@ -6,12 +6,13 @@
 import { MessageSquare } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { behaviourModel, changeChoices, choiceAnswerIds, choiceChecking, matchChoices, orphanLine, plain, riskChoiceId, withMeaning, type ChangeChoice, type ChoiceAnswer, type ChoiceMatches, type ChoiceStanding } from '../../../../shared/behaviour'
+import { restatedBy } from '../../../../shared/also'
 import { couldnt } from '../../../../shared/errors'
 import { CANT_RECORD, choiceDoneLine, choiceHint, opensConversation, riskFixOf, type RiskFix } from '../../../../shared/choicewords'
 import { ASKED_AGAIN } from '../../../../shared/earlier'
 import { decisionRequest, type CardRecord } from '../../../../shared/record'
 import { testsSeen } from '../../../../shared/tests'
-import type { TaskStatus } from '../../../../shared/types'
+import type { Restated, TaskStatus } from '../../../../shared/types'
 import { ask } from '../../ask'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
@@ -77,26 +78,27 @@ export function useChoicesLeft(task: string, kind: 'build' | 'review', s: TaskSt
  * something else, not waiting on the meaning check), else `answer`, the answer it has (null when it is placed or
  * waits). What a chat's suggested answers are matched to (components/SuggestedChoice.tsx).
  */
-export function useOpenChoices(task: string, kind: 'build' | 'review', s: TaskStatus | undefined, record: CardRecord | null): { c: ChangeChoice; open: boolean; answer: string | null; earlier: ChoiceAnswer | null }[] {
+export function useOpenChoices(task: string, kind: 'build' | 'review', s: TaskStatus | undefined, record: CardRecord | null): { c: ChangeChoice; open: boolean; answer: string | null; earlier: ChoiceAnswer | null; covers?: Restated[] }[] {
   const { w } = useWalkthrough(task, kind, s ?? NO_STATUS, Boolean(s))
   const ended = s ? cardEnded(s) : true
   const all = useMemo(() => (s && w && record && !ended ? changeChoices(behaviourModel(w), kind) : []), [s, w, record, ended, kind])
   const m = useChoiceMatches(task, all, record)
   return useMemo(() => all.map((c) => {
     const st = m.of.get(c.id)
-    return { c, open: needsAnswer(m, c), answer: st?.state === 'answered' ? st.earlier.chosen : null, earlier: st?.state === 'earlier' ? st.earlier : null }
+    return { c, open: needsAnswer(m, c), answer: st?.state === 'answered' ? st.earlier.chosen : null, earlier: st?.state === 'earlier' ? st.earlier : null, covers: m.covers?.get(c.id) }
   }), [all, m])
 }
 
 /**
  * Records an answer to one of the change's choices, under its key, replacing an earlier answer given in other words
- * (`earlier`); a risk keeps what happens if it goes wrong, which the fix Flow makes for Fix it first goes by. The
+ * (`earlier`), and settling what else its row covers (`covers`); a risk keeps what happens if it goes wrong, which the
+ * fix Flow makes for Fix it first goes by. The
  * engine's answer, or why it was not recorded, in words.
  */
-export async function recordChoice(c: ChangeChoice, option: string, why: string, ctx: { task: string; session: string; earlier?: ChoiceAnswer | null }): Promise<{ error: string } | { value: unknown }> {
+export async function recordChoice(c: ChangeChoice, option: string, why: string, ctx: { task: string; session: string; earlier?: ChoiceAnswer | null; covers?: Restated[] }): Promise<{ error: string } | { value: unknown }> {
   // Raising a point or accepting a risk is about the work: nobody would see it in the running app.
   const req = decisionRequest({ task: ctx.task, question: c.question, chosen: option, why, options: c.options, conversation: ctx.session, kind: 'process',
-    subject: c.subject, supersedes: ctx.earlier?.id, quote: c.kind === 'risk' ? c.detail : null })
+    subject: c.subject, covers: ctx.covers, supersedes: ctx.earlier?.id, quote: c.kind === 'risk' ? c.detail : null })
   if ('error' in req) return { error: req.error }
   const r = await ask<{ recorded?: boolean }>(ctx.task, 'record.decision', { ...req })
   if (!r.ok) return { error: couldnt('record that', r.error) }
@@ -149,7 +151,7 @@ export function useToDecide({ task, kind, s, session, record, onRecorded }: {
     inPlace,
     choices: shown.length > 0 ? frame('change-choices', (
       <div className="flex flex-col gap-2">
-        {shown.map((c) => <Choice key={c.id} c={c} standing={matches.of.get(c.id)} also={alsoRaised(c)} task={task} session={session} chosen={made[c.id] ?? null}
+        {shown.map((c) => <Choice key={c.id} c={c} standing={matches.of.get(c.id)} also={alsoRaised(c)} covers={matches.covers?.get(c.id)} task={task} session={session} chosen={made[c.id] ?? null}
           onChoosing={() => setChoosing((x) => ({ ...x, [c.id]: true }))}
           onRecorded={(o) => (setMade((x) => ({ ...x, [c.id]: o })), onRecorded?.())} />)}
       </div>
@@ -191,12 +193,14 @@ function EarlierAnswers({ orphans }: { orphans: ChoiceAnswer[] }) {
  * One choice: what it asks, what it is, then its two answers. Either records the decision; the first also opens its
  * conversation (the discussion to act on it, or on a review the comment to draft), and nothing goes to GitHub here.
  */
-function Choice({ c, standing, also = [], task, session, chosen, onChoosing, onRecorded }: {
+function Choice({ c, standing, also = [], covers = [], task, session, chosen, onChoosing, onRecorded }: {
   c: ChangeChoice
   /** How it stands against the earlier answers: new since them, or answered before in other words. */
   standing: ChoiceStanding | undefined
   /** The points worth raising that restate this risk: answered with it, never asked on their own. */
   also?: ChangeChoice[]
+  /** Everything its answer settles with it: those points, and the faults that are the same problem. */
+  covers?: Restated[]
   task: string
   session: 'plan' | 'discuss'
   chosen: string | null
@@ -218,6 +222,7 @@ function Choice({ c, standing, also = [], task, session, chosen, onChoosing, onR
   const change = standing?.state === 'earlier' ? standing.change ?? null : null
   const offer = checking ? null : earlier
   const [replaced, setReplaced] = useState<ChoiceAnswer | null>(null)
+  const faults = restatedBy({ choices: covers.filter((x) => x.kind === 'fault') })
   const item = c.kind === 'raise' ? b.keys?.raise({ md: c.md }) ?? null : null
   const quote = { text: c.md, where: c.kind === 'risk' ? 'Risks' : 'Worth raising', item }
   // Asking Flow about it before choosing, in line under the choice, so the person
@@ -232,7 +237,7 @@ function Choice({ c, standing, also = [], task, session, chosen, onChoosing, onR
     setError(null)
     // Recorded under the risk's key, so a later rewording finds it; an answer from before in other words is replaced.
     // Not recorded: the row says why and keeps its buttons, rather than reading as answered while nothing holds it.
-    const r = await recordChoice(c, option, '', { task, session, earlier })
+    const r = await recordChoice(c, option, '', { task, session, earlier, covers })
     setBusy(null)
     if ('error' in r) return setError(r.error)
     setReplaced(earlier)
@@ -267,6 +272,7 @@ function Choice({ c, standing, also = [], task, session, chosen, onChoosing, onR
               Also a point worth raising: {also.map((x) => x.title).join('; ')}
             </p>
           )}
+          {faults && <p className="m-0 mt-1 text-[12px] text-muted [overflow-wrap:anywhere]" data-testid="choice-restated">{faults}</p>}
           {earlier && !chosen && (checking ? (
             <p className="m-0 mt-1.5 text-[12px] text-muted" role="status" data-testid="choice-checking">Checking whether this still means what you answered…</p>
           ) : (

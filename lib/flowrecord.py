@@ -393,6 +393,16 @@ def add_decision(task_dir, body, diff_hash=None):
                                                                      or PLAN_SUBJECT.match(subject))):
         raise RecordError("subject is a walkthrough risk's, point's or fault's key, such as risk:RK2, raise:RP1 or "
                           "fault:DC2, or a plan question's, such as plan:Q1")
+    # The other items its row said it also covers (lib/flowattention.py fold_problems), each {id, title}: this answer is
+    # theirs too, however they are worded or placed later. Only on an answer given under an item's key.
+    covers = body.get("covers")
+    if covers is not None and (not isinstance(covers, list) or not all(
+            isinstance(c, dict) and isinstance(c.get("id"), str) for c in covers)):
+        raise RecordError("covers is a list of {id, title}: the other items this answer settles")
+    if covers and not (subject and ANSWER_SUBJECT.match(subject)):
+        raise RecordError("covers is only for an answer to a risk, a point or a fault (subject)")
+    covers = list({c["id"]: {"id": c["id"], "title": clip(str(c.get("title") or ""), 300)} for c in covers or []
+                   if ANSWER_SUBJECT.match(c["id"]) and c["id"] != subject}.values())
     # A change in what the change does, made after it was built (design.md section 25): the person asked for it (Change
     # what it does) or edited the plan by hand and chose Make the code match. Flow makes the code follow it as a fix.
     after_build = body.get("after_build")
@@ -412,6 +422,8 @@ def add_decision(task_dir, body, diff_hash=None):
             d["kind"] = kind
         if subject:
             d["subject"] = subject
+        if covers:
+            d["covers"] = covers
         if after_build:
             d["after_build"] = after_build
         if settled_by:
@@ -899,6 +911,52 @@ AFTER_BUILD = ("asked", "plan_edit")
 # The question Change what's built records under (bin/flow CHANGE_QUESTION), first, and the ones it used before, still
 # read as changes after the build on records that have them.
 CHANGE_QUESTIONS = ("What should be different?", "What should it do differently?")
+
+
+# The subject of a decision that stands on its own: its own id, not the key of something the person was asked.
+OWN_SUBJECT = re.compile(r"^(?:rec|walkthrough|deviation|discuss):")
+
+
+def item_of(d):
+    """The item a decision answers, by the key it was asked under (its `subject`: a risk, a point, a fault, a plan
+    question, a finding), or None for a decision of its own (one recorded on no item, a choice of Flow's)."""
+    subject = str(d.get("subject") or "")
+    return None if not subject or OWN_SUBJECT.match(subject) else subject
+
+
+def items_answered(d):
+    """Every item a decision answers: its own (item_of), and those its row said it also covers (`covers`)."""
+    item = item_of(d)
+    return ([item] if item else []) + [c["id"] for c in d.get("covers") or [] if isinstance(c, dict) and c.get("id")]
+
+
+def same_item(newer, earlier):
+    """Whether the newer decision may take the earlier one's place as an answer to the same question asked again, when
+    its check or its words say so. An answer to one item never takes away the answer to another, however alike the two
+    are: each was asked, and answered, on its own (two items that are one problem are folded instead,
+    lib/flowattention.py fold_problems). A decision on no item is known by its question alone."""
+    a, b = item_of(newer), item_of(earlier)
+    return a is None or b is None or b in items_answered(newer)
+
+
+def answers_now(decisions):
+    """The answer each item has, {item key: decision}, the newest winning (`decisions`: oldest first). An item once
+    answered stays answered: only a newer answer to that item takes the place of its answer, so one that a decision on
+    no item replaced, or that lost a conflict (`superseded_by`), still answers it here."""
+    return {k: d for d in decisions if d.get("chosen") is not None for k in items_answered(d)}
+
+
+def replaced_ids(decisions):
+    """The ids the recorded decisions replace: what each names in `supersedes`, and what its check found it answers
+    again (`replaces`), by the same rule as the record (same_item)."""
+    by_id = {d.get("id"): d for d in decisions}
+    out = {d["supersedes"] for d in decisions if d.get("supersedes")}
+    for d in decisions:
+        for r in d.get("replaces") or []:
+            rid = r.get("id") if isinstance(r, dict) else r
+            if rid and same_item(d, by_id.get(rid) or {"subject": rid}):
+                out.add(rid)
+    return out
 
 
 def is_change_question(question):
@@ -1421,9 +1479,11 @@ def build_decisions(task_dir, status, walk, behaviours, asks=None):
                     "expect_given": expect_list(asked.get("expect") if asked and r.get("expect") is None
                                                 else r.get("expect")),
                     **({"settled_by": r["settled_by"]} if r.get("settled_by") else {}),
+                    **({"covers": r["covers"]} if r.get("covers") else {}),
                     **({"after_build": r["after_build"]} if r.get("after_build") else {})})
 
-    # Newest wins: a later decision on the same subject, or one that names an earlier one, supersedes it.
+    # Newest wins: a later decision on the same subject, or one that names an earlier one, supersedes it. An answer that
+    # covers other items too (`covers`) is replaced once each of them has a newer one.
     by_id = {d["id"]: d for d in out}
     last = {}
     for d in out:
@@ -1433,12 +1493,16 @@ def build_decisions(task_dir, status, walk, behaviours, asks=None):
         d.setdefault("also", [])
         d["supersedes"], d["superseded_by"] = None, None
         explicit = d.pop("explicit_supersedes", None) or ""
-        earlier = by_id.get(explicit) or last.get(d["subject"])
         if "/" in explicit and explicit not in by_id:
             d["supersedes"] = explicit  # another card's decision, which this one replaces on purpose
-        elif earlier is not None and earlier is not d and not earlier["superseded_by"]:
-            earlier["superseded_by"], d["supersedes"] = d["id"], earlier["id"]
-        last[d["subject"]] = d
+        subjects = list(dict.fromkeys([d["subject"]] + items_answered(d)))
+        earlier = [by_id[explicit]] if explicit in by_id else []
+        earlier += [last[k] for k in subjects if k in last and all(
+            k2 in subjects for k2, e in last.items() if e is last[k])]
+        for e in earlier:
+            if e is not d and not e["superseded_by"]:
+                e["superseded_by"], d["supersedes"] = d["id"], d["supersedes"] or e["id"]
+        last.update({k: d for k in subjects})
     checks = own(task_dir)["checks"]
     for d in out:
         c = checks.get(d["id"])
@@ -1566,6 +1630,7 @@ def kept_conflicts(decisions, kept):
             if s.get("how") == "wins" and loser in by_id and winner in by_id and not by_id[loser]["superseded_by"]:
                 by_id[loser]["superseded_by"] = winner
                 by_id[loser]["status"] = "superseded"
+                by_id[loser]["lost_to"] = winner  # still what the person answered on its item (choice_answers)
                 by_id[winner]["supersedes"] = by_id[winner].get("supersedes") or loser
 
 
