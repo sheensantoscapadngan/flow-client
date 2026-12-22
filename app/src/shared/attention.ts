@@ -261,6 +261,13 @@ export function recordLine(v: Pick<AttentionView, 'rest' | 'notes' | 'unseen'>):
   return v.unseen ? `${lead} · ${v.unseen} not seen running yet` : lead
 }
 
+/** The record's line without the decisions a row of their own shows (a decision made after the build, under its own
+ * label; a fault's answer, on its folded row): each shows once, so none is in the line as well. */
+export function recordApart(v: AttentionView, record: Pick<CardRecord, 'evidence'>, apart: (d: RecDecision) => boolean): AttentionView {
+  const rest = v.rest.filter((e) => !apart(e.d))
+  return rest.length === v.rest.length ? v : { ...v, rest, unseen: rest.filter((e) => notSeen(record, e.d)).length }
+}
+
 /** The record's filters, as its buttons say them. */
 export type RecordFilter = 'all' | 'flow' | 'yours' | 'unseen' | 'notes'
 export const RECORD_FILTERS: { id: RecordFilter; label: string }[] = [

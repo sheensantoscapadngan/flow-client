@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  attentionContext, attentionOf, byAuthor, codeChoices, FAULT_ANSWERED, FAULT_ANSWERS, faultRequest, faultsAnswered, faultsOf, isAccepted, reasonLabel, recordEntries, recordLine, roleOf, rowChoices, shownIds,
+  attentionContext, attentionOf, byAuthor, codeChoices, FAULT_ANSWERED, FAULT_ANSWERS, faultRequest, faultsAnswered, faultsOf, isAccepted, recordApart, reasonLabel, recordEntries, recordLine, roleOf, rowChoices, shownIds,
   toAttention, withFaultAnswered, withKept, type AttentionContext
 } from '../../src/shared/attention'
 import { displayText, engineWords } from '../../src/shared/display'
@@ -367,6 +367,20 @@ describe('what needs the person’s answer, in one place', () => {
     expect(faultsOf(rec, 'review')).toEqual([])
     expect(faultsAnswered(rec, 'review').map((f) => [f.key, FAULT_ANSWERED[f.chosen]])).toEqual([['fault:DC2', 'Dropped']])
     expect(Object.keys(FAULT_ANSWERED).sort()).toEqual([...new Set(Object.values(FAULT_ANSWERS).flat())].sort())
+  })
+
+  it('shows a fault’s answer once: on its folded row, never in the record’s line as well', () => {
+    const s = withFaultAnswered(status('review'), 'fault:DC2', 'Drop it', 'Clear the search when Older is pressed', '2026-12-19T10:00:00Z')
+    const rec = toRecord((s as unknown as { record: unknown }).record)!
+    const v = attentionOf(rec, attentionContext(s), 'review')
+    expect(v.rest.map((e) => e.d.subject)).toContain('fault:DC2')
+    const rows = new Set(faultsAnswered(s, 'review').map((f) => f.key))
+    const line = recordApart(v, rec, (d) => d.subject != null && rows.has(d.subject))
+    expect(line.rest.map((e) => e.d.subject)).not.toContain('fault:DC2')
+    expect(line.rest).toHaveLength(v.rest.length - 1)
+    expect(recordLine(line)).toBe(recordLine({ ...v, rest: v.rest.filter((e) => e.d.subject !== 'fault:DC2') }))
+    // Nothing apart: the view as it was.
+    expect(recordApart(v, rec, () => false)).toBe(v)
   })
 
   it('counts on the tab exactly the rows it shows: findings, faults, points and conflicts, one row per decision', () => {

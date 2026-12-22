@@ -141,7 +141,8 @@ const needs = () => view().getByTestId('decisions-open')
 const look = () => view().getByTestId('decisions-look')
 const lookRow = (id: string) => look().locator(`[data-testid=decision][data-entity="${id}"]`)
 const record = () => view().getByTestId('decisions-record')
-const fault = (key: string) => needs().locator(`[data-testid=fault-row][data-entity="${key}"]`)
+const fault = (key: string) => view().locator(`[data-testid=fault-row][data-entity="${key}"]`)
+const answeredFaults = () => view().getByTestId('decisions-answered')
 const tabCount = (tab: string) => page.getByTestId(`tab-${tab}`).locator('.badge')
 /** The rows under Needs your answer that wait on the person: open questions, conflicts, faults not yet answered (an
  * answered one stays, folded to its answer) and the walkthrough's choices with a stake (the demo card has no finding to
@@ -278,6 +279,10 @@ test('a fault’s answer folds it at the click to what was answered, with its co
   expect(await app.evaluate(() => (globalThis as unknown as { __recorded: unknown[] }).__recorded)).toEqual([])
   await expect(fault('fault:R6').getByTestId('fault-answered')).toHaveText('Raised')
   await expect(fault('fault:R6').getByTestId('fault-act')).toHaveCount(0)
+  // Others still need an answer: it stays among them, where it was, under their heading.
+  await expect(needs().locator('[data-testid=fault-row][data-entity="fault:R6"]')).toHaveCount(1)
+  await expect(needs().getByRole('heading').first()).toHaveText('Needs your answer')
+  await expect(answeredFaults()).toHaveCount(0)
   await expect(tabCount('decisions')).toHaveText(String(await needRows().count()))
   // Flow records it as the engine reads a fault's answer, under its key, and it stays answered, where it was.
   await app.evaluate(() => (globalThis as unknown as { __recordRelease: () => void }).__recordRelease())
@@ -323,10 +328,13 @@ test('the record line opens in place, with search and filters', async () => {
   await record().getByTestId('decisions-record-line').click()
   await expect(record().getByTestId('decisions-record-line')).toHaveAttribute('aria-expanded', 'true')
   const rows = record().getByTestId('decisions-record-rows').getByTestId('decision')
-  // Newest first: the fault's answer, then the kept choice, Flow's, with its status.
-  await expect(rows).toHaveCount(4)
-  await expect(rows.nth(1)).toHaveAttribute('data-entity', 'walkthrough:DC1')
-  await expect(rows.nth(1)).toContainText('Flow')
+  // Newest first: the kept choice, Flow's, with its status. The fault's answer is its folded row's, so it is not here
+  // too: each shows once.
+  await expect(rows).toHaveCount(3)
+  await expect(rows.filter({ hasText: 'A team with no members' })).toHaveCount(0)
+  await expect(record().getByTestId('decisions-record-line')).toContainText('3 choices on record')
+  await expect(rows.nth(0)).toHaveAttribute('data-entity', 'walkthrough:DC1')
+  await expect(rows.nth(0)).toContainText('Flow')
   const search = record().getByTestId('decisions-record-search')
   await expect(search).toBeFocused()
   await search.fill('button')
@@ -355,14 +363,20 @@ test('on a review, a fault is commented on or dropped, and a comment drafted on 
   await expect(f.getByTestId('fault-detail')).toHaveText('The code does this instead of keeping the search across pages. Read in the code; no test has shown it yet.')
   await expect(f.getByTestId('fault-act')).toHaveText('Comment on it')
   await expect(f.getByTestId('fault-drop')).toHaveText('Drop it')
+  await expect(needs().getByRole('heading').first()).toHaveText('Needs your answer')
   await f.getByTestId('fault-drop').click()
   await expect(f.getByTestId('fault-answered')).toHaveText('Dropped')
   await expect(f.getByTestId('fault-drop')).toHaveCount(0)
+  // Nothing else here needs an answer: it is under a heading that says it was answered, still first, and no heading
+  // says anything needs one.
+  await expect(answeredFaults().getByRole('heading')).toHaveText('Answered')
+  await expect(answeredFaults().locator('[data-testid=fault-row][data-entity="fault:DC2"]')).toHaveCount(1)
+  await expect(view().getByRole('heading', { name: 'Needs your answer', exact: true })).toHaveCount(0)
   await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __recorded: Record<string, unknown>[] }).__recorded.map((d) => d.subject)))
     .toContain('fault:DC2')
   await page.getByTestId('tab-read').click()
   await page.getByTestId('tab-decisions').click()
-  await expect(fault('fault:DC2').getByTestId('fault-answered')).toHaveText('Dropped')
+  await expect(answeredFaults().locator('[data-testid=fault-row][data-entity="fault:DC2"]').getByTestId('fault-answered')).toHaveText('Dropped')
 
   // The author's choice worth a second look: Comment on it drafts the comment, and that is the person's answer.
   const row = lookRow('walkthrough:DC4')

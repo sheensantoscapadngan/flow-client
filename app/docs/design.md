@@ -2261,7 +2261,11 @@ screen. Where it conflicts with an earlier section, it wins.
          **Your comment**, **Dropped**) with **Change**, as a decided finding's does (shared/fold.ts through
          decideFold.ts), and the tab's count drops in the same frame; answered again, the newest answer counts. A
          failed save opens the row again with Try again. An answered fault is the engine's off-page fault with a
-         current answer under its key (`record.attention.off_page`, shared/attention.ts `faultsAnswered`).
+         current answer under its key (`record.attention.off_page`, shared/attention.ts `faultsAnswered`). Each fact
+         shows once: the answer is the folded row's, so the record's one line leaves it out (`recordApart`, as it
+         leaves out the changes since the build). While anything else needs an answer, an answered fault stays folded
+         among those rows, as a decided finding stays under its list's count; once nothing does, the answered faults
+         are under **Answered**, first as they were, and no heading says anything needs an answer.
        The tab's amber count is the open list's, and it equals the rows shown: a conflict counts once however many
        decisions it holds; with no open list (the demo) the count adds the record's faults and conflicts.
     2. **Worth a second look · N**: a made choice, shown again for exactly one reason, said on its one chip:
