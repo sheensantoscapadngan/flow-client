@@ -72,7 +72,7 @@ ACTIONS = {"approve": ["approve"], "run": ["run"], "test": ["test"], "finish": [
 # Drafting and posting a review's comments, which run beside whatever else runs on the card.
 COMMENT_ACTIONS = ("draft-comments", "post-comments")
 ACTION_ARGS = ("--skip-plan-review", "--again", "--accept-findings", "--no-run", "--light", "--no-test", "--force",
-               "--redraft", "--on-triaged-commit", "--anyway")
+               "--redraft", "--anyway")
 # The flags an action takes when it takes fewer than ACTION_ARGS: the rest are dropped, as unknown ones are.
 ACTION_ONLY_ARGS = {"merge-check": ("--again",), "reopen-plan": (), "keep-plan": (), "revise-plan": (), "update-base": (),
                     "change-match": (), "change-undo": (), "change-here": (), "change-new-card": (),

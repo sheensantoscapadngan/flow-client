@@ -12,7 +12,8 @@ FAKE_AUTOFIX=applyall applies every finding (by default it defers the first). FA
 docs/guide.md. FAKE_DELTA=new makes reviews of a fix round's fixes raise a new finding per round (up to round
 FAKE_DELTA_UNTIL) and repeat the deferred BUG-1 in other words. FAKE_REVIEW_FINDINGS gives the reviews' findings as
 JSON, by skill (given_findings); FAKE_AUTOFIX_DEFER names the findings the review-fix agent defers (comma-separated ids).
-FAKE_TRIAGE_RAISE raises the first findings at given calc.js lines, FAKE_PR_HEAD makes the PR's head another commit, and
+FAKE_TRIAGE_RAISE raises the first findings at given calc.js lines, FAKE_PR_HEAD makes the PR's head another commit
+(FAKE_PR_COMMITS names all the PR's commits, as after a force-push), and
 FAKE_REVIEW_FAIL makes GitHub reject a posted review. FAKE_ADDRESS_EDIT=1 makes an address session's fixes edit
 calc.js (FAKE_ADDRESS_EDIT=first only in the first session that sees it, tracked in the counter dir).
 FAKE_DISCUSS_EDIT=1 makes a discussion of someone else's PR edit calc.js, as when the user asks for the change.
@@ -513,11 +514,15 @@ def fake_gh():
         if not pr_branch or git("rev-parse", "--abbrev-ref", "HEAD") != pr_branch:
             sys.exit(1)
         head = os.environ.get("FAKE_PR_HEAD") or git("rev-parse", "HEAD")
+        # The PR's commits: FAKE_PR_COMMITS (comma-separated) when set, as after a force-push; with FAKE_PR_HEAD, the
+        # branch's own commits with that head after them (the author pushed); else the head alone.
+        commits = os.environ["FAKE_PR_COMMITS"].split(",") if os.environ.get("FAKE_PR_COMMITS") else (
+            git("log", "--format=%H", "main..HEAD").split()[::-1] + [head] if os.environ.get("FAKE_PR_HEAD") else [head])
         print(json.dumps({"number": 7, "url": "https://github.com/acme/app/pull/7", "title": "Fix average",
                           "body": "Fixes the average calc." + os.environ.get("FAKE_PR_BODY_EXTRA", ""), "author": {"login": os.environ.get("FAKE_PR_AUTHOR", "teammate")},
                           "baseRefName": "main",
                           "headRefName": pr_branch, "headRefOid": head, "isDraft": False, "state": "OPEN",
-                          "commits": [{"oid": head, "messageHeadline": "fix average"}],
+                          "commits": [{"oid": c, "messageHeadline": "fix average"} for c in commits],
                           "comments": [{"author": {"login": "lead"}, "body": "Can we keep the old export?"}],
                           "reviews": []}))
         sys.exit(0)

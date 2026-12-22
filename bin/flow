@@ -8006,9 +8006,36 @@ def comment_key(d):
     return "%s|%s|%s" % (d["id"], d.get("file") or "", d.get("line") or "")
 
 
+def triage_stands(t):
+    """Whether triage's decisions stand: triage finished on the reviews as they are now. The code moving on since
+    (the author's push, a follow-up round bringing the worktree to it) leaves them standing: each is on a finding of
+    the commit it was found on (found_on), and its comment goes up there (design.md section 31). Only reviews run
+    again, which replace the findings, or triage started again, take them back to decide."""
+    st = t.state["stages"].get("triage") or {}
+    return fresh(t, "triage") or (st.get("status") == "done"
+                                  and (st.get("inputs") or {}).get("reviews") == t.reviews_hash())
+
+
+def found_on(t, d):
+    """The commit a comment's decision was found on: what its file and line are of, so the commit its comment goes up
+    anchored to (design.md section 31). One the decision keeps (`commit`, a point of the person's own); a follow-up
+    round's own finding: the commit that round reviewed up to; the review's own findings (triage): the commit the
+    review ran on. Anything else: the code checked out now."""
+    review = t.state.get("review") or {}
+    if isinstance(d.get("commit"), str) and d["commit"]:
+        return d["commit"]
+    if isinstance(d.get("round"), int):
+        r = next((r for r in (review.get("followup") or {}).get("rounds") or [] if r.get("round") == d["round"]), None)
+        if r and r.get("to"):
+            return r["to"]
+    if not re.match(r"D\d+$", str(d.get("id") or "")) and review.get("head"):
+        return review["head"]
+    return sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip()
+
+
 def to_post(t):
     """Comment and ask decisions from triage and from `flow discuss` (IDs D1, D2, ...), for `flow comments`."""
-    triage = notes_json(t.p("triage-notes.md"), "decisions") if fresh(t, "triage") else []
+    triage = notes_json(t.p("triage-notes.md"), "decisions") if triage_stands(t) else []
     if triage:
         try:
             triage = carry_decisions(triage, cached_findings(t))
@@ -8174,7 +8201,6 @@ def draft_comments(t, raise_, triage_hash, redraft=False, existing=(), on_pr=Non
         write_drafts(drafts, in_order(keep), triage_hash, kept_already, provenance)
         return in_order(keep), kept_already
     source = t.p("review-comments.decisions.json")
-    source.write_text(json.dumps(raise_, indent=1))
     on_pr = t.p("review-comments.existing.json")
     on_pr.write_text(json.dumps(existing, indent=1))
     talk = t.p("review-comments.conversations.json")
@@ -8182,9 +8208,15 @@ def draft_comments(t, raise_, triage_hash, redraft=False, existing=(), on_pr=Non
     if said:
         talk.write_text(json.dumps(said, indent=1))
     out = t.pending / ("review-comments-%s.md" % uuid.uuid4().hex)
-    # Code links name the commit the person reviewed, given here so a draft never writes one without it (`blob//`).
+    # Code links name the commit each finding was found on (found_on), given here so a draft never writes one without
+    # it (`blob//`): the one commit, or each decision's own (its `commit`) when they were found on different ones.
     heads = draft_heads(t)
-    bases = "; ".join("https://github.com/%s/blob/%s/<path>#L<line>" % (k, v) for k, v in heads.items())
+    found = {d["id"]: found_on(t, d) for d in raise_}
+    main = review_repo(t)
+    shown = dict(heads, **({main: next(iter(set(found.values()))) if len(set(found.values())) == 1
+                            else "<the decision's commit>"} if main and found else {}))
+    source.write_text(json.dumps([dict(d, commit=found[d["id"]]) for d in raise_], indent=1))
+    bases = "; ".join("https://github.com/%s/blob/%s/<path>#L<line>" % (k, v) for k, v in shown.items())
     body = ("Mode: comment drafts. Follow the skill's section on comment drafts. The decisions to draft are in %s. "
             "Comments reviewers already have on the PR, the user's and others' (%d): %s. "
             "Findings: %s. Triage notes: %s. Discussion notes (points the user raised themselves, IDs D1, D2, ...): "
@@ -8211,7 +8243,9 @@ def draft_comments(t, raise_, triage_hash, redraft=False, existing=(), on_pr=Non
         src = next((screens[i] for i in c["ids"] if i in screens), None)
         if src:
             c.update({k: src[k] for k in ("page", "screenshot") if src.get(k)})
-        c["body"] = fill_blob_links(c["body"], heads)
+        # The commit it goes up anchored to, its links' commit too (comment_commit).
+        c["commit"] = comment_commit(t, c, {d["id"]: dict(d, commit=found[d["id"]]) for d in raise_})
+        c["body"] = fill_blob_links(c["body"], dict(heads, **({main: c["commit"]} if main else {})))
         # What Flow wrote, so an edit to it shows (edited_draft).
         c["drafted"] = short_hash(c["body"].strip().encode())
     covered = [i for c in comments for i in c["ids"]] + [i for a in already for i in a["ids"]]
@@ -8249,6 +8283,26 @@ def draft_pictures(c, points):
     own = [x for p in points if p.get("id") in (c.get("ids") or []) for x in p.get("pictures") or []
            if isinstance(x, dict)]
     return ([shot] if shot else []) + own
+
+
+def review_repo(t):
+    """"owner/repo" of the review's own PR, or None."""
+    pr = (t.state.get("review") or {}).get("pr")
+    return "%s/%s" % (pr["owner"], pr["repo"]) if isinstance(pr, dict) and pr.get("owner") and pr.get("repo") else None
+
+
+def comment_commit(t, c, decisions):
+    """The commit a drafted comment goes up anchored to (design.md section 31): the one its decision was found on
+    (found_on; of several, the one whose place it has); one on a linked repository's file, that repository's code as
+    checked out when it was drafted. `decisions`: {id: decision}."""
+    path = c.get("file") or ""
+    name = path.split(":", 1)[0] if ":" in path else None
+    link = next((l for l in linked(t) if l.get("name") == name and l.get("worktree")), None) if name else None
+    if link:
+        return sh(["git", "rev-parse", "HEAD"], cwd=str(link["worktree"])).strip()
+    ds = [decisions[i] for i in c.get("ids") or [] if i in decisions]
+    lead = next((d for d in ds if d.get("file") == c.get("file") and d.get("line") == c.get("line")), ds[0] if ds else {})
+    return found_on(t, lead)
 
 
 def draft_heads(t):
@@ -8416,7 +8470,7 @@ def cmd_comments(t, args):
         raise FlowError("there is nothing to post yet; run `%s` or `%s` first" % (t.command("triage"), t.command("discuss")))
     review = t.state["review"]
     posted = set(review.get("posted_comments", []))
-    if notes.exists() and not fresh(t, "triage") and any(
+    if notes.exists() and not triage_stands(t) and any(
             d.get("decision") in ("comment", "ask") and comment_key(d) not in posted
             for d in notes_json(notes, "decisions")):
         raise FlowError("triage is not complete for the current code; run `%s` first" % t.command("triage"))
@@ -8442,37 +8496,23 @@ def cmd_comments(t, args):
                 continue
             targets[link["name"]] = {"pr": lp, "worktree": link["worktree"],
                                      "label": "%s/%s#%d" % (lp["owner"], lp["repo"], lp["number"])}
-    on_triaged = getattr(args, "on_triaged_commit", False)
     edits = review_edits(t)
     if edits:
         print("note: the worktree holds your uncommitted edits from `flow discuss` (%s); the comments leave them out "
               "and are anchored to the PR's own code." % review_edits_names(t))
+    # Each comment goes up anchored to the commit its finding was found on (comment_commit), never refused because the
+    # author pushed since: GitHub anchors a review to any commit of the PR, and shows a comment on lines a later commit
+    # changed as outdated (design.md section 31). Only one whose commit is no longer the PR's is refused (anchor_refusal).
     for key, tg in targets.items():
         info = json.loads(sh(["gh", "pr", "view", str(tg["pr"]["number"]), "--json", "headRefOid,baseRefName,commits"],
                              cwd=tg["worktree"]))
         tg["head"] = info["headRefOid"]
-        local = sh(["git", "rev-parse", "HEAD"], cwd=tg["worktree"]).strip()
+        tg["base_ref"] = info["baseRefName"]
+        tg["commits"] = {c.get("oid") for c in info.get("commits") or [] if isinstance(c, dict)} | {tg["head"]}
+        tg["local"] = sh(["git", "rev-parse", "HEAD"], cwd=tg["worktree"]).strip()
         if worktree_dirty(tg["worktree"]) and not edits:
             raise FlowError("%s has uncommitted changes, so the line numbers may not match what is on %s. Commit or "
                             "discard them first." % (tg["worktree"], tg["label"]))
-        if tg["head"] == local:
-            continue
-        if not on_triaged:
-            raise FlowError("the code you triaged is not the PR's latest commit %s (%s, in %s), so the line numbers may "
-                            "not match. Run `%s` and `%s` again first, or pass --on-triaged-commit to pin the comments "
-                            "to the commit you triaged (%s)." % (tg["head"][:8], tg["label"], tg["worktree"],
-                                                                 t.command("review"), t.command("triage"), local[:8]))
-        # GitHub anchors a review to any commit of the PR; comments on lines a later commit changed show as outdated.
-        if local not in {c["oid"] for c in info.get("commits", [])}:
-            raise FlowError("the commit you triaged (%s) is not one of %s's commits, so GitHub cannot anchor comments "
-                            "to it. Run `%s` and `%s` again." % (local[:8], tg["label"], t.command("review"),
-                                                                  t.command("triage")))
-        sh(["git", "fetch", "-q", "origin", info["baseRefName"]], cwd=tg["worktree"])
-        tg["base"] = sh(["git", "merge-base", "FETCH_HEAD", local], cwd=tg["worktree"]).strip()
-        tg["head"] = local
-        print("note: posting on %s pinned to %s, the commit you triaged; the PR is now at %s, so comments on lines "
-              "changed since will show as outdated." % (tg["label"], local[:8], info["headRefOid"][:8]))
-    head = targets[""]["head"]
     todo_ids = {d["id"] for d in todo}
     decisions_hash = file_hash(notes) if not discussed.exists() else short_hash(
         ("%s %s" % (file_hash(notes), file_hash(discussed))).encode())
@@ -8509,29 +8549,6 @@ def cmd_comments(t, args):
             if only:
                 raise FlowError("its pull request is merged or closed, so it was not posted")
             return 0
-    # A code link a draft wrote without its commit (`blob//path`) points at the commit the comments are anchored to.
-    heads = {"%s/%s" % (tg["pr"]["owner"], tg["pr"]["repo"]): tg["head"] for tg in targets.values()}
-    comments = [dict(c, body=fill_blob_links(c["body"], heads)) for c in comments]
-    for tg in targets.values():
-        p_ = tg["pr"]
-        if tg.get("base"):
-            diff = sh(["git", "diff", "--no-color", "--no-renames", tg["base"], tg["head"]], cwd=tg["worktree"])
-            tg["hunks"] = {}
-            for chunk in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
-                m = re.search(r"^\+\+\+ b/(.+)$", chunk, flags=re.M)
-                if m:
-                    tg["hunks"][m.group(1)] = commentable_lines(chunk[chunk.find("\n@@"):])
-            continue
-        files = subprocess.run(["gh", "api", "--paginate", "repos/%s/%s/pulls/%d/files" % (p_["owner"], p_["repo"],
-                                                                                       p_["number"]),
-                                "--jq", ".[] | {filename, patch}"], cwd=tg["worktree"], capture_output=True, text=True)
-        if files.returncode != 0:
-            raise FlowError("could not read %s's diff from GitHub: %s" % (tg["label"], (files.stderr or files.stdout).strip()))
-        tg["hunks"] = {}
-        for row in files.stdout.splitlines():
-            if row.strip():
-                f = json.loads(row)
-                tg["hunks"][f["filename"]] = commentable_lines(f.get("patch"))
     drafts_file = t.p("review-comments.md")
 
     def target_of(c):
@@ -8539,13 +8556,37 @@ def cmd_comments(t, args):
         key = path.split(":", 1)[0] if ":" in path and path.split(":", 1)[0] in targets else ""
         return key, (path.split(":", 1)[1] if key else path)
 
-    def off_diff_anchor(tg, path, line):
+    # Each comment's commit: the one it was drafted for (comment_commit), or, drafted by an older Flow, the one its
+    # decision was found on; a linked repository's, the code checked out there.
+    decisions = {d["id"]: d for d in todo}
+    for i, c in enumerate(comments):
+        if not c.get("commit"):
+            key = target_of(c)[0]
+            comments[i] = dict(c, commit=targets[key]["local"] if key else comment_commit(t, c, decisions))
+    # Where each (repository, commit) takes inline comments: GitHub's own diff of the PR at its head, else the diff
+    # from where the commit's branch left the base up to it. A comment whose commit is gone gets its refusal instead.
+    anchors, refused = {}, {}
+    for c in comments:
+        key = target_of(c)[0]
+        tg = targets[key]
+        why = anchor_refusal(tg, c["commit"])
+        if why:
+            refused[tuple(c["ids"])] = why
+        elif (key, c["commit"]) not in anchors:
+            anchors[(key, c["commit"])] = commit_hunks(tg, c["commit"])
+    # A code link a draft wrote without its commit (`blob//path`) points at the commit the comment is anchored to.
+    heads = {"%s/%s" % (tg["pr"]["owner"], tg["pr"]["repo"]): tg["head"] for tg in targets.values()}
+    comments = [dict(c, body=fill_blob_links(c["body"], dict(heads, **{"%s/%s" % (
+        targets[target_of(c)[0]]["pr"]["owner"], targets[target_of(c)[0]]["pr"]["repo"]): c["commit"]})))
+        for c in comments]
+
+    def off_diff_anchor(hunks, path, line):
         """A diff line to hang a comment on whose own line is outside the diff: the nearest one in its file, else the
         first one in the PR, so it still gets a thread people can reply to and resolve."""
-        own = sorted(tg["hunks"].get(path, ()))
+        own = sorted(hunks.get(path, ()))
         if own:
             return path, min(own, key=lambda n: abs(n - line)) if isinstance(line, int) else own[0]
-        for other, rows in tg["hunks"].items():
+        for other, rows in hunks.items():
             if rows:
                 return other, min(rows)
         return None, None
@@ -8558,14 +8599,20 @@ def cmd_comments(t, args):
         p_ = tg["pr"]
         line, text = c.get("line"), c["body"].strip()
         on = "" if len(targets) == 1 else " on %s" % tg["label"]
-        if path and isinstance(line, int) and line in tg["hunks"].get(path, ()):
+        if tuple(c["ids"]) in refused:
+            return (c, None, None), "%s%s%s (not posted: %s)" % (
+                path or "general", ":%d" % line if path and isinstance(line, int) else "", on, refused[tuple(c["ids"])])
+        hunks = anchors[(key, c["commit"])]
+        # On a commit before the PR's head: said, as GitHub shows such a comment where later commits changed its lines.
+        on += "" if c["commit"] == tg["head"] else ", on %s where it was found" % c["commit"][:8]
+        if path and isinstance(line, int) and line in hunks.get(path, ()):
             return (c, {"path": path, "line": line, "side": "RIGHT", "body": text}, None), "%s:%d%s" % (path, line, on)
         if path:
             at = ":%d" % line if isinstance(line, int) else ""
-            link = "https://github.com/%s/%s/blob/%s/%s%s" % (p_["owner"], p_["repo"], tg["head"], path,
+            link = "https://github.com/%s/%s/blob/%s/%s%s" % (p_["owner"], p_["repo"], c["commit"], path,
                                                              at.replace(":", "#L"))
             ref = "[`%s%s`](%s)" % (path, at, link)
-            anchor_path, anchor_line = off_diff_anchor(tg, path, line)
+            anchor_path, anchor_line = off_diff_anchor(hunks, path, line)
             if anchor_path:
                 body = OFF_DIFF_NOTE % ref + "\n\n" + text
                 return ((c, {"path": anchor_path, "line": anchor_line, "side": "RIGHT", "body": body}, None),
@@ -8647,6 +8694,11 @@ def cmd_comments(t, args):
         else:
             print("Claude left every comment as it was.")
     chosen = [c for i, c in enumerate(comments, 1) if i not in held]
+    # One whose commit is gone says why and stays a draft; the others go up (design.md section 31).
+    stays = [c for c in chosen if tuple(c["ids"]) in refused]
+    chosen = [c for c in chosen if tuple(c["ids"]) not in refused]
+    if not chosen and stays:
+        raise FlowError(refusal_words(stays, refused))
     if not chosen:
         print("Nothing posted.")
         return 0
@@ -8656,14 +8708,14 @@ def cmd_comments(t, args):
     total, went = 0, []
     # The round these comments go up in, before they count as posted (open_round).
     rnd = open_round(review)
-    for key, tg in targets.items():
-        placed = [place(c)[0] for c in chosen if target_of(c)[0] == key]
-        if not placed:
-            continue
+    # One review per PR and commit: a comment goes up anchored to the commit it was found on (comment_commit).
+    for key, commit in [a for a in anchors if any(target_of(c)[0] == a[0] and c["commit"] == a[1] for c in chosen)]:
+        tg = targets[key]
+        placed = [place(c)[0] for c in chosen if target_of(c)[0] == key and c["commit"] == commit]
         p_ = tg["pr"]
         keep = [c for c, _, _ in placed]
         payload = t.pending / ("review-%s.json" % uuid.uuid4().hex)
-        payload.write_text(json.dumps({"commit_id": tg["head"], "event": "COMMENT",
+        payload.write_text(json.dumps({"commit_id": commit, "event": "COMMENT",
                                        "body": "\n\n".join(x for _, _, x in placed if x),
                                        "comments": [x for _, x, _ in placed if x]}))
         try:
@@ -8674,7 +8726,7 @@ def cmd_comments(t, args):
             payload.unlink()
         if r.returncode != 0:
             raise FlowError("GitHub did not accept the review on %s, so nothing was posted there%s: %s"
-                            % (tg["label"], " (earlier PRs in this run were posted)" if total else "",
+                            % (tg["label"], " (the reviews before it in this run were posted)" if total else "",
                                ((r.stderr or r.stdout).strip().splitlines() or ["gh exited %d" % r.returncode])[-1]))
         ids = {i for c in keep for i in c["ids"]}
         try:
@@ -8701,9 +8753,67 @@ def cmd_comments(t, args):
                 "; ".join("%s (%s)" % (x.get("file"), c["body"].strip().splitlines()[0][:60]) for x, c in shots)))
     if held:
         print("Held back %d; `%s` shows them again." % (len(held), t.command("comments")))
+    if stays:
+        # The others are up (recorded above); the one that stays says why, on that comment in the app.
+        raise FlowError(refusal_words(stays, refused) + " The other%s went up." % ("" if total == 1 else "s"))
     if getattr(args, "json", False):
         print(json.dumps({"posted": went}))
     return 0
+
+
+def anchor_refusal(tg, commit):
+    """Why a comment found on `commit` cannot go up on target `tg`'s PR (cmd_comments), or None: the commit is no longer
+    one of the PR's (the author rewrote the branch, as a force-push does), or Flow no longer has its code."""
+    if commit not in tg["commits"]:
+        return ("it was found on commit %s, which is no longer part of the pull request (the author rewrote its "
+                "history, as a force-push does), so GitHub has nowhere to place it. Review again to see it on the new "
+                "code, or post it on GitHub yourself" % commit[:8])
+    if commit != tg["head"] and subprocess.run(["git", "cat-file", "-e", commit + "^{commit}"], cwd=tg["worktree"],
+                                               capture_output=True).returncode:
+        return ("Flow no longer has commit %s, which it was found on, so it cannot tell where it goes. Review again "
+                "to see it on the code as it is now" % commit[:8])
+    return None
+
+
+def refusal_words(stays, refused):
+    """What a post says of the comments that stay because their commit is gone (anchor_refusal)."""
+    if len(stays) == 1:
+        return "Not posted: %s." % refused[tuple(stays[0]["ids"])]
+    return "%d comments were not posted: %s." % (len(stays), "; ".join(
+        "%s: %s" % (", ".join(c["ids"]), refused[tuple(c["ids"])]) for c in stays))
+
+
+def commit_hunks(tg, commit):
+    """{path: the lines GitHub takes an inline comment on} for a review of target `tg`'s PR anchored to `commit`:
+    GitHub's own diff of the PR at its head, else the diff of the PR's own changes up to that commit (from where it
+    left the base branch), read with git where Flow has the commit."""
+    p_ = tg["pr"]
+    hunks = {}
+    if commit != tg["head"]:
+        r = subprocess.run(["git", "fetch", "-q", "origin", tg["base_ref"]], cwd=tg["worktree"], capture_output=True,
+                           env=no_hooks())
+        base = "FETCH_HEAD" if r.returncode == 0 else "origin/%s" % tg["base_ref"]
+        fork = subprocess.run(["git", "merge-base", base, commit], cwd=tg["worktree"], capture_output=True, text=True)
+        if fork.returncode:
+            fork = subprocess.run(["git", "merge-base", tg["base_ref"], commit], cwd=tg["worktree"],
+                                  capture_output=True, text=True)
+        diff = sh(["git", "diff", "--no-color", "--no-renames", fork.stdout.strip(), commit], cwd=tg["worktree"]) \
+            if fork.returncode == 0 else ""
+        for chunk in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
+            m = re.search(r"^\+\+\+ b/(.+)$", chunk, flags=re.M)
+            if m:
+                hunks[m.group(1)] = commentable_lines(chunk[chunk.find("\n@@"):])
+        return hunks
+    files = subprocess.run(["gh", "api", "--paginate", "repos/%s/%s/pulls/%d/files" % (p_["owner"], p_["repo"],
+                                                                                   p_["number"]),
+                            "--jq", ".[] | {filename, patch}"], cwd=tg["worktree"], capture_output=True, text=True)
+    if files.returncode != 0:
+        raise FlowError("could not read %s's diff from GitHub: %s" % (tg["label"], (files.stderr or files.stdout).strip()))
+    for row in files.stdout.splitlines():
+        if row.strip():
+            f = json.loads(row)
+            hunks[f["filename"]] = commentable_lines(f.get("patch"))
+    return hunks
 
 
 def chosen_drafts(t, only, todo):
@@ -15247,6 +15357,8 @@ def cmd_comment_draft(t, args):
     if not found:
         how = "none"
     path, line, exact = found if found else (None, None, False)
+    # Placed on the code checked out now: the commit its comment goes up anchored to, whatever comes after (found_on).
+    commit = sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip()
     notes = t.p("discuss-notes.md")
     with notes_locked(t):
         points = [p for p in notes_json(notes, "points") if isinstance(p, dict)] if notes.exists() else []
@@ -15259,7 +15371,7 @@ def cmd_comment_draft(t, args):
                                    if about and not own else None, "page": page, "screenshot": shot,
                                    "pictures": pics or None,
                                    "source": "own" if own else "walkthrough" if about else "app_screen",
-                                   "decided": now()}.items()
+                                   "decided": now(), "commit": commit}.items()
                  if v not in (None, "")}
         write_notes_points(notes, points + [point], "## %s (%s)\n\n%s: %s\n\nDecision: comment. %s"
                            % (pid, "your own finding" if own else "from the walkthrough", item["part_title"],
@@ -15273,7 +15385,7 @@ def cmd_comment_draft(t, args):
             data = {}
         comments = [c for c in data.get("comments") or [] if isinstance(c, dict)]
         draft = {k: v for k, v in {"ids": [pid], "file": path, "line": line, "body": text.strip(), "page": page,
-                                   "screenshot": shot}.items() if v is not None or k in ("file", "line")}
+                                   "screenshot": shot, "commit": commit}.items() if v is not None or k in ("file", "line")}
         write_drafts(drafts, comments + [draft], data.get("triage"), data.get("already_posted") or [])
         draft = dict(draft, n=len(comments) + 1)
     emit(t, "notice", code="comment_draft_added", message="A comment on %s is %s." % (
@@ -29511,6 +29623,22 @@ def open_round(review):
                               else 0)
 
 
+def draft_anchor(t, c, decisions, head, live):
+    """Where an unposted draft goes up, for its row (design.md section 31): {"commit": the one it was found on
+    (comment_commit), "behind": the PR's head is past it, so the author pushed since, "gone": why it cannot go up, when
+    the PR's last lookup (`live`, its last 100 commits) no longer has that commit}. Nothing of it holds a draft back:
+    one that is behind goes up on its own commit, and GitHub shows it as outdated where later commits changed its
+    lines."""
+    try:
+        commit = c.get("commit") or comment_commit(t, c, decisions)
+    except FlowError:
+        return {}
+    shas = [x.get("sha") for x in (live or {}).get("commits") or [] if isinstance(x, dict)]
+    gone = bool(shas) and len(shas) < 100 and commit not in shas and commit != head
+    return {"commit": commit, "behind": bool(head and commit != head),
+            **({"gone": anchor_refusal({"commits": set(shas), "head": head}, commit)} if gone else {})}
+
+
 def mark_rounds_seen(t, review, rnd):
     """Each current finding no round has gone up with yet belongs to round `rnd`, the one being posted, so one that
     turns up later (a failing case you added after posting) is the next round's."""
@@ -29618,6 +29746,10 @@ def review_status(t, out, locks):
     threads = thread_prints(t, todo, keys)
     talked = cdata.get("threads") if isinstance(cdata.get("threads"), dict) else None
     drafts = []
+    pr = pr_view(t)
+    head = pr.get("head_sha")
+    live = pr_rounds_cache(t)
+    by_id = {d["id"]: d for d in todo}
     for n, c in enumerate(cdata.get("comments") or [], 1):
         if not isinstance(c, dict):
             continue
@@ -29638,15 +29770,16 @@ def review_status(t, out, locks):
                        **({"page": c.get("page"), "screenshot": {"id": shot.get("id"), "name": shot.get("name")}}
                           if shot else {"page": c["page"]} if c.get("page") else {}),
                        # The pictures the person attached to the findings it raises: Flow's context, never posted.
-                       **({"pictures": [{"id": x.get("id"), "name": x.get("name")} for x in mine]} if mine else {})})
+                       **({"pictures": [{"id": x.get("id"), "name": x.get("name")} for x in mine]} if mine else {}),
+                       # Where it goes up: the commit it was found on, whether the author pushed since, and why it
+                       # cannot go up when that commit is no longer the PR's (draft_anchor).
+                       **(draft_anchor(t, c, by_id, head, live) if not done else {})})
     # What is left to draft is what the next drafting would write: neither a decision drafted already, nor one a comment
     # already on the PR raises (draft_comments keeps those as `already_posted` while their decision stands), so a
     # drafting that found nothing new leaves nothing due.
     already = [a for a in cdata.get("already_posted") or [] if isinstance(a, dict) and a.get("ids")
                and not stale_draft(a, prints, sources)]
     drafted = {i for c in drafts + already for i in c["ids"]}
-    pr = pr_view(t)
-    head = pr.get("head_sha")
     comments = {"drafts": drafts, "posted": [dict({k: p.get(k) for k in ("ids", "file", "line", "body", "url", "at", "round")},
                                                   link=link(p.get("file"), p.get("line"))) for p in posted_records],
                 "posted_keys": sorted(posted_keys), "to_draft": [d["id"] for d in todo if d["id"] not in drafted],
@@ -29659,7 +29792,6 @@ def review_status(t, out, locks):
         ledger = {}
     rounds = fu.get("rounds") or []
     last_seen = rounds[-1].get("to") if rounds else review.get("head")
-    live = pr_rounds_cache(t)
     followup = {"rounds": [{"n": r.get("round"), "at": r.get("at"), "from": r.get("from"), "to": r.get("to"),
                             "needs": r.get("needs"), "commits": r.get("commits") or [], "findings": r.get("findings")}
                            for r in rounds],
@@ -29706,9 +29838,6 @@ def review_status(t, out, locks):
         stops.append(untrusted_stop(t))
     if added_failed_stop(t):
         stops.append(added_failed_stop(t))
-    if comments["pr_moved"] and [c for c in drafts if not c["posted"]]:
-        stops.append({"code": "pr_moved", "title": "The PR moved past the code you went through",
-                      "detail": "review the new commits before posting", "action": "review"})
     discuss = [p for p in notes_json(t.p("discuss-notes.md"), "points") if isinstance(p, dict)] \
         if t.p("discuss-notes.md").exists() else []
     decisions = []
@@ -34856,9 +34985,8 @@ def main():
                                         "post them on the PR as one review")
     p.add_argument("--redraft", action="store_true",
                    help="replace the existing drafts with new ones (the old ones are kept as review-comments.previous.md)")
-    p.add_argument("--on-triaged-commit", action="store_true",
-                   help="when the PR has moved past the commit you triaged, post the comments pinned to that commit "
-                        "instead of refusing; comments on lines changed since show as outdated")
+    # Each comment goes up on the commit it was found on by itself now; the flag that once asked for it is still taken.
+    p.add_argument("--on-triaged-commit", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--draft-only", action="store_true", help="write the drafts and stop, without asking to post")
     p.add_argument("--yes", action="store_true", help="post every draft without asking (for scripts and the app)")
     p.add_argument("--only-draft", action="append", metavar="IDS",

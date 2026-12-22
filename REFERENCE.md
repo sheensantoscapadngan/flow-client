@@ -306,7 +306,10 @@ by itself when that ends. A decision, a mark or an answer is written at once, wh
   too busy, a timeout. The first four fail the review at once instead of after a second run.
 - `flow comments --draft-only`: writes the review comment drafts and stops. `--yes` posts every draft without
   asking; with `--only-draft IDS` (a draft's decision ids, comma-separated, repeatable) only those drafts, as they
-  are, and `--json` prints what went up. `--set N --body-file FILE` replaces draft N's text.
+  are, and `--json` prints what went up. `--set N --body-file FILE` replaces draft N's text. Each comment goes up on
+  the commit its finding was found on, also after the author pushed: GitHub shows it as outdated where later commits
+  changed its lines. One whose commit is no longer the PR's (a force-push) is not posted, with why, and the others go
+  up.
 - `flow version` (or `flow --version`): the commit this flow runs, with `--json` as `{commit, bundled,
   app_version}`. A copy the Flow app carries has a `.bundled` file and no `.git`; it updates with the app, so
   `flow update` and `flow autoupdate on` only say so there, and it never writes into its own folder.

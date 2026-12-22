@@ -3969,9 +3969,10 @@ def comments_test():
     check("nothing to post yet" in e.flow("comments", expect=1), "flow comments waits for triage or a discussion")
     e.flow("triage", env={"FAKE_TRIAGE_RAISE": "2,12,0"})
     check("Next: flow comments" in e.flow("status"), "after triage, the next step is flow comments")
-    out = e.flow("comments", env={"FAKE_PR_HEAD": "f" * 40}, expect=1)
-    check("not the PR's latest commit" in out and e.n("comment-drafts") == 0,
-          "flow comments refuses, before drafting, when the PR has commits you did not triage")
+    out = e.flow("comments", env={"FAKE_PR_HEAD": "f" * 40})
+    check("1/3  calc.js:2, on %s where it was found" % e.git("rev-parse", "HEAD")[:8] in out
+          and "Nothing posted." in out and e.n("comment-drafts") == 1,
+          "with commits on the PR you did not triage, flow comments still drafts, each to go up where it was found")
     out = e.flow("comments")
     prompt = open(e.count + "/comment-drafts-prompt").read()
     check("triage-findings/SKILL.md" in prompt and "Mode: comment drafts" in prompt,
@@ -4610,6 +4611,88 @@ def comments_later_batch_test():
     check(st["phase"] == "waiting_on_author" and st["next"]["state"] == "ready"
           and [f["round"] for f in st["findings"]["open"] if f.get("scenario") == "T2"] == [2],
           "then it waits on the author again, and the finding stays in round 2")
+
+
+def comments_after_push_test():
+    print("== comments: the author's push never holds a decided comment back; each goes up on the commit it was found on")
+    e = Env("comments-after-push")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("".join("%d\n" % i for i in range(1, 31)))
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    lines = open(e.repo + "/calc.js").read().splitlines()
+    lines[1], lines[24] = "two", "twenty-five"
+    open(e.repo + "/calc.js", "w").write("\n".join(lines) + "\n")
+    e.commit("change")
+    e.flow("review", "--no-triage", "--no-test", "--no-doc")
+    e.flow("triage", env={"FAKE_TRIAGE_RAISE": "2,12,0"})
+    task = e.work + "/review-feature"
+    found = e.state("review-feature")["review"]["head"]
+    pushed = {"FAKE_PR_HEAD": "f" * 40}
+
+    def reviews():
+        p = e.count + "/posted-reviews"
+        return [json.loads(x) for x in open(p).read().splitlines()] if os.path.exists(p) else []
+
+    def looked_up(head, commits):
+        # The service's last lookup of the PR (lib/flowgithub.py): its head and commits.
+        json.dump({"at": time.time(), "pr": {"url": "https://github.com/acme/app/pull/7", "number": 7,
+                                             "headRefOid": head, "state": "OPEN"},
+                   "rounds": {"commits": [{"sha": c, "subject": "a commit"} for c in commits], "threads": []}},
+                  open(task + "/.pr.json", "w"))
+    # The author pushes before anything is drafted: the PR's head is a commit no review saw.
+    out = e.flow("comments", "--draft-only", env=pushed)
+    drafts = json.loads(e.flow("status", "--json"))["comments"]["drafts"]
+    check("nothing posted" in out and len(drafts) == 3 and all(d.get("commit") == found for d in drafts),
+          "drafting after the author pushed needs no flag; each draft is to go up on the commit it was found on (%r)"
+          % [d.get("commit") for d in drafts])
+    out = e.flow("comments", "--yes", "--json", "--only-draft", ",".join(drafts[0]["ids"]), env=pushed)
+    sent = reviews()
+    check(len(sent) == 1 and sent[0]["commit_id"] == found and [c["line"] for c in sent[0]["comments"]] == [2]
+          and sent[0]["comments"][0]["path"] == "calc.js" and json.loads(out.strip().splitlines()[-1])["posted"],
+          "posting after the push goes up anchored to the commit it was found on, inline on its own line (%s)" % out[-300:])
+    looked_up("f" * 40, [found, "f" * 40])
+    st = json.loads(e.flow("status", "--json"))
+    left = [d for d in st["comments"]["drafts"] if not d["posted"]]
+    check(st["followup"]["author_pushed"] and st["phase"] == "round" and len(left) == 2
+          and all(d["behind"] and d["commit"] == found and not d.get("gone") and not d["stale"] for d in left)
+          and "pr_moved" not in [n["code"] for n in st.get("needs_you") or []],
+          "after the push the drafts left say the author pushed since, and nothing holds them back (%r)"
+          % [(d.get("behind"), d.get("gone"), d["stale"]) for d in left])
+    # A follow-up round brings the code to the author's commit: triage's decisions stand for the commit they were
+    # found on, and a comment a later round found goes up on that round's commit.
+    open(e.repo + "/calc.js", "w").write(open(e.repo + "/calc.js").read().replace("twenty-five", "TWENTY-FIVE"))
+    e.commit("author's answer")
+    later = e.git("rev-parse", "HEAD")
+    data = json.loads(re.findall(r"```json\n(.*?)\n```", open(task + "/review-comments.md").read(), re.S)[-1])
+    data["comments"][2]["commit"] = later
+    text = open(task + "/review-comments.md").read()
+    open(task + "/review-comments.md", "w").write(text[:text.rindex("```json")] + "```json\n%s\n```\n" % json.dumps(data, indent=1))
+    st = json.loads(e.flow("status", "--json"))
+    check(not st["triage"]["complete"] and len([d for d in st["comments"]["drafts"] if not d["posted"]]) == 2
+          and not st["comments"]["to_draft"] and not any(d["stale"] for d in st["comments"]["drafts"]),
+          "with the code moved on, triage's decisions still stand: nothing to draft again, nothing taken back")
+    # The author then rewrites the branch: the commit the first findings were found on is gone from the PR.
+    looked_up(later, [later])
+    st = json.loads(e.flow("status", "--json"))
+    gone = {d["n"]: d.get("gone") for d in st["comments"]["drafts"] if not d["posted"]}
+    check(gone[2] and "no longer part of the pull request" in gone[2] and not gone[3],
+          "the status says, on that draft alone, that its commit is gone and what to do (%r)" % gone)
+    out = e.flow("comments", "--yes", "--json", env={"FAKE_PR_COMMITS": later}, expect=1)
+    sent = reviews()
+    st = json.loads(e.flow("status", "--json"))
+    posted = {d["n"]: d["posted"] for d in st["comments"]["drafts"]}
+    check(len(sent) == 2 and sent[1]["commit_id"] == later and posted == {1: True, 2: False, 3: True}
+          and "Not posted: it was found on commit %s, which is no longer part of the pull request" % found[:8] in out
+          and "Review again" in out and "The other went up." in out,
+          "a draft whose commit is gone is refused in plain words while the others go up (%s)" % out[-400:])
+    out = e.flow("comments", "--yes", "--json", "--only-draft", ",".join(drafts[1]["ids"]),
+                 env={"FAKE_PR_COMMITS": later}, expect=1)
+    check(len(reviews()) == 2 and "no longer part of the pull request" in out,
+          "posting it alone is refused the same way, and nothing goes up")
 
 
 def comments_one_test():
@@ -19114,7 +19197,7 @@ def pid_alive(pid):
 
 suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
+          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:
