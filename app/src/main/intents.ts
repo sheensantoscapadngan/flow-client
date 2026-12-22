@@ -140,7 +140,7 @@ export async function legacyIntent(ds: DataSource, card: string, body: IntentBod
     case 'replay.start': {
       const r = await need('replayStart')(card, str(a.scenario))
       if (r.started) return { id, state: 'started' }
-      return { id, state: 'failed', error: r.message, reason: r.reason === 'old' ? { code: 'failed.unknown_kind' } : r.reason === 'no_recording' ? { code: 'failed.not_replayable' } : null }
+      return { id, state: 'failed', error: r.message, reason: r.code ? { code: r.code } : r.reason === 'old' ? { code: 'failed.unknown_kind' } : null }
     }
     case 'replay.stop':
       return done(id, await need('replayStop')(card, Boolean(a.take_over), a.scenario ? str(a.scenario) : undefined))

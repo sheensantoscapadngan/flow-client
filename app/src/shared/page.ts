@@ -614,10 +614,32 @@ export const rowObservations = (p: Page, row: Pick<PageRow, 'obs'>): PageObserva
 export const leadFrame = (row: Pick<PageRow, 'frames'>, p?: Page, obs?: string[]): PageFrame | null =>
   row.frames[0] ?? (p && obs ? obs.flatMap((id) => p.observations[id]?.frames ?? [])[0] ?? null : null)
 
-/** The video that shows a row: the action's when it is the action row, else its first observation's. */
-export function rowVideo(p: Page, row: PageRow): string | null {
-  if (p.action?.row === row.key && p.action.video) return p.action.video
-  return rowObservations(p, row).find((o) => o.video)?.video ?? null
+/** The poster flow keeps beside a video (`T1.jpg` by `T1.mp4`, bin/flow video_poster), as a path or an address. */
+export const posterOf = (video: string): string => video.replace(/\.(mp4|webm|mov)(?=$|[?#])/i, '.jpg')
+
+/** A recording that shows a row or a check, and the test it is of. */
+export interface PageVideo {
+  src: string
+  scenario: string | null
+}
+
+/** Frames shown under recordings: less the posters of those recordings (the player shows its poster itself), unless a
+ * poster has a Before beside it. */
+export const framesBeside = (frames: PageFrame[], videos: string[]): PageFrame[] =>
+  frames.filter((f) => !(f.kind === 'poster' && !f.base && f.src && videos.some((v) => posterOf(v) === f.src)))
+
+/** What a row's detail shows of how it ran, recordings first (design.md section 4.9, "Video first"): each recording
+ * that shows it once, the action's first when it is the action row, then its checks' in order; then its frames, less a
+ * poster of a recording shown above them. */
+export function rowMedia(p: Page, row: PageRow): { videos: PageVideo[]; frames: PageFrame[] } {
+  const obs = rowObservations(p, row)
+  const videos: PageVideo[] = []
+  const add = (src: string | null | undefined, scenario: string | null) => {
+    if (src && !videos.some((v) => v.src === src)) videos.push({ src, scenario })
+  }
+  if (p.action?.row === row.key) add(p.action.video, obs.find((o) => o.video === p.action!.video)?.scenario ?? null)
+  for (const o of obs) add(o.video, o.scenario)
+  return { videos, frames: framesBeside(row.frames, videos.map((v) => v.src)) }
 }
 
 // ------------------------------------------------------------------------------------------------ never seen running

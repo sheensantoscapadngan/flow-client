@@ -2004,8 +2004,10 @@ walkthrough reopens only the rows whose folded content changed, not those it reo
 hashes as before.
 
 Every piece can be asked about. Every screenshot and recording, in a row or in a fold, opens in one shared viewer
-(components/Media.tsx): inline a recording is a poster with a play mark and no native controls; one click opens it
-large and plays it; ←/→ move through that item's media; Esc or a click outside closes it.
+(components/Media.tsx): in a list (a behaviour's history, what was followed) a recording is a small poster with a
+play mark and no native controls; one click opens it large and plays it; ←/→ move through that item's media; Esc or a
+click outside closes it. Where a recording is the proof of what is open (a behaviour's detail, a test's details in
+Your step), it is the player itself, first, never behind a click (0.5.8, "Video first" in section 4.9).
 
 **A test with no screen still shows its proof.** A scenario run through an API or a command line records what Flow
 sent and what came back (`exchanges`: `{kind: http|cli, request, response, status?}`, up to four, each part cut to a
@@ -6059,8 +6061,12 @@ chooser's setFiles (a file in the task folder), and waits, each on a chain of ge
 getByPlaceholder, getByTestId, a CSS locator, frames, first, last, nth and filter by text. Arguments are literals.
 Checked against what @playwright/mcp 0.0.86 prints (single-quoted strings, JSON's double quotes in waits,
 multi-line click options, `exact`, regular-expression names, `contentFrame()` for frames). Anything else (a page
-script, going back, a click by position, a dialog answered, switching tabs, getByAltText) makes the test "Can't
-replay this test", with a plain reason; it still counts as tested. Calls that only look (snapshots, screenshots,
+script, going back, a click by position, a dialog answered, switching tabs, getByAltText) makes the test not
+replayable, with why as a reason code (`reason`, one of lib/flowreasons.json's `cant_replay.*`: script, mouse, dialog,
+tabs, file, password, secret, other), worded by the terminal and the app, never guessed from words; it still counts
+as tested. A recording with no action in its steps (the test only looked at the page) is not replayable either
+(`no_steps`): there is nothing to play, and its video shows all it did. Recordings from 0.4.2 to 0.5.7 kept the reason
+in words (`why`); reading one gives its code (`lib/flowreplay.py` load). Calls that only look (snapshots, screenshots,
 console) and page scripts that only read timings (the skill's step timings, recognised by what they may name) are
 left out.
 
@@ -6147,9 +6153,25 @@ starts no test run by itself (section 18), so nothing else waits on a replay; wh
 again, Show it working, a run's own test pass) is not held.
 
 **Claude in Chrome.** A terminal whose machine uses Claude in Chrome and has no Flow browser open has nothing to play
-in: `flow replay` says "Replay plays a test in Flow's own browser, and this machine uses Claude in Chrome, which Flow
-can't play a test in. In the app, Flow's browser is there.", and `--status` says it isn't offered. In the app the
-service always has its browser (it opens it for the replay, as for a test).
+in: `flow replay` says "Replay needs Flow's own browser, and this machine uses Claude in Chrome. Flow can't play a
+test in it. In the app, Flow's browser is there." (`cant_replay.chrome_extension`), and `--status` says it isn't
+offered. In the app the service always has its browser (it opens it for the replay, as for a test).
+
+**The app not running** is never a reason not to replay (0.5.8). A replay drives the card's app, so it holds it as a
+test pass does (lib/flowintent.py `replay.start`, `app: drive`); when the app isn't running, the replay starts it
+first, as a test pass does, and says so: the test's state and the view's `now` hold `setting_up: "app"` meanwhile, a
+`replay` event says `setting_up` with `how: "app"`, and the tab says "Starting the app: <test>". An app that doesn't
+start ends the replay as a setup that didn't work ("the app didn't start. Try it starts it and shows why").
+
+**Why it can't be replayed** is a reason code, never words to read (0.5.8): a test whose recording has a step Flow
+can't repeat (its recording's own code, above), one with a video but no kept steps (`cant_replay.not_kept`: recorded
+by an older Flow, or last run by a pass that keeps recordings as they were, in the terminal or verify mode), one that
+only looked (`no_steps`), one with no recording at all (`not_browser`), and a machine with no Flow browser to play in
+(`no_browser`; `chrome_extension` in the terminal). The view sends each test's code with the engine's words for older
+apps (`reason`, `why`), and the view's own when this machine can't replay at all; a refused start says the code
+(the request's reason, flowowner `reason_of`), and the terminal says lib/flowreasons.json's sentence. Test again is the
+fix where there is one: the pass that tests such a test again is told which of its tests couldn't be replayed and why
+(bin/flow `unreplayable_lines`), and records them with steps a replay can repeat where the test allows.
 
 **On another machine** it is the same, as Try it is (section 26): the card's own Flow runs the replay with its own
 browser and stack; the routes are per-card calls, which the app forwards to the card's machine (main/homes.ts), and
@@ -6157,8 +6179,8 @@ the pane shows that browser through the card's proxy.
 
 | Route | Does |
 |---|---|
-| `GET /api/tasks/<t>/replay` | `{offered, why_not, now, tests}`: each recorded test with its last replay, and the card's replay in Flow's browser now |
-| `POST /api/tasks/<t>/replay` `{scenario}` | starts `flow replay <t> <ID>` detached (opening Flow's browser first); 202, or 409 in plain words |
+| `GET /api/tasks/<t>/replay` | `{offered, why_not, reason, now, tests}`: each browser test with its last replay, or why it can't be replayed, and the card's replay in Flow's browser now |
+| `POST /api/tasks/<t>/replay` `{scenario}` | starts `flow replay <t> <ID>` detached (opening Flow's browser first); 202, or refused with why as a code: 404 for a test with no recording (`cant_replay.not_kept`, `not_browser`), 409 for one that can't be replayed (its code) or no browser (`no_browser`) |
 | `POST /api/tasks/<t>/replay/stop` `{take_over?, scenario?}` | `flow replay <t> [<ID>] --stop [--take-over]`: `{result: taken_over \| stopped \| closed \| not running}` |
 
 **The test log hides passwords** (found in step 1): the log rendered from the pass's stream showed tool inputs and
@@ -6177,18 +6199,31 @@ can't be done, Stop, take over, busy, Claude in Chrome, the routes),
 
 ### In the app (0.4.2, step 3 of 4)
 
-**Replay, beside the video.** Every browser test with a recording that can be replayed gets Replay beside its video,
-wherever the card shows that test: a behaviour's proof (its test, and the journeys of a behaviour row), the list of
-tests a pass ran ("What it showed"), and Your step. A test the pass recorded but can't replay shows "Can't replay this
-test", with why on hover ("it answers a dialog the page opened"), never the code; a test with no recording shows
-nothing. Where this machine's Flow has no browser to play in (`offered: false`, Claude in Chrome in a terminal), Replay
-isn't offered and one line says why. Proof shown from another card (History, Followed) has no Replay: the replay is
-the card's own. While the card's replay of that test plays, the same button says "Show the replay".
+**Replay, beside the recording.** Every browser test with a recording that can be replayed gets Replay beside it,
+wherever the card shows that test: a behaviour's detail (its test, and the journeys of a behaviour row) and Your step.
+A test that can't be replayed says why there instead, in words on the page (never only on hover), and what the person
+can do, with the button where Flow has one (0.5.8; it said only "Can't replay this test", why on hover). The words are
+the app's, one entry per reason code (shared/replay.ts `CANT_REPLAY`): what it is, what to do, and its fix:
+- a step Flow can't repeat: "Can't replay this test: it answers a dialog the page opened." then "Test again records it
+  anew, avoiding that where the test allows." (the same for a page script, a click by position, another tab, a file
+  or a password from outside the test's, one Flow keeps private, anything else);
+- no kept steps: "Can't replay this test: Flow didn't keep its steps when it last tested it." then "Test again keeps
+  them.";
+- it only looked: "Nothing to replay: this test only looked at the page." then "Its recording shows all it did.";
+- this machine can't replay (`offered: false`, with the view's code): "Replay needs Flow's own browser, which this
+  machine's Flow doesn't run." then "Nothing on this machine can change that."
+Test again is the row's own where the reason sits beside it (a behaviour's detail), else its own button: it waits its
+turn with Cancel like every Test again, never refused. A card that can't test any more says only why. A refused Replay
+says the same sentence (shared/reasons.ts takes its words from `CANT_REPLAY`). An older Flow sends words without a
+code, which show as they are, with no fix. A test that isn't a browser test shows nothing. `app/tests/unit/replay.test.ts`
+fails when the engine can send a reason without words and a fix (none, or Test again), so a new reason can't arrive
+unexplained. Proof shown from another card (History, Followed) has no Replay: the replay is the card's own. While the
+card's replay of that test plays, the same button says "Show the replay".
 
 **Its own tab.** Replay opens the pane's replay tab ("Replay" in the tab strip; one per card, a second Replay replaces
 what it shows): the step list (each step by name, the current one marked, the done ones ticked) beside the page, and
-the toolbar's words: "Starting the replay…" (said at once, as every start in the app), "Setting up: <test>" while
-the setup and the lead-in run, then "Replaying: <test> · step 4 of 9". The page is Flow's browser's tab the replay
+the toolbar's words: "Starting the replay…" (said at once, as every start in the app), "Starting the app: <test>"
+while the replay starts an app that wasn't running, "Setting up: <test>" while the setup and the lead-in run, then "Replaying: <test> · step 4 of 9". The page is Flow's browser's tab the replay
 plays in, shown as Try it shows it (section 4's screencast), pinned to that tab: the pane never follows another tab of
 the browser, and a pinned tab that goes away says "The replay's page was closed in Flow's browser." The view comes
 from `GET …/replay` every second while the tab is open (`shared/poll.ts`, as a card's progress is followed), and
@@ -6218,7 +6253,7 @@ says so: "This copy of Flow is too old to replay a test. Update Flow, then try a
 that machine's browser, and the pane shows that browser's tab through the card's proxy, as Try it does.
 
 **The demo** (`FLOW_APP_DEMO`) has a recorded test with a scripted replay on the Export members card and one that
-can't be replayed. Nothing real plays: a stand-in page (an offscreen window of the app's own, invented pages) stands
+can't be replayed (it answers a dialog, `cant_replay.dialog`). Nothing real plays: a stand-in page (an offscreen window of the app's own, invented pages) stands
 in for Flow's browser, and the replay advances on a timer, or one step at a time for the e2e tests.
 
 Found by the real check: two replays of one test started in the same second looked alike (`started` is to the
@@ -7056,8 +7091,8 @@ Never seen running is never a fault or a finding: what was only read in the code
   back to the page as it was: scrolled where it was, its folded groups and the shift shown as they were, the item
   just seen marked and in view. Esc in one of the detail's fields only leaves the field, and anything opened over it
   (a picture full size, the code, a thread) closes first. Everything in it is from `page` already in hand, so it shows
-  in the click's own frame: every frame the column's width (up to 960 px), the recording (it plays only on "Watch the
-  recording"), each check with its result, the before and after of its items, its decisions, Test again, Show it
+  in the click's own frame: its recording first (below), every frame the column's width (up to 960 px), each check
+  with its result, the before and after of its items, its decisions, Test again, Show it
   running and the person's step; words keep a readable line length.
 - **An opened item is the whole tab.** Whatever a card renders in the tab around the page belongs to the page: on a
   review, "The author says", Run their code's notice and the line that says a later round runs. None of it shows
@@ -7066,6 +7101,17 @@ Never seen running is never a fault or a finding: what was only read in the code
   line of CSS in styles.css): the tab's content is one column, and while something in it is marked as a full view
   (the item's detail), the column's other blocks are hidden, not removed, so the way back finds them as they were,
   at the same scroll position. Tests: `app/tests/e2e/item-view.spec.mts`.
+- **Video first** (0.5.8). When a test of the item has a recording, the player is the first thing its detail shows,
+  above Test again and Replay and above what the test showed ("What it showed"), ready to play: its poster (or first
+  frame) with the player's controls, never playing by itself; "Watch the recording" on the page opens the detail with
+  it playing. Every recording that shows the row is there once (the page's action's first, then its checks' in order),
+  each captioned with its test when there are several; a poster of a recording shown above is not repeated under it
+  (shared/page.ts `rowMedia`). One component does this everywhere a recording is the proof of what is open
+  (components/Media.tsx `Recording`: the item's detail, a check's pictures, Your step's details), so none puts it
+  behind a click again. Page weight: its box has a video's shape from the start, so nothing below it moves when it
+  loads, and the player is made only once its box is on screen, reading the file's length and first frame (`preload`
+  metadata) until it plays: a page of recordings reads only the ones scrolled to. Lists keep the small poster.
+  Tests: `app/tests/unit/page.test.ts`, `app/tests/e2e/evidence-page.spec.mts`.
 - **A seen failure is decided on its row.** A finding a broken row shows (`claimed_findings`, and each broken row's own
   `finding`) is decided in that row's detail with Comment on it, Drop it and Ask, by the Findings tab's own code
   (`FindingChoices`); the Findings tab (reviews) and Decisions (builds, `shared/rungate.ts` `buildFindings`) leave it

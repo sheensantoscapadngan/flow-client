@@ -34,7 +34,7 @@ and the next pass removes it. Nothing in a file is code: every action is data a 
 - `steps`: the actions between the video's start and its end, grouped under the step names the tester gave with
   Flow's `step_started` (in the report's spelling when it names the same step). An action before the first named
   step joins it; a named step with no actions is left out. A tester that named no steps gives one step named as the
-  scenario. Empty when the scenario only looked at its start page.
+  scenario. Never empty: a scenario that only looked at its start page is not replayable (`no_steps`, below).
 - `setup` and `needs`: the scenario's, from the report (skills/implement-plan, test-report.md): the requests a replay
   sends again before the lead-in, or what it needs in plain words when its setup can't be written as requests.
 - `fresh`: the report's values marked `fresh` that this recording uses (in `start`, `lead_in`, `steps` or `setup`).
@@ -44,14 +44,17 @@ A scenario Flow can't replay keeps no actions:
 
 ```
 {"replay": 1, "id": "X1", "name": "Open an order and come back", "recorded": "...", "replayable": false,
- "why": "it does something in the browser Flow can't repeat step by step", "detail": "await page.goBack();"}
+ "reason": "cant_replay.other", "detail": "await page.goBack();"}
 ```
 
-`why` is said after "Can't replay this test:"; `detail` is the code that could not be read (secrets hidden), for
-whoever reads the file, never shown in the app. The reasons: it runs a script in the page; it clicks or drags by
-screen position; it answers a dialog the page opened; it switches between browser tabs; it uploads a file from
-outside the test's folder; it types a password that isn't one of the test's own accounts; it would keep a password
-Flow keeps private; it does something in the browser Flow can't repeat step by step.
+`reason` is why, as a reason code of lib/flowreasons.json (its `words` and `terminal` say it; the app's words are
+`shared/replay.ts` `CANT_REPLAY`); `detail` is the code that could not be read (secrets hidden), for whoever reads the
+file, never shown in the app. The reasons: `cant_replay.script` (it runs a script in the page), `mouse` (it clicks or
+drags by screen position), `dialog` (it answers a dialog the page opened), `tabs` (it switches between browser tabs),
+`file` (it uploads a file from outside the test's folder), `password` (it types a password from outside the test's
+accounts), `secret` (it would keep a password Flow keeps private), `other` (it does something Flow can't repeat step
+by step), and `no_steps` (it only looked at the page: no action to play). A file from 0.4.2 to 0.5.7 says `why` in
+those words instead; `flowreplay.load` reads it as the code (`other` for words it doesn't know).
 
 ## Actions
 
@@ -123,7 +126,7 @@ files from it once the report is in.
 ```
 {"type": "replay", "scenario": "T1", "name": "Create a team", "state": "started", "of": 2,
  "steps": ["fill in the team", "create the team"]}
-{"type": "replay", "scenario": "T1", "name": "Create a team", "state": "setting_up", "how": "requests" | "agent"}
+{"type": "replay", "scenario": "T1", "name": "Create a team", "state": "setting_up", "how": "app" | "requests" | "agent"}
 {"type": "replay", "scenario": "T1", "name": "Create a team", "state": "step", "step": 1, "of": 2,
  "step_name": "fill in the team"}
 {"type": "replay", "scenario": "T1", "name": "Create a team", "state": "ended", "why": <why>, "step": 2, "of": 2,
@@ -131,9 +134,10 @@ files from it once the report is in.
  "reason": "no Save button on the page", "step_name": "create the team"}
 ```
 
-`why`: `done` (every step played; the page stays on the last screen), `taken_over` (Pause and take over), `stopped`
-(Stop), `broke` (a step couldn't be done: `step`, `step_name`, `reason`), `setup` (Couldn't set up this test: the
-app not running, its setup and the agent both failing, the sign-in or the start page not working; `reason`). `step` is
+`setting_up` with `how: "app"`: the app wasn't running, and the replay starts it before anything else (as a test pass
+does). `why`: `done` (every step played; the page stays on the last screen), `taken_over` (Pause and take over),
+`stopped` (Stop), `broke` (a step couldn't be done: `step`, `step_name`, `reason`), `setup` (Couldn't set up this
+test: the app didn't start, its setup and the agent both failing, the sign-in or the start page not working; `reason`). `step` is
 the step it was on (0 before the first). `message` is the one sentence to show:
 
 | why | message |
@@ -151,7 +155,7 @@ The scenario id is for matching; nothing shown names it (the app shows `name`).
 ```
 {"replay": 1, "id": "T4", "recording": "2026-12-18T10:00:00", "started": "2026-12-18T11:02:10", "run": "3f9c0a7d21be",
  "state": "playing" | "done" | "taken_over" | "stopped" | "broke" | "setup",
- "step": 4, "of": 9, "set_up": "requests" | "agent", "ended": "2026-12-18T11:02:31",
+ "step": 4, "of": 9, "set_up": "requests" | "agent", "setting_up": "app", "ended": "2026-12-18T11:02:31",
  "name": "Save the invoice", "reason": "no Save button on the page",
  "message": "Couldn't do step 4, Save the invoice: no Save button on the page", "tab": "<CDP target id>"}
 ```
@@ -159,7 +163,8 @@ The scenario id is for matching; nothing shown names it (the app shows `name`).
 `recording` is the `recorded` of the recording it played: once the test runs again (a new recording), the state is
 not the current one's (`flowplay.view` says `current: false`). `pid` is there only while it plays; one still `playing`
 whose process has gone reads as `stopped` where it was (`flowplay.load_state`). A file that doesn't hold this shape
-reads as no replay. `name` and `reason` are there for `broke` (and `reason` for `setup`). `run` tells this replay from
+reads as no replay. `setting_up` is there only while the replay starts the app. `name` and `reason` are there for
+`broke` (and `reason` for `setup`). `run` tells this replay from
 an earlier one of the test started in the same second (`started` is to the second): the app's replay tab follows the
 replay whose `run` differs from the one before it was asked for. `tab` (once it ended) is
 the tab of Flow's browser it left its page in, which the person may still take over (`flowplay.last_ended`); never
@@ -198,22 +203,32 @@ The status carries what counts, never the file itself:
 | Route | Answers |
 |---|---|
 | `GET /api/tasks/<t>/replay` | the view below |
-| `POST /api/tasks/<t>/replay` `{"scenario": "T1"}` | 202 `{"started": "replay", "scenario", "pid"}`; 404 no recording; 409 `{error, reason}` with `reason` `not_replayable` or `no_browser` and the error in plain words. While a test pass or a chat uses the browser, the replay waits its turn for it (design.md section 43), never refused |
+| `POST /api/tasks/<t>/replay` `{"scenario": "T1"}` | 202 `{"started": "replay", "scenario", "pid"}`; 404 `{error, reason: "no_recording"}` for a test with no recording; 409 `{error, reason}` with `reason` `not_replayable` or `no_browser`. `error` is lib/flowreasons.json's sentence for why; the reason code itself (`cant_replay.not_kept` or `not_browser` for no recording, the recording's own code, `cant_replay.no_browser`) is the request's reason when the app asks as an intent (`flowowner.reason_of`). While a test pass or a chat uses the browser, the replay waits its turn for it (design.md section 43), never refused; an app that isn't running is started by the replay |
 | `POST /api/tasks/<t>/replay/stop` `{"take_over": true?, "scenario": "T1"?}` | `{"result": "taken_over" \| "stopped" \| "closed" \| "not running"}`; `closed`: the person's turn in a replay they took over ended. With nothing playing, `take_over` takes over the page the card's last ended replay left (`scenario`'s, when given): `taken_over`, or `not running` when its tab is gone or Flow is testing; 400 for a `scenario` that isn't a test's id |
 
 The view (`flowplay.view`, also `flow replay --status --json`):
 
 ```
-{"offered": true, "why_not": null,
- "now": {"state": "playing", "scenario": "T1", "name": "Create a team", "step": 1, "of": 2, "tab": "<CDP target id>"}
+{"offered": true, "why_not": null, "reason": null,
+ "now": {"state": "playing", "scenario": "T1", "name": "Create a team", "step": 1, "of": 2, "setting_up": "app"?,
+         "tab": "<CDP target id>"}
         | {"state": "yours", ...} | null,
  "tests": {"T1": {"name": "Create a team", "replayable": true, "steps": ["fill in the team", "create the team"],
                   "last": {<the state above, without replay and pid>, "current": true}},
            "X1": {"name": "Open an order and come back", "replayable": false,
-                  "why": "it does something in the browser Flow can't repeat step by step"}}}
+                  "reason": {"code": "cant_replay.other", "fields": {}},
+                  "why": "it does something Flow can't repeat step by step"},
+           "T2": {"name": "Export the members", "replayable": false,
+                  "reason": {"code": "cant_replay.not_kept", "fields": {}},
+                  "why": "Flow didn't keep its steps when it last tested it"}}}
 ```
 
-`now.tab` is there once the replay has a tab: the app shows that tab of Flow's browser, and only that one. The app
+`tests` holds each browser test of the card: one with a recording, and one with a video but no recording Flow can
+read (`cant_replay.not_kept`: tested by a Flow from before recordings, or last by a pass that keeps the recordings as
+they were). `reason` is why it can't be replayed as a reason code, `why` the same in lib/flowreasons.json's words, for
+an app from before the codes. Where this machine's Flow can't replay at all, `offered` is false, `reason` says why
+(`cant_replay.no_browser`, or `cant_replay.chrome_extension` from a terminal using Claude in Chrome) and `why_not` is
+that in words. `now.setting_up` is there while the replay starts the app. `now.tab` is there once the replay has a tab: the app shows that tab of Flow's browser, and only that one. The app
 reads the view as `shared/replay.ts` `toReplayView` (the tab as `page`), and never shows an id or a tab.
 
 ### Flow's browser's folder (the service's agent-browser folder, bin/flow agent_browser_dir)

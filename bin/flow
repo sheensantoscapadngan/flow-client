@@ -20399,6 +20399,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     extra += decision_expect_lines(t)
     extra += added_test_lines(t, only, suites)
     extra += waiting_step_lines(t, only)
+    extra += unreplayable_lines(t, only) if not suites else []
     extra += own_containers_lines(t)
     if only:
         extra.append("- Only these scenarios: %s. Rerun just these on the code as it is now, and write a "
@@ -21165,9 +21166,6 @@ def report_passwords(t):
 
 # ------------------------------------------------------------------------------------------- replay (design.md 41)
 
-# Why there is no replay on a machine whose terminal uses Claude in Chrome and has no Flow browser open.
-REPLAY_NO_BROWSER = ("Replay plays a test in Flow's own browser, and this machine uses Claude in Chrome, which Flow "
-                     "can't play a test in. In the app, Flow's browser is there.")
 # How long the agent that sets a test up for a replay may take.
 REPLAY_AGENT_S = 300
 # How long `flow replay --stop` waits for the replay to end before it ends it itself.
@@ -21252,11 +21250,12 @@ def replay_task(name):
 
 
 def replay_browser():
-    """(endpoint, None): the debugging address of Flow's browser a replay plays in, or (None, why there is none)."""
+    """(endpoint, None): the debugging address of Flow's browser a replay plays in, or (None, why there is none: the
+    reason code when this machine has no Flow browser to replay in, else words)."""
     endpoint = os.environ.get("FLOW_CDP_ENDPOINT") or service_browser()
     if not endpoint:
         if browser_mode() == "chrome-extension":
-            return None, REPLAY_NO_BROWSER
+            return None, "cant_replay.chrome_extension"
         endpoint = cdp_endpoint()
     if not http_ok(endpoint.rstrip("/") + "/json/version")[0]:
         return None, "Flow's browser isn't open. Open it with Try it, then replay."
@@ -21264,12 +21263,13 @@ def replay_browser():
 
 
 def replay_view(t):
-    """What the app shows of the card's replays (GET /api/tasks/<t>/replay): whether this machine offers them, each
-    recorded test ({name, replayable, why?, steps, last?}), and the replay in Flow's browser now when it is the card's
-    ({state: playing | yours, scenario, name, step?, of?})."""
+    """What the app shows of the card's replays (GET /api/tasks/<t>/replay, lib/flowplay.py view): whether this
+    machine offers them, each browser test ({name, replayable, steps?, reason?, why?, last?}), and the replay in Flow's
+    browser now when it is the card's ({state: playing | yours, scenario, name, step?, of?, setting_up?})."""
     fp, fr = play_lib(), replay_lib()
     offered = bool(os.environ.get("FLOW_CDP_ENDPOINT") or service_browser()) or browser_mode() != "chrome-extension"
-    return fp.view(t.dir, fr, agent_browser_dir(), t.dir.name, offered, None if offered else REPLAY_NO_BROWSER)
+    return fp.view(t.dir, fr, agent_browser_dir(), t.dir.name, offered,
+                   None if offered else "cant_replay.chrome_extension")
 
 
 def replay_stop(t, take_over=False, sid=None):
@@ -21354,16 +21354,17 @@ def replay_play(t, sid):
     fp, fr = play_lib(), replay_lib()
     rec = fr.load(t.p(fr.FOLDER) / ("%s.json" % sid))
     if rec is None:
-        raise FlowError("this test has no recording to replay: a test pass records each browser test it runs")
+        raise Refusal("cant_replay.not_kept" if scenario_video(t, sid, scenarios_lib().registry(t.dir))
+                      else "cant_replay.not_browser")
     if not rec["replayable"]:
-        raise FlowError("Can't replay this test: %s." % rec["why"])
+        raise Refusal(rec["reason"])
     endpoint, why = replay_browser()
     if not endpoint:
-        raise FlowError(why)
+        raise Refusal(why) if why.startswith("cant_replay.") else FlowError(why)
     folder = agent_browser_dir()
-    # The whole browser: it waits for a test pass or a chat turn using a tab of it, said once, and starts when that
-    # ends.
-    hold(t, {"browser": "whole"}, "running.replay", label="replay")
+    # The whole browser and the app it drives (lib/flowintent.py replay.start): it waits for a test pass or a chat
+    # turn using a tab of the browser, said once, and starts when that ends.
+    hold(t, {"browser": "whole", "app": "drive"}, "running.replay", label="replay")
     # The person's new replay replaces the one in the browser, on this card or another.
     with fp.locked(folder):
         earlier = fp.current(folder)
@@ -21460,7 +21461,18 @@ def replay_run(t, sid, rec, endpoint, state, folder, tab):
     fp = play_lib()
     slot = ensure_slot(t, reset=False, start=False)
     if not slot:
-        return {"why": "setup", "reason": "the app isn't running. Start it with Try it, then replay."}
+        # The app isn't running: the replay starts it, as a test pass does, and says so while it does.
+        state["setting_up"] = "app"
+        fp.save_state(t.dir, sid, state)
+        emit(t, "replay", scenario=sid, name=rec["name"], state="setting_up", how="app")
+        try:
+            slot = ensure_slot(t, reset=False)
+        except FlowError as e:
+            print("The app didn't start: %s" % e)
+            slot = None
+        state.pop("setting_up", None)
+        if not slot:
+            return {"why": "setup", "reason": "the app didn't start. Try it starts it and shows why"}
     login = slot_login(t)
     played, made = fp.prepare(rec, app=slot.get("url"), api=slot.get("api"))
     failed = None
@@ -21935,19 +21947,10 @@ def video_poster(video):
 
 
 def scenario_video(t, scenario_id, registry=None):
-    """The scenario's test video relative to the task folder, cut or as recorded, or None. With the card's scenario
-    `registry` (lib/flowscenarios.py), a video recorded before the id took its current meaning is another test's,
-    and is not this one's."""
-    if not isinstance(scenario_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", scenario_id):
-        return None
-    for ext in (".mp4", ".webm"):
-        path = t.p("test-videos") / (scenario_id + ext)
-        if path.is_file():
-            entry = (registry or {}).get("items", {}).get(scenario_id)
-            if entry is not None and not scenarios_lib().media_holds(entry, path.stat().st_mtime):
-                return None
-            return "test-videos/%s%s" % (scenario_id, ext)
-    return None
+    """The scenario's test video relative to the task folder, cut or as recorded, or None (lib/flowscenarios.py
+    video: with the card's scenario `registry`, a video recorded before the id took its current meaning is not this
+    one's)."""
+    return scenarios_lib().video(t.dir, scenario_id, registry)
 
 
 def render_test_page(t):
@@ -25522,6 +25525,23 @@ def waiting_step_lines(t, only):
     time, and what the person did to unblock the others (lib/flowscenarios.py step_lines)."""
     last = record_scenarios(t) if only else []
     return scenarios_lib().step_lines(t.dir, last, only) if last else []
+
+
+def unreplayable_lines(t, only):
+    """The browser tests whose last recording Flow can't replay, each with why, for the pass that tests them again
+    (every one, or `only`'s): it records them with steps a replay can repeat where the test allows. That is what
+    Test again offers the person for such a test (app/src/shared/replay.ts). A test that only looked at its page has
+    nothing to repeat, and is left out."""
+    fr = replay_lib()
+    found = []
+    for f in sorted(t.p(fr.FOLDER).glob("*.json")) if t.p(fr.FOLDER).is_dir() else []:
+        rec = fr.load(f)
+        if rec and not rec["replayable"] and rec["reason"] != fr.WHY_NO_STEPS and (not only or rec["id"] in only):
+            found.append("%s (%s)" % (rec["id"], reasons_lib().words(rec["reason"])))
+    if not found:
+        return []
+    return ["- Flow couldn't replay these tests from their last recordings: %s. Where the test allows, do them this "
+            "time with steps a replay can repeat (the skill's Replayable steps)." % "; ".join(found)]
 
 
 def test_only(t, value):

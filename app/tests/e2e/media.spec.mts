@@ -52,8 +52,9 @@ test('Behaviour: a test’s screenshots open in the viewer, page through, and cl
   await page.getByTestId('evidence-page').locator('[data-testid="page-item"][data-key="scenario:T1"]').click()
   const frames = page.getByTestId('item-pane').getByTestId('pane-frame')
   await expect(frames).toHaveCount(3)
-  // Inline, no native player anywhere.
-  await expect(page.getByTestId('behaviour').locator('video[controls]')).toHaveCount(0)
+  // Its recording first, as the player itself (Video first); the screenshots under it open in the viewer.
+  await expect(page.getByTestId('behaviour').locator('video[controls]')).toHaveCount(1)
+  await expect(page.getByTestId('item-pane').getByTestId('pane-video-video')).toBeVisible()
   // One click: large, right away.
   await frames.first().getByRole('button').click()
   await expect(viewer().getByTestId('viewer-image')).toBeVisible()

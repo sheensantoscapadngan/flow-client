@@ -6,11 +6,11 @@ Playwright MCP's browser tools with its result's "Ran Playwright code" section, 
 (lib/flowtestmcp.py: scenario_started, step_started, scenario_result), and the commands that copy a scenario's video
 as `<ID>.webm`. Each code section is parsed at once by a strict parser (`parse_code`) into structured actions. Code
 is never run, evaluated or stored to be run: a line outside the small set of accepted forms makes its scenario not
-replayable, with a plain reason. After the pass, `build` cuts what was captured into one recording per browser test
-(the actions between its `browser_start_video` and `browser_stop_video` are its steps, the browser actions before
-since the previous video its lead-in), adds what the report says about setting it up again (`setup`, `needs`, fresh
-`values`), and bin/flow writes each as `test-replays/<ID>.json` beside the videos (`write_all`). A file that does not
-hold the documented shape is dropped (`load`), never fatal.
+replayable, with its reason (a cant_replay code of lib/flowreasons.json). After the pass, `build` cuts what was
+captured into one recording per browser test (the actions between its `browser_start_video` and `browser_stop_video`
+are its steps, the browser actions before since the previous video its lead-in), adds what the report says about
+setting it up again (`setup`, `needs`, fresh `values`), and bin/flow writes each as `test-replays/<ID>.json` beside
+the videos (`write_all`). A file that does not hold the documented shape is dropped (`load`), never fatal.
 """
 import json
 import os
@@ -23,20 +23,31 @@ CAPTURE = "test-capture.jsonl"
 # B: a Before pass's check, recorded the same way on the old app (lib/flowbefore.py, before-replays/).
 SCENARIO_ID = re.compile(r"^[THXB]\d+$")
 
-# Plain reasons a test can't be replayed, as the app says them after "Can't replay this test:".
-WHY_SCRIPT = "it runs a script in the page"
-WHY_MOUSE = "it clicks or drags by screen position"
-WHY_DIALOG = "it answers a dialog the page opened"
-WHY_TABS = "it switches between browser tabs"
-WHY_FILE = "it uploads a file from outside the test's folder"
-WHY_PASSWORD = "it types a password that isn't one of the test's own accounts"
-WHY_SECRET = "it would keep a password Flow keeps private"
-WHY_OTHER = "it does something in the browser Flow can't repeat step by step"
+# Why a test can't be replayed, as reason codes of lib/flowreasons.json (cant_replay.*): the app says each in its own
+# words, with what the person can do about it (app/src/shared/replay.ts); the terminal prints flowreasons.terminal().
+WHY_SCRIPT = "cant_replay.script"
+WHY_MOUSE = "cant_replay.mouse"
+WHY_DIALOG = "cant_replay.dialog"
+WHY_TABS = "cant_replay.tabs"
+WHY_FILE = "cant_replay.file"
+WHY_PASSWORD = "cant_replay.password"
+WHY_SECRET = "cant_replay.secret"
+WHY_OTHER = "cant_replay.other"
+# A video with no browser action in it: the test only looked at its start page.
+WHY_NO_STEPS = "cant_replay.no_steps"
+# The codes a recording can carry. A recording from 0.4.2 to 0.5.7 says its reason in these words instead: load reads
+# them as their code (any other words as WHY_OTHER).
+WHYS = (WHY_SCRIPT, WHY_MOUSE, WHY_DIALOG, WHY_TABS, WHY_FILE, WHY_PASSWORD, WHY_SECRET, WHY_OTHER, WHY_NO_STEPS)
+_WORDS_BEFORE = {"it runs a script in the page": WHY_SCRIPT, "it clicks or drags by screen position": WHY_MOUSE,
+                 "it answers a dialog the page opened": WHY_DIALOG, "it switches between browser tabs": WHY_TABS,
+                 "it uploads a file from outside the test's folder": WHY_FILE,
+                 "it types a password that isn't one of the test's own accounts": WHY_PASSWORD,
+                 "it would keep a password Flow keeps private": WHY_SECRET}
 
 
 class Unreplayable(Exception):
-    """A browser action Flow can't repeat: `why` in plain words for the person, `detail` (the code, secrets hidden)
-    for whoever reads the file."""
+    """A browser action Flow can't repeat: `why`, its reason code (WHY_*), `detail` (the code, secrets hidden) for
+    whoever reads the file."""
 
     def __init__(self, why, detail=""):
         Exception.__init__(self, why)
@@ -498,7 +509,7 @@ def parse_code(code):
 
 
 def _why_of(toks, code=""):
-    """The plain reason for a statement that does not parse: a script, the mouse, else the generic one."""
+    """The reason for a statement that does not parse: a script, the mouse, else the generic one."""
     names = [v for k, v in toks or [] if k == "id"] if toks is not None else re.findall(r"[A-Za-z_$][\w$]*", code)
     if any(n in ("evaluate", "evaluateAll", "evaluateHandle", "eval", "Function", "addScriptTag", "addInitScript",
                  "exposeFunction") for n in names):
@@ -1006,8 +1017,10 @@ def build(records, report, secrets=None, recorded=None, slot=None):
                 if _password_fill(a) and "secret" not in a and a.get("text") not in passwords:
                     bad = (WHY_PASSWORD, "")
                     break
+        if not bad and not any(s["actions"] for s in steps):
+            bad = (WHY_NO_STEPS, "")
         if bad:
-            out[rec["id"]] = dict(base, replayable=False, why=bad[0], **({"detail": bad[1]} if bad[1] else {}))
+            out[rec["id"]] = dict(base, replayable=False, reason=bad[0], **({"detail": bad[1]} if bad[1] else {}))
             continue
         data = dict(base, replayable=True, start=rec["start"], lead_in=rec["lead"], steps=steps, **where)
         setup = clean_setup(sc.get("setup"))
@@ -1020,7 +1033,7 @@ def build(records, report, secrets=None, recorded=None, slot=None):
         fresh = [v for v in fresh_values if any(v["value"] in s for s in used)]
         if fresh:
             data["fresh"] = fresh
-        out[rec["id"]] = data if validate(data) else dict(base, replayable=False, why=WHY_OTHER)
+        out[rec["id"]] = data if validate(data) else dict(base, replayable=False, reason=WHY_OTHER)
     return out
 
 
@@ -1189,8 +1202,8 @@ def validate(data):
             and isinstance(data.get("replayable"), bool)):
         return False
     if not data["replayable"]:
-        return isinstance(data.get("why"), str) and bool(data["why"].strip()) and all(
-            k not in data for k in ("lead_in", "steps", "setup")) and isinstance(data.get("detail", ""), str)
+        return data.get("reason") in WHYS and all(k not in data for k in ("lead_in", "steps", "setup")) \
+            and isinstance(data.get("detail", ""), str)
     start = data.get("start")
     if start is not None and not (isinstance(start, str) and re.match(r"^https?://", start)):
         return False
@@ -1200,7 +1213,7 @@ def validate(data):
     if not isinstance(data.get("lead_in"), list) or not all(valid_action(a) for a in data["lead_in"]):
         return False
     steps = data.get("steps")
-    if not isinstance(steps, list) or not all(
+    if not isinstance(steps, list) or not steps or not all(
             isinstance(s, dict) and set(s) == {"name", "actions"} and isinstance(s["name"], str) and s["name"].strip()
             and isinstance(s["actions"], list) and s["actions"] and all(valid_action(a) for a in s["actions"])
             for s in steps):
@@ -1216,12 +1229,16 @@ def validate(data):
 
 def load(path):
     """A recording read from `path`, or None when there is none or it does not hold the documented shape (it is
-    dropped, as a malformed login in a test report is: never fatal)."""
+    dropped, as a malformed login in a test report is: never fatal). One from before the reason codes says why it
+    can't be replayed only in words (`why`): it is read as the code of those words."""
     try:
         with open(str(path)) as f:
             data = json.load(f)
     except (OSError, ValueError):
         return None
+    if isinstance(data, dict) and data.get("replayable") is False and "reason" not in data \
+            and isinstance(data.get("why"), str):
+        data = dict({k: v for k, v in data.items() if k != "why"}, reason=_WORDS_BEFORE.get(data["why"], WHY_OTHER))
     return data if validate(data) else None
 
 

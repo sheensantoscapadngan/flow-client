@@ -3,6 +3,7 @@
 // lib/flowreasons.json), and the app writes the sentence. The engine's own free text is never shown when a code is
 // there (errors.ts apiError prefers reasonLine). A code the app does not know says "Flow couldn't do that. Try again."
 import REASON_FILE from '../../../lib/flowreasons.json'
+import { CANT_REPLAY } from './replay'
 
 export type ReasonCode = keyof typeof REASON_FILE
 
@@ -110,8 +111,6 @@ const WORDS: Record<string, (f: Fields) => string> = {
   'ask.update_waiting': () => 'The last update from the base branch is waiting for you. Push it or undo it first.',
   'failed.untrusted_code': () => 'Flow runs this pull request’s code only once you choose Run their code.',
   'failed.worktree_gone': () => 'The change’s folder is gone. Reopen the card first.',
-  'failed.no_browser': () => 'Flow’s browser isn’t running. Start it first.',
-  'failed.not_replayable': () => 'That test can’t be replayed.',
   // What a thread or a decision is about went from the card's list (a later pass worded it anew or replaced it).
   'failed.gone': () => 'It isn’t on this card any more: the list changed since. Try again from the list as it is now.',
   'failed.too_many': () => 'Too many requests are already waiting on this card.',
@@ -128,7 +127,10 @@ const WORDS: Record<string, (f: Fields) => string> = {
   'failed.threads_unread': (f) => threadsUnread(f),
   'failed.engine': () => UNKNOWN_REASON,
   // The app's own, for a request the main process could not get to Flow (the outbox gave up).
-  'failed.offline': () => 'Couldn’t reach Flow. Try again.'
+  'failed.offline': () => 'Couldn’t reach Flow. Try again.',
+  // Why a test can't be replayed (shared/replay.ts, which also says what the person can do about it): a Replay the
+  // engine refused says the same sentence the test shows.
+  ...Object.fromEntries(Object.entries(CANT_REPLAY).map(([code, c]) => [code, () => c.say]))
 }
 
 /** Why a push was refused, as the person can act on it: a sign-in to renew (an organization's single sign-on asking

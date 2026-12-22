@@ -15856,7 +15856,14 @@ def test_replay_record_test():
                                                         else l for l in lines[start:end]]) + "\n")
         open(os.path.join(replays, "X9.json"), "w").write('{"replay": 1}')
         before = open(os.path.join(replays, "T1.json")).read()
+        # T2's recording, as if its last pass answered a dialog: the pass testing it again is told so, by its reason.
+        json.dump({"replay": 1, "id": "T2", "name": "Find the team", "recorded": "r", "replayable": False,
+                   "reason": "cant_replay.dialog"}, open(os.path.join(replays, "T2.json"), "w"))
         e.flow("test", "--only", "T2", env={"FAKE_TEST_STREAM": only_t2})
+        told = open(os.path.join(e.count, "test-last-prompt")).read()
+        check("Flow couldn't replay these tests from their last recordings: T2 (it answers a dialog the page opened). "
+              "Where the test allows, do them this time with steps a replay can repeat" in told,
+              "testing again a test whose recording can't be replayed asks for steps a replay can repeat, and says why")
         t2r = json.load(open(os.path.join(replays, "T2.json")))
         check(sorted(os.listdir(replays)) == ["T1.json", "T2.json"]
               and open(os.path.join(replays, "T1.json")).read() == before
@@ -15972,7 +15979,7 @@ def replay_play_test():
     t2 = dict({k: v for k, v in t1.items() if k not in ("setup",)}, id="T2", name="Find the team",
               needs="signed in, with a team named flow-test-acme-7k2")
     x1 = {"replay": 1, "id": "X1", "name": "Open an order and come back", "recorded": "2026-12-18T10:00:00",
-          "replayable": False, "why": "it does something in the browser Flow can't repeat step by step"}
+          "replayable": False, "reason": "cant_replay.other"}
     os.makedirs(os.path.join(folder, "test-replays"), exist_ok=True)
     for rec in (t1, t2, x1):
         check(flowreplay.validate(rec), "the stand-in recording %s holds the documented shape" % rec["id"])
@@ -16074,6 +16081,22 @@ def replay_play_test():
         e.flow("replay", task, "T1", env={"FAKE_PLAYER": "signin"}, expect=1)
         check(replays(at)[-1]["message"] == "Couldn't set up this test: the sign-in didn't work: no Sign in button on "
               "the page", "a sign-in that doesn't work is a setup that didn't, not a step (%s)" % replays(at)[-1])
+        # The app isn't running: the replay starts it first, saying so, as a test pass does; then it plays.
+        at = mark()
+        e.flow("replay", task, "T1", env={"FAKE_SLOT_NO_IMAGE": "1"})
+        seen = replays(at)
+        check([x.get("how") for x in seen if x["state"] == "setting_up"][:1] == ["app"] and seen[-1]["why"] == "done"
+              and os.path.exists(os.path.join(e.count, "slot-built")) and "setting_up" not in state("T1"),
+              "a replay with the app not running starts it, says so while it does, then plays (%s)"
+              % [(x["state"], x.get("how"), x.get("why")) for x in seen])
+        # It doesn't start: Couldn't set up this test, with what shows why, and nothing plays.
+        players = e.n("player")
+        at = mark()
+        e.flow("replay", task, "T1", env={"FAKE_SLOT_MISSING": "1"}, expect=1)
+        seen = replays(at)
+        check(seen[-1]["why"] == "setup" and seen[-1]["message"] == "Couldn't set up this test: the app didn't start. "
+              "Try it starts it and shows why" and e.n("player") == players and state("T1")["state"] == "setup",
+              "an app that doesn't start ends the replay before any step, in plain words (%s)" % seen[-1].get("message"))
 
         # Stop mid-replay: the player is stopped at once, the replay ends where it was.
         def started_player(how, sid="T1"):
@@ -16135,8 +16158,11 @@ def replay_play_test():
         check(flowplay.held(browser_dir) is None and not flowplay.current(browser_dir),
               "a turn never closed ends by itself after an hour")
         out = e.flow("replay", task, "X1", expect=1)
-        check("Can't replay this test: it does something in the browser Flow can't repeat step by step." in out,
+        check("Can't replay this test: it does something Flow can't repeat step by step." in out,
               "a test whose recording was refused says why it can't be replayed (%s)" % out.strip()[-160:])
+        out = e.flow("replay", task, "T9", expect=1)
+        check("Can't replay this test: it isn't a browser test" in out,
+              "a test with no video and no recording isn't a browser test (%s)" % out.strip()[-160:])
         # Claude in Chrome, with no Flow browser open: no replay, and why.
         with machine_settings({"browser": "chrome-extension"}):
             env = {k: v for k, v in e.env.items() if k != "FLOW_CDP_ENDPOINT"}
@@ -16148,7 +16174,9 @@ def replay_play_test():
               "with Claude in Chrome and no Flow browser, replay isn't offered, and a line says why (%s)"
               % r.stderr.strip()[-160:])
         check(view["tests"]["X1"] == {"name": "Open an order and come back", "replayable": False,
-                                      "why": "it does something in the browser Flow can't repeat step by step"}
+                                      "reason": {"code": "cant_replay.other", "fields": {}},
+                                      "why": "it does something Flow can't repeat step by step"}
+              and view["reason"] == {"code": "cant_replay.chrome_extension", "fields": {}}
               and view["tests"]["T1"]["steps"] == ["fill in the team", "create the team"]
               and view["tests"]["T1"]["last"]["state"] == "taken_over" and view["tests"]["T1"]["last"]["current"],
               "its status lists each recorded test, why one can't be replayed, and each one's last replay")
@@ -16170,10 +16198,21 @@ def replay_play_test():
                   % (kind, out.strip()[-200:]))
         # The service: the routes the app calls.
         import flowapi
+        import flowowner
         api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=e.env, browser_dir=browser_dir)
         code, got = api.route("GET", "/api/tasks/%s/replay" % task, {}, None)
         check(code == 200 and got["offered"] and set(got["tests"]) == {"T1", "T2", "X1"},
               "GET /api/tasks/<t>/replay: the card's recordings and their replays")
+        # Refused with the test's own reason code, which the app words: its recording can't be replayed, or it has
+        # none (no video: not a browser test).
+        refused = {}
+        for sid in ("X1", "T9"):
+            try:
+                api.replay_start(task, {"scenario": sid})
+            except flowapi.ApiError as err:
+                refused[sid] = (err.code, flowowner.reason_of(err)["code"])
+        check(refused == {"X1": (409, "cant_replay.other"), "T9": (404, "cant_replay.not_browser")},
+              "POST …/replay refuses a test it can't replay with why as a code (%s)" % refused)
         code, got = api.route("POST", "/api/tasks/%s/replay/stop" % task, {}, {})
         check(code == 200 and got == {"result": "not running"}, "POST …/replay/stop with nothing playing (%s)" % got)
         # A replay that played every step leaves its page: the person takes it over there (the app's Take over).

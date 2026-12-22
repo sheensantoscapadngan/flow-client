@@ -1,10 +1,12 @@
 // The one media viewer (QA 2026-12-13: full size took a menu and a second click). One click on any
 // screenshot or recording opens it large over the window. A recording plays there, with its controls. ←/→ move
-// through the media it came with (a test's screenshots and video), and Esc or a click outside closes it. Inline, a
-// recording is a poster with a play mark (VideoTile), never a native player.
+// through the media it came with (a test's screenshots and video), and Esc or a click outside closes it. In a list, a
+// recording is a poster with a play mark (VideoTile); where it is the proof of what is open (a behaviour's detail, a
+// test's details), it is the player itself, first, never behind a click (Recording, the one rule for that).
 import { ChevronLeft, ChevronRight, Play, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { posterOf } from '../../../shared/page'
 import { cn } from '../ui/cn'
 import { isFlat } from '../ui/shot'
 
@@ -96,23 +98,56 @@ export function OpenableImage({ src, alt, className, testid, label = 'Open the s
   )
 }
 
-/** The poster flow keeps beside a video (`T1.jpg` by `T1.mp4`), also in the record's store: before any query. */
-const posterOf = (src: string) => src.replace(/\.(mp4|webm|mov)(?=$|[?#])/i, '.jpg')
+/**
+ * A recording where it is the proof of what is open, ready to play: the player, with its poster (flow writes `<ID>.jpg`
+ * beside it, bin/flow video_poster) or its first frame, the first thing its detail shows. Every place that shows a
+ * recording this way uses this, so none puts it behind a click. It never plays by itself, unless the person asked to
+ * watch it (`play`: "Watch the recording" opened the detail). Page weight: its box keeps a video's shape from the start,
+ * so nothing below moves when it loads, and the player is made only once the box is on screen, reading the file's
+ * length and first frame (preload metadata) until it plays; a page of recordings reads only those scrolled to.
+ */
+export function Recording({ src, play = false, label, className, testid = 'recording' }: {
+  src: string
+  play?: boolean
+  /** What it is a recording of (a test's name), for a screen reader. */
+  label?: string
+  className?: string
+  testid?: string
+}) {
+  const box = useRef<HTMLDivElement>(null)
+  const [shown, setShown] = useState(play)
+  useEffect(() => {
+    const el = box.current
+    if (shown || !el) return
+    if (typeof IntersectionObserver === 'undefined') return void setShown(true)
+    const seen = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && setShown(true))
+    seen.observe(el)
+    return () => seen.disconnect()
+  }, [shown])
+  return (
+    <div ref={box} className={cn('relative aspect-video w-full flex-none overflow-hidden rounded-md border border-border bg-black', className)}
+      data-testid={testid} data-shown={shown}>
+      {shown && (
+        <video key={src} src={src} poster={posterOf(src)} preload="metadata" controls playsInline autoPlay={play}
+          aria-label={label ? `Recording: ${label}` : 'Recording'} className="absolute inset-0 size-full object-contain" data-testid={`${testid}-video`} />
+      )}
+    </div>
+  )
+}
 
 /**
- * A recording inline: its poster (flow writes `<ID>.jpg` beside it, bin/flow video_poster) or else its first frame,
- * with a play mark and its length; a frame that is one colour is not shown. A click opens the viewer, which plays it.
- * `size`: small beside a line, large where the recording is the thing to see (a journey).
+ * A recording in a list, beside a line (a behaviour's history, what was followed): its poster (flow writes `<ID>.jpg`
+ * beside it, bin/flow video_poster) or else its first frame, small, with a play mark and its length; a frame that is
+ * one colour is not shown. A click opens the viewer, which plays it.
  */
-export function VideoTile({ src, onOpen, small, size, label }: { src: string; onOpen: () => void; small?: boolean; size?: 'large'; label?: string }) {
+export function VideoTile({ src, onOpen }: { src: string; onOpen: () => void }) {
   const [poster, setPoster] = useState(false)
   const [first, setFirst] = useState(false)
   const [length, setLength] = useState<number | null>(null)
   const frame = poster || first
   return (
-    <button type="button" onClick={onOpen} data-testid="evidence-video" data-frame={frame} aria-label={label ? `Play the recording: ${label}` : 'Play the recording'}
-      className={cn('relative flex flex-none cursor-pointer items-center justify-center overflow-hidden rounded-md border border-border bg-surface-2 p-0 text-muted hover:text-text',
-        size === 'large' ? 'aspect-video w-full max-w-[480px]' : small ? 'h-14 w-24' : 'h-16 w-28')}>
+    <button type="button" onClick={onOpen} data-testid="evidence-video" data-frame={frame} aria-label="Play the recording"
+      className="relative flex h-14 w-24 flex-none cursor-pointer items-center justify-center overflow-hidden rounded-md border border-border bg-surface-2 p-0 text-muted hover:text-text">
       <img src={posterOf(src)} alt="" crossOrigin="anonymous" aria-hidden data-testid="video-poster"
         className={cn('absolute inset-0 size-full object-cover', !poster && 'invisible')}
         onLoad={(e) => setPoster(!isFlat(e.currentTarget))} onError={() => setPoster(false)} />
@@ -120,8 +155,8 @@ export function VideoTile({ src, onOpen, small, size, label }: { src: string; on
         className={cn('absolute inset-0 size-full object-cover', (poster || !first) && 'invisible')}
         onLoadedMetadata={(e) => Number.isFinite(e.currentTarget.duration) && setLength(e.currentTarget.duration)}
         onLoadedData={(e) => setFirst(!isFlat(e.currentTarget))} onError={() => setFirst(false)} />
-      <span className={cn('relative flex items-center gap-1 font-medium', size === 'large' ? 'text-[12px]' : 'text-[11px]', frame && 'rounded-full bg-[var(--overlay)] px-1.5 py-0.5 text-white')}>
-        <Play className={size === 'large' ? 'size-4' : 'size-3.5'} aria-hidden />{length !== null && `${Math.floor(length / 60)}:${String(Math.round(length % 60)).padStart(2, '0')}`}
+      <span className={cn('relative flex items-center gap-1 text-[11px] font-medium', frame && 'rounded-full bg-[var(--overlay)] px-1.5 py-0.5 text-white')}>
+        <Play className="size-3.5" aria-hidden />{length !== null && `${Math.floor(length / 60)}:${String(Math.round(length % 60)).padStart(2, '0')}`}
       </span>
     </button>
   )

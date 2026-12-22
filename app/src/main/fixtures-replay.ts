@@ -1,8 +1,10 @@
 // Demo replays for the fixture source (design.md section 41, app/docs/shapes-replay.md): "Export members as CSV" has
 // a recording of its browser test "An admin exports 2,400 members and gets the link" (five steps), and its test "An
-// export that fails says so" was recorded but can't be replayed. Replay plays it through the engine's phases: its
-// setup (no page yet), the sign-in (its page, still setting up), each step, then the end, with an invented page for
-// each (standIn, shown by main/standin-browser.ts in place of a real browser). Every name and address is made up.
+// export that fails says so" was recorded but can't be replayed: it answers a dialog the page opened (the engine's
+// reason code, cant_replay.dialog, worded by shared/replay.ts CANT_REPLAY). Replay plays it through the engine's
+// phases: its setup (no page yet), the sign-in (its page, still setting up), each step, then the end, with an invented
+// page for each (standIn, shown by main/standin-browser.ts in place of a real browser). Every name and address is made
+// up.
 //
 // Time: a phase every FLOW_APP_DEMO_REPLAY_MS (default 1600 ms, divided by the demo's speed), counted from the start.
 // FLOW_APP_DEMO_REPLAY=manual: it moves only when a test says, with globalThis.flowDemoReplay(op) in the main
@@ -18,6 +20,7 @@
 // one, as if a replay broke before the app opened.
 
 import type { CardIntent, IntentAnswer, IntentBody, Waits } from '../shared/intent'
+import { CANT_REPLAY, type CantReplayCode, type ReplayStart } from '../shared/replay'
 import type { NeedsYou, TaskStatus } from '../shared/types'
 import { demoOpen } from './fixtures-open'
 
@@ -28,10 +31,15 @@ const STEPS = ['Open Members', 'Click Export CSV', 'Confirm the export', 'Wait f
 /** What each step looks for, for the reason it can't be done (lib/flowplay.js names them the same way). */
 const MISSING = ['no Members link on the page', 'no Export CSV button on the page', 'no Export button in the dialog',
   'no text “Your export is ready” on the page', 'no email “Your members export” in the inbox']
-const REFUSED = { id: 'T2', name: 'An export that fails says so, and can be tried again', why: 'it answers a dialog the page opened' }
+const REFUSED = { id: 'T2', name: 'An export that fails says so, and can be tried again', reason: 'cant_replay.dialog' as CantReplayCode }
 /** A replay asked for while a test pass uses Flow's browser waits for it (lib/flowintent.py replay.start). */
 const WAITS: Waits = { res: 'browser', what: { code: 'running.test' } }
-const NOT_OFFERED = 'Replay needs Flow\'s own browser, which this machine\'s Flow doesn\'t run.'
+/** Why this machine's Flow can't replay at all, when the demo says so ('not-offered'). */
+const NOT_OFFERED: CantReplayCode = 'cant_replay.no_browser'
+/** A reason as the engine sends it ({code, fields}), and a sentence for it in the engine's place (the app words the
+ * code itself). */
+const reason = (code: CantReplayCode) => ({ code, fields: {} })
+const said = (code: CantReplayCode) => CANT_REPLAY[code].say
 
 type Ending = 'done' | 'taken_over' | 'stopped' | 'broke' | 'setup'
 
@@ -172,7 +180,8 @@ export class DemoReplay {
 
   /** As GET /api/tasks/<t>/replay. */
   view(name: string) {
-    if (name !== CARD) return { offered: this.offered, why_not: this.offered ? null : NOT_OFFERED, now: null, tests: {} }
+    const off = this.offered ? { why_not: null, reason: null } : { why_not: said(NOT_OFFERED), reason: reason(NOT_OFFERED) }
+    if (name !== CARD) return { offered: this.offered, ...off, now: null, tests: {} }
     const r = this.run
     const playing = r && !r.end && this.phase() >= 0
     const page = r && (r.end || this.phase() >= 1) ? r.tab : null
@@ -182,12 +191,12 @@ export class DemoReplay {
       ...(page ? { tab: page } : {}), current: true
     } : null
     return {
-      offered: this.offered, why_not: this.offered ? null : NOT_OFFERED,
+      offered: this.offered, ...off,
       now: playing ? { state: 'playing', scenario: TEST, name: NAME, step: this.step(), of: STEPS.length, ...(page ? { tab: page } : {}) }
         : r?.yours ? { state: 'yours', scenario: TEST, name: NAME, tab: r.tab } : null,
       tests: {
         [TEST]: { name: NAME, replayable: true, steps: STEPS, ...(last ? { last } : {}) },
-        [REFUSED.id]: { name: REFUSED.name, replayable: false, why: REFUSED.why }
+        [REFUSED.id]: { name: REFUSED.name, replayable: false, reason: reason(REFUSED.reason), why: 'it answers a dialog the page opened' }
       }
     }
   }
@@ -208,11 +217,13 @@ export class DemoReplay {
     return { id, state: was === 'saved' ? 'cancelled' : 'done' }
   }
 
-  /** As POST /api/tasks/<t>/replay: refused in the engine's words, or started (a replay playing is replaced). */
-  start(name: string, scenario: string): { started: true } | { started: false; reason: string; message: string } {
-    if (name !== CARD || (scenario !== TEST && scenario !== REFUSED.id)) return { started: false, reason: 'no_recording', message: 'This test has no recording to replay.' }
-    if (scenario === REFUSED.id) return { started: false, reason: 'not_replayable', message: `Can't replay this test: ${REFUSED.why}.` }
-    if (!this.offered) return { started: false, reason: 'no_browser', message: NOT_OFFERED }
+  /** As POST /api/tasks/<t>/replay: refused with the engine's reason code and words, or started (a replay playing is
+   * replaced). */
+  start(name: string, scenario: string): ReplayStart {
+    const no = (code: CantReplayCode, word: string): ReplayStart => ({ started: false, reason: word, code, message: said(code) })
+    if (name !== CARD || (scenario !== TEST && scenario !== REFUSED.id)) return no('cant_replay.not_browser', 'no_recording')
+    if (scenario === REFUSED.id) return no(REFUSED.reason, 'not_replayable')
+    if (!this.offered) return no(NOT_OFFERED, 'no_browser')
     this.begin()
     return { started: true }
   }

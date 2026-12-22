@@ -1,7 +1,7 @@
-"""Reason codes: why work waits, what runs, why a request is not needed any more, or why it failed, as one code and
-its fields ({code, fields}). The app writes the sentence for each code (app/src/shared/reasons.ts reads the same
-file); the terminal prints terminal(), short English for the CLI only. The list is lib/flowreasons.json; a code not
-in it is a bug (tests/reasons_test.py).
+"""Reason codes: why work waits, what runs, why a request is not needed any more, why it failed, or why a test can't
+be replayed (cant_replay.*), as one code and its fields ({code, fields}). The app writes the sentence for each code
+(app/src/shared/reasons.ts reads the same file); the terminal prints terminal(), short English for the CLI only. The
+list is lib/flowreasons.json; a code not in it is a bug (tests/reasons_test.py).
 
 A reason never carries a pid, a path, a port or an internal id in its fields: only plain values (a running entry's
 own code in `what`, seconds in `eta_s`, counts)."""
@@ -39,7 +39,8 @@ def running_code(command):
 
 
 def words(code):
-    """A running code's own words ("the review's test pass"), for the terminal's lines."""
+    """A code's own words, for the terminal's lines: a running code's noun ("the review's test pass"), a cant_replay
+    code's reason ("it answers a dialog the page opened")."""
     return (REASONS.get(code) or REASONS["running.other"]).get("words") or REASONS["running.other"]["words"]
 
 

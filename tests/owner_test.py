@@ -331,9 +331,9 @@ def moot_reasons_test():
     check(post.revalidate(Files(), "shop-moot", {"replies": [{"key": "PRRT_1-100", "text": "Done."},
                                                              {"key": "PRRT_2-200", "text": "Kept."}]}) is None,
           "one still to post: it goes ahead")
-    browser = flowapi.ApiError(409, "Replay needs Flow's own browser.", "no_browser", refusal="failed.no_browser")
+    browser = flowapi.ApiError(409, "Replay needs Flow's own browser.", "no_browser", refusal="cant_replay.no_browser")
     gone = flowapi.ApiError(409, "the task's worktree is gone", refusal="failed.worktree_gone")
-    check(browser.reason == "no_browser" and flowowner.reason_of(browser) == {"code": "failed.no_browser", "fields": {}}
+    check(browser.reason == "no_browser" and flowowner.reason_of(browser) == {"code": "cant_replay.no_browser", "fields": {}}
           and gone.reason == "failed.worktree_gone" and flowowner.reason_of(gone)["code"] == "failed.worktree_gone",
           "a refusal keeps the older word the app reads as its reason, and an intent failing on it records its code")
 

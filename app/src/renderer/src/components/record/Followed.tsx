@@ -65,7 +65,7 @@ function Shown({ task, e, onZoom, onBehaviour, result }: { task: string; e: RecE
   }
   if (video && !code) {
     const src = fileUrl(e.card?.task ?? task, video.path)
-    return <span className="inline-flex flex-none" title={`${KIND_LABEL[e.kind]}: ${name}`}><VideoTile small src={src} onOpen={() => onZoom({ src, video: true })} /></span>
+    return <span className="inline-flex flex-none" title={`${KIND_LABEL[e.kind]}: ${name}`}><VideoTile src={src} onOpen={() => onZoom({ src, video: true })} /></span>
   }
   // Opens it on Behaviour, in the row of the behaviour it proves; a CI check that proves none, at its page.
   const to = e.proves[0]

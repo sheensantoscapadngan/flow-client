@@ -54,7 +54,7 @@ test('results from before the code changed stay, each with the commit it was see
   // Opened, it says so again, and the recording is still there to watch.
   await item('scenario:T1').click()
   await expect(pane().getByTestId('pane-older')).toHaveText(SEEN_ON)
-  await expect(pane().getByTestId('watch-recording')).toBeVisible()
+  await expect(pane().getByTestId('pane-video')).toBeVisible()
   await expect(pane().locator('img').first()).toBeVisible()
   await page.keyboard.press('Escape')
 })
