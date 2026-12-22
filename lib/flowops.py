@@ -164,18 +164,21 @@ def git_identity():
 
 
 # The AI tools, each needed only by someone who uses it ("agent_tools"; lib/flowrunners.py).
-AGENT_TOOLS = {"claude": "Claude Code", "codex": "the Codex CLI, for the gate and Codex reviews",
-               "gemini": "the Gemini CLI"}
+AGENT_TOOLS = {"claude": "Claude Code", "codex": "the Codex CLI", "gemini": "the Gemini CLI"}
+# A machine that has both of these needs no answer to which tools it uses (check_agents_chosen).
+USUAL_PAIR = ("claude", "codex")
 
 
 def agent_tool_status(config):
-    """{tool: {installed, signed_in, used}} for the AI tools, for the Models page (`flow models --json`)."""
-    used = flowrunners.used_tools(config or {})
+    """{tool: {installed, signed_in, used}} for the AI tools, for the Models page (`flow models --json`). Installed is
+    what Flow runs by (lib/flowrunners.py set_up_here); signed in is asked of each tool here, for the page only."""
+    here = flowrunners.set_up_here()
+    used = flowrunners.used_tools(config or {}, here)
     checks = dict((n, f) for n, f, _ in SIGN_INS)
     out = {}
     for name in flowrunners.TOOLS:
         binary = flowrunners.runner(name).bin()
-        installed = bool(shutil.which(binary))
+        installed = name in here
         signed = False
         if installed and name == "gemini":
             signed = flowsignin.gemini_signed_in()
@@ -233,9 +236,11 @@ def check_tools(report, ctx):
         else:
             report.ok("tools", "git commits as %s <%s>" % (identity["user.name"], identity["user.email"]),
                       id="git.identity", required=True)
+    # The sign-ins setup asks for: the tools a step runs on, or the ones the person said they use.
+    asked = flowrunners.signin_tools(ctx.get("config") or {})
     for name, signed_in, fix in SIGN_INS:
         if shutil.which(name):
-            meta = {"id": "signin.%s" % name, "required": name == "gh" or name in used,
+            meta = {"id": "signin.%s" % name, "required": name == "gh" or name in asked,
                     "action": {"kind": "signin", "step": name, "argv": SIGN_IN_ARGV[name]}}
             status = run(SIGN_IN_STATUS[name], timeout=SIGN_IN_TIMEOUT)
             # How long it still holds (lib/flowsignin.py): ends soon, or ended though the CLI still says signed in.
@@ -257,11 +262,11 @@ def check_tools(report, ctx):
                 report.ok("tools", "%s is signed in" % name, **meta)
             if ends:
                 report.items[-1]["signin"] = ends
-            if name in flowrunners.TOOLS and name not in used and report.items[-1]["level"] == "fail":
+            if name in flowrunners.TOOLS and name not in asked and report.items[-1]["level"] == "fail":
                 # A sign-in this person needs for nothing they chose is never a failure.
                 report.items[-1]["level"] = "warn"
     if shutil.which("gemini"):
-        check_gemini_signin(report, ctx, "gemini" in used)
+        check_gemini_signin(report, ctx, "gemini" in asked)
     check_agents_chosen(report, ctx)
     if shutil.which("docker"):
         r = run(["docker", "info", "--format", "{{json .}}"], timeout=20)
@@ -314,7 +319,7 @@ def check_agents_chosen(report, ctx):
     tools = {n: {"installed": shutil.which(flowrunners.runner(n).bin()) is not None,
                  "signed_in": level.get("signin.%s" % n) == "ok"} for n in flowrunners.TOOLS}
     used = flowrunners.used_tools(config)
-    answered = isinstance(config.get("agent_tools"), list) or all(tools[n]["installed"] for n in flowrunners.DEFAULT_TOOLS)
+    answered = isinstance(config.get("agent_tools"), list) or all(tools[n]["installed"] for n in USUAL_PAIR)
     meta = {"id": "agents.chosen", "required": True, "action": {"kind": "form", "step": "agent-tools"}}
     if answered:
         report.ok("tools", "you use %s" % ", ".join(used), **meta)
@@ -821,7 +826,11 @@ def bundled(root):
 # each tool offers and a typed model checked with it (POST /api/machine/models/check; a stop's and a failed review's
 # `model`); and the inbox's answers numbered (`rev`). The app reads each where it is there and falls back where it
 # is not, so none of it is held back from an older Flow by level.
-API_LEVEL = 27
+# 28: the Models page's Second look role (Bugs, second look, and lanes of one's own set to run there; a lane's
+# `runs_on`), Code review one tool with no `mix`, and the tools a machine uses unset meaning the ones installed there.
+# An older Flow refuses a setting naming the role, which Settings then leaves out of what it gives that machine
+# (shared/models.ts wholeModels); it ignores a lane's `runs_on`, so that lane runs on its main reviewer there.
+API_LEVEL = 28
 
 
 def version(root):

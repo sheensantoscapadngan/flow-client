@@ -7,15 +7,35 @@ Roles. A person picks a tool (and optionally a model and effort) per role, in ma
                "testing": {"runner": "claude", "model": "opus", "effort": "medium"},
                "plan_review": {"runner": "claude", "model": "fable"},
                "code_review": {"runner": "codex", "model": "...", "effort": "high"},
+               "second_look": {"runner": "claude", "model": "opus"},
                "writeups": {"runner": "claude", "model": "sonnet"},
                "stages": {"review-writing": {"runner": "claude"}}}
 
-and which tools they use at all in "agent_tools" (["claude", "codex"]). ROLES below is the one table of roles: the
-engine resolves every step's label through it and the app's Models page shows its rows (`flow models --json`), so
-renaming or merging a role is one edit here. A role left out is "the same as Default"; Code review left out keeps
-Flow's mix (each review on the tool it was made for). "stages" maps a label prefix to a runner for power users and
-wins over everything. Nothing set at all is today's behaviour exactly: `claude_models`, `codex_model`,
-`codex_effort` and `codex_fix_effort` still give the models, and every step runs where it always did.
+ROLES below is the one table of roles: the engine resolves every step's label through it and the app's Models page
+shows its rows (`flow models --json`), so renaming or merging a role is one edit here. "stages" maps a label prefix to
+a runner for power users and wins over everything. What a role leaves out of model and effort comes from the settings
+Flow had before roles (`claude_models`, `codex_model`, `codex_effort`, `codex_fix_effort`, `gemini_model`).
+
+The tools. "agent_tools" names the tools a person uses (["claude", "codex"]); left out, they are the tools set up on
+this machine (`set_up_here`): installed, never asked whether they are signed in. A sign-in is a state that comes and
+goes, asked of the tool with a subprocess; a lapsed one must not quietly move work to another tool or drop the second
+look: the step runs on its tool and fails on the sign-in, and the sign-in-again path (lib/flowsignin.py, the app's
+SignInAgain) asks. Nothing installed: Claude Code, Flow's primary tool, whose first run then says it isn't installed.
+
+Which tool runs a step, one rule (resolve):
+- A role that is set runs its steps there; a role left out is the same as Default (Testing, split from Building and
+  Write-ups, follows what those are set to while it is unset).
+- Code review is the main reviewer: every review lane (Bugs, Simplicity, Security, Impact, ... and lanes of one's
+  own), the check of findings, the merge check, the walkthrough's checks and the triage briefs run on it. Left out, it
+  is what Use recommended picks: a tool set up here other than the one Building runs on (Codex, else Gemini CLI, else
+  Claude Code), else that same tool; with Default's model when Default is that tool.
+- The Second look is the one exception: "Bugs, second look", and a lane of one's own set to run there (`second`),
+  run on another tool than Code review's. Another model means another tool: an unset model is the tool's own moving
+  default, so two models of one tool can't be told apart (Code review on "Claude Code decides" and a second look on
+  "opus" may be the same model), and one provider's models share their blind spots. It runs on what it is set to when
+  that tool is set up here and isn't Code review's; else on the first tool set up here that isn't Code review's
+  (Claude Code, Codex, Gemini CLI); else nowhere: resolve says None, and the review skips that lane, saying it needs a
+  second AI tool.
 
 Runners. Each tool is an adapter (Runner below) that builds the command for one run, turns what the tool prints
 into Flow's events (Claude Code's stream-json shape, which the app and the terminal already read), names the
@@ -52,8 +72,9 @@ TOOLS = ("claude", "codex", "gemini")
 # across every role wins, so "plan-review" is Plan review though "plan" is Building). `recommend`: what "Use
 # recommended" picks, per tool: the tool's own moving name for a family ("opus": the newest Opus the day the tool has
 # it, never an exact version, which would need a Flow release to move), or None for the tool's own default; "second"
-# picks another tool than the one Building uses. `needs`: capabilities its steps may need. `follows`: for a role split
-# from others, the role each of its stage prefixes runs as while it is unset.
+# picks another tool than the one Building uses, "other" another tool than Code review's. `needs`: capabilities its
+# steps may need. `follows`: for a role split from others, the role each of its stage prefixes runs as while it is
+# unset. `second`: the Second look's row, which runs only where another tool than Code review's is set up.
 ROLES = [
     {"id": "default", "label": "Default", "hint": "Chat and anything not listed below.",
      "stages": [], "tip": "Your everyday model.",
@@ -79,11 +100,16 @@ ROLES = [
      "stages": ["plan-review"],
      "tip": "The strongest model you have: plan review catches design mistakes before anything is built.",
      "recommend": {"tool": "primary", "claude": {"model": "fable"}}},
-    {"id": "code_review", "label": "Code review", "hint": "Every review of a change, and the check of what they find.",
-     "stages": ["gate", "review-", "confirm-findings", "merge-check", "doc-check", "triage-brief"],
+    {"id": "code_review", "label": "Code review",
+     "hint": "The main reviewer: every review lane of a change, and the check of what they find.",
+     "stages": ["gate", "review-", "confirm-findings", "merge-check", "doc-check", "followup-check", "triage-brief"],
      "tip": "A second tool catches different mistakes than the one that built it.",
-     "recommend": {"tool": "second", "claude": {"model": "opus"}},
-     "mix": True},
+     "recommend": {"tool": "second", "claude": {"model": "opus"}}},
+    {"id": "second_look", "label": "Second look",
+     "hint": "Bugs, second look, and lanes of your own set to run here: another model than Code review's.",
+     "stages": ["review-bugs-codex"],
+     "tip": "Another tool's model catches what the main reviewer misses.",
+     "recommend": {"tool": "other", "claude": {"model": "opus"}}, "second": True},
     {"id": "writeups", "label": "Write-ups", "hint": "The walkthrough, drafted comments and records, wording passes.",
      "stages": ["doc-", "followup-", "writing-", "comment-drafts", "comment-revise", "check-decision-draft",
                 "check-decision-scenario"],
@@ -91,9 +117,8 @@ ROLES = [
      "recommend": {"tool": "primary", "claude": {"model": "sonnet"}}},
 ]
 ROLE_IDS = [r["id"] for r in ROLES]
-# The tools a person who never said uses: Flow's mix as it always was.
-DEFAULT_TOOLS = ["claude", "codex"]
-# The order a tool is preferred in as the primary one, and as the second opinion.
+# The order a tool is preferred in as the primary one (and as the second look), and as the reviewer of what another
+# tool built.
 PRIMARY_ORDER = ["claude", "codex", "gemini"]
 SECOND_ORDER = ["codex", "gemini", "claude"]
 
@@ -124,24 +149,46 @@ def role(rid):
     return next(r for r in ROLES if r["id"] == rid)
 
 
-def used_tools(settings):
-    """The tools the person uses, in their order: "agent_tools", else Flow's mix."""
+def set_up_here():
+    """The AI tools set up on this machine: installed (on PATH, or where FLOW_<TOOL>_BIN points). A PATH lookup, no
+    subprocess, so every step can ask; never the sign-in (the module docstring says why)."""
+    return [t for t in TOOLS if runner(t).installed()]
+
+
+def used_tools(settings, here=None):
+    """The tools the person uses, in their order: "agent_tools" when they said, else the ones set up here (`here`: the
+    installed tools, when the caller already knows them), else Claude Code."""
     tools = settings.get("agent_tools")
     if isinstance(tools, list):
         tools = [t for t in tools if t in TOOLS]
         if tools:
             return tools
-    return list(DEFAULT_TOOLS)
+    here = set_up_here() if here is None else here
+    return [t for t in TOOLS if t in here] or [PRIMARY_ORDER[0]]
 
 
 def primary_tool(tools):
     return next((t for t in PRIMARY_ORDER if t in tools), "claude")
 
 
-def second_tool(tools):
-    """The second opinion: another tool than the primary when there is one, else the primary."""
-    first = primary_tool(tools)
-    return next((t for t in SECOND_ORDER if t in tools and t != first), first)
+def signin_tools(settings, here=None):
+    """The tools whose sign-in setup asks for (lib/flowops.py check_tools): the ones the person said they use, else
+    the ones a step runs on here. With "agent_tools" unset every installed tool is used, but one no role reaches (Gemini
+    CLI installed beside Claude Code and Codex) runs nothing, so its sign-in is offered, never required."""
+    here = set_up_here() if here is None else here
+    if isinstance(settings.get("agent_tools"), list) and any(t in TOOLS for t in settings["agent_tools"]):
+        return used_tools(settings, here)
+    agents = settings.get("agents") if isinstance(settings.get("agents"), dict) else {}
+    labels = [r["stages"][0] if r["stages"] else "chat" for r in ROLES] + list(agents.get("stages") or {})
+    runs = {c.runner for c in (resolve(settings, label, here=here) for label in labels) if c}
+    return [t for t in TOOLS if t in runs]
+
+
+def reviewer_tool(tools, built_on):
+    """The tool that reviews what `built_on` built: another of `tools` when there is one (Codex, else Gemini CLI,
+    else Claude Code), else that one."""
+    return next((t for t in SECOND_ORDER if t in tools and t != built_on),
+                built_on if built_on in tools else primary_tool(tools))
 
 
 def spec_of(value):
@@ -160,41 +207,57 @@ def longest(mapping, label):
 
 
 class Choice(dict):
-    """Which tool runs a step, with what model and effort, and why (`source`: stage, role, follows, default, mix,
-    flow)."""
+    """Which tool runs a step, with what model and effort, and why (`source`: stage, role, follows, default, flow)."""
 
     @property
     def runner(self):
         return self["runner"]
 
 
-def resolve(settings, label, builtin="claude", fix_review=False, legacy_models=True):
-    """The tool, model and effort for one step. `builtin` is the tool the step was made for ("claude", or "codex" for
-    Flow's second opinions: the Codex reviews, the gate, the walkthrough's checks). `legacy_models`: whether
-    `claude_models` applies to this step (the app's conversations never read it)."""
-    agents = settings.get("agents") if isinstance(settings.get("agents"), dict) else {}
-    tools = used_tools(settings)
-    rid = role_of(label)
-    natural = primary_tool(tools) if builtin == "claude" else second_tool(tools)
-    stage = spec_of(longest(agents.get("stages"), label))
-    explicit = spec_of(agents.get(rid)) if rid != "default" else None
-    follows = longest(role(rid).get("follows"), label)
-    followed = spec_of(agents.get(follows)) if follows and not explicit else None
+def role_spec(agents, rid, label, tools, here):
+    """(spec, source) for a role's steps by the rule in the module docstring, before the settings from before roles
+    fill in what it leaves out; None for the Second look with no other tool than Code review's set up here. `label`
+    picks what an unset role that follows others runs as; `tools`: the tools used, `here`: the ones installed."""
+    own = spec_of(agents.get(rid)) if rid != "default" else None
     default = spec_of(agents.get("default"))
-    if stage:
-        spec, source = stage, "stage"
-    elif explicit:
-        spec, source = explicit, "role"
-    elif followed:
-        # A role split from another runs as that one did while it is unset (Testing as Building, see ROLES).
-        spec, source = followed, "follows"
-    elif builtin != "claude":
-        # A second opinion stays on the second tool while its role is unset: that is what makes it a second opinion.
-        spec, source = {"runner": natural, "model": None, "effort": None}, "mix"
-    elif default:
-        spec, source = default, "default"
+    if rid == "second_look":
+        main = role_spec(agents, "code_review", label, tools, here)[0]["runner"]
+        others = [t for t in PRIMARY_ORDER if t in tools and t in here and t != main]
+        if own and own["runner"] in others:
+            return own, "role"
+        if not others:
+            return None
+        name = others[0]
+    elif own:
+        return own, "role"
     else:
-        spec, source = {"runner": natural, "model": None, "effort": None}, "flow"
+        follows = longest(role(rid).get("follows"), label)
+        followed = spec_of(agents.get(follows)) if follows else None
+        if followed:
+            # A role split from another runs as that one did while it is unset (Testing as Building, see ROLES).
+            return followed, "follows"
+        if rid != "code_review":
+            return (default, "default") if default else ({"runner": primary_tool(tools), "model": None, "effort": None},
+                                                         "flow")
+        name = reviewer_tool(tools, role_spec(agents, "build", "implement", tools, here)[0]["runner"])
+    if default and default["runner"] == name:
+        return default, "default"
+    return {"runner": name, "model": None, "effort": None}, "flow"
+
+
+def resolve(settings, label, second=False, fix_review=False, legacy_models=True, here=None):
+    """The tool, model and effort for one step (the rule in the module docstring), or None for a step on the Second
+    look where no other tool than Code review's is set up. `second`: the step runs on the Second look though its label
+    is Code review's (a lane of one's own set to run there). `legacy_models`: whether `claude_models` applies to this
+    step (the app's conversations never read it). `here`: the tools installed, when the caller already knows them."""
+    agents = settings.get("agents") if isinstance(settings.get("agents"), dict) else {}
+    here = set_up_here() if here is None else here
+    rid = "second_look" if second else role_of(label)
+    stage = spec_of(longest(agents.get("stages"), label))
+    picked = (stage, "stage") if stage else role_spec(agents, rid, label, used_tools(settings, here), here)
+    if picked is None:
+        return None
+    spec, source = picked
     model, effort = spec["model"], spec["effort"]
     # What a role leaves out comes from the settings Flow had before roles: claude_models per stage, codex_model.
     if spec["runner"] == "claude":
@@ -811,16 +874,17 @@ def capture(name, out_file, argv):
 
 # ------------------------------------------------------------------------------------------------ the Models page
 
-def recommended(rid, usable, build_runner=None):
-    """What "Use recommended" fills in for a role from the tools that are set up here: {runner, model, effort}."""
+def recommended(rid, usable, build_runner=None, review_runner=None):
+    """What "Use recommended" fills in for a role from the tools that are set up and signed in here: {runner, model,
+    effort}, or None when there is none (for the Second look: none but Code review's)."""
     r = role(rid)
     tools = [t for t in PRIMARY_ORDER if t in usable]
+    want = r["recommend"]
+    if want.get("tool") == "other":
+        tools = [t for t in tools if t != review_runner]
     if not tools:
         return None
-    want = r["recommend"]
-    name = tools[0]
-    if want.get("tool") == "second":
-        name = next((t for t in SECOND_ORDER if t in tools and t != (build_runner or tools[0])), tools[0])
+    name = reviewer_tool(tools, build_runner or tools[0]) if want.get("tool") == "second" else tools[0]
     pick = want.get(name) or {}
     return {"runner": name, "model": pick.get("model"), "effort": pick.get("effort")}
 
@@ -832,7 +896,7 @@ def warnings(rid, name):
     for cap in r.get("needs") or []:
         if not tool.can(cap):
             out.append("%s can't %s yet; those steps run on Claude." % (tool.title, CAP_WORDS.get(cap, cap)))
-    if not tool.can("guard") and not (rid in ("code_review", "plan_review")):
+    if not tool.can("guard") and rid not in ("code_review", "second_look", "plan_review"):
         out.append("Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; %s"
                    % ("its sandbox keeps its edits inside the change's folders." if tool.can("sandbox")
                       else "it runs without a sandbox on this machine."))
@@ -840,30 +904,27 @@ def warnings(rid, name):
 
 
 def view(settings, tools_status):
-    """The Models page: every role with what it is set to and what it resolves to, the tools on this machine, and
-    the tools the person uses. `tools_status`: {name: {installed, signed_in}}."""
+    """The Models page: every role with what it is set to and what it resolves to (the Second look's `effective` is
+    None where it can't run), the tools on this machine, and the tools the person uses. `tools_status`: {name:
+    {installed, signed_in}}, the one source of what is set up here (lib/flowops.py agent_tool_status)."""
     agents = settings.get("agents") if isinstance(settings.get("agents"), dict) else {}
-    usable = [t for t in TOOLS if (tools_status.get(t) or {}).get("installed") and (tools_status.get(t) or {}).get("signed_in")]
+    here = [t for t in TOOLS if (tools_status.get(t) or {}).get("installed")]
+    usable = [t for t in here if (tools_status.get(t) or {}).get("signed_in")]
     rows = []
-    build = resolve(settings, "implement")
+    build, review = resolve(settings, "implement", here=here), resolve(settings, "review-", here=here)
     for r in ROLES:
         label = r["stages"][0] if r["stages"] else "chat"
-        eff = resolve(settings, label)
-        mix = None
-        if r.get("mix") and not spec_of(agents.get(r["id"])):
-            # Flow's mix: each review on the tool it was made for, among the tools the person uses.
-            mix = sorted({resolve(settings, "review-bugs").runner,
-                          resolve(settings, "review-security", builtin="codex").runner})
-        rows.append({
-            "id": r["id"], "label": r["label"], "hint": r["hint"], "tip": r["tip"], "mix": bool(r.get("mix")),
+        eff = resolve(settings, label, here=here)
+        rows.append(dict({
+            "id": r["id"], "label": r["label"], "hint": r["hint"], "tip": r["tip"],
             "set": spec_of(agents.get(r["id"])),
-            "effective": {"runner": eff.runner, "model": eff["model"], "effort": eff["effort"], "source": eff["source"]},
-            "mixed": mix,
-            "recommended": recommended(r["id"], usable, build.runner),
+            "effective": {"runner": eff.runner, "model": eff["model"], "effort": eff["effort"], "source": eff["source"]}
+            if eff else None,
+            "recommended": recommended(r["id"], usable, build.runner, review.runner),
             "warnings": {t: warnings(r["id"], t) for t in TOOLS},
-        })
+        }, **({"second": True} if r.get("second") else {})))
     return {"roles": rows, "tools": [dict(runner(t).describe(), **(tools_status.get(t) or {})) for t in TOOLS],
-            "used": used_tools(settings), "used_set": isinstance(settings.get("agent_tools"), list),
+            "used": used_tools(settings, here), "used_set": isinstance(settings.get("agent_tools"), list),
             "stages": agents.get("stages") or {}}
 
 

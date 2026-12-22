@@ -540,16 +540,24 @@ def lane_name(stage, names=None):
 
 def review_detail(s, names):
     """Each review of this run (the stages `names` among the change's lanes, a review not needed for the change left
-    out), in the order the lanes run: {unit: "reviews", items: [{id, name, state: running|done|failed|waiting,
-    started, took}]}, or None before any has run. `took` is a finished one's length in seconds; `started`, when a
-    running one began."""
+    out), in the order the lanes run: {unit: "reviews", items: [{id, name, state: running|done|failed|waiting|skipped,
+    started, took, runner, why}]}, or None before any has run. `took` is a finished one's length in seconds;
+    `started`, when a running one began; `runner`, the tool a finished one ran on (Code review's, or the Second
+    look's). A lane that is needed but could not run here (bin/flow lane_cannot_run: the second look with no second AI
+    tool) is listed `skipped`, with `why`."""
     items = []
     started_any = False
     for n, x in s.stages.items():
         x = x or {}
-        if not _named(n, names) or x.get("skipped") or not s.lane_on(n):
+        stranded = x.get("skipped_code") == "second_tool"
+        if not _named(n, names) or (x.get("skipped") and not stranded) or not s.lane_on(n):
             continue
         status, finished, began = x.get("status"), seconds(x.get("finished")), seconds(x.get("started"))
+        if stranded:
+            if finished and finished >= s.began - 1:
+                items.append({"id": n, "name": lane_name(n, s.names), "state": "skipped", "started": None, "took": None,
+                              "why": x.get("skipped")})
+            continue
         if status == "pending":
             state = "waiting"
         elif status == "running":
@@ -562,7 +570,8 @@ def review_detail(s, names):
         items.append({"id": n, "name": lane_name(n, s.names), "state": state,
                       "started": x.get("started") if state == "running" and began else None,
                       "took": int(finished - began) if state in ("done", "failed") and began and finished
-                      and finished >= began else None})
+                      and finished >= began else None,
+                      "runner": x.get("ran_on") if state in ("done", "failed") else None})
     if not started_any:
         return None
     order = {k: i for i, k in enumerate(LANE_ORDER)}
@@ -576,7 +585,8 @@ def _reviews(*names):
         d = review_detail(s, names)
         if not d:
             return None
-        return sum(1 for i in d["items"] if i["state"] in ("done", "failed")), len(d["items"]), "reviews"
+        ran = [i for i in d["items"] if i["state"] != "skipped"]
+        return sum(1 for i in ran if i["state"] in ("done", "failed")), len(ran), "reviews"
     return count
 
 

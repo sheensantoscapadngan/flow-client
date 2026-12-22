@@ -1216,7 +1216,8 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests=No
         if holds:
             out.append(dict(piece, id="codex:%s" % section["id"], proves=holds, result="holds", observed=checked))
         if unsure:
-            # A Disputed note reads "Codex says …. Claude: …"; an unconfirmed claim is quoted.
+            # A Disputed note reads "The check says …. The writer: …" (older walkthroughs: "Codex says …. Claude: …");
+            # an unconfirmed claim is quoted.
             said = "; ".join(clip(d.get("text") if d.get("kind") == "disputed" and d.get("text") else
                                   "“%s” is not confirmed in the code" % (d.get("text") or "a claim"), 240)
                              for d in doubts if set(ids(d.get("items"))) & set(unsure))

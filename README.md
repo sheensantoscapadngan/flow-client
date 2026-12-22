@@ -159,11 +159,11 @@ yourself. Flow writes it as `walkthrough.json` in the task folder; it has no pag
 Client surface, Rules, What changed underneath and Feel are structured data alone, since the app draws
 them from it; the other parts keep their prose, each within a word budget.
 
-Codex checks every part against the code (and the outside service's docs, with web search). For each
-section it first writes its own list from the diff before reading Claude's, so the part's framing
-cannot narrow what it looks for. Claude revises what it flags, checking each issue itself first. A
-claim neither can confirm is dropped or marked "not confirmed in the code"; when Claude is sure Codex
-is wrong, the part keeps a **Disputed** note with both sides, which the app shows on the rows it is
+The main reviewer (the Code review role's tool) checks every part against the code (and the outside service's docs,
+with web search), in a session of its own. For each section it first writes its own list from the diff before
+reading the writer's, so the part's framing cannot narrow what it looks for. The writer revises what it flags,
+checking each issue itself first. A claim neither can confirm is dropped or marked "not confirmed in the code"; when
+the writer is sure the check is wrong, the part keeps a **Disputed** note with both sides, which the app shows on the rows it is
 about. `doc_verify: false` in the settings turns the check off. On a PR, `path:line` references link
 to the PR's code on GitHub.
 
@@ -706,14 +706,16 @@ that scope. Commands without it keep their usual full-change behavior and saved 
 also works with `flow status`, `flow findings`, `flow logs`, `flow next`, and `flow ui`. It can be
 combined with review options such as `--only security,bugs`, `--light`, and `--no-test`.
 
-The reviews (Codex unless noted):
+The reviews (each on the main reviewer, the Code review role's tool, unless noted; `flow models`):
 
 - **Simplicity gate (`SIM`):** sketches its own approach before reading the diff, then lists every new
   construct, named or inline (casts, object shapes, literals, regexes, hand-built controls), with the
   search for an existing one, in a reuse ledger.
-- **Bugs (`BUG`):** Claude's `/code-review`.
-- **Open review (`CDX`):** a second bug review by Codex, with no checklist: whatever would break or
-  surprise a user that the focused reviews would miss. A different model finds a different set.
+- **Bugs (`BUG`):** Claude's `/code-review` when the main reviewer is Claude Code; an open bug review on any other
+  tool.
+- **Open review (`CDX`):** Bugs, second look: a second bug review on another tool than the main reviewer's (the Second
+  look role), with no checklist: whatever would break or surprise a user that the focused reviews would miss. A
+  different model finds a different set. With only one AI tool set up it is skipped, and the review says so.
 - **Security (`SEC`):** authorization, tenant scoping, input validation, secrets, SSRF, and a field
   exposure ledger: which roles can read each new response field, and whether they should.
 - **Conventions (`CON`):** the documented rules, and precedent at two levels: the existing feature the

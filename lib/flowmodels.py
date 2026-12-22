@@ -319,7 +319,9 @@ def view(settings, tools_status, state_dir):
         tool.update(models=[m["id"] for m in shown], offers=shown, models_from=offers[tool["id"]]["source"])
     for row in out["roles"]:
         ran, eff, chosen = (data.get("ran") or {}).get(row["id"]), row["effective"], row["set"]
-        same = isinstance(ran, dict) and ran.get("runner") == eff["runner"] and (ran.get("asked") or None) == eff["model"]
+        # The Second look where it can't run has no `effective`, and nothing it last ran on to show.
+        same = bool(eff) and isinstance(ran, dict) and ran.get("runner") == eff["runner"] and \
+            (ran.get("asked") or None) == eff["model"]
         row["ran"] = ran if same else None
         to = current(offers[chosen["runner"]]["models"], chosen["model"], certain=True) if chosen else None
         row["newer"] = {"model": to["id"], "name": model_words(to), "resolves": to.get("resolves")} if to else None

@@ -149,35 +149,37 @@ REWORK_ALARM_ROUNDS = CONFIG.get("rework_alarm_rounds", 2)
 # rule then decides only in a follow-up round, whose review covers just the author's new commits. `lists`: the prompt
 # lists what the rule found, and the lens reviews only that. `hint` names another rule whose matches the prompt gets
 # as a hint, never as the reason to run or not.
+# Every lane runs on the main reviewer, Code review's tool (lib/flowrunners.py), but `second`: the second look, on
+# another model than Code review's, skipped where none is set up here (lane_cannot_run).
 GATE = {"skill": "simplicity-gate", "file": "review-simplicity.md", "prefix": "SIM", "when": "code", "full": True}
 REVIEWS = {
     # The bug review reads every change at full depth, in a round too: it has no rule.
-    "review-bugs": {"agent": "claude", "file": "review-bugs.md", "prefix": "BUG"},
+    "review-bugs": {"file": "review-bugs.md", "prefix": "BUG"},
     # A second open review by another model, with no checklist: the skill reviews each look only at their own area.
-    "review-bugs-codex": {"agent": "codex", "file": "review-bugs-codex.md", "prefix": "CDX"},
-    "review-security": {"agent": "codex", "skill": "review-security", "file": "review-security.md", "prefix": "SEC",
+    # Its stage keeps the name it had when it was always Codex's, so earlier cards still read.
+    "review-bugs-codex": {"file": "review-bugs-codex.md", "prefix": "CDX", "second": True},
+    "review-security": {"skill": "review-security", "file": "review-security.md", "prefix": "SEC",
                         "when": "product", "full": True},
-    "review-conventions": {"agent": "codex", "skill": "review-conventions", "file": "review-conventions.md", "prefix": "CON",
+    "review-conventions": {"skill": "review-conventions", "file": "review-conventions.md", "prefix": "CON",
                            "when": "code", "full": True},
-    "review-impact": {"agent": "codex", "skill": "review-impact", "file": "review-impact.md", "prefix": "IMP"},
-    "review-usability": {"agent": "codex", "skill": "review-usability", "file": "review-usability.md", "prefix": "UX",
+    "review-impact": {"skill": "review-impact", "file": "review-impact.md", "prefix": "IMP"},
+    "review-usability": {"skill": "review-usability", "file": "review-usability.md", "prefix": "UX",
                          "when": "surface", "full": True},
-    "review-robustness": {"agent": "codex", "skill": "review-robustness", "file": "review-robustness.md", "prefix": "ROB",
+    "review-robustness": {"skill": "review-robustness", "file": "review-robustness.md", "prefix": "ROB",
                           "when": "product", "full": True},
-    "review-maintainability": {"agent": "codex", "skill": "review-maintainability", "file": "review-maintainability.md",
+    "review-maintainability": {"skill": "review-maintainability", "file": "review-maintainability.md",
                                "prefix": "QUA", "when": "code", "full": True},
     # Runs with web search on, and decides itself whether the change touches an outside system: pattern triggers
     # missed SDK and driver calls and typed calls, so lines matching "integration_triggers" or
     # "integration_doc_triggers" are passed to it as a hint only. What it reads is the product's code and the docs.
-    "review-integration": {"agent": "codex", "skill": "review-integration", "file": "review-integration.md",
+    "review-integration": {"skill": "review-integration", "file": "review-integration.md",
                            "prefix": "INT", "web": True, "when": "surface", "full": True, "hint": "outbound"},
     # Runs only when the diff has text users read (config "user_text_paths" and "user_text_lines").
-    # On Claude, which reviews writing better than Codex.
-    "review-writing": {"agent": "claude", "skill": "review-writing", "file": "review-writing.md", "prefix": "WRT",
+    "review-writing": {"skill": "review-writing", "file": "review-writing.md", "prefix": "WRT",
                        "when": "user_text", "lists": True},
     # Runs only when the change spans linked worktrees. Every other review then runs once per repository, so each
     # repository gets a full-depth review of its own, and this one checks only where the repositories meet.
-    "review-cross-repo": {"agent": "claude", "skill": "review-cross-repo", "file": "review-cross-repo.md",
+    "review-cross-repo": {"skill": "review-cross-repo", "file": "review-cross-repo.md",
                           "prefix": "XR", "when": "linked", "lists": True, "whole_change": True},
 }
 
@@ -190,13 +192,13 @@ def lanes_lib():
 
 
 # Review lanes (lib/flowlanes.py): which of these run is chosen per machine and per repository (`configured_lanes`),
-# and a person adds lanes of their own, in plain words: each an open review on the Code review model with its own
-# finding prefix (LNA, LNB, ...).
-CUSTOM_LANES = {c["stage"]: {"agent": "claude", "file": "%s.md" % c["stage"], "prefix": c["prefix"],
-                             "lane": {"name": c["name"], "look_for": c["look_for"]}}
+# and a person adds lanes of their own, in plain words: each an open review with its own finding prefix (LNA, LNB,
+# ...), on the main reviewer or on the second look (`runs_on`).
+CUSTOM_LANES = {c["stage"]: {"file": "%s.md" % c["stage"], "prefix": c["prefix"],
+                             "lane": {"name": c["name"], "look_for": c["look_for"]}, "second": c["runs_on"] == "second"}
                 for c in lanes_lib().custom(CONFIG, removed=True)}
 LANES = dict(REVIEWS, **CUSTOM_LANES)
-STAGE_SPECS = dict(LANES, gate=dict(GATE, agent="codex"))
+STAGE_SPECS = dict(LANES, gate=GATE)
 RUN_STAGES = ["implement", "gate"] + list(LANES) + ["autofix", "test"]
 # Short names for `--only`: gate (or simplicity), and each review without its "review-" prefix.
 ONLY_NAMES = dict({"gate": "gate", "simplicity": "gate"}, **{n[len("review-"):]: n for n in LANES})
@@ -1940,14 +1942,15 @@ def claude_model_args(label):
 FELL_BACK = set()
 
 
-def choose_runner(t, label, builtin="claude", fix_review=False, needs=(), force=None, legacy_models=True):
-    """Which tool runs a step (lib/flowrunners.py resolve: the person's roles, else Flow's mix), with its model and
-    effort. A step that needs what the chosen tool can't do (`needs`, flowrunners.CAPS) runs on one that can, and
-    its `fallback` event says so in its details. `force` names the tool outright (Claude, when another refused the content)."""
+def choose_runner(t, label, second=False, fix_review=False, needs=(), force=None, legacy_models=True):
+    """Which tool runs a step (lib/flowrunners.py resolve: the person's roles, else the tools set up here), with its
+    model and effort. A step that needs what the chosen tool can't do (`needs`, flowrunners.CAPS) runs on one that can,
+    and its `fallback` event says so in its details. `force` names the tool outright (Claude, when another refused the
+    content). `second`: a step on the second look, which a review starts only where it can run (lane_cannot_run)."""
     fr = runners_lib()
     if force:
         return fr.fallback(dict(CONFIG, agent_tools=[force]), label, ())
-    choice = fr.resolve(CONFIG, label, builtin=builtin, fix_review=fix_review, legacy_models=legacy_models)
+    choice = fr.resolve(CONFIG, label, second=second, fix_review=fix_review, legacy_models=legacy_models)
     missing = [n for n in needs if not fr.runner(choice.runner).can(n)]
     if not missing:
         return choice
@@ -2042,7 +2045,7 @@ def review_dirs(t, cwd):
 
 
 def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, resume=None, fork=False, cwd=None,
-                browser=(), builtin="claude", fix_review=False, web=False, extra=(), force=None, reads_only=False,
+                browser=(), second=False, fix_review=False, web=False, extra=(), force=None, reads_only=False,
                 writes=(), tap=None, env=None):
     """Starts one unattended run of a step on the tool chosen for it (choose_runner) and returns (proc, log).
     `mode`: log, result (final message to `out_file`) or live (lib/flowrunners.py Run). `browser`: Claude's browser
@@ -2052,9 +2055,9 @@ def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, re
     `reads_only`: a step that only reads the change (a review, the check of findings); on a card reviewing someone
     else's PR, Claude then runs with review_allow's tools in place of skipped permission checks, writing only
     `writes`. `tap`: reads a live run's events as they come (spawn). `env`: more environment for this run (the
-    Before pass's app address)."""
+    Before pass's app address). `second`: a lane on the second look (choose_runner)."""
     fr = runners_lib()
-    choice = choose_runner(t, label, builtin=builtin, fix_review=fix_review, needs=("browser",) if browser else (),
+    choice = choose_runner(t, label, second=second, fix_review=fix_review, needs=("browser",) if browser else (),
                            force=force)
     resume_id = None
     if resume:
@@ -2084,7 +2087,9 @@ def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, re
                       live=mode == "live", cwd=cwd, agent=r.name, env=dict(cmd.env or {}, **(env or {})),
                       convert=None if claude or not (cmd.events or cmd.watch == "events") else r.events,
                       watch=cmd.watch, tap=tap)
-    PROC_INFO[proc].update(asked=choice["model"], effort=choice["effort"])
+    # The role it ran as: a lane of one's own on the second look is the Second look's, though its label is Code
+    # review's.
+    PROC_INFO[proc].update(asked=choice["model"], effort=choice["effort"], role=choice["role"])
     if session_id and not claude:
         session_started(t, session_id, r.name, log)
     return proc, log
@@ -2145,21 +2150,15 @@ def claude_headless(t, label, prompt, session_id, chrome=False, live=False, cwd=
                        browser=browser, tap=tap, env=env)
 
 
-def claude_exec(t, label, prompt, out_file, session_id=None, resume=None, extra=(), force=None, builtin="claude",
+def claude_exec(t, label, prompt, out_file, session_id=None, resume=None, extra=(), force=None, second=False,
                 web=False, fix_review=False, reads_only=False):
     """Runs a skill stage on the tool chosen for it; its final message is saved to `out_file`. With `resume`, it
-    continues a copy of that session (`--fork-session`), so the earlier session stays as it was."""
+    continues a copy of that session (`--fork-session`), so the earlier session stays as it was. Codex gets the
+    prompt on stdin, not argv (lib/flowrunners.py Codex): some endpoint security tools SIGKILL the Node `codex`
+    wrapper when it spawns the native binary with a long argument."""
     return start_agent(t, label, prompt, mode="result", out_file=out_file, session_id=session_id, resume=resume,
-                       fork=bool(resume), extra=extra, force=force, builtin=builtin, web=web, fix_review=fix_review,
+                       fork=bool(resume), extra=extra, force=force, second=second, web=web, fix_review=fix_review,
                        reads_only=reads_only)
-
-
-def codex_exec(t, label, prompt, out_file, web=False, fix_review=False, reads_only=False):
-    """A second opinion (a step made for Codex: its reviews, the gate, the walkthrough's checks) on the tool chosen
-    for it; its final message is saved to `out_file`. Codex gets the prompt on stdin, not argv: some endpoint
-    security tools SIGKILL the Node `codex` wrapper when it spawns the native binary with a long argument."""
-    return start_agent(t, label, prompt, mode="result", out_file=out_file, builtin="codex", web=web,
-                       fix_review=fix_review, reads_only=reads_only)
 
 
 def agent_refused(proc_or_log):
@@ -2465,15 +2464,15 @@ def review_prompt(t, skill, out_name, missing=None, previous=None, extra=(), sco
     return unattended_prompt(t, skill, body, extra, scope)
 
 
-def bugs_prompt(t, out_path, scope=None, delta=None, codex=False, lane=None):
-    """The open reviews' prompt: the bug review (on Claude, through the code-review skill), its second look on Codex,
-    or (`lane`: name, look_for, prefix) a review lane the person added in their own words, on whichever tool runs
-    Code review; those two answer with the report as their final message."""
+def bugs_prompt(t, out_path, scope=None, delta=None, final=False, lane=None, second=False):
+    """The open reviews' prompt: the bug review (on Claude Code, through its code-review skill, writing its report),
+    and with `final` (the report is the run's final message, on any tool): the bug review as an open review, its
+    second look (`second`), or (`lane`: name, look_for, prefix) a review lane the person added in their own words."""
     link = next((l for l in linked(t) if l["name"] == scope), None) if scope else None
     where = ""
     if link:
-        # Claude runs in the linked worktree for a linked scope; Codex always runs in this one.
-        where = ("Its worktree is %s: run git there (`git -C %s ...`)" % (link["worktree"], link["worktree"]) if codex
+        # The skill's run is started in the linked worktree for a linked scope; a final-message run in this one.
+        where = ("Its worktree is %s: run git there (`git -C %s ...`)" % (link["worktree"], link["worktree"]) if final
                  else "You are running in its worktree (%s)" % link["worktree"])
     if delta:
         before, after, _ = delta["ranges"][scope or ""]
@@ -2508,20 +2507,23 @@ def bugs_prompt(t, out_path, scope=None, delta=None, codex=False, lane=None):
             "out."
         ) % (lane["name"], inputs_line(t), target, asked, SHARED_RULES, lane["prefix"], out_path), extra=extra,
             scope=scope)
-    if codex:
+    if final:
+        which = ("the second bug review, an open review by a different model from the first, with no checklist: the "
+                 "other reviews each cover one area, and this one looks for whatever they would miss" if second else
+                 "the bug review, an open review with no checklist: the other reviews each cover one area, and this "
+                 "one looks for what breaks")
         return unattended_prompt(t, None, (
-            "This stage is the second bug review, an open review by a different model from the first, with no "
-            "checklist: the other reviews each cover one area, and this one looks for whatever they would miss. Do "
-            "not edit code. %s\n"
+            "This stage is %s. Do not edit code. %s\n"
             "Review %s. Look for what would break or surprise a user or a caller: wrong results, inputs and edge "
             "cases the code mishandles, errors that are swallowed or reported wrongly, a path that behaves differently "
             "from the paths that do the same thing, values the change sends into existing code that it mishandles, "
             "and tests that could not fail. Read the surrounding code and the callers before reporting, and report "
             "only problems you can tie to a concrete input or situation.\n"
-            "Your final message must be the complete review document in the format from %s, with ID prefix CDX and "
+            "Your final message must be the complete review document in the format from %s, with ID prefix %s and "
             "no `files_reviewed`; flow saves it as %s. Leave out any finding its \"Not worth raising\" section "
             "rules out."
-        ) % (inputs_line(t), target, SHARED_RULES, out_path), extra=extra, scope=scope)
+        ) % (which, inputs_line(t), target, SHARED_RULES, REVIEWS["review-bugs-codex" if second else "review-bugs"]["prefix"],
+             out_path), extra=extra, scope=scope)
     return unattended_prompt(t, None, (
         "This stage is the bug review. Do not edit code. %s\n"
         "1. Invoke the code-review skill with the Skill tool, args \"high\", to review %s.\n"
@@ -2886,6 +2888,9 @@ def fresh(t, name):
     is now (round_covers), so the lane is not owed again for that code."""
     st = t.state["stages"].get(name, {})
     if st.get("status") != "done":
+        return False
+    if st.get("skipped_code") == "second_tool" and not lane_cannot_run(name):
+        # Skipped for want of a second AI tool, which is set up now: the lane is owed.
         return False
     now_inputs = current_inputs(t, name)
     return same_inputs(st.get("inputs"), now_inputs) or same_inputs((st.get("covered") or {}).get("inputs"), now_inputs)
@@ -3835,8 +3840,8 @@ def refused_run(proc, why):
     said = info.get("said")
     if not info.get("asked") or not (getattr(said, "rejected", False) or why.get("cause") == "model"):
         return None
-    return {"role": runners_lib().role_of(info["label"]), "label": info["label"], "tool": info["runner"],
-            "model": info["asked"], "effort": info.get("effort")}
+    return {"role": info.get("role") or runners_lib().role_of(info["label"]), "label": info["label"],
+            "tool": info["runner"], "model": info["asked"], "effort": info.get("effort")}
 
 
 def refused_model(ms):
@@ -3847,11 +3852,11 @@ def refused_model(ms):
     if not (isinstance(ms, dict) and ms.get("model")):
         return None
     fm, fr = models_lib(), runners_lib()
-    # Still what that step would run on (as a step made for Claude or as a second opinion): a role since set to
-    # another model has nothing left to switch.
+    # Still what that step would run on (a lane of one's own on the second look runs as the Second look): a role since
+    # set to another model has nothing left to switch.
     settings = machine_settings()
-    now_on = [fr.resolve(settings, ms.get("label") or "", builtin=b) for b in ("claude", "codex")]
-    if ms.get("tool") not in fr.TOOLS or not any((c.runner, c["model"]) == (ms["tool"], ms["model"]) for c in now_on):
+    now_on = fr.resolve(settings, ms.get("label") or "", second=ms.get("role") == "second_look")
+    if ms.get("tool") not in fr.TOOLS or not now_on or (now_on.runner, now_on["model"]) != (ms["tool"], ms["model"]):
         return None
     role = fr.role(ms["role"] if ms.get("role") in fr.ROLE_IDS else "default")
     to = fm.switch(stack_dirs()[0].parent, ms["tool"], ms["model"], ms.get("effort"))
@@ -4395,18 +4400,31 @@ def lens_skip(t, name, matches):
     return TRIGGERS[rule][2]
 
 
+# Why a lane on the second look is not run where no other tool than Code review's is set up (lane_cannot_run).
+NO_SECOND_TOOL = "it needs a second AI tool, and none is set up here"
+
+
+def lane_cannot_run(name):
+    """Why a lane can't run on this machine, or None: one on the second look (`second`) where no other tool than Code
+    review's is set up (lib/flowrunners.py resolve). Unlike lens_skip's, the person turned it on and it is needed: the
+    stage says so (`skipped_code` "second_tool"), and the review's progress lists it."""
+    if (STAGE_SPECS.get(name) or {}).get("second") and runners_lib().resolve(CONFIG, name, second=True) is None:
+        return NO_SECOND_TOOL
+    return None
+
+
 def lens_matches(t, names):
     """What each rule these lenses name (`when`, `hint`) finds in the change: {rule: [what it found]}."""
     return {rule: TRIGGERS[rule][0](t)
             for rule in {STAGE_SPECS[n].get(key) for n in names for key in ("when", "hint")} if rule}
 
 
-def skip_review(t, name, why):
+def skip_review(t, name, why, code=None):
     spec, st = STAGE_SPECS[name], t.stage(name)
     t.p(spec["file"]).write_text("# %s\n\nNot run: %s.\n\n## Findings\n\nNone.\n\n```json\n%s\n```\n" % (
         name, why, json.dumps({"review": name, "skipped": why, "findings": []})))
-    st.update({"status": "done", "skipped": why, "findings": 0, "inputs": current_inputs(t, name),
-               "finished": now(), "error": None, "code": test_code(t)})
+    st.update({"status": "done", "skipped": why, "skipped_code": code, "findings": 0, "inputs": current_inputs(t, name),
+               "finished": now(), "error": None, "code": test_code(t), "ran_on": None})
 
 
 def ui_files(t):
@@ -4437,10 +4455,15 @@ def run_reviews(t, names, delta_ok=True, on_report=None):
             delta["round"], len(delta["files"]), "" if len(delta["files"]) == 1 else "s",
             ", ".join(n for n in names if in_delta(n))))
     matches = lens_matches(t, names)
-    skips = {n: lens_skip(t, n, matches) for n in names}
+    stranded = {n: lane_cannot_run(n) for n in names}
+    skips = {n: stranded[n] or lens_skip(t, n, matches) for n in names}
     for name in [n for n in names if skips[n]]:
-        skip_review(t, name, skips[name])
-        if STAGE_SPECS[name]["when"] != "linked":
+        skip_review(t, name, skips[name], code="second_tool" if stranded[name] else None)
+        if stranded[name]:
+            # A lane the person has on that can't run here, said in their words (a review's progress lists it too).
+            own = {n: c["lane"]["name"] for n, c in CUSTOM_LANES.items()}
+            print("Not running %s: %s." % (progress_lib().lane_name(name, own), skips[name]))
+        elif STAGE_SPECS[name].get("when") != "linked":
             print("Skipping %s: %s." % (name, skips[name]))
         if on_report:
             on_report(name)
@@ -4488,28 +4511,25 @@ def run_reviews(t, names, delta_ok=True, on_report=None):
             st.update({"status": "running", "started": now(), "failure": None, "log": None,
                        "fallback": "claude (%s refused the content)" % on_claude[job] if job in on_claude else None})
             link = next((l for l in linked(t) if l["name"] == scope), None) if scope else None
-            if spec.get("lane"):
-                # A lane of the person's own: its final message is its report, on the tool that runs Code review.
-                lane = dict(spec["lane"], prefix=spec["prefix"])
-                procs[job] = claude_exec(t, job_label(job), bugs_prompt(t, out, scope, delta if in_delta(name) else None,
-                                                                        codex=True, lane=lane), out,
-                                         force="claude" if job in on_claude else None, fix_review=fix_review(name),
-                                         reads_only=True)
-            elif "skill" not in spec and spec["agent"] == "codex" and job not in on_claude:
-                procs[job] = codex_exec(t, job_label(job), bugs_prompt(t, out, scope, delta if in_delta(name) else None,
-                                                                       codex=True), out, fix_review=fix_review(name),
-                                        reads_only=True)
-            elif "skill" not in spec:
-                session = str(uuid.uuid4())
-                if not scope:
-                    st["session_id"] = session
-                prompt = bugs_prompt(t, out, scope, delta if in_delta(name) else None)
-                if spec["agent"] == "codex":
-                    # Codex refused the content: Claude takes the open review over, keeping its prefix.
-                    prompt = prompt.replace("with ID prefix BUG", "with ID prefix %s" % spec["prefix"])
-                procs[job] = start_agent(t, job_label(job), prompt, session_id=session,
-                                         cwd=link["worktree"] if link else None,
-                                         force="claude" if job in on_claude else None, reads_only=True, writes=[out])
+            force = "claude" if job in on_claude else None
+            if "skill" not in spec:
+                # The open reviews: Bugs, its second look, a lane of one's own. The bug review on Claude Code runs
+                # Claude Code's own code-review skill, which writes the report; anywhere else, and for the other two,
+                # the run's final message is the report. A tool that refused the content hands it to Claude.
+                second, delta_now = spec.get("second", False), delta if in_delta(name) else None
+                skill = name == "review-bugs" and (force or choose_runner(t, job_label(job)).runner) == "claude"
+                if skill:
+                    session = str(uuid.uuid4())
+                    if not scope:
+                        st["session_id"] = session
+                    procs[job] = start_agent(t, job_label(job), bugs_prompt(t, out, scope, delta_now), session_id=session,
+                                             cwd=link["worktree"] if link else None, force=force, reads_only=True,
+                                             writes=[out])
+                else:
+                    lane = dict(spec["lane"], prefix=spec["prefix"]) if spec.get("lane") else None
+                    procs[job] = claude_exec(t, job_label(job), bugs_prompt(t, out, scope, delta_now, final=True,
+                                                                            lane=lane, second=second), out,
+                                             force=force, second=second, fix_review=fix_review(name), reads_only=True)
             else:
                 previous = out.with_name(out.name[:-3] + ".partial.md")
                 extra = []
@@ -4527,8 +4547,7 @@ def run_reviews(t, names, delta_ok=True, on_report=None):
                 if in_delta(name):
                     extra.append(delta_scope_line(t, delta, scope))
                 prompt = review_prompt(t, spec["skill"], spec["file"], gaps.get(job), previous, extra, scope)
-                procs[job] = claude_exec(t, job_label(job), prompt, out, builtin=spec["agent"],
-                                         force="claude" if job in on_claude else None, web=spec.get("web", False),
+                procs[job] = claude_exec(t, job_label(job), prompt, out, force=force, web=spec.get("web", False),
                                          fix_review=fix_review(name), reads_only=True)
         t.save()
         print("Running reviews in parallel: %s" % ", ".join(job_label(j) for j in jobs))
@@ -4594,9 +4613,13 @@ def run_reviews(t, names, delta_ok=True, on_report=None):
                 data = validate_findings(t.pending / spec["file"], spec["prefix"], need_verdict=name == "gate")
             accept_pending(t, [spec["file"]])
             suites = (st.get("suites") or []) if in_delta(name) else []
+            # The review's record says which tool ran it (`ran_on`): Code review's, the second look's, or Claude's
+            # after another refused the content (`fallback`). Never `runner`: that names the process holding a
+            # running stage (Task.save).
             st.update({"status": "done", "findings": len(data["findings"]), "inputs": current_inputs(t, name),
-                       "finished": now(), "error": None, "skipped": None, "carried": None, "code": code,
-                       "delta_round": delta["round"] if in_delta(name) else None})
+                       "finished": now(), "error": None, "skipped": None, "skipped_code": None, "carried": None,
+                       "code": code, "delta_round": delta["round"] if in_delta(name) else None,
+                       "ran_on": (PROC_INFO.get(proc) or {}).get("runner")})
             if name == "review-impact":
                 # A review of one round's fixes names suites for those fixes; the full review's still apply.
                 st["suites"] = suites + [s for s in data.get("suites", []) if s not in suites]
@@ -7716,11 +7739,10 @@ class Prefetch:
     `keys()` returns the session's order (it may be empty until the session has planned it); `done()`
     returns the keys the progress file has finished; `prompt(key)` returns the (log label, prompt) for one
     step. Steps are kept per `version`, the diff by default. `run(label, prompt, out)` starts the agent that
-    writes one step to `out`; Codex by default, though every current session passes Claude."""
+    writes one step to `out`, on the tool its label's role runs on."""
 
-    def __init__(self, t, name, keys, done, prompt, lookahead=None, parallel=None, version=None, run=None):
-        self.t, self.keys, self.done, self.prompt = t, keys, done, prompt
-        self.run = run or (lambda label, prompt, out: codex_exec(t, label, prompt, out))
+    def __init__(self, t, name, keys, done, prompt, run, lookahead=None, parallel=None, version=None):
+        self.t, self.keys, self.done, self.prompt, self.run = t, keys, done, prompt, run
         self.dir = t.p(name) / (version or t.diff_hash())
         self.dir.mkdir(parents=True, exist_ok=True)
         self.lookahead = lookahead or CONFIG.get("walk_lookahead", 3)
@@ -7810,7 +7832,8 @@ def triage_prefetch(t, notes, findings, extra):
                 "saves it." % (fid, index[fid], len(ordered)))
         return "triage-brief-%d" % index[fid], unattended_prompt(t, "triage-findings", body, extra)
 
-    # Claude, not Codex, prepares these: triage runs on Claude. Only judgment calls are presented one
+    # Prepared on Code review's tool, as the main reviewer's work (lib/flowrunners.py); triage itself is a Claude
+    # session. Only judgment calls are presented one
     # at a time; clear defects come as one batch and cleanup and uncertain findings as lists, so only those are
     # prepared ahead.
     return Prefetch(t, "triage-briefs", lambda: [f["id"] for f in ordered if finding_kind(f) == "judgment"
@@ -8736,7 +8759,7 @@ def cmd_walk(t, args):
     lines.append(prefetch_line(briefs, "each chapter of the outline", "`G2.md`"))
     briefs.start()
     try:
-        # The walk and its prepared chapters run on Claude, not Codex.
+        # The walk is a Claude session; its prepared chapters run on Default's tool (walk_prefetch).
         code = interactive(t, [CLAUDE, "--dangerously-skip-permissions", "--settings", guard_settings(),
                                "--session-id", str(uuid.uuid4()), "\n\n".join(lines)])
     finally:
@@ -8927,7 +8950,7 @@ class DocBuilder:
         # Why the whole build stopped, and each part it could not write with why (record_outcome).
         self.stopped, self.failed = None, {}
         self.edit_dir = None
-        # In a follow-up round, the per-part scope of Codex's check: the passages the round changed, and its diff.
+        # In a follow-up round, the per-part scope of the check: the passages the round changed, and its diff.
         self.check_scope = {}
         # The parts this builder sent to the check (check), for a command whose progress says whether it checked any.
         self.checked = set()
@@ -9171,8 +9194,9 @@ class DocBuilder:
 
     def refresh(self, written):
         """The light refresh of the parts carried with one (carry.json's `light`): each part's writer is given what
-        changed since it was written and edits only what that makes wrong (the skill's Refresh section), and Codex then
-        checks only the passages it changed. `written`: the parts this build wrote again, for the writer to point to.
+        changed since it was written and edits only what that makes wrong (the skill's Refresh section), and the check
+        then looks only at the passages it changed. `written`: the parts this build wrote again, for the writer to
+        point to.
         Returns the parts it changed."""
         try:
             plan = json.loads((self.dir / DOC_CARRY).read_text())
@@ -9275,9 +9299,11 @@ class DocBuilder:
         return self
 
     def run_jobs(self, todo):
-        """Runs (label, prompt, out, on_codex[, resume]) jobs, `doc_parallel` at a time; returns the ones that failed.
-        `resume` is a Claude session ID the job continues a copy of. In Flow's own run it gives way to the person
-        (check_yield, every couple of seconds): the writers still running are stopped, and a DocYield ends the run."""
+        """Runs (label, prompt, out, check[, resume]) jobs, `doc_parallel` at a time; returns the ones that failed.
+        `check`: a check of what was written, searching the web too, its final message its report, on the main
+        reviewer (its label is Code review's, lib/flowrunners.py ROLES); else a writer. `resume` is a Claude session ID
+        the job continues a copy of. In Flow's own run it gives way to the person (check_yield, every couple of
+        seconds): the writers still running are stopped, and a DocYield ends the run."""
         running, failures, limit = [], [], CONFIG.get("doc_parallel", 10)
         todo = list(todo)
         while todo or running:
@@ -9288,10 +9314,10 @@ class DocBuilder:
                 raise
             while todo and len(running) < limit:
                 job = todo.pop(0)
-                label, prompt, out, on_codex = job[:4]
+                label, prompt, out, check = job[:4]
                 try:
-                    if on_codex:
-                        proc, log = codex_exec(self.t, label, prompt, part_tmp(out), web=True)
+                    if check:
+                        proc, log = claude_exec(self.t, label, prompt, part_tmp(out), web=True, reads_only=True)
                         running.append((proc, log, out))
                     else:
                         running.append(self.spawn(label, prompt, out, resume=job[4] if len(job) > 4 else None))
@@ -9308,7 +9334,7 @@ class DocBuilder:
 
     def fit_budgets(self, keys):
         """Sends each part that breaks its budget back to its writer once, with the numbers, to be cut. Cutting
-        removes restatement and folds edge cases; it adds nothing, so a part Codex already checked stays checked."""
+        removes restatement and folds edge cases; it adds nothing, so a part already checked stays checked."""
         if self.edit_dir:
             return []
         over = []
@@ -9339,9 +9365,9 @@ class DocBuilder:
         return [key for key, _ in over if not any(f.startswith(key + " ") for f in failed)]
 
     def check(self, only=None):
-        """Codex checks every written part (or the `only` ones) against the code and the outside service's docs, then
-        Claude revises the parts it flags. A part counts as checked once `check/<key>.done` holds the hash of its
-        current text."""
+        """The main reviewer (Code review's tool, run_jobs) checks every written part (or the `only` ones) against the
+        code and the outside service's docs, then each part's writer revises the parts it flags. A part counts as
+        checked once `check/<key>.done` holds the hash of its current text."""
         if not CONFIG.get("doc_verify", True):
             return
         folder = self.dir / "check"
@@ -9378,7 +9404,7 @@ class DocBuilder:
         if not todo:
             return
         self.checked.update(job[2].stem for job in todo)
-        self.say("Checking %d part%s against the code with Codex..." % (len(todo), "" if len(todo) == 1 else "s"))
+        self.say("Checking %d part%s against the code..." % (len(todo), "" if len(todo) == 1 else "s"))
         failures = self.run_jobs(todo)
         revise, worded = [], {}
         for _, _, report, _ in todo:
@@ -9394,36 +9420,36 @@ class DocBuilder:
                 done.write_text(file_hash(part))
                 if not flags:
                     continue
-            # The writing check's flags ride along with Codex's issues, so wording costs no pass of its own unless
-            # Codex found nothing.
+            # The writing check's flags ride along with the check's issues, so wording costs no pass of its own unless
+            # the check found nothing.
             wording = ("\n\nflow's writing check flagged these sentences. Revise their wording by flow's writing "
                        "rules, %s, and leave a sentence where the flag is wrong:\n%s"
                        % (WRITING_RULES, flowwriting().feedback(flags))) if flags else ""
             if self.edit_dir:
                 body = ("Part: revise %s as edits, following the skill's Revision section and its Follow-up edits "
-                        "format. The part as it is: %s. Codex's check of it: %s. Your final message is the edits JSON "
+                        "format. The part as it is: %s. The check of it: %s. Your final message is the edits JSON "
                         "block." % (key, part, report))
                 out = self.edit_dir / (key + ".revise.md")
             elif issues:
-                body = ("Part: revise %s, following the skill's Revision section. The part as written: %s. Codex's "
+                body = ("Part: revise %s, following the skill's Revision section. The part as written: %s. The "
                         "check of it: %s.%s%s" % (key, part, report, wording, PART_OUTPUT))
                 out = part
             else:
-                body = ("Part: revise %s, following the skill's Revision section. The part as written: %s. Codex's "
+                body = ("Part: revise %s, following the skill's Revision section. The part as written: %s. The "
                         "check found nothing to correct, so change only the wording.%s%s" % (key, part, wording,
                                                                                             PART_OUTPUT))
                 out = part
             # The session that wrote the part already holds the skill and the code it read, cached, so it revises
             # without exploring the code again; a fresh session is the fallback.
             writer = self.part_session(key)
-            resumed = ("You wrote or last updated this part earlier in this session, and Codex has now checked it "
-                       "against the code. The skill you read then, %s, still applies (no need to read it again); do the "
-                       "revision as it says, checking each issue against the code as needed rather than taking Codex's "
-                       "word for it.\n\n%s" % (SKILLS / "walkthrough-doc" / "SKILL.md", body)) if writer else None
+            resumed = ("You wrote or last updated this part earlier in this session, and the check has now gone over "
+                       "it against the code. The skill you read then, %s, still applies (no need to read it again); do "
+                       "the revision as it says, checking each issue against the code as needed rather than taking the "
+                       "check's word for it.\n\n%s" % (SKILLS / "walkthrough-doc" / "SKILL.md", body)) if writer else None
             revise.append((key, ("doc-revise-%s" % key, self.prompt(body), out, False),
                            ("doc-revise-%s" % key, resumed, out, False, writer) if writer else None))
         if revise:
-            self.say("Revising %d part%s Codex flagged..." % (len(revise), "" if len(revise) == 1 else "s"))
+            self.say("Revising %d part%s the check flagged..." % (len(revise), "" if len(revise) == 1 else "s"))
             failed = self.run_jobs([resumed or job for _, job, resumed in revise])
             # A failure names the job's output file (`collect`); a revision that continued the writer's session and
             # failed, for example because that session is gone, runs again in a fresh session.
@@ -9909,7 +9935,7 @@ def agent_json(path):
 
 
 def doc_check_issues(report):
-    """The issues in a Codex check of a walkthrough part; None when the check is missing or unreadable."""
+    """The issues in a check of a walkthrough part; None when the check is missing or unreadable."""
     if not report.exists():
         return None
     try:
@@ -10874,12 +10900,11 @@ def cmd_followup(t, args):
                                               "Follow-up check section. The assessment: %s. %s"
                                               % (assessment, common)), check, True))
     if jobs:
-        print("Checking the verdicts with Codex%s..." % (" while writing the round's new chapter"
-                                                       if plan and plan["jobs"] else ""))
+        print("Checking the verdicts%s..." % (" while writing the round's new chapter" if plan and plan["jobs"] else ""))
         builder.run_jobs(jobs)
     if CONFIG.get("doc_verify", True) and doc_check_issues(check):
         builder.run_jobs([("followup-revise", prompt("Part: revise the follow-up assessment, following the skill's "
-                                                     "Follow-up revision section. The assessment: %s. Codex's check "
+                                                     "Follow-up revision section. The assessment: %s. The check "
                                                      "of it: %s. %s" % (assessment, check, common)), assessment, False)])
     steps.done("check")
     if plan:
@@ -11173,8 +11198,8 @@ def plan_updates(plan, assessment):
 
 
 def finish_refresh(t, builder, plan):
-    """Applies every updated part's edits and starts Codex on what the round changed: each edited passage, and in the
-    rest of an updated part the claims about code this round touched. A part whose text the round left as it was, one
+    """Applies every updated part's edits and starts the check on what the round changed: each edited passage, and in
+    the rest of an updated part the claims about code this round touched. A part whose text the round left as it was, one
     it never updated or one whose update changed nothing, keeps the check it already passed (`check/<key>.done` holds
     the hash of the text checked). What each part now describes is kept for the next round to look up (basis.json)."""
     rdir, new_dir, edits = plan["rdir"], plan["new_dir"], plan["rdir"] / "edits"
@@ -12919,8 +12944,8 @@ def walkthrough_item(t, about):
 def item_thread_prompt(t, item):
     if item["kind"] == "own":
         return own_thread_prompt(t, item)
-    what = {"raise": "a point the walkthrough says is worth raising", "disputed": "a claim Codex disputed on the "
-            "walkthrough, with Claude's answer", "item": "an item of the walkthrough's %s" % item["part_title"],
+    what = {"raise": "a point the walkthrough says is worth raising", "disputed": "a claim the walkthrough's check "
+            "disputed, with the writer's answer", "item": "an item of the walkthrough's %s" % item["part_title"],
             "quote": "a passage of the walkthrough"}[item["kind"]]
     refs = ["%s%s:%d" % (r[0] + ":" if r[0] else "", r[1], r[2]) for r in item["refs"]]
     return "\n\n".join([
@@ -27153,7 +27178,8 @@ def status_snapshot(t):
             item["status"] = {"approve": "done", "revise": "revise"}.get(verdict) or ("stale" if st else "pending")
         if name == "approve":
             item["status"] = "done" if approved(t) else ("stale" if st else "pending")
-        for key in ("error", "skipped", "skipped_code", "findings", "verdict", "url", "started", "finished"):
+        # `ran_on`: the tool a review lane ran on (Code review's, or the Second look's), as its stage recorded it.
+        for key in ("error", "skipped", "skipped_code", "findings", "verdict", "url", "started", "finished", "ran_on"):
             if st.get(key) not in (None, ""):
                 item[key] = str(st[key]).splitlines()[0][:300] if key == "error" else st[key]
         stages.append(item)
@@ -30745,7 +30771,7 @@ def note_models(t, command, failed):
             if not rejected and code not in (0, None) and info.get("log"):
                 # A tool whose events say nothing of it (Codex's own words, on stderr): the line it ended on.
                 rejected = failure_lib().cause(signin_lib().tail_text(info["log"]), info["runner"])[0] == "model"
-            run = {"role": fr.role_of(info["label"]), "runner": info["runner"], "asked": info.get("asked"),
+            run = {"role": info.get("role") or fr.role_of(info["label"]), "runner": info["runner"], "asked": info.get("asked"),
                    "model": said.model, "ok": code == 0 and not rejected, "label": info["label"],
                    "effort": info.get("effort")}
             runs.append(run)
@@ -33426,16 +33452,20 @@ MODELS_USAGE = """Usage: flow models [--json]
        flow models check '{"runner": "...", "model": "..."}' [--json]
        flow models refresh [<tool>...] [--json]
 
-Which AI tool runs each part of Flow's work on this machine (design.md section 33). Six roles: default (chat and
+Which AI tool runs each part of Flow's work on this machine (design.md section 33). Seven roles: default (chat and
 anything not listed), build (planning, building, review fixes, the final check), testing (the test pass, the Before
-pass on the old app, setting up replays), plan_review, code_review (every review and the check of what they find) and
-writeups (the walkthrough, drafted comments and records, wording passes). Each is {"runner": "claude"|"codex"|"gemini",
-"model": ..., "effort": ...}; a role left unset is the same as default, testing left unset runs as build (and
-replay setup as writeups) did before it was split from them, and code_review left unset keeps Flow's mix of tools.
+pass on the old app, setting up replays), plan_review, code_review (the main reviewer: every review lane and the
+check of what they find), second_look (the bug review's second look, and lanes of your own set to run there: another
+tool than code_review's) and writeups (the walkthrough, drafted comments and records, wording passes). Each is
+{"runner": "claude"|"codex"|"gemini", "model": ..., "effort": ...}; a role left unset is the same as default, testing
+left unset runs as build (and replay setup as writeups) did before it was split from them, code_review left unset
+runs on a tool set up here other than build's (else build's), and second_look left unset on the first tool set up
+here that isn't code_review's (none: those lanes are skipped, saying so).
 
 `set` takes {"roles": {"<role>": {...} | null}, "tools": ["claude", "codex", ...]}: null puts a role back to its
-default, and "tools" says which AI tools you use (setup and doctor ask only for those). It writes machine.json's
-"agents" and "agent_tools"; nothing else changes. With --json, both print the Models page's view.
+default, and "tools" says which AI tools you use (setup and doctor ask only for those; unset, the ones installed
+here). It writes machine.json's "agents" and "agent_tools"; nothing else changes. With --json, both print the Models
+page's view.
 
 Flow keeps no list of models: each tool is asked what it offers (`refresh`, also done behind the page when its answer
 is some hours old), and a model can be the tool's own moving name ("opus": the newest Opus the day the tool has it) or
@@ -33541,8 +33571,8 @@ def cmd_models(argv):
         return 0
     for row in view["roles"]:
         eff = row["effective"]
-        what = "Flow's mix (%s)" % ", ".join(fr.runner(x).title for x in row["mixed"]) if row["mixed"] else \
-            " · ".join(x for x in (fr.runner(eff["runner"]).title, eff["model"], eff["effort"]) if x)
+        what = " · ".join(x for x in (fr.runner(eff["runner"]).title, eff["model"], eff["effort"]) if x) if eff else \
+            "not run: %s" % NO_SECOND_TOOL
         print("%-12s %s%s" % (row["label"], what, "  (set here)" if row["set"] else ""))
     print("\nTools you use: %s" % ", ".join(fr.runner(x).title for x in view["used"]))
     return 0
@@ -33559,7 +33589,8 @@ for every repository and for one, and lanes of your own. Nothing set runs every 
   {"on": ["review-bugs", "gate", ...], "scope": ...}       the lanes that run there
   {"inherit": true, "scope": "owner/name"}                  that repository follows the default again
   {"add": {"name": "Rate limits", "look_for": "Every new endpoint ..."}, "scope": ...}
-  {"edit": {"id": "review-lane-rate-limits", "look_for": "..."}}
+      with "runs_on": "second" to run it on the second look (another tool than Code review's), else the main reviewer
+  {"edit": {"id": "review-lane-rate-limits", "look_for": "...", "runs_on": "main"}}
   {"remove": "review-lane-rate-limits"}
 It writes machine.json's "review_lanes"; a review keeps the lanes it started with, so a change applies from the next
 one. With --json, both print the Review lanes page's view (--repo adds a repository to it).

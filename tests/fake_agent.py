@@ -1587,7 +1587,8 @@ def fake_claude():
         return
     # A review-fix prompt names the skills of the reviews behind its findings; it is still the fixer.
     if "-p" in args and "- Mode: review-fix" not in prompt and ("skills/review-writing/SKILL.md" in prompt or "skills/confirm-findings/SKILL.md" in prompt
-                         or "a review lane the person added" in prompt
+                         or "a review lane the person added" in prompt or "second bug review" in prompt or OPEN_BUG_REVIEW in prompt
+                         or LENS_REVIEW.search(prompt)
                          or "skills/review-cross-repo/SKILL.md" in prompt or "skills/review-merge/SKILL.md" in prompt
                          or "skills/%s/SKILL.md" % os.environ.get("FAKE_REFUSE") in prompt
                          or "skills/walkthrough-doc/SKILL.md" in prompt
@@ -1647,18 +1648,8 @@ def fake_claude():
                 f.write("\n## Plan review responses\n- **PLAN-1:** changed: round %d\n" % bump("plan-revision"))
         return
     if "bug review" in prompt:
-        bump("review-bugs")
-        barrier()
-        scope = linked_scope()
-        open(os.path.join(C, "review-bugs-last-prompt"), "w").write(prompt)
-        if scope:
-            open(os.path.join(C, "review-bugs-%s-cwd" % scope), "w").write(os.getcwd())
-        time.sleep(sleep)
-        out = re.search(r"to (\S+review-bugs(?:@\S+)?\.md)", prompt).group(1)
-        write(out, "Bugs", {"review": "review-bugs", "findings": given_findings("review-bugs", delta_findings(
-            "review-bugs", "BUG") if DELTA else [
-            {"id": "BUG-1", "file": scope + ":client.py" if scope else "calc.js", "line": 2, "severity": "high",
-             "title": "off by one"}])})
+        # The bug review on Claude Code, through its code-review skill: the report goes to the file it names.
+        bug_review(re.search(r"to (\S+review-bugs(?:@\S+)?\.md)", prompt).group(1))
         return
     if "- Mode: resolve-conflicts" in prompt:
         fake_resolve()
@@ -2024,15 +2015,15 @@ def foreign_agent(tool):
         f.write(json.dumps({"n": n, "args": args, "env": {k: os.environ.get(k) for k in (
             "GEMINI_CLI_SYSTEM_SETTINGS_PATH",) if os.environ.get(k)}, "prompt": prompt[:400]}) + "\n")
     start = ["--resume", entry["sid"]] if native else ["--session-id", entry["sid"]]
-    review = re.search(r"skills/(review-(?:security|conventions|impact|usability|robustness|maintainability|"
-                       r"integration)|simplicity-gate)/SKILL\.md", prompt)
+    review = LENS_REVIEW.search(prompt)
     mode = re.search(r"- Mode: (\S+)", prompt)
     with open(os.path.join(C, "%s-agent-steps" % tool), "a") as f:
         f.write("%s\n" % (mode.group(1) if mode else review.group(1) if review else
-                          "second-bug-review" if "second bug review" in prompt else "turn" if entry["turn"] else "other"))
-    lane = "a review lane the person added" in prompt
-    if not entry["turn"] and (review or lane or "second bug review" in prompt) and "- Mode: review-fix" not in prompt:
-        # One of the reviews made for Codex: the review stand-in writes its report, and that is the final message.
+                          "second-bug-review" if "second bug review" in prompt else "bug-review" if OPEN_BUG_REVIEW in prompt
+                          else "turn" if entry["turn"] else "other"))
+    lane = "a review lane the person added" in prompt or "second bug review" in prompt or OPEN_BUG_REVIEW in prompt
+    if not entry["turn"] and (review or lane) and "- Mode: review-fix" not in prompt:
+        # A review whose report is its final message: the review stand-in writes its report, and that is the message.
         tmp = os.path.join(C, "%s-review-%d-%d" % (tool, os.getpid(), n))
         out, code = as_claude_exec(tmp)
         events = [{"type": "assistant", "message": {"content": [{"type": "text", "text": out}]}}] if out else []
@@ -2124,9 +2115,37 @@ def linked_scope():
     return m.group(1) if m else ""
 
 
+def bug_review(out):
+    """The bug review (review-bugs) writing its report to out: through the skill on Claude Code, or as the final
+    message of the open review on another tool (bin/flow bugs_prompt final=)."""
+    bump("review-bugs")
+    barrier()
+    scope = linked_scope()
+    open(os.path.join(C, "review-bugs-last-prompt"), "w").write(prompt)
+    if scope:
+        open(os.path.join(C, "review-bugs-%s-cwd" % scope), "w").write(os.getcwd())
+        open(os.path.join(C, "review-bugs-%s-prompt" % scope), "w").write(prompt)
+    time.sleep(sleep)
+    write(out, "Bugs", {"review": "review-bugs", "findings": given_findings("review-bugs", delta_findings(
+        "review-bugs", "BUG") if DELTA else [
+        {"id": "BUG-1", "file": scope + ":client.py" if scope else "calc.js", "line": 2, "severity": "high",
+         "title": "off by one"}])})
+
+
+# The reviews whose report is their final message on any tool (each lane on Code review's tool).
+LENS_REVIEW = re.compile(r"skills/(review-(?:security|conventions|impact|usability|robustness|maintainability|"
+                         r"integration)|simplicity-gate)/SKILL\.md")
+# The bug review as an open review whose report is the final message (bin/flow bugs_prompt final=, any tool but
+# Claude Code's skill).
+OPEN_BUG_REVIEW = "This stage is the bug review, an open review"
+
+
 def fake_exec(out):
     """An unattended review-side step (gate, review, confirmation, or prefetched brief) writing its final message to out."""
     task = after("- Task folder:")
+    if OPEN_BUG_REVIEW in prompt:
+        bug_review(out)
+        return
     if "second bug review" in prompt:
         bump("review-bugs-codex")
         barrier()

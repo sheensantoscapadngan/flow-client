@@ -3,14 +3,16 @@ override per repository, and lanes of a person's own, in plain words.
 
 A lane is one review stage: the simplicity gate, review-bugs, review-security, ... A person turns lanes on and off for
 every repository ("default") or for one (`repos["owner/name"]`), picks a preset (Thorough, Standard, Quick), or adds a
-lane of their own: a name and what to look for, run as an open review on the Code review model with its own finding
-prefix (LNA, LNB, ...). Nothing set is today's behaviour exactly: every built-in lane on, none of one's own.
+lane of their own: a name and what to look for, run as an open review with its own finding prefix (LNA, LNB, ...), on
+the main reviewer (Code review's model) or, `runs_on: "second"`, on the Second look (another model than Code review's;
+lib/flowrunners.py). Nothing set is today's behaviour exactly: every built-in lane on, none of one's own.
 
 Kept in machine.json under "review_lanes":
 
     {"default": ["gate", "review-bugs", ...],          # absent: every built-in lane
      "repos": {"acme/app": ["review-bugs"]},            # absent for a repository: the default
-     "custom": [{"id": "rate-limits", "name": "Rate limits", "look_for": "...", "prefix": "LNA"}]}
+     "custom": [{"id": "rate-limits", "name": "Rate limits", "look_for": "...", "prefix": "LNA",
+                 "runs_on": "second"}]}                # absent: on the main reviewer
 
 A review keeps the lanes it started with (its state's "selected"); a change to the settings applies from the next one.
 """
@@ -19,7 +21,8 @@ import re
 # Every built-in lane, in the order they run and show: its stage, its name, and what it looks at in one line.
 BUILTIN = [
     {"id": "review-bugs", "name": "Bugs", "says": "What breaks: wrong results, crashes, inputs and edge cases the code mishandles."},
-    {"id": "review-bugs-codex", "name": "Bugs, second look", "says": "Another model's open look for whatever the other lanes miss."},
+    {"id": "review-bugs-codex", "name": "Bugs, second look", "says": "Another model's open look for whatever the other lanes miss.",
+     "runs_on": "second"},
     {"id": "gate", "name": "Simplicity", "says": "Whether it solves the problem the simplest way: helpers it re-implements, code nobody asked for."},
     {"id": "review-security", "name": "Security", "says": "Who can do what, checks on input, secrets, and data shown to the wrong people."},
     {"id": "review-impact", "name": "Impact", "says": "What it breaks outside the change: callers, other services, deploys, existing data."},
@@ -32,6 +35,8 @@ BUILTIN = [
     {"id": "review-cross-repo", "name": "Across repositories", "says": "Where the repositories of a change meet. Only when it spans several."},
 ]
 BUILTIN_IDS = [x["id"] for x in BUILTIN]
+# Where a lane runs: on the main reviewer (Code review), or on the Second look.
+RUNS_ON = ("main", "second")
 
 PRESETS = [
     {"id": "thorough", "name": "Thorough", "says": "Every lane. For production code.", "lanes": BUILTIN_IDS},
@@ -69,16 +74,17 @@ def stored(settings):
 
 
 def custom(settings, removed=False):
-    """The person's own lanes, as kept: each with its stage (review-<id>), name, what to look for and prefix. A removed
-    one is kept (`removed`), out of every choice, so the reviews that ran it still know it; `removed=True` lists them
-    too (bin/flow's stages do), and its stage and prefix are never given to another."""
+    """The person's own lanes, as kept: each with its stage (review-<id>), name, what to look for, prefix and where it
+    runs (`runs_on`, "main" unless kept as "second"). A removed one is kept (`removed`), out of every choice, so the
+    reviews that ran it still know it; `removed=True` lists them too (bin/flow's stages do), and its stage and prefix
+    are never given to another."""
     out = []
     for c in stored(settings).get("custom") or []:
         if (isinstance(c, dict) and isinstance(c.get("id"), str) and isinstance(c.get("name"), str)
                 and isinstance(c.get("look_for"), str) and isinstance(c.get("prefix"), str)
                 and re.match(r"^LN[A-Z]{1,2}$", c["prefix"]) and re.match(r"^[a-z0-9-]{1,40}$", c["id"])
                 and (removed or not c.get("removed"))):
-            out.append(dict(c, stage=stage_of(c["id"])))
+            out.append(dict(c, stage=stage_of(c["id"]), runs_on="second" if c.get("runs_on") == "second" else "main"))
     return out
 
 
@@ -143,9 +149,9 @@ def view(settings, repos=()):
     asked = [r for r in repos if isinstance(r, str)]
     names = list(dict.fromkeys(asked + [k for k in sorted(kept) if not any(_key({k: 1}, r) for r in asked)]))
     return {
-        "lanes": [dict(x, custom=False) for x in BUILTIN]
-                 + [{"id": c["stage"], "name": c["name"], "says": c["look_for"], "custom": True, "look_for": c["look_for"]}
-                    for c in custom(settings)],
+        "lanes": [dict(x, custom=False, runs_on=x.get("runs_on", "main")) for x in BUILTIN]
+                 + [{"id": c["stage"], "name": c["name"], "says": c["look_for"], "custom": True, "look_for": c["look_for"],
+                     "runs_on": c["runs_on"]} for c in custom(settings)],
         "presets": [{k: p[k] for k in ("id", "name", "says", "lanes")} for p in PRESETS],
         "default": {"on": default, "preset": preset_of(default)},
         "repos": [{"repo": r, "own": _key(kept, r) is not None,
@@ -161,8 +167,9 @@ def apply(settings, patch):
     {"scope": "default" | "owner/name", "on": [...]}           which lanes run there
     {"scope": ..., "preset": "quick"}                          a preset's lanes there
     {"scope": "owner/name", "inherit": true}                   that repository follows the default again
-    {"add": {"name": ..., "look_for": ...}, "scope": ...}      a lane of one's own, turned on there
-    {"edit": {"id": "review-lane-x", "name": ..., "look_for": ...}}
+    {"add": {"name": ..., "look_for": ..., "runs_on": "main" | "second"}, "scope": ...}
+                                                               a lane of one's own, turned on there ("main": absent)
+    {"edit": {"id": "review-lane-x", "name": ..., "look_for": ..., "runs_on": ...}}
     {"remove": "review-lane-x"}                                gone, and from every choice
     {"replace": <another machine's "stored">}                  the whole setting, as This Mac keeps it (Settings
                                                                keeps every machine the same)
@@ -197,7 +204,8 @@ def apply(settings, patch):
         if not isinstance(r, dict):
             raise ValueError("replace is a review_lanes setting")
         mine = custom({"review_lanes": {"custom": r.get("custom") if isinstance(r.get("custom"), list) else []}}, removed=True)
-        out["custom"] = [dict({k: c[k] for k in ("id", "name", "look_for", "prefix")}, **({"removed": True} if c.get("removed") else {}))
+        out["custom"] = [dict({k: c[k] for k in ("id", "name", "look_for", "prefix")},
+                              **dict(_runs_on(c["runs_on"]), **({"removed": True} if c.get("removed") else {})))
                          for c in mine][:KEPT_MAX]
         with_custom = {"review_lanes": out}
         out["default"] = _clean(r.get("default"), with_custom) or None if isinstance(r.get("default"), list) else None
@@ -209,6 +217,7 @@ def apply(settings, patch):
         if not isinstance(add, dict):
             raise ValueError("add is {\"name\": ..., \"look_for\": ...}")
         name, look = _text(add.get("name"), NAME_MAX, "name"), _text(add.get("look_for"), LOOK_FOR_MAX, "look_for")
+        runs_on = _runs_on(add.get("runs_on", "main"))
         live = [c for c in out["custom"] if not c.get("removed")]
         if len(live) >= CUSTOM_MAX:
             raise ValueError("at most %d lanes of your own" % CUSTOM_MAX)
@@ -224,7 +233,7 @@ def apply(settings, patch):
         prefix = next("LN" + _letters(i) for i in range(KEPT_MAX + 1) if "LN" + _letters(i) not in prefixes)
         scope = scope_of(patch)
         was = current(scope)
-        out["custom"].append({"id": cid, "name": name, "look_for": look, "prefix": prefix})
+        out["custom"].append(dict({"id": cid, "name": name, "look_for": look, "prefix": prefix}, **runs_on))
         while len(out["custom"]) > KEPT_MAX:
             out["custom"].remove(next(c for c in out["custom"] if c.get("removed")))
         put(scope, was + [stage_of(cid)])
@@ -239,6 +248,9 @@ def apply(settings, patch):
             c["name"] = name
         if "look_for" in edit:
             c["look_for"] = _text(edit["look_for"], LOOK_FOR_MAX, "look_for")
+        if "runs_on" in edit:
+            c.pop("runs_on", None)
+            c.update(_runs_on(edit["runs_on"]))
     elif "remove" in patch:
         c = _find(out["custom"], patch["remove"])
         c["removed"] = True
@@ -289,6 +301,13 @@ def _text(value, limit, what):
     if len(value) > limit:
         raise ValueError("%s is at most %d characters" % (what, limit))
     return value
+
+
+def _runs_on(value):
+    """A lane's `runs_on` as kept: {"runs_on": "second"}, or nothing for the main reviewer (the default)."""
+    if value not in RUNS_ON:
+        raise ValueError("runs_on is \"main\" (the main reviewer) or \"second\" (the Second look)")
+    return {"runs_on": "second"} if value == "second" else {}
 
 
 def _find(customs, stage):

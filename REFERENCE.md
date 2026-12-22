@@ -52,7 +52,7 @@ Shared (`config.json`) or per repository (`repo.json`):
 | `integration_triggers`, `integration_doc_triggers` | Added lines that call outside systems, or docs that tell readers to run outside tools; the integration review gets them as a hint (it runs on every change). |
 | `doc_shell_fences`, `doc_command_skip` | Which docs code blocks are commands, and which commands are too common to check. |
 | `related_repos` | `[{"repo", "when", "paths", "local", "about"}]`: another repository reviews should read when changed paths match `when`. |
-| `codex_model`, `codex_effort` | The model and reasoning effort for Codex stages. |
+| `codex_model`, `codex_effort` | The model and reasoning effort for stages that run on Codex, where their role sets none. |
 | `codex_fix_effort` | The reasoning effort for Codex reviews of fixes: a fixes check, and the reviews a review-fix round reruns on its fixes (default `high`; empty uses `codex_effort`). |
 | `claude_models` | `{"<stage label or prefix>": {"model", "effort"}}`: the Claude model and effort for a stage, by exact label or the longest prefix that matches. By default the walkthrough (`doc-`, `followup-`) runs on Sonnet at xhigh effort, `confirm-findings` and `merge-check` on Opus, `plan-review` on Fable, and the record's `check-decision` (the conflict check, and `check-decision-links`, which links a card's behaviours to earlier cards') on Sonnet at low effort, as does the Review inbox's `glance-pr` (what a waiting PR changes, from its diff), and the writing check's passes (`writing-`); other stages use your default Claude model. A stage's writer and its revisions must share one entry, since a revision continues the writer's cached session. |
 | `autopilot` | `true` (default): `flow approve` starts `flow run`, which runs to "ready to test" and stops only for what needs you, and a passing `flow finish` commits, pushes, and opens the PR. `false` stops after each command and leaves committing and `flow pr` to you. |
@@ -66,7 +66,7 @@ Shared (`config.json`) or per repository (`repo.json`):
 | `rework_alarm_rounds` | After how many rounds running of findings in code the last fix round wrote the loop stops patching and asks you whether to rethink (default 2; 0 turns it off). |
 | `walk_lookahead`, `address_batch_size`, `address_lint_every` | Pacing of the interactive sessions. |
 | `formatters` | `[{"dir", "package", "files", "args"}]`: an npm formatter flow runs on changed files under `dir` (matching `files`) after implementing and after each fix round, at the version in that folder's `package-lock.json`. |
-| `doc_verify`, `test_interactive` | Whether the walkthrough is checked by Codex, and whether the test pass runs as an interactive session in the terminal (default `false`: it runs unattended and leaves the steps only you can do for `flow test`). |
+| `doc_verify`, `test_interactive` | Whether the walkthrough is checked by the main reviewer (Code review's tool), and whether the test pass runs as an interactive session in the terminal (default `false`: it runs unattended and leaves the steps only you can do for `flow test`). |
 | `before_pass` | (also per repository, in its repo.json) Whether a build or a review first sees the existing behaviour its change alters on the app as it was (the Before pass), in the card's slot before the change's app starts (default `true`). `flow before` runs it whenever you ask. |
 | `stack` | In `repo.json` only: `{"use": "<other repo>"}` borrows another repository's stack. |
 
@@ -135,10 +135,13 @@ by itself when that ends. A decision, a mark or an answer is written at once, wh
   the required doctor items that fail (and the warnings another machine's page shows too: flow runs as root), and a
   `headroom` score with the reason (formula in `lib/flowcapacity.py`).
 - `flow models [--json]`, `flow models set '<json>'`: which AI tool, model and effort runs each role here, in
-  `machine.json`'s `agents` (`default`, `build`, `testing`, `plan_review`, `code_review`, `writeups`;
+  `machine.json`'s `agents` (`default`, `build`, `testing`, `plan_review`, `code_review`, `second_look`, `writeups`;
   `lib/flowrunners.py`). `testing` (the test pass, the Before pass, setting up replays) left unset runs as `build` is
   set (replay setup as `writeups`), so nothing changes until you set it; Use recommended sets it to Opus at medium
-  effort.
+  effort. `code_review` is the main reviewer: every review lane, the check of findings, the merge check and the
+  walkthrough's checks; unset, the tool other than Building's. `second_look` runs Bugs, second look and lanes of your
+  own set to run there, always on another tool than `code_review`'s; with no second tool set up they are skipped, and
+  the review says so. The tools used are `agent_tools` when set, else the ones installed here.
 - `flow home start|url|stop`: this machine's home page and the desktop app's API, on 127.0.0.1 only. Every request
   must name 127.0.0.1 or localhost as its Host. The API takes the token in `~/.local/state/flow/home-token`; the
   pages take a link with a key (`?k=`, good for an hour, then a 12-hour cookie), which `start` and `url` print and
