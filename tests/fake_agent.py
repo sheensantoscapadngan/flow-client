@@ -1220,6 +1220,15 @@ def record_cli(scenarios):
                              "seen": "Only the card's own recording was shown", "exchange": 1}]
 
 
+def browser_stream():
+    """FAKE_TEST_STREAM: the tester's browser work as Claude streams it (a recorded stream: its browser calls and their
+    results, Flow's reporting calls, the video copies), which Flow records its browser tests from."""
+    for line in open(os.environ["FAKE_TEST_STREAM"]).read().splitlines():
+        if json.loads(line).get("type") in ("assistant", "user"):
+            print(line)
+    sys.stdout.flush()
+
+
 def flow_http(name, *request):
     """`flow http` as the skill asks for every API check: Flow makes the request and keeps the exchange."""
     flow = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "flow")
@@ -1732,6 +1741,14 @@ def fake_claude():
                 {"id": "X1", "name": "the project's tests", "result": "pass", "via": "suite", "did": "pytest",
                  "expected": "every test passes", "actual": "12 passed", "screenshots": [], "steps": [],
                  "states_seen": []}]
+            if os.environ.get("FAKE_TEST_STREAM"):
+                browser_stream()
+            if os.environ.get("FAKE_REC"):
+                record_cli(scenarios)
+            if os.environ.get("FAKE_SUITE_PAGE"):
+                # T2 is about a page the project serves itself: seen in the browser, with how to start its server.
+                scenarios[1].update({"via": "ui", "result": "pass", "actual": "the page says so",
+                                     "needs": os.environ["FAKE_SUITE_PAGE"]})
             write(after("- Write test-report.md to:"), "Tests", {"report": "test-report", "scenarios": scenarios,
                                                                   "has_app": bool(os.environ.get("FAKE_HAS_APP"))})
             return
@@ -1818,12 +1835,7 @@ def fake_claude():
             open(os.path.join(C, "browser-users"), "w").write(
                 json.dumps(sorted(os.listdir(users)) if os.path.isdir(users) else []))
         if os.environ.get("FAKE_TEST_STREAM"):
-            # The tester's browser work as Claude streams it (a recorded stream: its browser calls and their results,
-            # Flow's reporting calls, the video copies), which Flow records its browser tests from.
-            for line in open(os.environ["FAKE_TEST_STREAM"]).read().splitlines():
-                if json.loads(line).get("type") in ("assistant", "user"):
-                    print(line)
-            sys.stdout.flush()
+            browser_stream()
         # The logins and values the pass used, beside the scenarios (JSON object of the extra keys).
         extras = json.loads(os.environ.get("FAKE_TEST_EXTRAS") or "{}")
         if "- Only what the changes could affect" in prompt:

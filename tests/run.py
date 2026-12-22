@@ -2941,10 +2941,95 @@ def fix_check_test():
           "the gate reviews the fixes in a check too")
 
 
+def with_npx(e):
+    """An npx on this environment's PATH, whatever the machine has: the test pass's browser runs with it."""
+    folder = os.path.join(e.count, "npx-bin")
+    os.makedirs(folder)
+    open(os.path.join(folder, "npx"), "w").write("#!/bin/sh\nexit 1\n")
+    os.chmod(os.path.join(folder, "npx"), 0o755)
+    e.env["PATH"] = folder + ":" + e.env["PATH"]
+
+
+def suite_page_test():
+    print("== no stack: a page the pass looked at and a command it ran are both kept to replay; a rerun replaces both")
+    e = Env("suite-page")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    with_npx(e)
+    e.git("init", "-q", "-b", "main")
+    os.makedirs(e.repo + "/tests")
+    open(e.repo + "/pyproject.toml", "w").write("[project]\nname = 'calc'\n\n[tool.pytest.ini_options]\n")
+    open(e.repo + "/calc.py", "w").write("print(3)\n")
+    open(e.repo + "/tests/test_calc.py", "w").write("import calc\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.py", "w").write("print('the average is 3')\n")
+    e.commit("change")
+
+    def stream(name, pages):
+        """The tester's stream: each test in `pages` opens its page and takes a picture of it, with no video."""
+        lines, n = [], 0
+        for sid, url in pages:
+            for tool, inp, text in (
+                    ("mcp__flow__scenario_started", {"id": sid, "name": "x"}, "Noted."),
+                    ("mcp__browser__browser_navigate", {"url": url},
+                     "### Ran Playwright code\n```js\nawait page.goto('%s');\n```\n### Page\n- Page URL: %s\n" % (url, url)),
+                    ("mcp__browser__browser_take_screenshot", {}, "### Result\n- [Screenshot of viewport](/tmp/p.png)\n"),
+                    ("mcp__flow__scenario_result", {"id": sid, "result": "pass", "summary": "ok"}, "Noted.")):
+                n += 1
+                lines += [{"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "u%d" % n, "name": tool, "input": inp}]}},
+                    {"type": "user", "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": "u%d" % n, "content": [{"type": "text", "text": text}]}]}}]
+        path = os.path.join(e.count, name)
+        open(path, "w").write("\n".join(json.dumps(x) for x in lines) + "\n")
+        return path
+
+    docs = "http://127.0.0.1:8123"
+    needs = "the docs, served from a copy of the project with mkdocs serve -a 127.0.0.1:8123"
+    cache = os.path.join(e.count, "cache")
+    os.makedirs(os.path.join(cache, "agent-browser", "users"))
+    out = e.flow("test", env={"FAKE_TEST_STREAM": stream("both.jsonl", [("T1", docs + "/average"), ("T2", docs + "/empty")]),
+                              "FAKE_REC": "python3 calc.py", "FAKE_SUITE_PAGE": needs, "FLOW_BROWSER": "cdp-local",
+                              "FLOW_CDP_ENDPOINT": "http://127.0.0.1:9", "FLOW_CACHE_DIR": cache})
+    task = e.work + "/review-feature"
+    server = json.load(open(task + "/test-browser-mcp.json"))["mcpServers"]["browser"]["args"]
+    check("--isolated" in server and "--headless" in server and "http://127.0.0.1:9" not in server
+          and "own tab" not in open(e.count + "/test-last-prompt").read(),
+          "where Flow's tests share the browser the person watches, this pass still has its own (%s)" % server)
+    replay = lambda sid: json.load(open(task + "/test-replays/%s.json" % sid))  # noqa: E731
+    kept = sorted(os.listdir(task + "/test-replays")) if os.path.isdir(task + "/test-replays") else []
+    t2 = replay("T2") if "T2.json" in kept else {}
+    check(kept == ["T1.json", "T2.json"] and t2.get("replayable") is True and t2["start"] == docs + "/empty"
+          and t2["steps"] == [] and t2.get("needs") == needs and "app" not in t2,
+          "each page is kept with what it needs to be there again, in words (%s, %r)" % (kept, t2))
+    cast = task + "/test-casts/T2-run.cast"
+    check(os.path.isfile(cast) and "the average is 3" in open(cast).read(), "beside the command the same test ran")
+    first, earlier = open(task + "/test-replays/T1.json").read(), open(cast).read()
+    e.flow("test", "--only", "T2", env={"FAKE_TEST_STREAM": stream("again.jsonl", [("T2", docs + "/none")]),
+                                        "FAKE_REC": "python3 calc.py again", "FAKE_SUITE_PAGE": needs})
+    check(replay("T2")["start"] == docs + "/none" and open(cast).read() != earlier and "calc.py again" in open(cast).read()
+          and open(task + "/test-replays/T1.json").read() == first,
+          "Test again replaces the test's page and its command, and leaves the other test's (%r)" % replay("T2"))
+    e.flow("test", "--only", "T2")
+    d = json.loads(e.flow("status", "--json"))
+    row = next(s for s in d["test"]["scenarios"] if s["id"] == "T2")
+    check(sorted(os.listdir(task + "/test-replays")) == ["T1.json"] and not row.get("exchanges"),
+          "a rerun that opened no page and ran no command leaves it neither (%r)" % row.get("exchanges"))
+    # Nothing here can fail a pass: the recordings have nowhere to go, and the results are kept all the same.
+    shutil.rmtree(task + "/test-replays")
+    open(task + "/test-replays", "w").write("in the way")
+    out = e.flow("test", env={"FAKE_TEST_STREAM": stream("last.jsonl", [("T1", docs + "/average")])})
+    d = json.loads(e.flow("status", "--json"))
+    check("recordings were not kept" in out and d["test"]["status"] == "done" and len(d["test"]["scenarios"]) == 3,
+          "recordings that can't be written never fail the pass (%s)" % out[-300:])
+
+
 def suite_pass_test():
     print("== no stack: the test pass runs the project's own tests, in a copy outside the worktree")
     e = Env("suite")
     e.env["FAKE_PR_BRANCH"] = "feature"
+    with_npx(e)
     e.git("init", "-q", "-b", "main")
     os.makedirs(e.repo + "/tests")
     open(e.repo + "/pyproject.toml", "w").write("[project]\nname = 'calc'\n\n[tool.pytest.ini_options]\n")
@@ -2963,11 +3048,17 @@ def suite_pass_test():
     prompt = open(e.count + "/test-last-prompt").read() if e.n("test") else ""
     args = open(e.count + "/test-last-args").read() if e.n("test") else ""
     check(e.n("test") == 1 and "project's own tests (pytest)" in out and "NOT TESTED" not in out
-          and "- No stack:" in prompt and "`pytest` (pyproject.toml)" in prompt and "Screenshots folder" not in prompt,
+          and "- No stack:" in prompt and "`pytest` (pyproject.toml)" in prompt,
           "a repository with no stack but its own tests gets a test pass that runs them, not a skip")
-    check("rule against suites on a PR does not apply" in prompt and "--no-chrome" in args
-          and "test-browser-mcp.json" not in args,
-          "on a PR under review the pass runs the suites CI also runs, with no browser")
+    check("rule against suites on a PR does not apply" in prompt,
+          "on a PR under review the pass runs the suites CI also runs")
+    given = json.load(open(e.work + "/review-feature/test-browser-mcp.json"))["mcpServers"] \
+        if "test-browser-mcp.json" in args else {}
+    server = (given.get("browser") or {}).get("args") or []
+    check("--isolated" in server and "--headless" in server and "--cdp-endpoint" not in server and "--no-chrome" in args
+          and "nobody watches" in prompt and "Only a scenario about a page needs it" in prompt
+          and "- Videos folder:" in prompt and "- Screenshots folder:" in prompt,
+          "it has a browser of its own for a page, never the person's: headless, signed in to nothing (%s)" % server)
     copied = open(e.count + "/test-suite-copy").read().split() if os.path.exists(e.count + "/test-suite-copy") else []
     task = e.work + "/review-feature"
     check({"calc.py", "tests/test_calc.py", "pyproject.toml", "helpers.py"} <= set(copied)
@@ -19486,7 +19577,7 @@ def pid_alive(pid):
 
 suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
+          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, suite_page_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

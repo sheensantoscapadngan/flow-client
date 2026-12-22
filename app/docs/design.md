@@ -6712,10 +6712,11 @@ browser and the person takes over at any point (the plan: replay, then Pause and
 first step only records; nothing shows in the app yet, and no command changes.
 
 **What is recorded.** Every browser test of a headless test pass (`flow test`, the pass of `flow run` and
-`flow review`), on any tool that runs it, becomes `test-replays/<ID>.json` beside its video (shape:
-app/docs/shapes-replay.md): the page it started on, its lead-in (the browser actions before its video, typically the
-sign-in), its steps under the names the report gives them, each with its actions, and how to set it up again: the
-report's `setup` requests, else `needs` in plain words, and the values that must be new on every run.
+`flow review`), on any tool that runs it, with a video or without (0.5.12), becomes `test-replays/<ID>.json` (shape:
+app/docs/shapes-replay.md): the page it started on, its lead-in (the browser actions before it, typically the
+sign-in), its steps under the names the report gives them, each with its actions and when the first of them ran
+(`times`), and how to set it up again: the report's `setup` requests, else `needs` in plain words, and the values that
+must be new on every run. A test's commands and requests are read from its own exchanges (section 19), never from here.
 
 **Read by the engine, never written by the agent.** The test pass already streams every tool call and result
 (section 30's activity, `pump_stream`). Beside it, `lib/flowreplay.py` `Capture` reads each Playwright MCP call and
@@ -6726,6 +6727,18 @@ started while it records), else the one its chapter title names, else the one it
 copy names another, the video gets no recording rather than a guess. A browser the watchdog restarted mid-video loses
 that recording; the scenario's next video counts.
 
+**A test with no video (0.5.12)** is bounded by its own `scenario_started` and `scenario_result`; where there is a
+video, its bounds stay. Its lead-in is worked out the same way. One that opens a page first starts there, and one
+started again counts from there. Whose action it was is never guessed: another test reported between the two, or a
+browser restarted on the way, and the test gets no recording. A test whose only browser work was a snapshot is a
+browser test only when its report says so (`via: ui`).
+
+**A test that only looked (0.5.12)** can be replayed: its start page, no steps, and, when the test shows one, the
+place on the page it was about (`place`: the element it took a picture of, else scrolled to, else waited for; two
+different ones keep none). A script that only scrolls is read as looking, unless the test then acts on that page: the
+replay would not have scrolled. Only a test whose page isn't known is still `no_steps`. A recording kept as `no_steps`
+by an earlier Flow reads the same way while its pass's `test-capture.jsonl` is still beside it (`load`).
+
 **Never code to run.** A strict parser reads each code line into structured actions: goto, click, dblclick, fill,
 type (pressSequentially, keyboard.type), press, check, uncheck, selectOption, hover, setInputFiles or the file
 chooser's setFiles (a file in the task folder), and waits, each on a chain of getByRole, getByText, getByLabel,
@@ -6735,19 +6748,20 @@ multi-line click options, `exact`, regular-expression names, `contentFrame()` fo
 script, going back, a click by position, a dialog answered, switching tabs, getByAltText) makes the test not
 replayable, with why as a reason code (`reason`, one of lib/flowreasons.json's `cant_replay.*`: script, mouse, dialog,
 tabs, file, password, secret, other), worded by the terminal and the app, never guessed from words; it still counts
-as tested. A recording with no action in its steps (the test only looked at the page) is not replayable either
-(`no_steps`): there is nothing to play, and its video shows all it did. Recordings from 0.4.2 to 0.5.7 kept the reason
-in words (`why`); reading one gives its code (`lib/flowreplay.py` load). Calls that only look (snapshots, screenshots,
-console) and page scripts that only read timings (the skill's step timings, recognised by what they may name) are
-left out.
+as tested. Recordings from 0.4.2 to 0.5.7 kept the reason in words (`why`); reading one gives its code
+(`lib/flowreplay.py` load). Calls that only look (snapshots, screenshots, console) and page scripts that only read
+timings (the skill's step timings, recognised by what they may name) are left out.
 
 **Secrets.** The stack's login password is never kept: typed, it becomes a reference the replay reads from the login
 file then; in setup it is `{{login_password}}`; anywhere else the test is not replayable. A password typed into a
 password field that is not one of the report's `logins` makes the test not replayable. The captured stream
-(`test-capture.jsonl`) holds parsed actions only.
+(`test-capture.jsonl`) holds parsed actions only. The same holds with no video, where nothing marks off the sign-in:
+a password typed by key into a password field counts as one typed there. An address is kept without a sign-in in it,
+and without its query when that carries a credential; a test that opens such an address is not replayable (`secret`).
+Not recognised: a password typed by key after Tab moved from another field.
 
 **Kept like the videos.** A pass of every scenario replaces the folder; a rerun replaces only its scenarios'
-recordings, and one it recorded no video for loses its old one. A malformed file is dropped, never fatal, as a
+recordings, and one that no longer used the browser loses its old one. A malformed file is dropped, never fatal, as a
 malformed login in a report is; so is a malformed `setup` or `needs` in the report (`validate_test_report`), which
 stays valid without them. Only a headless pass records: a pass in the terminal, the hand-off of a step to the person,
 and verify mode (`flow finish`, Claude in Chrome) keep none, and each test they give a result for loses the recording
@@ -6757,10 +6771,22 @@ Decided here: a test that relied on an earlier test's sign-in gets the pass's la
 its lead-in; going back, reload, getByAltText and getByTitle are outside the accepted forms (the plan's list), so a test
 using them is not replayable until they are added.
 
-Code: `lib/flowreplay.py`, bin/flow `keep_test_replays`, `slot_login_password`, `replay_fields`, `pump_stream`'s
-`tap`; `lib/flowtestmcp.py` `step_started`; skills/implement-plan (Replayable steps, `setup`, `needs`, `fresh`).
-Tests: `tests/replay_test.py`, `tests/run.py test_replay_record_test`, `tests/unit_test.py test_extras_test`,
-`tests/scenarios_test.py`.
+**With no stack (0.5.12).** A pass on the project's own tests (`suite_lines`; the skill's "No stack") may still be
+about a page: the project's docs, a static site. It had no browser because it was made for libraries, so a page was
+checked by a script of the tester's own, which leaves a person nothing to step through. It now has one, recorded like
+any other: always headless with a profile in memory, in every browser mode, so nothing opens on the person's screen and
+none of their sign-ins are in it; never the shared Chrome, so it takes no claim on it. It reaches nothing the tester's
+shell doesn't already; which pages to open (what the project serves itself, or a public page the change is about) is
+said to the tester, not enforced. A pass that never calls it starts no Chrome, only the idle Playwright MCP beside
+Flow's own. A machine without `npx` keeps the pass as it was, with no browser. The server a tester started is gone by
+the time of a replay, so the test's `needs` says how to start it again, port and all. The skill says once, for every
+pass, to check what a person could repeat (a command, a request, a page) one at a time, never in a script of its own.
+
+Code: `lib/flowreplay.py`, bin/flow `keep_test_replays`, `test_browser_args` (`own`), `slot_login_password`,
+`replay_fields`, `pump_stream`'s `tap`; `lib/flowtestmcp.py` `step_started`; skills/implement-plan (Replayable steps,
+`setup`, `needs`, `fresh`).
+Tests: `tests/replay_test.py`, `tests/run.py` `test_replay_record_test`, `suite_pass_test` and `suite_page_test`,
+`tests/unit_test.py` `test_extras_test` and `browser_test`, `tests/scenarios_test.py`, `tests/hostile_test.py`.
 
 ## 41. Replay a test: the replay itself (0.4.2, step 2 of 4)
 

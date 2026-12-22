@@ -308,6 +308,23 @@ def captured(s):
             {"k": "flow", "tool": "scenario_result", "id": "T1"}]
 
 
+def filmless(s):
+    """The same pass with no video: its test is bounded by its own start and result, and only looked."""
+    kept = [r for r in captured(s) if not r.get("videos") and "video" not in r.get("tool", "")]
+    look = [{"k": "browser", "tool": "browser_take_screenshot", "error": False, "url": s,
+             "look": [{"by": "text", "text": s}]}]
+    return [kept, kept[:3] + look + kept[-1:], kept[:1] + kept[2:3] + kept[1:2] + look + kept[-1:]]
+
+
+def looks(m, s):
+    """A picture of one element and a page script, as the browser's tools print them, with the hostile text inside."""
+    word = json.dumps(s)
+    return [m.looked_at(code) for code in (
+        s, "await page.getByText(%s).screenshot({ path: %s });" % (word, word),
+        "await page.locator(%s).evaluate(%s);" % (word, word),
+        "await page.evaluate(%s);" % json.dumps("(el) => el.scrollIntoView(" + s + ")"))]
+
+
 def test_report(s):
     return {"scenarios": [{"id": "T1", "name": s, "steps": [{"name": s}], "needs": [s], "setup": [
         {"method": "POST", "url": "/api/" + s, "body": {"name": s}, "save": {"team_id": s}, "what": s}]}],
@@ -456,6 +473,8 @@ READERS = {
     "flowreplay.tokens": lambda m, s: m.tokens(s),
     "flowreplay._Reader": js_reader,
     "flowreplay._statement": js_reader,
+    "flowreplay._chain": js_reader,
+    "flowreplay.looked_at": looks,
     "flowreplay._css": lambda m, s: m._css(s),
     "flowreplay.parse_code": lambda m, s: [m.parse_code(code) for code in (s, "await page.goto('%s');" % s[:LONG].replace("'", ""))],
     "flowreplay._why_of": lambda m, s: (m._why_of(None, s), m._why_of(js_tokens(m, s))),
@@ -464,7 +483,9 @@ READERS = {
     "flowreplay.Capture": capture,
     "flowreplay._password_fill": lambda m, s: m._password_fill({"do": "fill", "target": [{"name": s, "text": s}], "text": s}),
     "flowreplay.segment": lambda m, s: m.segment(captured(s)),
-    "flowreplay.build": lambda m, s: m.build(captured(s), test_report(s), {"login": s}, slot={"url": s, "api": "http://" + s}),
+    "flowreplay._own_test": lambda m, s: [m.segment(recs) for recs in filmless(s)],
+    "flowreplay.build": lambda m, s: [m.build(recs, test_report(s), {"login": s}, slot={"url": s, "api": "http://" + s})
+                                      for recs in [captured(s)] + filmless(s)],
     "flowreplay.clean_setup": lambda m, s: m.clean_setup(test_report(s)["scenarios"][0]["setup"]),
     "flowreplay._valid_matcher": lambda m, s: m._valid_matcher({"regex": s, "flags": s}),
     "flowreplay.valid_action": lambda m, s: [m.valid_action(a) for a in (
@@ -561,6 +582,8 @@ READERS = {
     "flowcast.may_hold_secret": lambda m, s: m.may_hold_secret(s),
     "flowcast.forced_cut": lambda m, s: m.forced_cut(s),
     "flowcast.traced": lambda m, s: m.traced(["bash", "-c", s]),
+    "flowscenarios.asks": lambda m, s: m.asks({"asks": {"service": s, "sign_in": s, "secret": s, "details": [
+        {"id": s, "label": s}, {"id": "d1", "label": s}]}}),
     "flowscenarios.person_skipped": lambda m, s: m.person_skipped({"result": "needs-you", "note": s, "by": s}),
     "flowscenarios.hide_secrets": lambda m, s: m.hide_secrets(s),
     "flowscenarios.cases": lambda m, s: m.cases({"id": "T1", "name": s, "did": s, "saw": s, "result": "pass", "checks": [

@@ -619,9 +619,11 @@ TEST_BROWSER_LIMITS = {"browser_navigate": 90, "browser_navigate_back": 90, "bro
 TEST_BROWSER_DEFAULT_S = 120
 
 
-def test_browser_args(t, spec=None):
+def test_browser_args(t, spec=None, own=False):
     """The test pass always drives the Playwright MCP, because only it records video: attached to the shared Chrome
     in the cdp modes, otherwise in a headless browser of its own (Claude in Chrome is turned off for the session).
+    `own`: one of its own in every mode, for a pass with no stack, which has no app the person watches: nothing on
+    their screen, and none of their sign-ins (its profile is made in memory, and it starts at the first call to it).
     It runs under Flow's watchdog (lib/flowmcpwatch.py), and with `spec` (test_reporting) beside Flow's own reporting
     server, `flow` (lib/flowtestmcp.py)."""
     # Files the agent saves without a name land in the output folder, outside the worktree that bounds the names it
@@ -629,7 +631,7 @@ def test_browser_args(t, spec=None):
     # page shows each tab's address in its videos, where the recording has no address bar of its own.
     record = ["--caps=devtools", "--file-paths", "absolute", "--timeout-navigation", "60000",
               "--init-page", str(ROOT / "lib" / "flowvideo-url.js")]
-    if browser_mode() == "chrome-extension":
+    if own or browser_mode() == "chrome-extension":
         return test_mcp_args(t, ["--isolated", "--headless", "--viewport-size", "1280x800"] + record, spec) \
             + ["--no-chrome"]
     return test_mcp_args(t, ["--cdp-endpoint", cdp_endpoint()] + record, spec)
@@ -637,7 +639,7 @@ def test_browser_args(t, spec=None):
 
 def test_mcp_args(t, browser, spec=None):
     """The test pass's --mcp-config: the Playwright MCP with `browser` arguments under the watchdog (None: no
-    browser, a pass on the project's own tests), and with `spec`, Flow's reporting server."""
+    browser, a pass with no stack on a machine without npx), and with `spec`, Flow's reporting server."""
     servers = {}
     if browser is not None:
         out_dir = t.p("browser-output")
@@ -669,9 +671,9 @@ def test_reporting(t, token, named, scoped=False):
     return spec
 
 
-def test_browser_prompt_line(t):
+def test_browser_prompt_line(t, own=False):
     where = ("a headless browser of its own that nobody watches, signed out when the session starts"
-             if browser_mode() == "chrome-extension" else
+             if own or browser_mode() == "chrome-extension" else
              "a shared Chrome the user may be watching; open your own tab for your work and leave theirs alone")
     return ("- Browser: the Playwright MCP (the mcp__browser__* tools) in %s. Screenshots and videos taken without a "
             "filename save under %s, and the tool result gives the file's path: copy it from there. Run page scripts "
@@ -21173,19 +21175,22 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     extra += test_parts_lines(t)
     if scope:
         extra += retest_lines(t, scope, progress)
+    media = ["- Screenshots folder: %s (list each in the report as test-shots/<its file name>: flow moves them there "
+             "once the report is in)" % shots,
+             "- Videos folder: %s (record each UI scenario as the skill's test mode says and copy its recording here as "
+             "`<scenario ID>.webm`; flow cuts the pauses and attaches it to the scenario)" % videos]
+    # A pass with no stack may meet a page too (the project's docs, a static site): it gets a browser of its own, which
+    # opens only when it is used. The Playwright MCP runs with npx, which a machine that never ran an app may not have.
+    pages = not suites or bool(shutil.which("npx"))
     if suites:
-        extra += suite_lines(t, suites)
+        extra += suite_lines(t, suites, pages) + (media if pages else [])
     else:
-        extra += ["- Screenshots folder: %s (list each in the report as test-shots/<its file name>: flow moves them "
-                  "there once the report is in)" % shots,
-                  "- Videos folder: %s (record each UI scenario as the skill's test mode says and copy its recording "
-                  "here as `<scenario ID>.webm`; flow cuts the pauses and attaches it to the scenario)" % videos
-                  ] + slot_lines(t, slot, test_browser_prompt_line(t), may_reset=True) + [test_tooling_line(t, slot)] \
+        extra += media + slot_lines(t, slot, test_browser_prompt_line(t), may_reset=True) + [test_tooling_line(t, slot)] \
             + group_test_lines(t) + before_test_lines(t)
     extra += decision_expect_lines(t)
     extra += added_test_lines(t, only, suites)
     extra += waiting_step_lines(t, only)
-    extra += unreplayable_lines(t, only) if not suites else []
+    extra += unreplayable_lines(t, only)
     extra += own_containers_lines(t)
     if only:
         extra.append("- Only these scenarios: %s. Rerun just these on the code as it is now, and write a "
@@ -21203,7 +21208,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     if suites:
         doing = "Testing the change with the project's own tests (%s), in a copy of the worktree" % ", ".join(
             s["command"] for s in suites)
-        browser = test_mcp_args(t, None, spec) + ["--no-chrome"]
+        browser = test_browser_args(t, spec, own=True) if pages else test_mcp_args(t, None, spec) + ["--no-chrome"]
     else:
         doing = ("Testing the change end to end in %s (your slot, %s), in a Playwright browser that records each UI "
                  "scenario" % (slot["url"], "started from the baseline data" if slot.get("fresh") else "data kept"))
@@ -21909,9 +21914,9 @@ def cmd_before(t, args):
 
 
 def keep_test_replays(t, data, redone, token, everything=False, slot=None):
-    """Writes the recording of each browser test this pass ran (test-replays/<ID>.json, lib/flowreplay.py) from what
-    it captured as it streamed and its report (`data`, merged with the earlier one on a rerun). A rerun scenario's
-    recording replaces its earlier one, as its video does; one it recorded no video for loses it; a pass of every
+    """Writes the recording of each test this pass ran in the browser (test-replays/<ID>.json, lib/flowreplay.py) from
+    what it captured as it streamed and its report (`data`, merged with the earlier one on a rerun). A rerun scenario's
+    recording replaces its earlier one, as its video does; one that no longer used the browser loses it; a pass of every
     scenario (`everything`) keeps no other. Never fails the pass."""
     fr = replay_lib()
     try:
@@ -22469,15 +22474,19 @@ def suite_copy(t):
     return env, src
 
 
-def suite_lines(t, suites):
-    """For a pass with no stack: the project's own tests are its evidence (the skill's "No stack" section)."""
+def suite_lines(t, suites, pages=False):
+    """For a pass with no stack: the project's own tests are its evidence (the skill's "No stack" section). `pages`:
+    it has a browser of its own, for a scenario about a page."""
     env, src = suite_copy(t)
     return ["- No stack: there is no app running for this change, so this pass runs the project's own tests, as the "
             "skill's \"No stack: the project's own tests\" section says. Test commands found in the repository: %s. "
             "flow copied the worktree as it is now (without .git) to %s: install and run there, with any tools and "
             "dependencies (a virtualenv, node_modules, a cargo target folder) under %s, never in the worktree. The "
-            "base commit is %s. There is no browser and no videos folder in this pass."
-            % ("; ".join("`%s` (%s)" % (s["command"], s["from"]) for s in suites), src, env / "tools", t.base())]
+            "base commit is %s.%s"
+            % ("; ".join("`%s` (%s)" % (s["command"], s["from"]) for s in suites), src, env / "tools", t.base(),
+               "" if pages else " There is no browser and no videos folder in this pass.")] + (
+        [test_browser_prompt_line(t, own=True) + " Only a scenario about a page needs it: one the project serves "
+         "itself or a public one the change is about."] if pages else [])
 
 
 def app_not_started_stop(t):

@@ -77,6 +77,11 @@ def browser_test():
           "with Claude in Chrome as the browser, the test pass records in a headless browser of its own instead")
     for mode in ("chrome-extension", "cdp-local"):
         flow = load_flow({"browser": mode})
+        args = flow.test_browser_args(t, own=True)
+        server = json.loads(Path(args[1]).read_text())["mcpServers"]["browser"]["args"]
+        check(args[-1] == "--no-chrome" and "--headless" in server and "--isolated" in server
+              and "--cdp-endpoint" not in server and "nobody watches" in flow.test_browser_prompt_line(t, own=True),
+              "%s: a pass with no stack has a headless browser of its own, signed in to nothing" % mode)
         server = json.loads(Path(flow.test_browser_args(t)[1]).read_text())["mcpServers"]["browser"]["args"]
         page = server[server.index("--init-page") + 1] if "--init-page" in server else ""
         check(page.endswith("flowvideo-url.js") and os.path.isfile(page),
