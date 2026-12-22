@@ -7291,7 +7291,7 @@ Never seen running is never a fault or a finding: what was only read in the code
   dot, anything else in words), what it saw, and the command or call it made, less the words every line's begins
   with, so the option that differs shows (`… --status paid`; the whole on hover). One click opens the line in place and
   plays its terminal, or opens its call; opening another closes it, so one terminal is open at a time. A behaviour's
-  only test is open from the start, at rest. The first four lines show and the rest are behind "Show N more", in place:
+  only test, and the test that failed on one that doesn't work, are open from the start, at rest. The first four lines show and the rest are behind "Show N more", in place:
   four read at a glance as a set and leave room on one screen for what the change says below. A test that needs the
   person (it failed, waits on them, could not run or was not run) comes first, in the order run, and is never behind
   "Show N more", however many there are. Every line is a button: Tab reaches each, Enter or Space opens it, and the
@@ -7302,6 +7302,13 @@ Never seen running is never a fault or a finding: what was only read in the code
   which mixed every output in one window and lost each test's own result, exit code and Before. Tests:
   `app/tests/unit/checklist.test.ts`, `app/tests/e2e/evidence-page.spec.mts` (screenshot
   `docs/ux/evidence-checklist-*.png`).
+- **One behaviour is one row, with every check.** A test that failed one check, and a test whose every behaviour a
+  failure is about, are in that failure's Doesn't work row: its failures first, then the checks that passed. Nothing
+  of it is also Seen working, which would say it works while Next says it fails. The row stays where its findings are
+  decided, with the failure's title and what was seen and expected; the behaviour's own words are under "What the
+  change says". The person's own observations and changed words stay rows of their own (lib/flowpage.py `joins`,
+  `absorb`). Tests: `tests/page_test.py` (guards, one_row), `app/tests/unit/checklist.test.ts`,
+  `app/tests/e2e/evidence-page.spec.mts`.
 - **Before and After, of any kind** (0.5.3). A check that repeats one the Before pass saw on the old app (`flow
   before`) shows the two, each labelled: a screenshot beside a screenshot (`Frame.tsx` `PairView`), and a request or
   a command as one view with Before and After as a toggle over it, never interleaved. A Before seen on a base the

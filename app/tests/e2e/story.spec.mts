@@ -14,8 +14,8 @@ import { closeApp } from '../helpers/close-app.mts'
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
 const MARK = 'Last seen working on a1b2c3d. Changed since.'
-const ROWS = ['scenario:T1', 'scenario:T2', 'scenario:T3', 'scenario:T4', 'scenario:T5', 'scenario:T6', 'copy:FC6', 'you:obs:1']
-const STRIP = ['8 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)']
+const ROWS = ['scenario:T1', 'scenario:T2', 'scenario:T3', 'scenario:T5', 'copy:FC6', 'you:obs:1']
+const STRIP = ['6 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)']
 let app: ElectronApplication
 let page: Page
 let userData: string
@@ -81,11 +81,11 @@ test('a pass that reran only the API leaves the same rows, the page\'s ones mark
   const keys = await seenKeys()
   expect([...keys].sort()).toEqual([...ROWS].sort())
   // The rows whose code changed since they were last seen come first, each with the one quiet mark.
-  expect(keys.slice(0, 3)).toEqual(['scenario:T1', 'scenario:T2', 'scenario:T4'])
-  for (const key of ['scenario:T1', 'scenario:T2', 'scenario:T4']) await expect(item(key).getByTestId('item-older')).toHaveText(MARK)
+  expect(keys.slice(0, 2)).toEqual(['scenario:T1', 'scenario:T2'])
+  for (const key of ['scenario:T1', 'scenario:T2']) await expect(item(key).getByTestId('item-older')).toHaveText(MARK)
   // What the API's tests showed ran on this code: no mark.
-  for (const key of ['scenario:T3', 'scenario:T5', 'scenario:T6', 'you:obs:1']) await expect(item(key).getByTestId('item-older')).toHaveCount(0)
-  await expect(page.getByTestId('seen-grid').getByTestId('item-older')).toHaveCount(3)
+  for (const key of ['scenario:T3', 'scenario:T5', 'you:obs:1']) await expect(item(key).getByTestId('item-older')).toHaveCount(0)
+  await expect(page.getByTestId('seen-grid').getByTestId('item-older')).toHaveCount(2)
   // The problem one of those tests showed was last seen on that commit too, and never says "working".
   await expect(page.getByTestId('broken-list').getByTestId('item-older')).toHaveText('Last seen on a1b2c3d. Changed since.')
   await shot('story-changed', page.getByTestId('seen-grid'))
@@ -101,7 +101,7 @@ test('a pass that reran only the API leaves the same rows, the page\'s ones mark
 test('a behaviour whose code left the PR is one closed line at the foot, with why and what was last seen', async () => {
   await openAt('gone')
   // Off the story and out of the counts; the page's rows ran again, so nothing carries a mark.
-  await expect(page.getByTestId('strip-count')).toHaveText(['7 seen working', ...STRIP.slice(1)])
+  await expect(page.getByTestId('strip-count')).toHaveText(['5 seen working', ...STRIP.slice(1)])
   expect(await seenKeys()).toEqual(ROWS.filter((k) => k !== 'scenario:T3'))
   await expect(view().getByTestId('item-older')).toHaveCount(0)
   // One closed line, after everything else.

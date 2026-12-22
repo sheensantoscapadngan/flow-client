@@ -104,9 +104,9 @@ for (const theme of ['light', 'dark'] as const) {
       'Its title reads "Your orders".'
     ])
     // The strip is the groups' own lengths; the page draws what doesn't work first, then what was seen working.
-    await expect(page.getByTestId('strip-count')).toHaveText(['8 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)'])
+    await expect(page.getByTestId('strip-count')).toHaveText(['6 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)'])
     expect(await view().locator('section[data-group]').evaluateAll((xs) => xs.map((x) => x.getAttribute('data-group')))).toEqual(['broken', 'working', 'unseen', 'unchanged'])
-    await expect(page.getByTestId('seen-grid').getByTestId('page-item')).toHaveCount(8)
+    await expect(page.getByTestId('seen-grid').getByTestId('page-item')).toHaveCount(6)
     await expect(page.getByTestId('broken-list').getByTestId('page-item')).toHaveCount(1)
     const broken = item(`problem:${BUG}`)
     await expect(broken.getByTestId('item-saw')).toHaveText('Saw: Older was still there on page 2 and opened an empty page 3')
@@ -169,7 +169,7 @@ test('an item opens in the page’s place, back to the page in one step, each sh
   await settled()
   // The detail takes the page's place on the same tab: the page's groups are gone, the card's tabs stay; "Behaviour"
   // goes back to the page, the item just seen marked.
-  for (const key of ['scenario:T1', 'scenario:T4', `problem:${BUG}`]) {
+  for (const key of ['scenario:T1', 'scenario:T5', `problem:${BUG}`]) {
     await item(key).click()
     await expect(pane()).toHaveCount(1)
     await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', key)
@@ -194,8 +194,10 @@ test('an item opens in the page’s place, back to the page in one step, each sh
   await item(`problem:${BUG}`).click()
   // The broken row: what was seen and expected, each check, and its finding's choices.
   await expect(pane().getByTestId('pane-saw')).toContainText('Expected: Older is hidden on the last full page')
-  await expect(pane().getByTestId('pane-case')).toHaveCount(2)
-  await expect(pane().getByTestId('pane-frame')).toHaveCount(2)
+  // One behaviour, one row: its two failures first, then the checks the same tests passed.
+  await expect(pane().getByTestId('pane-case')).toHaveCount(4)
+  expect(await pane().getByTestId('pane-case').evaluateAll((xs) => xs.map((x) => x.getAttribute('data-result')))).toEqual(['broken', 'broken', 'works', 'works'])
+  await expect(pane().getByTestId('pane-frame')).toHaveCount(4)
   // A frame takes the column's width, never past it.
   const [frame, column] = [(await pane().getByTestId('pane-frame').first().boundingBox())!, (await pane().boundingBox())!]
   expect(frame.width).toBeGreaterThan(column.width * 0.9)
@@ -205,7 +207,7 @@ test('an item opens in the page’s place, back to the page in one step, each sh
   await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'scenario:T1')
   await page.keyboard.press('ArrowUp')
   await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', `problem:${BUG}`)
-  for (let i = 0; i < 9; i++) await page.keyboard.press('ArrowDown')
+  for (let i = 0; i < 7; i++) await page.keyboard.press('ArrowDown')
   await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'scenario:H1')
   await expect(pane()).toHaveCount(1)
   // Back on the page, the item the keys reached is marked, its folded group opened to show it.
@@ -690,46 +692,49 @@ for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await openCard('build', 'Export orders as JSON from the command line')
     await page.getByTestId('tab-behaviour').click()
-    await item('item:A4').click()
+    // One behaviour, one row: the test that failed and every one that passed are under Doesn't work, together, and
+    // nothing of it is also Seen working.
+    await expect(page.getByTestId('broken-list').getByTestId('page-item')).toHaveCount(1)
+    await expect(page.getByTestId('seen-grid').getByTestId('page-item')).toHaveCount(2)
+    await item('problem:T9/c1').click()
+    await expect(pane().getByTestId('item-pane-sub')).toContainText("Doesn't work")
     const list = pane().getByTestId('checklist')
     const lines = list.getByTestId('check-line')
-    // At rest: the first four lines, what each saw and the option it tried, and the rest behind Show N more; no terminal.
+    // At rest: the first four lines, what each saw and the option it tried, and the rest behind Show N more. The test
+    // that failed leads, open, its terminal at rest; no terminal plays.
     await expect(lines).toHaveCount(4)
-    const count = Number(await list.getAttribute('data-count'))
-    expect(count).toBeGreaterThan(5)
-    await expect(list.getByTestId('checklist-more')).toHaveText(`Show ${count - 4} more`)
-    await expect(lines.first().getByTestId('check-line-ran')).toHaveText('… --status paid')
-    await expect(lines.first().getByTestId('check-line-ran')).toHaveAttribute('title', './bin/shop orders export --format json --status paid')
-    await expect(pane().locator('[data-testid="terminal"], .xterm')).toHaveCount(0)
-    // A line a test: the list is as long as its lines, never as what they printed.
-    expect((await list.boundingBox())!.height).toBeLessThan(4 * 44 + 40)
+    await expect(list).toHaveAttribute('data-count', '8')
+    await expect(list.getByTestId('checklist-more')).toHaveText('Show 4 more')
+    await expect(lines.first()).toHaveAttribute('data-result', 'broken')
+    await expect(lines.first()).toHaveAttribute('data-open', 'true')
+    await expect(lines.first().getByTestId('check-line-ran')).toHaveText('… --fields order,total')
+    await expect(lines.first().getByTestId('terminal')).toHaveAttribute('data-state', 'rest')
+    await expect(lines.nth(1)).toHaveAttribute('data-result', 'works')
+    await expect(lines.nth(1).getByTestId('check-line-ran')).toHaveText('… --status paid')
+    await expect(lines.nth(1).getByTestId('check-line-ran')).toHaveAttribute('title', './bin/shop orders export --format json --status paid')
+    await expect(pane().getByTestId('terminal')).toHaveCount(1)
+    await expect(pane().locator('.xterm')).toHaveCount(0)
     await settled()
     await page.screenshot({ path: join(shots, `evidence-checklist-${theme}.png`) })
     // One click opens a line and plays its terminal at once; another closes it: one terminal at a time.
-    await lines.nth(1).getByTestId('check-line-open').click()
-    const term = lines.nth(1).getByTestId('terminal')
+    await lines.nth(2).getByTestId('check-line-open').click()
+    const term = lines.nth(2).getByTestId('terminal')
     await expect(term).toHaveAttribute('data-state', 'playing', { timeout: 300 })
     await expect(term).toHaveAttribute('data-state', 'ended', { timeout: 15_000 })
     await expect(term.locator('.xterm-rows')).toContainText('--since 2026-12-05')
-    await expect(lines.nth(1).getByTestId('check-line-checks')).toContainText('Checked: --since keeps the orders placed on or after that day')
-    await lines.nth(2).getByTestId('check-line-open').click()
+    await expect(lines.nth(2).getByTestId('check-line-checks')).toContainText('Checked: --since keeps the orders placed on or after that day')
+    await expect(lines.first()).not.toHaveAttribute('data-open', 'true')
+    await lines.nth(3).getByTestId('check-line-open').click()
     await expect(pane().getByTestId('terminal')).toHaveCount(1)
-    await expect(lines.nth(1)).not.toHaveAttribute('data-open', 'true')
-    await expect(lines.nth(2)).toHaveAttribute('data-open', 'true')
+    await expect(lines.nth(2)).not.toHaveAttribute('data-open', 'true')
+    await expect(lines.nth(3)).toHaveAttribute('data-open', 'true')
     // The rest, in place; the keys reach every line: Tab to one, Enter opens it.
     await list.getByTestId('checklist-more').click()
-    await expect(lines).toHaveCount(count)
+    await expect(lines).toHaveCount(8)
     await lines.last().getByTestId('check-line-open').focus()
     await page.keyboard.press('Enter')
     await expect(lines.last()).toHaveAttribute('data-open', 'true')
     await expect(pane().getByTestId('terminal')).toHaveCount(1)
-    await page.keyboard.press('Escape')
-    // A test that failed is its own behaviour: its one line opens with it, at rest until played.
-    await item('problem:T9/c1').click()
-    const failed = pane().getByTestId('check-line')
-    await expect(failed).toHaveCount(1)
-    await expect(failed).toHaveAttribute('data-result', 'broken')
-    await expect(failed.getByTestId('terminal')).toHaveAttribute('data-state', 'rest')
     await page.keyboard.press('Escape')
   })
 }

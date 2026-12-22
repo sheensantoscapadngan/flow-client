@@ -67,7 +67,8 @@ row: {key, group: "working" | "broken", title, seen, expected: text | null,
     from the caption pass, else the lead case's caption.
 - `seen` is what the lead observation showed, and `expected` is what should have held (broken rows only).
 - `findings` is never empty on a broken row that holds a finding, and always empty on a working row.
-- A working row never holds a broken observation, a finding, or a walkthrough item marked `fault`.
+- A working row never holds a broken observation, a finding, or a walkthrough item marked `fault`. A broken row holds
+  its failures first, then the passing checks of the same behaviour (How the rows are made, 3).
 - `claimed_findings`: the engine's own open list counts each of them on Behaviour (`open.items[].tab` is
   `evidence`), not on Decisions; what each one holds (finishing, the PR) is unchanged.
 - `fresh: false` means code its tests went through changed since it was last seen (bin/flow `seen_on`, worked out
@@ -264,7 +265,10 @@ detail: {kind, title, before, after, why, refs: ["path:line"], decisions: [decis
    pass named no parts at all, only `on_base` can set a failure apart.
 3. **Seen working**: one cell per `change` scenario from its passing cases. Two scenarios that each show exactly one
    and the same item are one cell. A change with no `change` scenarios takes its `existing` ones that went through a
-   changed part.
+   changed part. One behaviour is one row: a test's cell joins a broken row, after its failures, when that row holds a
+   failing case of the same test, or when the row is about every item the cell shows (`joins`, `absorb`); it is then
+   no cell. What the broken row goes against and where its cause is stay its failures' alone. The person's own
+   observations and changed words stay cells.
 4. **In action**: the `main` scenario's row, else the first `change` scenario with a video, else the first with a
    frame. Its frames are that scenario's key frames in step order.
 5. **Unchanged**: every `existing` observation that is not in a cell. A broken one is also a Doesn't work row.

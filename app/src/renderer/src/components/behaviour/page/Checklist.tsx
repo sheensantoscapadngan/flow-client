@@ -1,7 +1,8 @@
 // A behaviour proven by commands and API calls, in its detail (ItemPane.tsx): its tests as a checklist, one line each
 // (how it ended, what it saw, the command or call it made), the ones that need the person first, the first few shown
-// and the rest behind "Show N more" (shared/checklist.ts). One click on a line opens it in place and plays its terminal,
-// or opens its call; one line is open at a time, so the detail is never a stack of terminals. Each line is a button:
+// and the rest behind "Show N more" (shared/checklist.ts). A test that failed leads, open at rest. One click on a line
+// opens it in place and plays its terminal, or opens its call; one line is open at a time, so the detail is never a
+// stack of terminals. Each line is a button:
 // Tab reaches every one, Enter or Space opens it, and the arrow keys stay the detail's (the next behaviour).
 import { ChevronRight } from 'lucide-react'
 import { useMemo, useState } from 'react'
@@ -68,8 +69,10 @@ function Opened({ task, line, play }: { task: string; line: ChecklistLine; play:
 /** A behaviour's tests, one line each (shared/checklist.ts); `names`, a test's name by its id. */
 export function Checklist({ task, obs, frames, names }: { task: string; obs: PageObservation[]; frames: PageFrame[]; names?: (scenario: string) => string }) {
   const { lines, shown } = useMemo(() => shownFirst(checklistLines(obs, frames, names)), [obs, frames, names])
-  // The line open, and whether the person opened it (it plays) or it is a behaviour's only test (open, at rest).
-  const [open, setOpen] = useState<{ key: string; play: boolean } | null>(() => (lines.length === 1 ? { key: lines[0].key, play: false } : null))
+  // The line open, and whether the person opened it (it plays) or it opened with the detail, at rest: a behaviour's
+  // only test, or the test that failed, which leads.
+  const [open, setOpen] = useState<{ key: string; play: boolean } | null>(() =>
+    lines.length === 1 || lines[0]?.result === 'broken' ? { key: lines[0].key, play: false } : null)
   const [all, setAll] = useState(false)
   const more = lines.length - shown
   const visible = all ? lines : lines.slice(0, shown)

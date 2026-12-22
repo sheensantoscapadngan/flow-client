@@ -21,7 +21,8 @@ What the page holds, and where everything else is:
 - Seen working: a cell per scenario of the change, from its passing cases.
 - Doesn't work: one row per problem a test or the person saw failing, with the findings it folds (those linked to its
   tests, and those within a few lines of its cause); those findings are `claimed_findings`, which the Findings and
-  Decisions tabs leave out.
+  Decisions tabs leave out. One behaviour is one row: the passing checks of a test that failed, and a cell whose every
+  item a failure is about, are in that failure's row after its failures, never Seen working as well.
 - Never seen running: the change's items and parts no test went through, and the tests that waited on the person or
   could not run. A finding only read in the code is never here: it stays on Findings or Decisions.
 - One line for the checks on existing behaviour.
@@ -640,6 +641,30 @@ class Builder:
                 **seen_on(obs),
                 "parts": list(dict.fromkeys(p for o in obs for p in o["parts"]))}
 
+    def joins(self, cell, broken):
+        """The broken row a test's passing cell is the same behaviour as, else None: the row holding a check its own
+        test failed, else the row about every item it shows. Such a cell said "Seen working" of a behaviour that
+        doesn't work, and its passing checks were apart from the failing one. The person's own observations and
+        changed words stay cells of their own."""
+        if not cell["key"].startswith(("scenario:", "item:")):
+            return None
+        sids = {self.obs[o]["scenario"] for o in cell["obs"]}
+        items = set(cell["items"])
+        return next((r for r in broken if sids & {self.obs[o]["scenario"] for o in r["obs"]}), None) or next(
+            (r for r in broken if items and items <= set(r["items"])), None)
+
+    def absorb(self, row, cell):
+        """A broken row with a passing cell's checks after its failures, each part of the same test in the report's
+        order: the row stays where its findings are decided, and now holds every check of what it is about."""
+        order = {str(s["id"]): i for i, s in enumerate(self.report)}
+        obs = [self.obs[o] for o in dict.fromkeys(row["obs"] + cell["obs"])]
+        obs.sort(key=lambda o: (o["result"] != "broken", order.get(o["scenario"], len(order)), o["id"]))
+        row.pop("commit", None)
+        row.update(obs=[o["id"] for o in obs], frames=[f for o in obs for f in o["frames"]],
+                   items=list(dict.fromkeys(row["items"] + cell["items"])),
+                   parts=list(dict.fromkeys(row["parts"] + cell["parts"])), fresh=all(o["fresh"] for o in obs),
+                   **({"older": True} if any(o.get("older") for o in obs) else {}), **seen_on(obs))
+
     # ------------------------------------------------------------------------------------------- the rest
 
     def unseen(self, shown):
@@ -850,7 +875,11 @@ class Builder:
             if d.get("status") in ("current", "open"):
                 for a in (d.get("about") or []) + ([d["subject"]] if d.get("subject") else []):
                     decided.setdefault(a, []).append(d["id"])
-        # A fact is in one place: what a failure is about is in its broken row, not also in a passing case's cell.
+        # One behaviour is one row: a passing cell of a test that also failed, or one whose every item a failure is
+        # about, joins that failure's row (joins, absorb, below). Every other cell keeps what is its own: a fact is in
+        # one place, so what a failure is about is in its broken row, not also in a passing case's cell.
+        joined = [(c, self.joins(c, broken)) for c in working]
+        working = [c for c, into in joined if not into]
         in_broken = {i for r in broken for i in r["items"]}
         for r in working:
             r["items"] = [i for i in r["items"] if i not in in_broken]
@@ -871,6 +900,11 @@ class Builder:
             # Where its failures and findings are, for telling a fault phrased as a choice (lib/flowattention.py).
             r["cause"] = [dict(c) for c in {(c.get("file"), c.get("line")): c for c in r.pop("_cause")
                                             if c.get("file")}.values()]
+        # Its passing checks join a broken row once what the row goes against and where its cause is are settled: those
+        # are its failures' alone.
+        for c, into in joined:
+            if into:
+                self.absorb(into, c)
         action = self.action(broken + working)
         action_rows = [r for r in broken + working if action and r["key"] == action["row"]]
         reached = {p for o in self.obs.values() for p in o["parts"] if o["result"] in ("works", "broken")}

@@ -88,14 +88,16 @@ describe('the first lines shown', () => {
 
 describe('the demo’s behaviour proven by many commands', () => {
   const page = toPage(JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'record', 'pages', 'shop-cli-export.json'), 'utf8')))!
-  const row = page.working.find((r) => r.key === 'item:A4')!
+  // One behaviour, one row (lib/flowpage.py absorb): its failing test and every one that passed.
+  const row = page.broken.find((r) => r.items.includes('A4'))!
 
-  it('reads as one short line a test, the option each tried', () => {
+  it('reads as one short line a test, the option each tried, the one that fails first', () => {
+    expect(page.working.some((r) => r.items.includes('A4') || r.obs.some((o) => row.obs.includes(o)))).toBe(false)
     const media = rowMedia(page, row)
     expect(isChecklist(media.frames, media.videos.length)).toBe(true)
     const got = shownFirst(checklistLines(rowObservations(page, row), media.frames))
-    expect(got.lines.length).toBeGreaterThanOrEqual(6)
+    expect(got.lines.map((l) => l.result)).toEqual(['broken', ...Array(7).fill('works')])
     expect(got.shown).toBe(FIRST_LINES)
-    expect(got.lines[0].short).toBe('… --status paid')
+    expect(got.lines[1].short).toBe('… --status paid')
   })
 })

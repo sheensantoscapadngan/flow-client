@@ -53,7 +53,7 @@ describe('results the code has moved past', () => {
   it('puts the rows whose code changed since before the current ones, and what does not work before both', () => {
     const marked = toPage({ ...raw,
       working: (raw.working as { key: string }[]).map((r) => (['scenario:T3', 'scenario:T5'].includes(r.key) ? { ...r, fresh: false, commit: 'a1b2c3d4e5f6' } : r)) })!
-    expect(marked.working.map((r) => r.key)).toEqual(['scenario:T3', 'scenario:T5', 'scenario:T1', 'scenario:T2', 'scenario:T4', 'scenario:T6', 'copy:FC6', 'you:obs:1'])
+    expect(marked.working.map((r) => r.key)).toEqual(['scenario:T3', 'scenario:T5', 'scenario:T1', 'scenario:T2', 'copy:FC6', 'you:obs:1'])
     expect(pageItems(marked).slice(0, 3).map((i) => i.key)).toEqual([`problem:${BUG}`, 'scenario:T3', 'scenario:T5'])
     // The same rows as before the code changed, in every group, and the same counts.
     expect(marked.working.map((r) => r.key).sort()).toEqual(page.working.map((r) => r.key).sort())
@@ -71,7 +71,7 @@ describe('what the change no longer does', () => {
     expect(page.gone).toEqual([])
     expect(left.gone).toEqual([{ key: 'scenario:T5', title: t5.title, why: WHY, obs: t5.obs }])
     expect(left.working.map((r) => r.key)).not.toContain('scenario:T5')
-    expect(strip(left).map((x) => x.text)).toEqual(['7 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)'])
+    expect(strip(left).map((x) => x.text)).toEqual(['5 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)'])
     expect(goneLine(1, true)).toBe('1 no longer in this PR')
     expect(goneLine(3, false)).toBe('3 no longer in this change')
   })
@@ -96,9 +96,9 @@ describe('reading the page', () => {
   it('reads every group, its observations and the claimed findings', () => {
     expect(page.v).toBe(1)
     expect(page.headline).toBe('Lets a shopper search their own orders by a word, ten at a time, newest first')
-    expect(page.working.map((r) => r.key)).toEqual(['scenario:T1', 'scenario:T2', 'scenario:T3', 'scenario:T4', 'scenario:T5', 'scenario:T6', 'copy:FC6', 'you:obs:1'])
+    expect(page.working.map((r) => r.key)).toEqual(['scenario:T1', 'scenario:T2', 'scenario:T3', 'scenario:T5', 'copy:FC6', 'you:obs:1'])
     expect(page.broken.map((r) => r.key)).toEqual([`problem:${BUG}`])
-    expect(page.broken[0]).toMatchObject({ expected: 'Older is hidden on the last full page', findings: [BUG, 'TEST-1@0d1e2f', 'TEST-2@3a4b5c'], obs: ['T4/c2', 'T6/c2'] })
+    expect(page.broken[0]).toMatchObject({ expected: 'Older is hidden on the last full page', findings: [BUG, 'TEST-1@0d1e2f', 'TEST-2@3a4b5c'], obs: ['T4/c2', 'T6/c2', 'T4/c1', 'T6/c1'] })
     expect(page.unseen.map((u) => [u.key, u.why, u.scenario])).toEqual([['scenario:H1', 'waits_on_you', 'H1'], ['item:R2', 'read_in_code', null], ['item:R7', 'read_in_code', null],
       ['item:R8', 'read_in_code', null], ['part:src/orders/OrdersPage.jsx::EmptyResults', 'code_not_run', null]])
     expect(page.unchanged).toEqual({ works: 5, broken: 0, items: ['X1/c1', 'X1/c2', 'X2/c1', 'X2/c2', 'X2/c3'] })
@@ -146,7 +146,7 @@ describe('reading the page', () => {
   })
 
   it('reads the page from a card status, and none from one without it', () => {
-    expect(pageOf({ record: fixture })?.working).toHaveLength(8)
+    expect(pageOf({ record: fixture })?.working).toHaveLength(6)
     expect(pageOf({ record: { ...fixture, page: undefined } })).toBeNull()
     expect(pageOf({})).toBeNull()
   })
@@ -220,8 +220,8 @@ describe('the change', () => {
 describe('the order and the strip', () => {
   it('draws what does not work, then seen working, then never seen, then unchanged; the pane steps through them in that order', () => {
     const items = pageItems(page)
-    expect(items.map((x) => x.kind)).toEqual([...Array(9).fill('row'), ...Array(5).fill('unseen'), ...Array(5).fill('unchanged')])
-    expect(items.slice(0, 9).map((x) => (x.kind === 'row' ? x.row.group : null))).toEqual(['broken', ...Array(8).fill('working')])
+    expect(items.map((x) => x.kind)).toEqual([...Array(7).fill('row'), ...Array(5).fill('unseen'), ...Array(5).fill('unchanged')])
+    expect(items.slice(0, 7).map((x) => (x.kind === 'row' ? x.row.group : null))).toEqual(['broken', ...Array(6).fill('working')])
     expect(stepItem(items, `problem:${BUG}`, -1)).toBe(`problem:${BUG}`)
     expect(stepItem(items, `problem:${BUG}`, 1)).toBe('scenario:T1')
     expect(stepItem(items, 'scenario:T1', 1)).toBe('scenario:T2')
@@ -233,7 +233,7 @@ describe('the order and the strip', () => {
     // The engine's own counts say otherwise here: the strip goes by the groups.
     const p = toPage({ ...raw, counts: { working: 99, broken: 0, unseen: 0, unchanged: 0 } })!
     expect(strip(p).map((x) => [x.group, x.count])).toEqual([['working', p.working.length], ['broken', p.broken.length], ['unseen', p.unseen.length], ['unchanged', p.unchanged.items.length]])
-    expect(strip(page).map((x) => x.text)).toEqual(['8 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)'])
+    expect(strip(page).map((x) => x.text)).toEqual(['6 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)'])
     expect(strip(toPage({ v: 1 })!).map((x) => x.text)).toEqual(['nothing seen working', 'nothing broken', 'everything seen running', 'no checks on existing behaviour'])
     expect(unchangedLine(page.unchanged)).toBe('Nothing else changed: 5 checks on existing behaviour, all work')
     expect(unchangedLine({ works: 1, broken: 1, items: ['a', 'b'] })).toBe("1 check on existing behaviour doesn't work, 1 does")

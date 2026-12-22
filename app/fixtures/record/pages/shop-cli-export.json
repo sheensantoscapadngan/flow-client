@@ -69,7 +69,7 @@
   ]
  },
  "counts": {
-  "working": 3,
+  "working": 2,
   "broken": 1,
   "unseen": 0,
   "unchanged": 1
@@ -188,14 +188,17 @@
    "shifts": [
     "SH2"
    ]
-  },
+  }
+ ],
+ "broken": [
   {
-   "key": "item:A4",
-   "group": "working",
-   "title": "Every option of the export works with JSON as it does with CSV.",
-   "seen": "Only the two paid orders were printed, ABC-101 and ABC-103",
-   "expected": null,
+   "key": "problem:T9/c1",
+   "group": "broken",
+   "title": "Asking for the order and the total only still printed each order's email too",
+   "seen": "Asking for the order and the total only still printed each order's email too",
+   "expected": "--fields prints only the fields asked for",
    "obs": [
+    "T9/c1",
     "T4/c1",
     "T5/c1",
     "T6/c1",
@@ -205,6 +208,17 @@
     "T11/c1"
    ],
    "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T9-fields.cast",
+     "exit": 0,
+     "duration": 0.85,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --fields order,total",
+     "base": null,
+     "caption": "Asking for the order and the total only still printed each order's email too",
+     "obs": "T9/c1"
+    },
     {
      "kind": "cast",
      "src": "test-casts/T4-status.cast",
@@ -281,37 +295,6 @@
      "base": null,
      "caption": "No order is shipped: it printed an empty list, [], and ended without an error",
      "obs": "T11/c1"
-    }
-   ],
-   "items": [],
-   "findings": [],
-   "decisions": [],
-   "fresh": true,
-   "parts": [],
-   "shifts": []
-  }
- ],
- "broken": [
-  {
-   "key": "problem:T9/c1",
-   "group": "broken",
-   "title": "Asking for the order and the total only still printed each order's email too",
-   "seen": "Asking for the order and the total only still printed each order's email too",
-   "expected": "--fields prints only the fields asked for",
-   "obs": [
-    "T9/c1"
-   ],
-   "frames": [
-    {
-     "kind": "cast",
-     "src": "test-casts/T9-fields.cast",
-     "exit": 0,
-     "duration": 0.85,
-     "cut": null,
-     "command": "./bin/shop orders export --format json --fields order,total",
-     "base": null,
-     "caption": "Asking for the order and the total only still printed each order's email too",
-     "obs": "T9/c1"
     }
    ],
    "items": [

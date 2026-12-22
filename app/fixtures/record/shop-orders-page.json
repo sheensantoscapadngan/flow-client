@@ -42,7 +42,7 @@
   ]
  },
  "counts": {
-  "working": 8,
+  "working": 6,
   "broken": 1,
   "unseen": 5,
   "unchanged": 5
@@ -215,33 +215,6 @@
    "shifts": []
   },
   {
-   "key": "scenario:T4",
-   "group": "working",
-   "title": "Page 2 showed the last ten of the twenty lamp orders",
-   "seen": "Page 2 showed the last ten of the twenty lamp orders",
-   "expected": null,
-   "obs": [
-    "T4/c1"
-   ],
-   "frames": [
-    {
-     "kind": "shot",
-     "src": "test-shots/T4-1-page2.png",
-     "caption": "Page 2 showed the last ten of the twenty lamp orders",
-     "obs": "T4/c1"
-    }
-   ],
-   "items": [],
-   "findings": [],
-   "decisions": [],
-   "fresh": true,
-   "parts": [
-    "src/orders/search.js::searchOrders",
-    "src/orders/OrdersPage.jsx::Pager"
-   ],
-   "shifts": []
-  },
-  {
    "key": "scenario:T5",
    "group": "working",
    "title": "A search for a percent sign matches only orders with one",
@@ -288,38 +261,6 @@
    "parts": [
     "src/orders/search.js::escapeLike",
     "src/api/orders.js::searchRoute"
-   ],
-   "shifts": []
-  },
-  {
-   "key": "scenario:T6",
-   "group": "working",
-   "title": "The first page came back with a cursor to page 2",
-   "seen": "The first page came back with a cursor to page 2",
-   "expected": null,
-   "obs": [
-    "T6/c1"
-   ],
-   "frames": [
-    {
-     "kind": "exchange",
-     "exchange": {
-      "kind": "http",
-      "request": "GET /orders/search?q=lamp",
-      "response": "{\"orders\": [\"...ten orders...\"], \"next\": \"c2\"}",
-      "status": 200
-     },
-     "caption": "The first page came back with a cursor to page 2",
-     "obs": "T6/c1"
-    }
-   ],
-   "items": [],
-   "findings": [],
-   "decisions": [],
-   "fresh": true,
-   "parts": [
-    "src/api/orders.js::searchRoute",
-    "src/orders/search.js::searchOrders"
    ],
    "shifts": []
   },
@@ -393,7 +334,9 @@
    "expected": "Older is hidden on the last full page",
    "obs": [
     "T4/c2",
-    "T6/c2"
+    "T6/c2",
+    "T4/c1",
+    "T6/c1"
    ],
    "frames": [
     {
@@ -412,6 +355,23 @@
      },
      "caption": "The last full page still gave a cursor, which led to an empty page",
      "obs": "T6/c2"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T4-1-page2.png",
+     "caption": "Page 2 showed the last ten of the twenty lamp orders",
+     "obs": "T4/c1"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /orders/search?q=lamp",
+      "response": "{\"orders\": [\"...ten orders...\"], \"next\": \"c2\"}",
+      "status": 200
+     },
+     "caption": "The first page came back with a cursor to page 2",
+     "obs": "T6/c1"
     }
    ],
    "items": [
