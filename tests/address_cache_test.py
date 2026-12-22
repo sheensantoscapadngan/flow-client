@@ -237,6 +237,8 @@ def status_test():
         out, took = timed(lambda: a.status("orders-44"))
         check(took < 0.5 and out.get("task", {}).get("name") == "orders-44",
               "with its PR due a lookup and gh taking 3 s, the status answers at once (%.2fs)" % took)
+        # The lookup is the card's owner's upkeep after a build (lib/flowowner.py check_due), never a read's.
+        a.owner.forget_status("orders-44")
         check(wait(lambda: json.loads((d / flowapi.PR_CACHE).read_text()).get("at", 0) > at, 15),
               "and the lookup runs in the background, writing the PR's cache afterwards")
         flowapi.PR_MAX_AGE = 300

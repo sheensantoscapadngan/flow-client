@@ -40,3 +40,41 @@ describe('every kind of request', () => {
     expect(INTENT_KINDS.filter((k) => !onCard(k)).sort()).toEqual(['card.create', 'inbox.cancel', 'inbox.hide', 'inbox.start'])
   })
 })
+
+// Work Flow starts by itself once it is due is the card owner's (lib/flowintent.py DUE): never a page's effect, which
+// runs only while that page is open (a review's comments drafted only once the person came back to the card). An
+// effect may record (a read mark, a delete the person confirmed), never start work.
+const renderers = files(join(SRC, 'renderer')).map((f) => ({ f, t: readFileSync(f, 'utf8') }))
+/** The call from `open` (a `(`) to its matching `)`. */
+const callAt = (t: string, open: number): string => {
+  let depth = 0
+  for (let j = open; j < t.length; j++) {
+    if (t[j] === '(') depth++
+    else if (t[j] === ')' && --depth === 0) return t.slice(open, j + 1)
+  }
+  return t.slice(open)
+}
+const starts = (k: string) => k in KINDS && !(KINDS as Record<string, { records_only: boolean }>)[k].records_only
+/** What an effect's body asks for that starts work: a kind named outright, a Next-panel action (`act('draft')`), or a
+ * call that starts work (Fix it, a post). */
+const startedIn = (body: string): string[] => [
+  ...[...body.matchAll(/['"]([a-z][\w.-]+)['"]/g)].map((m) => m[1]).filter(starts),
+  ...[...body.matchAll(/\b(?:act|start|run)\(\s*['"]([a-z][\w-]*)['"]/g)].map((m) => startKind(m[1] as never)).filter(starts),
+  ...[...body.matchAll(/\b(fix|postDrafts|postReplies)\(/g)].map((m) => `${m[1]}()`)
+]
+
+describe('work Flow starts by itself', () => {
+  it('is never started by a page’s effect', () => {
+    const found = renderers.flatMap(({ f, t }) => [...t.matchAll(/\buse(?:Layout)?Effect\(/g)].flatMap((m) => {
+      const sent = startedIn(callAt(t, m.index! + m[0].length - 1))
+      return sent.length ? [`${f.slice(SRC.length)}:${t.slice(0, m.index).split('\n').length} ${sent.join(', ')}`] : []
+    }))
+    expect(found).toEqual([])
+  })
+
+  it('would be caught: the drafting effect removed in 0.5.10', () => {
+    expect(startedIn("useLayoutEffect(() => { if (!due) return; act('draft') }, [due])")).toEqual(['start.draft-comments'])
+    expect(startedIn("useEffect(() => { if (fresh.length) void fix(null) }, [s])")).toEqual(['fix()'])
+    expect(startedIn("useEffect(() => { void run('read.mark', {}) }, [s])")).toEqual([])
+  })
+})

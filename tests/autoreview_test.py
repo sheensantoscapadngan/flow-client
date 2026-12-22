@@ -303,6 +303,14 @@ def review_later_test():
             wait_gone(d)
 
 
+def upkept(name):
+    """The card's status once its owner's upkeep has decided what Flow does by itself from the build just made."""
+    deadline = time.time() + 10
+    while time.time() < deadline and name not in API._auto_views:
+        time.sleep(0.05)
+    return API.status(name)
+
+
 def status_test():
     print("== the card's status: what Flow does by itself, the walkthrough waiting for the review, GitHub only read")
     d, wt = task("ST-1")
@@ -312,7 +320,9 @@ def status_test():
         stale = dict(status(d.name, pushed=time.time() - 60), walkthrough={"fresh": False, "generated": "2026-12-01 09:30"})
         (STATUS / (d.name + ".json")).write_text(json.dumps(stale))
         os.environ["FLOW_DOC_SETTLE_SECONDS"] = "1800"
-        s = API.status(d.name, max_age=0)
+        API.status(d.name, max_age=0)
+        # Decided by the card's owner after its build, on its own thread (Api.upkeep), never by the read.
+        s = upkept(d.name)
         auto = (s.get("followup") or {}).get("auto") or {}
         check(auto.get("state") == "waiting" and auto.get("command") == "review" and auto.get("due"),
               "status says Flow waits for the push to settle, then reviews (followup.auto)")
@@ -325,7 +335,9 @@ def status_test():
               "the PR moved past what was reviewed, so its commits are looked up, with when each was made")
         os.environ["FLOW_DOC_SETTLE_SECONDS"] = "0"
         API._cache.clear()
-        s = API.status(d.name, max_age=0)
+        API._auto_views.pop(d.name, None)
+        API.status(d.name, max_age=0)
+        s = upkept(d.name)
         check(((s.get("followup") or {}).get("auto") or {}).get("state") == "reviewing"
               and ran(d.name, 1) == ["review --yes --no-triage --no-test"],
               "once settled, the review starts by itself, with no test pass")

@@ -152,7 +152,7 @@ const api = {
   /** "Fix it": the fix recorded (with a finding's key), made, checked, and the run resumed, as one stream. */
   fix: (name: string, key: string | null, onLine: (l: StreamLine) => void, opts?: FixOptions): Promise<Result> =>
     streamed((id) => ipcRenderer.invoke('fix', id, name, key, opts), onLine),
-  /** `value`: what the engine answered, read by shared/deciding.ts decideOutcome (saved for later, fixes due). */
+  /** `value`: what the engine answered (fixes due). */
   decide: (name: string, subject: string, choice: DecisionChoice, reason: string): Promise<Result & { value?: unknown }> =>
     ipcRenderer.invoke('decide', name, subject, choice, reason),
   /** Several triage decisions at once (the clear defects list, a pick list). */

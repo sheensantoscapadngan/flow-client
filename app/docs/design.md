@@ -456,18 +456,19 @@ The common part as for builds, plus:
 | Batch decisions | `flow decide --batch` with a JSON list (clear defects list, pick lists) |
 | Finding thread | `flow thread <key> --turn` as for builds, with the triage-findings skill's rules |
 | Edit a draft | `PUT /api/tasks/<t>/comments/<n> {body}` rewrites that draft in review-comments.md |
-| Draft comments | `flow comments --draft-only` (new flag: drafts without the confirm-and-post prompt); the app starts it by itself (below) |
+| Draft comments | `flow comments --draft-only` (new flag: drafts without the confirm-and-post prompt); Flow starts it by itself (below) |
 | Post review | `flow comments --yes` (new flag: posts what is drafted, no prompt); one comment: `--only-draft IDS` (section 31) |
 | Follow-up | `flow followup` detached; progress as events |
 
 `flow comments` and `flow triage` stay interactive in the terminal; the new flags only skip prompts.
 
 **Flow drafts, the person confirms.** Once triage is applied (every finding decided, those on Behaviour's Doesn't
-work rows too; until then the card says that the comments wait for them, section 47), the card starts drafting by itself:
+work rows too; until then the card says that the comments wait for them, section 47), Flow starts drafting by itself
+(the card's owner, section 43 "Work Flow starts once it is due", whether or not the card is open):
 the Comments tab says "Drafting 3 comments… about 1 min left" over a progress bar (status `drafting`, the progress of
 `flow comments --draft-only`, kept in its own `progress-drafting.json`), where the drafts then appear to read, edit, or
 hold back. Nothing is posted until the person posts it (each draft's own Post since 0.4.1, section 31). When triage
-changes after drafting, status marks the drafts whose decision changed or went (`drafts[].stale`) and the card drafts
+changes after drafting, status marks the drafts whose decision changed or went (`drafts[].stale`) and Flow drafts
 again only those: the drafts file keeps what each decision said when its draft was written (`sources`), so the others
 stay as they are, with the person's edits, and a redrafted one keeps its place. The other reviewers' comments on the PR
 changing still redrafts all. The top bar's Draft again is for a draft that did not finish (the Comments tab says so,
@@ -2210,7 +2211,7 @@ the page within two clicks: the fold its behaviour is in ("+N more" or the prove
 view offers nothing that needs them: no Try it, no Open in the app, no Update or Write them now, no Run or add a
 case, and no choice on Decisions. Everything it did stays readable and askable (done.spec).
 
-**The walkthrough keeps itself up to date,** so nobody clicks Update again and again. Once a build card's walkthrough is out of date, `flow home` writes it again by itself (`flow doc`) after
+**The walkthrough keeps itself up to date,** so nobody clicks Update again and again. Once a build card's walkthrough is out of date, `flow home` writes it again by itself (`flow doc`, on the card's owner's schedule, section 43: no app window needs to be open) after
 the code has been quiet for 30 minutes (`walkthrough_settle_minutes`; FLOW_DOC_SETTLE_SECONDS for tests). Quiet
 means no code-changing stage or test pass has finished, no commit was made, and no file in the card's worktrees was
 edited. It waits while anything else runs for the card, a chat turn included, and stops if you start something while
@@ -2269,7 +2270,8 @@ doc-stopped.spec; the demo's FLOW_APP_DEMO_DOC_STOPPED).
 
 **A review keeps up with its PR by itself.** The person opens Flow and gets to work straight away, without
 triggering jobs by hand. When the author of a PR you are
-reviewing pushes, `flow home` reads the new commits by itself, with no test pass (`--no-test`: the PR's code runs only
+reviewing pushes, `flow home` reads the new commits by itself (on the card's owner's schedule, section 43, with no
+app window open), with no test pass (`--no-test`: the PR's code runs only
 when you ask, Test again), once the push has been quiet for the same settle window: `flow followup` when you already posted comments on the PR (each is checked against the new commits), else
 `flow review` (a fresh review of the new code), and `flow review` too after a force-push past what you went through.
 When the author last pushed is the newest new commit's date (the PR lookup reads the commits once the head moved),
@@ -6941,7 +6943,8 @@ that sends `X-Flow-Intents: 1` gets the older routes answered as the intent they
 A request merged into one already saved answers with that one (`merged: true`) and the reason `not_needed.saved`
 (`{what}`: what it waits for). Why a saved one is no longer needed: `not_needed.test_ran` (a test pass since ran the
 step it was for, `{scenario}`), `not_needed.not_waiting` (the person marked it), `not_needed.posted_already` (every
-reply a Post would post is up), `not_needed.running`, `not_needed.pr_open`.
+reply a Post would post is up), `not_needed.running`, `not_needed.pr_open`, `not_needed.not_due` (work Flow started
+by itself whose set is no longer the one due, below).
 
 The same records from a terminal go through the owner too while `flow home` runs: `flow title`, `flow dismiss`,
 `flow pr --add/--drop`, `flow address --decide/--undo`, `flow decide`, `flow test --mark` and `flow record
@@ -6950,6 +6953,40 @@ same command for them (its route, with `FLOW_OWNER_CALL` set, so that one never 
 that answered, the same words or JSON either way. With no `flow home` the command writes the files itself; the files
 are the same either way (`tests/run.py cli_parity_test`). A refusal from the owner is the command's own; a call that
 times out is not written a second time.
+
+### Work Flow starts once it is due
+
+Some work is not a click but follows from one: a review's comments are drafted once every finding is decided (and
+drafted again once a decision or a thread touched a draft), Comment on all clear defects posts them together once they
+are all drafted, and a build card's decided fixes are made once nothing serious is left to decide (from a finding's
+button or its own thread, or a decision recorded after the build). None of it is a page's effect, which would run only
+while that page is open (0.5.10: a review's comments were drafted only once the person came back to the card), nor a
+side effect of reading a status, which happens only while an app window shows. The card's owner starts it
+(lib/flowintent.py `DUE`, lib/flowowner.py `check_due`):
+
+| Due work | Due when (from the card's status) | Waits for (`held`) |
+|---|---|---|
+| Draft the comments (`start.draft-comments`) | a review card not ended, every finding decided (once the review is up: nothing new to decide), and findings to draft or drafts gone stale (key: their ids and each stale draft's `stale_key`) | only another `flow comments` (its conversation): what was decided is drafted whatever else happens on the PR (a review or follow-up round running, the author pushing) |
+| Make the fixes (`fix.make`) | a build card not ended whose `findings.fixes_due` is true (key: the decided fixes waiting) | its resources only (the code) |
+| Post together (`post.comments {together}`) | the person's own request, saved at the click (`intents.json`, so it survives a restart) | each of its decisions drafted, none still to draft or to draft again, no `flow comments` running, read from a status built since the click |
+
+The owner checks the table from each status it builds, on its own thread (every tick, once per build): a records-only
+request (`_records`) and work ending (`finished`) build the status again, and the owner builds the status of a card
+nobody reads (`Api.status_fns`). Each set of due work is one intent whose id comes from its key (`due-<kind>-<hash>`),
+so it starts once: the same id again answers what it did, intents.json keeps it across a restart, and one that failed
+or was stopped waits for the person's Draft again or Try again instead of starting over. A saved one whose set is no
+longer the one due is dropped (`not_needed.not_due`), and it never starts from a status built before what runs on the
+card last changed. Every page shows it from the card's requests (`s.intents`); `app/tests/unit/intents-inventory.test.ts`
+fails if an effect in the renderer starts work.
+
+The service's upkeep is the owner's too (`Api.upkeep`, after each status it builds): the PR and ticket looked up again
+(and the card cleaned up after once its PR merged or closed), the base branch fetched, and, once nothing the person
+asked for waits, Flow's own check of a PR's new commits and the walkthrough written again, each with its own rate limits
+and settle windows. A status read starts none of it. With nobody looking, the owner looks at every card each
+`UPKEEP_S` (60 s), building its status again only when what it is built from changed (the upkeep reads the time
+itself), so all of this runs with no app window open. A saved request blocked by another card's claim on a shared
+resource (the machine's browser, a stack profile) is looked at again as soon as that claim frees (lib/flowowner.py
+`_outside`).
 
 ### Notes a turn and the person both write
 

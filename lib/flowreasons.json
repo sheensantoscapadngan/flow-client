@@ -61,6 +61,7 @@
   "not_needed.pr_open": {"fields": [], "terminal": "Not needed any more: the pull request is already open."},
   "not_needed.running": {"fields": ["what"], "terminal": "Already running: {what}."},
   "not_needed.saved": {"fields": ["what"], "terminal": "Already saved: it starts when {what} finishes."},
+  "not_needed.not_due": {"fields": [], "terminal": "Not needed any more: nothing is left to do."},
 
   "ask.plan_unapproved": {"fields": ["command"], "terminal": "The plan has changes you haven't approved. To go on with what's built, run `flow {command} --anyway`. To approve the plan first, run `flow approve`."},
   "ask.update_waiting": {"fields": [], "terminal": "The last update from the base branch is waiting for you. Push it with `flow update-base --push`, or undo it with `flow update-base --undo`."},

@@ -98,6 +98,7 @@ import { conversationName } from '../shared/record'
 import { DemoShow } from './fixtures-showit'
 import { acceptedDemo, DemoRetest, keptDemo, retestDemo, staleDemo } from './fixtures-retest'
 import { DemoReplay } from './fixtures-replay'
+import { DemoDue } from './fixtures-due'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
 import { DemoChats, demoChatBranches, demoChatRepo, FIX_MESSAGE, flowRound, oldDiscussion } from './fixtures-chats'
 import { browserTurn, HOLD } from './fixtures-chat-browser'
@@ -397,6 +398,14 @@ border:1px solid #ccc;background:#fff;cursor:pointer;margin-bottom:14px}</style>
 export class FixtureSource implements DataSource {
   readonly kind = 'fixtures' as const
   private cards = new Map<string, Card>()
+  // The owner's due work (fixtures-due.ts): drafting, the post together and the fixes, started by themselves.
+  private dueDemo = new DemoDue({
+    cards: () => [...this.cards.values()].map((c) => ({ name: c.name, kind: c.kind === 'review' ? 'review' as const : 'build' as const })),
+    status: (name) => this.status(this.card(name)),
+    draft: (name) => this.action(name, 'draft'),
+    fix: (name) => this.fix(name, null, () => {}),
+    post: (name, drafts) => this.postComments(name, drafts)
+  })
   private snapshots: TaskStatus[]
   private reviewSnapshots: TaskStatus[]
   private allEvents: FlowEvent[]
@@ -486,6 +495,7 @@ export class FixtureSource implements DataSource {
   }
 
   private card(name: string): Card {
+    this.dueDemo.watch()
     const c = this.cards.get(name)
     if (!c) throw new Error(`no task ${name}`)
     return c
@@ -564,7 +574,7 @@ export class FixtureSource implements DataSource {
    * (FLOW_APP_DEMO_NOT_STARTED, fixtures-repair.ts). */
   private status(c: Card): TaskStatus {
     // A Post of review comments' replies waiting for the fix it describes (fixtures-address.ts), as the owner lists it.
-    return this.addressDemo.over(c.name, this.busyDemo.over(c.name, this.statusEnded(c)))
+    return this.dueDemo.over(c.name, this.addressDemo.over(c.name, this.busyDemo.over(c.name, this.statusEnded(c))))
   }
 
   private statusEnded(c: Card): TaskStatus {
@@ -951,7 +961,11 @@ export class FixtureSource implements DataSource {
 
   async task(name: string) {
     await this.ensureDemoApp()
-    return this.status(this.card(name))
+    const c = this.card(name)
+    // As the card's owner starts the work due before the status it builds goes out (fixtures-due.ts): the card never
+    // reads as due with nothing started.
+    this.dueDemo.check(c.name, c.kind === 'review' ? 'review' : 'build')
+    return this.status(c)
   }
 
   /** The card's progress alone, as the engine's light route answers (none with FLOW_APP_DEMO_NO_PROGRESS_ROUTE, as an
@@ -1388,11 +1402,11 @@ export class FixtureSource implements DataSource {
    * owner does it. */
   async intent(name: string, body: IntentBody): Promise<IntentAnswer | null> {
     this.card(name)
-    return this.prNowDemo.intent(name, body) ?? this.replayDemo.intent(name, body) ?? this.addressDemo.intent(name, body) ?? this.busyDemo.intent(name, body)
+    return this.dueDemo.intent(name, body) ?? this.prNowDemo.intent(name, body) ?? this.replayDemo.intent(name, body) ?? this.addressDemo.intent(name, body) ?? this.busyDemo.intent(name, body)
   }
 
   async cancelIntent(name: string, id: string): Promise<IntentAnswer> {
-    return this.prNowDemo.cancel(name, id) ?? this.replayDemo.cancel(name, id) ?? this.addressDemo.cancel(name, id) ?? this.busyDemo.cancel(name, id)
+    return this.dueDemo.cancel(name, id) ?? this.prNowDemo.cancel(name, id) ?? this.replayDemo.cancel(name, id) ?? this.addressDemo.cancel(name, id) ?? this.busyDemo.cancel(name, id)
   }
 
   /** Stop on one thing running; or Take it over: the terminal session the demo's message waits behind ends, and the

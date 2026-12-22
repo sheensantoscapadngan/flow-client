@@ -1,25 +1,9 @@
 // Deciding a build card's findings (design.md section 19, "Deciding never blocks"): each button only records the
 // choice, the fixes start by themselves once every finding that needs the person is decided and one is a fix (one pass
-// for all of them), and a decision is recorded at once whatever runs on the card: the row shows it decided in the same
-// frame (renderer/src/intent.ts lays `decidedHere` or `triageDecided` over the card's status until Flow has it).
+// for all of them, started by the card's owner: lib/flowintent.py DUE), and a decision is recorded at once whatever
+// runs on the card: the row shows it decided in the same frame (renderer/src/intent.ts lays `decidedHere` or
+// `triageDecided` over the card's status until Flow has it).
 import type { DecisionChoice, Finding, TaskStatus, TriageChoice } from './types'
-
-/** What `flow decide` answered (bin/flow cmd_decide): whether the fixes are due now. */
-export interface DecideOutcome {
-  /** Every finding that needs the person is decided and a fix waits: start the fixes. */
-  fixesDue: boolean
-  /** An engine older than this: its Fix it records nothing until the fixes are made, so they start at once. */
-  older: boolean
-}
-
-export function decideOutcome(value: unknown): DecideOutcome {
-  const v = value && typeof value === 'object' ? value as Record<string, unknown> : {}
-  return { fixesDue: v.fixes_due === true, older: !('fixes_due' in v) }
-}
-
-/** Whether the fixes should start after a decision: due now, or Fix it on an engine that decides nothing more. */
-export const startFixesAfter = (o: DecideOutcome, choice: DecisionChoice): boolean =>
-  o.fixesDue || (o.older && choice === 'fix')
 
 /** What was decided on a build card's finding, as its row says it: a fix waiting to be made or made, or what was
  * chosen otherwise (`decided`); null while it is still to decide. */
