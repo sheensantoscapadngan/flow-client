@@ -21,7 +21,7 @@ export interface LanePreset {
 
 export interface LaneChoice {
   on: string[]
-  /** The preset these built-in lanes are, or null for a choice of one's own. */
+  /** The preset these built-in lanes are, or null for lanes picked one by one (Custom). */
   preset: string | null
 }
 
@@ -34,6 +34,7 @@ export interface RepoLanes extends LaneChoice {
 export interface LanesView {
   lanes: Lane[]
   presets: LanePreset[]
+  /** Every repository's choice; with nothing set, the engine's default preset (Standard). */
   default: LaneChoice
   repos: RepoLanes[]
   custom_max: number
@@ -65,13 +66,18 @@ export function toggled(on: string[], id: string, wanted: boolean): string[] {
   return wanted ? [...new Set([...on, id])] : on.filter((x) => x !== id)
 }
 
-/** "Thorough", "Quick, plus Rate limits", or "4 of 12 lanes" for a choice of one's own. */
+/** "Standard", "Quick, plus Rate limits", or "Custom" for lanes picked one by one: the choice's name. */
 export function choiceLine(view: LanesView, c: LaneChoice): string {
   const own = new Set(view.lanes.filter((l) => l.custom).map((l) => l.id))
   const extra = c.on.filter((id) => own.has(id)).map((id) => view.lanes.find((l) => l.id === id)?.name ?? id)
   const preset = view.presets.find((p) => p.id === c.preset)
   if (preset) return preset.name + (extra.length ? `, plus ${extra.join(', ')}` : '')
-  return `${c.on.length} of ${view.lanes.length} lanes`
+  return 'Custom'
+}
+
+/** What the choice runs, in a line under the presets: the preset's own line, or "6 lanes, picked one by one." */
+export function choiceSays(view: LanesView, c: LaneChoice): string {
+  return view.presets.find((p) => p.id === c.preset)?.says ?? `${c.on.length} ${c.on.length === 1 ? 'lane' : 'lanes'}, picked one by one.`
 }
 
 /** The repositories Settings offers a choice for: each card's, by GitHub's owner/name when it has one, else its

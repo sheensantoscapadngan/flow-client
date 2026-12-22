@@ -11442,6 +11442,8 @@ def lanes_run_test():
              "custom": [{"id": "rate-limits", "name": "Rate limits", "look_for": "Every new endpoint has a rate limit.",
                          "prefix": "LNA"}]}
     with machine_settings({"review_lanes": lanes}):
+        check(e.flow("lanes").startswith("Every repository  Custom: Bugs, Security, Rate limits\n"),
+              "flow lanes calls lanes picked one by one Custom, as Settings does, and names them")
         out = e.flow("review", "--no-triage", "--no-test")
         state = json.load(open(e.work + "/review-feature/state.json"))
         check(state["selected"] == ["review-bugs", "review-security", "review-lane-rate-limits"]

@@ -33602,7 +33602,7 @@ def cmd_lanes(argv):
         extra = [names[i] for i in c["on"] if i in {x["id"] for x in own}]
         if c["preset"]:
             return presets[c["preset"]]["name"] + (", plus " + ", ".join(extra) if extra else "")
-        return "Your own choice: " + ", ".join(names[i] for i in c["on"])
+        return "Custom: " + ", ".join(names[i] for i in c["on"])
     print("Every repository  %s" % word(view["default"]))
     for r in view["repos"]:
         print("%-17s %s" % (r["repo"], word(r) if r["own"] else "the default"))

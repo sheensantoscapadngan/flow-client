@@ -5515,6 +5515,9 @@ goes to each other linked machine that answers (Models as the whole setting, `wh
 stored}`); a machine that didn't take it is one line with Try again. A machine that answers for the first time in a
 session (newly linked, or back from sleep) gets This Mac's setting without anyone opening Settings
 (`useSettingsEverywhere`). Machine pages keep only what is about the machine: its checks, its AI tools, what runs there.
+**Less on screen at first** (0.5.9): what most people never need on first open waits behind one closed row, the same
+`DisclosureRow` everywhere: the review lanes one by one (the presets are what shows). Models stays as it is, and
+nothing behind a row is disabled or out of reach: one click opens it.
 
 **Review lanes** are Flow's review stages: Bugs, Bugs (second look), Simplicity, Security, Impact, Robustness,
 Conventions, Maintainability, Usability, Integrations, Writing, Across repositories (`lib/flowlanes.py` BUILTIN, each
@@ -5525,10 +5528,20 @@ lane that exists. Choosing Standard for every repository is kept as nothing set;
 0.5.9 nothing set meant Thorough, and choosing Thorough for every repository was kept as nothing set, so a machine
 where nobody chose, or where Thorough was chosen for every repository, runs Standard from 0.5.9 on; a repository's own
 choice stays as it was.) The engine's own tests run every lane: the shared test settings (`tests/fixtures/config.json`)
-choose Thorough. The section: For [Every repository | each repository from the cards, by owner/name or
-folder name], the preset as a segmented control with its line, then every lane with a checkbox (the last one on can't
-be turned off), then Add a lane. A repository follows every repository's choice until something is changed for it;
-Follow every repository's puts it back. **A lane of one's own** is a name and what to look for, in plain words (at
+choose Thorough.
+
+The section shows presets first and the lanes on demand, so it is three rows on first open: For [Every repository |
+each repository from the cards, by owner/name or folder name] with what that choice is ("Standard, unless a repository
+has its own"); the presets as a segmented control with the chosen one's line; and **Choose lanes one by one · 7 of 12
+on**, closed. Opened, it lists every lane with a checkbox (the last one on can't be turned off), lanes of one's own
+among them, then Add a lane. A choice that is no preset (lanes picked one by one) is never hidden behind a preset's
+name: the control shows a fourth choice, **Custom**, selected, its line says "6 lanes, picked one by one.", and the
+lanes open by themselves until the person opens or closes them; Custom saves nothing (clicking it only opens the
+lanes), and picking a preset from it works as any preset does; `flow lanes` says the same ("Custom: Bugs, Security").
+Lanes of one's own on top of a preset still count as that preset ("Quick, plus Rate limits"). A repository follows every repository's choice until something is changed for
+it; Follow every repository's puts it back. The disclosure is the one panel row the app uses for "less on screen at
+first" (`DisclosureRow`, components/MachinePage.tsx: a machine's "Everything else is fine · Show all" is the same
+row). **A lane of one's own** is a name and what to look for, in plain words (at
 most 12; 40 and 1000 characters); it runs as a review stage `review-lane-<id>` with the bug review's prompt plus what
 to look for, its findings' IDs `LNA`, `LNB`… (hidden like every engine ID), and shows as "Rate limits review" in a
 card's steps. It is turned on where it was added; Edit keeps its stage; Remove takes it out of every choice and off the
