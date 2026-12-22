@@ -4,7 +4,8 @@
 // and the flow CLI share it. The manager:
 //   - keeps the connection up: when it drops it reconnects with backoff, and after the Mac wakes it checks at once;
 //   - forwards remote ports to local ephemeral ones, and puts every forward back after a reconnect, on the same
-//     local port when it is still free;
+//     local port when it is still free. ssh can also lose a forward and keep the connection, so one is checked before
+//     it is handed out, and after a wake, and put back the same way (ensure);
 //   - runs commands on the machine (with flow's and Homebrew's folders on PATH, as flow's `remote` does);
 //   - forwards the machine's `flow home` from `flow machine home <host> --json` (its port and token);
 //   - learns the machine's time zone once per connection, so its times show in this Mac's (machinetime.ts).
@@ -12,7 +13,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync } from 'node:fs'
-import { createServer } from 'node:net'
+import { connect, createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { reachProblem } from '../shared/machines'
@@ -63,7 +64,8 @@ export interface HomeInfo {
 
 /** A machine's flow home, as this Mac reaches it: a local port forwarded to it, and its token. */
 export interface HomeEndpoint {
-  port: number
+  /** Where the forward is now: it follows one that had to move. */
+  readonly port: number
   token: string
   version?: string
 }
@@ -115,6 +117,8 @@ export interface SshOptions {
   homeInfo?: (host: string) => Promise<HomeInfo>
   /** The local flow CLI, for the default homeInfo. */
   flow?: string
+  /** Flow's own log, for a forward found lost: what happened, never the machine's name or ssh's words. */
+  log?: (line: string) => void
 }
 
 /** flow's `REMOTE_PATH`: a non-login SSH session leaves these out of PATH. */
@@ -138,6 +142,21 @@ export function freePort(): Promise<number> {
   })
 }
 
+/** Whether anything on this Mac listens on `port`. A refused connection says no; one that is taken and then closed says
+ * yes: ssh took it, and it is the service at the forward's other end that is down. */
+export function listening(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = connect({ host: '127.0.0.1', port })
+    const done = (yes: boolean) => {
+      s.destroy()
+      resolve(yes)
+    }
+    s.setTimeout(2000, () => done(false))
+    s.on('connect', () => done(true))
+    s.on('error', (e: NodeJS.ErrnoException) => done(e.code !== 'ECONNREFUSED'))
+  })
+}
+
 /** The control path with its tokens filled in as long as they can get: whether a socket fits. */
 export function controlPathFits(template: string, host: string): boolean {
   const longest = template.replace(/%C/g, 'x'.repeat(40)).replace(/%h/g, host).replace(/%[a-zA-Z%]/g, 'x'.repeat(32))
@@ -153,9 +172,14 @@ export function lastLine(text: string): string | null {
 interface Forward {
   remoteHost: string
   remotePort: number
+  /** Its port on this Mac; 0 until it is first in place. */
   local: number
-  /** In place on the current connection. */
+  /** Placed on the current connection. ssh can still lose it, so `ensure` checks before anyone is given it. */
   live: boolean
+  /** When it was placed (ms since epoch). */
+  since: number
+  /** Being checked or put in place; everyone who needs it meanwhile waits on this one. */
+  ensuring: Promise<void> | null
 }
 
 /** A forward's `-L` spec, bound to this Mac's loopback by name: without a bind address ssh follows GatewayPorts from
@@ -259,7 +283,7 @@ class Machine {
         if (await this.check(env)) {
           if (this.master !== p) return
           this.set({ state: 'up', error: null, attempt: 0, retryAt: null })
-          await this.restoreForwards(env)
+          await this.ensureAll()
           this.settle?.ok()
           this.settle = null
           return
@@ -285,7 +309,7 @@ class Machine {
     this.master = null
     this.ready = null
     this.zone = null
-    for (const f of this.forwards.values()) f.live = false
+    this.forwardsGone()
     if (this.closed) {
       this.set({ state: 'closed', retryAt: null })
       return
@@ -303,17 +327,24 @@ class Machine {
     }, wait)
   }
 
-  /** After a sleep: a connection that no longer answers is dropped and made again now, not after its keepalives. */
+  /** After a sleep: a connection that no longer answers is dropped and made again now, not after its keepalives. One
+   * that does answer may still have lost forwards: those are put back. */
   async wake() {
     if (this.closed) return
-    if (this.status.state === 'up' && (await this.check())) return
+    if (this.status.state === 'up' && (await this.check())) return this.ensureAll()
+    this.remake()
+  }
+
+  /** Drops the connection, if there is one, and makes it again now. */
+  private remake() {
+    if (this.closed) return
     const p = this.master
     if (p) {
       this.master = null
       this.ready = null
       this.zone = null
       p.kill('SIGTERM')
-      for (const f of this.forwards.values()) f.live = false
+      this.forwardsGone()
     }
     if (this.retry) this.mgr.timer.clear(this.retry)
     this.retry = null
@@ -322,54 +353,91 @@ class Machine {
     this.ready.catch(() => {})
   }
 
+  /** The connection went, and every forward with it; one being put in place was for that connection. */
+  private forwardsGone() {
+    for (const f of this.forwards.values()) {
+      f.live = false
+      f.ensuring = null
+    }
+  }
+
   private key(remoteHost: string, remotePort: number) {
     return `${remoteHost}:${remotePort}`
   }
 
-  private async place(f: Forward, env: NodeJS.ProcessEnv): Promise<boolean> {
-    const r = await runProcess(this.mgr.ssh, ['-O', 'forward', '-L', forwardSpec(f), ...this.base(), this.host], env, '', 10_000)
-    f.live = r.code === 0
-    if (!f.live) this.stderr = (this.stderr + '\n' + r.stderr).slice(-4000)
-    return f.live
+  /** Asks the connection to place or cancel a forward. */
+  private async ask(what: 'forward' | 'cancel', f: Pick<Forward, 'local' | 'remoteHost' | 'remotePort'>): Promise<RunResult> {
+    return runProcess(this.mgr.ssh, ['-O', what, '-L', forwardSpec(f), ...this.base(), this.host],
+      await this.mgr.environment(), '', what === 'forward' ? 10_000 : 5000)
   }
 
-  private async restoreForwards(env: NodeJS.ProcessEnv) {
-    for (const f of this.forwards.values()) {
-      if (f.live) continue
-      if (!(await this.place(f, env))) {
-        // Its local port was taken while the machine was away: another one, and say so.
-        const was = f.local
-        f.local = await freePort()
-        if (await this.place(f, env)) this.mgr.emit('forward', { host: this.host, remotePort: f.remotePort, local: f.local, was })
-      }
+  /** `f` in place and working on the connection that is up, or not `live` when ssh won't place it. The one way a
+   * forward is placed, checked and put back, whoever needs it (a caller, a reconnect, a wake); callers at once share
+   * one go. */
+  private ensure(f: Forward): Promise<void> {
+    if (f.ensuring) return f.ensuring
+    const p: Promise<void> = this.putInPlace(f).finally(() => {
+      if (f.ensuring === p) f.ensuring = null
+    })
+    f.ensuring = p
+    return p
+  }
+
+  private async ensureAll(): Promise<void> {
+    await Promise.all([...this.forwards.values()].map((f) => this.ensure(f).catch(() => {})))
+  }
+
+  private async putInPlace(f: Forward): Promise<void> {
+    // A connection that goes meanwhile takes this go with it: the next one starts its own (forwardsGone).
+    const on = this.master
+    const lost = f.live && !(await listening(f.local))
+    if (!on || this.master !== on || (f.live && !lost)) return
+    const was = f.local
+    const age = Math.round((Date.now() - f.since) / 1000)
+    let listed = false
+    if (lost) {
+      f.live = false
+      // Off ssh's list first: it says yes to a forward it still lists, without placing it again. One it doesn't list
+      // cancels as well, with exit 0 and "port not forwarded".
+      const r = await this.ask('cancel', f)
+      listed = r.code === 0 && !/not forwarded/.test(r.stderr)
     }
+    // On the same local port, which others hold; another one only when that one is taken.
+    for (let i = 0, local = was; i < 3 && !f.live; i++) {
+      if (i || !local) local = await freePort()
+      const r = await this.ask('forward', { ...f, local })
+      if (this.master !== on) return
+      if (r.code === 0) Object.assign(f, { local, live: true, since: Date.now() })
+      else this.stderr = (this.stderr + '\n' + r.stderr).slice(-4000)
+    }
+    if (lost) {
+      const now = !f.live ? 'ssh would not put it back' : f.local === was ? 'put back on the same port' : 'put back on another port'
+      this.mgr.log(`A forward was lost while its connection stayed up, ${age} s after it was placed (ssh ${listed ? 'still' : 'no longer'} listed it): ${now}.`)
+    }
+    if (f.live && was && f.local !== was) this.mgr.emit('forward', { host: this.host, remotePort: f.remotePort, local: f.local, was })
   }
 
-  /** A local port forwarded to remoteHost:remotePort as the machine sees it; the same one on every call. */
+  /** A local port forwarded to remoteHost:remotePort as the machine sees it, checked now; the same one on every call. */
   async forward(remotePort: number, remoteHost = '127.0.0.1'): Promise<number> {
     await this.connected()
     const key = this.key(remoteHost, remotePort)
     let f = this.forwards.get(key)
-    if (f?.live) return f.local
-    const env = await this.mgr.environment()
-    if (!f) {
-      f = { remoteHost, remotePort, local: await freePort(), live: false }
-      this.forwards.set(key, f)
-    }
-    for (let i = 0; i < 3 && !f.live; i++) {
-      if (await this.place(f, env)) break
-      f.local = await freePort()
-    }
+    if (!f) this.forwards.set(key, (f = { remoteHost, remotePort, local: 0, live: false, since: 0, ensuring: null }))
+    await this.ensure(f)
     if (!f.live) {
+      const why = lastLine(this.stderr) ?? 'ssh refused it.'
+      // Refused because nothing answers for the connection any more, though it looks up: made again now, for the next call.
+      if (this.status.state === 'up' && !(await this.check()) && this.status.state === 'up') this.remake()
       throw new MachineError(`Couldn't connect to it on ${this.host}. Try again in a moment.`,
-        `Couldn't forward port ${remotePort} from ${this.host}: ${lastLine(this.stderr) ?? 'ssh refused it.'}`)
+        `Couldn't forward port ${remotePort} from ${this.host}: ${why}`)
     }
     return f.local
   }
 
-  /** Where a forward is now (it can move after a reconnect), or null. */
+  /** Where a forward in place is now (it can move when it is put back), not checked; null when it isn't in place. */
   localPort(remotePort: number, remoteHost = '127.0.0.1'): number | null {
-    return this.forwards.get(this.key(remoteHost, remotePort))?.local ?? null
+    const f = this.forwards.get(this.key(remoteHost, remotePort))
+    return f?.live ? f.local : null
   }
 
   async unforward(remotePort: number, remoteHost = '127.0.0.1') {
@@ -377,10 +445,9 @@ class Machine {
     const f = this.forwards.get(key)
     if (!f) return
     this.forwards.delete(key)
-    if (f.live && this.status.state === 'up') {
-      await runProcess(this.mgr.ssh, ['-O', 'cancel', '-L', forwardSpec(f), ...this.base(), this.host],
-        await this.mgr.environment(), '', 5000)
-    }
+    // One being put in place is cancelled once it is there.
+    await f.ensuring?.catch(() => {})
+    if (f.live && this.status.state === 'up') await this.ask('cancel', f)
   }
 
   /** ssh's arguments for an interactive terminal on the machine (design.md, "Terminals"): a pseudo-terminal there
@@ -411,7 +478,7 @@ class Machine {
   }
 
   /** The machine's flow home through a forward. The machine's answer (port, token) is kept until `fresh` (it
-   * restarted, or its token changed); the forward is looked up each time, since it can move after a reconnect. */
+   * restarted, or its token changed); the forward is checked each time, and the port given follows it if it moves. */
   async flowHome(fresh = false): Promise<HomeEndpoint> {
     if (!this.home || fresh) {
       const p = this.mgr.homeInfo(this.host).then((info) => {
@@ -422,8 +489,10 @@ class Machine {
       p.catch(() => this.home === p && (this.home = null))
     }
     const info = await this.home
-    const port = await this.forward(Number(info.remote_port))
-    return { port, token: info.token, version: info.version ?? undefined }
+    const remote = Number(info.remote_port)
+    const port = await this.forward(remote)
+    const now = () => this.localPort(remote) ?? port
+    return { get port() { return now() }, token: info.token, version: info.version ?? undefined }
   }
 
   /** Closes for good; resolves once the connection's process has exited. */
@@ -451,7 +520,7 @@ class Machine {
 
 /**
  * Every machine's SSH connection. Events: `status` (MachineStatus) on every change, and `forward`
- * ({host, remotePort, local, was}) when a forward had to move to another local port after a reconnect.
+ * ({host, remotePort, local, was}) when a forward had to move to another local port as it was put back.
  */
 export class SshManager extends EventEmitter {
   readonly ssh: string
@@ -459,6 +528,7 @@ export class SshManager extends EventEmitter {
   readonly backoff: { first: number; max: number }
   readonly timer: RetryTimer
   readonly connectTimeout: number
+  readonly log: (line: string) => void
   private machines = new Map<string, Machine>()
   /** Hosts whose closed connection is still exiting. */
   private closing = new Map<string, Promise<void>>()
@@ -473,6 +543,7 @@ export class SshManager extends EventEmitter {
     this.backoff = opts.backoff ?? { first: 1000, max: 30_000 }
     this.timer = opts.timer ?? realTimer
     this.connectTimeout = opts.connectTimeout ?? 15_000
+    this.log = opts.log ?? (() => {})
     this.envFn = opts.env ?? (() => process.env)
     this.homeFn = opts.homeInfo
     this.flowCli = opts.flow ?? 'flow'
@@ -558,7 +629,7 @@ export class SshManager extends EventEmitter {
     return this.get(host).timeZone()
   }
 
-  /** After the Mac wakes (or the network changes): every connection checked now, the dead ones made again. */
+  /** After the Mac wakes (or the network changes): every connection and its forwards checked now, the dead made again. */
   async wake(): Promise<void> {
     await Promise.all([...this.machines.values()].map((m) => m.wake()))
   }

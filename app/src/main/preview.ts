@@ -398,7 +398,13 @@ export class Previews {
     } else {
       const at = await this.liveEndpoint(task)
       if ('message' in at) return { state: 'none', takenOver: false, message: at.message }
-      browser = new LiveBrowser(at.endpoint, onFrame, onStatus, page ? { pin: page } : {})
+      // Another machine's is reached through a forward, which can be lost and put back while it shows.
+      const again = async () => {
+        const now = await this.liveEndpoint(task)
+        if ('message' in now) throw new Error(now.message)
+        return now.endpoint
+      }
+      browser = new LiveBrowser(at.endpoint, onFrame, onStatus, { ...(page ? { pin: page } : {}), ...(task && parseKey(task).machine ? { again } : {}) })
     }
     this.live = { browser, owner }
     owner.once('destroyed', () => this.live?.owner === owner && void this.stopLive())

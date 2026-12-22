@@ -46,3 +46,9 @@ export function httpFetch(url: string, init: HttpInit = {}): Promise<Response> {
 export function drop(r: Response | null | undefined): void {
   if (r?.body && !r.bodyUsed) void r.body.cancel().catch(() => {})
 }
+
+/** Whether a call failed because nothing listens at its address: through a forward to another machine, that the
+ * forward is gone (ssh.ts). A service that is down at the forward's far end breaks the call off instead. */
+export function refused(e: unknown): boolean {
+  return (e as NodeJS.ErrnoException | null)?.code === 'ECONNREFUSED'
+}

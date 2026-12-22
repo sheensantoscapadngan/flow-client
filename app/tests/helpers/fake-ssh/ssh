@@ -16,6 +16,8 @@ $FAKE_SSH_DIR (when set) holds:
   down-<host>     the host is unreachable: connecting fails, and a running master drops (exit 255)
   calls.log       one line per call (its argv)
   master-<host>   the pid of the host's master while it runs
+  deaf-<host>     written by a test: the master stops listening on every forward it has, still lists them (so placing
+                  one again says yes and does nothing, as OpenSSH's), keeps its connection, and removes the file
   env-<host>      KEY=VALUE lines: the machine's own environment (its HOME, a PATH of stand-ins), which a command
                   there runs in instead of this one's, from its HOME, as sshd would
   password-<host> the machine takes this password, or a key (-i K) whose K.pub is in its HOME's
@@ -209,6 +211,10 @@ class Forward:
     def close(self):
         self.closed = True
         try:
+            self.sock.shutdown(socket.SHUT_RDWR)  # Linux: an accept() under way keeps the port open otherwise
+        except OSError:
+            pass
+        try:
             self.sock.close()
         except OSError:
             pass
@@ -252,6 +258,11 @@ def master(host, path, forwards):
                 sys.stderr.write("Connection to %s closed by remote host.\n" % host)
                 stop.update(now=True, code=255)
                 break
+            deaf = os.path.join(STATE, "deaf-" + host) if STATE else ""
+            if deaf and os.path.exists(deaf):
+                for f in active.values():
+                    f.close()
+                os.unlink(deaf)
             try:
                 c, _ = srv.accept()
             except socket.timeout:
@@ -280,7 +291,7 @@ def master(host, path, forwards):
                 f = active.pop(arg, None)
                 if f:
                     f.close()
-                answer = "ok" if f else "err no such forward"
+                answer = "ok" if f else "ok port not forwarded"
             else:
                 answer = "err unknown"
             try:
@@ -319,7 +330,11 @@ def main():
         answer = ask(path, verb + (" " + forwards[0] if verb in ("forward", "cancel") and forwards else ""))
         if answer is None:
             fail("Control socket connect(%s): No such file or directory" % path)
-        if answer != "ok":
+        if answer == "ok port not forwarded":
+            # OpenSSH says so and still exits 0.
+            sys.stderr.write("mux_client_forward: forwarding request failed: port not forwarded\r\n"
+                             "muxclient: master cancel forward request failed\r\n")
+        elif answer != "ok":
             fail(answer[4:] if answer.startswith("err ") else answer)
         if verb == "check":
             sys.stderr.write("Master running (pid=%s)\r\n" % os.getpid())
