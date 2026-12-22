@@ -265,8 +265,9 @@ detail: {kind, title, before, after, why, refs: ["path:line"], decisions: [decis
 3. **Seen working**: one cell per `change` scenario from its passing cases. Two scenarios that each show exactly one
    and the same item are one cell. A change with no `change` scenarios takes its `existing` ones that went through a
    changed part.
-4. **In action**: the `main` scenario's row, else the first `change` scenario with a video, else the first with a
-   frame. Its frames are that scenario's key frames in step order.
+4. **In action**: one scenario, the `main` one, else the first `change` scenario with a video, else the first with a
+   frame, and the row it shows in. Its frames are that scenario's key frames in step order and its `video` that
+   scenario's own recording, never another test's in the same row (0.5.9; `tests/page_test.py` `action_one_test`).
 5. **Unchanged**: every `existing` observation that is not in a cell. A broken one is also a Doesn't work row.
 6. **Never seen running**: as listed above.
 7. **Counts** are the lengths of 2, 3 and 6 and the count of 5.

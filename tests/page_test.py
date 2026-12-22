@@ -274,6 +274,24 @@ def shifts(page):
     return (page.get("change") or {}).get("shifts") or []
 
 
+def action_one_test():
+    print("== the change in action is one test's: its own frames with its own recording, never another test's video")
+    d, status = task("action-one")
+    # No main scenario, and the only recording is T6's, which shares the failing row with T4 (listed first there).
+    (d / "test-videos" / "T1.webm").unlink()
+    (d / "test-videos" / "T6.webm").write_bytes(b"mp4")
+    (d / "test-report.md").write_text((d / "test-report.md").read_text().replace('"main": true,', ""))
+    for sc in status["test"]["scenarios"]:
+        sc["video"] = "test-videos/T6.webm" if sc["id"] == "T6" else None
+    page = build(d, status)[1]
+    a = page["action"] or {}
+    check(a.get("from") == "first" and a.get("video") == "test-videos/T6.webm" and a.get("frames")
+          and {f["obs"].split("/")[0] for f in a["frames"]} == {"T6"}
+          and a.get("row") == "problem:BUG-1@a1b2c3" and page["observations"]["T4/c2"]["frames"],
+          "the first test with a recording is the strip's: its frames and its video, though T4 leads its row with "
+          "frames of its own (%r)" % {k: (v if k != "frames" else [f["obs"] for f in v]) for k, v in a.items()})
+
+
 def change_test():
     print("== the change: the core shifts once, at the top; the rows stay evidence, each marked with what it shows")
     d, status = task("change")
@@ -696,6 +714,7 @@ def app_page_test():
 def main():
     try:
         guards_test()
+        action_one_test()
         change_test()
         change_seen_test()
         before_pair_test()
