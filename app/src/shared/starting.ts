@@ -15,7 +15,8 @@ export const STILL_MS = 15_000
 export const GAVE_UP_MS = 60_000
 
 /** Each action that starts a run on the card: what it says while starting, and what it is, for "… didn't start".
- * Drafting the comments is not one: Flow starts it by itself, and the Comments tab says it is drafting. */
+ * Drafting the comments is not one: Flow starts it by itself, and the card says it is drafting from the moment it is
+ * asked for (shared/review.ts drafting). */
 const WORDS: Record<string, [doing: string, what: string]> = {
   run: ['Starting the build', 'The build'],
   approve: ['Starting the plan review', 'The plan review'],

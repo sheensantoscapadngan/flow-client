@@ -423,6 +423,18 @@ stay as they are, with the person's edits, and a redrafted one keeps its place. 
 changing still redrafts all. The top bar's Draft again is for a draft that did not finish (the Comments tab says so,
 with Draft again beside it), and posting waits for it.
 
+**Drafting reads as drafting from the decision that starts it (0.5.9).** The card asks for the drafting before it paints
+the first frame that shows the drafts due, and from that frame the Next panel says "Drafting your comments." and the
+Comments tab "Drafting 3 comments…": the request is drafting while it is on its way (its own entry), while the card's
+owner starts the command (the place it keeps, a few seconds under load), while it waits behind another `flow comments`
+(saved, its line in the list under the panel), and once the command holds the card, until the drafts are in
+(shared/review.ts `drafting`, the one reading for the panel, the tab and Draft again). "Flow didn't finish drafting
+your comments." and Draft again come only once nothing drafts and drafts are still due: the last drafting stopped or
+failed, or its request did (its own line says why, with Try again). What is due is what the next drafting would
+write: a raised point already on the PR (a comment by hand or by another reviewer, kept as `already_posted` in the
+drafts file) is not left due, so a drafting that found nothing new leaves nothing to draft; it is due again only if
+its decision changes.
+
 **Drafts carry what the person settled in conversation (2026-12-17).** A person often talks a finding through before
 or after deciding on it: in its own thread (the finding's Ask, `thread:<key>`) or in the card's chat. Drafting reads
 those turns, for the findings it drafts only (lib/flowdraft.py `comment_conversations`, handed to the triage-findings

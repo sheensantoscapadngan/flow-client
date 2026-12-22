@@ -1,6 +1,6 @@
 // A review card, the same anatomy as a build card (design.md section 24): the PR's title as the heading, a head row
 // (PR, repo, author), the labelled stepper and the Next panel, then the tabs that have something in them.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { codeNotRun, runs, summarize } from '../../../shared/logic'
 import { replying } from '../../../shared/running'
 import { REVIEW_AGAIN, commentsFree, defaultReviewTab, drafting, draftsDueKey, prRef, reviewSecondary, reviewTabNow, reviewView, togetherReady, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
@@ -210,11 +210,13 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
   // Every finding decided: Flow drafts the comments by itself, and later only the drafts a changed decision (or a new turn
   // in their finding's thread) touched. Once
   // per set of drafts due, so one that fails waits for Draft again instead of starting over and over. Drafting is text
-  // only: it starts at once, also while a test pass runs (commentsFree).
+  // only: it starts at once, also while a test pass runs (commentsFree). Asked for before the frame that shows the
+  // drafts due is painted (a layout effect), so its request shows from that first frame: the card says it is drafting
+  // from the saved decision on, never that drafting didn't finish while it starts (shared/review.ts drafting).
   const drafts = v && (v.stage === 'comments' || (v.stage === 'round' && !v.followup.author_pushed))
   const due = s && v && drafts && commentsFree(s) && !cardEnded(s) ? draftsDueKey(v) : ''
   const drafted = useRef(new Set<string>())
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!due || drafted.current.has(due)) return
     drafted.current.add(due)
     act('draft')
@@ -606,7 +608,7 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
       )}
       {current === 'built' && <RunGate s={s} kind="review" tab="built"><HowBuilt task={name} kind="review" s={s} session="discuss" record={record} /></RunGate>}
       {current === 'comments' && (
-        <CommentsPanel s={s} v={v} toast={toast} acting={start?.action === 'draft'} posting={posting} onDraft={() => act('draft')}
+        <CommentsPanel s={s} v={v} toast={toast} posting={posting} onDraft={() => act('draft')}
           onViewChanges={() => setChanges('since')} newFindings={leftHere} onFindings={goFindings}
           held={held && findings ? { comments: held, left: findings.left } : null} />
       )}

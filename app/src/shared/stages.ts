@@ -861,7 +861,10 @@ function reviewStepView(s: TaskStatus, v: ReviewView, ctx: {
   const working = toWorking(s.working)
   const base = { notes: [] as NextNote[], primary: null as ReviewAct | null, secondary: null as ReviewAct | null, working: null as Working | null }
   if (ended) return { ...base, state: 'ready', says: ended }
-  const state = nextState(s)
+  // Drafting the comments is running from the moment it is asked for (shared/review.ts drafting), as Flow asks for it
+  // the moment the drafts are due: before its command holds the card, it is starting, never "didn't finish".
+  const draftingNow = drafting(s, v)
+  const state = draftingNow ? 'running' : nextState(s)
   const plain = ctx.plainError ?? ((t: string) => t)
   const p = reviewPrimary(s, v)
   const primary: ReviewAct | null = p.kind === 'wait' ? null : p
@@ -869,8 +872,8 @@ function reviewStepView(s: TaskStatus, v: ReviewView, ctx: {
 
   if (state === 'running') {
     // Drafting the comments beside a test pass: the test pass is what runs, with the drafting said beside it.
-    const what = (runs(s).find((r) => r.command !== 'comments') ?? runs(s)[0])?.command ?? working?.command ?? 'review'
-    const besides = what !== 'comments' && drafting(s, v) ? ', and drafting your comments' : ''
+    const what = (runs(s).find((r) => r.command !== 'comments') ?? runs(s)[0])?.command ?? (draftingNow ? 'comments' : working?.command ?? 'review')
+    const besides = what !== 'comments' && draftingNow ? ', and drafting your comments' : ''
     // A test pass after the author's new commits (a follow-up's, or a review run again) says how much it reruns and how
     // far it is: "Retesting 10 of 59 scenarios the new commits could affect, 4 done".
     const retest = working?.phase === 'test' && working.state !== 'done' && what !== 'comments' ? retestWords(working.detail, 'the new commits') : null
