@@ -830,7 +830,7 @@ const Turn = memo(function Turn({ t, index, task, links, onLink, last, onView, f
           {suggested.length > 0 && host && <SuggestedChoices items={suggested} host={host} />}
           <FileChips files={made} />
           {t.state === 'stopped' && !showWork && <p className="m-0 text-[12px] text-muted" data-testid="turn-stopped">Stopped</p>}
-          {failed && <TurnError error={t.error} log={t.log} task={task} signin={t.signin} onRetry={failure === 'latest' && t.user && onRetry ? () => onRetry(t) : undefined} />}
+          {failed && <TurnError error={t.error} refused={t.refused} log={t.log} task={task} signin={t.signin} onRetry={failure === 'latest' && t.user && onRetry ? () => onRetry(t) : undefined} />}
           {t.notes.length > 0 && <Notes notes={t.notes} onLink={onLink} task={task} />}
           {!running && answer.length > 0 && <AnswerActions t={t} links={links} />}
         </Message>
@@ -842,9 +842,10 @@ const Turn = memo(function Turn({ t, index, task, links, onLink, last, onView, f
 /**
  * A failed turn: "Flow couldn’t answer.", Try again (the same message, sent again), and Details, which says why in
  * plain words and opens the turn's log when flow kept one, read from the card's machine (its logs folder), with Copy.
- * flow's exit code and the log's path are never in the message.
+ * A refusal the app has words for (`refused`: what it is about went from the card's list) says why and what to do
+ * under the line itself. flow's exit code, its own words and the log's path are never in the message.
  */
-function TurnError({ error, log, task, signin, onRetry }: { error?: string; log?: string; task: string; signin?: SignInTool; onRetry?: () => void }) {
+function TurnError({ error, refused, log, task, signin, onRetry }: { error?: string; refused?: boolean; log?: string; task: string; signin?: SignInTool; onRetry?: () => void }) {
   const [open, setOpen] = useState(false)
   if (signin) return <SignedOut tool={signin} task={task} onRetry={onRetry} />
   return (
@@ -854,13 +855,14 @@ function TurnError({ error, log, task, signin, onRetry }: { error?: string; log?
         {onRetry && (
           <Button variant="outline" size="sm" className="-my-1" onClick={onRetry} data-testid="turn-retry"><RotateCcw />Try again</Button>
         )}
-        {(error || log) && (
+        {((error && !refused) || log) && (
           <Button variant="ghost" size="sm" className="-my-1 text-muted" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="turn-log">
             {open ? 'Hide details' : 'Details'}
           </Button>
         )}
       </div>
-      {open && <LogView task={task} log={log} reason={error} testid="turn-log-view" reasonTestid="turn-error-reason" />}
+      {refused && error && <p className="m-0 text-[13px] text-muted" data-testid="turn-error-why">{error}</p>}
+      {open && <LogView task={task} log={log} reason={refused ? null : error} testid="turn-log-view" reasonTestid="turn-error-reason" />}
     </div>
   )
 }

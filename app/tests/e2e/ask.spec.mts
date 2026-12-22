@@ -363,3 +363,32 @@ test('a failed turn says Flow couldn’t answer, with Try again and Details, in 
     })
   }
 })
+
+test('a turn Flow refused says why and what to do under the failure, in the app’s words, never flow’s', async () => {
+  // What the thread was about went from the card's list: flow's own words name the key and a command; the person reads
+  // the app's words for its reason code.
+  await openCard('Export members as CSV')
+  await app.evaluate(() => {
+    const f = (globalThis as unknown as { __flowFixtures: Record<string, unknown> }).__flowFixtures
+    f.turn = async (_n: unknown, _s: unknown, message: unknown, _a: unknown, onLine: (l: Record<string, unknown>) => void) => {
+      onLine({ type: 'flow', event: 'turn_start', text: message })
+      onLine({ type: 'flow', event: 'exit', code: 1, reason: { code: 'failed.gone', fields: {} },
+        error: 'flow: no finding with key risk:4 on this review (`flow status --json` lists them under findings)\nflow-reason: {"code": "failed.gone", "fields": {}}',
+        log: '/Users/someone/.config/flow/tasks/members-csv/logs/app-thread-turn-20261222-090000.log' })
+    }
+  })
+  try {
+    await page.getByTestId('tab-decisions').click()
+    await page.locator('[data-testid=decision]').first().getByTestId('ask-row').click()
+    await thread().locator('textarea').fill('Is this real?')
+    await thread().locator('textarea').press('Enter')
+    await expect(thread().getByTestId('turn-error').last()).toHaveText('Flow couldn’t answer.')
+    await expect(thread().getByTestId('turn-error-why')).toHaveText('It isn’t on this card any more: the list changed since. Try again from the list as it is now.')
+    for (const raw of ['risk:4', 'flow status', '--json', 'flow-reason']) await expect(thread()).not.toContainText(raw)
+    await thread().getByTestId('inline-close').click()
+  } finally {
+    await app.evaluate(() => {
+      delete (globalThis as unknown as { __flowFixtures: Record<string, unknown> }).__flowFixtures.turn
+    })
+  }
+})

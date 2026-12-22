@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourModel, changeChoices, choiceAnswers, choiceAsk, choiceChecking, choiceLikeness, engineChoices, matchChoices, orphanLine, parseRisks, toWalkthrough, withMeaning, type ChangeChoice } from '../../src/shared/behaviour'
+import { behaviourModel, changeChoices, choiceAnswers, choiceAsk, choiceChecking, choiceLikeness, engineChoices, matchChoices, orphanLine, parseRisks, riskChoiceId, toWalkthrough, withMeaning, type ChangeChoice, type WalkItem } from '../../src/shared/behaviour'
 import { decisionRequest, toDecision } from '../../src/shared/record'
 
 const members = toWalkthrough(JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'behaviour', 'members-csv', 'walkthrough.json'), 'utf8')))!
@@ -36,6 +36,29 @@ describe('a risk’s key', () => {
     expect(parseRisks(md, { decide: [{ id: 'risk one', risk: 'Slow imports on large shops' }] }).decide!.map((r) => r.id)).toEqual([null, null])
     // A walkthrough from before keys: none, and the cards keep their place ids.
     expect(parseRisks(md).decide!.map((r) => r.id)).toEqual([null, null])
+  })
+
+  it('takes each risk’s key from flow’s listing, so its card, its thread and the engine’s placing all name it alike', () => {
+    // An edit changed the table and not the block: flow lists the risk the block has no words for by its place.
+    const md = TABLE([['Slow imports on large shops', 'Needs attention'], ['Refunds over the limit email the wrong team', 'Needs attention'], ['[Full access](https://example.com/scopes) reaches beyond the shop', 'Low']])
+    const data = { part: 'risk', decide: [{ id: 'RK1', risk: 'Slow imports on large shops' }, { id: 'RK2', risk: 'Full access reaches beyond the shop' }] }
+    const item = (key: string, title: string): WalkItem => ({ key, kind: 'item', part: 'risk', id: key.slice(5), title, quote: title })
+    const listed = [item('risk:RK1', 'Slow imports on large shops'), item('risk:2', 'Refunds over the limit email the wrong team'),
+      item('risk:RK2', '[Full access](https://example.com/scopes) reaches beyond the shop'), { ...item('raise:1', 'Breaks existing clients'), kind: 'raise' as const, part: 'raise' }]
+    const risks = parseRisks(md, data, listed).decide!
+    expect(risks.map((r) => r.key)).toEqual(['risk:RK1', 'risk:2', 'risk:RK2'])
+    expect(risks.map((r, i) => riskChoiceId(r, i))).toEqual(['risk:RK1', 'risk:2', 'risk:RK2'])
+    // Listed in other words than the table's (flow's own reading of the cells), as many as it shows: by place.
+    const reworded = parseRisks(md, data, listed.slice(0, 3).map((x, i) => ({ ...x, title: `Risk ${i}`, quote: `Risk ${i}` }))).decide!
+    expect(reworded.map((r) => r.key)).toEqual(['risk:RK1', 'risk:2', 'risk:RK2'])
+    // A Flow that lists no risks: the block's key, else the place, as before.
+    expect(parseRisks(md, data).decide!.map((r, i) => [r.key, riskChoiceId(r, i)])).toEqual([[null, 'risk:RK1'], [null, 'risk:2'], [null, 'risk:RK2']])
+    // The record places each card under the same key, so the engine's placing is used for every one of them.
+    const m = behaviourModel({ ...members, items: listed, sections: members.sections.map((s) => (s.id === 'risk' ? { ...s, md, json: data } : s)) })
+    const cards = changeChoices(m, 'review')
+    expect(cards.filter((c) => c.kind === 'risk').map((c) => c.id)).toEqual(['risk:RK1', 'risk:2', 'risk:RK2'])
+    const given = { cards: Object.fromEntries(cards.map((c) => [c.id, c.id === 'risk:2' ? { under: { finding: 'SEC-1@abc123' } } : {}])), orphans: [] }
+    expect(engineChoices(given, cards)?.under?.get('risk:2')).toEqual({ finding: 'SEC-1@abc123' })
   })
 
   it('makes a keyed risk’s card id and the subject its answer is recorded under', () => {

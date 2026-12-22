@@ -803,6 +803,10 @@ export interface RiskRow {
   /** Its key in the part's JSON block (`RK2`): the same risk keeps it when a later pass rewords or moves it, and the
    * person's answer is recorded under it. Null for a walkthrough written before risks had keys. */
   id: string | null
+  /** What flow names it by (walkthrough.json `items`, lib/flowitems.py risk_items): `risk:RK2`, or `risk:3` by its place
+   * for one the block gives no key. Its card, its thread and its read-ahead go by it, so flow finds it again. Null when
+   * flow lists no risks (an older Flow). */
+  key: ItemKey | null
   risk: string
   level: string
   what: string
@@ -827,6 +831,21 @@ export interface Risks {
 /** A line of a walkthrough block that gives a choice its context, in plain text: null when it is not there. */
 const contextLine = (v: unknown): string | null => (typeof v === 'string' && plain(v) ? plain(v) : null)
 
+/** Flow's key for each risk shown (`risks`, its table's Risk cells), from the risks walkthrough.json `items` lists
+ * (lib/flowitems.py risk_items, the same rows in the same order): the listed one in the same words, else the one in
+ * its place when flow lists as many. Null for each when flow lists none: the app never numbers a risk itself. */
+function listedKeys(risks: string[], listed: WalkItem[] | null): (ItemKey | null)[] {
+  const named = (listed ?? []).filter((i) => i.part === 'risk' && /^risk:/.test(i.key)).map((i) => ({ key: i.key, words: sameWords(plain(i.quote ?? i.title)) }))
+  const taken = new Set<string>()
+  const out = risks.map((risk) => {
+    const n = named.find((x) => !taken.has(x.key) && x.words === sameWords(plain(risk)))
+    if (n) taken.add(n.key)
+    return n?.key ?? null
+  })
+  if (named.length === risks.length) out.forEach((k, i) => !k && !taken.has(named[i].key) && (taken.add(named[i].key), (out[i] = named[i].key)))
+  return out
+}
+
 /** The Risks part's JSON block (`{"part": "risk", "decide": [{id, risk, since, when, if_fix, if_accept}]}`): each
  * risk's key, by its words, and what the row says beyond the table. */
 function riskKeys(data: unknown): { id: string; words: string; since: string | null; when: string | null; ifFix: string | null; ifAccept: string | null }[] {
@@ -837,7 +856,7 @@ function riskKeys(data: unknown): { id: string; words: string; since: string | n
     .filter((x) => /^[A-Z]{1,3}\d+$/.test(x.id) && !seen.has(x.id) && Boolean(seen.add(x.id)))
 }
 
-export function parseRisks(md: string, data: unknown = null): Risks {
+export function parseRisks(md: string, data: unknown = null, listed: WalkItem[] | null = null): Risks {
   const { intro, subs } = splitHeadings(md)
   const dec = findSub(subs, /^needs a decision/i)
   const t = dec ? firstTable(dec.md, parseMd(dec.md).children) : null
@@ -851,11 +870,12 @@ export function parseRisks(md: string, data: unknown = null): Risks {
     return k
   })
   if (keys.length === risks.length) keyed.forEach((k, i) => !k && !taken.has(keys[i].id) && (taken.add(keys[i].id), (keyed[i] = keys[i])))
+  const named = listedKeys(risks, listed)
   const decide = t
     ? t.rows.map((r, i) => {
         const level = r[col(t.head, /level|answer/i, 1)] ?? ''
         const k = keyed[i]
-        return { id: k?.id ?? null, risk: risks[i], level, what: r[col(t.head, /what happens|if it goes wrong|why/i, 2)] ?? '', tone: (/attention|high|medium/i.test(level) ? 'needs' : 'neutral') as RiskRow['tone'], since: k?.since ?? null,
+        return { id: k?.id ?? null, key: named[i], risk: risks[i], level, what: r[col(t.head, /what happens|if it goes wrong|why/i, 2)] ?? '', tone: (/attention|high|medium/i.test(level) ? 'needs' : 'neutral') as RiskRow['tone'], since: k?.since ?? null,
           when: k?.when ?? null, ifFix: k?.ifFix ?? null, ifAccept: k?.ifAccept ?? null }
       })
     : null
@@ -930,14 +950,15 @@ export interface ChangeChoice {
   since?: string | null
 }
 
-/** The risks to decide, then the points worth raising, each as a choice: on a review, raising one is a comment. */
-/** The choice a risk to decide is asked as: its key, else its place on the page. */
-export const riskChoiceId = (r: Pick<RiskRow, 'id'>, i: number): string => (r.id ? `risk:${r.id}` : `risk:${i + 1}`)
+/** The choice a risk to decide is asked as: flow's key for it (RiskRow.key). From an older Flow that lists no risks,
+ * its block's key, else its place on the page. */
+export const riskChoiceId = (r: Pick<RiskRow, 'id' | 'key'>, i: number): string => r.key ?? (r.id ? `risk:${r.id}` : `risk:${i + 1}`)
 
 /** Each answer with what it means, where the walkthrough says. */
 const outcomesOf = (options: [string, string], then: [string | null | undefined, string | null | undefined]): DecisionOutcome[] =>
   options.flatMap((option, i) => (then[i] ? [{ option, then: then[i]! }] : []))
 
+/** The risks to decide, then the points worth raising, each as a choice: on a review, raising one is a comment. */
 export function changeChoices(m: Pick<BehaviourModel, 'risks' | 'raise'>, kind: 'build' | 'review'): ChangeChoice[] {
   const risks = (m.risks?.decide ?? []).map((r, i): ChangeChoice => {
     const options: [string, string] = kind === 'review' ? ['Comment on it', 'Drop it'] : ['Fix it first', 'Accept it']
@@ -1691,7 +1712,8 @@ export interface WalkItem {
   part: string
   id: string
   title: string
-  /** Worth raising's point, or the Disputed note, as written; null for an item of a JSON block. */
+  /** Worth raising's point, the Disputed note, or a risk to decide's Risk cell, as written; null for any other item of
+   * a JSON block. */
   quote: string | null
   /** The passage a Disputed note disputes. */
   claim?: string | null
@@ -1778,7 +1800,7 @@ function buildModel(w: Walkthrough): BehaviourModel {
   const surface = surfaceOf(part('surface'))
   const underneath = underneathOf(part('underneath'), surface)
   const riskMd = part('risk')?.md ?? ''
-  const risks = riskMd.trim() ? parseRisks(riskMd, part('risk')?.json) : null
+  const risks = riskMd.trim() ? parseRisks(riskMd, part('risk')?.json, w.items) : null
   // Each point by flow's key for it (walkthrough.json `items`), so its answer, thread and comment draft stay on it when
   // a later pass rewords or reorders the points.
   const raiseKeys = itemKeys(w)
