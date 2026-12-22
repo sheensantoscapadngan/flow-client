@@ -16,9 +16,12 @@ export function faviconUrl(webContentsId: number, url: string): string {
   return `flow-file://favicon/${webContentsId}?${new URLSearchParams({ u: url })}`
 }
 
-/** A task file (screenshot, video, report) through the main process, which adds the token when there is one. */
-export function fileUrl(task: string, path: string): string {
-  return `flow-file://task/${encodeURIComponent(task)}/${path.split('/').map(encodeURIComponent).join('/')}`
+/** A task file (screenshot, video, report) through the main process, which adds the token when there is one. `seen`:
+ * when the result that shows it was seen (shared/page.ts PageFrame `seen`), so a rerun that writes the same file again
+ * is a new address; the main process reads only the path. */
+export function fileUrl(task: string, path: string, seen?: string | null): string {
+  const url = `flow-file://task/${encodeURIComponent(task)}/${path.split('/').map(encodeURIComponent).join('/')}`
+  return seen ? `${url}?seen=${encodeURIComponent(seen)}` : url
 }
 
 /** Calls `load` now and again `ms` after each answer while mounted (shared/poll.ts: never two at once, slower while

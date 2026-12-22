@@ -292,6 +292,25 @@ def action_one_test():
           "frames of its own (%r)" % {k: (v if k != "frames" else [f["obs"] for f in v]) for k, v in a.items()})
 
 
+def stamp_test():
+    print("== each check carries when its own result was seen, which finish's verify pass moves too")
+    d, status = task("stamp")
+
+    def ats(page, sid):
+        return {o["id"]: o["at"] for o in page["observations"].values() if o.get("scenario") == sid}
+    was = build(d, status)[1]
+    # Finish's verify pass reran T1 and wrote its screenshots again (bin/flow results_landed): its result's own time
+    # moves; the test step's end does not.
+    for sc in status["test"]["scenarios"]:
+        if sc["id"] == "T1":
+            sc["ran_at"] = "2026-12-10T12:30:00"
+    now = build(d, status)[1]
+    check(ats(now, "T1") and set(ats(now, "T1").values()) == {"2026-12-10T12:30:00"}
+          and ats(now, "T2") == ats(was, "T2") and set(ats(was, "T1").values()) == {"2026-12-10T11:00:00"},
+          "a rerun outside the test step gives its checks a new time, which the app puts in their media's addresses; "
+          "the others keep theirs (%r)" % ats(now, "T1"))
+
+
 def change_test():
     print("== the change: the core shifts once, at the top; the rows stay evidence, each marked with what it shows")
     d, status = task("change")
@@ -715,6 +734,7 @@ def main():
     try:
         guards_test()
         action_one_test()
+        stamp_test()
         change_test()
         change_seen_test()
         before_pair_test()

@@ -19,7 +19,7 @@ import { useTermLinks } from '../../TermLinks'
 // same frame shown again, tries again.
 const loaded = new Map<string, Promise<Cast | null>>()
 function loadCast(task: string, file: PageCastFile): Promise<Cast | null> {
-  const url = fileUrl(task, file.src)
+  const url = fileUrl(task, file.src, file.seen)
   const key = `${url}#${file.seen ?? ''}#${file.duration}#${file.exit}`
   const had = loaded.get(key)
   if (had) return had

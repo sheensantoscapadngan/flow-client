@@ -67,7 +67,7 @@ function OneFrame({ task, f, size, className, testid = 'frame', onOpen }: {
     )
   }
   const img = (
-    <img src={fileUrl(task, f.src ?? '')} alt={f.caption} loading="lazy" decoding="async" data-testid={testid} data-kind={f.kind}
+    <img src={fileUrl(task, f.src ?? '', f.seen)} alt={f.caption} loading="lazy" decoding="async" data-testid={testid} data-kind={f.kind}
       className={cn('block bg-surface-2', size === 'cell' ? 'size-full object-cover object-top' : 'h-auto w-full rounded-md border border-border', className)} />
   )
   if (!onOpen || !isPicture(f)) return img

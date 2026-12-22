@@ -152,7 +152,9 @@ observation: {id: "T3/c2" | "obs:4" | "T1/slow1" | "T1/wait-FW2" | "copy:FC6",
            stale: bool,                      // Before pass's check it names, or null for the command recorded on the
            steps: "same" | "changed" | null} // base branch; out of date; whether the test took the before's steps
           | null,
-  at, fresh, older?, kept?, accepted?}
+  at,                                        // when its result was seen: when the pass that gave it landed it (a
+                                             // test pass, finish's verify pass, a step finished with the person)
+  fresh, older?, kept?, accepted?}
 
 frame: {kind: "shot" | "exchange" | "cast" | "poster", src?: task-relative path,
         exchange?: {kind, request, status?, response, http?},             // written down, or made by `flow http`
@@ -170,6 +172,9 @@ twin: {kind: "shot" | "exchange" | "cast", src, caption,                   // a 
 - A case's frame is its own screenshot (`shot`), exchange (`exchange`) or recording (`cast`). A scenario that names
   none gives each case its screenshots in order (the last one repeats), then its exchanges, then its video's poster
   (`<id>.jpg`).
+- A rerun writes its files under the same names, so the app's address of every file a check shows (its frames, their
+  Befores, its video and poster) carries the check's `at` (app `shared/page.ts` stamps each, `api.ts` `fileUrl` puts it
+  in the address): a check with a new result is read again, never shown from what the window kept of the old one.
 - A `cast` is a command-line test recorded with `flow rec` (lib/flowcast.py): `src` its asciicast v2 file
   (test-casts/T3-export.cast), `exit` the command's exit code, `duration` how long it ran in seconds, `cut` why the
   recording stops early (`size`, `time`, `stopped`, else null), `command` the command line, and `base` the same

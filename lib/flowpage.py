@@ -418,13 +418,14 @@ class Builder:
             oid = "copy:%s" % c["id"]
             caption = '%s now reads "%s" (was "%s")' % (said(c.get("where")) or "It", clean(c["text"]),
                                                         clean(c["before"]))
-            first = next((f for o in self.obs.values() if o["scenario"] == sid for f in o["frames"]
-                          if f["kind"] == "shot"), None)
+            # The scenario's first screenshot, seen when its check was (`at`: the app's address of it carries that).
+            first, at = next(((f, o["at"]) for o in self.obs.values() if o["scenario"] == sid for f in o["frames"]
+                              if f["kind"] == "shot"), (None, None))
             self.obs[oid] = {"id": oid, "scenario": sid, "case": None, "source": "test", "kind": "change",
                              "result": "works", "what": caption, "caption": caption, "expected": None,
                              "frames": [dict(first, caption=caption, obs=oid)] if first else [], "video": None,
                              "before": None, "step": None, "input": None, "items": [str(c["id"])], "parts": [],
-                             "parts_how": None, "finding": None, "related": True, "words": True, "at": None,
+                             "parts_how": None, "finding": None, "related": True, "words": True, "at": at,
                              "fresh": True}
 
     def observed_by_you(self):

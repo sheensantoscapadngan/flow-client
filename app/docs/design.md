@@ -3487,8 +3487,13 @@ version and takes its place only when it is complete.
   or recorded no video of a test leaves no older video or steps beside its result, and the test says plainly that
   Flow didn't keep its steps (`cant_replay.not_kept`, section 41) with Test again, which records it. What a pass took
   of a test whose result it doesn't give (a video under its id, a file by a name that result shows) is dropped,
-  never landed over the kept result's. Tests: tests/unit_test.py `land_media_test`, tests/run.py `results_kept_test`,
-  `rec_test`, `http_cmd_test`, tests/play_test.py `view_test`.
+  never landed over the kept result's. A rerun writes its files under the same names, so the address of every file
+  the Behaviour page shows (a screenshot, its Before, a poster, a video, a command's recording) carries when the result
+  that shows it was seen (the observation's `at`: when its pass landed it, which finish's verify pass and a step
+  finished with the person move too; `shared/page.ts` stamps each, `api.ts` `fileUrl` puts it in the address): an
+  open card reads a new result's files again, never the window's copy of the old ones. Tests: tests/unit_test.py
+  `land_media_test`, tests/run.py `results_kept_test`, `rec_test`, `http_cmd_test`, tests/play_test.py `view_test`,
+  tests/page_test.py `stamp_test`, app `tests/unit/media-address.test.ts`.
 - **One result per scenario, as old as its own pass.** A scenario's result is replaced only by a pass that has a
   result for it. `seen_on` is the one place that says how a result stands: `fresh`, and `commit`, the commit it was
   seen on, once the code is no longer that. The status's test rows, the record's evidence and the Behaviour page's
