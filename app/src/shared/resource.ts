@@ -69,6 +69,9 @@ export interface ResourceOptions<T, A = void> {
   holdMs?: number
   /** Keys kept while nothing uses them, the least recently used dropped first; a key in use is never dropped. */
   max?: number
+  /** What outlives the app (design.md "Shown from what is known"): `read` gives a key's first value, shown before
+   * anything is read, and `write` is told each value that comes in. */
+  kept?: { read: (key: string) => T | undefined; write: (key: string, value: T) => void }
   /** Whether a poll's tick runs (default: while the window is shown). */
   active?: () => boolean
   /** The clock (tests). */
@@ -188,6 +191,11 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
     e = { state: EMPTY as ResourceState<T>, listeners: new Set(), baseListeners: new Set(), wants: new Set(), lives: new Set(), poll: null,
       every: undefined, arg: undefined, version: undefined, shownVersion: undefined, flight: null, again: false, since: {},
       real: undefined, rev: undefined, reads: 0, older: 0, intents: new Map() }
+    const was = opts.kept?.read(key)
+    if (was !== undefined) {
+      e.real = was
+      e.state = { ...e.state, value: was }
+    }
     entries.set(key, e)
     evict()
     return e
@@ -224,7 +232,7 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
     // An action's own answer came in while this read was out: it is the newer one.
     if (read <= e.older) return
     e.shownVersion = version
-    accept(e, next, false, undefined, read)
+    accept(key, e, next, false, undefined, read)
   }
 
   /** Shows `value` (already settled, overlays laid), kept as the same object when it shows the same as what is shown. */
@@ -262,12 +270,13 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
   /** A value from the engine, whatever brought it (a read with its number, an action's answer, a push): settled
    * against the engine's last one, and shown with the overlays still on top, but those of the clicks it is known to
    * include. One older than the revision held is ignored. */
-  function accept(e: Entry<T, A>, next: T, own: boolean, rev?: number, read?: number) {
+  function accept(key: string, e: Entry<T, A>, next: T, own: boolean, rev?: number, read?: number) {
     const r = rev ?? opts.revOf?.(next)
     if (r !== undefined && e.rev !== undefined && r < e.rev) return
     if (r !== undefined) e.rev = r
     const base = e.real !== undefined ? e.real : e.state.value
     e.real = opts.settle ? opts.settle(base, next, now(), e.since) : next
+    opts.kept?.write(key, e.real)
     if (!opts.behind?.(next)) {
       const says = opts.confirmed?.(next) ?? []
       for (const [id, o] of e.intents)
@@ -345,7 +354,7 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
   }
 
   return {
-    get: (key) => entries.get(key)?.state ?? (EMPTY as ResourceState<T>),
+    get: (key) => (entries.get(key) ?? (opts.kept?.read(key) === undefined ? undefined : entry(key)))?.state ?? (EMPTY as ResourceState<T>),
     listen(key, l) {
       const e = entry(key)
       e.listeners.add(l)
@@ -398,7 +407,7 @@ export function createResource<T, A = void>(opts: ResourceOptions<T, A>): Resour
     seed(key, value, o) {
       const e = entry(key)
       if (o?.own) e.older = e.reads
-      accept(e, value, Boolean(o?.own), o?.rev)
+      accept(key, e, value, Boolean(o?.own), o?.rev)
     },
     overlay(key, id, apply, o) {
       overlay(entry(key), id, apply, o?.holdMs ?? opts.holdMs ?? HOLD_MS)
