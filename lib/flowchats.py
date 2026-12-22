@@ -45,8 +45,11 @@ REPO_TURN_LOCK = ".lock-chat"
 # repository chat's .chats/<id>/files/.
 CARD_FILES = "chat-files"
 REPO_FILES = "files"
-# A repository chat's own detached worktrees, one per repository it reads at a chosen branch: .chats/<id>/read/<key>/.
+# A repository chat's own detached worktrees, one per repository it reads at a chosen branch or a pull request:
+# .chats/<id>/read/<key>/.
 REPO_READ = "read"
+# How far getting a repository chat's code ready is (bin/flow repo_chat_ready), for a turn that waits for it.
+REPO_READY = "ready.json"
 MAIN = "main"
 TITLE_MAX = 60
 CARD_ID = re.compile(r"^c[1-9][0-9]{0,5}$")
@@ -352,15 +355,37 @@ def repo_running(work, cid):
 
 
 def repo_read_path(work, cid, entry):
-    """Where a repository chat keeps its own worktree of `entry` (one of its repositories) while it reads a branch of
-    it: .chats/<id>/read/<owner-name, or the checkout's folder name>."""
+    """Where a repository chat keeps its own worktree of `entry` (one of its repositories) while it reads a branch or a
+    pull request of it: .chats/<id>/read/<owner-name, or the checkout's folder name>."""
     key = entry.get("github") or os.path.basename(str(entry.get("repo") or "").rstrip("/")) or entry.get("name") or "repo"
     return repo_folder(work, cid) / REPO_READ / (re.sub(r"[^A-Za-z0-9._-]+", "-", key).strip("-.") or "repo")
 
 
+def pull_public(pr):
+    """A chat's PR as the app shows it: {number, url, title, state, head, base, fork, head_owner, author, build:
+    {base, why}}, all but the number and url null until GitHub has said (lib/flowbranches.py build_base)."""
+    if not isinstance(pr, dict) or not pr.get("number"):
+        return None
+    import flowbranches
+    base, why = flowbranches.build_base(pr)
+    return dict({k: pr.get(k) for k in ("number", "url", "title", "state", "head", "base", "fork", "head_owner",
+                                        "author")}, build={"base": base, "why": why})
+
+
+def build_base(entry):
+    """The branch a change built from the chat starts from in this repository: the branch the chat read, or what a
+    change from its PR starts from (lib/flowbranches.py build_base); None: the default branch."""
+    if entry.get("pr"):
+        import flowbranches
+        return flowbranches.build_base(entry["pr"])[0]
+    return entry.get("branch")
+
+
 def repo_public(work, c):
-    # `branch`: the branch the chat reads of that repository, or null for its checkout as it is (section 38).
-    repos = [{"name": r.get("name"), "repo": r.get("repo"), "github": r.get("github"), "branch": r.get("branch")}
+    # `branch`: the branch the chat reads of that repository, or null for its checkout as it is; `pr`: the pull request
+    # it reads instead, at its head (section 38).
+    repos = [{"name": r.get("name"), "repo": r.get("repo"), "github": r.get("github"), "branch": r.get("branch"),
+              "pr": pull_public(r.get("pr"))}
              for r in c.get("repos") or [] if isinstance(r, dict)]
     proposal = c.get("proposal") if isinstance(c.get("proposal"), dict) else None
     return {"id": c["id"], "title": c.get("title") or ", ".join(r["name"] or "" for r in repos) or "New chat",

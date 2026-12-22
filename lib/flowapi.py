@@ -307,6 +307,9 @@ TICKET_STATUS = {"no_source": 400, "not_connected": 409, "rejected": 401, "not_f
 TICKET_MAX_AGE = 300
 MINE_MAX_AGE = 60
 PR_DETAILS_MAX_AGE = 60
+# A pasted pull request GitHub did not give (chat_pull), and whether a chat's branches have commits it has not read.
+CHAT_PULL_RETRY_AGE = 3
+CHAT_NEWER_MAX_AGE = 45
 # A repository problem (lib/flowrepos.py RepoError) as an HTTP answer.
 REPO_STATUS = {"bad_repo": 400, "not_found": 404, "gh_missing": 409, "gh_failed": 502, "clone_failed": 502}
 # Files the app uploads for a card that does not exist yet (New card's notes), until the card's first turn takes them.
@@ -1236,7 +1239,7 @@ class Api:
             if isinstance(title, str) and title.strip():
                 args += ["--title=" + title]
             # A branch named is looked up first (a fetch per repository), so this may take a while.
-            return 201, self.flow_out(args, cwd, timeout=300)
+            return 201, self.chat_ready(self.flow_out(args, cwd, timeout=300))
         cid = rest[0]
         d = self.repo_chat_dir(cid)
         if len(rest) == 1 and method == "GET":
@@ -1247,6 +1250,13 @@ class Api:
             # Deleting stops its reply first (bin/flow repo_chat).
             return 200, self.flow_out(["repo-chat", cid, "--delete", "--json"], cwd)
         what = "/".join(rest[1:])
+        if what == "newer" and method == "GET":
+            # Which of its branches and pull requests have commits Flow has not read yet: asks origin, so once in a
+            # while, and again once a turn has read them.
+            repos = flowchats.repo_load(self.work, cid).get("repos") or []
+            told = json.dumps([[x.get("told"), x.get("branch"), (x.get("pr") or {}).get("number")] for x in repos])
+            return 200, self.cached(("chat-newer", cid, told), None, lambda: self.flow_out(
+                ["repo-chat", cid, "--newer", "--json"], cwd), CHAT_NEWER_MAX_AGE)
         if method != "POST":
             raise ApiError(404, "no such endpoint")
         if what == "stop":
@@ -1269,15 +1279,16 @@ class Api:
         if what == "repos":
             # Add a repository to a chat that has none yet, or another (up to three); the chat reads it from its next
             # turn on.
-            return 200, self.flow_out(["repo-chat", cid, "--add", "--json"]
-                                      + self.repo_chat_args((body or {}).get("repos"), 1), cwd, timeout=300)
+            return 200, self.chat_ready(self.flow_out(["repo-chat", cid, "--add", "--json"]
+                                                      + self.repo_chat_args((body or {}).get("repos"), 1), cwd,
+                                                      timeout=300))
         if what == "branch":
-            # {repo | github, branch}: the branch the chat reads of one of its repositories from its next turn on;
-            # branch null reads its checkout as it is again (`flow repo-chat --read`).
-            item = {k: v for k, v in (body or {}).items() if k in ("repo", "github", "branch")} \
+            # {repo | github, branch | pr}: the branch or pull request the chat reads of one of its repositories from its
+            # next turn on; neither reads its checkout as it is again (`flow repo-chat --read`).
+            item = {k: v for k, v in (body or {}).items() if k in ("repo", "github", "branch", "pr")} \
                 if isinstance(body, dict) else None
-            return 200, self.flow_out(["repo-chat", cid, "--read", "--json"] + self.repo_chat_args([item], 1), cwd,
-                                      timeout=300)
+            return 200, self.chat_ready(self.flow_out(["repo-chat", cid, "--read", "--json"]
+                                                      + self.repo_chat_args([item], 1), cwd, timeout=300))
         if what != "turn":
             raise ApiError(404, "no such endpoint")
         # A message sent while the chat still answers waits for that reply, said once in its stream; one to a closed
@@ -1291,8 +1302,8 @@ class Api:
     @staticmethod
     def repo_chat_args(repos, least):
         """--repo=/--github= for a chat's repositories as the app sends them: each {repo} (a checkout's absolute path)
-        or {github} (owner/name or its URL), `least` to REPO_MAX of them, each with `branch`, the branch the chat
-        reads of it (absent or null: its checkout as it is)."""
+        or {github} (owner/name or its URL), `least` to REPO_MAX of them, each with `branch` or `pr` (a number), the
+        branch or pull request the chat reads of it (neither: its checkout as it is)."""
         import flowchats
         if not isinstance(repos, list) or not least <= len(repos) <= flowchats.REPO_MAX:
             raise ApiError(400, "repos lists %d to %d repositories, each {repo} or {github}" % (least, flowchats.REPO_MAX),
@@ -1313,7 +1324,54 @@ class Api:
                 if not isinstance(branch, str) or not BRANCH.match(branch):
                     raise ApiError(400, "%r is not a branch name flow accepts" % (branch,), "bad_branch")
                 args.append("--branch=" + branch)
+            pr = item.get("pr")
+            if pr is not None:
+                if isinstance(pr, bool) or not isinstance(pr, int) or pr < 1 or branch is not None:
+                    raise ApiError(400, "pr is a pull request's number, in place of a branch", "bad_repo")
+                args.append("--pr=%d" % pr)
         return args
+
+    def chat_ready(self, chat):
+        """Starts getting the code of a repository chat ready (its clones, the branches and pull requests it reads:
+        `flow repo-chat <id> --ready`) while the person writes their message; answers the chat at once."""
+        repos = chat.get("repos") or []
+        if any(x.get("branch") or x.get("pr") or not x.get("repo") for x in repos):
+            log = self.app_log(self.repo_chat_dir(chat["id"]), "chat-ready")
+            log.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with open(str(log), "w") as err:
+                    proc = subprocess.Popen(self.flow_cmd + ["repo-chat", chat["id"], "--ready"], env=self.command_env(),
+                                            cwd=str(self.repo_chat_cwd()), stdin=subprocess.DEVNULL, stdout=err,
+                                            stderr=err, start_new_session=True)
+                threading.Thread(target=proc.wait, daemon=True).start()
+            except OSError as e:  # only ever a head start: the turn gets the code itself
+                print("flow home: the chat's code was not got ready: %s" % e, file=sys.stderr, flush=True)
+        return chat
+
+    def chat_pull(self, pr):
+        """GET /api/chats/pull?pr=<link or owner/name#number>: the pull request a chat is about to read, as GitHub has it
+        now: {repo, number, pr: as the chat shows it (flowchats.pull_public) or null, error: null or why not, as a
+        reason ({code, fields}, failed.repo_unread) the app words}. Kept a minute, a failure a few seconds."""
+        import flowbranches
+        import flowchats
+        import flowgithub
+        found = flowbranches.pull(pr)
+        if not found:
+            raise ApiError(400, "give the pull request as ?pr=<its GitHub link, or owner/name#number>", "bad_repo")
+        repo, number = found
+
+        def look():
+            try:
+                return {"repo": repo, "number": number, "pr": flowchats.pull_public(flowgithub.chat_pr(repo, number)),
+                        "error": None}
+            except flowgithub.GitHubError as e:
+                why = flowbranches.WHY.get(e.reason, "other")
+                return {"repo": repo, "number": number, "pr": None,
+                        "error": flowreasons.public("failed.repo_unread", flowbranches.unread(why, repo, number))}
+        key = ("chat-pull", repo.lower(), number)
+        got = self.cached(key, None, look, PR_DETAILS_MAX_AGE)
+        # Try again after signing in, or once back online, asks again.
+        return got if got["pr"] else self.cached(key, None, look, CHAT_PULL_RETRY_AGE)
 
     def chat_branches(self, repo, query=None):
         """GET /api/chats/branches?repo=&q=: the branches a repository chat can read of a repository (a checkout's
@@ -1330,6 +1388,13 @@ class Api:
         except flowbranches.BranchError as e:
             raise ApiError(REPO_STATUS.get(e.reason, 502), str(e), e.reason)
 
+    def chat_pull_now(self, entry):
+        """A chat's repository with its pull request as GitHub has it now (it may have merged since the chat read it), or
+        as the chat last knew it."""
+        pr = entry.get("pr")
+        got = (self.chat_pull("%s#%d" % (entry["github"], pr["number"])).get("pr") if pr else None) or {}
+        return dict(entry, pr=dict(pr, **{k: v for k, v in got.items() if k != "build"})) if pr else entry
+
     def repo_chat_build(self, cid, d, body):
         """POST /api/chats/<id>/build {title, notes, base?}: the chat becomes a build card exactly as New change makes
         one (create_card, with the chat's repositories and the notes), its first planning turn told to start from the
@@ -1344,11 +1409,13 @@ class Api:
         if not isinstance(notes, str) or not notes.strip():
             raise ApiError(400, "notes say what to build")
         chat = flowchats.repo_load(self.work, cid)
-        # Each repository after the first starts from the branch the chat read of it, if any; the first from `base`
-        # (the app offers the chat's branch there, section 37).
-        repos = [dict({"repo": x["repo"]} if x.get("repo") and os.path.isdir(x["repo"]) else {"github": x.get("github")},
-                      **({"base": x["branch"]} if i and x.get("branch") else {}))
-                 for i, x in enumerate(chat.get("repos") or [])]
+        # Each repository after the first starts from the branch the chat read of it, or where a change from its pull
+        # request goes (flowchats.build_base); the first from `base` (the app offers the same there, section 37).
+        repos = []
+        for i, x in enumerate(chat.get("repos") or []):
+            start = flowchats.build_base(self.chat_pull_now(x)) if i else None
+            repos.append(dict({"repo": x["repo"]} if x.get("repo") and os.path.isdir(x["repo"])
+                              else {"github": x.get("github")}, **({"base": start} if start else {})))
         if not repos:
             raise ApiError(409, "pick the repository to build in first", "no_repo")
         if any(r.get("github") is None and "repo" not in r for r in repos):
@@ -5545,6 +5612,8 @@ class Api:
             return 200, self.machine()
         if parts[:2] == ["machine", "repair"]:
             return self.repair_route(method, parts[2:], body)
+        if method == "GET" and parts == ["chats", "pull"]:
+            return 200, self.chat_pull(query.get("pr", [None])[0])
         if method == "GET" and parts == ["chats", "branches"]:
             return 200, self.chat_branches(query.get("repo", [None])[0], query.get("q", [None])[0])
         if parts[:1] == ["chats"]:
