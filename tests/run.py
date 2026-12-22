@@ -17941,6 +17941,8 @@ def results_kept_test():
           "a report and a walkthrough cut short mid-write are never read: the last whole ones stand")
 
     # A new pass replaces only the scenarios it has results for.
+    open(task + "/test-shots/T1-1-end.png", "w").write("earlier")
+    open(task + "/" + video, "w").write("earlier")
     e.flow("test", "--only", "T2", env={"FAKE_T2": "fail"}, expect=None)
     got = rows(status())
     now = e.git("rev-parse", "HEAD")[:12]
@@ -17949,12 +17951,35 @@ def results_kept_test():
           and os.path.exists(task + "/test-shots/T1-9-extra.png") and now != full,
           "a rerun of one scenario replaces that scenario's result; the other keeps its own, its pictures and its "
           "commit (%r)" % [(x["id"], x["result"], x["fresh"], x.get("commit")) for x in got.values()])
+    check(open(task + "/test-shots/T1-1-end.png", "rb").read() == b"earlier"
+          and open(task + "/" + video, "rb").read() == b"earlier" and got["T1"]["video"] == video
+          and not os.listdir(task + "/.pending/test-shots"),
+          "what the pass took of T1, whose result it doesn't give, never lands over the picture and video T1's kept "
+          "result shows")
     e.flow("test")
     got = rows(status())
     check(all(x["fresh"] and "commit" not in x for x in got.values()) and got["T1"]["screenshots"] == ["test-shots/T1-1-end.png"]
           and not os.path.exists(task + "/test-shots/T1-9-extra.png"),
           "a pass of every scenario replaces them all, and only then do the pictures it did not take go (%r)"
           % sorted(os.listdir(task + "/test-shots")))
+
+    # A pass that records no video of a test it ran (in the terminal, verify mode, or its recording failed): what the
+    # card shows of it is all that pass's, never the earlier pass's recording, poster or replay steps beside its result,
+    # and the test says plainly that its steps weren't kept.
+    open(task + "/test-videos/T1.jpg", "w").write("poster")
+    os.makedirs(task + "/test-replays", exist_ok=True)
+    json.dump({"replay": 1, "id": "T1", "name": "average", "recorded": "2026-12-01T10:00:00", "replayable": False,
+               "reason": "cant_replay.dialog"}, open(task + "/test-replays/T1.json", "w"))
+    e.flow("test", "--only", "T1", env={"FAKE_NO_VIDEO": "1"})
+    got = rows(status())
+    view = json.loads(e.flow("replay", "review-feature", "--status", "--json"))["tests"]
+    check(got["T1"]["fresh"] and got["T1"]["video"] is None and got["T1"]["screenshots"] == ["test-shots/T1-1-end.png"]
+          and not [f for f in os.listdir(task + "/test-videos") if f.startswith("T1.")]
+          and not os.path.exists(task + "/test-replays/T1.json"),
+          "a rerun that records no video of T1 takes T1's earlier video, poster and replay steps with its result (%r, %s)"
+          % (got["T1"].get("video"), sorted(os.listdir(task + "/test-videos"))))
+    check((view.get("T1") or {}).get("reason") == {"code": "cant_replay.not_kept", "fields": {}},
+          "and its Replay says Flow didn't keep its steps (%r)" % view.get("T1"))
 
     # A card where a Flow before this rule skipped a pass (and so before the card kept a record of its tests): the
     # report it wrote in the results' place is no result.

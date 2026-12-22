@@ -3467,11 +3467,21 @@ version and takes its place only when it is complete.
   has no report and no test rows, only why.
 - **A pass writes beside what is shown.** Its report goes to the card's pending folder, and so do its screenshots and
   recordings (`test_media`: `.pending/test-shots`, `.pending/test-videos`). When the report is accepted
-  (`accept_pending`), the pictures move into place first, each over the one of the same name, then the report, each
-  in one move, and its results join the card's record ("The story of the change" above). Only a pass with a result
-  for every scenario of the record then removes the pictures it did not take. A pass that fails or stops
-  leaves every earlier result with its pictures; what it took waits in the pending folder for the pass that continues
-  it.
+  (`accept_pending`), its results are merged into the card's record ("The story of the change" above), the pictures of
+  the results that join it move into place first, each over the one of the same name, then the report and the record,
+  each in one move (`land_test_media`, "One pass's media" below). Only a pass with a result for every scenario of the
+  record then removes the pictures it did not take. A pass that fails or stops leaves every earlier result with its
+  pictures; what it took waits in the pending folder for the pass that continues it.
+- **One pass's media (0.5.9).** Everything the card shows of a test is of the pass whose result it shows, never a mix
+  of two. A screenshot is a result's by its path (the result lists it). A video (`test-videos/<ID>.mp4`, or `.webm` as
+  recorded), its poster (`<ID>.jpg`) and its replay steps (`test-replays/<ID>.json`) are the test's by its id, so a
+  result that lands takes with it every one of them an earlier pass left (`recorded_by_id`), whether or not its own
+  pass recorded one. A pass that keeps no recordings (in the terminal, the hand-off of a step, finish's verify pass)
+  or recorded no video of a test leaves no older video or steps beside its result, and the test says plainly that
+  Flow didn't keep its steps (`cant_replay.not_kept`, section 41) with Test again, which records it. What a pass took
+  of a test whose result it doesn't give (a video under its id, a screenshot by a name that result shows) is dropped,
+  never landed over the kept result's. Tests: tests/unit_test.py `land_media_test`, tests/run.py `results_kept_test`,
+  tests/play_test.py `view_test`.
 - **One result per scenario, as old as its own pass.** A scenario's result is replaced only by a pass that has a
   result for it. `seen_on` is the one place that says how a result stands: `fresh`, and `commit`, the commit it was
   seen on, once the code is no longer that. The status's test rows, the record's evidence and the Behaviour page's
@@ -6160,7 +6170,8 @@ password field that is not one of the report's `logins` makes the test not repla
 recordings, and one it recorded no video for loses its old one. A malformed file is dropped, never fatal, as a
 malformed login in a report is; so is a malformed `setup` or `needs` in the report (`validate_test_report`), which
 stays valid without them. Only a headless pass records: a pass in the terminal, the hand-off of a step to the person,
-and verify mode (`flow finish`, Claude in Chrome) keep the recordings as they were. raise-pr never includes them.
+and verify mode (`flow finish`, Claude in Chrome) keep none, and each test they give a result for loses the recording
+and video an earlier pass made of it (section 19, "One pass's media", 0.5.9). raise-pr never includes them.
 
 Decided here: a test that relied on an earlier test's sign-in gets the pass's last sign-in before it at the start of
 its lead-in; going back, reload, getByAltText and getByTitle are outside the accepted forms (the plan's list), so a test
@@ -6245,9 +6256,10 @@ first, as a test pass does, and says so: the test's state and the view's `now` h
 start ends the replay as a setup that didn't work ("the app didn't start. Try it starts it and shows why").
 
 **Why it can't be replayed** is a reason code, never words to read (0.5.8): a test whose recording has a step Flow
-can't repeat (its recording's own code, above), one with a video but no kept steps (`cant_replay.not_kept`: recorded
-by an older Flow, or last run by a pass that keeps recordings as they were, in the terminal or verify mode), one that
-only looked (`no_steps`), one with no recording at all (`not_browser`), and a machine with no Flow browser to play in
+can't repeat (its recording's own code, above), a browser test with no kept steps (`cant_replay.not_kept`: one with a
+video recorded by an older Flow, or one last run in the browser by a pass that keeps no recordings, in the terminal or
+verify mode, whose result took the earlier video and steps with it; `flowplay.no_recording`), one that only looked
+(`no_steps`), one that isn't a browser test (`not_browser`), and a machine with no Flow browser to play in
 (`no_browser`; `chrome_extension` in the terminal). The view sends each test's code with the engine's words for older
 apps (`reason`, `why`), and the view's own when this machine can't replay at all; a refused start says the code
 (the request's reason, flowowner `reason_of`), and the terminal says lib/flowreasons.json's sentence. Test again is the

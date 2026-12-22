@@ -222,7 +222,10 @@ def view_test():
     for sid in ("T1", "X1", "T2"):
         open(os.path.join(task, "test-videos", sid + ".webm"), "w").write("webm")
     json.dump({"v": 1, "scenarios": [{"id": "T2", "name": "Open the orders page"}, {"id": "T3", "name": "The API "
-               "answers 404 for an order that isn't there"}, {"id": "X1", "name": "Answer the dialog"}]},
+               "answers 404 for an order that isn't there", "via": "api", "result": "pass"},
+               {"id": "X1", "name": "Answer the dialog"},
+               {"id": "T4", "name": "Export the orders", "via": "ui", "result": "fail"},
+               {"id": "T5", "name": "Print an order", "via": "ui", "result": "untestable"}]},
               open(os.path.join(task, "test-record.json"), "w"))
     got = fp.view(task, fr, None, "view")
     check(got["tests"]["T1"] == {"name": "Create a team", "replayable": True, "steps": ["open the teams page"]}
@@ -238,6 +241,13 @@ def view_test():
                                  "why": "Flow didn't keep its steps when it last tested it"} and "T3" not in got["tests"],
           "a test with a video and no recording: Flow didn't keep its steps; a test with no video (not a browser "
           "test) isn't listed (%r)" % got["tests"].get("T2"))
+    check(got["tests"].get("T4", {}).get("reason") == {"code": "cant_replay.not_kept", "fields": {}}
+          and "T5" not in got["tests"],
+          "a browser test whose last pass kept no recording and no video says so too; one that never ran in the "
+          "browser isn't listed (%r)" % got["tests"].get("T4"))
+    check([fp.no_recording(task, sid) for sid in ("T2", "T4", "T3", "T5", "T9")]
+          == [fp.NOT_KEPT, fp.NOT_KEPT, fp.NOT_BROWSER, fp.NOT_BROWSER, fp.NOT_BROWSER],
+          "a refused replay gives the same reason the view does, for a test the card has or not")
     got = fp.view(task, fr, None, "view", offered=False, why_not="cant_replay.no_browser")
     check(not got["offered"] and got["reason"] == {"code": "cant_replay.no_browser", "fields": {}}
           and got["why_not"] == "Replay needs Flow's own browser, which this machine's Flow doesn't run.",

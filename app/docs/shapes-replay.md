@@ -224,9 +224,10 @@ The view (`flowplay.view`, also `flow replay --status --json`):
                   "why": "Flow didn't keep its steps when it last tested it"}}}
 ```
 
-`tests` holds each browser test of the card: one with a recording, and one with a video but no recording Flow can
-read (`cant_replay.not_kept`: tested by a Flow from before recordings, or last by a pass that keeps the recordings as
-they were). `reason` is why it can't be replayed as a reason code, `why` the same in lib/flowreasons.json's words, for
+`tests` holds each browser test of the card: one with a recording, and one with none Flow can read whose video, or
+last result in the browser, says it is one (`cant_replay.not_kept`: tested by a Flow from before recordings, or last
+by a pass that keeps none, whose result took the earlier recording with it; `flowplay.no_recording`).
+`reason` is why it can't be replayed as a reason code, `why` the same in lib/flowreasons.json's words, for
 an app from before the codes. Where this machine's Flow can't replay at all, `offered` is false, `reason` says why
 (`cant_replay.no_browser`, or `cant_replay.chrome_extension` from a terminal using Claude in Chrome) and `why_not` is
 that in words. `now.setting_up` is there while the replay starts the app. `now.tab` is there once the replay has a tab: the app shows that tab of Flow's browser, and only that one. The app

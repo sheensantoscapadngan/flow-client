@@ -4761,15 +4761,13 @@ class Api:
         can't be replayed or this Flow has no browser of its own."""
         import flowplay
         import flowreplay
-        import flowscenarios
         d = self.task_dir(name)
         sid = (body or {}).get("scenario") if isinstance(body, dict) else None
         if not isinstance(sid, str) or not SCENARIO_ID.match(sid):
             raise ApiError(400, "scenario is one test's id, such as \"T2\"")
         rec = flowreplay.load(d / flowreplay.FOLDER / ("%s.json" % sid))
         if rec is None:
-            code = "cant_replay.not_kept" if flowscenarios.video(d, sid, flowscenarios.registry(d)) \
-                else "cant_replay.not_browser"
+            code = flowplay.no_recording(d, sid)
             raise ApiError(404, flowreasons.terminal(code), "no_recording", refusal=code)
         if not rec["replayable"]:
             raise ApiError(409, flowreasons.terminal(rec["reason"]), "not_replayable", refusal=rec["reason"])

@@ -1530,11 +1530,40 @@ def test_media(t, anew=False):
     return tuple(out)
 
 
-def land_test_media(t):
-    """Moves what a pass wrote beside the card's screenshots and recordings (test_media) into place, each file over
-    the one of the same name: a scenario's pictures are replaced only by a pass that has new ones for it. A new
-    recording also takes away the cut video and the thumbnail made from the one it replaces. Returns, per folder, the
-    names now in place from this pass."""
+def recorded_by_id(t, sid):
+    """What Flow finds of a scenario by its id rather than by its result naming it: its video as recorded
+    (`test-videos/<ID>.webm`), the cut video and the poster made from it (cut_test_videos), and its replay steps
+    (`test-replays/<ID>.json`, lib/flowreplay.py). Each is of the pass whose result the card shows for the scenario
+    (land_test_media). [] for an id that can't name a file."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", sid):
+        return []
+    return [t.p("test-videos") / (sid + ext) for ext in (".webm", ".mp4", ".jpg")] + [
+        t.p(replay_lib().FOLDER) / (sid + ".json")]
+
+
+def land_test_media(t, record, ids):
+    """Moves what a pass wrote beside the card's screenshots and recordings (test_media) into place for the scenarios
+    whose results join the card's record (`ids`, merged into `record`), each file over the one of the same name, so
+    all the card shows of a scenario is of the pass whose result it shows, never a mix of two (design.md section 19,
+    "One pass's media"). For each of them, every recording an earlier pass left under its id goes (recorded_by_id),
+    whether or not this pass recorded one: a pass that keeps no recordings (in the terminal, verify mode) or recorded
+    no video of it leaves no older one beside its result. What it made for a result the card keeps from an earlier
+    pass is dropped, never landed over it: a video of another scenario, and a screenshot by a name such a result
+    shows. A pass with a result for every scenario of the record then removes every file it did not take. Returns, per
+    folder, the names now in place from this pass."""
+    ids = {str(i) for i in ids}
+    shows = {True: set(), False: set()}
+    for sc in record.get("scenarios") or []:
+        shows[str(sc.get("id")) in ids].update(p for k in ("screenshots", "before_screenshots")
+                                               if isinstance(sc.get(k), list) for p in sc[k] if isinstance(p, str))
+
+    def lands(name, rel):
+        # A video is its scenario's by its id; a screenshot is the pass's unless a result it doesn't replace shows it.
+        if name == "test-videos" and len(rel.parts) == 1:
+            return rel.stem in ids
+        path = "%s/%s" % (name, rel.as_posix())
+        return path in shows[True] or path not in shows[False]
+
     landed = {}
     for name in TEST_MEDIA:
         src, dst = t.pending / name, t.p(name)
@@ -1542,14 +1571,23 @@ def land_test_media(t):
         for f in sorted(src.rglob("*")) if src.is_dir() else []:
             if not f.is_file():
                 continue
-            to = dst / f.relative_to(src)
+            rel = f.relative_to(src)
+            if not lands(name, rel):
+                f.unlink()
+                continue
+            to = dst / rel
             to.parent.mkdir(parents=True, exist_ok=True)
-            if name == "test-videos" and f.suffix == ".webm":
-                for made in (to.with_suffix(".mp4"), to.with_suffix(".jpg")):
-                    if made.exists():
-                        made.unlink()
             os.replace(str(f), str(to))
-            landed[name].add(str(to.relative_to(dst)))
+            landed[name].add(str(rel))
+    for sid in ids:
+        for f in recorded_by_id(t, sid):
+            if f.is_file() and f.name not in landed.get(f.parent.name, ()):
+                f.unlink()
+    if all(str(sc.get("id")) in ids for sc in record.get("scenarios") or []):
+        for name, took in landed.items():
+            for f in sorted(t.p(name).rglob("*")) if t.p(name).is_dir() else []:
+                if f.is_file() and str(f.relative_to(t.p(name))) not in took:
+                    f.unlink()
     return landed
 
 
@@ -1557,30 +1595,24 @@ def accept_pending(t, names, ran=None, kept=None):
     """Puts the finished files of a step in place of the ones the card shows, each in one move, so nothing is ever
     read half written. A test report is one pass's: its results are merged into the card's record of proof, scenario
     by scenario (merge_test_record; design.md section 19, "One record of proof"), and it takes its pass's screenshots
-    and recordings with it (land_test_media): they go in first, so the record never lists a picture that is not there
-    yet. `ran`: the scenarios the pass ran (None: every one its report lists); `kept`: why it did not run the others,
-    when it chose. Only a pass with a result for every scenario of the record removes the pictures it did not take.
-    Returns (the record, the ids merged) for a test report, else None."""
+    and recordings with it, for the scenarios whose results join (land_test_media): they go in first, so the record
+    never lists a picture that is not there yet. `ran`: the scenarios the pass ran (None: every one its report lists);
+    `kept`: why it did not run the others, when it chose. Returns (the record, the ids merged) for a test report, else
+    None."""
     # What each scenario id meant, and what the card knew of each, before this pass's results join it (both seeded
     # from the last report on a card from before they were kept).
     tested = "test-report.md" in names and (t.pending / "test-report.md").exists()
     before = scenarios_lib().registry(t.dir) if tested else None
-    record = test_record(t) if tested else None
-    landed = land_test_media(t) if tested else {}
+    out = None
+    if tested:
+        out = merge_test_record(t, test_record(t), last_json(t.pending / "test-report.md"), ran, kept)
+        land_test_media(t, *out)
     for name in names:
         src = t.pending / name
         if src.exists():
             os.replace(str(src), str(t.p(name)))
-    out = None
     if tested:
-        data, merged = merge_test_record(t, record, last_json(t.p("test-report.md")), ran, kept)
-        proof_lib().write(t.dir, data)
-        out = (data, merged)
-        if all(str(sc.get("id")) in merged for sc in data["scenarios"]):
-            for name, took in landed.items():
-                for f in sorted(t.p(name).rglob("*")) if t.p(name).is_dir() else []:
-                    if f.is_file() and str(f.relative_to(t.p(name))) not in took:
-                        f.unlink()
+        proof_lib().write(t.dir, out[0])
     if "test-report.md" in names:
         if before is not None:
             register_scenarios(t, before)
@@ -20418,7 +20450,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
                      % ", ".join(sorted(leave)))
     here =sys.stdin.isatty() and sys.stdout.isatty() and CONFIG.get("test_interactive", False)
     # Only a headless pass is read as it streams, so only it records its browser tests (below); a session in this
-    # terminal leaves the recordings as they were.
+    # terminal keeps none, and the earlier recordings of the tests it ran go with their results (land_test_media).
     capture = None
     if suites:
         doing = "Testing the change with the project's own tests (%s), in a copy of the worktree" % ", ".join(
@@ -21360,8 +21392,7 @@ def replay_play(t, sid):
     fp, fr = play_lib(), replay_lib()
     rec = fr.load(t.p(fr.FOLDER) / ("%s.json" % sid))
     if rec is None:
-        raise Refusal("cant_replay.not_kept" if scenario_video(t, sid, scenarios_lib().registry(t.dir))
-                      else "cant_replay.not_browser")
+        raise Refusal(play_lib().no_recording(t.dir, sid))
     if not rec["replayable"]:
         raise Refusal(rec["reason"])
     endpoint, why = replay_browser()

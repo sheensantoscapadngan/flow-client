@@ -1724,7 +1724,8 @@ def fake_claude():
             open(os.path.join(shots, "T1-1-end.png"), "wb").write(png_bytes())
             if os.environ.get("FAKE_BEFORE_SHOTS"):
                 open(os.path.join(shots, "T1-1-before-default.png"), "wb").write(png_bytes())
-        videos = after("- Videos folder:")
+        # FAKE_NO_VIDEO=1: a pass that records no video of T1.
+        videos = None if os.environ.get("FAKE_NO_VIDEO") else after("- Videos folder:")
         if videos and os.environ.get("FAKE_REAL_MEDIA") and "T1" not in left:
             # A real two-second recording, for an app's evidence view; ffmpeg, when installed, cuts it to an mp4.
             shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "stand-in-video.webm"), os.path.join(videos, "T1.webm"))
