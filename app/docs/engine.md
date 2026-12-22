@@ -60,7 +60,8 @@ flow doc   -> the walkthrough's parts (DocBuilder): a new version starts from th
               walkthrough.json (no page of its own; it prints the Behaviour page as text); --force writes every
               part; Flow's own run (FLOW_AUTO_DOC, from flow home) gives way to the person. Parts Flow wrote before
               0.5.3 and no longer writes (DOC_GONE: overview, testing, illustrations) are left unread, and a part
-              written under the skill as it read before that cut counts as current (DOC_SIGS_BEFORE_CUT)
+              written under the skill as it read before a change that left what its writer is told as it was (the
+              0.5.3 cut; 0.5.9 leaving the frontmatter out of the hash) counts as current (DOC_SIG_CARRIES)
 flow discuss -> interactive Claude session (discuss-change); open findings shown first
            -> on exit: the fixes check (gate + reviews of what the session changed, confirm, loop)
 flow finish -> refuses while a high finding is undecided; headless verify (implement-plan, verify mode)

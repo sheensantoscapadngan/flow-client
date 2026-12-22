@@ -17376,7 +17376,7 @@ def doc_old_card_test():
     sigs_path = folder + "/" + flow.DOC_SKILL_SIGS
     sigs = json.load(open(sigs_path))
     stem = lambda k: k if k in flow.DOC_PART_SKILL else "Chapter"  # noqa: E731
-    sigs = {k: flow.DOC_SIGS_BEFORE_CUT[stem(k)][0][0] for k in sigs if k != "raise"}
+    sigs = {k: flow.DOC_SIG_CARRIES[0][stem(k)][0][0] for k in sigs if k != "raise"}
     sigs.update(overview="0000000000000000", testing="0000000000000000")
     json.dump(sigs, open(sigs_path, "w"))
     labels = ("doc-outline", "doc-chapter", "doc-surface", "doc-flows", "doc-rules", "doc-underneath", "doc-risk",
@@ -17386,10 +17386,9 @@ def doc_old_card_test():
     out = e.flow("doc")
     wrote = {k: e.n(k) - v for k, v in n.items() if e.n(k) != v}
     checked = open(e.count + "/doc-check-keys").read().splitlines()[checks:]
-    # While the skill reads as the cut left it, a part written before the cut is current; a later change to its
-    # section rewrites it as usual.
-    stale = [k for k in sigs if k not in flow.DOC_GONE
-             and flow.doc_skill_sig(k) != flow.DOC_SIGS_BEFORE_CUT[stem(k)][1]]
+    # While the skill reads as the cut and the changes since left it, a part written before the cut is current; a
+    # later change to its section rewrites it as usual.
+    stale = [k for k in sigs if k not in flow.DOC_GONE and not flow.doc_sig_current(k, sigs[k])]
     expected = {"doc-raise": 1}
     for k in stale:
         label = "doc-" + k if k in flow.DOC_PART_SKILL else "doc-chapter"

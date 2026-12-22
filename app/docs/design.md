@@ -809,7 +809,8 @@ design language is the common shadcn/Tailwind one.
   users with no title or one that says nothing changes, and such a case's before or after about what the code
   schedules or calls (`context`); the flags ride along with the part's one revision pass, and the walkthrough's
   check reports such lines as wrong. A skill change rewrites the parts it is about on the next `flow doc`
-  (`doc_skill_sig`), so a card's open walkthrough gets the titles then.
+  (`doc_skill_sig`, which leaves out the skill's frontmatter: a reworded description rewrites nothing), so a card's
+  open walkthrough gets the titles then.
 - **Motion:** 120–160ms ease-out on hover, expand and panel changes; skeletons, not "Loading…" text; no layout
   jumps when data arrives.
 - **No hover-only controls.** Every icon, row action, copy button and mark is always

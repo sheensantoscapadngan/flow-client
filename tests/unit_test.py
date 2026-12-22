@@ -1436,6 +1436,39 @@ def writing_pointer_test():
         flow.SKILLS = real
 
 
+def skill_description_test():
+    print("== rewording the walkthrough skill's description rewrites no part; a part from before that is still current")
+    flow = load_flow()
+    skills = TMP / "skills-description"
+    (skills / "walkthrough-doc").mkdir(parents=True, exist_ok=True)
+    body = "# Walkthrough\n\nIntro.\n\n## Outline\n\nPlan.\n\n## Rules\n\nLead.\n\n## Chapter\n\nOne.\n"
+    head = "---\nname: walkthrough-doc\ndescription: %s\n---\n\n"
+    real = flow.SKILLS, flow.DOC_SIG_CARRIES
+    flow.SKILLS = skills
+    try:
+        def sigs(text):
+            (skills / "walkthrough-doc" / "SKILL.md").write_text(text)
+            return {k: flow.doc_skill_sig(k) for k in ("rules", "G1")}
+        first = sigs(head % "Codex checks each part." + body)
+        check(sigs(head % "The main reviewer checks each part." + body) == first
+              and sigs(head % "Codex checks each part." + body.replace("Lead.", "Lead first.")) != first,
+              "a part's skill signature leaves the frontmatter out, and still sees a change to what its writer is told")
+        # A change that left a part's instructions as they were carries the hashes before it, and the changes before
+        # that one, while the skill reads as it left it.
+        sigs(head % "x" + body)
+        flow.DOC_SIG_CARRIES = ({"rules": (("old-cut",), "cut"), "Chapter": (("old-cut",), "cut")},
+                                {"rules": (("cut",), first["rules"]), "Chapter": (("other",), first["G1"])})
+        check(flow.doc_sig_current("rules", first["rules"]) and flow.doc_sig_current("rules", "cut")
+              and flow.doc_sig_current("rules", "old-cut") and flow.doc_sig_current("G1", "other")
+              and not flow.doc_sig_current("G1", "old-cut") and not flow.doc_sig_current("rules", "elsewhere"),
+              "a part written under a hash a change carries is current, back through the changes that carry each other")
+        sigs(head % "x" + body.replace("Lead.", "Lead first."))
+        check(not flow.doc_sig_current("rules", "cut") and not flow.doc_sig_current("rules", "old-cut")
+              and flow.doc_sig_current("G1", "other"),
+              "a later change to a part's section rewrites the parts written before it, and leaves the others current")
+    finally:
+        flow.SKILLS, flow.DOC_SIG_CARRIES = real
+
 def plan_behaviour_wording_test():
     print("== the plan's writing pass rewords a criterion that is a label, in the Markdown and the JSON alike")
     flow = load_flow()
@@ -2239,7 +2272,7 @@ def run_out(fn):
 
 try:
     for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, no_ids_test, stop_labels_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, land_media_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test, walkthrough_keys_test,
-              doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test, finding_thread_buttons_test, decision_skills_test, answered_decisions_test, push_refused_test, threads_unread_test):
+              doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, skill_description_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test, finding_thread_buttons_test, decision_skills_test, answered_decisions_test, push_refused_test, threads_unread_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

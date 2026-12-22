@@ -291,6 +291,8 @@ def file_hash(path):
 
 # A skill's line pointing its writer at skills/writing-rules.md, as its own paragraph.
 WRITING_POINTER = re.compile(r"^\*\*Writing:\*\* [^\n]*writing-rules\.md[^\n]*\n\n", re.M)
+# A skill's frontmatter: its name and the description a list of skills shows.
+SKILL_FRONTMATTER = re.compile(r"\A---\n.*?\n---\n", re.S)
 
 
 def skill_text_hash(name):
@@ -9654,33 +9656,49 @@ DOC_AFTER_TEST = {"feel"}
 DOC_PART_SKILL = dict(DOC_SECTION_SKILL)
 # The hash of the skill each part was last written under, per part, in its folder (see `doc_skill_sig`).
 DOC_SKILL_SIGS = "skill.json"
-# The 0.5.3 cut of the walkthrough to what Flow shows, per part: (what the skill told its writer before the cut, as
-# 0.5.2 released it and as the 0.5.3 work stood, ...; what it tells it as the cut left it), by doc_skill_sig. The cut
-# only took instructions away, for prose and keys nothing reads, so a part written before it still holds everything
-# Flow reads from it: while the skill reads as the cut left it, that part is current, and an older card writes again
-# only what is missing, not every part because the skill got shorter. A later change to the skill rewrites it as
-# usual. The Client surface part of 0.5.2 is not here: it has no shifts (`change`), which the Behaviour page leads
-# with, so it is written again.
-DOC_SIGS_BEFORE_CUT = {
-    "surface": (("7b67e70fe2717de1",), "4f146ae00192d85e"),
-    "flows": (("3da97b6f74d84266",), "367e3911f94813b2"),
-    "rules": (("511a4aad37d84135",), "6d488f84e8eea56f"),
-    "underneath": (("5ecea4c4b783106f",), "5e1a4b09d20eff8a"),
-    "feel": (("5c2c084b814f0c5d",), "fafb8b6e7f37d221"),
-    "risk": (("69d5edd706e541e6",), "dfe6cc02799df921"),
-    "raise": (("763609385bd691b9",), "76ff568b3e9fc6a9"),
-    "Chapter": (("e07bbfd89f889c8b",), "01fecbe6ca71e2ab"),
-}
+# Changes to the walkthrough-doc skill after which a part written before still holds everything Flow reads from it,
+# oldest first: per part, (the hashes a part had before the change, the hash it has as the change left it), by
+# doc_skill_sig. While the skill reads as a change left it, a part written under a hash from before it is current (and
+# so on back through the earlier changes), so an older card writes again only what is missing. A later change to the
+# skill rewrites it as usual.
+DOC_SIG_CARRIES = (
+    # The 0.5.3 cut of the walkthrough to what Flow shows: the hashes as 0.5.2 released it and as the 0.5.3 work
+    # stood. The cut only took instructions away, for prose and keys nothing reads, so a part did not get worse because
+    # the skill got shorter. The Client surface part of 0.5.2 is not here: it has no shifts (`change`), which the
+    # Behaviour page leads with, so it is written again.
+    {"surface": (("7b67e70fe2717de1",), "4f146ae00192d85e"),
+     "flows": (("3da97b6f74d84266",), "367e3911f94813b2"),
+     "rules": (("511a4aad37d84135",), "6d488f84e8eea56f"),
+     "underneath": (("5ecea4c4b783106f",), "5e1a4b09d20eff8a"),
+     "feel": (("5c2c084b814f0c5d",), "fafb8b6e7f37d221"),
+     "risk": (("69d5edd706e541e6",), "dfe6cc02799df921"),
+     "raise": (("763609385bd691b9",), "76ff568b3e9fc6a9"),
+     "Chapter": (("e07bbfd89f889c8b",), "01fecbe6ca71e2ab")},
+    # 0.5.9 left the skill's frontmatter out of the hash (doc_skill_sig): as 0.5.8 released it, the skill told every
+    # part's writer what it tells them now.
+    {"surface": (("4f146ae00192d85e",), "ba2ae85533ecd929"),
+     "flows": (("367e3911f94813b2",), "03f9542f1ffc666e"),
+     "rules": (("6d488f84e8eea56f",), "fd19ee9e59977bd8"),
+     "underneath": (("5e1a4b09d20eff8a",), "ec20d4cecc7e9ee1"),
+     "feel": (("c6ea2a28b77b9df9",), "259359a296f7a6bf"),
+     "risk": (("dfe6cc02799df921",), "7a7e36b46313dae6"),
+     "raise": (("76ff568b3e9fc6a9",), "27dc47dd1183a094"),
+     "Chapter": (("01fecbe6ca71e2ab",), "f9605e5fd3d0ffff")},
+)
 
 
 def doc_sig_current(stem, sig):
     """Whether a part written under the skill hash `sig` is current: written under the skill as it reads now, or
-    before the 0.5.3 cut while the skill still reads as the cut left it (DOC_SIGS_BEFORE_CUT)."""
+    under one a change in DOC_SIG_CARRIES carries to it."""
     if not sig:
         return False
-    now = doc_skill_sig(stem)
-    before, cut = DOC_SIGS_BEFORE_CUT[stem if stem in DOC_PART_SKILL else "Chapter"]
-    return sig == now or (sig in before and now == cut)
+    part = stem if stem in DOC_PART_SKILL else "Chapter"
+    carried = {doc_skill_sig(stem)}
+    for change in reversed(DOC_SIG_CARRIES):
+        before, after = change[part]
+        if after in carried:
+            carried.update(before)
+    return sig in carried
 # What the last build left unwritten, in the parts' folder: {stopped, parts} (DocBuilder.record_outcome).
 DOC_OUTCOME = "build.json"
 # When each part was last written whole, in its folder: {part: time its writer started}. Its links to test scenarios
@@ -9739,8 +9757,11 @@ def doc_skill_sig(key):
     """The hash of what the walkthrough-doc skill tells a part's writer: the shared sections before the Outline, and
     the part's own section. A part is written again when this changes, so a skill change reaches the parts it is about
     and leaves the rest. The outline is not: its chapters are planned from the code, and the walk shares it."""
-    # Without the line that points the writer at the writing rules (see `skill_text_hash`), so adding it rewrites nothing.
-    text = WRITING_POINTER.sub("", (SKILLS / "walkthrough-doc" / "SKILL.md").read_text(), count=1)
+    # Without the line that points the writer at the writing rules (see `skill_text_hash`), so adding it rewrites
+    # nothing, and without the frontmatter: its description is what a list of skills shows, and tells no writer how to
+    # write a part, so rewording it rewrites nothing either.
+    text = WRITING_POINTER.sub("", SKILL_FRONTMATTER.sub("", (SKILLS / "walkthrough-doc" / "SKILL.md").read_text(),
+                                                         count=1), count=1)
     shared = text.split("\n## Outline\n", 1)[0]
     name = DOC_PART_SKILL.get(key[:-3] if key.endswith(".md") else key, "Chapter")
     own = re.search(r"^## %s\n.*?(?=^## |\Z)" % re.escape(name), text, re.M | re.S)
