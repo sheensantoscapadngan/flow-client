@@ -10,7 +10,7 @@ import { conflictsOpen, decisionsOpen, openOf, openParts, tabCount } from './ope
 import { behaviourCount, behaviourTitle, countsAsBehaviour, followedOf, scenariosFor, type CardRecord, type FollowedView, type RecDecision } from './record'
 import type { MeaningMap } from './readmarks'
 import type { NextContext } from './stages'
-import { cardSteps } from './step'
+import { stepsOf } from './step'
 import type { TaskStatus } from './types'
 
 /** The decisions the built change was seen not to follow, each with what the test saw. */
@@ -39,7 +39,7 @@ Pick<NextContext, 'unproven' | 'notFollowed' | 'open' | 'conflicts' | 'openParts
   const opened = openOf(s)
   const counts = record ? behaviourCount(record) : null
   // A behaviour whose test is the person's to try (Your step: one Flow couldn't run, or a step only they can do).
-  const steps = new Set(cardSteps(s).map((x) => x.id))
+  const steps = new Set(stepsOf(s).map((x) => x.id))
   return {
     unproven: record && counts && !untestedNoStack(s)
       ? record.behaviours.filter(countsAsBehaviour).filter((b) => ['unproven', 'fails'].includes(counts.states.get(b.id) ?? ''))

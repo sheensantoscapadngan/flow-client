@@ -18,7 +18,7 @@ import{ ArrowUpRight, Check, ChevronRight, CircleDashed, CircleX, Hand, Loader2,
 import { pageEntity, pageOf, stepPageKey } from '../../../shared/page'
 import { setFocus } from './record/store'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { cardSteps, pathEnds, stepGroups, type Unblock, type YourStep } from '../../../shared/step'
+import { stepsOf, pathEnds, stepGroups, type Unblock, type YourStep } from '../../../shared/step'
 import type { TaskStatus } from '../../../shared/types'
 import { canGoAhead, canSetUp, GO_AHEAD, selfSetupLine, selfSetupWorking, SETUP_FIRST, SETUP_LABEL, setupLine, setupSession, setupState } from '../../../shared/unblock'
 import { fileUrl } from '../api'
@@ -48,7 +48,7 @@ interface Pane {
  * a test run is on now (Flow took it over) waits for that run. */
 export function useYourStep(task: string, s: TaskStatus | null | undefined, pane: Pane) {
   const [at, setAt] = useState(0)
-  const steps = useMemo(() => cardSteps(s), [s])
+  const steps = useMemo(() => stepsOf(s), [s])
   // One ask per blocker: the steps the same login or inbox holds up, together (status `test.steps`).
   const groups = useMemo(() => stepGroups(steps, s?.test?.steps), [steps, s])
   const show = () => {

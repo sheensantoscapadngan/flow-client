@@ -360,7 +360,7 @@ export function stepMessage(step: YourStep): string {
  * Next panel's sentence and the tab counts read, so Your step never disagrees with them (#84), then every test Flow
  * couldn't run that is theirs to try. An older engine's: its stop, less the tests a run going on tests again.
  */
-export function cardSteps(s: Pick<TaskStatus, 'open' | 'needs_you' | 'test'> | null | undefined): YourStep[] {
+export function stepsOf(s: Pick<TaskStatus, 'open' | 'needs_you' | 'test'> | null | undefined): YourStep[] {
   if (!s) return []
   const open = openOf(s)
   const stop = s.needs_you?.find((n) => n.code === 'test_needs_you')
