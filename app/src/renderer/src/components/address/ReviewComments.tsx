@@ -33,6 +33,7 @@ import { useInlineAsk } from '../InlineAsk'
 import { OnGithub } from '../PrDetails'
 import { openGithub } from '../PrChip'
 import { ProgressLine } from '../Progress'
+import { useCodePlaces, type CodePlace } from '../CodePlaces'
 import { refreshInbox, useMinePr } from './mine'
 import { addressConversation, reviewerRound } from '../../../../shared/rounds'
 import { toPrDetails } from '../../../../shared/github'
@@ -301,7 +302,7 @@ export function ReviewComments({ task, s }: { task: string; s: TaskStatus }) {
               const mine = state === 'fix_made' ? [] : postable.filter((x) => threadsOf(g).some((y) => y.key === x.key))
               const on = mine.length > 0 && mine.every((x) => picked.has(x.key))
               return (
-                <CommentRow key={t.key} state={state} who={who(t)} where={whereOf(t)} url={t.url} what={t.proposal?.about || firstLine(said(t))}
+                <CommentRow key={t.key} state={state} who={who(t)} where={placeOf(t)} url={t.url} what={t.proposal?.about || firstLine(said(t))}
                   also={g.also.length} reply={t.reply} posted={t.posted} objection={pushBackHolds(t.proposal) ? null : t.proposal?.pushBack?.objection ?? null}
                   progress={fixW[t.key] ?? null}
                   pick={mine.length ? { on, set: (v) => setPicked((x) => { const n = new Set(x); for (const m of mine) if (v) n.add(m.key); else n.delete(m.key); return n }) } : null}
@@ -311,7 +312,7 @@ export function ReviewComments({ task, s }: { task: string; s: TaskStatus }) {
                   onFix={state === 'to_fix' ? () => makeFix(g) : undefined} />
               )
             })}
-            {answered.map((a) => <CommentRow key={a.key} state={answeredState(a)} who={a.author ?? 'someone'} where={whereOf(a)} url={a.url}
+            {answered.map((a) => <CommentRow key={a.key} state={answeredState(a)} who={a.author ?? 'someone'} where={placeOf(a)} url={a.url}
               what={a.about || firstLine(a.said ?? '') || 'A review comment'} also={0} reply={a.text} posted objection={null} progress={null} pick={null} made={null} missing={null} />)}
           </ul>
         )}
@@ -358,13 +359,17 @@ const TONE: Record<CommentState, string> = {
   answered: 'text-text', skipped: 'text-muted', answered_github: 'text-ready'
 }
 
-/** A comment the person chose on, folded to one row: its state, who and where, what they asked, the reply (drafted or
- * posted), and what is left to do on it: Post (or its box, to post several with one confirm), Keep or Take it out for a
- * fix an earlier Flow made, Try the fix again. */
+/** Where a reviewer's comment is in the code, as a place: none for a comment on the pull request as a whole. */
+const placeOf = (t: { repo: string | null; path: string | null; line: number | null }): CodePlace | null =>
+  (t.path ? { repo: t.repo, path: t.path, line: t.line } : null)
+
+/** A comment the person chose on, folded to one row: its state, who, what they asked, the reply (drafted or posted),
+ * and what is left to do on it: Post (or its box, to post several with one confirm), Keep or Take it out for a fix an
+ * earlier Flow made, Try the fix again. Where it is in the code waits behind its `</>` control, opening on GitHub. */
 export function CommentRow({ state, who: by, where, url, what, also, reply, posted, objection, progress, pick, onPost, made, missing, onFix }: {
   state: CommentState
   who: string
-  where: string
+  where: CodePlace | null
   url: string | null
   what: string
   also: number
@@ -378,8 +383,9 @@ export function CommentRow({ state, who: by, where, url, what, also, reply, post
   missing: ReactNode
   onFix?: () => void
 }) {
+  const places = useCodePlaces([{ places: where ? [{ ...where, open: url ? () => openGithub(url) : null }] : [] }], 'mt-1')
   return (
-    <li className="flex min-w-0 items-start gap-2 px-3 py-2 text-[13px]" data-testid="comment-row" data-state={state} data-intent-region="">
+    <li className="flex min-w-0 items-start gap-2 px-3 py-2 text-[13px]" data-testid="comment-row" data-state={state} data-intent-region="" {...places.row}>
       <span className="mt-0.5 w-4 flex-none">{pick && <Checkbox checked={pick.on} onChange={(e) => pick.set(e.currentTarget.checked)} aria-label="Post this reply with others" data-testid="comment-pick" />}</span>
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-1.5">
@@ -387,7 +393,7 @@ export function CommentRow({ state, who: by, where, url, what, also, reply, post
           <span className="min-w-0 truncate" data-testid="comment-what">{what}</span>
           {also > 0 && <span className="flex-none text-muted">· {plural(also + 1, 'comment')}</span>}
         </div>
-        <div className="mt-0.5 text-[12px] text-muted" data-testid="comment-who">{by}{where ? ` on ${where}` : ''}</div>
+        <div className="mt-0.5 text-[12px] text-muted" data-testid="comment-who">{by}</div>
         {reply && (
           <div className="mt-0.5 text-[12px] text-muted" data-testid="comment-reply">
             <span className="font-medium text-text">{posted ? 'Posted: ' : 'Reply: '}</span>“{reply}”
@@ -396,8 +402,10 @@ export function CommentRow({ state, who: by, where, url, what, also, reply, post
         {objection && <div className="mt-0.5 text-[12px] text-needs" data-testid="comment-objection">The code says otherwise: {objection}</div>}
         {progress && <ProgressLine w={progress} className="mt-1 max-w-[420px]" />}
         {missing}
+        {places.list}
       </div>
       <div className="flex flex-none items-center gap-1">
+        {places.toggle}
         {made && (made.undoing ? <span className="text-[12px] text-muted" data-testid="made-undoing">Taking it out…</span> : (
           <>
             <Button size="sm" variant="outline" onClick={made.keep} data-testid="made-keep" data-intent="address.decide">Keep</Button>
@@ -472,7 +480,8 @@ export function Choosing({ g, at, of, me, onChoose, onPushBack, onRedraft, pushi
       data-testid="reviewer-thread" data-key={t.key} data-ask-block>
       <div className="flex items-center gap-2 text-[12px] text-muted">
         <span className="tabular-nums" data-testid="thread-at">{at} of {of}</span>
-        <span data-testid="thread-where">{who(t)} on {whereOf(t)}</span>
+        {/* Who, never where: where it is in the code is under Show the code. */}
+        <span data-testid="thread-where">{who(t)}</span>
         {conv?.state === 'new' && <ThreadStateBadge state="new" label={`${reviewerRound(conv) ?? 'Round 2'} · new since your reply`} />}
         <span className="flex-1" />
         <button type="button" onClick={() => openGithub(t.url)} className="inline-flex cursor-pointer items-center gap-1 rounded hover:text-text">

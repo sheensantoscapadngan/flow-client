@@ -1,5 +1,5 @@
 // Review comments (design.md section 21), rendered: Flow reads each comment and suggests, the person chooses. The
-// comment to choose on shows who, where, what they ask, Flow's read with its evidence and the suggestion, with the four
+// comment to choose on shows who, what they ask, Flow's read with its evidence and the suggestion, with the four
 // choices never disabled; a chosen comment folds to its row with its state; a push back the code disagrees with says so
 // on its row and again in the confirm sheet; a fix an earlier Flow made offers Keep and Take it out, and no Post.
 import { createElement } from 'react'
@@ -31,9 +31,11 @@ describe('the comment to choose on', () => {
     g: groupsOf(v)[0], at: 1, of: 2, me: null, onChoose: () => {}, onPushBack: () => {}, onRedraft: () => {}, pushingBack: false, redrafting: false, onAsk: () => {}
   }))
 
-  it('shows who, where, what they ask, Flow\'s read and evidence, and the suggestion', () => {
-    const t = words(render())
-    expect(t).toContain('lead on cart1.ts:10')
+  it('shows who, what they ask, Flow\'s read and evidence, and the suggestion; where it is waits under Show the code', () => {
+    const html = render()
+    const t = words(html)
+    expect(html).toContain('data-testid="thread-where">lead</span>')
+    expect(html).not.toContain('cart1.ts')
     expect(t).toContain('They ask: How the total is rounded')
     expect(t).toContain('Flow’s read: They’re right. cart.ts:12 rounds each line')
     expect(t).toContain('Suggested: Fix it : Round the total once')
@@ -57,13 +59,16 @@ describe('a chosen comment, folded to its row', () => {
   const row = (over: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
     const t = view([thread(1, over)]).threads[0]
     return renderToStaticMarkup(createElement(CommentRow, {
-      state: commentState(t), who: 'lead', where: 'cart1.ts:10', url: null, what: 'How the total is rounded', also: 0, reply: t.reply, posted: false,
+      state: commentState(t), who: 'lead', where: { path: 'src/cart1.ts', line: 10 }, url: null, what: 'How the total is rounded', also: 0, reply: t.reply, posted: false,
       objection: null, progress: null, pick: null, made: null, missing: null, ...extra
     }))
   }
 
-  it('says its state and its reply', () => {
-    expect(words(row({ decision: { decision: 'fix', status: 'decided' }, reply: 'Done.' }))).toMatch(/^To fix How the total is rounded lead on cart1\.ts:10 Reply: “Done\.”/)
+  it('says its state, who, and its reply; where it is waits behind its code control', () => {
+    const html = row({ decision: { decision: 'fix', status: 'decided' }, reply: 'Done.' })
+    expect(words(html)).toMatch(/^To fix How the total is rounded lead Reply: “Done\.”/)
+    expect(html).toContain('aria-label="1 place in the code"')
+    expect(html).not.toContain('cart1.ts')
     expect(row({ decision: { decision: 'fix', status: 'applied' }, reply: 'Done.' })).toContain('data-state="fixed"')
     expect(words(row({ decision: { decision: 'reply', status: 'pushed_back' }, reply: 'Kept it: it is read once.' }))).toContain('Pushed back')
     expect(words(row({ decision: { decision: 'skip', status: 'decided' } }))).toMatch(/^Skipped/)

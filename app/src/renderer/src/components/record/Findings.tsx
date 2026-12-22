@@ -42,7 +42,8 @@ import { useFocus } from './Decisions'
 import { Chat } from '../Chat'
 import type { ChooseHost } from '../SuggestedChoice'
 import { cardEnded } from '../Done'
-import { CodeText, FileChip, Fold, Severity } from '../panels'
+import { CodeText, Fold, Severity } from '../panels'
+import { useCodePlaces } from '../CodePlaces'
 import { NotChecked } from '../NotChecked'
 import { openGithub } from '../PrChip'
 import { useRowKeys } from './Ask'
@@ -470,9 +471,10 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
   const draftN = r.comment?.drafted ? v.drafts.find((d) => d.ids.some((id) => id === r.draftId))?.n ?? null : null
   // Before Flow has drafted it, the words it starts from change here; once drafted, on Comments, beside its Post.
   const canEdit = editable && !r.comment?.posted && !r.comment?.drafted && r.source === 'found'
+  const places = useFindingPlaces(r, v)
   return (
     <div className="group/row flex min-w-0 flex-col outline-none focus-visible:bg-hover data-[focused=true]:bg-hover data-[focused=true]:shadow-[inset_2px_0_0_var(--accent)]" data-testid="finding-row" data-entity={r.key}
-      data-ask-row={r.key} data-state={r.state} data-source={r.source} data-round={r.round} data-changed={r.finding?.changed || undefined} tabIndex={0} data-intent-region="">
+      data-ask-row={r.key} data-state={r.state} data-source={r.source} data-round={r.round} data-changed={r.finding?.changed || undefined} tabIndex={0} data-intent-region="" {...places.row}>
       {/* In a narrow window the buttons go under the title rather than squeezing it to a letter a line. */}
       <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2 text-[13px]">
         <button type="button" onClick={onToggle} aria-expanded={open} data-testid="finding-open"
@@ -506,9 +508,11 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
               data-intent={asksNote ? undefined : r.source === 'point' ? 'record.decision' : 'decide'}>Drop it</Button>
           </div>
         )}
+        {places.toggle}
         <Button variant="ghost" size="sm" onClick={onAsk} title="Ask about this (a)" data-testid="finding-ask"
           className={cn('flex-none', !asking && 'text-muted')}>{asking ? 'Close' : 'Ask'}</Button>
       </div>
+      {places.list}
       {/* Comment on it or Drop it, before it is decided: anything the comment should say, or why it is dropped. */}
       {choosing && r.state === 'open' && (
         <div className="-mt-1 flex px-4 pb-2.5 pl-10">
@@ -587,7 +591,7 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
           )}
         </div>
       )}
-      {open && <RowDetail task={task} r={r} v={v} />}
+      {open && <RowDetail task={task} r={r} />}
       {asking && (
         <div className="px-4 pb-4 pl-10">
           <div className="overflow-hidden rounded-lg border border-border [&_.convo]:h-auto [&_.convo]:min-h-0 [&_.convo:has([data-testid=turn])]:h-[300px]" data-testid="thread">
@@ -600,25 +604,33 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
   )
 }
 
+/** Where a finding is in the code, each place opening on GitHub, and a merged finding's other places (where the other
+ * reviews found the same problem): behind the row's `</>` control, beside Ask. */
+function useFindingPlaces(r: FindingRow, v: ReviewView) {
+  const f = r.finding
+  const onGithub = (link: string | null) => (link ? () => openGithub(link) : null)
+  return useCodePlaces([
+    { places: f?.file ? [{ path: f.file, line: f.line ?? null, open: onGithub(f.link ?? codeLink(v.pr, f.file, f.line)) }] : [], testid: 'finding-where' },
+    { label: 'Also found at', places: (f ? otherPlaces(f) : []).map((p) => ({ path: p.file, line: p.line, open: onGithub(codeLink(v.pr, p.file, p.line)) })), testid: 'finding-also' }
+  ], '-mt-1 px-4 pb-2.5 pl-10')
+}
+
 /** Opened: what goes wrong, then each part under a label of its own in a column beside it (who it hits, the failing
- * tests, why, the fix); each failing test a small card of what it expected and what it got. Raw lines and code behind
- * Details. */
-function RowDetail({ task, r, v }: { task: string; r: FindingRow; v: ReviewView }) {
+ * tests, why, the fix); each failing test a small card of what it expected and what it got. Raw lines behind Details;
+ * where it is in the code is behind the row's `</>` control. */
+function RowDetail({ task, r }: { task: string; r: FindingRow }) {
   const [details, setDetails] = useState(false)
   const { run } = useIntent(task)
   // What you attached to a finding of your own.
   const mine = r.point?.pictures ?? []
   const f = r.finding
   const reasons = r.points.map((p) => [p.title, p.body || p.detail].filter(Boolean).join('. ')).filter(Boolean)
-  const url = f ? f.link ?? codeLink(v.pr, f.file, f.line) : null
   // What this part of the product does, before what goes wrong: the one sentence a reader with no context lacks.
   const context = f?.context?.trim() || null
   const whatShown = Boolean(r.what) && !sameAsTitle(r.title, r.what)
   // The review's steps to reach it, when Who it hits says who and how often instead.
   const steps = stepsToReach(f)
-  const raw = Boolean(f?.file || f?.confirmation_evidence || steps || r.scenarios.some((x) => x.did) || r.point?.page)
-  // A merged finding's other places: where the other reviews found the same problem.
-  const also = f ? otherPlaces(f) : []
+  const raw = Boolean(f?.confirmation_evidence || steps || r.scenarios.some((x) => x.did) || r.point?.page)
   const parts = Boolean(r.who || r.scenarios.length || reasons.length || f?.fix)
   return (
     <div className="flex min-w-0 flex-col gap-3.5 px-4 pb-4 pl-10 text-[13px]" data-testid="finding-detail">
@@ -665,17 +677,6 @@ function RowDetail({ task, r, v }: { task: string; r: FindingRow; v: ReviewView 
           <Fold open={details} onToggle={() => setDetails((x) => !x)} testid="finding-details">Details</Fold>
           {details && (
             <div className="mt-1.5 flex flex-col items-start gap-1.5 pl-4 text-[12px] text-muted" data-testid="finding-raw">
-              {f?.file && (url ? (
-                <button type="button" onClick={() => openGithub(url)} title="Open on GitHub" data-testid="finding-where" className="cursor-pointer hover:[&>span]:text-text">
-                  <FileChip file={f.file} line={f.line} />
-                </button>
-              ) : <FileChip file={f.file} line={f.line} />)}
-              {also.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5" data-testid="finding-also">
-                  <span>Also found at</span>
-                  {also.map((p) => <FileChip key={`${p.file}:${p.line}`} file={p.file} line={p.line ?? undefined} />)}
-                </div>
-              )}
               {steps && <p className="m-0" data-testid="finding-steps">To reach it: {displayText(steps)}</p>}
               {r.scenarios.filter((x) => x.did).map((x) => <code key={x.key} className="font-mono text-[11px] [overflow-wrap:anywhere]">{x.id}: {x.did}</code>)}
               {f?.confirmation_evidence && <p className="m-0">{displayText(f.confirmation_evidence)}</p>}

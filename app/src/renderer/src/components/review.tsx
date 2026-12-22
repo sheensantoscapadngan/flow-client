@@ -30,7 +30,7 @@ import { fileUrl, flow } from '../api'
 import { Behaviour } from './behaviour/Behaviour'
 import type { ProofSetup } from './record/Evidence'
 import { Markdown } from './Markdown'
-import { FileChip } from './panels'
+import { placeName, useCodePlaces } from './CodePlaces'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { Checkbox } from '../ui/checkbox'
@@ -500,17 +500,15 @@ function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedU
   const about = d.ids.map((id) => displayTitle([...v.findings.values()].find((f) => f.id === id)?.title)).filter(Boolean).join('; ')
   const posted = Boolean(d.posted) || postedUrl !== undefined
   const link = posted ? (postedUrl ?? d.url ?? d.link ?? v.pr?.url ?? null) : (d.link ?? codeLink(v.pr, d.file, d.line))
+  // Where it goes, behind its `</>` control beside Edit and Post: the place opens on GitHub.
+  const places = useCodePlaces([{ places: d.file ? [{ path: d.file, line: d.line ?? null, open: link ? () => openGithub(link) : null }] : [], testid: 'draft-where' }], 'mb-1.5')
   return (
-    <div className="group/draft min-w-0 rounded-lg border border-border bg-surface px-4 py-3" data-testid="draft" data-posted={posted} data-stale={Boolean(d.stale)} data-intent-region="">
+    <div className="group/draft min-w-0 rounded-lg border border-border bg-surface px-4 py-3" data-testid="draft" data-posted={posted} data-stale={Boolean(d.stale)} data-intent-region="" {...places.row}>
       <div className="mb-1.5 flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         {pick && !posted && <PickBox pick={{ ...pick, can: pick.can && !editing }} label={`Select the comment: ${about || 'this comment'}`} testid="draft-pick" />}
         <span className="min-w-0 flex-1 basis-40 truncate text-[12px] text-muted" title={about}>{about || (d.page ? `A comment on ${d.page}` : d.file ? 'A comment on the code' : 'A general comment')}</span>
         {d.stale && !posted && <span className="text-[12px] text-muted" data-testid="draft-stale">{redrafting ? 'Drafting it again…' : d.stale_reason === 'conversation' ? 'You said more about it since' : 'Its decision changed'}</span>}
-        {/* Where it goes, beside Edit and Post: always there, quiet until the draft is hovered. */}
-        {d.file && !editing && (
-          <button type="button" onClick={() => link && openGithub(link)} disabled={!link} title={link ? 'Open on GitHub' : undefined} data-testid="draft-where"
-            className="flex-none cursor-pointer opacity-55 transition-opacity duration-150 group-hover/draft:opacity-100 focus-visible:opacity-100 disabled:cursor-default"><FileChip file={d.file} line={d.line ?? undefined} /></button>
-        )}
+        {!editing && places.toggle}
         {posted ? (
           <span className="flex flex-none items-center gap-1.5 text-[12px]" data-testid="draft-posted">
             <Badge tone="ready">Posted</Badge>
@@ -524,6 +522,7 @@ function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedU
           </span>
         )}
       </div>
+      {!editing && places.list}
       {editing ? (
         <div className="flex flex-col gap-2">
           <textarea className="min-h-24 w-full text-[13px]" value={body} onChange={(e) => setBody(e.target.value)} rows={4} autoFocus data-testid="draft-body" />
@@ -618,18 +617,17 @@ function ConversationCard({ c, v, posting, open, pick }: {
   pick: Picking | null
 }) {
   const link = c.url ?? codeLink(v.pr, c.file, c.line)
+  // Where it is, behind its `</>` control: the place opens the thread on GitHub.
+  const places = useCodePlaces([{ places: c.file ? [{ path: c.file, line: c.line ?? null, open: link ? () => openGithub(link) : null }] : [], testid: 'thread-where' }], '')
   return (
-    <div className="group/conv flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-surface px-4 py-3" data-testid="thread" data-state={c.state}>
+    <div className="group/conv flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-surface px-4 py-3" data-testid="thread" data-state={c.state} {...places.row}>
       <div className="flex min-h-6 min-w-0 items-center gap-2">
         <ThreadStateBadge state={c.state} />
-        {c.file ? (
-          <button type="button" onClick={() => link && openGithub(link)} disabled={!link} title={link ? 'Open on GitHub' : undefined}
-            className="flex-none cursor-pointer disabled:cursor-default" data-testid="thread-where">
-            <FileChip file={c.file} line={c.line ?? undefined} />
-          </button>
-        ) : <span className="text-[12px] text-muted">General</span>}
+        {!c.file && <span className="text-[12px] text-muted">General</span>}
         {c.round > 1 && <span className="text-[12px] text-muted">from round {c.round}</span>}
+        {places.toggle && <span className="ml-auto flex-none">{places.toggle}</span>}
       </div>
+      {places.list}
       <Turns c={c} />
       {c.draft && open && <ReplyDraft c={c} posting={posting} pick={pick} />}
       {!c.draft && c.answered && <ReplyDone answered={c.answered} />}
@@ -660,7 +658,7 @@ function ReplyDraft({ c, posting, pick }: { c: Conversation; posting: Posting; p
   return (
     <div className="flex min-w-0 flex-col gap-1.5 rounded-md bg-surface-2 px-3 py-2" data-testid="reply-draft" data-intent-region="">
       <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted">
-        {pick && <PickBox pick={{ ...pick, can: pick.can && !editing }} label={`Select the reply${c.file ? ` on ${c.file.split('/').pop()}${c.line ? `:${c.line}` : ''}` : ''}`} testid="reply-pick" />}
+        {pick && <PickBox pick={{ ...pick, can: pick.can && !editing }} label={`Select the reply${c.file ? ` on ${placeName({ path: c.file, line: c.line })}` : ''}`} testid="reply-pick" />}
         <span className="font-medium text-text" data-testid="reply-label">Draft reply</span>
         {c.draft!.resolve && <span>· resolves the thread</span>}
         {busy && <span data-testid="reply-going">{which === 'skip' ? '· No reply this round' : '· Posting…'}</span>}

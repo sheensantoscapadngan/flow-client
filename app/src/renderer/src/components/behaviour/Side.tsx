@@ -18,6 +18,7 @@ import type { AskKind, Quote } from './context'
 import { useBehaviourSlots } from './slots'
 import { useEscape } from '../../ui/escape'
 import { useSplitLayout } from '../splitLayout'
+import { placeName } from '../CodePlaces'
 import { mod } from '../../os'
 
 const windowWidth = () => window.innerWidth
@@ -374,7 +375,7 @@ export function CodeSheet({ task, at, onClose, decisions, record }: {
   const github = at.github ? <Button variant="ghost" size="sm" onClick={() => void flow().openGithub(at.github!)}><ExternalLink />GitHub</Button> : null
   const why = useMemo(() => codeChoices(decisions ?? [], at.path, at.line, at.end), [decisions, at.path, at.line, at.end])
   return (
-    <Sheet title={at.path.split('/').pop()} sub={(at.repo ? at.repo + ': ' : '') + at.path + (at.line ? `:${at.line}` + (at.end ? `-${at.end}` : '') : '')} onClose={onClose} testid="code-sheet" wide
+    <Sheet title={placeName({ path: at.path })} sub={(at.repo ? at.repo + ': ' : '') + at.path + (at.line ? `:${at.line}` + (at.end ? `-${at.end}` : '') : '')} onClose={onClose} testid="code-sheet" wide
       actions={<>
         {lines && <Button variant="ghost" size="sm" onClick={() => setWhole(!whole)} disabled={!inDiff} data-testid="whole-file">{showFile ? 'The change' : 'Whole file'}</Button>}
         {github}

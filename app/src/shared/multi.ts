@@ -277,10 +277,6 @@ export function seamReason(s: Seam): string | null {
   return text.length < 4 || /^(x+|tbd|todo|n\/?a|none|-+|\.+)$/i.test(text) ? null : text
 }
 
-/** Whether a contract row starts with its two places shown: a disagreement the review gave no reason for, since its
- * places are all there is to go on. */
-export const seamOpensWhere = (s: Seam): boolean => !s.ok && !seamReason(s)
-
 /** Status's contracts between the card's repositories, and the card's own repository's name (a side without a
  * `<name>:` prefix is in it). */
 export function seamsOf(status: unknown): { seams: Seam[]; own: string | null } {

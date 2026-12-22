@@ -1,16 +1,17 @@
 // A fault the walkthrough marked that no failure showed and no point worth raising is at (0.5.1, the open list's
 // `fault` items, app/docs/shapes-decisions.md): under Needs your answer on the Decisions tab (a review's Findings tab),
-// saying what goes wrong and where, with its two answers. On a build Raise it makes it a fix Flow makes with the
-// others; on a review Comment on it drafts a comment for the author; Drop it leaves it. The answer is recorded as a
-// decision under the fault's key ("Fault: …", intent record.decision), and the row leaves the list at the click: the
-// shared click mechanism lays the answer over the card's status (renderer/src/intent.ts), so the tab's count drops in
-// the same frame and Flow records it in the background. A failure puts the row back, saying why, with Try again.
-import { FileCode } from 'lucide-react'
+// saying what goes wrong, with its two answers, and where it is in the code behind its `</>` control. On a build Raise
+// it makes it a fix Flow makes with the others; on a review Comment on it drafts a comment for the author; Drop it
+// leaves it. The answer is recorded as a decision under the fault's key ("Fault: …", intent record.decision), and the
+// row leaves the list at the click: the shared click mechanism lays the answer over the card's status
+// (renderer/src/intent.ts), so the tab's count drops in the same frame and Flow records it in the background. A failure
+// puts the row back, saying why, with Try again.
 import { FAULT_ANSWERS, faultRequest, withFaultAnswered, type FaultItem } from '../../../../shared/attention'
 import { parseRef } from '../../../../shared/codeproof'
 import type { CodeRef } from '../../../../shared/behaviour'
 import { displayText } from '../../../../shared/display'
 import { useIntent } from '../../intent'
+import { useCodePlaces, type CodePlace } from '../CodePlaces'
 import { Button } from '../../ui/button'
 
 /** What each answer does, in a line (bin/flow sync_risk_fixes and sync_fault_comments). */
@@ -27,11 +28,17 @@ export function FaultRow({ task, f, onCode }: { task: string; f: FaultItem; onCo
   const answer = (chosen: string) => intents.run('record.decision', faultRequest(task, f, chosen), {
     target, line: true, status: (s) => withFaultAnswered(s, f.key, chosen, f.title)
   })
-  const at = f.refs.map((r) => parseRef(r)).find((r) => r !== null) ?? null
+  // Where it is in the code, behind the row's `</>` control (CodePlaces.tsx), each opening beside the view.
+  const places = useCodePlaces([{
+    places: f.refs.map((r) => parseRef(r)).filter((r) => r !== null).map((r): CodePlace => {
+      const at: CodeRef = { ...r, github: null }
+      return { ...at, open: onCode ? () => onCode(at) : null }
+    })
+  }], 'pl-4')
   const [act, drop] = FAULT_ANSWERS[f.ask]
   return (
     <div className="flex flex-col gap-1.5 rounded-[10px] border border-border bg-surface p-4 outline-none" data-testid="fault-row" data-entity={f.key}
-      data-intent-region="">
+      data-intent-region="" {...places.row}>
       <div className="flex items-start gap-2.5">
         <span className="mt-[7px] size-1.5 flex-none rounded-full bg-needs" aria-hidden />
         <div className="min-w-0 flex-1 text-[13px]">
@@ -42,13 +49,6 @@ export function FaultRow({ task, f, onCode }: { task: string; f: FaultItem; onCo
           <div className="mt-0.5 text-muted [overflow-wrap:anywhere]" data-testid="fault-detail">
             {f.detail ? `${displayText(f.detail)} ` : ''}Read in the code; no test has shown it yet.
           </div>
-          {at && onCode && (
-            <button type="button" onClick={() => onCode({ ...at, github: null })} data-testid="fault-code"
-              className="mt-1 inline-flex max-w-full cursor-pointer items-center gap-1 rounded-sm text-[12px] text-muted underline-offset-2 outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
-              <FileCode className="size-3.5 flex-none" aria-hidden />
-              <span className="truncate">{at.path.split('/').pop()}{at.line ? `:${at.line}` : ''}</span>
-            </button>
-          )}
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2 pl-4">
@@ -62,7 +62,9 @@ export function FaultRow({ task, f, onCode }: { task: string; f: FaultItem; onCo
             <button type="button" onClick={failed.retry} className="cursor-pointer font-medium underline-offset-2 outline-none hover:underline focus-visible:underline">Try again</button>
           </span>
         )}
+        {places.toggle && <span className="ml-auto flex-none">{places.toggle}</span>}
       </div>
+      {places.list}
     </div>
   )
 }

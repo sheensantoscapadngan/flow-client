@@ -167,10 +167,16 @@ test('the default view shows only what needs attention, each choice in one place
   await expect(conflict.getByTestId('decision-reason')).toHaveText('Conflicts with another decision')
   await expect(conflict.getByTestId('conflict-settle')).toBeVisible()
   await expect(look().locator('[data-entity="plan:Q2#2"]')).toHaveCount(0)
-  // A fault no test showed, said plainly with where it is, to raise or drop.
+  // A fault no test showed, said plainly, to raise or drop; where it is in the code one click away.
   await expect(fault('fault:R6').getByTestId('fault-title')).toHaveText('A team with no members gets a file with no header row')
   await expect(fault('fault:R6').getByTestId('fault-detail')).toHaveText('Read in the code; no test has shown it yet.')
-  await expect(fault('fault:R6').getByTestId('fault-code')).toHaveText('export.js:41')
+  const faultCode = fault('fault:R6').getByTestId('code-places-toggle')
+  await expect(faultCode).toHaveAttribute('aria-expanded', 'false')
+  await expect(fault('fault:R6').getByTestId('code-place')).toHaveCount(0)
+  await faultCode.click()
+  await expect(fault('fault:R6').getByTestId('code-place')).toHaveText('export.js:41')
+  await faultCode.click()
+  await expect(fault('fault:R6').getByTestId('code-place')).toHaveCount(0)
   await expect(fault('fault:R6').getByTestId('fault-act')).toHaveText('Raise it')
   await expect(fault('fault:R6').getByTestId('fault-drop')).toHaveText('Drop it')
   // The tab counts exactly the rows that wait on an answer.
@@ -190,6 +196,7 @@ test('the default view shows only what needs attention, each choice in one place
   await expect(record().getByTestId('decisions-record-line')).toHaveAttribute('aria-expanded', 'false')
   await expect(record().getByTestId('decision')).toHaveCount(0)
 
+  await page.mouse.move(0, 0)
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await shoot(`decisions-attention-${theme}`)

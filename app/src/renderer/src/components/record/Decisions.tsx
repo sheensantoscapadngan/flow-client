@@ -60,6 +60,7 @@ import { changeStatus, type ChangeStatus } from '../../../../shared/change'
 import { peekFocus, takeFocus, usePublished, watchFocus } from './store'
 import { useToDecide, type ToDecide } from '../behaviour/ToDecide'
 import { CodeSheet, CommentSheet } from '../behaviour/Side'
+import { useCodePlaces, type CodePlace } from '../CodePlaces'
 import { useReadMarks } from './ReadMark'
 import { useCardEngine } from '../Machines'
 import type { TaskStatus } from '../../../../shared/types'
@@ -204,7 +205,7 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
         settle={session ? { task, session, onRecorded } : undefined} ask={askOf(e.d)} compact={!look} readItem={look ? decisionReadItem(e.d, record) : null}
         look={look ? {
           label: reasonLabel(look, kind), why: look.why, effect: look.effect, judged: look.judged,
-          applies: where ? { ...where, go: () => (where.code ? setCode(where.code) : where.go?.()) } : null,
+          applies: where, code: codeOf(e.d, look).map((at): CodePlace => ({ ...at, open: () => setCode(at) })),
           keep: answerable(look.why) && engine.has('keepChoice') ? () => keeping.keep(e.d) : null,
           failed: keeping.failed(e.d.id),
           comment: kind === 'review' && look.why === 'unasked' ? () => setCommenting(e.d) : null
@@ -284,23 +285,28 @@ function commentQuote(d: RecDecision) {
 
 /**
  * Where a second-look choice applies, as its "Applies to" says it: the Behaviour page's row it is about (the pane
- * opens at it), else its code (beside the view), else How it's built at the choice.
+ * opens at it), else How it's built at the choice. Its code is not a place it applies to: it waits behind the row's
+ * `</>` control (codeOf).
  */
 function useApplies(task: string, s: TaskStatus | undefined, record: CardRecord) {
   const openView = usePublished(task)?.open ?? null
   const page = useMemo(() => pageOf(s), [s])
   const items = useMemo(() => (page ? pageItems(page) : []), [page])
-  return (d: RecDecision, look: LookEntry): { label: string; code: CodeRef | null; go: (() => void) | null } | null => {
+  return (d: RecDecision, look: LookEntry): { label: string; go: () => void } | null => {
     const about = new Set(standaloneIds(record, d.about).concat(d.about))
     const at = items.find((x) => look.rows.includes(x.key))
       ?? items.find((x) => x.kind === 'row' ? x.row.decisions.includes(d.id) || x.row.items.some((i) => about.has(i)) || (d.subject ? x.row.findings.includes(d.subject) : false)
         : x.kind === 'unseen' ? x.unseen.items.some((i) => about.has(i)) : false)
-    if (at && openView) return { label: displayText(itemTitle(at)), code: null, go: () => openView('behaviour', pageEntity(at.key)) }
-    const ref = [...look.code, ...(d.code ?? [])].map((r) => parseRef(r)).find((r) => r !== null) ?? null
-    if (ref) return { label: `${ref.path.split('/').pop()}${ref.line ? `:${ref.line}` : ''}`, code: { ...ref, github: null }, go: null }
-    if (d.source === 'walkthrough' && openView) return { label: 'How it’s built', code: null, go: () => openView('built', d.id) }
+    if (at && openView) return { label: displayText(itemTitle(at)), go: () => openView('behaviour', pageEntity(at.key)) }
+    if (d.source === 'walkthrough' && openView) return { label: 'How it’s built', go: () => openView('built', d.id) }
     return null
   }
+}
+
+/** Where a second-look choice is in the code: the attention's places, then the decision's own, each once. */
+function codeOf(d: RecDecision, look: LookEntry): CodeRef[] {
+  const refs = [...look.code, ...(d.code ?? [])].map((r) => parseRef(r)).filter((r) => r !== null)
+  return refs.filter((r, i) => refs.findIndex((x) => x.repo === r.repo && x.path === r.path && x.line === r.line) === i).map((r) => ({ ...r, github: null }))
 }
 
 /**
@@ -589,6 +595,8 @@ interface LookRow {
   effect: string | null
   judged: boolean
   applies: { label: string; go: () => void } | null
+  /** Where the choice is in the code, behind the row's `</>` control. */
+  code: CodePlace[]
   /** Keep it (Fine as is on a review); null where the card's Flow cannot keep a choice yet. */
   keep: (() => void) | null
   /** Keep it failed: why, with Try again. */
@@ -660,6 +668,7 @@ function Current({ task, kind, e, f, change = null, about, onConversation, onBeh
     return () => el.removeEventListener('flow-change', change)
   }, [settle, open])
   const onAsk = () => (seen.look(), ask.onAsk())
+  const places = useCodePlaces([{ places: look?.code ?? [] }], '')
   // A row of the record is its one line until opened (a click on it, or sent to it): then all of it, as before.
   const fold = compact ? (
     <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} data-testid="decision-fold"
@@ -686,7 +695,7 @@ function Current({ task, kind, e, f, change = null, about, onConversation, onBeh
   )
   return (
     <div ref={self} className="group/ask flex flex-col gap-2 px-4 py-3 outline-none focus-visible:bg-hover data-[focused=true]:bg-hover" data-entity={d.id} data-testid="decision"
-      data-followed={f?.state} data-change={change ?? undefined} data-look={look?.why} {...askRow(d.id)}>
+      data-followed={f?.state} data-change={change ?? undefined} data-look={look?.why} {...askRow(d.id)} {...places.row}>
       {look && (
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone={look.why === 'unasked' ? 'neutral' : look.why === 'not_followed' ? 'failed' : 'needs'} data-testid="decision-reason">{look.label}</Badge>
@@ -711,6 +720,7 @@ function Current({ task, kind, e, f, change = null, about, onConversation, onBeh
           )}
         </div>
         <Replies n={ask.replies} onClick={onAsk} />
+        {places.toggle}
         <AskButton onClick={onAsk} open={ask.open} />
         {/* Not followed is already why it is here, said once by its reason chip. */}
         {change ? <ChangeChip status={change} className="mt-px" /> : f && look?.why !== 'not_followed' && <FollowedChip f={f} className="mt-px" />}
@@ -721,6 +731,7 @@ function Current({ task, kind, e, f, change = null, about, onConversation, onBeh
       {/* The reason, unless it only says the title again. */}
       <Why d={{ ...d, why: rowReason(d) }} />
       {f && says && <FollowedDetail task={d.card?.task ?? task} f={f} onBehaviour={onBehaviour} onShow={onShow} showing={showing} />}
+      {places.list}
       {e.conflicts.map((c, i) => {
         const with_ = typeof c === 'string' ? null : c
         return (

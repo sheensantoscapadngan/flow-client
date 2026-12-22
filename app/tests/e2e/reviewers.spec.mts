@@ -114,7 +114,7 @@ test.describe('reviewers waiting', () => {
     // Open already, the first comment taking the keys.
     await expect(thread()).toBeFocused()
     await expect(thread().getByTestId('thread-at')).toHaveText('1 of 3')
-    await expect(thread().getByTestId('thread-where')).toHaveText('lead on format.ts:42')
+    await expect(thread().getByTestId('thread-where')).toHaveText('lead')
     await expect(thread().getByTestId('thread-said')).toContainText('A report run at 11pm in Sydney')
     // sam's comment asks the same thing: handled as one.
     await expect(thread().getByTestId('thread-also')).toContainText('sam: “Same problem in the PDF export, I think.”')
@@ -143,7 +143,12 @@ test.describe('reviewers waiting', () => {
     await expect(thread().getByTestId('thread-at')).toHaveText('2 of 3')
     await expect(row('fixed')).toHaveCount(1, { timeout: 15_000 })
     await expect(row('fixed').getByTestId('comment-state')).toHaveText('Fixed')
-    await expect(row('fixed').getByTestId('comment-who')).toHaveText('lead on format.ts:42')
+    await expect(row('fixed').getByTestId('comment-who')).toHaveText('lead')
+    // Where the comment is in the code, one click away on its row.
+    await expect(row('fixed').getByTestId('code-place')).toHaveCount(0)
+    await row('fixed').getByTestId('code-places-toggle').click()
+    await expect(row('fixed').getByTestId('code-place')).toHaveText('format.ts:42')
+    await row('fixed').getByTestId('code-places-toggle').click()
     const f = await fixes()
     expect(f).toHaveLength(1)
     expect(f[0].noNext).toBe(true)
@@ -381,7 +386,7 @@ test.describe('a card across two repositories', () => {
     await openReviewers(6)
     await expect(page.getByTestId('reviewers-line')).toHaveText('6 comments wait on you')
     await expect(thread().getByTestId('thread-at')).toHaveText('1 of 5')
-    await expect(thread().getByTestId('thread-where')).toHaveText('lead on format.ts:42')
+    await expect(thread().getByTestId('thread-where')).toHaveText('lead')
 
     // The card's own: the exports' fix, then the settings question and the bot's nit skipped.
     await thread().focus()
@@ -394,18 +399,18 @@ test.describe('a card across two repositories', () => {
 
     // The api's: named by its repository, its code too.
     await expect(thread().getByTestId('thread-at')).toHaveText('4 of 5')
-    await expect(thread().getByTestId('thread-where')).toHaveText('rio on api:reports.go:31')
+    await expect(thread().getByTestId('thread-where')).toHaveText('rio')
     await thread().getByTestId('thread-code').click()
     await expect(thread().getByTestId('thread-hunks')).toContainText('api:handlers/reports.go:31')
     await thread().focus()
     await page.keyboard.press('f')
     await expect(thread().getByTestId('thread-at')).toHaveText('5 of 5')
-    await expect(thread().getByTestId('thread-where')).toHaveText('rio on api:reports.go:58')
+    await expect(thread().getByTestId('thread-where')).toHaveText('rio')
     await thread().focus()
     await page.keyboard.press('Enter')
     await expect(thread()).toHaveCount(0)
     await expect(row('fixed')).toHaveCount(2, { timeout: 15_000 })
-    await expect(row('fixed').getByTestId('comment-who')).toHaveText(['lead on format.ts:42', 'rio on api:reports.go:31'])
+    await expect(row('fixed').getByTestId('comment-who')).toHaveText(['lead', 'rio'])
     // The api's fix is told to the discussion as in that repository, to be made in its own worktree.
     const f = await fixes()
     expect(f).toHaveLength(2)

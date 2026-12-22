@@ -3,14 +3,14 @@
 // open the code in place, and the page's marks: "(not confirmed in the code)" and Disputed claims, each of which
 // opens a conversation.
 import type { PhrasingContent, RootContent } from 'mdast'
-import { ChevronRight, CodeXml } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import { Fragment, memo, useMemo, useState, type ReactNode } from 'react'
-import { codeRef, DISPUTED, displayMarkdown, groupDetails, parseMd, plain, UNCONFIRMED, type CodeRef, type MdNode } from '../../../../shared/behaviour'
+import { codeRef, DISPUTED, displayMarkdown, groupDetails, parseMd, plain, UNCONFIRMED, type MdNode } from '../../../../shared/behaviour'
 import { displayText } from '../../../../shared/display'
 import { CodeBlock } from '../../ai-elements/code-block'
 import { fileUrl, flow } from '../../api'
 import { cn } from '../../ui/cn'
-import { RepoTag } from '../RepoChips'
+import { CodeMention } from '../CodePlaces'
 import { Askable, useBehaviour } from './context'
 import { Mermaid } from './Mermaid'
 import type { BundledLanguage } from 'shiki'
@@ -174,44 +174,13 @@ function Figure({ src, caption, className }: { src: string; caption: string; cla
   )
 }
 
-/** A `</>` reference: opens the code at that line in the slide-over. File names show only in Details by area. */
-/** `own`: the card's own repository's name, shown as a linked one's is (a cross-repo contract names both sides). */
-export function Ref({ text, own }: { text: string; own?: string | null }) {
+/** A `</>` reference in the prose: opens the code at that line in the slide-over (CodePlaces.tsx CodeMention), named
+ * by its file only in Details by area; a reference to no file of the change reads as code. */
+function Ref({ text }: { text: string }) {
   const c = useBehaviour()
   const r = c.w ? codeRef(text, c.w) : null
   if (!r) return <code className="rounded bg-surface-2 px-1 py-px font-mono text-[12px]">{text}</code>
-  return <RefChip r={r} own={own} label={c.inChapter ? refName(r) : 'code'} className="mx-0.5 align-[-3px]" />
-}
-
-const refLines = (r: CodeRef) => (r.line ? `:${r.line}` + (r.end ? `-${r.end}` : '') : '')
-
-/** A reference as its chip names it: the file and its lines, `SignUpPage.tsx:38-44`. */
-export const refName = (r: CodeRef) => r.path.split('/').pop() + refLines(r)
-
-/**
- * The chip that opens a reference's code in the slide-over: the change's diff with the lines marked, or the whole file
- * at the branch's head when the change leaves it alone. `title`: what the code is, said before where it is on hover.
- */
-export function RefChip({ r, label, own, title, testid = 'code-ref', className }: {
-  r: CodeRef
-  label: string
-  own?: string | null
-  title?: string
-  testid?: string
-  className?: string
-}) {
-  const c = useBehaviour()
-  const where = `${r.repo ? r.repo + ':' : ''}${r.path}${refLines(r)}`
-  // Code in a linked repository (design.md section 20) carries that repository's name as a chip.
-  return (
-    <button type="button" onClick={() => c.openRef(r)} title={title ? `${title}: ${where}` : where} data-testid={testid}
-      data-repo={r.repo || undefined} data-path={r.path}
-      className={cn('inline-flex h-5 max-w-full cursor-pointer items-center gap-1 rounded-full border border-border bg-surface px-1.5 font-mono text-[11px] text-muted outline-none transition-colors duration-150 hover:border-border-strong hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60', className)}>
-      {(r.repo || own) && <RepoTag name={r.repo || own!} className="-ml-0.5" />}
-      <CodeXml className="size-3 flex-none" aria-hidden />
-      <span className="truncate">{label}</span>
-    </button>
-  )
+  return <CodeMention p={{ ...r, open: () => c.openRef(r) }} named={Boolean(c.inChapter)} />
 }
 
 function Phrase({ n, trim }: { n: PhrasingContent; trim?: boolean }) {
