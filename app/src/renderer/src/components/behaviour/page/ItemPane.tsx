@@ -2,16 +2,17 @@
 // browser pane beside the card keeps its room (2026-12-20: a sheet on the right edge left the card a sliver). The card's
 // header, Next panel and tabs stay; "Behaviour" at the top, or Esc, goes back to the page as it was. One item at a time:
 // the arrow keys move to the previous or next item in the same place. Everything in it is the record's page already in
-// hand (shared/page.ts), so a click shows at once with nothing to fetch. Its actions are the card's own: Test again,
-// Replay it (a test with a browser recording), Show it working, the person's step, "Also check that…" at the bottom
-// of a row's detail, and on a review the comment, drop and ask choices of the finding a broken row shows. Ask, in its
-// head, opens the item's thread (the card's threads, InlineAsk), quoting everything the detail shows of it, so the
-// thread knows what it is about.
-import { ArrowLeft, MessageSquare, Play } from 'lucide-react'
+// hand (shared/page.ts), so a click shows at once with nothing to fetch. A recording of it is the first thing it shows,
+// the player ready to play (Media.tsx Recording), then what the test showed. Its actions are the card's own: Test
+// again, Replay it (a test with a browser recording, or why it can't be replayed and what to do), Show it working, the
+// person's step, "Also check that…" at the bottom of a row's detail, and on a review the comment, drop and ask choices
+// of the finding a broken row shows. Ask, in its head, opens the item's thread (the card's threads, InlineAsk), quoting
+// everything the detail shows of it, so the thread knows what it is about.
+import { ArrowLeft, MessageSquare } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
-import { isPicture, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowObservations, rowSeenOn, rowVideo, seconds, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
+import { framesBeside, isPicture, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowMedia, rowObservations, rowSeenOn, seconds, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
 import type { CardRecord, RecDecision } from '../../../../../shared/record'
 import { rowChoices } from '../../../../../shared/attention'
 import { ChoiceWhy } from '../../record/ChoiceWhy'
@@ -19,7 +20,7 @@ import { fileUrl } from '../../../api'
 import { Badge, type Tone } from '../../../ui/badge'
 import { Button } from '../../../ui/button'
 import { cn } from '../../../ui/cn'
-import { MediaViewer, type Zoomed } from '../../Media'
+import { MediaViewer, Recording, type Zoomed } from '../../Media'
 import { RetestLink } from '../../record/Retest'
 import { ShowItSlot } from '../../record/ShowIt'
 import { AlsoCheck } from '../../record/AlsoCheck'
@@ -51,7 +52,7 @@ export function ItemPane({ task, page, items, at, record, watch, ended, onMove, 
   /** The item shown: its key. */
   at: string
   record: CardRecord | null
-  /** Opened by "Watch the recording": the recording plays at the top. */
+  /** Opened by "Watch the recording": the recording at the top plays. */
   watch: boolean
   ended: boolean
   onMove: (key: string) => void
@@ -137,9 +138,10 @@ function Label({ children }: { children: ReactNode }) {
 function RowBody({ task, page, row, record, watch, ended }: { task: string; page: Page; row: PageRow; record: CardRecord | null; watch: boolean; ended: boolean }) {
   const proof = useProof()
   const obs = rowObservations(page, row)
-  const video = rowVideo(page, row)
-  const [playing, setPlaying] = useState(watch && Boolean(video))
+  const media = rowMedia(page, row)
   const scenarios = [...new Set(obs.filter((o) => o.source === 'test' && o.scenario).map((o) => o.scenario!))]
+  const tests = proof?.setup.change.s.test?.scenarios
+  const nameOf = (id: string | null) => (id && tests?.find((t) => t.id === id)?.name) || ''
   const retest = !ended ? proof?.setup.retest ?? null : null
   // The choices about the row, who made them and why; one the row goes against leads (W1's one place, 0.5.1).
   const choices = useMemo(() => (record ? rowChoices(record, row) : []), [record, row])
@@ -154,27 +156,33 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
         </div>
       )}
       {rowSeenOn(row) && <p className="m-0 mb-2 text-[12px] text-needs" data-testid="pane-older">{rowSeenOn(row)}</p>}
+      {/* Video first: each recording that shows the row, ready to play; the first plays when "Watch the recording"
+          opened it. With more than one, each says which test it is. */}
+      {media.videos.length > 0 && (
+        <div className={cn('mb-3 flex w-full flex-col gap-3', FRAME_MAX)} data-testid="pane-recordings">
+          {media.videos.map((v, n) => (
+            <figure key={v.src} className="m-0 flex flex-col gap-1">
+              <Recording src={fileUrl(task, v.src)} play={watch && n === 0} label={nameOf(v.scenario) || displayText(row.title)} testid="pane-video" />
+              {media.videos.length > 1 && nameOf(v.scenario) && <figcaption className="text-[12px] text-muted">{displayText(nameOf(v.scenario))}</figcaption>}
+            </figure>
+          ))}
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions">
-        {video && !playing && (
-          <Button variant="outline" size="sm" onClick={() => setPlaying(true)} data-testid="watch-recording"><Play />Watch the recording</Button>
-        )}
         {retest && <RetestLink retest={retest} ids={scenarios} strong={row.group === 'broken'} />}
-        {/* Replay it (design.md section 41): the test again in Flow's browser, to take over at any step. Only a test
-            with a browser recording offers it; with more than one, each says which. */}
+        {/* Replay it (design.md section 41): the test again in Flow's browser, to take over at any step, or why it
+            can't be, with what to do. Only a browser test says either; with more than one, each says which. */}
         {!ended && scenarios.map((id) => (
-          <Replay key={id} task={task} scenario={id} className="self-auto" label={scenarios.length > 1 ? (name) => `Replay ${short(name)}` : () => 'Replay it'} />
+          <Replay key={id} task={task} scenario={id} className="self-auto" label="Replay it" named={scenarios.length > 1} testAgainBeside={Boolean(retest)} />
         ))}
       </div>
-      {playing && video && (
-        <video key={video} src={fileUrl(task, video)} controls autoPlay className={cn('mt-3 w-full rounded-md border border-border bg-black', FRAME_MAX)} data-testid="pane-video" />
-      )}
       {row.findings.length > 0 && proof?.setup.finding && !ended && (
         <>
           <Label>The finding it shows</Label>
           <div className="flex flex-col gap-2">{row.findings.map((k) => <div key={k}>{proof.setup.finding!(k)}</div>)}</div>
         </>
       )}
-      <Frames task={task} frames={row.frames} />
+      <Frames task={task} frames={media.frames} />
       <Label>What was checked</Label>
       <ObservationList task={task} obs={obs} pictures={false} />
       <Detail ids={row.items} page={page} />
@@ -195,9 +203,6 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
     </div>
   )
 }
-
-/** A test's name cut to fit a button. */
-const short = (name: string) => (name.length > 36 ? `${name.slice(0, 35).trimEnd()}…` : name)
 
 /** Every frame full width with its caption; a click on a picture opens it, and the rest in order, in the viewer (a
  * pair's Before and After each their own). */
@@ -223,8 +228,10 @@ function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
   )
 }
 
-/** Each check with its result, what it was to show, what was seen, the input, and how long its step took. */
+/** Each check with its result, what it was to show, what was seen, the input, and how long its step took; with
+ * `pictures`, its recording first (on the first check it shows, when checks share one), then its frames. */
 function ObservationList({ task, obs, pictures = true }: { task: string; obs: PageObservation[]; pictures?: boolean }) {
+  const firstWith = (o: PageObservation) => Boolean(o.video) && obs.find((x) => x.video === o.video) === o
   return (
     <div className={cn('flex flex-col gap-2', READ)} data-testid="pane-cases">
       {obs.map((o) => (
@@ -238,7 +245,10 @@ function ObservationList({ task, obs, pictures = true }: { task: string; obs: Pa
           {o.input && <div className="mt-0.5 text-[12px] text-muted">With: {displayText(o.input)}</div>}
           {o.step && <div className="mt-0.5 text-[12px] text-muted" data-testid="pane-step">{displayText(o.step.name)}{o.step.ms != null ? ` · ${seconds(o.step.ms)}` : ''}</div>}
           {obsSeenOn(o) && <div className="mt-0.5 text-[12px] text-needs" data-testid="obs-older">{obsSeenOn(o)}</div>}
-          {pictures && o.frames.length > 0 && <div className="mt-2"><Frames task={task} frames={o.frames} /></div>}
+          {pictures && firstWith(o) && <Recording src={fileUrl(task, o.video!)} label={displayText(o.caption)} className={cn('mt-2', FRAME_MAX)} />}
+          {pictures && framesBeside(o.frames, o.video ? [o.video] : []).length > 0 && (
+            <div className="mt-2"><Frames task={task} frames={framesBeside(o.frames, o.video ? [o.video] : [])} /></div>
+          )}
         </div>
       ))}
     </div>

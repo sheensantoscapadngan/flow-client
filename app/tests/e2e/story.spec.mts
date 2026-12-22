@@ -77,7 +77,7 @@ test('a pass that reran only the API leaves the same rows, the page\'s ones mark
   await expect(item('scenario:T1').locator('img').first()).toBeVisible()
   await item('scenario:T1').click()
   await expect(pane().getByTestId('pane-older')).toHaveText(MARK)
-  await expect(pane().getByTestId('watch-recording')).toBeVisible()
+  await expect(pane().getByTestId('pane-video')).toBeVisible()
   await expect(pane().locator('img').first()).toBeVisible()
   await page.keyboard.press('Escape')
 })

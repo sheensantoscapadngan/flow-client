@@ -207,6 +207,43 @@ def state_test():
           "only the player's own events are read")
 
 
+def view_test():
+    print("== what the app is told of each browser test: its steps, or why it can't be replayed as a reason code")
+    task = os.path.join(TMP, "view")
+    os.makedirs(os.path.join(task, fr.FOLDER))
+    os.makedirs(os.path.join(task, "test-videos"))
+    t1 = {"replay": 1, "id": "T1", "name": "Create a team", "recorded": "r", "replayable": True, "start": None,
+          "lead_in": [], "steps": [{"name": "open the teams page",
+                                    "actions": [{"do": "goto", "url": "http://localhost:8101/teams"}]}]}
+    x1 = {"replay": 1, "id": "X1", "name": "Answer the dialog", "recorded": "r", "replayable": False,
+          "reason": fr.WHY_DIALOG}
+    for rec in (t1, x1):
+        json.dump(rec, open(os.path.join(task, fr.FOLDER, rec["id"] + ".json"), "w"))
+    for sid in ("T1", "X1", "T2"):
+        open(os.path.join(task, "test-videos", sid + ".webm"), "w").write("webm")
+    json.dump({"v": 1, "scenarios": [{"id": "T2", "name": "Open the orders page"}, {"id": "T3", "name": "The API "
+               "answers 404 for an order that isn't there"}, {"id": "X1", "name": "Answer the dialog"}]},
+              open(os.path.join(task, "test-record.json"), "w"))
+    got = fp.view(task, fr, None, "view")
+    check(got["tests"]["T1"] == {"name": "Create a team", "replayable": True, "steps": ["open the teams page"]}
+          and got["offered"] and got["why_not"] is None and got["reason"] is None,
+          "a test Flow can replay: its steps (%r)" % got["tests"].get("T1"))
+    check(got["tests"]["X1"] == {"name": "Answer the dialog", "replayable": False,
+                                 "reason": {"code": "cant_replay.dialog", "fields": {}},
+                                 "why": "it answers a dialog the page opened"},
+          "one whose recording Flow can't replay: its reason's code, and its words for an app from before the codes "
+          "(%r)" % got["tests"].get("X1"))
+    check(got["tests"]["T2"] == {"name": "Open the orders page", "replayable": False,
+                                 "reason": {"code": "cant_replay.not_kept", "fields": {}},
+                                 "why": "Flow didn't keep its steps when it last tested it"} and "T3" not in got["tests"],
+          "a test with a video and no recording: Flow didn't keep its steps; a test with no video (not a browser "
+          "test) isn't listed (%r)" % got["tests"].get("T2"))
+    got = fp.view(task, fr, None, "view", offered=False, why_not="cant_replay.no_browser")
+    check(not got["offered"] and got["reason"] == {"code": "cant_replay.no_browser", "fields": {}}
+          and got["why_not"] == "Replay needs Flow's own browser, which this machine's Flow doesn't run.",
+          "where this machine's Flow can't replay at all: why, as a code and in words (%r)" % got["reason"])
+
+
 def callout_test():
     print("== a replay that couldn't do a step is called out until the person acts, and only then")
     flowreplay = fr
@@ -458,7 +495,7 @@ def player_test():
 
 def main():
     try:
-        for t in (fresh_test, setup_test, users_test, state_test, callout_test, player_test):
+        for t in (fresh_test, setup_test, users_test, state_test, view_test, callout_test, player_test):
             t()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)

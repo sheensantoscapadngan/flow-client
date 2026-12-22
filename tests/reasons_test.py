@@ -36,7 +36,7 @@ def check(cond, msg):
 
 
 CODES = json.load(open(os.path.join(REPO, "lib", "flowreasons.json"), encoding="utf-8"))
-CODE_SHAPE = re.compile(r"^(?:running|wait|not_needed|failed|ask)(?:\.[a-z][a-z_]*)+$")
+CODE_SHAPE = re.compile(r"^(?:running|wait|not_needed|failed|ask|cant_replay)(?:\.[a-z][a-z_]*)+$")
 SOURCES = [os.path.join(REPO, "bin", "flow")] + sorted(glob.glob(os.path.join(REPO, "lib", "*.py")))
 TREES = {path: ast.parse(open(path, encoding="utf-8").read(), path) for path in SOURCES}
 FLOW = TREES[SOURCES[0]]
@@ -87,7 +87,7 @@ def app_codes():
         if short(path) == APP_WORDS:
             continue
         text = open(path, encoding="utf-8").read()
-        out |= {m.group(1) for m in re.finditer(r"['\"`]((?:running|wait|not_needed|failed)(?:\.[a-z][a-z_]*)+)['\"`]",
+        out |= {m.group(1) for m in re.finditer(r"['\"`]((?:running|wait|not_needed|failed|cant_replay)(?:\.[a-z][a-z_]*)+)['\"`]",
                                                  text)}
     return out
 
@@ -148,10 +148,12 @@ def usage_test():
     passed_on = sorted({(p, f) for p, f, a in refusals if not isinstance(a, ast.Constant)})
     check(literal and all(c in CODES for _, _, c in literal), "each Refusal's code is listed (%d of them)" % len(literal))
     # bin/flow's Refusal passes its code to flowreasons.Refusal, which refuses an unknown one as it is made; owner_write
-    # hands on the code flow home's owner refused a terminal's write with (a listed one: it checks is_known first).
-    check(passed_on == [("bin/flow", "__init__"), ("bin/flow", "owner_write")],
-          "the only Refusals not given a literal hand a code on: bin/flow's own, and the owner's refusal of a "
-          "terminal's write: %s" % passed_on)
+    # hands on the code flow home's owner refused a terminal's write with (a listed one: it checks is_known first);
+    # replay_play the cant_replay code a recording carries (flowreplay.validate keeps only WHYS) or replay_browser
+    # gives.
+    check(passed_on == [("bin/flow", "__init__"), ("bin/flow", "owner_write"), ("bin/flow", "replay_play")],
+          "the only Refusals not given a literal hand a code on: bin/flow's own, the owner's refusal of a "
+          "terminal's write, and a replay's reason: %s" % passed_on)
     try:
         fw.Refusal("failed.no_such_code")
         check(False, "an unknown code is refused as it is made")

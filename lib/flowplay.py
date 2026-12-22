@@ -531,7 +531,7 @@ def valid_state(data):
     for k in ("step", "of"):
         if k in data and not (isinstance(data[k], int) and not isinstance(data[k], bool) and data[k] >= 0):
             return False
-    for k in ("ended", "name", "reason", "message", "set_up", "tab", "run"):
+    for k in ("ended", "name", "reason", "message", "set_up", "setting_up", "tab", "run"):
         if k in data and data[k] is not None and not isinstance(data[k], str):
             return False
     return True
@@ -575,35 +575,52 @@ def last_ended(task_dir, sid=None):
 
 def view(task_dir, recordings, folder, task, offered=True, why_not=None):
     """What the app shows of a card's replays (GET /api/tasks/<t>/replay, `flow replay --status --json`):
-    {offered, why_not, now, tests}. `tests`: each recorded test, {name, replayable, why?, steps, last?} (`last`, its
-    last replay's state). `now`: the replay in Flow's browser when it is this card's ({state: playing | yours,
-    scenario, name, step?, of?, tab?}; `tab`, the browser tab it plays in, once it has one, so the app shows that
-    tab), else null. `recordings` is lib/flowreplay.py."""
+    {offered, why_not, reason, now, tests}. `tests`: each browser test of the card, {name, replayable, steps?, reason?,
+    why?, last?}: one Flow can replay with its `steps`, one it can't with its `reason` ({code, fields}, a cant_replay
+    code of lib/flowreasons.json) and `why`, those words (what an app from before the codes shows); `last`, its last
+    replay's state. A test with a video and no recording Flow can read is one whose steps Flow didn't keep
+    (cant_replay.not_kept: tested by a Flow from before recordings, or by a pass that keeps none, in a terminal or
+    with Claude in Chrome). `now`: the replay in Flow's browser when it is this card's ({state: playing | yours,
+    scenario, name, step?, of?, setting_up?, tab?}; `tab`, the browser tab it plays in, once it has one, so the app
+    shows that tab), else null. Where this machine's Flow can't replay at all (`offered` false), `why_not` is the
+    code of why, and the answer's `reason` that code, `why_not` its words. `recordings` is lib/flowreplay.py."""
+    import flowproof
+    import flowreasons
+    import flowscenarios
+
+    def cant(name, code):
+        return {"name": name, "replayable": False, "reason": flowreasons.public(code),
+                "why": flowreasons.words(code)}
+
     tests = {}
     for f in sorted((Path(task_dir) / recordings.FOLDER).glob("*.json")):
         rec = recordings.load(f)
         if not rec:
             continue
-        one = {"name": rec["name"], "replayable": rec["replayable"]}
-        if rec["replayable"]:
-            one["steps"] = [s["name"] for s in rec["steps"]]
-        else:
-            one["why"] = rec["why"]
+        one = {"name": rec["name"], "replayable": True, "steps": [s["name"] for s in rec["steps"]]} \
+            if rec["replayable"] else cant(rec["name"], rec["reason"])
         last = load_state(task_dir, rec["id"])
         if last:
             one["last"] = {k: v for k, v in last.items() if k not in ("replay", "pid")}
             # A replay of an earlier recording of the test (the test ran again since) is not this one's.
             one["last"]["current"] = last.get("recording") == rec["recorded"]
         tests[rec["id"]] = one
+    reg = flowscenarios.registry(task_dir)
+    for sc in flowproof.scenarios(task_dir):
+        sid, name = str(sc["id"]), " ".join(str(sc.get("name") or "").split())
+        if sid not in tests and name and SCENARIO_ID.match(sid) and flowscenarios.video(task_dir, sid, reg):
+            tests[sid] = cant(name, "cant_replay.not_kept")
     now = held(folder) if folder else None
     if now and now.get("task") == task:
         state = load_state(task_dir, now["scenario"]) or {}
+        playing = now["state"] == "playing"
         now = {"state": now["state"], "scenario": now["scenario"], "name": now.get("name"),
-               **{k: state[k] for k in ("step", "of") if k in state and now["state"] == "playing"},
+               **{k: state[k] for k in ("step", "of", "setting_up") if k in state and playing},
                **({"tab": now["tab"]} if now.get("tab") else {})}
     else:
         now = None
-    return {"offered": bool(offered), "why_not": None if offered else why_not, "now": now, "tests": tests}
+    return {"offered": bool(offered), "why_not": None if offered else flowreasons.terminal(why_not),
+            "reason": None if offered else flowreasons.public(why_not), "now": now, "tests": tests}
 
 
 def ended_message(why, name=None, step=None, of=None, reason=None):

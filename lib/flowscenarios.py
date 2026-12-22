@@ -1276,6 +1276,22 @@ def media_holds(scenario, made_at):
     return began is None or (made is not None and made >= began)
 
 
+def video(task_dir, scenario_id, reg=None):
+    """The scenario's test video relative to the task folder (test-videos/<ID>.mp4 once cut, else the .webm as
+    recorded), or None. With the card's registry `reg`, a video made before the id took its current meaning is
+    another test's, and is not this one's (media_holds)."""
+    if not isinstance(scenario_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", scenario_id):
+        return None
+    for ext in (".mp4", ".webm"):
+        path = Path(task_dir) / "test-videos" / (scenario_id + ext)
+        if path.is_file():
+            entry = (reg or {}).get("items", {}).get(scenario_id)
+            if entry is not None and not media_holds(entry, path.stat().st_mtime):
+                return None
+            return "test-videos/%s%s" % (scenario_id, ext)
+    return None
+
+
 def holding(reg, ids, made_at, text=None, report=(), unknown=False):
     """The ids among `ids` whose link, made at `made_at` by an item saying `text`, still holds (link_holds), in order,
     each once. Ids not in the registry are dropped too (no test pass reported them), unless `unknown` keeps them."""

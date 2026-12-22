@@ -244,17 +244,29 @@ test('↓ moves to the next item from its top; Esc goes back to the page where i
   await page.getByTestId('never-seen-toggle').click()
 })
 
-test('the recording plays in the pane, only when asked', async () => {
+test('the recording is the first thing a detail shows, ready to play; Watch the recording plays it', async () => {
   await setTheme('light')
   await openPage()
   await item('scenario:T1').click()
-  await expect(pane().getByTestId('pane-video')).toHaveCount(0)
-  await pane().getByTestId('watch-recording').click()
-  await expect(pane().getByTestId('pane-video')).toBeVisible()
+  // Video first: the player itself, above the actions and what the test showed, never behind a click.
+  const box = pane().getByTestId('pane-video')
+  const video = pane().getByTestId('pane-video-video')
+  await expect(video).toBeVisible()
+  await expect(pane().getByTestId('watch-recording')).toHaveCount(0)
+  const top = async (id: string) => (await pane().getByTestId(id).first().boundingBox())!.y
+  expect(await top('pane-video')).toBeLessThan(await top('pane-actions'))
+  expect(await top('pane-actions')).toBeLessThan(await top('pane-frames'))
+  // Ready, not playing: only its length and first frame read, never sound by itself.
+  await expect(video).toHaveAttribute('preload', 'metadata')
+  expect(await video.evaluate((v: HTMLVideoElement) => v.autoplay)).toBe(false)
+  // Its box has a video's shape from the start, so nothing under it moves when it loads.
+  const size = (await box.boundingBox())!
+  expect(Math.abs(size.height - (size.width * 9) / 16)).toBeLessThanOrEqual(2)
   await page.keyboard.press('Escape')
+  // Asked for from the page: the same player, playing.
   await page.getByTestId('watch-action').click()
   await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'scenario:T1')
-  await expect(pane().getByTestId('pane-video')).toBeVisible()
+  expect(await video.evaluate((v: HTMLVideoElement) => v.autoplay)).toBe(true)
   await page.keyboard.press('Escape')
 })
 

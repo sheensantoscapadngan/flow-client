@@ -140,7 +140,7 @@ function Step({ s, current, onZoom }: { s: HistoryStep; current: boolean; onZoom
                 <span className="min-w-0"><span className="text-text">{displayText(e.title)}</span><span className="text-muted"> · {evidenceLine(e)}</span></span>
                 {(videoSrc || shots.length > 0) && (
                   <div className="flex flex-wrap gap-2" data-testid="history-media">
-                    {videoSrc && <VideoTile small src={videoSrc} onOpen={() => onZoom({ src: videoSrc, video: true })} />}
+                    {videoSrc && <VideoTile src={videoSrc} onOpen={() => onZoom({ src: videoSrc, video: true })} />}
                     {shots.map((src) => (
                       <button key={src} type="button" onClick={() => onZoom({ src, video: false })} aria-label="Show the screenshot"
                         className="cursor-zoom-in overflow-hidden rounded-md border border-border p-0">

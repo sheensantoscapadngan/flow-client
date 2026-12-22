@@ -4652,28 +4652,32 @@ class Api:
         import flowreplay
         d = self.task_dir(name)
         return flowplay.view(d, flowreplay, self.browser_dir, name, offered=bool(self.browser_dir),
-                             why_not="Replay needs Flow's own browser, which this machine's Flow doesn't run.")
+                             why_not="cant_replay.no_browser")
 
     def replay_start(self, name, body):
         """POST /api/tasks/<task>/replay {scenario}: plays that test again in Flow's browser (`flow replay <task>
         <ID>`), started detached: its steps arrive as `replay` events. A replay playing in the browser, on this card or
         another, is stopped first. Beside a test pass or a chat turn using the browser it waits for that, said once
-        (bin/flow replay_play). 409, with why in plain words, when the test can't be replayed."""
+        (bin/flow replay_play). Refused with why as a reason code (cant_replay.*, the one the view gives the test): 404
+        when it has no recording (Flow didn't keep its steps, or it isn't a browser test), 409 when its recording
+        can't be replayed or this Flow has no browser of its own."""
         import flowplay
         import flowreplay
+        import flowscenarios
         d = self.task_dir(name)
         sid = (body or {}).get("scenario") if isinstance(body, dict) else None
         if not isinstance(sid, str) or not SCENARIO_ID.match(sid):
             raise ApiError(400, "scenario is one test's id, such as \"T2\"")
         rec = flowreplay.load(d / flowreplay.FOLDER / ("%s.json" % sid))
         if rec is None:
-            raise ApiError(404, "This test has no recording to replay.")
+            code = "cant_replay.not_kept" if flowscenarios.video(d, sid, flowscenarios.registry(d)) \
+                else "cant_replay.not_browser"
+            raise ApiError(404, flowreasons.terminal(code), "no_recording", refusal=code)
         if not rec["replayable"]:
-            raise ApiError(409, "Can't replay this test: %s." % rec["why"], "not_replayable",
-                           refusal="failed.not_replayable")
+            raise ApiError(409, flowreasons.terminal(rec["reason"]), "not_replayable", refusal=rec["reason"])
         if not self.browser_dir:
-            raise ApiError(409, "Replay needs Flow's own browser, which this machine's Flow doesn't run.", "no_browser",
-                           refusal="failed.no_browser")
+            raise ApiError(409, flowreasons.terminal("cant_replay.no_browser"), "no_browser",
+                           refusal="cant_replay.no_browser")
         self.browser_start()
         wt = self.worktree(d)
         proc = self.start_command("replay", ["replay", name, sid], wt, "work", name,

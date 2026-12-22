@@ -3,6 +3,7 @@
 // toolbar's words and the step list. Kept free of Electron and React so it is tested on its own. The engine's shapes
 // are app/docs/shapes-replay.md; nothing here shows a test's id, a port, a host or a slot.
 import { displayText, nameOf } from './display'
+import type { ReasonCode } from './reasons'
 import { startingPhase, startingWords } from './starting'
 
 export type ReplayEnding = 'done' | 'taken_over' | 'stopped' | 'broke' | 'setup'
@@ -30,7 +31,9 @@ export interface ReplayLast {
 export interface ReplayTest {
   name: string
   replayable: boolean
-  /** Why it can't be replayed, in plain words (said after "Can't replay this test:"). */
+  /** Why it can't be replayed: the engine's reason code (null from a Flow before the codes, which sent `why`). */
+  reason: CantReplayCode | null
+  /** An older Flow's own words for why (said after "Can't replay this test:"); never shown when there is a code. */
   why: string | null
   steps: string[]
   last: ReplayLast | null
@@ -43,16 +46,59 @@ export interface ReplayNow {
   name: string
   step: number | null
   of: number | null
+  /** What it sets up before its first step, when that is the app: it wasn't running, and the replay starts it. */
+  settingUp: 'app' | null
   /** The browser tab it plays in, once it has one. Never shown. */
   page: string | null
 }
 
 export interface ReplayView {
-  /** False where this machine's Flow can't replay (no browser of its own): `whyNot` says why. */
+  /** False where this machine's Flow can't replay (no browser of its own): `reason` says why (`whyNot`, an older
+   * Flow's words, without one). */
   offered: boolean
+  reason: CantReplayCode | null
   whyNot: string | null
   now: ReplayNow | null
   tests: Record<string, ReplayTest>
+}
+
+// ------------------------------------------------------------------------------------------------ why it can't
+
+/** A reason a test can't be replayed, as the engine sends it (lib/flowreasons.json's cant_replay codes). */
+export type CantReplayCode = Extract<ReasonCode, `cant_replay.${string}`>
+
+/** What the person can do about it, as a button where Flow has one: Test again, which records the test anew. */
+export type ReplayFix = 'test-again' | null
+
+const TEST_AGAIN = 'Test again records it anew, avoiding that where the test allows.'
+
+/**
+ * Each reason a test can't be replayed, in plain words: what it is (`say`, one sentence), what the person can do
+ * about it (`then`), and the button for that (`fix`), or no fix, said plainly. Every code the engine can send has an
+ * entry (typed against lib/flowreasons.json, and replay.test.ts), so a new reason never arrives unexplained.
+ */
+export const CANT_REPLAY: Record<CantReplayCode, { say: string; then: string; fix: ReplayFix }> = {
+  'cant_replay.script': { say: 'Can’t replay this test: it runs a script in the page.', then: TEST_AGAIN, fix: 'test-again' },
+  'cant_replay.mouse': { say: 'Can’t replay this test: it clicks or drags by screen position.', then: TEST_AGAIN, fix: 'test-again' },
+  'cant_replay.dialog': { say: 'Can’t replay this test: it answers a dialog the page opened.', then: TEST_AGAIN, fix: 'test-again' },
+  'cant_replay.tabs': { say: 'Can’t replay this test: it switches between browser tabs.', then: TEST_AGAIN, fix: 'test-again' },
+  'cant_replay.file': { say: 'Can’t replay this test: it uploads a file from outside the test’s folder.', then: TEST_AGAIN, fix: 'test-again' },
+  'cant_replay.password': { say: 'Can’t replay this test: it types a password from outside the test’s accounts.', then: TEST_AGAIN, fix: 'test-again' },
+  'cant_replay.secret': { say: 'Can’t replay this test: it would keep a password Flow keeps private.', then: TEST_AGAIN, fix: 'test-again' },
+  'cant_replay.other': { say: 'Can’t replay this test: it does something Flow can’t repeat step by step.', then: TEST_AGAIN, fix: 'test-again' },
+  'cant_replay.no_steps': { say: 'Nothing to replay: this test only looked at the page.', then: 'Its recording shows all it did.', fix: null },
+  'cant_replay.not_kept': { say: 'Can’t replay this test: Flow didn’t keep its steps when it last tested it.', then: 'Test again keeps them.', fix: 'test-again' },
+  'cant_replay.not_browser': { say: 'Nothing to replay: this test doesn’t use a browser.', then: 'Its results show what it checked.', fix: null },
+  'cant_replay.no_browser': { say: 'Replay needs Flow’s own browser, which this machine’s Flow doesn’t run.', then: 'Nothing on this machine can change that.', fix: null },
+  'cant_replay.chrome_extension': { say: 'Replay needs Flow’s own browser, and this machine uses Claude in Chrome.', then: 'Replay it in the app, which has Flow’s browser.', fix: null }
+}
+
+const isCant = (v: unknown): v is CantReplayCode => typeof v === 'string' && Object.prototype.hasOwnProperty.call(CANT_REPLAY, v)
+
+/** A reason as the engine sends it ({code, fields}), when it is one the app has words for. */
+const toCant = (v: unknown): CantReplayCode | null => {
+  const code = v && typeof v === 'object' ? (v as { code?: unknown }).code : null
+  return isCant(code) ? code : null
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null)
@@ -82,32 +128,47 @@ export function toReplayView(raw: unknown): ReplayView | null {
     if (!name) continue
     const replayable = t.replayable === true
     const steps = Array.isArray(t.steps) ? t.steps.filter((s): s is string => typeof s === 'string') : []
-    tests[id] = { name, replayable, why: replayable ? null : str(t.why), steps, last: toLast(t.last) }
+    tests[id] = { name, replayable, reason: replayable ? null : toCant(t.reason), why: replayable ? null : str(t.why), steps, last: toLast(t.last) }
   }
   const n = r.now && typeof r.now === 'object' ? (r.now as Record<string, unknown>) : null
   const now: ReplayNow | null = n && (n.state === 'playing' || n.state === 'yours') && str(n.scenario)
-    ? { state: n.state, scenario: n.scenario as string, name: str(n.name) ?? '', step: count(n.step), of: count(n.of), page: str(n.tab) }
+    ? { state: n.state, scenario: n.scenario as string, name: str(n.name) ?? '', step: count(n.step), of: count(n.of),
+        settingUp: n.setting_up === 'app' ? 'app' : null, page: str(n.tab) }
     : null
-  return { offered: r.offered !== false, whyNot: r.offered === false ? str(r.why_not) : null, now, tests }
+  const offered = r.offered !== false
+  return { offered, reason: offered ? null : toCant(r.reason), whyNot: offered ? null : str(r.why_not), now, tests }
 }
 
 // ------------------------------------------------------------------------------------------------ on a test
 
-/** What a test shows beside its video: Replay (`playing`: a replay of it is in Flow's browser now), why it can't be
- * replayed, that this machine can't replay at all, or nothing (no recording). */
+/** Why a test can't be replayed, as the person reads it: the reason (`code`, null for an older Flow's own words), what
+ * it is in a sentence, what they can do (`then`) and the button for it (`fix`). */
+export interface CantReplay {
+  code: CantReplayCode | null
+  say: string
+  then: string | null
+  fix: ReplayFix
+}
+
+/** What a test shows beside Test again: Replay (`playing`: a replay of it is in Flow's browser now), why it can't be
+ * replayed (the test's reason, or this machine's when it can't replay at all), or nothing (not a browser test). */
 export type ReplayOffer =
   | { kind: 'replay'; name: string; playing: boolean }
-  | { kind: 'cant'; why: string }
-  | { kind: 'not-offered'; why: string }
+  | ({ kind: 'cant'; name: string } & CantReplay)
   | null
 
-export const CANT_REPLAY = 'Can’t replay this test'
+/** A reason in the person's words, from its code; an older Flow's own words when it sent no code. */
+export function cantReplay(code: CantReplayCode | null, older: string | null, test = true): CantReplay {
+  if (code) return { code, ...CANT_REPLAY[code] }
+  const why = displayText(older ?? '').trim()
+  return { code: null, say: test ? `Can’t replay this test${why ? `: ${why.replace(/[.!?…]$/, '')}` : ''}.` : sentence(why || 'This machine’s Flow can’t replay a test.'), then: null, fix: null }
+}
 
 export function replayOffer(view: ReplayView | null, scenario: string | null | undefined): ReplayOffer {
   const t = scenario ? view?.tests[scenario] : undefined
   if (!view || !t) return null
-  if (!t.replayable) return { kind: 'cant', why: sentence(t.why ?? 'its recording has a step Flow can’t repeat') }
-  if (!view.offered) return { kind: 'not-offered', why: sentence(view.whyNot ?? 'This machine’s Flow can’t replay a test.') }
+  if (!t.replayable) return { kind: 'cant', name: t.name, ...cantReplay(t.reason, t.why) }
+  if (!view.offered) return { kind: 'cant', name: t.name, ...cantReplay(view.reason, view.whyNot, false) }
   return { kind: 'replay', name: t.name, playing: view.now?.scenario === scenario && view.now?.state === 'playing' }
 }
 
@@ -119,9 +180,10 @@ function sentence(s: string): string {
   return /[.!?…]$/.test(up) ? up : `${up}.`
 }
 
-/** POST /api/tasks/<t>/replay's answer: started, or refused in plain words (`reason` busy, not_replayable,
- * no_browser, no_recording, old: a Flow without the route, other). */
-export type ReplayStart = { started: true } | { started: false; reason: string; message: string }
+/** POST /api/tasks/<t>/replay's answer: started, or refused (`reason` busy, not_replayable, no_browser,
+ * no_recording, old: a Flow without the route, other), with why it can't be replayed (`code`) where there is one: the
+ * app says that in its own words (CANT_REPLAY), and the engine's `message` only without it. */
+export type ReplayStart = { started: true } | { started: false; reason: string; message: string; code?: CantReplayCode }
 
 // ------------------------------------------------------------------------------------------------ the replay tab
 
@@ -139,7 +201,7 @@ export interface ReplayAsk {
  * playing, or ended: every step played, a step it couldn't do...). */
 export type ReplayPhase =
   | { kind: 'starting'; ms: number }
-  | { kind: 'setting-up' }
+  | { kind: 'setting-up'; app: boolean }
   | { kind: 'playing'; step: number; of: number }
   | { kind: 'yours'; at: number; of: number; from: 'playing' | Exclude<ReplayEnding, 'taken_over'> }
   | { kind: 'ended'; why: Exclude<ReplayEnding, 'taken_over'>; step: number; of: number; message: string; reason: string | null; stepName: string | null }
@@ -159,7 +221,7 @@ export function replayPhase(view: ReplayView | null, ask: ReplayAsk, now: number
     const from = !last || last.state === 'playing' || last.state === 'taken_over' ? 'playing' : last.state
     return { kind: 'yours', at: step, of, from }
   }
-  if (playing || last?.state === 'playing') return step > 0 ? { kind: 'playing', step, of } : { kind: 'setting-up' }
+  if (playing || last?.state === 'playing') return step > 0 ? { kind: 'playing', step, of } : { kind: 'setting-up', app: playing?.settingUp === 'app' }
   if (last) {
     const why = last.state as Exclude<ReplayEnding, 'taken_over'>
     return { kind: 'ended', why, step: last.step, of: last.of, message: last.message ?? '', reason: last.reason, stepName: last.stepName }
@@ -194,7 +256,8 @@ export function replayWords(p: ReplayPhase, name: string): string {
     case 'starting':
       return startingWords('replay', startingPhase(p.ms)) ?? 'Starting the replay…'
     case 'setting-up':
-      return `Setting up: ${test}`
+      // The app wasn't running: the replay starts it first, which can take minutes, so it says so.
+      return p.app ? `Starting the app: ${test}` : `Setting up: ${test}`
     case 'playing':
       return `Replaying: ${test} · step ${p.step} of ${p.of}`
     case 'yours':

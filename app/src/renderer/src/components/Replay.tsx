@@ -1,19 +1,22 @@
-// Replay a test in the app (design.md section 41, "In the app"). Beside a browser test's video, wherever the test
-// shows: Replay, or "Can't replay this test" with why. Replay plays it again in Flow's browser, in a tab of the pane of
-// its own: the page live, with the test's steps beside it (the done ones ticked, the current one marked), the toolbar
-// saying where it is, and one control, Pause and take over, after which the page is the person's for good (no Hand
-// back, no Continue). Its outcome is said plainly when it ends. Nothing here names a test's id, a port or a host.
+// Replay a test in the app (design.md section 41, "In the app"). Beside a browser test's recording, wherever the test
+// shows: Replay, or why it can't be replayed, in plain words, with what the person can do about it (Test again, where
+// that records it anew). Replay plays it again in Flow's browser, in a tab of the pane of its own: the page live, with
+// the test's steps beside it (the done ones ticked, the current one marked), the toolbar saying where it is, and one
+// control, Pause and take over, after which the page is the person's for good (no Hand back, no Continue). Its outcome
+// is said plainly when it ends. Nothing here names a test's id, a port or a host.
 import { AlertCircle, Check, ChevronLeft, ChevronRight, Loader2, MonitorPlay, RotateCw } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { couldnt } from '../../../shared/errors'
 import {
-  CANT_REPLAY, replayControl, replayGoing, replayNote, replayOffer, replayPage, replayPhase, replaySteps, replayWords,
-  type ReplayAsk, type ReplayPhase, type ReplayStepState, type ReplayView
+  replayControl, replayGoing, replayNote, replayOffer, replayPage, replayPhase, replaySteps, replayWords,
+  type CantReplay, type ReplayAsk, type ReplayPhase, type ReplayStepState, type ReplayView
 } from '../../../shared/replay'
 import { flow } from '../api'
 import { ask as askFlow } from '../ask'
 import { useIntent, type IntentView } from '../intent'
 import { IntentLine } from './IntentLine'
+import { useProof } from './record/Evidence'
+import { RetestLink } from './record/Retest'
 import { loadReplays, replaysNow, useReplayFollow, useReplays } from '../replay'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -23,16 +26,20 @@ import { AddressField, IconButton } from './PaneTabs'
 // ------------------------------------------------------------------------------------------------ beside a test
 
 /**
- * A test's Replay, beside its video: nothing when the test has no recording, "Can't replay this test" (why on hover)
- * when its recording was refused, the line why when this machine's Flow can't replay. The press answers at once (its
- * spinner), opens the replay's tab once Flow has it, or says in plain words why it can't now (a test pass is using
- * Flow's browser). While a replay of it plays, it shows that replay instead of starting another.
+ * A test's Replay, beside its recording: nothing when the test isn't a browser test; why it can't be replayed, in
+ * words on the page (never only on hover), when it can't, with the fix where there is one (CantReplayLine). The press
+ * answers at once (its spinner), opens the replay's tab once Flow has it, or says in plain words why it can't now (a
+ * test pass is using Flow's browser). While a replay of it plays, it shows that replay instead of starting another.
  */
-export function Replay({ task, scenario, label, className }: {
+export function Replay({ task, scenario, label, named, testAgainBeside, className }: {
   task: string
   scenario: string | null | undefined
-  /** The press's words, from the test's name ("Replay it" in a row's pane); "Replay" by default. */
-  label?: (name: string) => string
+  /** The press's words ("Replay it" in a row's detail); "Replay" by default. */
+  label?: string
+  /** One of several tests side by side: the press, and why it can't, each say which test. */
+  named?: boolean
+  /** Test again for this test is already beside it (a row's detail): a reason it fixes says so, without a second one. */
+  testAgainBeside?: boolean
   className?: string
 }) {
   const view = useReplays(task)
@@ -43,15 +50,7 @@ export function Replay({ task, scenario, label, className }: {
   const busy = loading || mine.some((v) => v.phase === 'pending')
   useOpenOnceStarted(task, scenario, offer?.kind === 'replay' ? offer.name : null, mine, view)
   if (!offer || !scenario) return null
-  if (offer.kind === 'cant')
-    return (
-      <span className={cn('inline-flex items-center gap-1 self-center text-[12px] text-muted', className)} title={`${CANT_REPLAY}: ${offer.why[0].toLowerCase()}${offer.why.slice(1)}`}
-        data-testid="replay-cant">
-        <MonitorPlay className="size-3.5" aria-hidden />{CANT_REPLAY}
-      </span>
-    )
-  if (offer.kind === 'not-offered')
-    return <span className={cn('self-center text-[12px] text-muted', className)} data-testid="replay-not-offered">{offer.why}</span>
+  if (offer.kind === 'cant') return <CantReplayLine scenario={scenario} cant={offer} named={named} beside={testAgainBeside} className={className} />
   // The press spins at once; Flow starts the replay, or saves it until its browser is free (said under it, with
   // Cancel), or says why it can't (with Try again).
   const press = async () => {
@@ -74,11 +73,41 @@ export function Replay({ task, scenario, label, className }: {
     <span className={cn('inline-flex max-w-[260px] flex-col items-start gap-1 self-center', className)}>
       <Button variant="outline" size="sm" loading={busy} onClick={() => !busy && void press()} data-testid="replay" data-intent="replay.start"
         title="Plays this test again in Flow’s browser, step by step. Pause and take over at any point to use it yourself.">
-        {busy ? <Loader2 className="animate-spin" /> : <MonitorPlay />}{offer.playing ? 'Show the replay' : label ? label(offer.name) : 'Replay'}
+        {busy ? <Loader2 className="animate-spin" /> : <MonitorPlay />}{offer.playing ? 'Show the replay' : named ? `Replay ${short(offer.name)}` : label ?? 'Replay'}
       </Button>
       {/* Taken back (Cancel): nothing opens once the browser is free. */}
       <IntentLine views={mine.map((v) => (v.phase === 'saved' ? { ...v, cancel: () => (waitingToOpen.delete(v.id), v.cancel()) } : v))} testid="replay-refused" />
     </span>
+  )
+}
+
+/** A test's name cut to fit a button. */
+const short = (name: string) => (name.length > 36 ? `${name.slice(0, 35).trimEnd()}…` : name)
+
+/**
+ * Why a test can't be replayed, said where Replay would be (shared/replay.ts CANT_REPLAY, from the engine's reason
+ * code): what it is, then what the person can do. Where that is Test again (it records the test anew), the button is
+ * here, or already beside it (`beside`); on a card that can't test any more, the line says only why. A reason with no
+ * fix says so plainly.
+ */
+function CantReplayLine({ scenario, cant, named, beside, className }: {
+  scenario: string
+  cant: CantReplay & { name: string }
+  named?: boolean
+  beside?: boolean
+  className?: string
+}) {
+  const retest = useProof()?.setup.retest ?? null
+  const fixable = cant.fix === 'test-again' && (beside || retest)
+  return (
+    <div className={cn('flex w-full min-w-0 items-start gap-2 text-[12px]', className)} data-testid="replay-cant" data-reason={cant.code ?? undefined}>
+      <MonitorPlay className="mt-0.5 size-3.5 flex-none text-muted" aria-hidden />
+      <div className="flex min-w-0 flex-col">
+        <span className="text-text" data-testid="replay-cant-why">{named ? `${short(cant.name)}: ` : ''}{cant.say}</span>
+        {cant.then && (cant.fix !== 'test-again' || fixable) && <span className="text-muted" data-testid="replay-cant-then">{cant.then}</span>}
+      </div>
+      {fixable && !beside && retest && <RetestLink retest={retest} ids={[scenario]} strong className="ml-1 flex-none" />}
+    </div>
   )
 }
 
@@ -226,8 +255,14 @@ export function ReplayTab({ task, ask, taken, onTaken, tools }: {
                 ) : (
                   <>
                     <Loader2 className="size-4 animate-spin text-muted" aria-hidden />
-                    <div className="text-[13px] font-medium text-text">{phase.kind === 'starting' ? 'Starting the replay' : 'Setting this test up'}</div>
-                    <div className="text-xs text-muted">Its data and its sign-in first. The page shows here before its first step.</div>
+                    <div className="text-[13px] font-medium text-text">
+                      {phase.kind === 'starting' ? 'Starting the replay' : phase.kind === 'setting-up' && phase.app ? 'Starting the app' : 'Setting this test up'}
+                    </div>
+                    <div className="text-xs text-muted">
+                      {phase.kind === 'setting-up' && phase.app
+                        ? 'It wasn’t running, so Flow starts it first, which can take a few minutes. Then its data and sign-in.'
+                        : 'Its data and its sign-in first. The page shows here before its first step.'}
+                    </div>
                   </>
                 )}
               </div>

@@ -33,7 +33,7 @@ import { sendTurn, useChatSession } from './Chat'
 import { useInlineAsk } from './InlineAsk'
 import { IntentLine } from './IntentLine'
 import { CopyValue } from './TestLogins'
-import { MediaViewer, VideoTile, type Media, type Zoomed } from './Media'
+import { MediaViewer, Recording, type Media, type Zoomed } from './Media'
 import { Replay } from './Replay'
 
 interface Pane {
@@ -237,6 +237,7 @@ function Step({ task, st, grouped, onZoom, onWalk, onRerun, onMarked }: {
   const ask = grouped ? null : unblock
   const [manual, setManual] = useState(!unblock)
   const media: Media[] = [...(st.video ? [{ src: fileUrl(task, st.video), video: true, caption: st.name }] : []), ...st.shots.map((p) => ({ src: fileUrl(task, p), caption: st.name }))]
+  const shots = media.filter((m) => !m.video)
   // The step goes from Your step at once, set to how it went; a failure brings it back with its reason and Try again.
   const mark = (result: 'pass' | 'fail' | 'skip') =>
     run('step.mark', { case: st.id, result, ...(saw.trim() ? { saw: saw.trim() } : {}) }, { target: st.id, line: true, status: marked([st.id], result) })
@@ -291,14 +292,14 @@ function Step({ task, st, grouped, onZoom, onWalk, onRerun, onMarked }: {
                 ))}
               </ul>
             )}
-            {media.length > 0 && (
+            {/* Its recording first, ready to play (Media.tsx Recording), then its screenshots, then Replay. */}
+            {st.video && <Recording src={fileUrl(task, st.video)} label={st.name} className="mt-1 max-w-[480px]" />}
+            {shots.length > 0 && (
               <div className="mt-1 flex flex-wrap gap-2">
-                {media.map((m) => (m.video
-                  ? <VideoTile key={m.src} src={m.src} label={st.name} onOpen={() => onZoom({ ...m, items: media })} />
-                  : <Shot key={m.src} src={m.src} onOpen={() => onZoom({ ...m, items: media })} />))}
-                <Replay task={task} scenario={st.id} />
+                {shots.map((m) => <Shot key={m.src} src={m.src} onOpen={() => onZoom({ ...m, items: media })} />)}
               </div>
             )}
+            {media.length > 0 && <Replay task={task} scenario={st.id} className="mt-1" />}
           </div>
         )}
       </div>

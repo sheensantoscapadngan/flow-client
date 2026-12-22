@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourShows, changedSinceLook, claimedFindings, goneLine, isPicture, itemAsk, itemGroup, itemLines, itemTitle, lookHash, lookKey, obsSeenOn, pageItems, pageOf, picturesOf, rowSeenOn, seenOnLine, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page, type PageFrame } from '../../src/shared/page'
+import { behaviourShows, changedSinceLook, claimedFindings, framesBeside, goneLine, isPicture, itemAsk, itemGroup, itemLines, itemTitle, lookHash, lookKey, obsSeenOn, pageItems, pageOf, picturesOf, posterOf, rowMedia, rowSeenOn, seenOnLine, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page, type PageFrame } from '../../src/shared/page'
 import { pageDocs } from '../../src/shared/search'
 import { passageKey } from '../../src/shared/record'
 import { findingsModel } from '../../src/shared/findings'
@@ -402,5 +402,29 @@ describe('the pictures the pane opens full size', () => {
     const recording = frame({ kind: 'cast', src: 'test-casts/T4.cast', cast: { src: 'test-casts/T4.cast', exit: 0, duration: 1, cut: null, command: 'shop export', base: null } })
     expect(picturesOf([after, answer, plain, recording]).map((f) => f.src)).toEqual(['test-shots/T1-before.png', 'test-shots/T1-after.png', 'test-shots/T2.png'])
     expect([after, answer, recording, frame({})].map(isPicture)).toEqual([true, false, false, false])
+  })
+})
+
+describe('a row’s recordings, first in its detail (video first)', () => {
+  const frame = (o: Partial<PageFrame>): PageFrame => ({ kind: 'shot', src: null, exchange: null, cast: null, caption: '', obs: 'o1', base: null, ...o })
+  const row = page.working.find((r) => r.key === 'scenario:T1')!
+
+  it('shows each recording once, the action’s first, with the test it is of', () => {
+    expect(rowMedia(page, row).videos).toEqual([{ src: 'test-videos/T1.webm', scenario: 'T1' }])
+    // A row of two tests' recordings: each once, in the order its checks come.
+    const o = (id: string, scenario: string, video: string | null) => ({ ...page.observations[row.obs[0]], id, scenario, video })
+    const two: Page = { ...page, action: null, observations: { ...page.observations, a: o('a', 'T7', 'test-videos/T7.mp4'), b: o('b', 'T7', 'test-videos/T7.mp4'), c: o('c', 'T8', 'test-videos/T8.webm'), d: o('d', 'T9', null) } }
+    expect(rowMedia(two, { ...row, obs: ['a', 'b', 'c', 'd'] }).videos).toEqual([{ src: 'test-videos/T7.mp4', scenario: 'T7' }, { src: 'test-videos/T8.webm', scenario: 'T8' }])
+    expect(rowMedia(page, page.working.find((r) => r.key === 'scenario:T2')!).videos).toEqual([])
+  })
+
+  it('leaves out the poster of a recording shown above, never a picture of its own or a poster with a Before', () => {
+    expect(posterOf('test-videos/T1.webm')).toBe('test-videos/T1.jpg')
+    expect(posterOf('flow-file://card/test-videos/T1.mp4?v=2')).toBe('flow-file://card/test-videos/T1.jpg?v=2')
+    const poster = frame({ kind: 'poster', src: 'test-videos/T1.jpg' })
+    const shot = frame({ src: 'test-shots/T1-1.png' })
+    const paired = frame({ kind: 'poster', src: 'test-videos/T1.jpg', base: { frame: shot, stale: false, steps: 'same', before: null } })
+    expect(framesBeside([poster, shot, paired], ['test-videos/T1.webm'])).toEqual([shot, paired])
+    expect(framesBeside([poster, shot], [])).toEqual([poster, shot])
   })
 })

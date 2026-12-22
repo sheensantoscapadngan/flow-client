@@ -230,12 +230,16 @@ test('while Flow is testing, Replay is saved with Cancel, and opens once Flow’
   await closeReplay()
 })
 
-test('where this machine’s Flow has no browser of its own: no Replay, and the line why', async () => {
+test('where this machine’s Flow has no browser of its own: no Replay, why, and that nothing here changes it', async () => {
   await demo('not-offered')
   // Out of sight and back: the card's replays are asked again.
   await page.getByTestId('nav-review').click()
   await openCard()
   const t1 = await testRow('T1')
-  await expect(t1.getByTestId('replay-not-offered')).toHaveText("Replay needs Flow's own browser, which this machine's Flow doesn't run.")
+  const cant = t1.getByTestId('replay-cant')
+  await expect(cant).toHaveAttribute('data-reason', 'cant_replay.no_browser')
+  await expect(cant.getByTestId('replay-cant-why')).toHaveText('Replay needs Flow’s own browser, which this machine’s Flow doesn’t run.')
+  await expect(cant.getByTestId('replay-cant-then')).toHaveText('Nothing on this machine can change that.')
+  await expect(cant.getByTestId('test-again')).toHaveCount(0)
   await expect(t1.getByTestId('replay')).toHaveCount(0)
 })

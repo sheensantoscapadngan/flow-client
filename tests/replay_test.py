@@ -292,8 +292,8 @@ def capture_test():
           and t2["needs"] == "signed in, with a team named flow-test-acme-7k2" and "setup" not in t2,
           "its steps (a click in a frame, a search) and what it needs in words")
     check(x1 == {"replay": 1, "id": "X1", "name": "Open an order and come back", "recorded": "2026-12-18T10:00:00",
-                 "replayable": False, "why": fr.WHY_OTHER, "detail": "await page.goBack();"},
-          "X1, which went back a page, can't be replayed, said in a word (%r)" % x1)
+                 "replayable": False, "reason": fr.WHY_OTHER, "detail": "await page.goBack();"},
+          "X1, which went back a page, can't be replayed, said by its reason code (%r)" % x1)
     # The same stream as Codex prints it: its MCP calls through Flow's converter (lib/flowrunners.py).
     codex, state, events, items = runners.runner("codex"), {}, [], {}
     for line in lines:
@@ -432,15 +432,15 @@ def rules_test():
     fill = "await page.getByRole('textbox', { name: 'Password' }).fill('%s');"
     check(one(browser(3, "browser_type", {}, code=fill % "flow-test-Kd82qx"))["replayable"],
           "a throwaway account's password (in the report's logins) is kept")
-    check(one(browser(3, "browser_type", {}, code=fill % "hunter22"))["why"] == fr.WHY_PASSWORD,
+    check(one(browser(3, "browser_type", {}, code=fill % "hunter22"))["reason"] == fr.WHY_PASSWORD,
           "a password that isn't one of the test's accounts makes it unreplayable")
     got = one(browser(3, "browser_navigate", {}, code="await page.goto('http://localhost:8101/?k=%s');" % SECRET))
-    check(got["why"] == fr.WHY_SECRET and SECRET not in json.dumps(got),
+    check(got["reason"] == fr.WHY_SECRET and SECRET not in json.dumps(got),
           "the login password anywhere but a typed field makes it unreplayable, and is not kept (%r)" % got)
     check(one(browser(3, "browser_handle_dialog", {"accept": True}, text="### Page\n- Page URL: http://x/\n"))[
-        "why"] == fr.WHY_DIALOG, "answering a dialog can't be replayed")
+        "reason"] == fr.WHY_DIALOG, "answering a dialog can't be replayed")
     check(one(browser(3, "browser_tabs", {"action": "select", "index": 0}, text="### Result\n- 0: x\n"))[
-        "why"] == fr.WHY_TABS, "switching tabs during the test can't be replayed")
+        "reason"] == fr.WHY_TABS, "switching tabs during the test can't be replayed")
     got = one(browser(3, "browser_click", {}, code="await page.getByRole('button').click();"),
               lead=browser(4, "browser_tabs", {"action": "new", "url": "http://localhost:8101/a"},
                            code="await page.goto('http://localhost:8101/a');")
@@ -448,18 +448,18 @@ def rules_test():
     check(got["replayable"] and got["lead_in"] == [{"do": "goto", "url": "http://localhost:8101/a"}],
           "opening its own tab before the test is its page opening; selecting a tab then is left out (%r)" % got)
     check(one(browser(3, "browser_evaluate", {"function": "() => localStorage.clear()"},
-                      code="await page.evaluate('() => localStorage.clear()');"))["why"] == fr.WHY_SCRIPT,
+                      code="await page.evaluate('() => localStorage.clear()');"))["reason"] == fr.WHY_SCRIPT,
           "a page script that does more than read timings can't be replayed")
     check(one(browser(3, "browser_mouse_click_xy", {"x": 1, "y": 2},
-                      code="// Click mouse at coordinates (1, 2)\nawait page.mouse.click(1, 2);"))["why"] == fr.WHY_MOUSE,
+                      code="// Click mouse at coordinates (1, 2)\nawait page.mouse.click(1, 2);"))["reason"] == fr.WHY_MOUSE,
           "a click by screen position can't be replayed")
-    check(one(browser(3, "browser_resize", {"width": 1, "height": 2}, text="### Result\nok"))["why"] == fr.WHY_OTHER,
+    check(one(browser(3, "browser_resize", {"width": 1, "height": 2}, text="### Result\nok"))["reason"] == fr.WHY_OTHER,
           "a browser action that printed no code can't be replayed")
     got = one(browser(3, "browser_file_upload", {}, code='await fileChooser.setFiles(["/tmp/flow-task/test-shots/a.png"])'))
     check(got["replayable"] and got["steps"][0]["actions"] == [{"do": "upload", "files": ["test-shots/a.png"]}],
           "a file from the task folder is kept relative to it (%r)" % got.get("steps"))
     check(one(browser(3, "browser_file_upload", {}, code='await fileChooser.setFiles(["/srv/shop/a.png"])'))[
-        "why"] == fr.WHY_FILE, "a file from anywhere else can't be replayed")
+        "reason"] == fr.WHY_FILE, "a file from anywhere else can't be replayed")
     check(one(browser(3, "browser_click", {}, code="await page.getByRole('button').click();"),
               browser(4, "browser_snapshot", {}, text="### Snapshot\n- x"),
               browser(5, "browser_take_screenshot", {}, code="// Screenshot viewport\nawait page.screenshot({});"),
@@ -501,7 +501,8 @@ def shape_test():
         "a start that is no web address": lambda d: d.update(start="file:///etc/passwd"),
         "a fresh value without a label": lambda d: d["fresh"].append({"value": "x"}),
         "a wait of an hour": lambda d: d["steps"][0]["actions"].append({"do": "wait", "seconds": 3600}),
-        "an unreplayable one with steps": lambda d: d.update(replayable=False, why="x"),
+        "an unreplayable one with steps": lambda d: d.update(replayable=False, reason=fr.WHY_OTHER),
+        "a replayable one with no steps": lambda d: d.update(steps=[]),
     }
     for what, change in bad.items():
         check(not broken(change), "not valid: %s" % what)
@@ -597,11 +598,39 @@ def mask_test():
     check(cap.mask("fill('Pw-code-3')") == "fill('•••')", "and one the MCP's code shows filled into a password field")
 
 
+def reasons_test():
+    print("== why a test can't be replayed is a reason code the app words, never words it has to read")
+    codes = json.load(open(os.path.join(os.path.dirname(HERE), "lib", "flowreasons.json")))
+    check(all(c in codes and c.startswith("cant_replay.") and codes[c].get("words") for c in fr.WHYS),
+          "every reason a recording can carry is a cant_replay code of lib/flowreasons.json, with its words")
+    report = {"scenarios": [{"id": "T1", "name": "Look at the teams page"}]}
+    lines = flow_call(1, "scenario_started", id="T1", name="x") + browser(
+        2, "browser_navigate", {}, code="await page.goto('http://localhost:8101/teams');") + browser(
+        3, "browser_start_video", {}) + browser(4, "browser_snapshot", {}, text="### Snapshot\n- x") + browser(
+        5, "browser_stop_video", {}, text="### Result\n- [Video](/tmp/out/v.webm)\n")
+    got = fr.build(captured(lines)[1], report, recorded="r")["T1"]
+    check(got == {"replay": 1, "id": "T1", "name": "Look at the teams page", "recorded": "r", "replayable": False,
+                  "reason": fr.WHY_NO_STEPS} and fr.validate(got),
+          "a video in which the test only looked has no steps to play: cant_replay.no_steps (%r)" % got)
+    folder = os.path.join(TMP, "older")
+    os.makedirs(folder, exist_ok=True)
+    older = {"replay": 1, "id": "X1", "name": "Answer the dialog", "recorded": "r", "replayable": False,
+             "why": "it answers a dialog the page opened"}
+    for name, data in (("X1", older), ("X2", dict(older, id="X2", why="something no Flow said"))):
+        json.dump(data, open(os.path.join(folder, name + ".json"), "w"))
+    check(fr.load(os.path.join(folder, "X1.json"))["reason"] == fr.WHY_DIALOG
+          and fr.load(os.path.join(folder, "X2.json"))["reason"] == fr.WHY_OTHER
+          and "why" not in fr.load(os.path.join(folder, "X1.json")),
+          "a recording from before the codes is read by the words it has: its code, else the general one")
+    check(not fr.validate(dict(older, reason="cant_replay.nothing_known")) and not fr.validate(older),
+          "a reason that is no code of the list, or none, is not a valid recording")
+
+
 def main():
     try:
         for t in (parser_forms_test, parser_locators_test, parser_quoting_test, parser_rejects_test, timing_probe_test,
                   capture_test, matching_test, rules_test, shape_test, setup_test, folder_test, capture_file_test,
-                  mask_test):
+                  mask_test, reasons_test):
             t()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
