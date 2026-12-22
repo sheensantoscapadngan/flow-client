@@ -306,7 +306,7 @@ function Step({ task, st, grouped, onZoom, onWalk, onRerun, onMarked }: {
                 {shots.map((m) => <Shot key={m.src} src={m.src} onOpen={() => onZoom({ ...m, items: media })} />)}
               </div>
             )}
-            {media.length > 0 && <Replay task={task} scenario={st.id} className="mt-1" />}
+            <Replay task={task} scenario={st.id} className="mt-1" />
           </div>
         )}
       </div>

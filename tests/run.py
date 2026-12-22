@@ -17242,14 +17242,14 @@ def replay_play_test():
         check(code == 200 and got["offered"] and set(got["tests"]) == {"T1", "T2", "X1"},
               "GET /api/tasks/<t>/replay: the card's recordings and their replays")
         # Refused with the test's own reason code, which the app words: its recording can't be replayed, or it has
-        # none (no video: not a browser test).
+        # none (the card never ran it).
         refused = {}
         for sid in ("X1", "T9"):
             try:
                 api.replay_start(task, {"scenario": sid})
             except flowapi.ApiError as err:
                 refused[sid] = (err.code, flowowner.reason_of(err)["code"])
-        check(refused == {"X1": (409, "cant_replay.other"), "T9": (404, "cant_replay.not_browser")},
+        check(refused == {"X1": (409, "cant_replay.other"), "T9": (404, "cant_replay.not_run")},
               "POST …/replay refuses a test it can't replay with why as a code (%s)" % refused)
         code, got = api.route("POST", "/api/tasks/%s/replay/stop" % task, {}, {})
         check(code == 200 and got == {"result": "not running"}, "POST …/replay/stop with nothing playing (%s)" % got)

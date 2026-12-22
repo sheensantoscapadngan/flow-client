@@ -2257,7 +2257,7 @@ export class FixtureSource implements DataSource {
 
   /** As GET /api/tasks/<id>/replay and its POSTs: the demo's replay (fixtures-replay.ts). */
   async replay(name: string) {
-    return this.replayDemo.view(name)
+    return this.replayDemo.view(name, this.statusOf(this.card(name)).test?.scenarios ?? [])
   }
 
   async replayStart(name: string, scenario: string) {

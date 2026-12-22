@@ -238,15 +238,29 @@ def view_test():
           "(%r)" % got["tests"].get("X1"))
     check(got["tests"]["T2"] == {"name": "Open the orders page", "replayable": False,
                                  "reason": {"code": "cant_replay.not_kept", "fields": {}},
-                                 "why": "Flow didn't keep its steps when it last tested it"} and "T3" not in got["tests"],
-          "a test with a video and no recording: Flow didn't keep its steps; a test with no video (not a browser "
-          "test) isn't listed (%r)" % got["tests"].get("T2"))
-    check(got["tests"].get("T4", {}).get("reason") == {"code": "cant_replay.not_kept", "fields": {}}
-          and "T5" not in got["tests"],
-          "a browser test whose last pass kept no recording and no video says so too; one that never ran in the "
-          "browser isn't listed (%r)" % got["tests"].get("T4"))
+                                 "why": "Flow didn't keep its steps when it last tested it"},
+          "a test with a video and no recording: Flow didn't keep its steps (%r)" % got["tests"].get("T2"))
+    check(got["tests"].get("T4", {}).get("reason") == {"code": "cant_replay.not_kept", "fields": {}},
+          "a browser test whose last pass kept no recording and no video says so too (%r)" % got["tests"].get("T4"))
+    # The guard: a test shows Replay or why not, whatever its kind and however far it got. A new `via`, a result or an
+    # exchange Flow has no rule for still gets a reason, so none can arrive without a word.
+    kinds = [{"via": via, "result": result, **({"exchanges": x} if x is not None else {})}
+             for via in ("ui", "api", "cli", "suite", "something-new", None)
+             for result in ("pass", "fail", "untestable", "needs-you", None)
+             for x in (None, [], [{"kind": "http", "http": "test-http/a.http"}], [{"kind": "cli", "request": "shop"}],
+                       ["nonsense"])]
+    every = os.path.join(TMP, "every")
+    os.makedirs(every)
+    json.dump({"v": 1, "scenarios": [dict(k, id="T%d" % n, name="Test %d" % n) for n, k in enumerate(kinds, 1)]},
+              open(os.path.join(every, "test-record.json"), "w"))
+    listed = fp.view(every, fr, None, "every")
+    silent = [k for n, k in enumerate(kinds, 1) if not (listed["tests"].get("T%d" % n) or {}).get("replayable")
+              and not str(((listed["tests"].get("T%d" % n) or {}).get("reason") or {}).get("code")).startswith("cant_replay.")]
+    check(listed["every"] is True and not silent and len(listed["tests"]) == len(kinds),
+          "every test of a card is listed, with its steps or a reason (%d of %d without: %r)"
+          % (len(silent), len(kinds), silent[:3]))
     check([fp.no_recording(task, sid) for sid in ("T2", "T4", "T3", "T5", "T9")]
-          == [fp.NOT_KEPT, fp.NOT_KEPT, fp.NOT_BROWSER, fp.NOT_BROWSER, fp.NOT_BROWSER],
+          == [fp.NOT_KEPT, fp.NOT_KEPT, fp.REQUESTS, fp.NOT_RUN, fp.NOT_RUN],
           "a refused replay gives the same reason the view does, for a test the card has or not")
     got = fp.view(task, fr, None, "view", offered=False, why_not="cant_replay.no_browser")
     check(not got["offered"] and got["reason"] == {"code": "cant_replay.no_browser", "fields": {}}

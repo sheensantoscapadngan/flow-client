@@ -44,6 +44,18 @@ async function openTest(id: string) {
   await expect(detail().getByTestId('item-pane-body')).toHaveAttribute('data-item', `scenario:${id}`)
 }
 
+test('while Flow can’t say whether a test can be replayed, its place says so, with Try again', async () => {
+  await expect(page.getByTestId('tile').first()).toBeVisible()
+  await app.evaluate(() => (globalThis as unknown as { flowDemoReplay: (op: string) => unknown }).flowDemoReplay('silent'))
+  await openTest('T1')
+  await expect(detail().getByTestId('replay-unread-why')).toHaveText('Couldn’t check whether this test can be replayed.')
+  await app.evaluate(() => (globalThis as unknown as { flowDemoReplay: (op: string) => unknown }).flowDemoReplay('answers'))
+  await detail().getByTestId('replay-retry').click()
+  await expect(detail().getByTestId('replay')).toHaveText('Replay it')
+  await expect(detail().getByTestId('replay-unread')).toHaveCount(0)
+  await page.getByTestId('item-back').click()
+})
+
 test('a test that can’t be replayed says why on its detail, in words, and what to do: Test again, beside it', async () => {
   await openTest('T2')
   const cant = detail().getByTestId('replay-cant')

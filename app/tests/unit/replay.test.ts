@@ -5,8 +5,8 @@ import REASONS from '../../../lib/flowreasons.json'
 import { engineWords } from '../../src/shared/display'
 import { reasonLine } from '../../src/shared/reasons'
 import {
-   CANT_REPLAY, replayControl, replayGoing, replayNote, replayOffer, replayPage, replayPhase, replaySteps, replayWords, toReplayBroke,
-  toReplayView, type ReplayAsk, type ReplayView
+  CANT_REPLAY, replayControl, replayGoing, replayNote, replayOffer, replayOffers, replayPage, replayPhase, replaySteps, replayWords, toReplayBroke,
+  toReplayView, type ReplayAsk, type ReplayRead, type ReplayView
 } from '../../src/shared/replay'
 
 const STEPS = ['Open the invoices', 'Fill in the invoice', 'Save the invoice', 'See it listed']
@@ -15,7 +15,7 @@ const NAME = 'Save an invoice for acme'
 /** The engine's view (shapes-replay.md) with test T4's last replay and the replay in the browser now. */
 function view(last?: Record<string, unknown> | null, now?: Record<string, unknown> | null, extra: Record<string, unknown> = {}): ReplayView {
   return toReplayView({
-    offered: true, why_not: null, now: now ?? null,
+    offered: true, why_not: null, every: true, now: now ?? null,
     tests: {
       T4: { name: NAME, replayable: true, steps: STEPS, ...(last ? { last: { recording: '2026-12-18T10:00:00', current: true, ...last } } : {}) },
       X1: { name: 'Open an order and come back', replayable: false, why: 'it does something in the browser Flow can’t repeat step by step' },
@@ -38,7 +38,7 @@ describe('toReplayView', () => {
     expect(v.now).toEqual({ state: 'playing', scenario: 'T4', name: NAME, step: 2, of: 4, settingUp: null, page: 'TAB-1' })
     expect(v.tests.T4.last).toMatchObject({ state: 'broke', step: 3, stepName: 'Save the invoice', page: 'TAB-1', current: true })
     expect(toReplayView(null)).toBeNull()
-    expect(toReplayView({ offered: false, why_not: 'Replay needs Flow’s own browser.', tests: [] })).toEqual({ offered: false, reason: null, whyNot: 'Replay needs Flow’s own browser.', now: null, tests: {} })
+    expect(toReplayView({ offered: false, why_not: 'Replay needs Flow’s own browser.', tests: [] })).toEqual({ offered: false, reason: null, whyNot: 'Replay needs Flow’s own browser.', every: false, now: null, tests: {} })
     // The reason as a code; one the app has no words for is read as none (the engine's words say it).
     expect(toReplayView({ offered: false, reason: { code: 'cant_replay.no_browser', fields: {} }, tests: {} })!.reason).toBe('cant_replay.no_browser')
     expect(toReplayView({ tests: { X: { name: 'A', replayable: false, reason: { code: 'cant_replay.nonsense' }, why: 'its words' } } })!.tests.X)
@@ -46,28 +46,49 @@ describe('toReplayView', () => {
   })
 })
 
-describe('replayOffer: what a test shows beside its video', () => {
-  it('Replay for a recorded test, why and what to do for a refused one, nothing for one that isn’t a browser test', () => {
-    expect(replayOffer(view(), 'T4')).toEqual({ kind: 'replay', name: NAME, playing: false })
-    expect(replayOffer(view(null, { state: 'playing', scenario: 'T4', name: NAME, step: 1, of: 4 }), 'T4')).toMatchObject({ playing: true })
+/** What the window has read of the card's replays. */
+const read = (v: ReplayView | null | undefined, error: string | null = null): ReplayRead => ({ view: v, error })
+
+describe('replayOffer: what a test shows beside its recording', () => {
+  it('Replay for a recorded test, why and what to do for one that can’t be', () => {
+    expect(replayOffer(read(view()), 'T4')).toEqual({ kind: 'replay', name: NAME, playing: false })
+    expect(replayOffer(read(view(null, { state: 'playing', scenario: 'T4', name: NAME, step: 1, of: 4 })), 'T4')).toMatchObject({ playing: true })
     // The engine's reason code, in the app's words, with Test again as its fix.
-    expect(replayOffer(view(), 'X2')).toEqual({ kind: 'cant', name: 'Delete an order', code: 'cant_replay.dialog', ...CANT_REPLAY['cant_replay.dialog'] })
-    expect(replayOffer(view(), 'X2')).toMatchObject({ say: 'Can’t replay this test: it answers a dialog the page opened.', fix: 'test-again' })
+    expect(replayOffer(read(view()), 'X2')).toEqual({ kind: 'cant', name: 'Delete an order', code: 'cant_replay.dialog', ...CANT_REPLAY['cant_replay.dialog'] })
+    expect(replayOffer(read(view()), 'X2')).toMatchObject({ say: 'Can’t replay this test: it answers a dialog the page opened.', fix: 'test-again' })
     // An older Flow sent only its words: said as they are, with no fix the app can't stand behind.
-    expect(replayOffer(view(), 'X1')).toEqual({ kind: 'cant', name: 'Open an order and come back', code: null,
+    expect(replayOffer(read(view()), 'X1')).toEqual({ kind: 'cant', name: 'Open an order and come back', code: null,
       say: 'Can’t replay this test: it does something in the browser Flow can’t repeat step by step.', then: null, fix: null })
-    expect(replayOffer(view(), 'T9')).toBeNull()
-    expect(replayOffer(view(), null)).toBeNull()
-    expect(replayOffer(null, 'T4')).toBeNull()
+  })
+
+  it('never nothing: being asked, couldn’t be asked, a Flow with no replays, one that lists browser tests only, a test it doesn’t know', () => {
+    expect(replayOffer(read(undefined), 'T4')).toEqual({ kind: 'checking' })
+    expect(replayOffer(read(undefined, 'Flow did not answer.'), 'T4')).toEqual({ kind: 'unread' })
+    // A read that failed after a good one keeps what the good one said.
+    expect(replayOffer(read(view(), 'Flow did not answer.'), 'T4')).toMatchObject({ kind: 'replay' })
+    expect(replayOffer(read(null), 'T4')).toMatchObject({ kind: 'cant', say: 'Can’t replay this test: this machine’s Flow is too old to replay one.' })
+    expect(replayOffer(read(view(null, null, { every: undefined })), 'T9')).toMatchObject({ kind: 'cant', say: 'Can’t replay this test: this machine’s Flow replays browser tests only.' })
+    expect(replayOffer(read(view()), 'T9')).toMatchObject({ kind: 'cant', code: 'cant_replay.not_run' })
+  })
+
+  it('a row’s tests: each Replay, and each reason once however many share it', () => {
+    const v = view(null, null, { tests: {
+      T1: { name: 'Export the orders', replayable: true, steps: ['Export'] },
+      T2: { name: 'List the orders', replayable: false, reason: { code: 'cant_replay.requests', fields: {} } },
+      T3: { name: 'Read one order', replayable: false, reason: { code: 'cant_replay.requests', fields: {} } },
+      T4: { name: 'Delete an order', replayable: false, reason: { code: 'cant_replay.dialog', fields: {} } }
+    } })
+    expect(replayOffers(read(v), ['T1', 'T2', 'T3', 'T4']).map((x) => [x.id, x.offer.kind, x.more])).toEqual([['T1', 'replay', 0], ['T2', 'cant', 1], ['T4', 'cant', 0]])
+    expect(replayOffers(read(undefined), ['T1', 'T2']).map((x) => x.more)).toEqual([1])
   })
 
   it('where this machine’s Flow can’t replay, why, and that nothing here changes it', () => {
     const v = view(null, null, { offered: false, reason: { code: 'cant_replay.no_browser', fields: {} }, why_not: "Replay needs Flow's own browser, which this machine's Flow doesn't run." })
-    expect(replayOffer(v, 'T4')).toEqual({ kind: 'cant', name: NAME, code: 'cant_replay.no_browser', ...CANT_REPLAY['cant_replay.no_browser'] })
-    expect(replayOffer(v, 'T4')).toMatchObject({ fix: null, then: 'Nothing on this machine can change that.' })
+    expect(replayOffer(read(v), 'T4')).toEqual({ kind: 'cant', name: NAME, code: 'cant_replay.no_browser', ...CANT_REPLAY['cant_replay.no_browser'] })
+    expect(replayOffer(read(v), 'T4')).toMatchObject({ fix: null, then: 'Nothing on this machine can change that.' })
     // An older Flow: its own line.
     const older = view(null, null, { offered: false, why_not: "Replay needs Flow's own browser, which this machine's Flow doesn't run." })
-    expect(replayOffer(older, 'T4')).toMatchObject({ kind: 'cant', code: null, say: "Replay needs Flow's own browser, which this machine's Flow doesn't run.", fix: null })
+    expect(replayOffer(read(older), 'T4')).toMatchObject({ kind: 'cant', code: null, say: "Replay needs Flow's own browser, which this machine's Flow doesn't run.", fix: null })
   })
 })
 

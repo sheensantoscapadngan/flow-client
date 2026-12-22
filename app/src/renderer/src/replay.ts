@@ -4,7 +4,7 @@
 // replay tab while its replay plays (one poll per card, at the shortest of those: never two at once, slower when Flow
 // is).
 import { createResource } from '../../shared/resource'
-import { toReplayView, type ReplayView } from '../../shared/replay'
+import { toReplayView, type ReplayRead, type ReplayView } from '../../shared/replay'
 import { flow } from './api'
 import { useResource } from './resource'
 
@@ -26,10 +26,15 @@ export const loadReplays = (task: string): Promise<void> => replays.refresh(task
 /** The card's replay view as last loaded. */
 export const replaysNow = (task: string): ReplayView | null => replays.get(task).value ?? null
 
-/** The card's replay view (null: none yet, or this Flow can't replay), kept fresh while shown. */
-export function useReplays(task: string): ReplayView | null {
-  return useResource(replays, task, { every: REPLAYS_MS, arg: undefined }).value ?? null
+/** The card's replays, kept fresh while shown: the view (undefined: not answered yet; null: this Flow has none), and
+ * why the last read failed, so what shows a test can say so (`retry` asks again). */
+export function useReplayRead(task: string): ReplayRead & { retry: () => void } {
+  const r = useResource(replays, task, { every: REPLAYS_MS, arg: undefined })
+  return { view: r.value, error: r.error, retry: r.refresh }
 }
+
+/** The card's replay view (null: none yet, or this Flow can't replay), kept fresh while shown. */
+export const useReplays = (task: string): ReplayView | null => useReplayRead(task).view ?? null
 
 /** While `on`, the card's replays every second (the replay tab, while its replay plays). */
 export function useReplayFollow(task: string, on: boolean, ms = 1000) {

@@ -573,19 +573,22 @@ def last_ended(task_dir, sid=None):
     return k, s
 
 
-# Why a test has no recording to replay (lib/flowreasons.json): Flow didn't keep the steps of a browser test, or it
-# isn't one.
+# Why a test has no recording to replay (lib/flowreasons.json): Flow didn't keep the steps of a browser test, the test
+# only sends requests, Flow hasn't run it, or it has neither a page nor anything else to play.
 NOT_KEPT = "cant_replay.not_kept"
+REQUESTS = "cant_replay.requests"
+NOT_RUN = "cant_replay.not_run"
 NOT_BROWSER = "cant_replay.not_browser"
 
 
 def no_recording(task_dir, sc, reg=None):
-    """Why test `sc` (its entry in the card's record, or its id) has no recording to replay, as a cant_replay code. A
-    browser test, one whose last result has a video (lib/flowscenarios.py video, with the card's registry `reg`) or
-    that ran through the app's pages (`via` "ui"), is one whose steps Flow didn't keep (NOT_KEPT): tested by a Flow
-    from before recordings, or last by a pass that keeps none (in a terminal, the hand-off of a step, verify mode),
-    whose result took the recordings of earlier passes with it (bin/flow land_test_media). Any other isn't a browser
-    test (NOT_BROWSER)."""
+    """Why test `sc` (its entry in the card's record, or its id) has no recording to replay, as a cant_replay code:
+    every test has one, so none is ever left without a word. A browser test, one whose last result has a video
+    (lib/flowscenarios.py video, with the card's registry `reg`) or that ran through the app's pages (`via` "ui"), is
+    one whose steps Flow didn't keep (NOT_KEPT): tested by a Flow from before recordings, or last by a pass that keeps
+    none (in a terminal, the hand-off of a step, verify mode), whose result took the recordings of earlier passes with
+    it (bin/flow land_test_media). One Flow has not run (no result yet, or it waits on something) is NOT_RUN; one that
+    sent requests, REQUESTS; any other has nothing to play (NOT_BROWSER)."""
     import flowproof
     import flowscenarios
 
@@ -594,16 +597,22 @@ def no_recording(task_dir, sc, reg=None):
     sid = str(sc.get("id"))
     if flowscenarios.video(task_dir, sid, reg if reg is not None else flowscenarios.registry(task_dir)):
         return NOT_KEPT
-    return NOT_KEPT if sc.get("via") == "ui" and sc.get("result") in ("pass", "fail") else NOT_BROWSER
+    if sc.get("result") not in ("pass", "fail"):
+        return NOT_RUN
+    if sc.get("via") == "ui":
+        return NOT_KEPT
+    kinds = {x.get("kind") or ("cli" if "cast" in x else "http") for x in sc.get("exchanges") or []
+             if isinstance(x, dict)}
+    return REQUESTS if "cli" not in kinds and ("http" in kinds or sc.get("via") == "api") else NOT_BROWSER
 
 
 def view(task_dir, recordings, folder, task, offered=True, why_not=None):
     """What the app shows of a card's replays (GET /api/tasks/<t>/replay, `flow replay --status --json`):
-    {offered, why_not, reason, now, tests}. `tests`: each browser test of the card, {name, replayable, steps?, reason?,
-    why?, last?}: one Flow can replay with its `steps`, one it can't with its `reason` ({code, fields}, a cant_replay
-    code of lib/flowreasons.json) and `why`, those words (what an app from before the codes shows); `last`, its last
-    replay's state (its `code`, why it ended where that has words of its own, as {code, fields}). A browser test
-    with no recording Flow can read is one whose steps Flow didn't keep (no_recording). `now`: the replay in Flow's
+    {offered, why_not, reason, every, now, tests}. `tests`: every test of the card (`every` true says so: an engine
+    without it lists browser tests only), {name, replayable, steps?, reason?, why?, last?}: one Flow can replay with its
+    `steps`, one it can't with its `reason` ({code, fields}, a cant_replay code of lib/flowreasons.json) and `why`, those
+    words (what an app from before the codes shows); `last`, its last replay's state (its `code`, why it ended where that
+    has words of its own, as {code, fields}). A test with no recording says why (no_recording). `now`: the replay in Flow's
     browser when it is this card's ({state: playing | yours, scenario, name, step?, of?, setting_up?, tab?}; `tab`,
     the browser tab it plays in, once it has one, so the app shows that tab), else null. Where this machine's Flow
     can't replay at all (`offered` false), `why_not` is the code of why, and the answer's `reason` that code,
@@ -635,8 +644,8 @@ def view(task_dir, recordings, folder, task, offered=True, why_not=None):
     reg = flowscenarios.registry(task_dir)
     for sc in flowproof.scenarios(task_dir):
         sid, name = str(sc["id"]), " ".join(str(sc.get("name") or "").split())
-        if sid not in tests and name and SCENARIO_ID.match(sid) and no_recording(task_dir, sc, reg) == NOT_KEPT:
-            tests[sid] = cant(name, NOT_KEPT)
+        if sid not in tests and name and SCENARIO_ID.match(sid):
+            tests[sid] = cant(name, no_recording(task_dir, sc, reg))
     now = held(folder) if folder else None
     if now and now.get("task") == task:
         state = load_state(task_dir, now["scenario"]) or {}
@@ -647,7 +656,7 @@ def view(task_dir, recordings, folder, task, offered=True, why_not=None):
     else:
         now = None
     return {"offered": bool(offered), "why_not": None if offered else flowreasons.terminal(why_not),
-            "reason": None if offered else flowreasons.public(why_not), "now": now, "tests": tests}
+            "reason": None if offered else flowreasons.public(why_not), "every": True, "now": now, "tests": tests}
 
 
 def ended_message(why, name=None, step=None, of=None, reason=None):
