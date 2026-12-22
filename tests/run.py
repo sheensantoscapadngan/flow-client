@@ -4339,8 +4339,8 @@ def comments_note_test():
 
 
 def comments_draft_start_test():
-    print("== comments: the last decision, then the drafting asked for at once, as the app does: never failed, and "
-          "under way in every status until the drafts are in")
+    print("== comments: the last decision, and Flow drafts by itself with nobody asking (the card's owner, "
+          "lib/flowintent.py DUE): never failed, and under way in every status until the drafts are in")
     e = Env("comments-draft-start")
     e.env["FAKE_PR_BRANCH"] = "feature"
     e.git("init", "-q", "-b", "main")
@@ -4365,17 +4365,13 @@ def comments_draft_start_test():
             settled_api(base, token, "review-feature")
             code, decided = api_call(base, token, card + "/intents", "POST", {"id": "c-last", "kind": "decide", "args": {
                 "key": keys[-1], "decision": "comment", "note": "raise it"}})
-            # The app asks for the drafting the moment a status shows the drafts due, and reads every status after it.
-            asked, reads, deadline = None, [], time.time() + 120
+            # Nothing asks for the drafting: every status read after the decision, until the drafts are in.
+            reads, deadline = [], time.time() + 120
             while time.time() < deadline:
                 _, st = api_call(base, token, card)
-                if asked is None and st.get("phase") == "comments" and st["comments"]["to_draft"]:
-                    _, asked = api_call(base, token, card + "/intents", "POST",
-                                        {"id": "c-draft", "kind": "start.draft-comments", "args": {}})
-                elif asked is not None:
-                    reads.append(st)
-                    if st["comments"]["drafts"] and not st["comments"]["to_draft"]:
-                        break
+                reads.append(st)
+                if st["comments"]["drafts"] and not st["comments"]["to_draft"]:
+                    break
                 time.sleep(0.05)
 
             def under_way(st):
@@ -4386,21 +4382,18 @@ def comments_draft_start_test():
                            for i in st.get("intents") or [])
             gaps = [(st.get("phase"), st["comments"]["to_draft"], st.get("running"), st.get("entries"), st.get("intents"))
                     for st in reads if st["comments"]["to_draft"] and not under_way(st)]
-            check(code == 200 and decided.get("state") == "done" and (asked or {}).get("state") == "started" and reads
-                  and reads[-1]["comments"]["drafts"] and not gaps,
-                  "the last decision is saved, the drafting asked for then starts, and every status until the drafts "
-                  "are in shows it under way, never the drafts due with nothing drafting (%r, %r)"
-                  % ((asked or {}).get("state"), gaps[:2]))
+            check(code == 200 and decided.get("state") == "done" and reads and reads[-1]["comments"]["drafts"]
+                  and not gaps,
+                  "the last decision is saved, Flow drafts by itself, and every status until the drafts are in shows "
+                  "it under way, never the drafts due with nothing drafting (%r)" % (gaps[:2],))
             for _ in range(200):
                 live = api_call(base, token, card + "/intents")[1]
-                if "c-draft" in (live.get("applied") or []) or any(
-                        i.get("id") == "c-draft" and i.get("state") not in ("saved", "starting", "running")
-                        for i in live.get("intents") or []):
+                own = [i for i in live.get("intents") or [] if i.get("kind") == "start.draft-comments"]
+                if not [i for i in own if i.get("state") in ("saved", "starting", "running")]:
                     break
                 time.sleep(0.1)
-            check("c-draft" in (live.get("applied") or []) and not [i for i in live.get("intents") or []
-                                                                   if i.get("id") == "c-draft"],
-                  "and the drafting request ends done, never failed (%r)" % (live.get("intents"),))
+            check(not own and any(a.startswith("due-draft-") for a in live.get("applied") or []),
+                  "and its request, one, ends done, never failed (%r)" % (live.get("intents"),))
         finally:
             e.flow("home", "stop")
 
@@ -17970,6 +17963,18 @@ def settled(api, name, limit=60):
     return s
 
 
+def settled_upkeep(api, name, limit=60):
+    """The card's status once the owner's upkeep after its builds (Api.upkeep: the PR lookup and the caches it writes)
+    is done too, and a read of it is no longer stale: twice in a row, as a lookup's write builds it once more."""
+    deadline = time.time() + limit
+    calm = 0
+    while calm < 2 and time.time() < deadline:
+        time.sleep(0.1)
+        busy = api._looking or name in api.owner._keeping or api.status(name).get("stale")
+        calm = 0 if busy else calm + 1
+    return settled(api, name, max(1, deadline - time.time()))
+
+
 def owner_status_speed_test():
     print("== a card's status comes from its owner at once: warm reads are fast, a change is read as stale and "
           "rebuilt in the background, and a status built before a command ended never reads as it having failed")
@@ -17984,8 +17989,9 @@ def owner_status_speed_test():
             began = time.time()
             first = api.status("ABC-123")
             cold = time.time() - began
-            # What the first read starts in the background (the PR lookup, the caches it writes) settles first.
-            first = settled(api, "ABC-123")
+            # What the owner starts in the background after the first build (the PR lookup, the caches it writes)
+            # settles first.
+            first = settled_upkeep(api, "ABC-123")
             took = []
             for _ in range(20):
                 began = time.time()
@@ -18034,6 +18040,11 @@ def owner_status_speed_test():
             try:
                 check(doc.stdout.readline().strip() == "held", "the walkthrough is being written")
                 s = api.status("ABC-123", max_age=0)
+                # Decided by the owner's upkeep after that build (Api.upkeep), never by the read itself.
+                until = time.time() + 10
+                while time.time() < until and ((s.get("walkthrough") or {}).get("auto") or {}).get("state") != "writing":
+                    time.sleep(0.05)
+                    s = api.status("ABC-123")
                 check(isinstance(s.get("walkthrough"), dict) and s["walkthrough"].get("auto", {}).get("state")
                       == "writing", "while it is written, the card says so (%r)"
                       % (s.get("walkthrough") or {}).get("auto"))

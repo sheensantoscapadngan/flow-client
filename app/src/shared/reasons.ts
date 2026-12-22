@@ -106,6 +106,7 @@ const WORDS: Record<string, (f: Fields) => string> = {
   'not_needed.pr_open': () => 'Not needed any more: the pull request is already open.',
   'not_needed.running': (f) => `Already running: ${runningWhat(f.what)}.`,
   'not_needed.saved': (f) => `Already saved: it starts when ${runningWhat(f.what)} finishes.`,
+  'not_needed.not_due': () => 'Not needed any more: nothing is left to do.',
   // Asked, never refused (design.md section 25 and 36): the app asks these itself first; from another client, the words.
   'ask.plan_unapproved': () => 'The plan has changes you haven’t approved. Approve the plan first, or go on with what’s built anyway.',
   'ask.update_waiting': () => 'The last update from the base branch is waiting for you. Push it or undo it first.',

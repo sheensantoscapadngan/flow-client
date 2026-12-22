@@ -242,6 +242,53 @@ def _post_held(api, name, args, intent, items):
     return Held(waits=waits, first=("check.edits", {}))
 
 
+def _running_now(api, name, commands):
+    """The first entry on the card holding something for one of `commands` (`flow comments` drafting), or None."""
+    import flowres
+    try:
+        folder = api.task_dir(name)
+    except Exception:  # noqa: BLE001 - a card being deleted: nothing runs on it
+        return None
+    return next((h for h in flowres.holders(folder, waiting=False) if flowres.command_of(h) in commands), None)
+
+
+def _behind(h):
+    return Held(waits={"res": "entry", "behind": h.get("id"), "what": h.get("what") or {}})
+
+
+def _together_held(api, name, args, intent, items):
+    """Comment on all clear defects (`together`: the decisions' ids) posts their comments as one review once every
+    one is drafted (shared/review.ts togetherReady): it waits while Flow drafts them (another `flow comments`; nothing
+    else on the PR holds it), or while one is still to draft or to draft again, read from the card's status as its
+    owner built it since the click (Owner.due_view: built after the decisions the click made, and since what runs
+    last changed)."""
+    ids = args.get("together")
+    if not ids:
+        return None
+    h = _running_now(api, name, ("comments",))
+    if h:
+        return _behind(h)
+    s = api.owner.due_view(name, since=(intent.get("created_ns") or 0) / 1e9)
+    if s is None:
+        return Held(waits={"res": "entry", "behind": None, "what": {"code": "running.comments"}})
+    comments = s.get("comments") or {}
+    stale = {i for d in comments.get("drafts") or [] if isinstance(d, dict) and d.get("stale") and not d.get("posted")
+             for i in d.get("ids") or []}
+    # One not decided yet (the click's decisions on their way, or one undone since) is waited for; one decided
+    # otherwise since (dropped) leaves the set.
+    decided = {d.get("id") for d in (s.get("triage") or {}).get("decisions") or [] if isinstance(d, dict)}
+    if set(ids) - decided or set(ids) & (set(comments.get("to_draft") or []) | stale):
+        return Held(waits={"res": "entry", "behind": None, "what": {"code": "running.comments"}})
+    return None
+
+
+def _check_together(args):
+    ids = args.get("together")
+    if ids is not None and (not isinstance(ids, list) or not ids or len(ids) > MAX_SAVED
+                            or not all(isinstance(i, str) and ID.match(i) for i in ids)):
+        raise ValueError("together is a list of decision ids")
+
+
 KINDS = {}
 
 
@@ -321,8 +368,11 @@ kind("fix.make", ("POST", "/api/tasks/{card}/fix"), wants={"code": "write", "con
          list(new.get("keys") or ([new["key"]] if new.get("key") else []))))))
 kind("post.replies", ("POST", "/api/tasks/{card}/address/post"), wants={"post": "x"}, target=lambda a: "replies",
      merge=_merge_replies, slow=True, revalidate=_posted_already, held=_post_held)
+# Comment on all clear defects (`together`: the decisions' ids) is saved at the click and goes up once they are all
+# drafted (_together_held); each comment's own Post (`drafts`) goes at once.
 kind("post.comments", ("POST", "/api/tasks/{card}/comments/post"), wants={"post": "x"},
-     target=lambda a: "comments", merge=lambda saved, new: new, slow=True)
+     target=lambda a: "together" if a.get("together") else "comments", merge=lambda saved, new: new, slow=True,
+     check=_check_together, held=_together_held)
 kind("address.redraft", ("POST", "/api/tasks/{card}/address/threads/{key}/redraft"), path_args=("key",),
      wants={"conversation:address-prepare": "turn"}, target=lambda a: "redraft:" + str(a.get("key")),
      merge=lambda saved, new: new, slow=True)
@@ -349,6 +399,75 @@ kind("done.mark", ("POST", "/api/tasks/{card}/done"), wants=ALL, target=lambda a
 kind("done.merge", ("POST", "/api/tasks/{card}/merge"), wants=ALL, target=lambda a: "done",
      merge=lambda saved, new: new, slow=True)
 kind("done.reopen", ("POST", "/api/tasks/{card}/reopen"))
+
+
+# ------------------------------------------------------------------------------------------- due work
+
+class Due:
+    """Work Flow starts by itself once it is due (design.md section 43): never a page's effect nor a status read's
+    side effect, but the card's owner (lib/flowowner.py check_due), from each status it builds, whoever looks.
+    `due(status)` is the key of the set of work due now, or None; the request that starts it is `kind` with `args`, by
+    `by`, under an id derived from the key (id_of), so each set starts exactly once: asking again with the same id
+    answers what it did, intents.json keeps it across restarts, and one that failed or was stopped waits for the
+    person's own Draft again or Try again instead of starting over and over. What it waits for besides its resources
+    is its kind's `held` (Kind.held), as for the person's own request."""
+
+    def __init__(self, name, kind_name, due, args=None, by="you"):
+        self.name = name
+        self.kind = kind_name
+        self._due = due
+        self.args = dict(args or {})
+        self.by = by
+
+    def key(self, status):
+        """The key of the set of work due on a card with this status, or None."""
+        if not isinstance(status, dict) or not isinstance(status.get("task"), dict) or _ended(status):
+            return None
+        try:
+            return self._due(status) or None
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return None
+
+    def id_of(self, key):
+        import hashlib
+        return "due-%s-%s" % (self.name, hashlib.sha1(key.encode()).hexdigest()[:16])
+
+
+def _ended(s):
+    """In Done: cleaned up after, or its PR merged or closed (shared/done.ts isDone)."""
+    return bool(s.get("done")) or str((s.get("pr") or {}).get("state") or "").upper() in ("MERGED", "CLOSED")
+
+
+def _drafts_due(s):
+    """A review's comments to draft (shared/review.ts draftsDueKey): the findings decided as comments with no draft
+    yet, and the drafts not posted whose decision or thread changed since they were written (each by its
+    `stale_key`, so one that goes stale again is drafted again), once every finding is decided (or, once the review is
+    up, nothing new waits to be decided). Whatever else happens on the PR (a review or a follow-up round running, the
+    author pushing again): what was decided is drafted; only another `flow comments` holds it (its conversation)."""
+    if (s["task"].get("kind") or "build") != "review":
+        return None
+    comments, followup = s.get("comments") or {}, s.get("followup") or {}
+    posted = bool(comments.get("posted")) or any(d.get("posted") for d in comments.get("drafts") or [])
+    if posted and followup.get("undecided") or not posted and not (s.get("triage") or {}).get("complete"):
+        return None
+    stale = ["#%s:%s" % (d.get("n"), d.get("stale_key") or "") for d in comments.get("drafts") or []
+             if isinstance(d, dict) and d.get("stale") and not d.get("posted")]
+    return " ".join(list(comments.get("to_draft") or []) + stale)
+
+
+def _fixes_due(s):
+    """A change's decided fixes to make (bin/flow fixes_due): every finding that needs the person decided and a fix
+    waiting, from any path (a finding's button or its own thread, a decision recorded after the build). Keyed by the
+    fixes waiting, so a fix decided later starts the fixes again."""
+    if (s["task"].get("kind") or "build") != "build" or not (s.get("findings") or {}).get("fixes_due"):
+        return None
+    points = (s.get("discuss") or {}).get("points") or []
+    return " ".join(sorted(str(p.get("id")) for p in points if isinstance(p, dict) and p.get("decision") == "change"
+                           and p.get("status") == "pending"))
+
+
+DUE = [Due("draft", "start.draft-comments", _drafts_due),
+       Due("fixes", "fix.make", _fixes_due)]
 
 
 def kinds_json():

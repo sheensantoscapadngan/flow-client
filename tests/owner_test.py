@@ -470,9 +470,280 @@ def kinds_test():
     check(True, "every kind's wants are resources the registry knows")
 
 
+class DueApi(FakeApi):
+    """A service whose cards have a status, built by the owner itself (status_fns) with nobody reading it: a review
+    card whose `decide` completes triage, and a build card whose decision leaves a fix waiting."""
+
+    def __init__(self, work):
+        super().__init__(work)
+        self.statuses = {}
+        self.stamps = {}
+        self.builds = 0
+
+    def single_flight(self, key, compute):
+        return compute()
+
+    def cards(self):
+        return [self.work / n / "state.json" for n in sorted(self.statuses)]
+
+    def upkeep(self, name, status):
+        # What Api.upkeep does from each status built: the follow-up after a push, the walkthrough rewrite, lookups.
+        self.upkept = getattr(self, "upkept", []) + [(name, (status or {}).get("followup"))]
+
+    def set_status(self, name, status):
+        self.statuses[name] = status
+        self.stamps[name] = self.stamps.get(name, 0) + 1
+
+    def status_fns(self, name):
+        d = self.task_dir(name)
+
+        def build():
+            self.builds += 1
+            return json.loads(json.dumps(self.statuses.get(name)))
+        # As Api.stamp: what the status is built from, the card's registry included.
+        return (lambda: (self.stamps.get(name, 0), tuple(h.get("id") for h in flowres.holders(d))), build)
+
+    def route(self, method, path, query, body):
+        code, obj = super().route(method, path, query, body)
+        name = path.split("/")[3]
+        if path.endswith("/decisions"):
+            # `flow decide`: the last finding decided, so triage is complete and its comment waits to be drafted.
+            s = self.statuses[name]
+            if s["task"]["kind"] == "review":
+                s["triage"] = {"complete": True, "decisions": [{"id": "TRI-1", "decision": "comment"}]}
+                s["comments"]["to_draft"] = ["TRI-1"]
+            else:
+                s["findings"]["fixes_due"] = True
+                s["discuss"]["points"].append({"id": "D-2", "decision": "change", "status": "pending"})
+            self.set_status(name, s)
+        if path.endswith("/actions/draft-comments") and getattr(self, "drafts_write", True):
+            s = self.statuses[name]
+            s["comments"]["drafts"] = [{"n": 1, "ids": s["comments"]["to_draft"], "posted": False}]
+            s["comments"]["to_draft"] = []
+            self.set_status(name, s)
+        return code, obj
+
+    def started(self, name, action):
+        return [c for c in self.calls if c[1] == "/api/tasks/%s/%s" % (name, action)]
+
+
+def review_status():
+    return {"task": {"kind": "review"}, "triage": {"complete": False}, "followup": {},
+            "comments": {"drafts": [], "posted": [], "to_draft": []}}
+
+
+def ticks(owner, name, seconds=1.0):
+    """The owner's own thread at work for a while (it ticks every POLL_S), with no read of the card's status."""
+    owner.card(name)
+    time.sleep(seconds)
+
+
+def due_draft_test():
+    """The report: the findings decided on a review, and the person gone to another card. Nobody reads the card's
+    status and no page is open: the owner builds the status itself, sees the drafting due and starts it, once."""
+    card("shop-due")
+    api = DueApi(TMP / "work")
+    owner = flowowner.Owner(api)
+    api.owner = owner
+    api.set_status("shop-due", review_status())
+    got = owner.intent("shop-due", {"id": "c-decide", "kind": "decide", "args": {"key": "TRI-1", "decision": "comment"}})
+    check(got["state"] == "done", "deciding the last finding is a record, done at once")
+    check(wait_for(lambda: len(api.started("shop-due", "actions/draft-comments")) == 1, 5),
+          "with no page open and no status read, Flow starts drafting the comments by itself")
+    ticks(owner, "shop-due")
+    check(len(api.started("shop-due", "actions/draft-comments")) == 1, "exactly once, however many ticks and builds")
+    item = [i for i in owner.card("shop-due").items if i["kind"] == "start.draft-comments"]
+    check(len(item) == 1 and item[0]["id"].startswith("due-draft-") and item[0]["by"] == "you",
+          "as one request with an id from the set of drafts due (%s)" % [i["id"] for i in item])
+    owner.close()
+    # A restart: the drafting is in intents.json, so the new owner does not start it again, even while still due.
+    api.drafts_write = False
+    later = flowowner.Owner(api)
+    api.owner = later
+    ticks(later, "shop-due")
+    check(len(api.started("shop-due", "actions/draft-comments")) == 1, "a restart does not start it a second time")
+    later.close()
+
+
+def due_failed_test():
+    """A drafting that fails waits for the person's Draft again: never started over and over."""
+    card("shop-due-fail")
+    api = DueApi(TMP / "work")
+    api.drafts_write = False
+    owner = flowowner.Owner(api, upkeep=0.5)
+    api.owner = owner
+    owner.start()
+    s = review_status()
+    s["triage"] = {"complete": True}
+    s["comments"]["to_draft"] = ["TRI-1"]
+    api.set_status("shop-due-fail", s)
+    check(wait_for(lambda: len(api.started("shop-due-fail", "actions/draft-comments")) == 1, 5),
+          "drafts already due when the service starts are drafted with nobody looking")
+    api.set_status("shop-due-fail", api.statuses["shop-due-fail"])
+    owner.forget_status("shop-due-fail")
+    ticks(owner, "shop-due-fail")
+    check(len(api.started("shop-due-fail", "actions/draft-comments")) == 1,
+          "an attempt that left them due is not started again by itself")
+    owner.close()
+
+
+def due_unheld_test():
+    """Drafting what was decided waits for nothing else on the PR: with a review running, or the author's new commits
+    in, it starts at once; only another drafting (its conversation) holds it."""
+    d = card("shop-due-review")
+    api = DueApi(TMP / "work")
+    owner = flowowner.Owner(api)
+    api.owner = owner
+    api.set_status("shop-due-review", review_status())
+    review = hold(d, {"code": "write", "conversation:review": "turn"}, "running.review")
+    try:
+        owner.intent("shop-due-review", {"id": "c-decide", "kind": "decide",
+                                         "args": {"key": "TRI-1", "decision": "comment"}})
+        check(wait_for(lambda: len(api.started("shop-due-review", "actions/draft-comments")) == 1, 5),
+              "with a review running, the drafting due starts at once")
+    finally:
+        review.stdin.close()
+        review.wait()
+    owner.close()
+    d = card("shop-due-pushed")
+    api = DueApi(TMP / "work")
+    owner = flowowner.Owner(api)
+    api.owner = owner
+    s = review_status()
+    s["comments"]["posted"] = [{"ids": ["TRI-0"]}]
+    s["comments"]["to_draft"] = ["TRI-2"]
+    s["followup"] = {"author_pushed": True, "undecided": []}
+    api.set_status("shop-due-pushed", s)
+    other = hold(d, {"conversation:comments": "turn"}, "running.comments")
+    try:
+        owner.card("shop-due-pushed")
+        owner.forget_status("shop-due-pushed")
+        item = lambda: next((i for i in owner.card("shop-due-pushed").items if i["kind"] == "start.draft-comments"), None)
+        check(wait_for(lambda: item() is not None and item()["state"] == "saved", 5)
+              and item()["reason"]["code"] == "wait.conversation",
+              "with the author's new commits in, it is due too; another drafting running holds it, saying so (%s)"
+              % (item() or {}).get("reason"))
+        other.stdin.close()
+        other.wait()
+        check(wait_for(lambda: len(api.started("shop-due-pushed", "actions/draft-comments")) == 1, 5),
+              "and it starts once that one ends")
+    finally:
+        if other.poll() is None:
+            other.kill()
+    owner.close()
+
+
+def due_fixes_test():
+    """A build card: a decision recorded after the build leaves its fix waiting; the fix starts with no page open."""
+    card("shop-due-fix")
+    api = DueApi(TMP / "work")
+    owner = flowowner.Owner(api)
+    api.owner = owner
+    api.set_status("shop-due-fix", {"task": {"kind": "build"}, "findings": {"fixes_due": False},
+                                    "discuss": {"points": [{"id": "D-1", "decision": "change", "status": "applied"}]}})
+    owner.intent("shop-due-fix", {"id": "c-later", "kind": "decide", "args": {"key": "LATE-1", "decision": "change"}})
+    check(wait_for(lambda: len(api.started("shop-due-fix", "fix")) == 1, 5),
+          "the decision's fix starts by itself, with nobody reading the card")
+    ticks(owner, "shop-due-fix")
+    check(len(api.started("shop-due-fix", "fix")) == 1, "once for that set of fixes")
+    owner.close()
+
+
+def due_together_test():
+    """Comment on all clear defects: saved at the click in the engine (it survives a restart), and posted as one review
+    once every comment is drafted."""
+    card("shop-together")
+    api = DueApi(TMP / "work")
+    owner = flowowner.Owner(api)
+    api.owner = owner
+    api.set_status("shop-together", review_status())
+    # The drafting runs and has not written the drafts yet.
+    api.drafts_write = False
+    owner.intent("shop-together", {"id": "c-all", "kind": "decide", "args": {"key": "TRI-1", "decision": "comment"}})
+    got = owner.intent("shop-together", {"id": "c-together", "kind": "post.comments", "args": {"together": ["TRI-1"]}})
+    check(got["state"] == "saved", "the post together is saved while its comments are still to draft (%s)" % got["state"])
+    check(wait_for(lambda: len(api.started("shop-together", "actions/draft-comments")) == 1, 5), "drafting starts")
+    owner.close()
+    later = flowowner.Owner(api)
+    api.owner = later
+    later.card("shop-together")
+    check(later.card("shop-together").find("c-together")["state"] == "saved", "after a restart it is still saved")
+    s = api.statuses["shop-together"]
+    s["comments"]["drafts"] = [{"n": 1, "ids": ["TRI-1"], "posted": False}]
+    s["comments"]["to_draft"] = []
+    api.set_status("shop-together", s)
+    later.forget_status("shop-together")
+    check(wait_for(lambda: later.card("shop-together").find("c-together")["state"] == "done", 5),
+          "once drafted, they go up together, by themselves")
+    posts = [c[2] for c in api.calls if c[1].endswith("/comments/post")]
+    check(posts == [{"together": ["TRI-1"]}], "posted once, as the click asked (%s)" % posts)
+    later.close()
+
+
+SCOPED_HOLDER = r"""
+import json, sys
+from pathlib import Path
+sys.path.insert(0, %r)
+import flowres
+with flowres.phase(sys.argv[1], json.loads(sys.argv[2]), {"code": "running.replay"},
+                   scopes={"browser": Path(sys.argv[3])}):
+    print("held", flush=True)
+    sys.stdin.read()
+""" % LIB
+
+
+def cross_card_test():
+    """A request saved behind another card's claim on a shared resource (the machine's browser) starts once that
+    claim frees, though nothing on its own card changed."""
+    a, b = card("shop-browser-a"), card("shop-browser-b")
+    scope = TMP / "browser"
+    scope.mkdir(exist_ok=True)
+    api = FakeApi(TMP / "work")
+    api.res_scopes = lambda d: {"browser": scope}
+    owner = flowowner.Owner(api)
+    other = subprocess.Popen([sys.executable, "-c", SCOPED_HOLDER, str(b), json.dumps({"browser": "whole"}),
+                              str(scope)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    other.stdout.readline()
+    try:
+        got = owner.intent("shop-browser-a", {"id": "c-replay", "kind": "replay.start", "args": {}})
+        check(got["state"] == "saved" and (got.get("waits") or {}).get("res") == "browser",
+              "a replay is saved while another card's replay has the browser (%s)" % got.get("waits"))
+        # The owner has looked at the card since: nothing on it changes from here on.
+        time.sleep(0.6)
+        other.stdin.close()
+        other.wait()
+        check(wait_for(lambda: owner.card("shop-browser-a").find("c-replay")["state"] != "saved", 3),
+              "once the other card lets go of the browser, it starts by itself (%s)"
+              % owner.card("shop-browser-a").find("c-replay")["state"])
+    finally:
+        if other.poll() is None:
+            other.kill()
+    owner.close()
+
+
+def due_upkeep_test():
+    """Flow's own follow-up after the author pushed, the walkthrough rewrite and the lookups run on the owner's own
+    schedule, from a status it builds itself: no read, no app window."""
+    card("shop-pushed")
+    api = DueApi(TMP / "work")
+    s = review_status()
+    s["followup"] = {"author_pushed": True}
+    api.set_status("shop-pushed", s)
+    owner = flowowner.Owner(api, upkeep=0.5)
+    api.owner = owner
+    owner.start()
+    check(wait_for(lambda: ("shop-pushed", {"author_pushed": True}) in getattr(api, "upkept", []), 5),
+          "the card's upkeep runs from a status the owner built, with no read of it")
+    api.set_status("shop-pushed", dict(s, followup={"author_pushed": True, "head": "h2"}))
+    check(wait_for(lambda: ("shop-pushed", {"author_pushed": True, "head": "h2"}) in api.upkept, 5),
+          "and again, from the new status, once what it is built from changed")
+    owner.close()
+
+
 try:
     for suite in (serial_test, start_test, saved_test, cancel_moot_test, restart_test, order_test, moot_reasons_test,
-                  failed_reason_test, cancel_running_test, post_held_test, kinds_test):
+                  failed_reason_test, cancel_running_test, post_held_test, kinds_test, due_draft_test,
+                  due_failed_test, due_unheld_test, due_fixes_test, due_together_test, due_upkeep_test, cross_card_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

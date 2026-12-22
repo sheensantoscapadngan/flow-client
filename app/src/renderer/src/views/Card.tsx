@@ -52,7 +52,7 @@ import { RecordDecision } from '../components/record/RecordDecision'
 import { canChangePlan, ChatProposalCard, ChatTools, reopenPlan, useProposing } from '../components/ChatPlan'
 import { PlanUnapprovedAsk, ReplanBanner, ReplanStarts } from '../components/Replan'
 import { ChangeWhatItDoes, type ChangeRecorded } from '../components/ChangeWhatItDoes'
-import { CHANGE_LABEL, CHANGE_TITLE, canChangeWhatItDoes, isBuilt, newChangeFixes, onlyChangesPending, REPLAN_LABEL } from '../../../shared/change'
+import { CHANGE_LABEL, CHANGE_TITLE, canChangeWhatItDoes, isBuilt, onlyChangesPending, REPLAN_LABEL } from '../../../shared/change'
 import { openNewCard } from './newcard-open'
 import { asksFirst, REPLAN_PLACEHOLDER, type PlanAsk } from '../../../shared/replan'
 import { TryItButton } from '../components/TryIt'
@@ -65,7 +65,7 @@ import { actOnRow, fixMessage } from '../components/record/Followed'
 import { recordOnlyNeeds } from '../../../shared/attention'
 import { behaviourCount, behaviourTitle, countsAsBehaviour, decisionRequest, followedOf, proveError, scenariosFor, type FollowedView, type RecBehaviour, type RecDecision } from '../../../shared/record'
 import type { FixOptions } from '../../../shared/address'
-import { decidedHere, decideOutcome, fixNowOnList, startFixesAfter } from '../../../shared/deciding'
+import { decidedHere, fixNowOnList } from '../../../shared/deciding'
 import { startKind } from '../../../shared/intent'
 import { ledgerSummary } from '../../../shared/ledger'
 import { hasDetails, toPrDetails } from '../../../shared/github'
@@ -109,7 +109,7 @@ import { mod } from '../os'
 import { FailedReviews } from '../components/FailedReviews'
 import { LogView } from '../components/LogView'
 import { failedReviews } from '../../../shared/failed'
-import { useThreadFixes } from '../threadDecide'
+import '../threadDecide'
 
 export interface CardNav {
   name: string
@@ -384,23 +384,10 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     setChangeWhat((w) => (w ? { ...w, done: c } : w))
     refresh()
   }, [refresh])
-  // A decision recorded after the build, from any path (Change what's built, Record a decision, Change the decision,
-  // a chat's proposal accepted), is the approval of its fix (design.md section 25): the fix starts as a finding's does,
-  // once every serious finding is decided (fixes_due), and Flow makes it when the code is free. Once per decision the
-  // card sees newly waiting; one already waiting when the card opened is the Next panel's Make it now.
-  const startFixes = useRef<Set<string> | null>(null)
-  useEffect(() => {
-    if (!s) return
-    const fresh = newChangeFixes(s, startFixes.current)
-    if (startFixes.current === null) startFixes.current = new Set(fresh)
-    else {
-      fresh.forEach((id) => startFixes.current!.add(id))
-      if (fresh.length && s.findings?.fixes_due) void fix(null)
-    }
-  }, [s, fix])
-  // A finding decided in its own conversation starts the fixes as its button would (threadDecide.ts).
-  const fixAll = useCallback(() => fix(null), [fix])
-  useThreadFixes(name, fixAll)
+  // A decided fix, from any path (a finding's button or its own thread, Change what's built, Record a decision, a
+  // chat's proposal accepted), is made once every serious finding is decided (fixes_due): the card's owner starts it in
+  // the engine, once per set of fixes waiting (lib/flowintent.py DUE), whether or not this page is open, and Flow
+  // makes it when the code is free. The page shows it from the card's requests.
 
   if (!s || !primary)
     return (
@@ -517,13 +504,12 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
 
   // A finding's decision records the choice only (design.md section 19, "Deciding never blocks"), at once, whatever
   // runs: the row shows it decided, folded, in the same frame (intent.ts, decideFold.ts), and a failure opens it again
-  // saying why on the row, with Try again. The fixes start once every serious finding is decided and one is a fix: one
-  // pass for all of them.
+  // saying why on the row, with Try again. The fixes start once every serious finding is decided and one is a fix, one
+  // pass for all of them: the card's owner starts them (lib/flowintent.py DUE).
   const decide = async (k: string, choice: DecisionChoice, reason: string): Promise<boolean> => {
     run('decide', { key: k, decision: choice, note: reason }, {
       target: k, line: true,
-      status: (v) => decidedHere(v, k, choice, reason),
-      onAnswer: (a) => a.state === 'done' && startFixesAfter(decideOutcome(a.result), choice) && fix(null)
+      status: (v) => decidedHere(v, k, choice, reason)
     })
     return true
   }

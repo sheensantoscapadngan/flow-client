@@ -42,6 +42,10 @@ BOARD_EVERY = 1.0
 # A `board` line goes out at most this often: the app reads the board on each (about 30 ms of the service's time), and
 # while cards are busy one could be due every watch tick. A tile's change still goes out within one tick of the gap.
 BOARD_GAP_S = 0.5
+# With nobody looking, every card is looked at this often: its status built again when what it is built from changed,
+# its due work checked from it, and the service's upkeep done for it (Api.upkeep, which reads what only time changes,
+# a settle window passing, itself): the work Flow does by itself never waits for an app window to be open.
+UPKEEP_S = 60.0
 
 
 class CardOwner:
@@ -78,6 +82,14 @@ class CardOwner:
         # Its folders as the watcher last saw them (files_sig), and when its worktrees were last looked at.
         self.files = None
         self.trees = None
+        # The claims in shared places its saved requests want (Owner._outside), as last looked at.
+        self.outside = ()
+        # When the status kept read what it is built from (and the build under way), when what runs on the card last
+        # changed (tick), and the build whose status the due work was last checked from (Owner.check_due).
+        self.status_read = 0.0
+        self.building_read = 0.0
+        self.moved_at = 0.0
+        self.due_checked = None
 
     def find(self, intent_id):
         return next((i for i in self.items if i.get("id") == intent_id), None)
@@ -100,8 +112,15 @@ class Work:
 
 
 class Owner:
-    def __init__(self, api, poll=POLL_S, follow=FOLLOW_S):
+    def __init__(self, api, poll=POLL_S, follow=FOLLOW_S, upkeep=UPKEEP_S):
         self.api = api
+        self.upkeep = upkeep
+        # The first look comes `upkeep` after the start: the service builds every card's status as it starts
+        # (Api.prewarm), and the due work is checked from those.
+        self._upkeep_at = time.time()
+        self._upkeep_busy = False
+        # The cards whose upkeep (Api.upkeep) runs now, one at a time per card, with the status the next one runs from.
+        self._keeping = {}
         self.poll = poll
         self.follow = min(poll, follow)
         self._polled = 0
@@ -175,7 +194,7 @@ class Owner:
 
     # ------------------------------------------------------------------------------------------- intents
 
-    def intent(self, name, body, source="app", by="you"):
+    def intent(self, name, body, source="app", by="you", due=None):
         """POST /api/tasks/<task>/intents {id?, kind, args}: the person's request, done at once, started at once, or
         saved until what it waits for is free. Answers {id, state, rev, ...}: done (with `result`), started (with its
         `entry`), saved (with `waits` and its `reason` code), or not_needed (with its `reason`)."""
@@ -199,6 +218,9 @@ class Owner:
             if known is not None:
                 return self.answer(c, known)
             intent = flowintent.make(kind_name, args, by=by, source=source, intent_id=iid)
+            if due:
+                # Started by the owner once due (check_due): dropped again when its set is no longer the one due.
+                intent["due"] = due
             if kind_name == "stop":
                 return self._stop_all(c, intent)
             if kind_name == "intent.cancel":
@@ -420,19 +442,175 @@ class Owner:
             else:
                 w.intent.update(state="failed", reason=w.error or logged_reason(w.log) or flowreasons.public("failed.engine"))
             self._changed(c)
+        # What the work wrote can make more work due (drafts that came stale, fixes made): the status is built again
+        # (joined when a build from it is under way), and its due work checked once built (check_due).
+        self.ensure(c)
         self.drain(c.name)
+
+    # ------------------------------------------------------------------------------------------- due work
+
+    def check_due(self, c):
+        """Starts the work due on the card (flowintent.DUE) from the status it built last, once per build, as each build
+        ends and before its status goes out (the tick catches any other): whoever looks at the card, or nobody. Each
+        set of due work is one request under an id derived from its key (Due.id_of), so it starts once; a saved one
+        whose set is no longer the one due is dropped, said as not needed. Never from a status built before what runs
+        last changed: a newer one is coming."""
+        with c.lock:
+            st = c.status
+            if st is None or c.due_checked is not None and st[4] <= c.due_checked or not isinstance(st[1], dict) \
+                    or c.status_read < c.moved_at or self._stop.is_set():
+                return
+            c.due_checked = st[4]
+        due = [(d, d.key(st[1])) for d in flowintent.DUE]
+        ids = {d.name: d.id_of(key) if key else None for d, key in due}
+        with c.lock:
+            if c.due_checked != st[4]:
+                # A newer build's check took over.
+                return
+            dropped = False
+            for i in c.items:
+                if i.get("state") == "saved" and i.get("due") in ids and ids[i["due"]] != i["id"]:
+                    i.update(state="not_needed", reason=flowreasons.public("not_needed.not_due"), waits=None)
+                    claim = c.waiting.pop(i["id"], None)
+                    if claim is not None:
+                        claim.release()
+                    dropped = True
+            if dropped:
+                self._changed(c)
+        for d, key in due:
+            if not key:
+                continue
+            with c.lock:
+                known = c.find(d.id_of(key))
+                if known is not None and known.get("state") == "not_needed" and known.get("due"):
+                    # Due again after it was dropped (its set came back): asked again.
+                    c.items.remove(known)
+                elif known is not None:
+                    continue
+            try:
+                self.intent(c.name, {"id": d.id_of(key), "kind": d.kind, "args": dict(d.args)}, source="flow",
+                            by=d.by, due=d.name)
+            except Exception as e:  # noqa: BLE001 - said in the service's log; the card offers its own way to ask
+                print("flow home: %s's due %s did not start: %s" % (c.name, d.name, e), file=sys.stderr, flush=True)
+        if c.waiting:
+            # A saved request held on the status (Comment on all clear defects) is looked at again from this one.
+            self.drain(c.name)
+        self._keep(c.name, st[1])
+
+    def _keep(self, name, status):
+        """The service's upkeep for the card (Api.upkeep: lookups, the base fetch, Flow's own follow-up and walkthrough
+        rewrite), from the status just built, in the background: it may ask git or GitHub, and never holds up the
+        watcher. One at a time per card; one asked for while it runs runs after it, from the newest status."""
+        hook = getattr(self.api, "upkeep", None)
+        if hook is None:
+            return
+        with self._lock:
+            busy = name in self._keeping
+            self._keeping[name] = status
+            if busy:
+                return
+
+        def run():
+            while True:
+                with self._lock:
+                    now = self._keeping.get(name)
+                try:
+                    hook(name, now)
+                except Exception as e:  # noqa: BLE001 - said in the service's log; the next build tries again
+                    print("flow home: %s's upkeep: %s" % (name, e), file=sys.stderr, flush=True)
+                with self._lock:
+                    if self._keeping.get(name) is now:
+                        self._keeping.pop(name, None)
+                        return
+        threading.Thread(target=run, daemon=True, name="flow-upkeep-" + name).start()
+
+    def _upkeep_tick(self):
+        """Every `upkeep` seconds, every card on this machine, in the background, one after another: kept by the
+        owner, its status built again when what it is built from changed (its due work and upkeep then run from it,
+        check_due), else its upkeep run again from the status it has, with no read and no window open. A card its
+        cleanup took the worktree from has no status to build: its upkeep (its PR looked up) runs as is."""
+        cards = getattr(self.api, "cards", None)
+        if cards is None or self._upkeep_busy or time.time() - self._upkeep_at < self.upkeep:
+            return
+        self._upkeep_busy = True
+        self._upkeep_at = time.time()
+
+        def run():
+            try:
+                for f in cards():
+                    if self._stop.is_set():
+                        return
+                    try:
+                        c = self.card(f.parent.name)
+                        fns = self._fns(c)
+                    except Exception:  # noqa: BLE001 - not a card the service serves (or being deleted)
+                        continue
+                    if fns is None:
+                        self._keep(c.name, None)
+                        continue
+                    stamp, build = fns
+                    now = stamp()
+                    with c.lock:
+                        current = c.status is not None and c.status[0] == now and c.status[3] == c.marks
+                        value = c.status[1] if current else None
+                    if current:
+                        # Nothing it is built from changed: its upkeep looks again from the same status (what only
+                        # time changes, a settle window passing, is the upkeep's own to read).
+                        self._keep(c.name, value)
+                        continue
+                    try:
+                        self.api.single_flight(("owner-status", c.name), lambda: self._build(c, stamp, build))
+                    except Exception as e:  # noqa: BLE001 - the next look tries again
+                        print("flow home: %s's status was not built: %s" % (c.name, e), file=sys.stderr, flush=True)
+                        continue
+                    self.check_due(c)
+                    with c.lock:
+                        value = c.status[1] if c.status else None
+                        self._publish(c, ["status"], open_=value.get("open") if isinstance(value, dict) else None)
+            except Exception as e:  # noqa: BLE001 - the next look tries again
+                print("flow home: looking after the cards: %s" % e, file=sys.stderr, flush=True)
+            finally:
+                self._upkeep_busy = False
+        threading.Thread(target=run, daemon=True, name="flow-upkeep").start()
+
+    def due_view(self, name, since=0.0):
+        """The card's status as its owner built it last, for a held request (flowintent _together_held): None when
+        that status read what it is built from before `since` (the request's click) or before what runs last
+        changed; it is then built again, and the request looked at again once it is (check_due)."""
+        c = self.cards.get(name)
+        if c is None:
+            return None
+        with c.lock:
+            st = c.status
+            after = max(since or 0.0, c.moved_at)
+            current = st is not None and isinstance(st[1], dict) and c.status_read >= after
+            coming = c.building and c.building_read >= after
+        if not current and not coming:
+            # Built again now (what it is built from may look the same: the click's own write can be what moved); the
+            # request is looked at again once it is (check_due drains after each build).
+            self.forget_status(name)
+        return st[1] if current else None
 
     def drain(self, name):
         """Starts the card's saved intents whose resources are free, the person's first, then in the order asked.
         One no longer needed is said once and dropped. Flow's own work that yields is stopped for the person's."""
+        if self._stop.is_set():
+            # Closed (lib/flowapi.py replaced it): nothing more starts from this owner.
+            return
         c = self.cards.get(name)
         if c is None:
             c = self.card(name)
         if not (c.dir / "state.json").exists():
             return
+        behind_status = False
         with c.lock:
             changed = False
             for intent in flowintent.order(c.items):
+                if intent.get("due") and (c.status is None or c.status_read < c.moved_at):
+                    # Started by the owner once due: never from before what runs last changed (a review that ended may
+                    # have changed what is due). The status is built again, and its check starts or drops it.
+                    behind_status = True
+                    continue
                 k = flowintent.KINDS[intent["kind"]]
                 moot = k.revalidate(self.api, name, intent.get("args") or {})
                 if moot:
@@ -460,6 +638,8 @@ class Owner:
                 changed = changed or before != intent.get("waits")
             if changed:
                 self._changed(c)
+        if behind_status:
+            self.ensure(c)
 
     # ------------------------------------------------------------------------------------------- stop
 
@@ -567,9 +747,11 @@ class Owner:
                 value, seq, applied = self.api.single_flight(("owner-status", name),
                                                              lambda: self._build(c, stamp, build))
                 if seq > asked:
+                    self.check_due(c)
                     return value, False, list(applied)
         if have is None:
             value, _, applied = self.api.single_flight(("owner-status", name), lambda: self._build(c, stamp, build))
+            self.check_due(c)
             return value, False, list(applied)
         # What was applied, before the stamp is read: a status current for that stamp shows all of it.
         with c.lock:
@@ -597,10 +779,16 @@ class Owner:
     def ensure(self, c):
         """Builds the card's status again in the background when it is not current, unless a build under way answers
         for what it is built from now (the watcher, a report, a written record: what a read would do, with no read)."""
+        fns = self._fns(c)
+        if fns is None:
+            return
         with c.lock:
-            fns = c.status_fns
-            if fns is None or c.status is None:
-                return
+            if c.status is None:
+                # Never built in this service (nobody has read it): built now, for its due work (check_due).
+                fns = None
+        if fns is None:
+            self.rebuild(c)
+            return
         now = fns[0]()
         with c.lock:
             fresh, coming = self._current(c, now)
@@ -628,24 +816,44 @@ class Owner:
             marks = c.marks
             c.seq += 1
             seq = c.seq
+        read_at = time.time()
         st = stamp()
         with c.lock:
             c.building_from = (st, marks)
+            c.building_read = read_at
             applied = tuple(c.applied)
         value = build()
         with c.lock:
             if c.status is None or c.status[4] < seq:
                 c.status = (st, value, time.time(), marks, seq, applied)
+                c.status_read = read_at
         return value, seq, applied
+
+    def _fns(self, c):
+        """How the card's status is built ((stamp, build)): as the last read gave them, else as the service builds any
+        card's (Api.status_fns), so the owner builds the status of a card nobody reads, for its due work. None when
+        it cannot (a card its cleanup took the worktree from)."""
+        with c.lock:
+            if c.status_fns is not None:
+                return c.status_fns
+        make = getattr(self.api, "status_fns", None)
+        try:
+            fns = make(c.name) if make else None
+        except Exception:  # noqa: BLE001 - a card being deleted
+            fns = None
+        with c.lock:
+            if c.status_fns is None and fns is not None:
+                c.status_fns = fns
+            return c.status_fns
 
     def rebuild(self, c):
         """Builds the card's status again in the background, and pushes it once built (a `stale` line for the status,
         and its `open`); one build at a time per card. One asked for meanwhile runs after it only when what the status
         is built from moved since that one started (its stamp, or a change it cannot see): never the same inputs
         twice."""
+        if self._fns(c) is None:
+            return
         with c.lock:
-            if c.status_fns is None:
-                return
             if c.building:
                 c.again = True
                 return
@@ -658,6 +866,9 @@ class Owner:
                 stamp, build = c.status_fns
                 try:
                     self.api.single_flight(("owner-status", c.name), lambda: self._build(c, stamp, build))
+                    # Its due work started before the status goes out: whoever reads it sees the work under way, never
+                    # a moment of it due with nothing started (a review's "Draft again" before the drafting starts).
+                    self.check_due(c)
                     with c.lock:
                         # The newest kept: a build that started later may have finished first.
                         value = c.status[1] if c.status else None
@@ -777,6 +988,11 @@ class Owner:
 
     # ------------------------------------------------------------------------------------------- watching
 
+    def start(self):
+        """Starts watching as the service starts, whether or not anything asks for a card: the work Flow starts by
+        itself (check_due, _upkeep_tick) needs no read."""
+        self._watch()
+
     def _watch(self):
         with self._lock:
             if self._watcher is None or not self._watcher.is_alive():
@@ -811,6 +1027,7 @@ class Owner:
             try:
                 self._trees_tick()
                 self._board_tick()
+                self._upkeep_tick()
             except Exception as e:  # noqa: BLE001 - the next tick looks again
                 print("flow home: watching the board: %s" % e, file=sys.stderr, flush=True)
             self._forget_idle()
@@ -884,6 +1101,7 @@ class Owner:
         published and lets saved intents start. A card the app follows is looked at whole (notice)."""
         if c.subscribers:
             self.notice(c)
+        self.check_due(c)
         busy = c.waiting or c.work or c.subscribers
         if not busy:
             return
@@ -898,6 +1116,15 @@ class Owner:
                          repr(h.get("what"))) for h in entries)
             moved = sig != c.sig
             c.sig = sig
+            if moved:
+                c.moved_at = time.time()
+            # What its saved requests wait for outside the card (the machine's browser, a shared stack profile): a
+            # claim another card lets go of frees them as much as one of its own.
+            outside = self._outside(c) if c.waiting else ()
+            freed = outside != c.outside
+            c.outside = outside
+        if freed and not moved and c.waiting:
+            self.drain(c.name)
         if moved:
             # What runs is in the status's stamp (Api.stamp reads the registry): a build from it under way is joined.
             with c.lock:
@@ -905,6 +1132,18 @@ class Owner:
             self.ensure(c)
             if c.waiting:
                 self.drain(c.name)
+
+    def _outside(self, c):
+        """The claims held in the shared places (flowres scopes) the card's saved requests want, other cards'
+        included: (kind, entry, holds) each. Under the card's lock."""
+        kinds = {flowres.kind_of(r) for claim in c.waiting.values() for r in claim.wants}
+        out = []
+        for kind, scope in sorted((self.scopes(c) or {}).items()):
+            if scope is None or kind not in kinds:
+                continue
+            out += [(kind, h.get("id"), repr(sorted((h.get("holds") or {}).items())))
+                    for h in flowres._read_claims(Path(scope))]
+        return tuple(out)
 
     def _forget_idle(self):
         """Forgets a card idle for IDLE_S, and at once one whose folder is gone (deleted, or a test's)."""

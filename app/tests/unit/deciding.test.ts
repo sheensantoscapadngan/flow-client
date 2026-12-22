@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { decidedHere, decideOutcome, findingsStopSays, fixesWaiting, fixNowOnList, fixHow, planAnswered, rowDraft, startFixesAfter, threadDecision, triageDecided } from '@shared/deciding'
+import { decidedHere, findingsStopSays, fixesWaiting, fixNowOnList, fixHow, planAnswered, rowDraft, threadDecision, triageDecided } from '@shared/deciding'
 import { nextView } from '@shared/stages'
 import { buildLeft } from '@shared/findings'
 import { pageOf } from '@shared/page'
@@ -20,21 +20,6 @@ function stopped(): TaskStatus {
   s.needs_you = [{ code: 'high_findings', title: 'High', detail: '', keys: s.findings!.blocking, action: 'discuss' }]
   return s
 }
-
-describe('what a decision answered', () => {
-  it('reads fixes due, and tells an older engine apart', () => {
-    expect(decideOutcome({ id: 'D1', fixes_due: true })).toEqual({ fixesDue: true, older: false })
-    expect(decideOutcome({ finding: 'A', fixes_due: false })).toEqual({ fixesDue: false, older: false })
-    expect(decideOutcome({ id: 'D1', status: 'pending' })).toEqual({ fixesDue: false, older: true })
-    expect(decideOutcome(undefined).older).toBe(true)
-  })
-  it('starts the fixes only when they are due, or at once on an engine whose Fix it decides nothing more', () => {
-    expect(startFixesAfter({ fixesDue: true, older: false }, 'drop')).toBe(true)
-    expect(startFixesAfter({ fixesDue: false, older: false }, 'fix')).toBe(false)
-    expect(startFixesAfter({ fixesDue: false, older: true }, 'fix')).toBe(true)
-    expect(startFixesAfter({ fixesDue: false, older: true }, 'drop')).toBe(false)
-  })
-})
 
 describe('a decision shown at the click', () => {
   it('on a build card: a fix waits with its line, anything else is decided apart with what was chosen, and the stop counts it', () => {
@@ -110,11 +95,9 @@ describe('a finding decided in its own conversation', () => {
     // Decided again with the row's buttons: no longer said to be from the conversation.
     expect(decidedHere(here, b, 'note', 'worth a look').findings!.decided![0].decided_in).toBeUndefined()
     expect(decidedHere(here, b, 'fix', '').findings!.open.find((f) => f.key === b)!.decided_in).toBeUndefined()
-    // A fix decided there waits as a click's does, and the fixes start when the engine says they are due.
+    // A fix decided there waits as a click's does; the card's owner starts the fixes once they are due.
     const fix = threadDecision(said({ key: a, decision: 'fix', note: '' }, { chosen: 'Fix it', fixes_due: true }))!
     expect(decidedHere(s, a, fix.decision, fix.note, 'thread').findings!.open.find((f) => f.key === a)).toMatchObject({ pending_fix: true, decided_in: 'thread' })
-    expect(startFixesAfter(decideOutcome({ fixes_due: fix.fixesDue }), fix.decision)).toBe(true)
-    expect(startFixesAfter(decideOutcome({ fixes_due: d.fixesDue }), d.decision)).toBe(false)
   })
 
   it("on a review card: Comment on it with the person's note, as the row's, for the review's own findings and a round's", () => {

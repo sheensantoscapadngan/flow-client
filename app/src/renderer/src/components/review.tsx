@@ -43,7 +43,7 @@ import { LiveLine, ProgressBar, useNow } from './Progress'
 import { active, latestAction, whenWords } from '../../../shared/progress'
 
 import type { Toast } from '../intent'
-import { useIntent } from '../intent'
+import { cancelRequest, useIntent } from '../intent'
 
 
 // ------------------------------------------------------------------------------------------------ read
@@ -175,15 +175,19 @@ export function usePosting(task: string, toast: Toast): Posting {
   return { state, busy: Object.values(state).some((x) => x.busy), posted, postDrafts, postReply, postReplies, all, setAll }
 }
 
-/** Comment on all clear defects: the decisions whose comments go up together once Flow has drafted them all
- * (togetherReady), kept per card while the app runs, so leaving the card and coming back keeps it. */
-const together = new Map<string, string[]>()
-export function useTogether(task: string): [string[] | null, (ids: string[] | null) => void] {
-  const [ids, set] = useState<string[] | null>(() => together.get(task) ?? null)
-  return [ids, (x) => {
-    if (x?.length) together.set(task, x)
-    else together.delete(task)
-    set(x?.length ? x : null)
+/** Comment on all clear defects: the decisions whose comments go up together once Flow has drafted them all. The pick
+ * is a request the card's owner keeps (post.comments with `together`, lib/flowintent.py): saved at the click, posted
+ * by the engine once every one is drafted, whether or not this card is open, and kept across a restart. Read from the
+ * card's requests (the click's own until the engine lists it); null takes it back. */
+export function useTogether(task: string, s: TaskStatus | null | undefined, toast: Toast): [string[] | null, (ids: string[] | null) => void] {
+  const { run, all } = useIntent(task, toast)
+  const mine = all.find((r) => r.kind === 'post.comments' && r.target === TOGETHER && ['pending', 'started', 'saved'].includes(r.phase))
+  const owned = (s?.intents ?? []).find((i) => i.kind === 'post.comments' && Array.isArray(i.args?.together) && ['saved', 'starting'].includes(i.state))
+  const ids = (owned?.args?.together ?? mine?.args.together ?? null) as string[] | null
+  return [ids?.length ? ids : null, (x) => {
+    if (x?.length) return void run('post.comments', { together: x }, { target: TOGETHER })
+    if (mine) mine.cancel()
+    else if (owned) cancelRequest(task, owned.id)
   }]
 }
 

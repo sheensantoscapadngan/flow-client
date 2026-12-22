@@ -1738,9 +1738,9 @@ class Api:
 
     def status(self, name, max_age=2, wait=True):
         """The card's status (lib/flowowner.py Owner.status). `wait` False: None for a card with none built yet,
-        instead of waiting for its first build, which goes on in the background and is pushed once done."""
+        instead of waiting for its first build, which goes on in the background and is pushed once done. A read
+        starts nothing: what Flow does by itself for a card is its owner's, on its own schedule (upkeep)."""
         d = self.task_dir(name)
-        self.lookups_later(name)
         # A card its cleanup took the worktree from shows the status it had then (lib/flowdone.py).
         gone = self.done_status(d)
         if gone is not None:
@@ -1755,8 +1755,6 @@ class Api:
                                               force=not max_age, wait=wait, kept=lambda: self.kept_status(d))
         if s is None:
             return None
-        if isinstance(s, dict) and "task" in s:
-            self.base_fetch_later(name, d, s)
         if isinstance(s, dict) and "task" in s:
             # How far along a running command is, read now: it moves between cached builds.
             s = dict(s, working=flowprogress.current(d), drafting=flowprogress.read(d, name=flowprogress.DRAFTING_FILE))
@@ -1777,29 +1775,51 @@ class Api:
             if any(i.get("state") == "saved" for i in live["intents"]):
                 # What the person asked goes before anything Flow would start by itself.
                 return s
-            # A test pass never starts here: tests run only when the person asks, or as `flow finish`'s final pass
-            # (design.md section 18). A review card's PR its author pushed to is checked again by Flow itself once it
-            # has been quiet (lib/flowautoreview.py), with no test pass; the walkthrough waits for it, as the review or
-            # follow-up rewrites it.
-            # Flow decides by itself only from a current status. A stale one may be from before a command started
-            # and ended (its stamp moved when its registry entry came and went): judged by who runs now, that
-            # command's work would read as left undone (a walkthrough that "failed" the moment it was written). While
-            # the newer one is built, the card shows what was decided from the last current one, and nothing starts.
-            if stale:
-                again, auto = self._auto_views.get(name, (None, None))
-            else:
-                again = self.review_later(name, d, s)
+            # What Flow checks by itself (upkeep): the author's new commits, and the walkthrough written again.
+            again, auto = self._auto_views.get(name, (None, None))
             if again:
                 s = dict(s, followup=dict(s.get("followup") or {}, auto=again))
-            import flowautoreview
-            hold = bool(again and again["state"] in flowautoreview.PENDING)
-            # The walkthrough written again by itself once the code has settled (lib/flowautodoc.py).
-            if not stale:
-                auto = self.doc_later(name, d, s, hold=hold)
-                self._auto_views[name] = (again, auto)
             if auto and isinstance(s.get("walkthrough"), dict):
                 s = dict(s, walkthrough=dict(s["walkthrough"], auto=auto))
         return s
+
+    def upkeep(self, name, s):
+        """What Flow does by itself for a card, on its owner's schedule (lib/flowowner.py check_due: after each status
+        it builds, whether or not anyone reads the card, with no app window open), never as a side effect of a read:
+        the PR and ticket looked up again (and the card cleaned up after once its PR merged or closed, pr_lookup), its
+        base branch fetched, and, once nothing the person asked for waits on the card, Flow's own check of a PR's new
+        commits (review_later) and the walkthrough written again once the code settled (doc_later), each with its own
+        rate limits and windows. `s` is the status just built, current for what it was built from."""
+        self.lookups_later(name)
+        if not (isinstance(s, dict) and "task" in s):
+            return
+        d = self.task_dir(name)
+        self.base_fetch_later(name, d, s)
+        live = self.owner.sections(name)
+        if any(i.get("state") == "saved" for i in live["intents"]):
+            # What the person asked goes before anything Flow would start by itself.
+            return
+        import flowautoreview
+        # A test pass never starts here: tests run only when the person asks, or as `flow finish`'s final pass
+        # (design.md section 18). A review card's PR its author pushed to is checked again by Flow itself once it has
+        # been quiet (lib/flowautoreview.py), with no test pass; the walkthrough waits for it, as the review or
+        # follow-up rewrites it.
+        s = dict(s, working=flowprogress.current(d), drafting=flowprogress.read(d, name=flowprogress.DRAFTING_FILE),
+                 **live)
+        again = self.review_later(name, d, s)
+        hold = bool(again and again["state"] in flowautoreview.PENDING)
+        # The walkthrough written again by itself once the code has settled (lib/flowautodoc.py).
+        auto = self.doc_later(name, d, s, hold=hold)
+        self._auto_views[name] = (again, auto)
+
+    def status_fns(self, name):
+        """How the card's status is built, (stamp, build), for its owner to build it when nobody reads it (its due
+        work, lib/flowowner.py check_due). None for a card its cleanup took the worktree from (done_status)."""
+        d = self.task_dir(name)
+        if self.done_status(d) is not None:
+            return None
+        wt = self.worktree(d)
+        return (lambda: self.stamp(d), lambda: self.status_now(d, wt, name))
 
     def doc_later(self, name, d, s, hold=False):
         """Starts `flow doc` for a card whose walkthrough is stale once its code has been quiet for the settle window
@@ -2386,7 +2406,10 @@ class Api:
 
     def prewarm(self):
         """Builds every card's status in the background as the service starts, one card at a time, so the first look
-        at each (the board, a card opened) answers from what is built instead of waiting for a build."""
+        at each (the board, a card opened) answers from what is built instead of waiting for a build. The cards'
+        owner starts watching now too: what Flow starts by itself is checked from these builds, with no read."""
+        self.owner.start()
+
         def run():
             dirs = sorted(self.cards(), key=lambda f: -f.stat().st_mtime)
             for f in dirs:
@@ -3342,6 +3365,17 @@ class Api:
         (`flow comments --only-draft`). Writes to GitHub; the app calls it only from the person's Post on a comment,
         or Comment on all clear defects. Waits for the post: {posted: [{ids, url}]}; a refusal is a 409 saying why."""
         drafts = (body or {}).get("drafts")
+        together = (body or {}).get("together")
+        if together is not None and drafts is None:
+            # Comment on all clear defects, once its comments are all drafted (lib/flowintent.py _together_held): the
+            # drafts that cover those decisions and are not up yet, as one review; nothing when they are all up.
+            if not isinstance(together, list) or not all(isinstance(i, str) for i in together):
+                raise ApiError(400, "together is a list of decision IDs")
+            built = self.owner.due_view(name) or self.status(name, max_age=0)
+            drafts = [dr.get("ids") for dr in ((built or {}).get("comments") or {}).get("drafts") or []
+                      if isinstance(dr, dict) and not dr.get("posted") and set(dr.get("ids") or []) & set(together)]
+            if not drafts:
+                return {"posted": []}
         if not isinstance(drafts, list) or not drafts or len(drafts) > 100 or not all(
                 isinstance(ids, list) and ids and all(isinstance(i, str) and DECISION_ID.match(i) for i in ids)
                 for ids in drafts):

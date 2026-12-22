@@ -134,8 +134,8 @@ export interface DataSource {
    */
   fix(name: string, key: string | null, onLine: (l: StreamLine) => void, opts?: FixOptions): Promise<void>
   /** One decision: a build finding (fix/drop/note/defer, with a reason) or a review finding (comment/drop/ask, with a note).
-   * Answers what the engine said, which shared/deciding.ts decideOutcome reads: `queued` (saved while Flow is busy)
-   * and `fixes_due` (every finding that needs the person is decided and a fix waits). */
+   * Answers what the engine said: `fixes_due` (every finding that needs the person is decided and a fix waits; the
+   * card's owner then starts the fixes itself, lib/flowintent.py DUE). */
   decide(name: string, subject: string, choice: DecisionChoice, reason: string): Promise<unknown>
   /** The person's answer to one plan review finding (POST /api/tasks/<id>/plan-review/answers): change the plan (`text`:
    * how), keep it (`text`: why) or undo; once every serious one is answered the engine starts revising the plan. */

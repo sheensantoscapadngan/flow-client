@@ -1,9 +1,9 @@
 // A review card, the same anatomy as a build card (design.md section 24): the PR's title as the heading, a head row
 // (PR, repo, author), the labelled stepper and the Next panel, then the tabs that have something in them.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { codeNotRun, runs, summarize } from '../../../shared/logic'
 import { replying } from '../../../shared/running'
-import { REVIEW_AGAIN, commentsFree, defaultReviewTab, drafting, draftsDueKey, prRef, reviewSecondary, reviewTabNow, reviewView, togetherReady, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
+import { REVIEW_AGAIN, defaultReviewTab, prRef, reviewSecondary, reviewTabNow, reviewView, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
 import { REVIEW_STAGES, nextState, offersTests, reviewNextView, reviewStage, steps, type NextNote, type ReviewAct } from '../../../shared/stages'
 import { endOffer } from '../../../shared/done'
 import type { ActionName } from '../../../shared/types'
@@ -194,35 +194,16 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
   const act = useCallback((action: ActionName) => (action === 'stop' ? void stopWork(name, null, toast)
     : void run(startKind(action), {}, { line: true })), [name, run, toast])
 
-  // Each comment's and reply's own Post (design.md section 31), and Comment on all clear defects, which posts them
-  // together once Flow has drafted them all.
+  // Each comment's and reply's own Post (design.md section 31), and Comment on all clear defects, which the engine
+  // keeps and posts together once Flow has drafted them all (lib/flowintent.py post.comments `together`).
   const posting = usePosting(name, toast)
-  const [together, setTogether] = useTogether(name)
-  useEffect(() => {
-    if (!together || !s || !v || drafting(s, v) || posting.busy) return
-    const ready = togetherReady(v, together)
-    if (!ready) return
-    setTogether(null)
-    if (ready.length) posting.postDrafts(ready, 'together')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [together, s, v, posting.busy])
+  const [together, setTogether] = useTogether(name, s, toast)
   usePrRefresh(name, true, v?.stage)
   // A later round: a read row that changed, changed in the author's new commits (design.md section 31).
   useReadRounds(name, Boolean(v?.followup.rounds.length))
-  // Every finding decided: Flow drafts the comments by itself, and later only the drafts a changed decision (or a new turn
-  // in their finding's thread) touched. Once
-  // per set of drafts due, so one that fails waits for Draft again instead of starting over and over. Drafting is text
-  // only: it starts at once, also while a test pass runs (commentsFree). Asked for before the frame that shows the
-  // drafts due is painted (a layout effect), so its request shows from that first frame: the card says it is drafting
-  // from the saved decision on, never that drafting didn't finish while it starts (shared/review.ts drafting).
-  const drafts = v && (v.stage === 'comments' || (v.stage === 'round' && !v.followup.author_pushed))
-  const due = s && v && drafts && commentsFree(s) && !cardEnded(s) ? draftsDueKey(v) : ''
-  const drafted = useRef(new Set<string>())
-  useLayoutEffect(() => {
-    if (!due || drafted.current.has(due)) return
-    drafted.current.add(due)
-    act('draft')
-  }, [due, act])
+  // Every finding decided: Flow drafts the comments by itself, and later only the drafts a changed decision (or a new
+  // turn in their finding's thread) touched. The card's owner starts it in the engine once it is due, once per set of
+  // drafts (lib/flowintent.py DUE), whether or not this page is open; the page shows it from the card's requests.
   // The browser pane (Try it, ⌘T): this PR's app, beside the review.
   const pane = usePaneLayout(name)
   const app = useAppState(name)
