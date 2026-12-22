@@ -318,6 +318,9 @@ def card_test():
     check(err and err[-1].get("signin") == "claude" and "Claude isn't signed in on this machine" in err[-1]["message"]
           and "Not logged in" in (err[-1].get("line") or "") and "exited with code" not in err[-1]["message"],
           "a turn refused because Claude is not signed in says so plainly, with the tool (%r)" % err[-1:])
+    kept = open(err[-1]["log"]).read() if err and err[-1].get("log") else ""
+    check("--- its result ---\nNot logged in" in kept,
+          "the agent's own words for why it stopped are kept in the turn's log, which the app opens under Details")
 
     # The API's routes, on the same card.
     code, out = api.route("GET", "/api/tasks/TEST-80/chats", {}, None)

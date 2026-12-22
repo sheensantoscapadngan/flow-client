@@ -69,7 +69,7 @@ export interface ChatTurn {
   steps: Step[]
   notes: Note[]
   state: 'running' | 'done' | 'stopped' | 'failed'
-  /** Why the turn failed, in plain words. */
+  /** Why the turn failed, in the app's words (failedWords): never flow's or the agent's own text. */
   error?: string
   /** Flow refused the turn for a reason the app has words for (refusalWords): `error` says what to do, so it shows
    * with the failure, not only under Details. */
@@ -352,6 +352,19 @@ export function refusalWords(reason: unknown): string | null {
   return isReason(code) ? reasonLine(reason as { code: string; fields?: Record<string, unknown> }) : null
 }
 
+/**
+ * Why a turn failed, in the app's words, wherever the fold learns that it failed: flow's exit line, flow's error line,
+ * or the agent's own result. The words for flow's reason code when it sent one the app knows (refusalWords;
+ * `refused`: they say what to do, so they show under the failure), else what the app knows of how it ended (`ended`:
+ * the agent ran out of turns). Never flow's or the agent's own text (an API's error, a CLI's hint, keys, flags): that
+ * stays in the turn's log, which Details opens (bin/flow run_turn writes the agent's there).
+ */
+export function failedWords(reason: unknown, ended: 'stopped' | 'too_long' = 'stopped'): Pick<ChatTurn, 'error' | 'refused'> {
+  const why = refusalWords(reason)
+  if (why) return { error: why, refused: true }
+  return { error: ended === 'too_long' ? 'This reply ran too long and stopped before it finished.' : 'Flow stopped before it finished.' }
+}
+
 // ------------------------------------------------------------------------------------------------ the fold
 
 /**
@@ -391,6 +404,11 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
     for (const c of tools.values()) if (c.status === 'running') c.status = t.state === 'done' ? 'done' : 'error'
     finish()
   }
+  // The turn failed, said in the app's words (failedWords): the first said stays, unless a refusal the app has words
+  // for comes after a plain stop (they say what to do). A turn refused for its sign-in keeps that.
+  const failed = (t: ChatTurn, f: Pick<ChatTurn, 'error' | 'refused'>) => {
+    if (t.error === undefined || (f.refused && !t.refused && !t.signin)) Object.assign(t, f)
+  }
 
   const userTurn = (text: string, attachments: Attachment[], at: number | null) => {
     // flow records what the person said when the turn starts; the app has usually shown it already.
@@ -428,28 +446,28 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
             t.notes = t.notes.filter((x) => !(x.kind === 'status' && x.tone === 'bad'))
             end(t, at, 'stopped')
           } else if (Number(line.code ?? 0)) {
-            // Why, in the app's words (refusalWords); flow's own words stay in its log, which Details opens.
-            const why = refusalWords(line.reason)
-            const text = why ?? 'Flow stopped before it finished.'
+            // Why, in the app's words (failedWords); flow's own words stay in its log, which Details opens.
+            const f = failedWords(line.reason)
             // A turn that was running failed; after one (flow's Done step), it is a note.
             if (t === turn) {
-              if (t.error === undefined) Object.assign(t, { error: text }, why ? { refused: true } : {})
+              failed(t, f)
               if (typeof line.log === 'string' && line.log) t.log ??= line.log
               end(t, at, 'failed')
-            } else if (!t.error) t.notes.push({ id: id('n'), kind: 'status', text, tone: 'bad' })
+            } else if (!t.error) t.notes.push({ id: id('n'), kind: 'status', text: f.error!, tone: 'bad' })
           } else if (turn) end(t, at)
         } else if (line.event === 'error') {
           const t = current()
           if (t.state === 'stopped') break
-          // flow's own words name the exit code and the log's path; the person gets a sentence and Show log.
+          // flow's own words name the exit code and the log's path; the person gets the app's sentence (failedWords)
+          // and Details, which opens the log.
           const log = typeof line.log === 'string' && line.log ? line.log : /; see (\S+\.log)$/.exec(String(line.message ?? ''))?.[1]
           if (log) t.log = log
           // Not signed in there: flow's own sentence says which tool, never the CLI's "run /login".
           const signin = ['claude', 'codex', 'gemini'].includes(String(line.signin)) ? line.signin as ChatTurn['signin'] : undefined
-          if (signin) t.signin = signin
-          t.error = signin ? String(line.message ?? '') : t.log ? t.error ?? 'Flow stopped before it finished.' : String(line.message ?? 'Something went wrong')
+          if (signin) Object.assign(t, { signin, error: String(line.message ?? '') })
+          else failed(t, failedWords(line.reason))
           if (t === turn) t.state = 'failed'
-          else t.notes.push({ id: id('n'), kind: 'status', text: t.error, tone: 'bad' })
+          else t.notes.push({ id: id('n'), kind: 'status', text: t.error!, tone: 'bad' })
         } else if (line.event === 'browser_continue') {
           // The agent said it needs the browser, and Flow gave it and let it carry on: one answer, without the ask.
           const t = current()
@@ -573,9 +591,9 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
       const t = current()
       if (line.duration_ms != null) t.durationMs = (carried.get(t) ?? 0) + Number(line.duration_ms)
       if (line.subtype !== 'success' || line.is_error) {
+        // The agent's own words (an API's error, its CLI's hint) are the turn's log's; the person reads the app's.
         if (t.state !== 'stopped') {
-          t.error = line.result ? String(line.result) : line.subtype === 'error_max_turns'
-            ? 'This reply ran too long and stopped before it finished.' : 'Flow stopped before it finished.'
+          failed(t, failedWords(null, line.subtype === 'error_max_turns' ? 'too_long' : 'stopped'))
           t.state = 'failed'
         }
       }

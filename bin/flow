@@ -5917,6 +5917,12 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
                     if isinstance(ev, dict) and ev.get("type") == "result" and ev.get("is_error") \
                             and isinstance(ev.get("result"), str):
                         said[:] = [ev["result"]]
+                        if claude:
+                            # Its own words for why it stopped are the turn's log's, which the app opens under
+                            # Details; the person reads the app's words for it (app/src/shared/chat.ts failedWords).
+                            # Another tool's are there already, as it printed them.
+                            err.write("--- its result ---\n%s\n" % ev["result"])
+                            err.flush()
                     if isinstance(ev, dict) and ev.get("type") == "flow_output":
                         if ev.get("text"):
                             stream.flow("output", text=ev["text"])

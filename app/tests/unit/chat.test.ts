@@ -127,6 +127,32 @@ describe('a failed turn (fixtures/chat/failed-turn.jsonl)', () => {
     expect(t).toMatchObject({ state: 'failed', error: 'Flow stopped before it finished.', log: '/u/.config/flow/tasks/x/logs/discuss-turn-1.log' })
   })
 
+  it('says why in the app\'s words whichever line says it failed, never the agent\'s or flow\'s own (failedWords)', () => {
+    // Every line that can fail a turn, each carrying raw words: the agent's result (an API's error), flow's error line
+    // (with and without its log), flow's exit line (with a reason code, and without).
+    const api = 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
+    const start = { type: 'flow', event: 'turn_start', text: 'Why?' }
+    const result = (r: Record<string, unknown>) => ({ type: 'result', is_error: true, ...r })
+    const error = (message: string, log?: string) => ({ type: 'flow', event: 'error', message, ...(log ? { log } : {}) })
+    const exit = (r: Record<string, unknown>) => ({ type: 'flow', event: 'exit', code: 1, ...r })
+    const raw = ['API Error', 'overloaded_error', 'exited with code', 'Traceback', '.log', 'flow:', 'risk:4', '--json']
+    const words = new Set(['Flow stopped before it finished.', 'This reply ran too long and stopped before it finished.', reasonLine('failed.gone')])
+    const cases: [string, Line[], string][] = [
+      ['the agent\'s own error result, then flow\'s error line and its end', [start, result({ subtype: 'success', result: api }), error('Claude exited with code 1; see /w/logs/t.log', '/w/logs/t.log'), { type: 'flow', event: 'turn_end', code: 1 }], 'Flow stopped before it finished.'],
+      ['the agent\'s own error result alone (a stream with no flow lines after it)', [start, result({ subtype: 'error_during_execution', result: api })], 'Flow stopped before it finished.'],
+      ['the agent out of turns, its words aside', [start, result({ subtype: 'error_max_turns', result: 'Reached max turns (30)' })], 'This reply ran too long and stopped before it finished.'],
+      ['flow\'s error line without its log', [start, error('Traceback (most recent call last): flow: boom')], 'Flow stopped before it finished.'],
+      ['flow\'s exit line with no code the app knows', [start, exit({ error: 'flow: a thread turn needs a message (--message)' })], 'Flow stopped before it finished.'],
+      ['the agent\'s error, then flow\'s refusal with a code the app knows', [start, result({ result: api }), exit({ error: 'flow: no finding risk:4 (`flow status --json`)', reason: { code: 'failed.gone', fields: {} } })], reasonLine('failed.gone')]
+    ]
+    for (const [what, lines, want] of cases) {
+      const [t] = toChat(lines)
+      expect([what, t.state, t.error]).toEqual([what, 'failed', want])
+      expect(words.has(t.error!)).toBe(true)
+      for (const r of raw) expect(t.error, `${what}: ${r}`).not.toContain(r)
+    }
+  })
+
   it('a turn refused because the tool is not signed in says which tool, not the CLI\'s "run /login"', () => {
     const [t] = toChat([
       { type: 'flow', event: 'turn_start', text: 'Plan it' },

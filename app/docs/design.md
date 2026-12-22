@@ -6679,8 +6679,12 @@ know says "Flow couldn't do that. Try again.", never the code. `reasons.test.ts`
 leaks an engine name. A conversation's turn that flow refused carries its code on the stream's `exit` line
 (lib/flowapi.py `stream_of`, `reason`), and the decision and comment-draft answers carry theirs (`command_failed`): a
 failed turn says "Flow couldn't answer." with the app's words for the code under it (shared/chat.ts `refusalWords`,
-`refused`), and one with no known code says "Flow stopped before it finished." under Details. Flow's own words (keys,
-flags, `flow status --json` hints) stay in the turn's log, which Details opens.
+`refused`), and one with no known code says "Flow stopped before it finished." under Details ("This reply ran too long
+and stopped before it finished." when the agent ran out of turns). Every line that can fail a turn goes through the
+same words (shared/chat.ts `failedWords`): flow's exit line, flow's error line and the agent's own result. Flow's own
+words (keys, flags, `flow status --json` hints) and the agent's (an API's error, its CLI's hint) stay in the turn's log,
+which Details opens: bin/flow `run_turn` writes the agent's result there when it failed. `chat.test.ts` walks each of
+those lines with raw words and checks only the app's reach the turn.
 
 ### What still waits, and what is gone
 
