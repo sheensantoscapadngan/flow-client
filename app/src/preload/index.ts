@@ -1,6 +1,7 @@
 // The renderer's only door to the app: named calls over IPC. No Node, no token, no file system.
 import type { MarkSet, MeaningAnswer, MeaningAsk, ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
+import type { MachineStorage } from '../shared/storage'
 import type { TestingSettings } from '../shared/unblock'
 import type { UpdateView } from '../shared/update'
 import type { LiveProgress } from '../main/datasource'
@@ -145,6 +146,9 @@ const api = {
   /** How Flow tests on a machine: whether it sets up a blocked test by itself (null value: a Flow without it). */
   testing: (machine: string | null): Promise<Result & { value?: TestingSettings | null }> => ipcRenderer.invoke('testing', machine),
   setTesting: (machine: string | null, patch: TestingSettings): Promise<Result & { value?: TestingSettings | null }> => ipcRenderer.invoke('set-testing', machine, patch),
+  /** Docker's storage on a machine: what its clean-up last did (null value: nothing to say, or a Flow without it). */
+  storage: (machine: string | null): Promise<Result & { value?: MachineStorage | null }> => ipcRenderer.invoke('storage', machine),
+  setStorage: (machine: string | null, trim: boolean): Promise<Result & { value?: MachineStorage | null }> => ipcRenderer.invoke('set-storage', machine, trim),
   action: (name: string, action: ActionName, opts?: ActionOptions): Promise<Result> => ipcRenderer.invoke('action', name, action, opts),
   /** One click as an intent (main/intents.ts): answered done, started, saved, not needed or failed; never throws. */
   intent: (name: string, body: IntentBody): Promise<IntentAnswer> => ipcRenderer.invoke('intent', name, body),

@@ -26,6 +26,7 @@ import { MachineSetup } from '../components/MachineSetup'
 import { InlineAsk } from '../components/InlineAsk'
 import { RepairButton } from '../components/Repair'
 import { ModelsSection } from '../components/Models'
+import { StorageSection } from '../components/Storage'
 import { openSettings } from './settings-open'
 import { runStep, SetupChecklist, SetupProgress, SignIn, signInStep } from './Setup'
 import { THIS_MACHINE, thisMachine } from '../os'
@@ -159,6 +160,7 @@ export function Machine({ id, info, setup, setupDone, tasks, onChange, onSetupDo
               <Checks info={info} onChange={onChange} signIn={setup} />
               {/* A tool chosen for a role but not here yet: This Mac's setup (its checklist) asks for it. */}
               <ModelsSection machine={null} where={THIS_MACHINE} toolsOnly onSettings={openSettings} onSetUp={setup ? () => void refresh(true) : undefined} />
+              <StorageSection machine={null} capacity={localEntry?.capacity} />
               <RunningHere work={workOn(localEntry ?? THIS_MAC, tasks)} capacity={localEntry?.capacity} onOpenCard={onOpenCard} />
             </>
           )}

@@ -28,6 +28,7 @@ import { Banner, Skeleton } from '../ui/feedback'
 import { MoreMenu, useMenu } from '../ui/menu'
 import { PageHeader } from '../ui/page'
 import { ModelsSection } from './Models'
+import { StorageSection } from './Storage'
 import { openSettings } from '../views/settings-open'
 import { SignIn, signInStep } from '../views/Setup'
 import { ConnectKey } from './Connections'
@@ -403,6 +404,7 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
         </ul>
       </Section>
       {m.reachable && m.capacity && <ModelsSection machine={m.id} where={name} toolsOnly onSettings={openSettings} onSetUp={() => onSetUp(m.id)} />}
+      {m.reachable && <StorageSection machine={m.id} capacity={m.capacity} />}
       {/* One that can't be reached says nothing of what it runs: Flow can't tell. */}
       {(m.reachable || work.builds.length + work.reviews.length > 0) && <RunningHere work={work} capacity={m.reachable ? m.capacity : null} onOpenCard={onOpenCard} />}
       <UpdateConfirm host={m.id} name={name} running={run.running} onClose={clearRunning} />

@@ -4,6 +4,9 @@ so a report always comes back.
 
 The report:
   host, os, cpus, load [1, 5, 15 min], memory {total, available} (bytes), disk_free (bytes, the work folder's disk)
+  disk         {free, total, low}: the fullest disk Flow uses here, the work folder's or Docker's (null when unknown)
+  storage      what the clean-up of Docker's storage last did and what uses it (lib/flowstorage.py view); null where
+               no stack was ever set up
   cpu_percent  how busy the processors are, 0-100, measured over about a second (null when it can't be measured)
   containers   {runtime: OrbStack | Docker Desktop | Docker Engine | null, running, memory_total}
   slots        per repository with a stack profile: {repo, in_use, total, per_slot_memory_estimate, estimate_from}
@@ -171,6 +174,34 @@ def disk_free(path):
         return shutil.disk_usage(str(path)).free
     except OSError:
         return None
+
+
+def disk_low(free, total):
+    """Whether a disk is running low: under a tenth of it free, but never a warning with 50 GB free, and always one
+    under 15 GB, about what one more build and its data need."""
+    gb = 1000 ** 3
+    return free < max(15 * gb, min(total / 10.0, 50 * gb))
+
+
+def disk(paths):
+    """{free, total, low} of the disk with the smallest share free among those `paths` are on, or None."""
+    found = []
+    for path in paths:
+        path = Path(path)
+        while not path.exists() and path != path.parent:
+            path = path.parent
+        try:
+            use = shutil.disk_usage(str(path))
+        except OSError:
+            continue
+        if use.total:
+            found.append((use.free / float(use.total), {"free": use.free, "total": use.total,
+                                                        "low": disk_low(use.free, use.total)}))
+    return min(found, key=lambda x: x[0])[1] if found else None
+
+
+# Where Docker keeps its data on Linux, when that is a disk of its own; a Mac's is a file on its one disk.
+DOCKER_ROOT = "/var/lib/docker"
 
 
 def containers():
@@ -380,12 +411,15 @@ def report(ctx, with_doctor=True):
     slot_rows = slots(found)
     busy = running(ctx["work_dir"])
     box = containers()
+    import flowstorage
     room = headroom(mem, cpus, load, slot_rows, busy, box)
     repo_rows = repos(ctx["config_dir"], found, ctx["work_dir"])
     checks = doctor(ctx) if with_doctor else None
     return {
         "host": socket.gethostname(), "os": "%s %s" % (platform.system(), platform.release()),
         "cpus": cpus, "load": load, "memory": mem, "disk_free": disk_free(ctx["work_dir"]),
+        "disk": disk([ctx["work_dir"]] + ([DOCKER_ROOT] if os.path.isdir(DOCKER_ROOT) else [])),
+        "storage": flowstorage.view(ctx["stack_state"], ctx.get("config")),
         # Read last: the other probes ran while it measured.
         "cpu_percent": cpu(), "containers": box, "slots": slot_rows, "running": busy,
         "repos": repo_rows, "doctor": checks,
