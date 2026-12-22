@@ -342,11 +342,13 @@ function useFindingDecide(task: string, v: ReviewView, notes: boolean, onChanged
  * row folds where it is to its one line, saying what was decided, with Undo, and the next one still to decide opens
  * (renderer/src/decideFold.ts). Nothing for one the review does not have.
  */
-export function FindingChoices({ s, v, model, keys, toast, onChanged }: {
+export function FindingChoices({ s, v, model, keys, heading, toast, onChanged }: {
   s: TaskStatus
   v: ReviewView
   model: FindingsModel
   keys: string[]
+  /** Over them, only when the review has one of them. */
+  heading?: ReactNode
   toast: Toast
   onChanged: () => void
 }) {
@@ -362,6 +364,8 @@ export function FindingChoices({ s, v, model, keys, toast, onChanged }: {
   if (!rows.length) return null
   const ask = (key: string) => setAsking((a) => (a.has(key) ? new Set([...a].filter((k) => k !== key)) : new Set([...a, key])))
   return (
+    <>
+    {heading}
     <div ref={root} className="flex flex-col gap-2">
       {rows.map((r) => (
         <div key={r.key} className="overflow-hidden rounded-[10px] border border-border bg-surface" data-testid="pane-finding" data-key={r.key}>
@@ -372,6 +376,7 @@ export function FindingChoices({ s, v, model, keys, toast, onChanged }: {
         </div>
       ))}
     </div>
+    </>
   )
 }
 

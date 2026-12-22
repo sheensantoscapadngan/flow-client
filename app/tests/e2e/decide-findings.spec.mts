@@ -230,6 +230,37 @@ test('a serious finding a failing test shows is decided on its Doesn’t work ro
   await expect(item.getByTestId('item-waits')).toHaveCount(0)
   await expect(page.getByTestId('tab-behaviour').locator('.badge')).toHaveCount(0)
   await expect(page.getByTestId('next')).toContainText('2 serious findings need your decision.')
+  // The fix made: the failure that showed it still says what became of its finding, folded, nothing left to choose,
+  // its heading over it.
+  await fixNow().click()
+  await item.click()
+  await expect(finding.getByTestId('finding-decided')).toHaveText('Changed in the code', { timeout: 10_000 })
+  await expect(finding.locator('button[aria-expanded]').first()).toHaveAttribute('aria-expanded', 'false')
+  await expect(finding.getByTestId('finding-change')).toHaveCount(0)
+  await expect(page.getByTestId('item-pane').getByText('The finding it shows')).toBeVisible()
+  await finding.locator('button[aria-expanded]').first().click()
+  await expect(finding).toContainText('What goes wrong')
+  await expect(finding.getByTestId('decide-fix')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+})
+
+test('a Doesn’t work row whose finding the card no longer has draws no heading for it', async () => {
+  const demo = JSON.parse(readFileSync(join(root, 'fixtures', 'record', 'pages', 'average-empty-lists.json'), 'utf8'))
+  const row = 'problem:T1/c1'
+  const GONE = 'OLD-9@000000'
+  await page.getByTestId('nav-build').click()
+  await claim({ ...demo, claimed_findings: [GONE], counts: { ...demo.counts, broken: 1 },
+    observations: { ...demo.observations, 'T1/c1': { ...demo.observations['T1/c1'], result: 'broken', expected: 'the mean, 2.5' } },
+    working: demo.working.filter((r: { obs: string[] }) => !r.obs.includes('T1/c1')),
+    broken: [{ key: row, group: 'broken', title: 'The average page showed 2 for 2 and 3', seen: 'The page showed 2', expected: 'the mean, 2.5',
+      obs: ['T1/c1'], frames: [], items: ['T1', 'S1'], findings: [GONE], decisions: [], fresh: true, parts: [], against: [], cause: [], shifts: [] }] })
+  await page.getByTestId('tile').filter({ hasText: CARD }).first().click()
+  await page.getByTestId('tab-behaviour').click()
+  await page.locator(`[data-testid="page-item"][data-key="${row}"]`).click()
+  const pane = page.getByTestId('item-pane')
+  await expect(pane.getByText('What was checked')).toBeVisible()
+  await expect(pane.getByText('The finding it shows')).toHaveCount(0)
+  await expect(pane.getByTestId('pane-finding')).toHaveCount(0)
 })
 
 test('with only the one a failing test shows left, Decide opens its Doesn’t work row', async () => {

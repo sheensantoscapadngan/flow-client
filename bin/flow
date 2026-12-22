@@ -12481,19 +12481,23 @@ def carried_view(f):
 
 
 def decided_views(t, findings, points):
-    """The findings the person decided other than with a fix (Drop, Note, Later), as the status lists them apart: each
-    as an open finding is shown (open_finding_view), with `decided` {choice: drop|note|defer, reason}, from the newest
-    point on its key. So the row that showed one keeps it, folded, saying what was decided, and it can be decided again
-    (a later decision replaces it, `decide`). A fix waiting is an open finding's `pending_fix`, and a fix made is the
-    record's; a finding settled another way (a repeat's decision, an earlier one carried over) is not here."""
+    """The findings the person decided, as the status lists them apart: each as an open finding is shown
+    (open_finding_view), with `decided` from the newest point on its key: {choice: drop|note|defer, reason} for one
+    decided other than with a fix, so the row that showed it keeps it, folded, saying what was decided, and it can be
+    decided again (a later decision replaces it, `decide`); {choice: fix, made: true, reason} for a fix made, which the
+    record lists among its changes and the app shows only where nothing else would (the failing test that showed it,
+    on Behaviour). A fix waiting is an open finding's `pending_fix`; a finding settled another way (a repeat's
+    decision, an earlier one carried over) is not here."""
     newest = {p["finding"]: p for p in points if p.get("finding") and p.get("decision")}
     out = []
     for f in findings:
         p = newest.get(f["key"])
-        if not p or p["decision"] not in ("drop", "note") or settled_earlier(f):
+        made = bool(p) and p["decision"] == "change" and p.get("status") == "applied"
+        if not p or (p["decision"] not in ("drop", "note") and not made) or settled_earlier(f):
             continue
-        out.append(dict(open_finding_view(t, f, None),
-                        decided={"choice": "defer" if p.get("deferred") else p["decision"], "reason": p.get("note") or None}))
+        choice = "fix" if made else "defer" if p.get("deferred") else p["decision"]
+        out.append(dict(open_finding_view(t, f, None), decided=dict({"choice": choice, "reason": p.get("note") or None},
+                                                                     **({"made": True} if made else {}))))
     return out
 
 

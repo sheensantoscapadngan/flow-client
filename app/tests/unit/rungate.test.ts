@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildFindings, REVIEWING_LINE, runGate, UNCHECKED_LINE, unconfirmed, type GateTab } from '../../src/shared/rungate'
 import type { TaskStatus } from '../../src/shared/types'
+import { findingDecided } from '../../src/shared/decided'
 
 const working = (command: string, phase: string, step: number, state = 'running') => ({
   command, phase, step, of: 3, label: phase, steps: [], count: null, started: null, command_started: null,
@@ -109,5 +110,14 @@ describe('a build lists only the findings checked against the code', () => {
     expect(buildFindings(s)).toEqual({ open: [merge], unchecked: 1, line: UNCHECKED_LINE, early: false, carried: [], decided: [] })
     expect(buildFindings(build({ running: [], findings: { open: [merge] } })).line).toBeNull()
     expect(UNCHECKED_LINE + REVIEWING_LINE).not.toMatch(/unconfirmed|candidate|confirm-findings/i)
+  })
+
+  it('lists the decided ones apart, a fix made never: the record has it, and a failing test that showed it', () => {
+    const dropped = { ...finding('BUG-2@b', 'valid'), decided: { choice: 'drop', reason: null } }
+    const made = { ...finding('BUG-3@c', 'valid'), decided: { choice: 'fix', reason: null, made: true } }
+    const s = build({ running: [], findings: { open: [], decided: [dropped, made] } })
+    expect(buildFindings(s).decided).toEqual([dropped])
+    expect(findingDecided(made.decided as never)).toBe('Changed in the code')
+    expect(findingDecided(dropped.decided as never)).toBe('Won’t fix')
   })
 })

@@ -234,7 +234,8 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   one that counts), Undo on a review's, Change and Undo on a plan review's. Opened, a build row decided other than
   with a fix shows **Your reason**. For that, the status lists those findings apart: `findings.decided[]`, each as an
   open finding is shown with `decided: {choice: drop|note|defer, reason}` from the newest point on its key (bin/flow
-  `decided_views`); a fix waiting stays in `findings.open` with `pending_fix`, and a fix made is the record's. The
+  `decided_views`); a fix waiting stays in `findings.open` with `pending_fix`, and a fix made is listed there too,
+  `{choice: fix, made: true}`, for the failure that showed it (section 47); Decisions leaves it to the record. The
   same holds in every place a finding is decided: Decisions, a review's Findings, the plan review's rows, and the
   findings a Behaviour row's detail shows (a build's or a review's). Where the list is gone through one by one, the
   next one still to decide opens and takes the keyboard (only from inside the list, never from a field the person is
@@ -7234,7 +7235,12 @@ Never seen running is never a fault or a finding: what was only read in the code
 - **A seen failure is decided on its row.** A finding a broken row shows (`claimed_findings`, and each broken row's own
   `finding`) is decided in that row's detail with Comment on it, Drop it and Ask, by the Findings tab's own code
   (`FindingChoices`); the Findings tab (reviews) and Decisions (builds, `shared/rungate.ts` `buildFindings`) leave it
-  out, so it is listed in one place and counted once. A failure claims only the findings linked to its test (its own,
+  out, so it is listed in one place and counted once. Once its fix is made the finding stays there, folded, saying
+  **Changed in the code** with nothing left to choose (opened, the finding as it was), so the failure says what became
+  of what it showed until the tests run again: the status lists a fix made in `findings.decided` with `made: true`
+  (bin/flow `decided_views`), which Decisions leaves out (the record lists it among the changes). **The finding it
+  shows** is drawn only over a finding that shows (ProofSetup.finding takes it as `heading`): one the card no longer
+  has, a newer review having replaced it, draws neither. A failure claims only the findings linked to its test (its own,
   and those that name it) and those within 15 lines of its cause in the same file (`lib/flowpage.py` `same_place`). A
   changed hunk is no measure of closeness: a new file is one hunk from its first line to its last, and when it was one
   place, one failing test claimed every finding in the file. The same nearness places a walkthrough fault on a row and

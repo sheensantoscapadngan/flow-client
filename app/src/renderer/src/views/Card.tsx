@@ -862,7 +862,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           record, change: { s, kind: 'build' }, retest, built: canTest || built, setUp,
           // A finding a seen failure shows is decided on its Doesn't work row, as Decisions would (the same choices),
           // and each row says how many it waits on (shared/findings.ts Left).
-          finding: (keys) => <ClaimedFindings s={s} keys={keys} onDecide={decide} />,
+          finding: (keys, heading) => <ClaimedFindings s={s} keys={keys} heading={heading} onDecide={decide} />,
           left,
           // While the plan is being changed, the old build's step waits with its other stops (shared/replan.ts).
           steps: ended || replanning ? null : { steps: step.steps, groups: step.groups, at: step.at, onMarked: refresh,
@@ -890,7 +890,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           onBehaviour={(id) => openView('behaviour', id)}
           onShow={retest ? showIt : null} proving={proving.ids}
           // A ledger of only screened entries is no finding to show (shared/ledger.ts).
-          deciding={s.findings?.open?.length || s.findings?.decided?.length || s.findings?.error || s.findings?.carried?.length || ledgerSummary(s.run?.loop?.ledger ?? []).rows.length
+          deciding={s.findings?.open?.length || s.findings?.decided?.some((f) => !f.decided?.made) || s.findings?.error || s.findings?.carried?.length || ledgerSummary(s.run?.loop?.ledger ?? []).rows.length
             ? <RunGate s={s} kind="build" tab="findings"><Findings s={s} onDecide={decide}
               // Make the fixes now, while others still need a decision and nothing else holds the card; on the list
               // only when the notice above offers no way to make them, so it shows once (shared/deciding.ts).

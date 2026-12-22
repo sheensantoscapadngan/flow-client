@@ -5,6 +5,7 @@
 // doesn't ("Nothing says yet what you would see if this is followed.").
 import { displayText } from './display'
 import type { FollowedView, RecDecision } from './record'
+import type { Finding } from './types'
 
 export interface Outcome {
   label: string
@@ -63,8 +64,10 @@ export function outcomeOf(d: Pick<RecDecision, 'source' | 'chosen' | 'title' | '
   return out
 }
 
-/** What a build card's finding decided other than with a fix says on its folded row: what the record's chip says. */
-export const findingDecided = (choice: 'drop' | 'note' | 'defer'): string => (choice === 'defer' ? LATER : OUTCOMES.discuss[choice]).label
+/** What a build card's finding decided says on its folded row: what the record's chip says (a fix made, "Changed in
+ * the code"; a fix waiting says Fix pending on the row itself). */
+export const findingDecided = (d: NonNullable<Finding['decided']>): string =>
+  (d.choice === 'defer' ? LATER : OUTCOMES.discuss[d.choice === 'fix' ? 'change' : d.choice]).label
 
 /** The row's title without the words `flow decide` put before it, which its chip says ("not worth acting on: …"). */
 export function outcomeTitle(d: Pick<RecDecision, 'title'>): string {

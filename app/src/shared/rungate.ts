@@ -67,7 +67,7 @@ export interface BuildFindings {
   /** Found again under a new key and settled by an earlier decision, the code there unchanged: listed apart. */
   carried: NonNullable<NonNullable<TaskStatus['findings']>['carried']>
   /** Decided by the person other than with a fix (Drop, Note, Later), not on the Behaviour page: listed, folded,
-   * saying what was decided. */
+   * saying what was decided. A fix made is the record's, so not here. */
   decided: Finding[]
 }
 
@@ -88,7 +88,7 @@ export function buildFindings(s: Pick<TaskStatus, 'running' | 'working' | 'findi
   const early = Boolean(s.findings?.early) && running
   const reviewing = running && (unchecked > 0 || reviewsRunning(s, workingOf(s, 'run')))
   const line = early && open.length ? EARLY_LINE : reviewing ? REVIEWING_LINE : unchecked ? UNCHECKED_LINE : null
-  return { open, unchecked, line, early, carried: s.findings?.carried ?? [], decided: (s.findings?.decided ?? []).filter((f) => !claimed.has(f.key)) }
+  return { open, unchecked, line, early, carried: s.findings?.carried ?? [], decided: (s.findings?.decided ?? []).filter((f) => !claimed.has(f.key) && !f.decided?.made) }
 }
 
 /** Whether `tab` waits for the run, and how. */

@@ -21,8 +21,8 @@ export function decideOutcome(value: unknown): DecideOutcome {
 export const startFixesAfter = (o: DecideOutcome, choice: DecisionChoice): boolean =>
   o.fixesDue || (o.older && choice === 'fix')
 
-/** What was decided on a build card's finding, as its row says it: a fix waiting to be made, or what was chosen
- * otherwise (`decided`); null while it is still to decide. */
+/** What was decided on a build card's finding, as its row says it: a fix waiting to be made or made, or what was
+ * chosen otherwise (`decided`); null while it is still to decide. */
 export const findingChoice = (f: Pick<Finding, 'pending_fix' | 'decided'>): 'fix' | 'drop' | 'note' | 'defer' | null =>
   f.pending_fix ? 'fix' : f.decided?.choice ?? null
 

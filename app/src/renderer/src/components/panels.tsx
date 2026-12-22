@@ -475,6 +475,8 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
   // overlay, intent.ts).
   const chosen = findingChoice(f)
   const decided = chosen !== null
+  // A fix made: settled, nothing left to choose; opened, the finding as it was.
+  const made = Boolean(f.decided?.made)
   // Change on the decided line: its choices again, until one is made or Cancel.
   const [changing, setChanging] = useState(false)
   useEffect(() => setChanging(false), [chosen])
@@ -522,10 +524,10 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
           {!open && replies ? <span className="flex-none rounded-full bg-surface-2 px-2 text-[11px] font-medium leading-5 text-muted" data-testid="ask-replies">{repliesLine(replies)}</span> : null}
         </button>
         {f.pending_fix ? <Badge tone="running" className="flex-none" data-testid="finding-fix-pending">Fix pending</Badge>
-          : f.decided ? <Badge tone="neutral" className="flex-none" data-testid="finding-decided">{findingDecided(f.decided.choice)}</Badge>
+          : f.decided ? <Badge tone={made ? 'ready' : 'neutral'} className="flex-none" data-testid="finding-decided">{findingDecided(f.decided)}</Badge>
           : early ? <span title={EARLY_TITLE}><Badge tone="neutral" className="flex-none" data-testid="finding-early">{EARLY_MARK}</Badge></span>
           : blocking ? <Badge tone="needs" className="flex-none">Needs you</Badge> : null}
-        {decided && !changing && (
+        {decided && !made && !changing && (
           <Button variant="ghost" size="sm" className="flex-none text-muted" onClick={() => (open || onToggle(), setChanging(true))}
             title="Decide it again: the newest decision is the one that counts" data-testid="finding-change">Change</Button>
         )}
@@ -573,7 +575,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
           )}
           {/* How the fix will be made, before the fixes start: the person's line, or what the finding's thread settled
               (the newer). While a fix waits, it can be changed here: it becomes the fix's Say how line. */}
-          {how && (f.pending_fix || how.from === 'thread') && (
+          {how && !made && (f.pending_fix || how.from === 'thread') && (
             <FixHow how={how} draftId={`${task}\0how\0${f.key}`} onSave={f.pending_fix ? (text) => onDecide(f.key, 'fix', text) : null} />
           )}
           <Account f={f} />
@@ -594,7 +596,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
           </div>
           {reason && (
             <div data-testid="finding-decided-why">
-              <div className="mb-0.5 text-[12px] font-medium text-muted">Your reason</div>
+              <div className="mb-0.5 text-[12px] font-medium text-muted">{made ? 'How you wanted it fixed' : 'Your reason'}</div>
               <p className="m-0 text-[13px] [overflow-wrap:anywhere]">{displayText(reason)}</p>
             </div>
           )}
@@ -616,11 +618,14 @@ const foldRows = (fs: Finding[]) => fs.map((f) => ({ key: f.key, decided: findin
  * The findings the Behaviour page decides on its Doesn't work row (a seen failure shows them, `claimed_findings`), on a
  * build: each as Decisions would list it, with the same choices and decision code, in the row's pane (the build's half
  * of ProofSetup.finding; a review's is record/Findings.tsx FindingChoices). Each one still to decide is open; decided,
- * it folds where it is to its one line, saying what was decided, and the next one still to decide opens.
+ * it folds where it is to its one line, saying what was decided, and the next one still to decide opens. A fix made
+ * stays too, folded, saying so ("Changed in the code"): the failure that showed it says what became of it until the
+ * tests run again. `heading` over them, and nothing at all once the card has none of them.
  */
-export function ClaimedFindings({ s, keys, onDecide }: {
+export function ClaimedFindings({ s, keys, heading, onDecide }: {
   s: TaskStatus
   keys: string[]
+  heading?: ReactNode
   onDecide: (key: string, c: DecisionChoice, r: string) => Promise<boolean>
 }) {
   const all = [...(s.findings?.open ?? []), ...(s.findings?.decided ?? [])]
@@ -629,6 +634,8 @@ export function ClaimedFindings({ s, keys, onDecide }: {
   const fold = useDecideFold(s.task!.name, foldRows(rows), { next: true, root, initial: () => rows.filter((f) => !findingChoice(f)).map((f) => f.key) })
   if (!rows.length) return null
   return (
+    <>
+    {heading}
     <div ref={root} className="flex flex-col gap-2">
       {rows.map((f) => (
         <div key={f.key} data-testid="pane-finding" data-key={f.key}>
@@ -639,6 +646,7 @@ export function ClaimedFindings({ s, keys, onDecide }: {
         </div>
       ))}
     </div>
+    </>
   )
 }
 

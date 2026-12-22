@@ -53,11 +53,12 @@ export function decideStatus(c: DecideCard, s: TaskStatus, extra: boolean): Task
   const pending = (k: string) => last.get(k)?.choice === 'fix' && !made.has(k)
   const settled = (k: string) => last.has(k) && !pending(k)
   const all = [...s.findings.open, ...(extra ? MORE_FINDINGS : [])]
-  // Decided other than with a fix: listed apart, with what was chosen (bin/flow decided_views).
+  // Decided other than with a fix, or a fix made: listed apart, with what was chosen (bin/flow decided_views).
   const decided = all.flatMap((f) => {
     const d = last.get(f.key)
-    return d && (d.choice === 'drop' || d.choice === 'note' || d.choice === 'defer')
-      ? [{ ...f, pending_fix: false, decided: { choice: d.choice, reason: d.reason.trim() || null } }] : []
+    const isMade = d?.choice === 'fix' && made.has(f.key)
+    return d && (d.choice === 'drop' || d.choice === 'note' || d.choice === 'defer' || isMade)
+      ? [{ ...f, pending_fix: false, decided: { choice: d.choice as 'drop' | 'note' | 'defer' | 'fix', reason: d.reason.trim() || null, ...(isMade ? { made: true } : {}) } }] : []
   })
   const open = all.filter((f) => !settled(f.key)).map((f) => {
     const note = pending(f.key) ? last.get(f.key)!.reason.trim() : ''

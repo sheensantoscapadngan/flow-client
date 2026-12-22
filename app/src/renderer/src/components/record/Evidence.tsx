@@ -26,8 +26,9 @@ export interface ProofSetup {
   /** The findings' choices, as the card decides them elsewhere: what a broken row of the Behaviour page offers for the
    * findings its seen failure shows (behaviour/page/ItemPane.tsx), as one list, so deciding one folds it and opens the
    * next (renderer/src/decideFold.ts). A review's Comment on it, Drop it and Ask (Findings.tsx FindingChoices); a
-   * build's own, as its Decisions tab has them (panels.tsx ClaimedFindings). */
-  finding?: ((keys: string[]) => ReactNode) | null
+   * build's own, as its Decisions tab has them (panels.tsx ClaimedFindings). `heading` goes over them, only when
+   * there is one to show. */
+  finding?: ((keys: string[], heading: ReactNode) => ReactNode) | null
   /** What is still to decide (shared/findings.ts Left): each broken row says how many it waits on. */
   left?: Left | null
 }

@@ -176,12 +176,8 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
           <Replay key={id} task={task} scenario={id} className="self-auto" label="Replay it" named={scenarios.length > 1} testAgainBeside={Boolean(retest)} />
         ))}
       </div>
-      {row.findings.length > 0 && proof?.setup.finding && !ended && (
-        <>
-          <Label>The finding it shows</Label>
-          {proof.setup.finding(row.findings)}
-        </>
-      )}
+      {/* Its heading only over what shows under it: a finding the card no longer has shows nothing. */}
+      {row.findings.length > 0 && proof?.setup.finding && !ended && proof.setup.finding(row.findings, <Label>The finding it shows</Label>)}
       <Frames task={task} frames={media.frames} />
       <Label>What was checked</Label>
       <ObservationList task={task} obs={obs} pictures={false} />
