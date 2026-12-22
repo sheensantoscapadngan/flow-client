@@ -1,7 +1,8 @@
 // The app shell: a quiet sidebar (Build, Review, Chat; Machines and Settings at the foot) and the page. Navigation is plain state; there are no routes.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { TabId } from '../../shared/logic'
-import { columnOf } from '../../shared/stages'
+import { columnOf, withAsked } from '../../shared/stages'
+import { useAskedCards } from './intent'
 import { isDone } from '../../shared/done'
 import type { CardRequest, DoctorItem, MachineInfo, StreamLine, TaskSummary } from '../../shared/types'
 import type { RepoChat } from '../../shared/chats'
@@ -93,8 +94,12 @@ export function App() {
   const boardNow = useRef<() => void>(() => {})
   const boardFed = useBoardPush(() => boardNow.current())
   const boardPushed = boardFed && machines !== undefined && !machines.some((m) => !m.this)
-  const [tasks, refreshTasks, tasksError, tasksNow] = usePoll(() => flow().tasks(), boardPushed ? SAFETY_POLL_MS : 2000, [machine?.source])
+  const [listed, refreshTasks, tasksError, tasksNow] = usePoll(() => flow().tasks(), boardPushed ? SAFETY_POLL_MS : 2000, [machine?.source])
   boardNow.current = tasksNow
+  // Each card as Flow last said, with the work its own clicks asked for since (design.md "Clicks answer at once"): the
+  // tiles and the sidebar's counts move with the click, in the same frame as the card's page.
+  const asking = useAskedCards()
+  const tasks = useMemo(() => listed?.map((t) => withAsked(t, asking.get(t.name))), [listed, asking])
   // Chat (design.md section 37): the chats about a repository, asked often while the page is open and now and then
   // otherwise (the sidebar, ⌘K). Null from a Flow without Chat: it is not offered.
   const onChats = nav.view === 'chats'

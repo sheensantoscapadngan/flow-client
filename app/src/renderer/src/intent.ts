@@ -23,7 +23,7 @@ import { useCallback, useSyncExternalStore } from 'react'
 import type { AddressView } from '../../shared/address'
 import { withRecordedChange } from '../../shared/change'
 import type { MarkSet } from '../../shared/readmarks'
-import { actionOfKind, caughtUp, doingWords, ownerSays, sameRequest, savedLine, startsWork, withPending, withSaved, withStopping, withoutRequest, type IntentAnswer, type IntentKind, type IntentPhase, type Waits } from '../../shared/intent'
+import { actionOfKind, asked, caughtUp, doingWords, ownerSays, sameRequest, savedLine, startsWork, withPending, withSaved, withStopping, withoutRequest, type Asked, type IntentAnswer, type IntentKind, type IntentPhase, type Waits } from '../../shared/intent'
 import { reasonLine, type Reason } from '../../shared/reasons'
 import type { Overlay } from '../../shared/resource'
 import { arrived, runs } from '../../shared/running'
@@ -109,12 +109,19 @@ const recs = new Map<string, Rec[]>()
 const listeners = new Map<string, Set<() => void>>()
 const snapshots = new Map<string, IntentView[]>()
 const watching = new Map<string, () => void>()
+/** The board and the sidebar: told of a change on any card (useAskedCards). */
+const everywhere = new Set<() => void>()
+let askedSnapshot: ReadonlyMap<string, Asked[]> | null = null
+let askedShown: ReadonlyMap<string, Asked[]> = new Map()
+let askedKey = '[]'
 
 const EMPTY: IntentView[] = []
 
 function changed(card: string) {
   snapshots.delete(card)
+  askedSnapshot = null
   listeners.get(card)?.forEach((l) => l())
+  everywhere.forEach((l) => l())
 }
 
 function viewOf(r: Rec): IntentView {
@@ -200,11 +207,16 @@ export const whereOf = (s: TaskStatus | undefined): string => (s ? [s.phase, ...
  * to include it, and gives it back if the request fails. One list, so a click is settled the same way on all of them. */
 const STORES = [taskStatus, address, readMarks] as const
 
+/** The request itself on a card's status: its pending entry, or its saved line. */
+function own<S extends Pick<TaskStatus, 'entries' | 'intents'>>(r: Rec, s: S): S {
+  return r.phase === 'saved' ? withSaved(s, r.kind, r.id, r.waits, r.args) : withPending(s, r.kind, r.id)
+}
+
 /** The click's result on the card's status: its pending entry or saved line, and the row's own result. */
 function onStatus(r: Rec): Overlay<TaskStatus> {
   const { kind, id, args } = r
   return (s) => {
-    let v = r.phase === 'saved' ? withSaved(s, kind, id, r.waits, args) : withPending(s, kind, id)
+    let v = own(r, s)
     // A decision recorded on a built change is on the record at once, saying Flow is making the code follow it,
     // whichever button or chat recorded it (shared/change.ts).
     if (kind === 'record.decision') v = withRecordedChange(v, args, id, new Date(r.at).toISOString())
@@ -226,6 +238,37 @@ function unlay(r: Rec) {
 
 /** Whether any store still shows the click's own result. */
 const laid = (r: Rec): boolean => STORES.some((store) => store.overlays(r.card).includes(r.id))
+
+// ------------------------------------------------------------------------------------------------ the boards
+
+/** A card's own requests for work that Flow does not show yet (clicked, starting, or saved behind other work), read as
+ * its page reads them (shared/intent.ts asked, over the same pending entry and saved line): what its board tile and the
+ * sidebar's counts take in at the click (shared/stages.ts withAsked). Once its work shows, the card's status says so. */
+function askedOn(card: string): Asked[] {
+  const going = (recs.get(card) ?? []).filter((r) => r.phase === 'pending' || r.phase === 'started' || r.phase === 'saved')
+  return going.length ? asked(going.reduce((s, r) => own(r, s), { entries: [], intents: [] } as Pick<TaskStatus, 'entries' | 'intents'>)) : []
+}
+
+/** Every card's own requests on their way (askedOn), by card: only the cards that have some. The same value while
+ * they stay the same, so a click that asks for no work redraws nothing beyond its card. */
+export function askedCards(): ReadonlyMap<string, Asked[]> {
+  if (!askedSnapshot) {
+    const by = new Map<string, Asked[]>()
+    for (const card of recs.keys()) {
+      const going = askedOn(card)
+      if (going.length) by.set(card, going)
+    }
+    const key = JSON.stringify([...by])
+    if (key !== askedKey) [askedShown, askedKey] = [by, key]
+    askedSnapshot = askedShown
+  }
+  return askedSnapshot
+}
+
+/** askedCards, kept current: the board and the sidebar show a click on any card in the same frame as its page. */
+export function useAskedCards(): ReadonlyMap<string, Asked[]> {
+  return useSyncExternalStore(useCallback((l: () => void) => (everywhere.add(l), () => void everywhere.delete(l)), []), askedCards)
+}
 
 // ------------------------------------------------------------------------------------------------ reconciling
 
@@ -541,6 +584,7 @@ export function clearIntents() {
   watching.forEach((off) => off())
   watching.clear()
   snapshots.clear()
+  askedSnapshot = null
 }
 
 /** Every request still showing something on a card, for a test's eyes and the e2e guard. */

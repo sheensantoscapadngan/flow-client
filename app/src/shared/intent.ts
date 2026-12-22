@@ -174,7 +174,7 @@ export function savedLine(kind: IntentKind | string, waits: Waits | null | undef
 }
 
 /** The card's status with a click's pending entry: the work it starts shows as running on the card at once. */
-export function withPending(s: TaskStatus, kind: IntentKind, id: string): TaskStatus {
+export function withPending<S extends Pick<TaskStatus, 'entries'>>(s: S, kind: IntentKind, id: string): S {
   const code = startsWork(kind)
   if (!code) return s
   if ((s.entries ?? []).some((e) => e.intent === id)) return s
@@ -183,7 +183,8 @@ export function withPending(s: TaskStatus, kind: IntentKind, id: string): TaskSt
 }
 
 /** The card's status with a saved request shown waiting, as the owner will list it. */
-export function withSaved(s: TaskStatus, kind: IntentKind, id: string, waits: Waits | null | undefined, args: Record<string, unknown>): TaskStatus {
+export function withSaved<S extends Pick<TaskStatus, 'entries' | 'intents'>>(s: S, kind: IntentKind, id: string, waits: Waits | null | undefined,
+  args: Record<string, unknown>): S {
   const others = (s.intents ?? []).filter((i) => i.id !== id)
   return { ...s, entries: (s.entries ?? []).filter((e) => e.intent !== id),
     intents: [...others, { id, kind, args, by: 'you', state: 'saved', waits: waits ?? null, pending: true }] }

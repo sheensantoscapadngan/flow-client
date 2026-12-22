@@ -3,7 +3,7 @@
 // sentence, what else needs the person, and at most two buttons. The engine says the panel's state
 // (`next.state`, `next.stopped`); an older engine (another machine's) is read from its phase. No I/O: unit tested.
 import type { NeedsYou, Phase, Reached, TaskStatus, TaskSummary } from './types'
-import { asked } from './intent'
+import { asked, type Asked } from './intent'
 import { runs } from './running'
 import { unreadNote } from './readmarks'
 import { besideDocRun, onlyDocRuns } from './autodoc'
@@ -122,9 +122,21 @@ export function reviewStage(stage: ReviewPhase | string, running = false): Revie
 }
 
 /** A board tile's column: its stage, by kind. A review's round is Reviewing while Flow works on it, from the moment
- * the work is asked for (the engine's `next` says it is under way while its command starts). */
+ * the work is asked for (underWay). */
 export function columnOf(t: Pick<TaskSummary, 'kind' | 'phase' | 'next' | 'running' | 'reached'>): Stage {
-  return (t.kind ?? 'build') === 'review' ? reviewStage(t.phase, t.running || t.next?.state === 'running') : shownStage(t)
+  return (t.kind ?? 'build') === 'review' ? reviewStage(t.phase, underWay(t)) : shownStage(t)
+}
+
+/** Whether work is under way on a board card, from the moment it is asked for: a command holds the card, or a request
+ * for its work is starting (the engine's `next` says so once the owner holds it, and the card's own click before
+ * that: withAsked). Its tile then says Running, never Needs you. */
+export const underWay = (t: Pick<TaskSummary, 'running' | 'next'>): boolean => t.running || t.next?.state === 'running'
+
+/** A board tile with the work its card's own clicks asked for and Flow does not show yet (shared/intent.ts asked, read
+ * from the requests as the card's page reads them): under way, as the engine's `next` says once it holds the request.
+ * So the tile, a review's round and the sidebar's counts move with the click, as the card's page does. */
+export function withAsked(t: TaskSummary, going: readonly Asked[] | undefined): TaskSummary {
+  return going?.length ? { ...t, next: { action: '', why: '', ...t.next, state: 'running' } } : t
 }
 
 export interface StepView {

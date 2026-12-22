@@ -26790,11 +26790,12 @@ def keep_reached(t):
 
 
 def task_phase(t, plan, stops, locks):
-    """The card's column: planning, approved, building, needs_you, ready_to_test, discussing, finishing, finished."""
+    """The card's column: planning, approved, building, needs_you, ready_to_test, discussing, finishing, finished. A
+    request saved behind other work leaves the card where it is until it starts (starting)."""
     stops = holding(stops)
     if (t.state["stages"].get("pr") or {}).get("status") == "done":
         return "finished"
-    commands = {l["command"] for l in locks}
+    commands = {l["command"] for l in starting(locks)}
     if not plan or not plan.get("valid") or not plan["approved"]:
         return "planning"
     if commands & {"finish", "pr"}:
@@ -28772,9 +28773,15 @@ def pr_view(t):
     return out
 
 
+def starting(under_way):
+    """The work under way that is not waiting its turn: what holds the card, and each request starting (task_asked).
+    One saved behind other work is asked for, but the card is where it was until it starts."""
+    return [w for w in under_way if not w.get("saved")]
+
+
 def review_phase(t, stops, locks, triage, comments, followup):
     stops = holding(stops)
-    commands = {l["command"] for l in locks}
+    commands = {l["command"] for l in starting(locks)}
     if "followup" in commands:
         return "round"
     # A test run once Flow's reviews are in (Show it working, Prove it) is the person's own ask on the Evidence list:

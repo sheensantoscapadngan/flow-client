@@ -74,9 +74,12 @@ A read-only snapshot computed by flow (never starts an agent), one JSON object:
     `stopped`. A request the card's owner holds for the card's work (section 43) is work under way from the moment it
     is asked for, on every kind of card: starting, before its command holds the card, or saved behind other work
     (`task_asked`, from the card's registry, where the owner keeps its place). The status judges by it everywhere it
-    judges by what runs (the phase, a review that did not finish, what the card owes); `running` still lists only
-    what holds the card. The app reads the click's own request the same way before Flow answers (shared/intent.ts
-    `asked`), so a card never says it needs the person while what they asked for starts.
+    judges by what runs (a review that did not finish, what the card owes), and its phase by the work not waiting its
+    turn: a request saved behind other work leaves the card where it was until it starts (`starting`). `running`
+    still lists only what holds the card. The app reads the click's own request the same way before Flow answers
+    (shared/intent.ts `asked`), so a card never says it needs the person while what they asked for starts, on its page,
+    its board tile and the sidebar's counts alike (renderer/src/intent.ts `askedCards`, shared/stages.ts `withAsked`:
+    the tile says Running, never Needs you, and a review's round leaves Your turn, in the frame of the click).
   - `stopped`: `{command, why, error, action}` when the last command stopped before it finished, else null. `why` is
     `interrupted` (its process ended part-way: its progress says so, or a stage is left `stopped`) or `failed` (it
     ended on an error). `action` starts it again. Never a stop the person chose: that is no stop of the card's.

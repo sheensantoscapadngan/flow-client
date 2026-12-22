@@ -4371,7 +4371,8 @@ def comments_draft_start_test():
 
 def owner_asked_test():
     print("== status: a request the card's owner holds, starting or saved behind other work, is work under way from "
-          "the moment it is asked for, on a change and on a review alike, and only while the owner holds it")
+          "the moment it is asked for, on a change and on a review alike, and only while the owner holds it; one saved "
+          "leaves the card where it was until it starts")
     import pathlib
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
     import flowintent
@@ -4440,6 +4441,12 @@ def owner_asked_test():
     c.release()
     d = json.loads(r.flow("status", "--json"))
     check(d["next"]["state"] == "needs_you" and d["phase"] == before, "once the owner lets go of it, the review is as it was")
+    c = ask(d, "start.run-code", saved=True)
+    d = json.loads(r.flow("status", "--json"))
+    check(d["next"]["state"] == "running" and d["phase"] == before,
+          "Run their code saved behind other work is under way, the review where it was until it starts (got %s, %s)"
+          % (d["next"]["state"], d["phase"]))
+    c.release()
 
 
 def comments_while_testing_test():
