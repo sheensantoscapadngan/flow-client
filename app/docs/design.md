@@ -7286,6 +7286,22 @@ Never seen running is never a fault or a finding: what was only read in the code
   `app/tests/unit/session.test.ts`, `app/tests/unit/evidence-at-rest.test.ts`, `tests/cast_test.py`, the rec suite of
   `tests/run.py`, `app/tests/e2e/evidence-page.spec.mts` (screenshots `docs/ux/evidence-terminal-rest-*.png`,
   `docs/ux/evidence-terminal-played-*.png`).
+- **A behaviour proven by commands and calls is a checklist.** Its detail is as long as its tests at one line each,
+  never as what they printed (`Checklist.tsx`, `shared/checklist.ts`). A line is a test: how it ended (works as a quiet
+  dot, anything else in words), what it saw, and the command or call it made, less the words every line's begins
+  with, so the option that differs shows (`… --status paid`; the whole on hover). One click opens the line in place and
+  plays its terminal, or opens its call; opening another closes it, so one terminal is open at a time. A behaviour's
+  only test is open from the start, at rest. The first four lines show and the rest are behind "Show N more", in place:
+  four read at a glance as a set and leave room on one screen for what the change says below. A test that needs the
+  person (it failed, waits on them, could not run or was not run) comes first, in the order run, and is never behind
+  "Show N more", however many there are. Every line is a button: Tab reaches each, Enter or Space opens it, and the
+  arrow keys stay the detail's. A behaviour with a screen, a picture or a video keeps its frames over its checks. Three
+  layouts were compared on the demo's behaviour of seven commands: lines that open in place; one terminal over the
+  list playing the line chosen, which put output before the reader knew what was checked, sat far from a line chosen
+  low in the list and took the arrow keys from the page; and one session of every command with the list as chapters,
+  which mixed every output in one window and lost each test's own result, exit code and Before. Tests:
+  `app/tests/unit/checklist.test.ts`, `app/tests/e2e/evidence-page.spec.mts` (screenshot
+  `docs/ux/evidence-checklist-*.png`).
 - **Before and After, of any kind** (0.5.3). A check that repeats one the Before pass saw on the old app (`flow
   before`) shows the two, each labelled: a screenshot beside a screenshot (`Frame.tsx` `PairView`), and a request or
   a command as one view with Before and After as a toggle over it, never interleaved. A Before seen on a base the
@@ -7298,7 +7314,8 @@ Demo: every demo card with a test pass shows the page the real engine builds fro
 the review "Search your orders", the engine's own page fixture (`tests/fixtures/page/shop-orders/`, its page
 `fixtures/record/shop-orders-page.json` from `python3 tests/page_test.py --write-app-fixture`). `FLOW_APP_DEMO_CLI=1` adds
 "Export orders as JSON from the command line", whose tests are real terminal recordings with a before on the base
-branch, made by `flow rec` (`scripts/make-demo-casts.py`). Tests:
+branch, made by `flow rec` (`scripts/make-demo-casts.py`); eight of them try the export's options with JSON for one
+behaviour, and one of those fails, so its page has a behaviour proven by many commands and a command that fails. Tests:
 `tests/unit/page.test.ts`, `tests/unit/worddiff.test.ts`, `tests/e2e/evidence-page.spec.mts` (an item's detail in the
 page's place, in the card's column and never over the browser pane, under 100 ms from the click; the arrow keys and
 Esc, back at the same scroll with the item marked; the finding decided in the detail and absent from Findings; before

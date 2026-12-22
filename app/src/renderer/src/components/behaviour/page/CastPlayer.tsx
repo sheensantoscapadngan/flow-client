@@ -213,18 +213,19 @@ function Bar({ children }: { children?: ReactNode }) {
 /**
  * The commands one test ran, as one terminal (shared/session.ts TerminalRun). `cell`: the window at rest filling its
  * box, nothing to press (a tile is a button of its own). `full`: Play, Pause and Replay, Before and After, and the quiet
- * line of facts under it; Space or Enter on the focused terminal plays and pauses.
+ * line of facts under it; Space or Enter on the focused terminal plays and pauses. `autoPlay`: playing from the start,
+ * for a session opened to be watched (a checklist's line, Checklist.tsx).
  */
-export function TerminalRunView(props: { task: string; run: TerminalRun; size: 'cell' | 'full'; className?: string }) {
+export function TerminalRunView(props: { task: string; run: TerminalRun; size: 'cell' | 'full'; className?: string; autoPlay?: boolean }) {
   // The same session however often the page around it is drawn again (a poll gives new objects for the same frames),
   // so playing goes on; another session (a retest wrote other commands) starts at rest.
   const run = useMemo(() => props.run, [props.run.key]) // eslint-disable-line react-hooks/exhaustive-deps
   return <RunView key={run.key} {...props} run={run} />
 }
 
-function RunView({ task, run, size, className }: { task: string; run: TerminalRun; size: 'cell' | 'full'; className?: string }) {
+function RunView({ task, run, size, className, autoPlay = false }: { task: string; run: TerminalRun; size: 'cell' | 'full'; className?: string; autoPlay?: boolean }) {
   const [side, setSide] = useState<'after' | 'before'>('after')
-  const [p, setP] = useState<{ mode: Mode; n: number; whole: boolean }>({ mode: 'rest', n: 0, whole: false })
+  const [p, setP] = useState<{ mode: Mode; n: number; whole: boolean }>(() => (autoPlay && size === 'full' ? { mode: 'playing', n: 1, whole: reducedMotion() } : { mode: 'rest', n: 0, whole: false }))
   const cmds = useMemo(() => (side === 'before' && run.before ? run.before : run.after), [run, side])
   const casts = useCasts(task, cmds, p.mode !== 'rest')
   const parts = useMemo(() => (casts ? cmds.map((c, i) => playedOf(c, casts[i])) : null), [cmds, casts])

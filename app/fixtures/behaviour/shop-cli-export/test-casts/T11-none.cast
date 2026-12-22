@@ -1,0 +1,5 @@
+{"version": 2, "width": 100, "height": 30, "duration": 0.841, "command": "./bin/shop orders export --format json --status shipped", "idle_time_limit": 2.0, "env": {"TERM": "xterm-256color"}, "flow": {"exit": 0, "duration": 0.841, "cut": null, "base": null}}
+[0.065, "o", "\r\u001b[2mReading orders 1/3\u001b[0m"]
+[0.318, "o", "\r\u001b[2mReading orders 2/3\u001b[0m"]
+[0.578, "o", "\r\u001b[2mReading orders 3/3\u001b[0m"]
+[0.836, "o", "\r\u001b[K[]\r\n\u001b[32mExported 0 orders as JSON\u001b[0m\r\n"]

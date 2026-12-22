@@ -157,12 +157,13 @@ function Opened({ x, other, side }: { x: Exchange; other: Exchange | null; side:
 /**
  * An API call (frame kind `exchange`): its one line, which opens it. `cell`: a tile's picture of it, its line and the
  * first lines of its answer, nothing to press (a tile is a button of its own). `before`: the same call before the
- * change, shown by the toggle on its line.
+ * change, shown by the toggle on its line. `startOpen`: opened from the start, for a call opened to be read (the one
+ * call of a checklist's line, Checklist.tsx).
  */
-export function ExchangeView({ x, before = null, beforeLabel = 'Before', size = 'full', className }: {
-  x: Exchange; before?: Exchange | null; beforeLabel?: string; size?: 'cell' | 'full'; className?: string
+export function ExchangeView({ x, before = null, beforeLabel = 'Before', size = 'full', className, startOpen = false }: {
+  x: Exchange; before?: Exchange | null; beforeLabel?: string; size?: 'cell' | 'full'; className?: string; startOpen?: boolean
 }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(startOpen)
   const [side, setSide] = useState<'before' | 'after'>('after')
   const shown = side === 'before' && before ? before : x
   if (size === 'cell') {

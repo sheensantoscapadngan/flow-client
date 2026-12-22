@@ -35,6 +35,8 @@ import { scroller } from '../../record/store'
 import { FrameView } from './Frame'
 import { TerminalRunView } from './CastPlayer'
 import { frameGroups } from '../../../../../shared/session'
+import { isChecklist } from '../../../../../shared/checklist'
+import { Checklist } from './Checklist'
 import { useCodePlaces, type CodePlace } from '../../CodePlaces'
 
 const TONE: Record<PageObservation['result'], Tone> = { works: 'ready', broken: 'failed', waits: 'needs', skipped: 'neutral', couldnt: 'neutral' }
@@ -184,9 +186,20 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
           <div className="flex flex-col gap-2">{row.findings.map((k) => <div key={k}>{proof.setup.finding!(k)}</div>)}</div>
         </>
       )}
-      <Frames task={task} frames={media.frames} />
-      <Label>What was checked</Label>
-      <ObservationList task={task} obs={obs} pictures={false} />
+      {/* Commands and calls only: each test one line, opening to its terminal or its call (Checklist.tsx); anything
+          looked at (a screen, a video) keeps its frames above the checks. */}
+      {isChecklist(media.frames, media.videos.length) ? (
+        <>
+          <Label>What was checked</Label>
+          <Checklist task={task} obs={obs} frames={media.frames} names={nameOf} />
+        </>
+      ) : (
+        <>
+          <Frames task={task} frames={media.frames} />
+          <Label>What was checked</Label>
+          <ObservationList task={task} obs={obs} pictures={false} />
+        </>
+      )}
       <Detail ids={row.items} page={page} />
       {choices.length > 0 && record && (
         <>

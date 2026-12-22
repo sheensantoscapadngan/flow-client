@@ -596,10 +596,18 @@ test('a check the Before pass saw on the old app shows Before beside After: a sc
   await expect(api).toHaveAttribute('data-side', 'before')
   await expect(api.getByTestId('exchange-response')).toContainText('unpaid')
   await expect(api.getByTestId('exchange-response').getByTestId('diff-word').first()).toBeVisible()
-  // The same command two checks name is one session with one command.
+  // A behaviour shown by a command and a call is a checklist: a line each, opening one closes the other. The command
+  // two checks name is one session with one command; the one call opens with its line.
   await item('item:U1').click()
+  const lines = pane().getByTestId('check-line')
+  await expect(lines).toHaveCount(2)
+  await expect(pane().getByTestId('terminal')).toHaveCount(0)
+  await lines.nth(0).getByTestId('check-line-open').click()
   await expect(pane().getByTestId('terminal')).toHaveCount(1)
-  await expect(pane().getByTestId('terminal').getByTestId('terminal-command')).toHaveCount(1)
+  await expect(pane().getByTestId('terminal-facts')).toHaveText('Exited 0')
+  await lines.nth(1).getByTestId('check-line-open').click()
+  await expect(pane().getByTestId('terminal')).toHaveCount(0)
+  await expect(lines.nth(1).getByTestId('exchange-response')).toContainText('retrying')
   await page.keyboard.press('Escape')
   await expect(view()).not.toContainText('flow-demo-token')
   expect(await sideways('[data-testid="evidence-page"]')).toEqual([])
@@ -674,6 +682,55 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(facts).toHaveText(/^Before · Exited 2 · /)
     await page.keyboard.press('Escape')
     await expect(pane()).toHaveCount(0)
+  })
+}
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`${theme}: a behaviour proven by many commands is a line a test, a few shown, one terminal open at a time`, async () => {
+    await setTheme(theme)
+    await openCard('build', 'Export orders as JSON from the command line')
+    await page.getByTestId('tab-behaviour').click()
+    await item('item:A4').click()
+    const list = pane().getByTestId('checklist')
+    const lines = list.getByTestId('check-line')
+    // At rest: the first four lines, what each saw and the option it tried, and the rest behind Show N more; no terminal.
+    await expect(lines).toHaveCount(4)
+    const count = Number(await list.getAttribute('data-count'))
+    expect(count).toBeGreaterThan(5)
+    await expect(list.getByTestId('checklist-more')).toHaveText(`Show ${count - 4} more`)
+    await expect(lines.first().getByTestId('check-line-ran')).toHaveText('… --status paid')
+    await expect(lines.first().getByTestId('check-line-ran')).toHaveAttribute('title', './bin/shop orders export --format json --status paid')
+    await expect(pane().locator('[data-testid="terminal"], .xterm')).toHaveCount(0)
+    // A line a test: the list is as long as its lines, never as what they printed.
+    expect((await list.boundingBox())!.height).toBeLessThan(4 * 44 + 40)
+    await settled()
+    await page.screenshot({ path: join(shots, `evidence-checklist-${theme}.png`) })
+    // One click opens a line and plays its terminal at once; another closes it: one terminal at a time.
+    await lines.nth(1).getByTestId('check-line-open').click()
+    const term = lines.nth(1).getByTestId('terminal')
+    await expect(term).toHaveAttribute('data-state', 'playing', { timeout: 300 })
+    await expect(term).toHaveAttribute('data-state', 'ended', { timeout: 15_000 })
+    await expect(term.locator('.xterm-rows')).toContainText('--since 2026-12-05')
+    await expect(lines.nth(1).getByTestId('check-line-checks')).toContainText('Checked: --since keeps the orders placed on or after that day')
+    await lines.nth(2).getByTestId('check-line-open').click()
+    await expect(pane().getByTestId('terminal')).toHaveCount(1)
+    await expect(lines.nth(1)).not.toHaveAttribute('data-open', 'true')
+    await expect(lines.nth(2)).toHaveAttribute('data-open', 'true')
+    // The rest, in place; the keys reach every line: Tab to one, Enter opens it.
+    await list.getByTestId('checklist-more').click()
+    await expect(lines).toHaveCount(count)
+    await lines.last().getByTestId('check-line-open').focus()
+    await page.keyboard.press('Enter')
+    await expect(lines.last()).toHaveAttribute('data-open', 'true')
+    await expect(pane().getByTestId('terminal')).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    // A test that failed is its own behaviour: its one line opens with it, at rest until played.
+    await item('problem:T9/c1').click()
+    const failed = pane().getByTestId('check-line')
+    await expect(failed).toHaveCount(1)
+    await expect(failed).toHaveAttribute('data-result', 'broken')
+    await expect(failed.getByTestId('terminal')).toHaveAttribute('data-state', 'rest')
+    await page.keyboard.press('Escape')
   })
 }
 
