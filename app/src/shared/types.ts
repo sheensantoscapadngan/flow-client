@@ -98,6 +98,13 @@ export interface OpenDecision {
   answered_by?: QuestionAnswer | null
   /** Open, but alike something the person answered on this card: offered in one click ("Use this answer"). */
   earlier?: QuestionAnswer | null
+  /** Answered by the person on the card (an option on Decisions, their own words, its thread): the record's decision
+   * that is its answer, from the click (bin/flow questions_answered, shared/planquestions.ts). */
+  recorded?: string | null
+  /** That answer is not in plan.md yet: the plan's conversation writes it in. */
+  taking_in?: boolean
+  /** While taking in: what plan.md says instead, if anything. */
+  plan_says?: string | null
   /** When the answer starts to matter and to whom (the plan-task skill); absent on a plan written before. */
   when?: string | null
   /** What each answer means, in the options' order (the plan-task skill); absent on a plan written before. */
@@ -340,6 +347,9 @@ export interface Finding {
   /** A build finding decided (`findings.decided`, bin/flow decided_views): what was chosen other than with a fix, and
    * the reason given; or a fix made (`made`), with the person's line on how. */
   decided?: { choice: 'drop' | 'note' | 'defer' | 'fix'; reason?: string | null; made?: boolean }
+  /** Where its decision (a fix waiting, or `decided`) was made when not on its row: in its own conversation
+   * (bin/flow finding_decided), which the row says. */
+  decided_in?: 'thread'
   /** How the person wants the pending fix made, in their words (Fix it's line). */
   fix_note?: string
   /** The way to fix it the finding's thread settled, in one line (its "Say how:" line, bin/flow cmd_thread). */
@@ -965,6 +975,8 @@ export interface TriageDecision {
   reason?: string
   /** The person's own note on it, in a line: how the comment should read, or why they dropped it. */
   said?: string
+  /** Decided in the finding's own conversation (bin/flow finding_decided), not on its row. */
+  decided_in?: 'thread'
   verdict?: string
   file?: string | null
   line?: number | null
@@ -1132,6 +1144,8 @@ export interface RoundFinding extends Omit<Partial<Finding>, 'key' | 'id' | 'tit
   raised: boolean
   /** The person's decision on it; absent from an engine older than deciding it on Findings (API level 15). */
   decision?: 'comment' | 'drop' | 'ask' | null
+  /** Decided in its own conversation (bin/flow finding_decided), not on its row. */
+  decided_in?: 'thread'
   /** The discussion point that holds the decision, and the comment's draft. */
   point?: string | null
 }

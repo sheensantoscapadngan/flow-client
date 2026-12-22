@@ -256,6 +256,25 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   still there; nothing goes to a toast, and a thread's suggested choice that sent it says it there only while its
   line is the one that sent it, so it is never said twice. One mechanism for all of them:
   shared/fold.ts (the fold, pure, tests/unit/fold.test.ts) through renderer/src/decideFold.ts `useDecideFold`.
+- **Decided in conversation (0.5.9).** A finding decided in its own thread is decided as its buttons would decide it.
+  The thread's agent has the record_decision tool (lib/flowdecidemcp.py, bin/flow `thread_tool`), whose choices are
+  the row's buttons word for word: Fix it, Say how, Drop, Note and Later on the person's own change, Comment on it and
+  Drop it on someone else's PR (asking the author is a comment). It calls it once the person has decided ("Drop it,
+  nobody checks out an empty cart", "Yes" to a fix it put to them), never while they weigh it ("Is this worth
+  fixing?"), with `why` as the row would take it: the reason, the line on how for Say how, the person's note on a
+  review. Flow records the call through the path the buttons take (`decide_items`, the same as `flow decide` and the
+  app's route), marked `decided_in: thread` on the decision (a later decision on the row drops it), and says it under
+  the reply ("Recorded: Drop · **Change**", Change opening the row on its choices). The app lays that decision on the
+  row as the click's request, already answered (renderer/src/threadDecide.ts), so the row folds where it is and the
+  next one opens, exactly as after a click, and the fixes start once they are due, as after a click. The folded row
+  says **Decided in conversation**, which opens it on that conversation. A finding's thread in a pass (section 45)
+  has the tool too: the group's agent is given one for the whole group, named by its title in `about`, and a call
+  records only the finding the person's message is about (the others are refused, so the agent never says it recorded
+  one it did not). Nothing reads the agent's words for a decision: the old "Decision:" line is gone from every
+  thread. A thread with nothing of its own to record (a walkthrough item, a passage, a decision its own row answers)
+  says plainly what the person settled, and Flow offers to keep it on the record from the conversation
+  (skills/draft-record), for them to confirm. The reviewers' threads on the person's own PR are decided on their
+  rows: their Fix it and Reply carry words the person writes or checks before anything is posted.
 - **How it will be fixed, before the fixes start.** Each open finding gives `fix_how: {text, from: you|thread}`
   (bin/flow `open_finding_view`, local files only): the person's Say how line, or the way the finding's thread
   settled (the thread file's `agreed_fix`, below), the newer of the two. A fix that waits shows it under **How you want
@@ -2427,6 +2446,50 @@ screen. Where it conflicts with an earlier section, it wins.
       your own words") that sends what you type the way an option is sent: a plan question goes to the plan's
       conversation, any other is recorded. Enter sends, Shift+Enter starts a new line, Escape puts it away, and the
       field is disabled while the answer is sent.
+    - **A plan question's answer is the person's decision from the click (0.5.9).** Answering one (an option, your own
+      words, Use this, a suggested answer) records it at once, through the engine as any decision is saved, under the
+      question's key (`plan:Q1`, lib/flowrecord.py `PLAN_SUBJECT`), and the plan's conversation is told, as before, to
+      write it into the plan. The record never claims more than is true: the answer stands from the click (nothing asks
+      the question again: the open list, the stop, the Next panel and the next step leave it out, and approving writes it
+      in), while the question says the plan is *taking it in* until plan.md says the same words (bin/flow
+      `questions_answered`: `recorded`, `taking_in`, `plan_says`). The row folds at the click, where it was, to
+      "Your answer: …" with **Change** (shared/fold.ts), and says what becomes of it from the plan chat's own state:
+      "Flow is updating the plan with it…" while its turn runs; "Goes to the plan when Flow’s reply ends." with
+      **Cancel** while it waits in the queue (Cancel, or the queue's ✕, takes the answer back: the one before it stands
+      again, or the question is open again; `take_back`, kept in the record's `taken_back`, never deleted); "Flow
+      couldn’t update the plan with it." with **Try again** when its turn failed; and "The plan doesn’t say it yet." or
+      "The plan still says “…”." with **Update the plan** when its turn ended and plan.md does not say it. The line goes
+      once it does. While the card plans, these rows stay where they were (under **Answered** once nothing else needs
+      an answer), and the record's line leaves their decisions out (IN_PLACE `questions`); once the plan is approved
+      they are the record's (shared/planquestions.ts, components/record/PlanAnswerRow.tsx).
+      `docs/ux/plan-answers-taking-in.png`.
+    - A queued message never shows a question's id: an answer waiting in the composer's queue, or back in the box after
+      Stop, reads "Your answer to “How are totals rounded?”: Round down" (shared/planquestions.ts `queuedText`, the one
+      place a queued message is worded). The plan's conversation still gets the key with it, so it writes the answer
+      under the right question.
+    - **Settled in its own thread, recorded there (0.5.9).** A plan question, or one of the person's own decisions on
+      their change, talked through in its thread (Ask about this) is answered there when the person chooses there: the
+      thread's agent records the choice through its tool (`record_decision`, lib/flowdecidemcp.py, given to that turn
+      only: bin/flow `thread_tool`), with their reason in their words and the conversation's turn as its source,
+      never read from what the agent wrote. It is told to call it only once they have chosen ("Let's keep them for 90
+      days", "Yes" to an answer it put to them), never while they weigh it ("Which is safer?"), and never for its own
+      recommendation they did not agree to. The engine records it as any decision is saved (bin/flow
+      `thread_decided`: a plan question's under its key, a choice already made changed by the new one, the same choice
+      said again nothing), and the chat says it under that reply, quietly: "Recorded: … · **Change**", Change opening
+      its row on Decisions to answer again (a thread open over the page goes to the dock then, as on leaving the page,
+      so it never covers the row: any row opened to answer again does that). The card shows it at once: the row folds to the answer and says **Decided
+      in conversation**, which opens that conversation again; an open thread stays beside its row as the row is drawn
+      again (folded, or opened to change), found again by its entity. Choosing there is enough: while the plan is open,
+      a plan question's answer goes to the plan's conversation exactly as a clicked one does (the turn's `recorded`
+      line says `to_plan`; renderer/src/planAnswer.ts sends both), so its row says the same things: "Flow is updating
+      the plan with it…", Cancel while it waits, Try again, and Update the plan only once that turn ended and the plan
+      still does not say it.
+    - **What a choice settles for others.** A recorded choice's check (check-decision) is given the plan's questions
+      still open and says which it answers or makes moot (`closes`): each is answered as the choice settles it ("Not
+      needed: the export is never emailed"), under its key, saying which choice settled it (`settled_by`); its row folds
+      to that answer with "Settled by your choice: …", which goes to that choice's row. An earlier decision the choice
+      answers again is marked changed by it (`replaces`), and one it contradicts is a conflict, as before. Nothing is
+      deleted: the question stays in the plan, answered, and every answer recorded this way changes in one click.
 - **Conflicts are flagged automatically.** This is no longer deferred. Each new decision is checked against
   the card's current decisions, the plan, and the repo's record. It runs as a cheap agent pass with a
   structured verdict. A conflict is a needs-you item: "Conflicts with 'invites never expire' (decided

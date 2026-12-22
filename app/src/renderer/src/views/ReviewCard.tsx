@@ -80,6 +80,8 @@ import { goToNextUnread, useReadRounds } from '../components/record/ReadMark'
 import { FailedReviews } from '../components/FailedReviews'
 import { LogView } from '../components/LogView'
 import { failedReviews } from '../../../shared/failed'
+// A finding decided in its own conversation shows on its row as a click's decision does.
+import '../threadDecide'
 
 // The one Chat, as on a change; Behaviour (design.md section 17), under "The author says", each of the author's
 // behaviours with its proof (there is no Evidence tab, 2026-12-18); Findings (section 32), what Flow and you found, each

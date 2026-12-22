@@ -40,13 +40,15 @@ export const fixNowOnList = (notice: { primary: Offer; secondary: Offer } | null
 
 /** A build card's finding decided, as its row shows once Flow has it: a fix waiting to be made (still open, Fix
  * pending), or decided apart (`decided`: dropped, a note, later) with what was chosen and why; its count down either
- * way, and decided again, the newest choice. The overlay a decision lays on the card's status at the click; on a status
- * that already shows it, it changes nothing. */
-export function decidedHere(s: TaskStatus, key: string, choice: DecisionChoice, note: string): TaskStatus {
+ * way, and decided again, the newest choice. `from`: decided in its own conversation, which the row says (a click's
+ * decision says nothing of where). The overlay a decision lays on the card's status at the click; on a status that
+ * already shows it, it changes nothing. */
+export function decidedHere(s: TaskStatus, key: string, choice: DecisionChoice, note: string, from?: 'thread'): TaskStatus {
   const f = s.findings
   const was = f && [...f.open, ...(f.decided ?? [])].find((x) => x.key === key)
   if (!f || !was || !(choice === 'fix' || choice === 'drop' || choice === 'note' || choice === 'defer')) return s
-  const { decided: _, ...row } = was
+  const { decided: _, decided_in: _in, ...bare } = was
+  const row = from ? { ...bare, decided_in: from } : bare
   const blocking = (f.blocking ?? []).filter((k) => k !== key)
   if (choice === 'fix') {
     if (was.pending_fix && !was.decided && (!note || was.fix_note === note) && blocking.length === (f.blocking ?? []).length) return s
@@ -62,11 +64,20 @@ export function decidedHere(s: TaskStatus, key: string, choice: DecisionChoice, 
     decided: apart.some((x) => x.key === key) ? apart.map((x) => (x.key === key ? now : x)) : [...apart, now] } }
 }
 
+/** A review finding's decision as the overlay takes it: what was decided, the person's note, and where when not on its
+ * row (its own conversation). */
+export interface TriageItem {
+  key: string
+  decision: TriageChoice | 'undecided'
+  said?: string
+  decided_in?: 'thread'
+}
+
 /** A review card's findings decided (comment, drop, or undecided again), with the person's note: as the Findings tab
  * shows them once Flow has the decisions. The overlay a decision lays on the card's status at the click. A decision the
  * status already shows changes nothing, so once Flow has them all the overlay returns the status as it is (the click
  * lets go of it, renderer/src/intent.ts). */
-export function triageDecided(s: TaskStatus, all: { key: string; decision: TriageChoice | 'undecided'; said?: string }[]): TaskStatus {
+export function triageDecided(s: TaskStatus, all: TriageItem[]): TaskStatus {
   const t = s.triage
   const rounds = s.followup?.findings
   if (!t && !rounds) return s
@@ -77,7 +88,9 @@ export function triageDecided(s: TaskStatus, all: { key: string; decision: Triag
   const kept = (t?.decisions ?? []).filter((d) => !keys.has(d.key ?? d.id))
   const added = items.filter((i) => i.decision !== 'undecided').map((i) => {
     const was = t?.decisions.find((d) => (d.key ?? d.id) === i.key)
-    return { ...(was ?? { id: i.key }), key: i.key, decision: i.decision as TriageChoice, ...(i.said !== undefined ? { said: i.said } : {}) }
+    const { decided_in: _in, ...before } = was ?? { id: i.key }
+    return { ...before, key: i.key, decision: i.decision as TriageChoice, ...(i.said !== undefined ? { said: i.said } : {}),
+      ...(i.decided_in ? { decided_in: i.decided_in } : {}) }
   })
   const undone = items.filter((i) => i.decision === 'undecided').map((i) => i.key)
   return {
@@ -85,13 +98,15 @@ export function triageDecided(s: TaskStatus, all: { key: string; decision: Triag
     ...(t ? { triage: { ...t, decisions: [...kept, ...added], undecided: [...t.undecided.filter((k) => !keys.has(k)), ...undone] } } : {}),
     ...(s.followup && rounds ? { followup: { ...s.followup, findings: rounds.map((f) => {
       const i = by.get(f.key)
-      return i ? { ...f, decision: i.decision === 'undecided' ? null : i.decision } : f
+      if (!i) return f
+      const { decided_in: _in, ...before } = f
+      return { ...before, decision: i.decision === 'undecided' ? null : i.decision, ...(i.decided_in ? { decided_in: i.decided_in } : {}) }
     }) } } : {})
   }
 }
 
 /** Whether the status already shows a finding decided so: its decision, and its note when one is given. */
-function shown(s: TaskStatus, i: { key: string; decision: TriageChoice | 'undecided'; said?: string }): boolean {
+function shown(s: TaskStatus, i: TriageItem): boolean {
   const d = s.triage?.decisions.find((x) => (x.key ?? x.id) === i.key)
   const f = s.followup?.findings?.find((x) => x.key === i.key)
   const decided = (d ? d.decision : null) ?? (f?.decision || null)
@@ -139,4 +154,27 @@ export const rowDraft = {
   get: (id: string) => drafts.get(id) ?? null,
   set: (id: string, d: { choice: 'fix' | 'drop' | 'note' | 'defer'; reason: string } | null) => (d ? drafts.set(id, d) : drafts.delete(id)),
   clear: () => drafts.clear()
+}
+
+/** A finding decided in its own conversation, as the turn's `recorded` line says it (bin/flow finding_decided): the
+ * decision as its row's button sends it (`decide`'s args), on a review or on the person's own change, and whether the
+ * fixes are due now. Null for any other line. */
+export interface ThreadDecision {
+  key: string
+  decision: DecisionChoice
+  note: string
+  said?: string
+  review: boolean
+  fixesDue: boolean
+}
+
+export function threadDecision(line: Record<string, unknown>): ThreadDecision | null {
+  if (line.type !== 'flow' || line.event !== 'recorded' || !line.finding || typeof line.finding !== 'object') return null
+  const f = line.finding as Record<string, unknown>
+  const review = line.review === true
+  const decision = f.decision as DecisionChoice
+  const allowed: readonly string[] = review ? ['comment', 'drop'] : ['fix', 'drop', 'note', 'defer']
+  if (typeof f.key !== 'string' || !f.key || !allowed.includes(decision)) return null
+  return { key: f.key, decision, note: typeof f.note === 'string' ? f.note : '', review, fixesDue: line.fixes_due === true,
+    ...(typeof f.said === 'string' && f.said ? { said: f.said } : {}) }
 }

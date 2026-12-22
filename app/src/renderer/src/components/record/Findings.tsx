@@ -496,8 +496,18 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
   // Before Flow has drafted it, the words it starts from change here; once drafted, on Comments, beside its Post.
   const canEdit = editable && !r.comment?.posted && !r.comment?.drafted && r.source === 'found'
   const places = useFindingPlaces(r, v)
+  // Change from a conversation's "Recorded: …" (Chat.tsx Notes): the row opens where it is, with its Undo.
+  const self = useRef<HTMLDivElement>(null)
+  const reopen = useRef(() => {})
+  reopen.current = () => void (open || onToggle())
+  useEffect(() => {
+    const el = self.current
+    const go = () => reopen.current()
+    el?.addEventListener('flow-change', go)
+    return () => el?.removeEventListener('flow-change', go)
+  }, [])
   return (
-    <div className="group/row flex min-w-0 flex-col outline-none focus-visible:bg-hover data-[focused=true]:bg-hover data-[focused=true]:shadow-[inset_2px_0_0_var(--accent)]" data-testid="finding-row" data-entity={r.key}
+    <div ref={self} className="group/row flex min-w-0 flex-col outline-none focus-visible:bg-hover data-[focused=true]:bg-hover data-[focused=true]:shadow-[inset_2px_0_0_var(--accent)]" data-testid="finding-row" data-entity={r.key}
       data-ask-row={r.key} data-state={r.state} data-source={r.source} data-round={r.round} data-changed={r.finding?.changed || undefined} tabIndex={0} data-intent-region="" {...places.row}>
       {/* In a narrow window the buttons go under the title rather than squeezing it to a letter a line. */}
       <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2 text-[13px]">
@@ -516,6 +526,11 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
           <>
             {(mixed || r.comment?.posted) && (
               <Badge tone={r.state === 'comment' ? 'running' : 'neutral'} className="flex-none" data-testid="finding-state">{r.comment?.posted ? 'Posted' : STATE_LABEL[r.state]}</Badge>
+            )}
+            {/* Decided in its own conversation: that conversation opens under the row, where it was settled. */}
+            {r.inConversation && !asking && (
+              <button type="button" className="flex-none text-[12px] text-muted underline-offset-2 hover:text-text hover:underline" onClick={onAsk}
+                data-testid="finding-conversation">Decided in conversation</button>
             )}
             {editable && undoable && !r.comment?.posted && !r.carried && (
               <Button variant="ghost" size="sm" className="flex-none text-muted" onClick={() => go('undecided')}

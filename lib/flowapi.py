@@ -3110,10 +3110,12 @@ class Api:
                                     and isinstance(i.get("said", ""), str) for i in items):
                 raise ApiError(400, "batch is a list of {key, decision, note, said?}")
             # `said`: the person's own note on the decision; given without a note, only the note changes.
+            # `decided_in`: "thread" for one made in the finding's own conversation (bin/flow finding_decided).
             path = self.message_file(json.dumps([dict(
                 {"key": i["key"], "decision": i["decision"]},
                 **({"note": i.get("note") or i.get("reason") or ""} if "note" in i or "reason" in i or "said" not in i
-                   else {}), **({"said": i["said"]} if "said" in i else {})) for i in items]))
+                   else {}), **({"said": i["said"]} if "said" in i else {}),
+                **({"decided_in": "thread"} if i.get("decided_in") == "thread" else {})) for i in items]))
             args = ["decide", "--json", "--batch", path]
             said_path = None
         else:

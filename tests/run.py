@@ -5575,6 +5575,317 @@ def plan_review_test():
           "--skip-plan-review approves without Fable and says so")
 
 
+def plan_answer_now_test():
+    print("== a plan question answered on the card is the person's decision at once; the plan takes it in after")
+    e = Env("plan-answer-now")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-71")
+    task = os.path.join(e.work, "TEST-71")
+    turn = lambda words: subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e.repo, env=e.env,  # noqa: E731
+                                        capture_output=True, text=True)
+    turn("round order totals for shop acme")
+    answer = lambda chosen: json.dumps({"question": "Round?", "chosen": chosen, "subject": "plan:Q1",  # noqa: E731
+                                        "options": ["round half up", "down"], "from": {"conversation": "plan"}})
+
+    def seen():
+        d = json.loads(e.flow("status", "--json"))
+        q = d["plan"]["open_decisions"][0]
+        mine = [x for x in d["record"]["decisions"] if x.get("subject") == "plan:Q1"]
+        return d, q, mine
+
+    d, q, _ = seen()
+    check(q["answer"] is None and any(i["kind"] == "question" for i in d["open"]["items"]), "Q1 starts open")
+
+    e.flow("record", "--add-decision", "-", stdin=answer("down"))
+    d, q, mine = seen()
+    current = [x for x in mine if x["status"] == "current"]
+    check(q["answer"] == "down" and q.get("taking_in") and q.get("plan_says") is None and q.get("recorded"),
+          "the answer stands from the click, and the question says the plan has not taken it in yet (%s)" % q)
+    check(len(current) == 1 and current[0]["chosen"] == "down" and current[0]["who"] == "user"
+          and current[0]["recommended"] == "round half up" and not any(x["status"] == "open" for x in mine)
+          and not any(x.get("subject") == "plan:Q1" for x in d["decisions"]),
+          "it is the record's one decision for the question, the person's, never open and never the plan's as well "
+          "(%s)" % mine)
+    check(not any(i["kind"] == "question" for i in d["open"]["items"])
+          and "open decisions" not in d["next"]["why"],
+          "nothing asks it again: the open list and the next step leave it out")
+
+    out = json.loads(e.flow("record", "--add-decision", "-", "--json", stdin=json.dumps({"take_back": "plan:Q1"})))
+    d, q, mine = seen()
+    kept = json.load(open(os.path.join(task, "record.json")))
+    check(out.get("taken_back") == "plan:Q1" and q["answer"] is None and not q.get("taking_in")
+          and [x["status"] for x in mine] == ["open"] and any(i["kind"] == "question" for i in d["open"]["items"]),
+          "Cancel while it waits takes it back: the question is open again, as it was (%s)" % q)
+    check([x["chosen"] for x in kept.get("taken_back") or []] == ["down"] and kept["taken_back"][0].get("taken_back"),
+          "nothing is deleted: what was taken back is kept, and says when (%s)" % kept.get("taken_back"))
+
+    e.flow("record", "--add-decision", "-", stdin=answer("down"))
+    turn("Q1: down (for \u201cRound?\u201d)")
+    told = [json.loads(l) for l in open(e.count + "/plan-turn-prompts")][-1]["prompt"]
+    d, q, mine = seen()
+    check("- Q1 (Round?): down" in told and "word for word" in told,
+          "the plan's conversation is told the answer to write in")
+    check(q["answer"] == "down" and not q.get("taking_in") and len([x for x in mine if x["status"] == "current"]) == 1
+          and not any(x.get("subject") == "plan:Q1" for x in d["decisions"]),
+          "once plan.md says it, the line goes and it stays one decision (%s)" % q)
+    out = e.flow("record", "--add-decision", "-", stdin=json.dumps({"take_back": "plan:Q1"}), expect=1)
+    check("the plan already has this answer" in out, "an answer the plan took in is changed, never taken back")
+
+    e.flow("record", "--add-decision", "-", stdin=answer("round half up"))
+    d, q, mine = seen()
+    check(q["answer"] == "round half up" and q.get("taking_in") and q.get("plan_says") == "down"
+          and q["recorded"] == "rec:3" and [x["chosen"] for x in mine if x["status"] == "current"] == ["round half up"]
+          and [x["chosen"] for x in mine if x["status"] == "superseded"] == ["down"],
+          "a changed answer stands at once, says what the plan says until it is in, and keeps the earlier one as "
+          "changed (%s)" % q)
+
+
+def thread_record_test():
+    print("== a decision settled in its own thread is recorded through the agent's call, with what it settles")
+    e = Env("thread-record")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-73")
+    task = os.path.join(e.work, "TEST-73")
+    subprocess.run([FLOW, "plan", "--turn", "--message", "export orders as CSV for shop acme"], cwd=e.repo, env=e.env,
+                   capture_output=True, text=True)
+    # Two open questions: the second is moot once the first is settled one way.
+    plan_md = os.path.join(task, "plan.md")
+    text = open(plan_md).read()
+    data = json.loads(re.findall(r"```json\n(.*?)\n```", text, re.S)[-1])
+    data["open_decisions"] = [
+        {"id": "Q1", "question": "How does the export reach the person?", "recommended": "An email with the file",
+         "options": ["An email with the file", "A download link"], "kind": "behaviour", "answer": None},
+        {"id": "Q2", "question": "Which address gets the export email?", "recommended": "The shop owner's",
+         "options": ["The shop owner's", "The person who asked"], "kind": "behaviour", "answer": None}]
+    open(plan_md, "w").write(text[:text.rindex("```json")] + "```json\n%s\n```\n" % json.dumps(data))
+
+    def turn(key, words, **env):
+        r = subprocess.run([FLOW, "thread", key, "--turn", "--message", words], cwd=e.repo, env=dict(e.env, **env),
+                           capture_output=True, text=True, timeout=FLOW_TIMEOUT_S)
+        return r, ndjson(r.stdout)
+
+    def mine(subject):
+        rec = json.loads(e.flow("status", "--json"))["record"]["decisions"]
+        return [x for x in rec if x.get("subject") == subject]
+
+    def question(qid):
+        return next(q for q in json.loads(e.flow("status", "--json"))["plan"]["open_decisions"] if q["id"] == qid)
+
+    r, lines = turn("TEST-73/plan:Q1", "Is a download link safer than an email?")
+    prompts = [json.loads(l) for l in open(e.count + "/thread-turn-prompts")]
+    check(r.returncode == 0 and "mcp__decide__record_decision" in prompts[0]["prompt"]
+          and "Call it only once they have chosen" in prompts[0]["prompt"] and "\"Which is safer?\"" in prompts[0]["prompt"]
+          and "--mcp-config" in open(e.count + "/thread-turn-args").read(),
+          "a plan question's thread gives its agent the record_decision tool, and says when to call it, with examples")
+    check(not flow_events(lines, "recorded") and question("Q1")["answer"] is None
+          and [x["status"] for x in mine("plan:Q1")] == ["open"] and e.n("thread-decide") == 0,
+          "while the person is still weighing it, the agent records nothing and the question stays open")
+
+    verdict = {"closes": [{"id": "plan:Q2", "answer": "Not needed: the export is never emailed"},
+                          {"id": "plan:Q9", "answer": "made up"}]}
+    r, lines = turn("TEST-73/plan:Q1", "Let's go with the download link, emails get lost",
+                    FAKE_THREAD_DECIDE=json.dumps({"choice": "a download link", "why": "emails get lost"}),
+                    FAKE_CHECK_VERDICT=json.dumps(verdict))
+    info = json.load(open(os.path.join(task, "threads", "TEST-73_plan_Q1.json")))
+    check(sorted(f for f in os.listdir(os.path.join(task, "threads")) if f.endswith(".json")) == ["TEST-73_plan_Q1.json"],
+          "the tool's own files are kept apart from the card's threads")
+    said = flow_events(lines, "recorded")
+    q1 = mine("plan:Q1")
+    current = [x for x in q1 if x["status"] == "current"]
+    check(r.returncode == 0 and len(said) == 1 and said[0]["chosen"] == "A download link" and said[0]["entity"] == "plan:Q1"
+          and flow_events(lines, "result")[-1]["recorded"] == said[0]["decision"],
+          "the agent's call records it: the turn says what was recorded, in the option's own words (%s)" % said)
+    check(said[0].get("to_plan") is True and said[0].get("question") == "How does the export reach the person?"
+          and said[0].get("why") == "emails get lost",
+          "a plan question's answer says it goes to the plan's conversation, with the question and the reason, as a "
+          "click's answer does")
+    check(len(current) == 1 and current[0]["id"] == said[0]["decision"] and current[0]["who"] == "user"
+          and current[0]["why"] == "emails get lost"
+          and (current[0].get("from") or {}).get("conversation") == "thread-%s" % info["session_id"]
+          and (current[0].get("from") or {}).get("turn") == 2,
+          "it is the person's decision, with their reason and this conversation's turn as its source (%s)" % current)
+    q = question("Q1")
+    check(q["answer"] == "A download link" and q.get("taking_in"), "the card shows the question answered at once (%s)" % q)
+    given = json.load(open(e.count + "/check-input"))
+    check([x["id"] for x in given["card_questions"]] == ["plan:Q2"],
+          "its check is given the plan's other open questions (%s)" % given["card_questions"])
+    q2 = [x for x in mine("plan:Q2") if x["status"] == "current"]
+    check(len(q2) == 1 and q2[0]["chosen"] == "Not needed: the export is never emailed"
+          and q2[0].get("settled_by") == current[0]["id"] and question("Q2")["answer"] == q2[0]["chosen"]
+          and not mine("plan:Q9"),
+          "the question it makes moot is closed by it, saying which choice settled it; a made-up one is ignored (%s)" % q2)
+    plan_now = json.loads(re.findall(r"```json\n(.*?)\n```", open(plan_md).read(), re.S)[-1])
+    check([x["id"] for x in plan_now["open_decisions"]] == ["Q1", "Q2"], "nothing is deleted from the plan")
+
+    r, lines = turn("TEST-73/plan:Q1", "Yes, the download link",
+                    FAKE_THREAD_DECIDE=json.dumps({"choice": "A download link", "why": "emails get lost"}))
+    check(r.returncode == 0 and not flow_events(lines, "recorded")
+          and len([x for x in mine("plan:Q1") if x["status"] == "current"]) == 1,
+          "the thread keeps working once answered, and the same choice said again records nothing")
+
+    last = lambda out: json.loads(([x for x in out.splitlines() if x.startswith("{")] or ["{}"])[-1])  # noqa: E731
+    kept = last(e.flow("record", "--add-decision", "-", "--json", "--no-check", stdin=json.dumps(
+        {"question": "How long are exported files kept?", "chosen": "30 days", "why": "space"})))
+    other = last(e.flow("record", "--add-decision", "-", "--json", "--no-check", stdin=json.dumps(
+        {"question": "Can staff download exports?", "chosen": "No, only the shop owner", "why": "privacy"})))
+    r, lines = turn("TEST-73/%s" % kept["id"], "Make it 90 days, people come back for them",
+                    FAKE_THREAD_DECIDE=json.dumps({"choice": "90 days", "why": "people come back for them"}),
+                    FAKE_CHECK_VERDICT=json.dumps({"replaces": [{"id": other["id"], "why": "made up for the test"}]}))
+    rec = {x["id"]: x for x in json.loads(e.flow("status", "--json"))["record"]["decisions"]}
+    new = flow_events(lines, "recorded")
+    check(r.returncode == 0 and len(new) == 1 and new[0]["entity"] == new[0]["decision"] and new[0]["to_plan"] is False
+          and rec[new[0]["decision"]]["chosen"] == "90 days" and rec[kept["id"]]["status"] == "superseded"
+          and rec[kept["id"]]["superseded_by"] == new[0]["decision"],
+          "a choice changed in its thread changes the decision: the earlier one is kept, marked changed by it")
+    check(rec[other["id"]]["status"] == "superseded" and rec[other["id"]]["superseded_by"] == new[0]["decision"],
+          "an earlier decision its check says it answers again is marked changed by it too (%s)" % rec[other["id"]])
+
+
+# Findings of an invented shop change, for the finding threads' tests: each one left to the person.
+SHOP_FINDINGS = [
+    {"id": "BUG-1", "file": "calc.js", "line": 1, "severity": "high", "title": "An empty cart totals to nothing",
+     "problem": "The total of no items is undefined.", "fix": "Start the sum at 0.", "who": "every new shopper"},
+    {"id": "BUG-2", "file": "calc.js", "line": 1, "severity": "medium", "title": "Tax charged before the discount",
+     "problem": "Tax uses the subtotal.", "fix": "Tax the discounted amount.", "who": "every order with a code"},
+]
+
+
+def finding_thread_record_test():
+    print("== a finding decided in its own thread is recorded as its button would be, through the agent's call")
+    e = Env("finding-thread-record")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-74")
+    build = {"FAKE_PLAN_ANSWER": "yes", "FAKE_AUTOFIX_DEFER": "BUG-1,BUG-2", "FAKE_AUTOFIX": "",
+             "FAKE_REVIEW_FINDINGS": json.dumps({"review-bugs": SHOP_FINDINGS, "*": []})}
+    e.flow("plan", "TEST-74", env=build)
+    e.flow("approve", env=build)
+    e.flow("run", env=build)
+    folder = os.path.join(e.work, "TEST-74")
+    where = None
+    keys = {f["id"]: f["key"] for f in json.loads(e.flow("status", "--json"))["findings"]["open"]}
+    check(sorted(keys) == ["BUG-1", "BUG-2"], "the card has two findings to decide (%s)" % sorted(keys))
+    if sorted(keys) != ["BUG-1", "BUG-2"]:
+        return
+
+    def turn(at, key, words, decide=None):
+        r = subprocess.run([FLOW, "thread", key, "--turn", "--message", words], cwd=at.repo if at is e else where,
+                           env=dict(at.env, **({"FAKE_THREAD_DECIDE": json.dumps(decide)} if decide else {})),
+                           capture_output=True, text=True, timeout=FLOW_TIMEOUT_S)
+        return r, ndjson(r.stdout)
+
+    def finding(key):
+        f = json.loads(e.flow("status", "--json"))["findings"]
+        return next((dict(x, open=True) for x in f["open"] if x["key"] == key), None) or next(
+            (x for x in f.get("decided") or [] if x["key"] == key), None)
+
+    def point(key):
+        notes = open(os.path.join(folder, "discuss-notes.md")).read()
+        return [p for p in json.loads(re.findall(r"```json\n(.*?)\n```", notes, re.S)[-1])["points"]
+                if p.get("finding") == key][-1]
+
+    key = keys["BUG-1"]
+    r, lines = turn(e, key, "Is this worth fixing?")
+    prompt = [json.loads(l) for l in open(e.count + "/thread-turn-prompts")][-1]["prompt"]
+    check(r.returncode == 0 and "mcp__decide__record_decision" in prompt and "Fix it, Say how, Drop, Note or Later" in prompt
+          and "Call it only once they have decided" in prompt and "\"Is this worth fixing?\"" in prompt
+          and "--mcp-config" in open(e.count + "/thread-turn-args").read(),
+          "a finding's thread gives its agent the record_decision tool with the finding's buttons, and says when to "
+          "call it, with examples")
+    check(not flow_events(lines, "recorded") and finding(key).get("open") and not finding(key).get("pending_fix")
+          and e.n("thread-decide") == 0,
+          "while the person is still weighing it, the agent records nothing and the finding stays open")
+
+    r, lines = turn(e, key, "Just ignore it", decide={"choice": "Ignore it", "why": "not now"})
+    said = open(e.count + "/thread-decide-said").read()
+    check(r.returncode == 0 and "one of the finding's buttons" in said and "Fix it; Say how; Drop; Note; Later" in said
+          and not flow_events(lines, "recorded") and finding(key).get("open"),
+          "a choice that is not one of its buttons is refused, saying which they are, and nothing is recorded (%s)"
+          % said.strip())
+
+    r, lines = turn(e, key, "Drop it, nobody checks out an empty cart",
+                    decide={"choice": "drop", "why": "nobody checks out an empty cart"})
+    rec = flow_events(lines, "recorded")
+    f = finding(key)
+    check(r.returncode == 0 and len(rec) == 1 and rec[0]["chosen"] == "Drop" and rec[0]["entity"] == key
+          and rec[0]["finding"] == {"key": key, "decision": "drop", "note": "nobody checks out an empty cart",
+                                    "decided_in": "thread"}
+          and rec[0]["review"] is False and rec[0]["fixes_due"] is False,
+          "the agent's call is said under the reply, as the decision the row's Drop would send, in the button's own "
+          "words (%s)" % rec)
+    check(f and not f.get("open") and f["decided"] == {"choice": "drop", "reason": "nobody checks out an empty cart"}
+          and f.get("decided_in") == "thread" and point(key).get("decided_in") == "thread"
+          and point(key)["source"] == "app" and flow_events(lines, "result")[-1]["decision"]["decision"] == "drop",
+          "it is recorded through the row's own path: the finding is decided, with their reason, marked as decided in "
+          "its conversation (%s)" % f)
+    events = [json.loads(l) for l in open(os.path.join(folder, "events.jsonl"))]
+    check([x for x in events if x["type"] == "decision" and x["subject"] == key and x["decision"] == "drop"]
+          and "decided in its conversation" in open(os.path.join(folder, "discuss-notes.md")).read(),
+          "it is a decision event, and the notes say where it was decided")
+    e.flow("decide", key, "note", "--reason", "worth a line in the docs")
+    f = finding(key)
+    check(f["decided"]["choice"] == "note" and "decided_in" not in f and "decided_in" not in point(key),
+          "decided again with the row's buttons, it no longer says it was decided in conversation")
+
+    other = keys["BUG-2"]
+    r, lines = turn(e, other, "Fix it by taxing after the discount",
+                    decide={"choice": "Say how", "why": "tax the discounted amount"})
+    rec = flow_events(lines, "recorded")
+    f = finding(other)
+    check(r.returncode == 0 and rec and rec[0]["finding"]["decision"] == "fix" and f.get("pending_fix")
+          and f.get("fix_note") == "tax the discounted amount" and f.get("decided_in") == "thread"
+          and rec[0]["fixes_due"] is True,
+          "Say how decides the fix with their line on how, and says the fixes are due now that nothing is left (%s)"
+          % rec)
+
+    print("== a review finding decided in its own thread: Comment on it, with the person's note")
+    v = Env("finding-thread-review")
+    v.env["FAKE_PR_BRANCH"] = "feature"
+    v.git("init", "-q", "-b", "main")
+    open(v.repo + "/calc.js", "w").write("orig\n")
+    v.git("add", ".")
+    v.commit("init")
+    v.git("checkout", "-qb", "feature")
+    open(v.repo + "/calc.js", "a").write("total\n")
+    v.commit("change")
+    v.git("checkout", "-q", "main")
+    v.flow("review", "https://github.com/acme/app/pull/7", "--no-triage", "--no-test", "--no-doc",
+           env={"FAKE_REVIEW_FINDINGS": json.dumps({"review-bugs": SHOP_FINDINGS, "*": []})})
+    task = os.path.join(v.work, "review-feature")
+    where = json.load(open(os.path.join(task, "state.json")))["worktree"]
+    st = json.loads(subprocess.run([FLOW, "status", "--json"], cwd=where, env=v.env, capture_output=True,
+                                   text=True).stdout)
+    rkeys = {f["id"]: f["key"] for f in st["findings"]["open"]}
+    check(sorted(rkeys) == ["BUG-1", "BUG-2"], "the review has two findings to decide (%s)" % sorted(rkeys))
+    if sorted(rkeys) != ["BUG-1", "BUG-2"]:
+        return
+    r, lines = turn(v, rkeys["BUG-1"], "Ask the author why an empty cart is allowed",
+                    decide={"choice": "Comment on it", "why": "ask why an empty cart is allowed"})
+    prompt = [json.loads(l) for l in open(v.count + "/thread-turn-prompts")][-1]["prompt"]
+    rec = flow_events(lines, "recorded")
+    st = json.loads(subprocess.run([FLOW, "status", "--json"], cwd=where, env=v.env, capture_output=True,
+                                   text=True).stdout)
+    d = next((x for x in st["triage"]["decisions"] if x["key"] == rkeys["BUG-1"]), {})
+    check("Comment on it or Drop it (asking the author something is Comment on it)" in prompt
+          and "mcp__decide__record_decision" in prompt,
+          "a review finding's thread says its buttons are the tool's choices, asking the author being a comment")
+    check(r.returncode == 0 and rec and rec[0]["review"] is True
+          and rec[0]["finding"] == {"key": rkeys["BUG-1"], "decision": "comment", "note": "",
+                                    "said": "ask why an empty cart is allowed", "decided_in": "thread"}
+          and d.get("decision") == "comment" and d.get("said") == "ask why an empty cart is allowed"
+          and d.get("decided_in") == "thread" and rkeys["BUG-1"] not in st["triage"]["undecided"],
+          "it is recorded as the row's Comment on it with their note, marked as decided in its conversation (%s %s)"
+          % (rec, d))
+
+
 def plan_answer_test():
     print("== plan review findings: each answered on its row, the plan revised once all are, kept ones count")
     e = Env("plan-answer")
@@ -18768,7 +19079,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])

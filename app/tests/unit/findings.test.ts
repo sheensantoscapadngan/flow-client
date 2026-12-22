@@ -233,6 +233,18 @@ describe('findings across rounds (design.md section 31)', () => {
   })
 })
 
+describe('a finding decided in its own conversation', () => {
+  it('says so on its decided row, for the review’s own findings and a round’s, and not once decided on the row', () => {
+    const s = snap('3-triage')
+    const bug = s.triage!.decisions.find((d) => d.key.startsWith('BUG-1'))!
+    expect(findingsModel({ v: reviewView(s) }).rows.find((r) => r.key === bug.key)!.inConversation).toBeUndefined()
+    bug.decided_in = 'thread'
+    const m = findingsModel({ v: reviewView(s) })
+    expect(m.rows.find((r) => r.key === bug.key)).toMatchObject({ state: 'comment', inConversation: true })
+    expect(m.rows.filter((r) => r.key !== bug.key).some((r) => r.inConversation)).toBe(false)
+  })
+})
+
 describe('your note on Comment on it or Drop it', () => {
   it('shows on the decided row, from the decision or a round’s finding, and only where the engine keeps notes', () => {
     const s = snap('3-triage')

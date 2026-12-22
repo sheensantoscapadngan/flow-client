@@ -46,3 +46,7 @@ export const updateWaitThen = (machine: string): string => `${updateWaitLine(mac
 export const queuedCommandLine = (n: number): string => (n > 1 ? `Then, in order, when this one ends:` : 'Then, when this one ends:')
 
 const endStop = (s: string) => (/[.!?]$/.test(s.trim()) ? s.trim() : `${s.trim()}.`)
+
+/** An answer to a plan question sent while Flow's reply in the plan's conversation runs: it waits in the queue and goes
+ * next, said on its row with Cancel (shared/planquestions.ts takingInLine). */
+export const ANSWER_QUEUED = 'Goes to the plan when Flow’s reply ends.'

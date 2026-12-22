@@ -38,9 +38,10 @@ import { githubName, toBranches, toRepoSearch } from '../shared/repos'
 import { DemoMachines } from './fixtures-machines'
 import { DemoInbox } from './fixtures-inbox'
 import { DemoAddress } from './fixtures-address'
-import { allSettled, decideStatus, demoDecide, demoFindingsCards } from './fixtures-decide'
+import { allSettled, decideStatus, demoDecide, demoFindingsCards, threadFinding } from './fixtures-decide'
 import { carriedOver } from './fixtures-carried'
 import { withDemoOpen } from './fixtures-open'
+import { ANSWER_TURN_MS, questionsLeft, takeBack, takeIn, threadChoice, twoQuestions, withPlanAnswers } from './fixtures-answers'
 import { demoPlanningCards, planningStatus } from './fixtures-planning'
 import { DemoReadMarks } from './fixtures-read'
 import { toAddress, type AddressDecision, type FixOptions } from '../shared/address'
@@ -138,7 +139,8 @@ interface Card {
   created?: string // a card made in the app: now, not the recording's time
   proved?: Set<string> // scenarios rerun with Prove it (test --only): fresh again
   ticket?: TicketRef & Partial<Ticket> // the ticket a card was started from
-  recorded?: { decisions: Record<string, unknown>[]; evidence: Record<string, unknown>[] } // what the person recorded
+  recorded?: { decisions: Record<string, unknown>[]; evidence: Record<string, unknown>[]; taken?: Record<string, unknown>[] } // what the person recorded
+  planHas?: Record<string, string> // what the plan says to its questions once its conversation wrote an answer in
   kept?: Map<string, { at: string; key: string | null }> // choices kept as they are (Keep it, Fine as is), by decision id
   setup?: StackSetup // setting up how the repo runs (stack-init), as stack-setup.json holds it
   stack?: boolean // the stack profile is written
@@ -714,7 +716,8 @@ export class FixtureSource implements DataSource {
     // The card that set its app up says what the setup left for the person (the profile's left_for_you).
     if (c.setupDone) s.stack_setup = { left: ['Sign-in with Google needs real keys in the env file'], summary: c.setup?.summary ?? null }
     // The card's open list, as the engine sends it (fixtures-open.ts), for the cards FLOW_APP_DEMO_OPEN names.
-    return withDemoOpen(c.name, fixedHere(c, c.at === AT['5-needs-you'] ? decideStatus(c, carriedOver(c.name, s), demoFindingsCards().has(c.name)) : s))
+    // The plan's questions with the person's answers (fixtures-answers.ts).
+    return withDemoOpen(c.name, withPlanAnswers(c, fixedHere(c, c.at === AT['5-needs-you'] ? decideStatus(c, carriedOver(c.name, s), demoFindingsCards().has(c.name)) : s)))
   }
 
   /** A review card: its snapshot, renamed to its own PR, with the person's decisions, edits and holds laid over. */
@@ -1107,7 +1110,24 @@ export class FixtureSource implements DataSource {
     }
     if (session.startsWith('thread:step:')) return this.setupTurn(c, session.slice('thread:step:'.length), message, lines.length, push, play, end)
     if (session.startsWith('thread:')) {
-      if (await play(this.threadReply(c, session.slice('thread:'.length), message), 12)) end()
+      const key = session.slice('thread:'.length)
+      if (!(await play(this.threadReply(c, key, message), 12))) return
+      end()
+      // The person chose in a plan question's own thread: recorded through the agent's call, said under the reply.
+      const settled = threadChoice(this.status(c), c.name, key, message, lines.filter((l) => l.type === 'flow' && l.event === 'turn_start').length)
+      if (settled) {
+        const { entity, ...d } = settled
+        const r = await this.recordDecision(d)
+        push({ type: 'flow', event: 'recorded', decision: String((r.decision as { id?: unknown }).id ?? ''), chosen: d.chosen, why: d.why, question: d.question,
+          entity, to_plan: !this.status(c).plan?.approved, at: new Date().toISOString() })
+      }
+      // The person decided a finding in its own thread: recorded as its row's button would be, said under the reply.
+      const decided = c.kind === 'build' ? threadFinding(this.status(c), key, message) : null
+      if (decided) {
+        const out = await this.decide(c.name, key, decided.choice, decided.reason, 'thread')
+        push({ type: 'flow', event: 'recorded', chosen: decided.chosen, why: decided.reason, entity: key, review: false,
+          finding: { key, decision: decided.choice, note: decided.reason, decided_in: 'thread' }, fixes_due: Boolean(out?.fixes_due), at: new Date().toISOString() })
+      }
       return
     }
     if (reply) {
@@ -1121,8 +1141,11 @@ export class FixtureSource implements DataSource {
     }
     // A turn that edits files, for "Fix …": the edits show as diffs.
     const turn = /^fix\b/i.test(message) ? (this.jsonl('chat/edit-turn.jsonl') as StreamLine[]).filter((l) => l.type !== 'flow') : this.turnLines
-    if (!(await play(turn, 8))) return
-    if (session === 'plan' && c.at === AT['1-planning-open-decision']) {
+    // The plan's turn for an answer takes a while with FLOW_APP_DEMO_PLAN_QUESTIONS: one given meanwhile waits.
+    const slow = session === 'plan' && twoQuestions() && /^Q\d+:/.test(message)
+    if (!(await play(slow ? [{ type: HOLD, ms: ANSWER_TURN_MS } as unknown as StreamLine, ...turn] : turn, 8))) return
+    if (session === 'plan') takeIn(c, message)
+    if (session === 'plan' && c.at === AT['1-planning-open-decision'] && !questionsLeft(c)) {
       push({ type: 'flow', event: 'plan_updated' })
       c.at = AT['2-plan-ready']
     }
@@ -1235,6 +1258,9 @@ export class FixtureSource implements DataSource {
       `The other options were ${((d.options as string[] | undefined) ?? []).filter((o) => o !== d.chosen).join(', ') || 'not written down'}. (Demo data: the stand-in answers from the record.)`
     const e = rec.evidence?.find((x) => x.id === id)
     if (e) return `It shows: ${String(e.observed || e.name || e.title || 'what the check saw')}. It covers ${((e.proves as string[] | undefined) ?? []).length || 'no'} behaviours, and it is ${e.fresh === false ? 'out of date' : 'current'} for this code. (Demo data: the stand-in answers from the record.)`
+    // A plan question of the demo's (fixtures-answers.ts), asked about before or after it is answered.
+    const q = this.status(c).plan?.open_decisions?.find((x) => `plan:${x.id}` === id)
+    if (q) return `${q.answer ? `You chose **${q.answer}**.` : 'This is still open.'} The options are ${(q.options ?? []).join(' or ') || 'not written down'}; the plan recommends ${q.recommended ?? 'none of them'}. (Demo data: the stand-in answers from the plan.)`
     return 'I could not find that in this change’s record.'
   }
 
@@ -1872,7 +1898,7 @@ export class FixtureSource implements DataSource {
     return this.planReview.answer(name, id, answer, text)
   }
 
-  async decide(name: string, subject: string, choice: DecisionChoice, reason: string) {
+  async decide(name: string, subject: string, choice: DecisionChoice, reason: string, from?: 'thread') {
     const c = this.card(name)
     // Held while an e2e test sets `globalThis.__flowDemoDecideHold`, so it can see what a click shows before the engine
     // answers.
@@ -1886,7 +1912,7 @@ export class FixtureSource implements DataSource {
     // answer says when the fixes are due (fixtures-decide.ts).
     const extra = demoFindingsCards().has(c.name)
     const raw = c.at === AT['5-needs-you'] ? structuredClone(this.snapshots[c.at]) : null
-    const out = demoDecide(c, raw, subject, choice, reason, extra)
+    const out = demoDecide(c, raw, subject, choice, reason, extra, from)
     if (raw && allSettled(c, raw, extra)) c.at = AT['6-ready-to-test']
     return out
   }
@@ -2142,13 +2168,15 @@ export class FixtureSource implements DataSource {
       }
       return { recorded: true, decision: kept }
     }
+    if (d.take_back) return { recorded: true, decision: takeBack(c as typeof c & { recorded: NonNullable<Card['recorded']> }, d.take_back) }
     const { task: _task, ...rest } = d
     await new Promise((r) => setTimeout(r, 800))
     const at = new Date().toISOString()
     // The one it replaces is superseded, as the engine's newest-wins marks it (lib/flowrecord.py build_decisions): the
     // one it names, else the current one on its subject (a fault or a risk answered again).
     const earlier = c.recorded.decisions.find((e) => (d.supersedes ? e.id === d.supersedes : d.subject != null && e.subject === d.subject && !e.superseded_by))
-    const decision = { ...rest, id: `rec:${c.recorded.decisions.length + 1}`, uid: `${c.name}/rec:${c.recorded.decisions.length + 1}`, subject: d.subject ?? null, source: 'recorded',
+    const n = c.recorded.decisions.length + (c.recorded.taken?.length ?? 0) + 1
+    const decision = { ...rest, id: `rec:${n}`, uid: `${c.name}/rec:${n}`, subject: d.subject ?? null, source: 'recorded',
       status: 'current', at, supersedes: earlier?.id ?? d.supersedes ?? null, superseded_by: null, conflicts: [], conflict_details: [], check: { at, verdict: 'clear' }, pending: false }
     if (earlier) Object.assign(earlier, { superseded_by: decision.id, status: 'superseded' })
     c.recorded.decisions.push(decision)

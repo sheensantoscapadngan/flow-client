@@ -586,8 +586,10 @@ def items_api_test():
         prompt = json.loads(open(e.count + "/thread-turn-prompts").read().splitlines()[-1])["prompt"]
         result = [x for x in lines if isinstance(x, dict) and x.get("event") == "result"]
         check(code == 200 and "Walkthrough thread" in prompt and "Breaks existing clients" in prompt and "calc.js:2" in prompt
-              and "Decision:" in prompt and result and result[-1]["item"]["key"] == "raise:1",
-              "a raised point has its own thread, which knows the point and ends in a decision")
+              and "offers to keep it on the card's record" in prompt and "\"Decision:\"" not in prompt
+              and result and result[-1]["item"]["key"] == "raise:1",
+              "a raised point has its own thread, which knows the point, and what it settles is said plainly for Flow "
+              "to offer to keep, never as a line of a set form")
         code, out = api(t + "/threads/raise:1")
         check(code == 200 and out["thread"]["key"] == "raise:1" and out["thread"]["turns"] == 1,
               "the point's thread is kept under its key")

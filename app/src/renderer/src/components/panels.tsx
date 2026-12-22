@@ -492,13 +492,18 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
   const row = useRef<HTMLDivElement>(null)
   const ask = useRef(onAsk)
   ask.current = onAsk
+  // Change from a conversation's "Recorded: …" (Chat.tsx Notes): the row opens on its choices, as its own Change does.
+  const change = useRef(() => {})
+  change.current = () => (open || onToggle(), !made && setChanging(true))
   // Where it is in the code, behind its `</>` control beside the row's marks.
   const places = useCodePlaces([{ places: f.file ? [{ path: f.file, line: f.line ?? null }] : [] }], 'px-4 pb-2 pl-9')
   useEffect(() => {
     const el = row.current
     const on = () => ask.current()
+    const again = () => change.current()
     el?.addEventListener('flow-ask', on)
-    return () => el?.removeEventListener('flow-ask', on)
+    el?.addEventListener('flow-change', again)
+    return () => (el?.removeEventListener('flow-ask', on), el?.removeEventListener('flow-change', again))
   }, [])
   return (
     <div ref={row} className="finding min-w-0" data-testid="finding" data-intent-region="" data-key={f.key} data-entity={f.key} data-decided={chosen ?? undefined} {...places.row}
@@ -527,6 +532,11 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
           : f.decided ? <Badge tone={made ? 'ready' : 'neutral'} className="flex-none" data-testid="finding-decided">{findingDecided(f.decided)}</Badge>
           : early ? <span title={EARLY_TITLE}><Badge tone="neutral" className="flex-none" data-testid="finding-early">{EARLY_MARK}</Badge></span>
           : blocking ? <Badge tone="needs" className="flex-none">Needs you</Badge> : null}
+        {/* Decided in its own conversation: opening the row shows that conversation, where it was settled. */}
+        {decided && f.decided_in === 'thread' && !open && (
+          <button type="button" className="flex-none text-[12px] text-muted underline-offset-2 hover:text-text hover:underline" onClick={onToggle}
+            data-testid="finding-conversation">Decided in conversation</button>
+        )}
         {decided && !made && !changing && (
           <Button variant="ghost" size="sm" className="flex-none text-muted" onClick={() => (open || onToggle(), setChanging(true))}
             title="Decide it again: the newest decision is the one that counts" data-testid="finding-change">Change</Button>

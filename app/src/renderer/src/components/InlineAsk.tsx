@@ -273,6 +273,16 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
     if (now.current) toDock(now.current)
     askDock.back(me)
   }, [toDock, me])
+  // A row opened to answer again (Change from a chat, Change the decision from the Next panel: the row's
+  // `flow-change`, record/Followed.tsx actOnRow) is where the person goes next: the open thread goes to the dock, as on
+  // leaving the page, so it never covers the row. Focus stays on the row.
+  useEffect(() => {
+    const r = root.current
+    if (!r) return
+    const away = () => void (now.current && minimize(false))
+    r.addEventListener('flow-change', away)
+    return () => r.removeEventListener('flow-change', away)
+  }, [minimize])
   // Another host opened its panel: this one's goes to the dock.
   const front = useFrontHost()
   useEffect(() => {
@@ -460,7 +470,13 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
   onPin: () => void
 }) {
   const { t, block } = entry
-  const anchor = () => (t.range?.startContainer.isConnected && t.range.getBoundingClientRect().width ? t.range.getBoundingClientRect() : block?.isConnected ? block.getBoundingClientRect() : null)
+  // A row drawn again (answered and folded, or opened to change) is the same source: found again by its entity.
+  const again = () => {
+    const id = t.key.includes('/') ? t.key.slice(t.key.indexOf('/') + 1) : t.key
+    return [...document.querySelectorAll<HTMLElement>(`[data-ask-row="${CSS.escape(id)}"], [data-entity="${CSS.escape(id)}"]`)].find((el) => !el.closest('[data-inline-ask]')) ?? null
+  }
+  const anchor = () => (t.range?.startContainer.isConnected && t.range.getBoundingClientRect().width ? t.range.getBoundingClientRect()
+    : block?.isConnected ? block.getBoundingClientRect() : block ? again()?.getBoundingClientRect() ?? null : null)
   const [, bump] = useState(0)
   useLayoutEffect(() => {
     let frame = 0

@@ -12,6 +12,7 @@ import {
 } from '../../src/shared/attention'
 import { choiceAnswerIds, matchChoices } from '../../src/shared/behaviour'
 import { displayText, engineWords } from '../../src/shared/display'
+import { planAnswers } from '../../src/shared/planquestions'
 import { tabCount, type OpenView } from '../../src/shared/open'
 import { toRecord, type CardRecord, type RecDecision } from '../../src/shared/record'
 import type { TaskStatus } from '../../src/shared/types'
@@ -376,7 +377,7 @@ describe('what needs the person’s answer, in one place', () => {
     const rec = toRecord((s as unknown as { record: unknown }).record)!
     const v = attentionOf(rec, attentionContext(s), 'review')
     expect(v.rest.map((e) => e.d.subject)).toContain('fault:DC2')
-    const line = recordApart(v, rec, { changes: [], faults: faultsAnswered(s, 'review').map((f) => f.answer), choices: [] })
+    const line = recordApart(v, rec, { changes: [], faults: faultsAnswered(s, 'review').map((f) => f.answer), choices: [], questions: [] })
     expect(line.rest.map((e) => e.d.subject)).not.toContain('fault:DC2')
     expect(line.rest).toHaveLength(v.rest.length - 1)
   })
@@ -386,21 +387,24 @@ describe('what needs the person’s answer, in one place', () => {
     const risk = decision({ id: 'rec:3', subject: 'risk:RK2', title: 'Risk: A member list leaves the product', chosen: 'Fix it first' })
     const change = decision({ id: 'discuss:D7', title: 'Send the link by email too' })
     const other = decision({ id: 'plan:Q4', title: 'Which button starts the export?' })
+    const answer = decision({ id: 'rec:5', subject: 'plan:Q5', title: 'Which file type does the export use?', chosen: 'CSV' })
     const attention = { off_page: [{ key: 'fault:R6', title: 'A team with no members gets a file with no header row', fault_of: null }], needs: [] }
-    const rec = record([fault, risk, change, other])
+    const rec = record([fault, risk, change, other, answer])
     const v = attentionOf(rec, NONE, 'build')
-    expect(ids(v.rest).sort()).toEqual(['discuss:D7', 'fault-answer:fault:R6', 'plan:Q4', 'rec:3'])
+    expect(ids(v.rest).sort()).toEqual(['discuss:D7', 'fault-answer:fault:R6', 'plan:Q4', 'rec:3', 'rec:5'])
     // What each kind of row shows in place, found as the view finds it. The type asks for every kind (IN_PLACE), so a
     // new kind of row that shows an answer where it is has to be given here, and is held to the same rule.
     const choice = { id: 'risk-RK2', kind: 'risk' as const, title: 'A member list leaves the product', subject: 'risk:RK2', since: null }
     const shown: InPlace = {
       changes: [String(change.id)],
       faults: faultsAnswered({ record: { decisions: [fault, risk, change, other], attention } } as unknown as TaskStatus, 'build').map((f) => f.answer),
-      choices: choiceAnswerIds([choice], matchChoices([choice], rec.decisions))
+      choices: choiceAnswerIds([choice], matchChoices([choice], rec.decisions)),
+      questions: planAnswers({ plan: { exists: true, valid: true, approved: false, open_decisions: [
+        { id: 'Q5', question: 'Which file type does the export use?', recommended: 'CSV', answer: 'CSV', recorded: 'rec:5', taking_in: true }] } }).map((a) => a.decision)
     }
-    expect(shown).toEqual({ changes: ['discuss:D7'], faults: ['fault-answer:fault:R6'], choices: ['rec:3'] })
+    expect(shown).toEqual({ changes: ['discuss:D7'], faults: ['fault-answer:fault:R6'], choices: ['rec:3'], questions: ['rec:5'] })
     for (const k of IN_PLACE) {
-      const line = recordApart(v, rec, { changes: [], faults: [], choices: [], [k]: shown[k] } as InPlace)
+      const line = recordApart(v, rec, { changes: [], faults: [], choices: [], questions: [], [k]: shown[k] })
       expect(ids(line.rest)).toEqual(ids(v.rest).filter((id) => !shown[k].includes(id)))
       expect(line.rest).toHaveLength(v.rest.length - 1)
     }
@@ -409,7 +413,7 @@ describe('what needs the person’s answer, in one place', () => {
     expect(ids(line.rest)).toEqual(['plan:Q4'])
     expect(recordLine(line)).toBe('1 choice on record')
     // Nothing shown in place: the view as it was.
-    expect(recordApart(v, rec, { changes: [], faults: [], choices: [] })).toBe(v)
+    expect(recordApart(v, rec, { changes: [], faults: [], choices: [], questions: [] })).toBe(v)
   })
 
   it('counts on the tab exactly the rows it shows: findings, faults, points and conflicts, one row per decision', () => {

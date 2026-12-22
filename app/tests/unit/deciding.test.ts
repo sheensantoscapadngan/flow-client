@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { decidedHere, decideOutcome, findingsStopSays, fixesWaiting, fixNowOnList, fixHow, planAnswered, rowDraft, startFixesAfter, triageDecided } from '@shared/deciding'
+import { decidedHere, decideOutcome, findingsStopSays, fixesWaiting, fixNowOnList, fixHow, planAnswered, rowDraft, startFixesAfter, threadDecision, triageDecided } from '@shared/deciding'
 import { nextView } from '@shared/stages'
 import { buildLeft } from '@shared/findings'
 import { pageOf } from '@shared/page'
@@ -88,6 +88,55 @@ describe('a decision shown at the click', () => {
     // What it does not show yet is laid.
     expect(triageDecided(s, [{ key: 'BUG-1@a', decision: 'drop', said: 'later' }]).triage!.decisions[0].said).toBe('later')
     expect(triageDecided(s, [{ key: 'BUG-1@a', decision: 'undecided' }]).triage!.undecided).toContain('BUG-1@a')
+  })
+})
+
+describe('a finding decided in its own conversation', () => {
+  // What bin/flow finding_decided says under the reply, once the thread agent's call recorded it.
+  const said = (finding: Record<string, unknown>, more: Record<string, unknown> = {}) =>
+    ({ type: 'flow', event: 'recorded', chosen: 'Drop', entity: finding.key, review: false, fixes_due: false, finding: { decided_in: 'thread', ...finding }, ...more })
+
+  it("is the request its row's button sends, laid on the row the same way, saying where it was decided", () => {
+    const s = stopped()
+    const [a, b] = s.findings!.open.map((f) => f.key)
+    const d = threadDecision(said({ key: b, decision: 'drop', note: 'not this change' }))!
+    // The row's Drop sends {key, decision, note} (views/Card.tsx decide): the same request.
+    expect({ key: d.key, decision: d.decision, note: d.note }).toEqual({ key: b, decision: 'drop', note: 'not this change' })
+    const click = decidedHere(s, b, 'drop', 'not this change')
+    const here = decidedHere(s, d.key, d.decision, d.note, 'thread')
+    expect(here.findings!.decided).toEqual([{ ...click.findings!.decided![0], decided_in: 'thread' }])
+    expect(here.findings!.blocking).toEqual(click.findings!.blocking)
+    expect(here.findings!.open).toEqual(click.findings!.open)
+    // Decided again with the row's buttons: no longer said to be from the conversation.
+    expect(decidedHere(here, b, 'note', 'worth a look').findings!.decided![0].decided_in).toBeUndefined()
+    expect(decidedHere(here, b, 'fix', '').findings!.open.find((f) => f.key === b)!.decided_in).toBeUndefined()
+    // A fix decided there waits as a click's does, and the fixes start when the engine says they are due.
+    const fix = threadDecision(said({ key: a, decision: 'fix', note: '' }, { chosen: 'Fix it', fixes_due: true }))!
+    expect(decidedHere(s, a, fix.decision, fix.note, 'thread').findings!.open.find((f) => f.key === a)).toMatchObject({ pending_fix: true, decided_in: 'thread' })
+    expect(startFixesAfter(decideOutcome({ fixes_due: fix.fixesDue }), fix.decision)).toBe(true)
+    expect(startFixesAfter(decideOutcome({ fixes_due: d.fixesDue }), d.decision)).toBe(false)
+  })
+
+  it("on a review card: Comment on it with the person's note, as the row's, for the review's own findings and a round's", () => {
+    const s = { triage: { groups: [], decisions: [], started: true, complete: false, undecided: ['BUG-2@b'] },
+      followup: { rounds: [], points: [], findings: [{ key: 'BUG-9@z', round: 2, decision: null }] } } as unknown as TaskStatus
+    const d = threadDecision(said({ key: 'BUG-2@b', decision: 'comment', note: '', said: 'ask why the limit is 50' }, { review: true, chosen: 'Comment on it' }))!
+    expect(d).toMatchObject({ review: true, decision: 'comment', said: 'ask why the limit is 50' })
+    const v = triageDecided(s, [{ key: d.key, decision: 'comment', said: d.said, decided_in: 'thread' }])
+    expect(v.triage!.decisions).toEqual([expect.objectContaining({ key: 'BUG-2@b', decision: 'comment', said: 'ask why the limit is 50', decided_in: 'thread' })])
+    expect(v.triage!.undecided).toEqual([])
+    const r = triageDecided(s, [{ key: 'BUG-9@z', decision: 'drop', decided_in: 'thread' }])
+    expect(r.followup!.findings![0]).toMatchObject({ decision: 'drop', decided_in: 'thread' })
+    // Decided again on the row: no longer from the conversation.
+    expect(triageDecided(v, [{ key: 'BUG-2@b', decision: 'drop' }]).triage!.decisions[0].decided_in).toBeUndefined()
+    expect(triageDecided(r, [{ key: 'BUG-9@z', decision: 'comment' }]).followup!.findings![0].decided_in).toBeUndefined()
+  })
+
+  it("reads only a finding's decision: never a plan answer's line, another kind's choice or another event", () => {
+    expect(threadDecision({ type: 'flow', event: 'recorded', chosen: 'A download link', entity: 'plan:Q1', to_plan: true })).toBeNull()
+    expect(threadDecision(said({ key: 'BUG-1@a', decision: 'fix', note: '' }, { review: true }))).toBeNull()
+    expect(threadDecision(said({ key: 'BUG-1@a', decision: 'comment', note: '' }))).toBeNull()
+    expect(threadDecision({ ...said({ key: 'BUG-1@a', decision: 'drop', note: '' }), event: 'result' })).toBeNull()
   })
 })
 

@@ -61,6 +61,9 @@ export type Note =
   /** Flow summarised the conversation's earlier messages for the agent (its context grew long); the transcript keeps
    * them all. `summary`: what the agent was given instead, when known. */
   | { id: string; kind: 'summary'; summary?: string }
+  /** The person's choice in this conversation, recorded on the card as their decision (bin/flow thread_decided):
+   * `entity`, its row on Decisions (a plan question's key, else the decision's id), where Change opens it. */
+  | { id: string; kind: 'recorded'; chosen: string; entity: string }
 
 export interface ChatTurn {
   id: string
@@ -489,6 +492,13 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
           const text = said || 'Waiting for another step to finish first.'
           const behind = line.terminal === true && typeof line.behind === 'string' && line.behind ? line.behind : undefined
           if (!t.notes.some((x) => x.kind === 'waiting')) t.notes.push({ id: id('n'), kind: 'waiting', text, ...(behind ? { behind } : {}) })
+        } else if (line.event === 'recorded') {
+          // Under the reply that recorded it: said once, whatever the stream says again.
+          const t = current()
+          const chosen = typeof line.chosen === 'string' ? line.chosen.trim() : ''
+          const entity = typeof line.entity === 'string' ? line.entity : ''
+          if (chosen && entity && !t.notes.some((x) => x.kind === 'recorded' && x.entity === entity && x.chosen === chosen))
+            t.notes.push({ id: id('n'), kind: 'recorded', chosen, entity })
         } else if (line.event === 'summarised') {
           const kept = line.kept && typeof line.kept === 'object' ? (line.kept as Raw) : {}
           const summary = typeof kept.summary === 'string' && kept.summary.trim() ? kept.summary.trim() : undefined

@@ -2043,9 +2043,12 @@ def mcp_servers(args, off=()):
     servers = {}
     for i, a in enumerate(args):
         if a == "--mcp-config" and i + 1 < len(args):
+            # A file's, or the config itself (a thread's record_decision tool, decide_args).
+            given = args[i + 1]
             try:
-                servers.update(json.loads(Path(args[i + 1]).read_text()).get("mcpServers") or {})
-            except (OSError, ValueError):
+                servers.update(json.loads(given if given.lstrip().startswith("{") else Path(given).read_text())
+                               .get("mcpServers") or {})
+            except (OSError, ValueError, AttributeError):
                 pass
     for name in list(servers):
         tools = [x[len("mcp__%s__" % name):] for x in off if x.startswith("mcp__%s__" % name)]
@@ -3433,8 +3436,11 @@ def next_action(t):
                         "with `flow plan --keep`")
     if not approved(t):
         try:
+            # An answer the person gave on the card answers its question before plan.md says it (approving writes
+            # it in: fill_answered_questions).
+            given = record_lib().plan_answers(t.dir)
             unanswered = [q.get("id") for q in validate_plan(t.p("plan.md"))["open_decisions"]
-                          if q.get("answer") in (None, "")]
+                          if q.get("answer") in (None, "") and q.get("id") not in given]
         except FlowError as e:
             return "plan", "plan.md is not complete yet: %s" % e
         if unanswered:
@@ -5656,7 +5662,7 @@ def warm_turn(t, args):
             if pass_kind(t, target) and live_on() else None
         if parts and not thread_file(t, args.key).exists():
             # Its group's agent, started now with no message: the first question pays no start.
-            warm_session(t, "thread", parts[0])
+            warm_session(t, "thread", parts[0], pass_extra(t, pass_kind(t, target), parts[0]))
         elif not parts:
             prepared("thread_opening", lambda: thread_opening(t, *target))
     elif args.command == "chat" and getattr(args, "id", None):
@@ -5917,7 +5923,9 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
                       guard=guard_settings() if claude else None, scratch=t.logs if hasattr(t, "logs") else None,
                       legacy={"blocks": json.dumps({"type": "user", "message": {"role": "user", "content": blocks}})
                               + "\n"} if blocks else {}, untrusted=untrusted_code(t),
-                      mcp=None if claude else mcp_servers(browser, off=CHAT_BROWSER_OFF if browser else ()))
+                      # A server in `extra` (a decision thread's record_decision, thread_decide) too.
+                      mcp=None if claude else mcp_servers(list(browser) + list(extra),
+                                                          off=CHAT_BROWSER_OFF if browser else ()))
     if not claude and not first and not native:
         raise FlowError("this conversation's %s session can't be found; start a new one" % r.title)
     command = r.command(made("kept" if live else "turn"))
@@ -6233,8 +6241,9 @@ def plan_review_prompt(t):
 
 
 def plan_answered_told(t, told):
-    """A planning turn's words, with the plan's open questions the person already answered on this card another way
-    (questions_answered) added once: the plan writes those answers in and never asks them."""
+    """A planning turn's words, with the plan's open questions the person already answered on this card and plan.md
+    does not say yet (questions_answered: their own answer to it, or one given another way) added once: the plan
+    writes those answers in and never asks them."""
     try:
         data = last_json(t.p("plan.md")) if t.p("plan.md").exists() else {}
     except FlowError:
@@ -6253,10 +6262,11 @@ def plan_answered_told(t, told):
         return told
     st["answered_told"] = said
     t.save()
-    return "\n\n".join(x for x in (told, "The user already answered these open questions of the plan on this change, "
-                                         "in other words (a decision they recorded, or an answer elsewhere on the "
-                                         "card). Write each answer into plan.md now, and never ask them again:\n"
-                                   + "\n".join(lines)) if x)
+    return "\n\n".join(x for x in (told, "The user already answered these open questions of the plan on this change "
+                                         "(with the question's own buttons, in a decision they recorded, or elsewhere "
+                                         "on the card). Write each answer into plan.md now, word for word as the "
+                                         "question's `answer`, update what follows from it, and never ask them "
+                                         "again:\n" + "\n".join(lines)) if x)
 
 
 def plan_history_told(t, told):
@@ -9781,8 +9791,11 @@ def answered_decisions(t, key):
         points = notes_json(t.p("discuss-notes.md"), "points")
     except FlowError:
         points = []
+    # A question the person answered on the card is said once, as that recorded decision (below).
+    mine = {m.group(1) for m in (record_lib().PLAN_SUBJECT.match(str(d.get("subject") or "")) for d in own) if m}
     out = [("plan:%s" % q["id"], q.get("question"), q["answer"]) for q in plan.get("open_decisions") or []
-           if isinstance(q, dict) and q.get("id") and q.get("answer") not in (None, "") and q.get("kind") != "process"]
+           if isinstance(q, dict) and q.get("id") and q.get("answer") not in (None, "") and q.get("kind") != "process"
+           and q["id"] not in mine]
     # As decisions_view lists them: a point decided as a change, not one on a finding, a risk or a change after the build.
     out += [("discuss:%s" % p["id"], p.get("note") or p.get("summary"), p.get("summary") or p.get("note"))
             for p in points if isinstance(p, dict) and p.get("id") and p.get("decision") == "change"
@@ -12434,15 +12447,16 @@ def write_notes_points(notes, points, section=None):
 
 
 
-def decide(t, key, decision, reason="", source="app"):
+def decide(t, key, decision, reason="", source="app", decided_in=None):
     """Records the user's decision on one finding as a discussion point, at once; a later decision replaces an earlier
     one. Never held for Flow's work: a turn that rewrites the notes meanwhile works on its own copy (staged_notes), and
-    the two meet when it ends (lib/flownotes.py merge, where the person's decision wins)."""
+    the two meet when it ends (lib/flownotes.py merge, where the person's decision wins). `decided_in`: "thread" for
+    one made in the finding's own conversation (finding_decided), which its row says."""
     if decision not in DECISIONS:
         raise FlowError("a decision is one of %s" % ", ".join(sorted(DECISIONS)))
     f = find_finding(t, key)
     sync_notes(t)
-    return record_decision(t, f, key, decision, reason, source)
+    return record_decision(t, f, key, decision, reason, source, decided_in=decided_in)
 
 
 def fixed_already(t, key):
@@ -12552,7 +12566,9 @@ def open_finding_view(t, f, pending):
         how = {"text": agreed, "from": "thread"}
     # `earlier`: the decision made on it under the key an earlier check gave it (with_earlier), which the code there
     # changed since: the app offers to keep it.
-    extra = {"fix_note": said, "agreed_fix": agreed, "fix_how": how, "earlier": f.get("earlier")}
+    # `decided_in`: "thread" when its own conversation decided the fix waiting (finding_decided), which its row says.
+    extra = {"fix_note": said, "agreed_fix": agreed, "fix_how": how, "earlier": f.get("earlier"),
+             "decided_in": (pending or {}).get("decided_in")}
     return dict(compact_finding(f), thread=path.exists(), pending_fix=pending is not None,
                 **{k: v for k, v in extra.items() if v})
 
@@ -12581,7 +12597,8 @@ def decided_views(t, findings, points):
             continue
         choice = "fix" if made else "defer" if p.get("deferred") else p["decision"]
         out.append(dict(open_finding_view(t, f, None), decided=dict({"choice": choice, "reason": p.get("note") or None},
-                                                                     **({"made": True} if made else {}))))
+                                                                     **({"made": True} if made else {})),
+                        **({"decided_in": p["decided_in"]} if p.get("decided_in") else {})))
     return out
 
 
@@ -12606,7 +12623,7 @@ def findings_early(t, locks):
                for n in list(report_stages(t)) + ["gate", "autofix"])
 
 
-def record_decision(t, f, key, decision, reason, source):
+def record_decision(t, f, key, decision, reason, source, decided_in=None):
     """Writes one decision on finding `f` into discuss-notes.md, under the notes' file lock (decide)."""
     notes = t.p("discuss-notes.md")
     with notes_locked(t):
@@ -12628,7 +12645,7 @@ def record_decision(t, f, key, decision, reason, source):
         note = reason.strip() or {"fix": "fix it: %s" % (f.get("fix") or what), "drop": "not worth acting on: %s" % what,
                                   "note": "noted: %s" % what, "defer": "deferred to later work: %s" % what}[decision]
         point = {"id": pid, "decision": DECISIONS[decision], "finding": key, "file": f.get("file"), "line": f.get("line"),
-                 "note": note, "source": source, "decided": now()}
+                 "note": note, "source": source, "decided": now(), "decided_in": decided_in}
         if decision == "fix":
             point["status"] = "pending"
             # How the person wants it fixed, in their words (Fix it's line): the discussion that makes the fix follows
@@ -12645,7 +12662,8 @@ def record_decision(t, f, key, decision, reason, source):
             point["before"] = [before] + [k for k in (again or {}).get("before") or [] if k != before]
         point = {k: v for k, v in point.items() if v not in (None, "")}
         points = [p for p in points if p.get("finding") != key and p is not again] + [point]
-        section = "## %s (decided in the app)\n\nFinding %s: %s\n\nDecision: %s. %s" % (pid, key, what, decision, note)
+        section = "## %s (%s)\n\nFinding %s: %s\n\nDecision: %s. %s" % (
+            pid, "decided in its conversation" if decided_in else "decided in the app", key, what, decision, note)
         write_notes_points(notes, points, section)
     emit(t, "decision", subject=key, decision=decision, recorded=DECISIONS[decision], point=pid, reason=note,
          pending=decision == "fix")
@@ -12674,6 +12692,12 @@ def note_only(item, earlier):
     Add a note): it names the same decision, gives `said`, and no words for the comment."""
     return bool(earlier) and "said" in item and "note" not in item and "reason" not in item \
         and earlier.get("decision") == item.get("decision")
+
+
+def decided_in(item):
+    """Where a decision item was made, when not on the finding's row: "thread", its own conversation
+    (finding_decided)."""
+    return "thread" if item.get("decided_in") == "thread" else None
 
 
 def round_decide(t, items, rows):
@@ -12718,11 +12742,15 @@ def round_decide(t, items, rows):
             note = text or (" ".join(x.strip() for x in (f.get("title"), f.get("fix")) if x)
                             if item["decision"] != "drop" else "dropped in the app")
             point.update(decision=item["decision"], status="recorded", note=note, decided=now())
+            # Where it was decided: its own conversation, or (none) its row.
+            point.pop("decided_in", None)
+            if decided_in(item):
+                point["decided_in"] = decided_in(item)
             if "said" in item:
                 set_said(point, item["said"])
-            sections.append("## %s (new in follow-up round %d, decided in the app)\n\n%s\n\nDecision: %s.%s"
-                            % (point["id"], n, note, item["decision"],
-                               " Your note: %s" % point["said"] if point.get("said") else ""))
+            sections.append("## %s (new in follow-up round %d, decided in %s)\n\n%s\n\nDecision: %s.%s"
+                            % (point["id"], n, "its conversation" if decided_in(item) else "the app", note,
+                               item["decision"], " Your note: %s" % point["said"] if point.get("said") else ""))
             recorded.append(dict({"id": f["id"], "key": item["key"], "decision": item["decision"], "note": note,
                                   "point": point["id"]}, **({"said": point["said"]} if point.get("said") else {})))
         write_notes_points(notes, points, "\n\n".join(sections) or None)
@@ -12797,7 +12825,7 @@ def triage_decide_now(t, items):
         text = (item.get("note") or "").strip()
         d = {"id": f["id"], "key": f["key"], "decision": item["decision"], "file": f.get("file"),
              "line": f.get("line"), "verdict": "unsure" if f.get("confirmation_verdict") == "unsure" else "valid",
-             "source": "app", "decided": now()}
+             "source": "app", "decided": now(), "decided_in": decided_in(item)}
         if item["decision"] == "drop":
             d["reason"] = text or "dropped in the app"
         else:
@@ -12831,6 +12859,36 @@ def triage_decide_now(t, items):
     return from_rounds + recorded, complete
 
 
+def decide_items(t, items):
+    """Records decisions on findings ([{key, decision, note, said?, decided_in?}]), wherever they were made: the
+    finding's buttons (`flow decide`, the app's route) or its thread (finding_decided). With flow home running, the
+    card's owner records them (its route runs `flow decide --batch`); else here. Each one's check runs in the
+    background (check_later). Returns {decisions, complete} on a review, {decisions, fixes_due} on the person's own
+    change: whether every finding that needs them is decided now with a fix among them, so the app starts the fixes
+    (one pass for all of them, lib/flowapi.py fix)."""
+    if any("said" in i for i in items) and t.kind != "review":
+        raise FlowError("a note on the decision is for a review's findings")
+    card = owner_card(t) if all(isinstance(i.get("key"), str) and i["key"] for i in items) else None
+    if t.kind == "review":
+        got = owner_write(card, "decide", {"batch": items})
+        if got is not None:
+            return {"decisions": got["decisions"], "complete": got["complete"]}
+        recorded, complete = triage_decide(t, items)
+        check_later(t, [d["key"] for d in recorded if d["decision"] != TRIAGE_UNDO])
+        return {"decisions": recorded, "complete": complete}
+    if t.kind != "build":
+        raise FlowError("flow decide is for your own build task or a review")
+    if any(i.get("decision") == TRIAGE_UNDO for i in items):
+        raise FlowError("%s takes back a decision on a review's finding" % TRIAGE_UNDO)
+    got = owner_write(card, "decide", {"batch": items})
+    if got is not None:
+        return {"decisions": got["decisions"], "fixes_due": got["fixes_due"]}
+    points = [decide(t, i.get("key"), i.get("decision"), i.get("note") or "", decided_in=i.get("decided_in"))
+              for i in items]
+    check_later(t, [p.get("finding") for p in points])
+    return {"decisions": points, "fixes_due": fixes_due(t)}
+
+
 def cmd_decide(t, args):
     t.require()
     if args.batch:
@@ -12848,17 +12906,9 @@ def cmd_decide(t, args):
                              else {}))]
     else:
         raise FlowError("name a finding key and a decision, or pass --batch")
-    if any("said" in i for i in items) and t.kind != "review":
-        raise FlowError("a note on the decision is for a review's findings")
-    # With flow home running, the card's owner records them (its route runs this command with --batch).
-    card = owner_card(t) if all(isinstance(i.get("key"), str) and i["key"] for i in items) else None
+    out = decide_items(t, items)
     if t.kind == "review":
-        got = owner_write(card, "decide", {"batch": items})
-        if got is not None:
-            recorded, complete = got["decisions"], got["complete"]
-        else:
-            recorded, complete = triage_decide(t, items)
-            check_later(t, [d["key"] for d in recorded if d["decision"] != TRIAGE_UNDO])
+        recorded, complete = out["decisions"], out["complete"]
         if args.json:
             print(json.dumps({"decisions": recorded, "complete": complete} if args.batch else recorded[0]))
             return 0
@@ -12867,19 +12917,7 @@ def cmd_decide(t, args):
         if complete:
             print("Triage complete. Next: `%s` drafts the comments." % t.command("comments"))
         return 0
-    if t.kind != "build":
-        raise FlowError("flow decide is for your own build task or a review")
-    if any(i.get("decision") == TRIAGE_UNDO for i in items):
-        raise FlowError("%s takes back a decision on a review's finding" % TRIAGE_UNDO)
-    got = owner_write(card, "decide", {"batch": items})
-    if got is not None:
-        points, due = got["decisions"], got["fixes_due"]
-    else:
-        points = [decide(t, i.get("key"), i.get("decision"), i.get("note") or "") for i in items]
-        check_later(t, [p.get("finding") for p in points])
-        # Whether every finding that needs the person is decided now, with a fix among them: the app then starts the
-        # fixes (one pass for all of them, lib/flowapi.py fix).
-        due = fixes_due(t)
+    points, due = out["decisions"], out["fixes_due"]
     if args.json:
         print(json.dumps(dict({"decisions": points}, fixes_due=due) if args.batch else dict(points[0], fixes_due=due)))
         return 0
@@ -12905,15 +12943,41 @@ def thread_prompt(t, f):
         "The finding:\n```json\n%s\n```" % json.dumps(keep, indent=1),
         "Context:\n" + context_lines(t, intent_lines(t) + ["- All findings: %s" % t.p("findings.md")]),
         ("Read the code it points at before you answer, and answer plainly: whether it holds, what a user would see, "
-         "and what fixing it would take. Do not edit any file: this conversation only helps the user decide. "
-         + FINDING_BUTTONS + choose_rule("Fix it, Drop, Note or Later") if t.kind != "review" else
+         "and what fixing it would take. Do not edit any file. "
+         + FINDING_BUTTONS + finding_decide_rule(t) + " " + choose_rule("Fix it, Drop, Note or Later")
+         if t.kind != "review" else
          "This is someone else's PR, and the user decides whether to raise the finding with its author. Follow the "
          "triage-findings skill's rules for checking and presenting one finding (%s): check it against the code, give "
          "your verdict, and say what the author would need to do. Do not edit any file. The user decides with the "
          "finding's buttons in the app, which are only these: Comment on it (Flow drafts a review comment for the "
          "author from the finding and this conversation; a question for the author is a comment too) and Drop it. "
-         "Name no other button. %s The reason is the point as one plain sentence, kept as their note on it."
-         % (SKILLS / "triage-findings" / "SKILL.md", choose_rule("Comment on it or Drop it")))])
+         "Name no other button. %s %s The reason is the point as one plain sentence, kept as their note on it."
+         % (SKILLS / "triage-findings" / "SKILL.md", finding_decide_rule(t), choose_rule("Comment on it or Drop it")))])
+
+
+def finding_decide_rule(t, several=False):
+    """How a finding's thread records what the person decides there (thread_tool, finding_decided): the agent's call,
+    as the button they would have clicked, with examples of a decision and of weighing one, so nothing is recorded
+    before they have decided. `several`: a pass's agent, which names the finding by its title."""
+    review = t.kind == "review"
+    return (
+        "When the user decides the finding in this conversation, record it with the record_decision tool "
+        "(mcp__decide__record_decision; load it with ToolSearch if it is deferred), as the button they would have "
+        "clicked: `choice` is that button, word for word one of %s, and `why` is %s.%s Then say in one line what was "
+        "recorded. Call it only once they have decided: %s is a decision; %s is not, so answer and record nothing. "
+        "Never record your own recommendation unless they agreed to it. If they change their mind later in the "
+        "conversation, record the new decision: the newest counts." % (
+            "Comment on it or Drop it (asking the author something is Comment on it)" if review
+            else "Fix it, Say how, Drop, Note or Later",
+            "their note on it in their words: what the comment should say or ask, or why they dropped it" if review
+            else "for Say how the way they want it fixed, for Drop, Note or Later their reason, in their words, and "
+            "empty for Fix it",
+            " In `about`, name the finding by its title as the user's message names it." if several else "",
+            "\"Let's drop it, nobody sends an empty cart\", \"Ask the author why the limit is 50\", or \"Yes\" to a "
+            "comment you put to them" if review else "\"Drop it, nobody sends an empty cart\", \"Fix it the way you "
+            "said\", or \"Yes\" to a fix you put to them",
+            "\"Is this worth raising?\", \"What would the author need to do?\" or going over both sides" if review
+            else "\"Is this worth fixing?\", \"What would the fix take?\" or going over both sides"))
 
 
 # What a finding thread on the person's own change says about the finding's buttons (panels.tsx DecideRow), and the
@@ -13036,11 +13100,9 @@ def item_thread_prompt(t, item):
         ("Its code references: %s." % ", ".join(refs)) if refs else "It names no code; find what it is about.",
         "Context:\n" + context_lines(t, intent_lines(t) + [walkthrough_context(t) or "- No walkthrough yet."]),
         "Read the code it is about before you answer, and answer plainly: whether it holds, what a user or "
-        "integrator would see, and what the choice is. Do not edit any file. The conversation ends in a decision: "
-        "when the user has settled it, state it in one line starting \"Decision:\" (what was chosen, and why, in "
-        "their words), so the app can record it with this conversation as its source%s.%s" % (
+        "integrator would see, and what the choice is%s. Do not edit any file. %s%s" % (
             "; on someone else's PR, say too whether to raise it with the author as a review comment"
-            if t.kind == "review" else "",
+            if t.kind == "review" else "", SETTLED_HERE,
             # A point worth raising is answered with its card's two buttons (behaviour/ToDecide.tsx).
             " " + choose_rule("Comment on it or Drop it" if t.kind == "review" else "Raise it or Drop it")
             if item["kind"] == "raise" else "")])
@@ -13074,6 +13136,12 @@ def record_entity(t, key):
         for e in rec.get(field) or []:
             if isinstance(e, dict) and e.get("id") == eid:
                 return kind, e
+    # A plan question's thread (`plan:Q1`) once the question is answered: its answer, under the question's key.
+    if record_lib().PLAN_SUBJECT.match(eid):
+        e = next((d for d in rec.get("decisions") or [] if isinstance(d, dict) and d.get("subject") == eid
+                  and d.get("status") == "current"), None)
+        if e:
+            return "decision", e
     raise Gone("no decision or evidence %s in this card's record (`flow status --json` lists them under record)" % eid)
 
 
@@ -13096,11 +13164,38 @@ def record_thread_prompt(t, kind, e):
          "alternatives, what would change with another choice, and where the code does it." if kind == "decision" else
          "Read what it rests on (the test report, the screenshots, the code) before you answer, and answer plainly: "
          "what exactly it shows, what it does not cover, and whether it is still current for the code as it is.")
-        + " Do not edit any file. If the user settles something, state it in one line starting \"Decision:\" (what "
-        "was chosen, and why, in their words), so the app can record it with this conversation as its source."
+        + " Do not edit any file. "
+        + (DECIDE_RULE if kind == "decision" and decidable(t, e) else SETTLED_HERE)
         # An open decision is answered with its options' buttons (record/Decisions.tsx OpenDecision).
         + (" " + choose_rule(" or ".join("“%s”" % o for o in e.get("options") or []))
            if kind == "decision" and e.get("status") == "open" and e.get("options") else "")])
+
+
+# What a thread with nothing of its own to record says about what the person settles there (a walkthrough item, a
+# passage, a decision their own rows decide): said plainly, it is what Flow drafts for the record from the conversation
+# after the turn (skills/draft-record), which the person confirms in one click. Never a line of a set form for Flow to
+# find in the reply.
+SETTLED_HERE = ("When the user settles something here, say plainly what they chose and why, in their words: Flow then "
+                "offers to keep it on the card's record from this conversation, for them to confirm.")
+# How a decision's own thread records what the person chooses there (thread_tool): the agent's call, with examples of
+# a choice and of weighing one, so nothing is recorded before they have chosen.
+DECIDE_RULE = (
+    "When the user makes the choice in this conversation, record it with the record_decision tool "
+    "(mcp__decide__record_decision; load it with ToolSearch if it is deferred): `choice` is what they chose, as a "
+    "short answer to the question (an option's own words when it is one), and `why` is their reason in their own "
+    "words. Then say in one line what was recorded. Call it only once they "
+    "have chosen: \"Let's keep exported files for 90 days\", \"Go with the download link\", or \"Yes\" to an answer "
+    "you put to them is a choice; \"What if we kept them for 90 days?\", \"Which is safer?\", or going over both "
+    "sides is not, so answer and record nothing. Never record your own recommendation unless they agreed to it. If "
+    "they change their mind later in the conversation, record the new choice: the newest counts.")
+
+
+def decidable(t, e):
+    """Whether a decision's thread records what the person chooses there (thread_decide): an open question of the
+    plan, or a choice or an answer on the person's own change; never a finding's call, a note or a fault, which their
+    own rows decide, nor a decision on a review of someone else's PR."""
+    return t.kind == "build" and e.get("role", "choice") in ("choice", "answer") and e.get("source") != "triage" \
+        and (e.get("status") == "open" and e.get("source") == "plan" or e.get("status") == "current")
 
 
 def thread_where(t):
@@ -13123,9 +13218,7 @@ def passage_thread_prompt(t):
         thread_where(t),
         "Context:\n" + context_lines(t, intent_lines(t)),
         "Read what the passage rests on (the plan, the code, the test report, the walkthrough) before you answer, and "
-        "answer plainly and briefly. Do not edit any file. If the user settles something, state it in one line starting "
-        "\"Decision:\" (what was chosen, and why, in their words), so the app can record it with this conversation as "
-        "its source."])
+        "answer plainly and briefly. Do not edit any file. " + SETTLED_HERE])
 
 
 REVIEW_THREAD_KEY = re.compile(r"^pr:([A-Za-z0-9_-]+)$")
@@ -13840,8 +13933,8 @@ def pass_header(t, kind, titles, diff, whole):
             "check it against the code, give your verdict, and say what the author would need to do. Do not edit any "
             "file. The user decides with the finding's buttons in the app, which are only these: Comment on it (Flow "
             "drafts a review comment for the author from the finding and this conversation; a question for the author "
-            "is a comment too) and Drop it. Name no other button. %s The reason is the point as one plain sentence, "
-            "kept as their note on it." % (SKILLS / "triage-findings" / "SKILL.md",
+            "is a comment too) and Drop it. Name no other button. %s %s The reason is the point as one plain sentence, "
+            "kept as their note on it." % (SKILLS / "triage-findings" / "SKILL.md", finding_decide_rule(t, True),
                                             choose_rule("Comment on it or Drop it"))]
     else:
         head = [
@@ -13854,7 +13947,7 @@ def pass_header(t, kind, titles, diff, whole):
             "The findings in this pass: %s." % "; ".join("“%s”" % x for x in titles),
             "Context:\n" + context_lines(t, intent_lines(t) + ["- All findings: %s" % t.p("findings.md")]),
             "For each finding, answer plainly: whether it holds, what a user would see, and what fixing it would take. "
-            "Do not edit any file: this conversation only helps the user decide. " + FINDING_BUTTONS
+            "Do not edit any file. " + FINDING_BUTTONS + finding_decide_rule(t, True) + " "
             + choose_rule("Fix it, Drop, Note or Later")]
     return "\n\n".join(head + [
         PLAIN_BY_DEFAULT, NO_IDS, PLAIN_WORDS,
@@ -13966,7 +14059,8 @@ def pass_turn(t, key, sid, target, words, first):
         move_agent(t, sid, native=group, started=started, seed=None, pass_id=pid)
         if nxt:
             # The person reached the group's last item: the next group's agent starts now, while they read.
-            threading.Thread(target=warm_session, args=(t, "thread", nxt), daemon=True).start()
+            threading.Thread(target=warm_session, args=(t, "thread", nxt, pass_extra(t, pass_kind(t, target), nxt)),
+                             daemon=True).start()
         told = ([] if started else [header]) + decided_since(t, pid, group, target)[0] + [brief]
     else:
         entry = agent_of(t, sid)
@@ -13981,9 +14075,10 @@ def pass_turn(t, key, sid, target, words, first):
     return "\n\n".join(told + ["The user, about “%s”: %s" % (title, words or ATTACHED_ONLY)])
 
 
-def warm_session(t, kind, session, extra=THREAD_TOOLS):
+def warm_session(t, kind, session, extra):
     """Asks flow home to start the agent for `session` (a pass group's, before its first message), with no message,
-    so no tokens: its start is paid while the person reads."""
+    so no tokens: its start is paid while the person reads. `extra`: the arguments its turns run with (pass_extra), so
+    the first one finds it running instead of starting another."""
     try:
         fr = runners_lib()
         choice = choose_runner(t, "%s-turn" % kind, legacy_models=False)
@@ -14046,11 +14141,18 @@ def cmd_thread(t, args):
         prompt = opening + "\n\nThe user: " + (words or ATTACHED_ONLY)
     else:
         prompt = words or ATTACHED_ONLY
-    # findings.md is written while the agent starts (what was read ahead, else read now): never before the person's
-    # message reaches it.
-    code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown=words,
-                    label="thread-%s" % path.stem, extra=THREAD_TOOLS, attachments=attached, answered=True,
-                    meanwhile=[("findings", lambda: chat_findings(t))])
+    # What the person decides here is recorded through the agent's call (thread_tool): a decision's own choice, a
+    # finding's buttons. A turn that went to a pass group's agent has the group's tool (pass_extra).
+    group = agent_of(t, info["session_id"])["session"] if passed else None
+    tool = thread_tool(t, path, args.key, target, group)
+    extra = pass_extra(t, pass_kind(t, target), group) if group else \
+        THREAD_TOOLS + (decide_args(t, tool["name"], tool["about"]) if tool else [])
+    with (decide_asking(t, tool, args.key) if tool else contextlib.nullcontext()) as asked:
+        # findings.md is written while the agent starts (what was read ahead, else read now): never before the
+        # person's message reaches it.
+        code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown=words,
+                        label="thread-%s" % path.stem, extra=extra, attachments=attached, answered=True,
+                        meanwhile=[("findings", lambda: chat_findings(t))])
     if t.diff_hash(fresh=True) != before:
         stream.flow("warning", message="the code changed during this thread turn; flow reviews such edits only in a "
                                        "discussion")
@@ -14067,13 +14169,232 @@ def cmd_thread(t, args):
     info["suggested"] = choose_lines(reply)
     info["suggested_at"] = info["updated"]
     path.write_text(json.dumps(info, indent=1) + "\n")
+    # What the person chose or decided here, recorded now, said under the reply ("Recorded: ... · Change").
+    recorded = None
+    if asked and code == 0:
+        recorded = thread_decided(t, args.key, entity[1], info, asked, stream) if entity else \
+            finding_decided(t, args.key, asked, stream)
     current = [p for p in notes_json(t.p("discuss-notes.md"), "points") if isinstance(p, dict)
                and p.get("finding") == args.key] if t.p("discuss-notes.md").exists() else []
     stream.flow("result", thread=args.key, decision=current[-1] if current else None,
                 agreed_fix=info.get("agreed_fix"), suggested=info["suggested"],
                 item={k: item[k] for k in ("key", "kind", "part", "id", "title")} if item else None,
-                entity={"kind": entity[0], "id": entity[1].get("id")} if entity else None, passage=passage)
+                entity={"kind": entity[0], "id": entity[1].get("id")} if entity else None, passage=passage,
+                recorded=(recorded.get("id") or recorded.get("point")) if recorded else None)
     return 0 if code == 0 else 1
+
+
+def decide_spec(t, name):
+    """Where the record_decision tool of conversation `name` (a thread's file stem, or `pass-<session>` for a pass
+    group's agent) keeps its spec (lib/flowdecidemcp.py), beside the card's threads and never read as one
+    (thread_counts)."""
+    return t.p(THREADS) / "decide" / ("%s.json" % name)
+
+
+def decide_args(t, name, about):
+    """The agent's arguments that give it conversation `name`'s record_decision tool: its MCP server, as an inline
+    --mcp-config, so they are the same words whenever they are made (a pass group's agent started early, warm_session,
+    and each turn that goes to it: a kept session's agent is the same one only while they are) and need no file before
+    a turn writes the spec. `about`: what holds before then (thread_tool)."""
+    config = {"mcpServers": {"decide": {"command": sys.executable, "args": [
+        str(ROOT / "lib" / "flowdecidemcp.py"), "--spec", str(decide_spec(t, name)),
+        "--about", json.dumps(about, separators=(",", ":"), sort_keys=True)]}}}
+    return ["--mcp-config", json.dumps(config, separators=(",", ":"))]
+
+
+def finding_tool(t, name, several):
+    """A finding thread's record_decision tool, or a pass group's (`several`: its findings named by title): its name,
+    and what it takes before a turn writes its spec (finding_item's buttons)."""
+    kind = "review" if t.kind == "review" else "build"
+    return {"name": name, "noun": "finding", "several": several,
+            "about": {"noun": "finding", "several": several, "fixed": True,
+                      "options": [o for o, _ in FINDING_CHOICES[kind]], "why": FINDING_WHY[kind]}}
+
+
+def pass_extra(t, kind, session):
+    """The arguments a pass group's agent runs with (`session`, its group's): a thread's tools, and on a findings pass
+    the group's record_decision tool. The same for the agent started early (warm_session) and for each turn sent to
+    it (cmd_thread)."""
+    return THREAD_TOOLS + (decide_args(t, *pass_tool(t, session)) if kind == "findings" else [])
+
+
+def pass_tool(t, session):
+    tool = finding_tool(t, "pass-%s" % session, True)
+    return tool["name"], tool["about"]
+
+
+def thread_tool(t, path, key, target, group=None):
+    """The record_decision tool a thread's turn gets, so what the person decides there is recorded through the agent's
+    call (lib/flowdecidemcp.py), never read from its words: {name, items, noun, several, about}, or None. A decision's
+    own thread (decidable: what they choose, thread_decided), and a finding's thread on their change or on a review of
+    someone else's PR (its buttons, finding_decided), whose turn may go to its pass group's agent (`group`, its
+    session: the group's one tool, pass_extra). Not for the reviewers' threads on the person's own PR (their Fix it and
+    Reply carry words the person writes or checks before anything is posted), nor a walkthrough item, a passage or a
+    plan review finding: what those settle is drafted for the record from the conversation (skills/draft-record), or
+    answered on their own rows."""
+    plan_f, item, entity, passage, review, f = target
+    if entity and entity[0] == "decision" and decidable(t, entity[1]):
+        e = entity[1]
+        options = [o for o in e.get("options") or [] if isinstance(o, str)]
+        return {"name": path.stem, "noun": "question", "several": False, "about": {"noun": "question"},
+                "items": [{"key": key, "title": e.get("question") or key, "options": options}]}
+    if f is not None and t.kind in ("build", "review"):
+        tool = finding_tool(t, "pass-%s" % group if group else path.stem, bool(group))
+        item = finding_item(t, key, f)
+        if group:
+            # Named as the pass's messages name it ("The user, about “<title>”"), which the agent gives back in `about`.
+            try:
+                passes = json.loads(t.p(PASSES_FILE).read_text())
+            except (OSError, ValueError):
+                passes = {}
+            item["title"] = next((p["titles"][key] for p in (passes.values() if isinstance(passes, dict) else [])
+                                  if isinstance(p, dict) and isinstance(p.get("titles"), dict)
+                                  and p["titles"].get(key)), item["title"])
+        return dict(tool, items=[item])
+    return None
+
+
+def decide_update(t, name, fn):
+    """Changes conversation `name`'s spec under its lock: fn(spec) changes it in place. Returns the spec's path."""
+    path = decide_spec(t, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path.parent / (".%s.lock" % name)), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            spec = json.loads(path.read_text())
+        except (OSError, ValueError):
+            spec = {}
+        spec = spec if isinstance(spec, dict) else {}
+        fn(spec)
+        tmp = path.with_suffix(".%d.tmp" % os.getpid())
+        tmp.write_text(json.dumps(spec, indent=1) + "\n")
+        os.replace(str(tmp), str(path))
+    return path
+
+
+@contextlib.contextmanager
+def decide_asking(t, tool, key):
+    """For one turn about item `key`: the spec of `tool` (thread_tool) lists its items (merged by key with those it
+    lists already, so a pass group's session keeps knowing every finding it was asked about) and says `key` is being
+    asked about, until the turn ends. Yields (the spec's path, when the turn started): what the turn's calls are read
+    from (thread_decided, finding_decided)."""
+    since = time.time()
+    name = tool["name"]
+
+    def ask(spec):
+        known = {it["key"]: it for it in spec.get("items") or [] if isinstance(it, dict) and it.get("key")}
+        known.update({it["key"]: it for it in tool["items"]})
+        spec.update(file=str(decide_spec(t, name).with_name("%s-calls.jsonl" % name)), noun=tool["noun"],
+                    several=tool["several"], items=list(known.values()))
+        spec.setdefault("asking", {})[key] = since
+
+    def done(spec):
+        (spec.get("asking") or {}).pop(key, None)
+    path = decide_update(t, name, ask)
+    try:
+        yield path, since
+    finally:
+        try:
+            decide_update(t, name, done)
+        except OSError:
+            pass
+
+
+def decide_lib():
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowdecidemcp
+    return flowdecidemcp
+
+
+def thread_decided(t, key, e, info, asked, stream):
+    """What the person chose in a decision's own thread, as the thread agent's record_decision call says it (the turn's
+    last, `asked`: decide_asking's spec and start): recorded as their decision, with this conversation and turn as its
+    source, and checked as any decision is (decision_recorded: what it contradicts, the open questions it closes). A
+    plan question's answer goes under its key, a walkthrough risk's or point's under theirs; a choice already made is
+    changed by the new one (`supersedes`). The same choice said again records nothing. Returns the decision, or None."""
+    calls = decide_lib().calls(str(asked[0]), key, asked[1])
+    if not calls:
+        return None
+    c, fr = calls[-1], record_lib()
+    if e.get("chosen") and fr.same_words(e["chosen"]) == fr.same_words(c["choice"]):
+        return None
+    subject = str(e.get("subject") or e.get("id") or "")
+    body = {"question": e.get("question") or "", "chosen": c["choice"], "why": c.get("why") or "", "who": "user",
+            "options": [o for o in e.get("options") or [] if isinstance(o, str)],
+            "from": {"conversation": "thread-%s" % info["session_id"], "turn": info["turns"]}}
+    if fr.PLAN_SUBJECT.match(subject) or fr.ANSWER_SUBJECT.match(subject):
+        body["subject"] = subject
+    elif e.get("chosen"):
+        body["supersedes"] = e["id"]
+
+    def said(d):
+        # Said as soon as it is recorded, before its check: the card shows it at once (a plan question's under its key).
+        # A plan question's answer, while the plan is open, then goes to the plan's conversation as a click's does
+        # (`to_plan`: the app sends it there, app/src/renderer/src/planAnswer.ts).
+        plan = bool(fr.PLAN_SUBJECT.match(str(d.get("subject") or "")))
+        stream.flow("recorded", decision=d["id"], chosen=d["chosen"], why=d["why"], question=d["question"],
+                    entity=d["subject"] if plan else d["id"], to_plan=plan and not approved(t))
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            return decision_recorded(t, fr, body, said=said)
+    except (FlowError, fr.RecordError) as x:
+        stream.flow("warning", message="Flow couldn't record your choice: %s" % x)
+        return None
+
+
+# A finding's buttons as the app has them (components/SuggestedChoice.tsx FINDING_OPTIONS on the person's own change,
+# record/Findings.tsx Row on a review of someone else's PR), each with the decision it records (decide_items): what its
+# thread's record_decision tool takes, word for word (finding_item).
+FINDING_CHOICES = {"build": (("Fix it", "fix"), ("Say how", "fix"), ("Drop", "drop"), ("Note", "note"),
+                             ("Later", "defer")),
+                   "review": (("Comment on it", "comment"), ("Drop it", "drop"))}
+FINDING_WHY = {
+    "build": "For Say how, how they want it fixed, in one short line in their words; for Drop, Note or Later, their "
+             "reason in one plain sentence; empty for Fix it (the fix follows what this conversation settled).",
+    "review": "Their note on it, in one plain sentence in their words: what the comment should say or ask the author, "
+              "or why they dropped it; empty when they gave none."}
+
+
+def finding_item(t, key, f):
+    """A finding as its thread's record_decision tool lists it (lib/flowdecidemcp.py): its key, its title, and its
+    buttons as the only choices."""
+    kind = "review" if t.kind == "review" else "build"
+    return {"key": key, "title": (f or {}).get("title") or key, "options": [o for o, _ in FINDING_CHOICES[kind]],
+            "fixed": True, "why": FINDING_WHY[kind]}
+
+
+def finding_decided(t, key, asked, stream):
+    """What the person decided on a finding in its thread, as the agent's record_decision call says it (the turn's last
+    on it; `asked`: decide_asking's spec and start): recorded through the path the finding's buttons take
+    (decide_items), marked as decided in this conversation (`decided_in`), and said under the reply ("recorded", with
+    the decision as the row's button sends it, which the app lays on the row so it folds where it is, and whether the
+    fixes are due now, which the app then starts as after a click). Returns what was recorded, or None."""
+    calls = decide_lib().calls(str(asked[0]), key, asked[1])
+    kind = "review" if t.kind == "review" else "build"
+    c = calls[-1] if calls else None
+    decision = dict(FINDING_CHOICES[kind]).get(c["choice"]) if c else None
+    if not decision:
+        return None
+    why = (c.get("why") or "").strip()
+    item = {"key": key, "decision": decision, "decided_in": "thread"}
+    if kind == "review":
+        # The comment's words start from the finding (Flow drafts it from the finding and this conversation); the
+        # person's words are their note on it, as the row's own note is.
+        item["note"] = ""
+        if why:
+            item["said"] = why
+    else:
+        # Fix it's words say why, not how: the fix follows what the thread settled. Say how's are how.
+        item["note"] = "" if c["choice"] == "Fix it" else why
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            out = decide_items(t, [item])
+    except FlowError as x:
+        stream.flow("warning", message="Flow couldn't record your decision: %s" % x)
+        return None
+    stream.flow("recorded", chosen=c["choice"], why=why, entity=key, finding=item, review=kind == "review",
+                fixes_due=bool(out.get("fixes_due")))
+    return (out.get("decisions") or [item])[0]
 
 
 # ------------------------------------------------------------------------------------ chats
@@ -26019,11 +26340,32 @@ def results_changed(t, written):
 
 
 def questions_answered(t, questions):
-    """Each open question of the plan the person already answered on this card another way (a decision recorded from
-    a chat, a risk or point answered), by lib/flowcarry.py's `question` kind against card_answers: the same question,
-    or alike words about the same criteria (tier b), is answered: `answer` is that answer and `answered_by` says where
-    it is from, so nothing asks it again; alike words only (tier c) stay open with `earlier` beside them, kept in one
-    click. A finding's or a conflict's answer is about that item: offered (tier c) at most, never filled in. `questions`: plan_view's open decisions, changed in place. Local files only."""
+    """Each open question of the plan the person already answered on this card, `questions` (plan_view's open
+    decisions) changed in place. Local files only.
+
+    First their own answer to it, given on the card (an option on Decisions, their own words, its thread: recorded under
+    the question's key, lib/flowrecord.py plan_answers): it is the answer from the moment they gave it, `recorded` its
+    decision. Until plan.md says the same, `taking_in` is set (with `plan_says`, what plan.md says instead, if
+    anything) and `answered_by` names it, so the plan's conversation is told to write it in (plan_answered_told) and
+    approving writes it (fill_answered_questions): the plan is not ready meanwhile (plan_view), and nothing claims it
+    follows the answer.
+
+    Then answers given another way (a decision recorded from a chat, a risk or point answered), by lib/flowcarry.py's
+    `question` kind against card_answers: the same question, or alike words about the same criteria (tier b), is
+    answered: `answer` is that answer and `answered_by` says where it is from, so nothing asks it again; alike words
+    only (tier c) stay open with `earlier` beside them, kept in one click. A finding's or a conflict's answer is about
+    that item: offered (tier c) at most, never filled in."""
+    own = record_lib().plan_answers(t.dir) if t.p("plan.md").exists() else {}
+    for q in questions:
+        mine = own.get(str(q.get("id")))
+        if not mine:
+            continue
+        d = mine["decision"]
+        q.update(answer=d["chosen"], recorded=d["id"])
+        if not mine["in_plan"]:
+            q.update(taking_in=True, plan_says=mine["plan_says"],
+                     answered_by={"id": d["id"], "kind": "decision", "question": d.get("question"),
+                                  "answer": d["chosen"], "at": d.get("at")})
     if not any(q["answer"] is None for q in questions):
         return questions
     fc = carry_lib()
@@ -26595,7 +26937,9 @@ def decisions_view(t, plan, run, points):
 
     plan_at = (t.state["stages"].get("plan") or {}).get("updated")
     for q in (plan or {}).get("open_decisions") or []:
-        if q["answer"] is not None:
+        # An answer the person gave on the card is the record's own decision (questions_answered `recorded`), never the
+        # plan's as well.
+        if q["answer"] is not None and not q.get("recorded"):
             add("plan:%s" % q["id"], "plan", q["question"], q["answer"], "", {"file": "plan.md", "anchor": q["id"]},
                 plan_at)
     review_at = ((t.state["stages"].get("plan-review") or {}).get("updated"))
@@ -27673,12 +28017,12 @@ def check_decision(t, decision_id):
         raise FlowError("no decision %s on this card" % decision_id)
     cards = fr.load_cards([repo_record_dir(t.worktree)])
     given = fr.check_input(rec, decision, t.p("plan.md") if t.p("plan.md").exists() else None, cards, t.dir.name)
-    conflicts, details, replaces, kind = [], [], [], None
+    conflicts, details, replaces, kind, closes = [], [], [], None, []
     if decision.get("after_build"):
         # A change after the build: the check also reads the code, to say whether it already does what the decision
         # says (then nothing is made) and whether it is about how it's built. Where to start: the change's files.
         given["code"] = {"worktree": str(t.worktree), "changed_files": decision_files(t)}
-    if given["card_decisions"] or given["repo_decisions"] or given["plan"]:
+    if given["card_decisions"] or given["repo_decisions"] or given["plan"] or given["card_questions"]:
         folder = t.p("record-checks")
         folder.mkdir(exist_ok=True)
         stem = re.sub(r"[^A-Za-z0-9._-]", "-", decision_id)
@@ -27699,6 +28043,8 @@ def check_decision(t, decision_id):
             replaces = fr.parse_replaces(verdict, given)
             details = [x for x in details if x["id"] not in replaces]
             conflicts = [x for x in conflicts if x not in replaces]
+            # The plan's open questions the choice answers or makes moot: each closed by it (questions_closed).
+            closes = fr.parse_closes(verdict, given) if not decision.get("settled_by") else []
             # A change made after the build: in the same pass, whether it changes what the change is for (Flow then
             # suggests a new change for it: change_of_direction_stop), whether the code already does it (no fix), and
             # whether it is about how it's built (change_verdict).
@@ -27715,12 +28061,33 @@ def check_decision(t, decision_id):
                  **({"already": already} if already and not direction else {}))
     fr.set_check(t.dir, decision_id, check, conflicts, details, key=fr.decision_key(decision), replaces=replaces,
                  kind=kind)
+    questions_closed(t, decision, closes)
     if conflicts:
         labels = ["'%s'" % (d.get("chosen") or d["id"]) for d in details]
         notify("%s: the decision \"%s\" conflicts with %s." % (t.state.get("ticket") or t.branch, decision["chosen"],
                                                                ", ".join(labels)),
                t, "needs_you", code="decision_conflict", decision=decision_id, conflicts=conflicts)
     return check
+
+
+def questions_closed(t, decision, closes):
+    """The plan's open questions a recorded choice closes (check_decision `closes`: it answers them, or makes them
+    moot): each is answered as the choice settles it, under its key (lib/flowrecord.py PLAN_SUBJECT), saying which
+    choice settled it (`settled_by`), so the card shows it closed, "Settled by your choice: ...", linking to it. Nothing
+    is deleted: the question stays in the plan, answered, and the plan's conversation writes the answer in
+    (questions_answered). Not checked again: what settled it was."""
+    fr = record_lib()
+    asked = {str(q.get("id")): q for q in (last_json(t.p("plan.md")).get("open_decisions") or [])
+             if isinstance(q, dict)} if closes and t.p("plan.md").exists() else {}
+    for c in closes:
+        q = asked.get(c["id"].split(":", 1)[-1]) or {}
+        if not q:
+            continue
+        d = fr.add_decision(t.dir, {"question": q.get("question") or c["id"], "chosen": c["answer"],
+                                    "options": [o for o in q.get("options") or [] if isinstance(o, str)],
+                                    "subject": c["id"], "settled_by": decision["id"],
+                                    "who": decision.get("who") or "user", "from": decision.get("from")}, t.diff_hash())
+        emit(t, "decision", subject=d["id"], decision=d["chosen"], recorded="recorded", reason=d["why"], pending=False)
 
 
 def draft_lib():
@@ -28715,6 +29082,53 @@ def cmd_change(t, args):
     return 0
 
 
+def decision_recorded(t, fr, body, check=True, said=None):
+    """Records one decision the person made, whatever recorded it (Record a decision, an answer on its row, a chat's
+    proposal accepted, a decision settled in its own thread: thread_decided), and what follows from it: a change after
+    the build, a risk's fix, its conflict check (`check`). `said`: called with it as soon as it is recorded, before the
+    check. Returns it as stored, with `fix` when it is a fix to make."""
+    if isinstance(body, dict) and body.get("after_build"):
+        # Change what's built in the app (an app that sends it): only once it is built (design.md section 25).
+        if not built_change(t):
+            raise FlowError("this change isn't built yet, so change its plan instead, then approve it")
+        accept_wording_edit(t)
+    elif changes_after_build(t, body):
+        # Any other decision about what it does or how it's built, once it is built (Record a decision, Change the
+        # decision, a chat's proposal accepted): the engine decides it is a change, never the button.
+        accept_wording_edit(t)
+        body = dict(body, after_build="asked")
+    d = fr.add_decision(t.dir, body, t.diff_hash())
+    risk = is_risk_answer(d)
+    emit(t, "decision", subject=d["id"], decision=d["chosen"], recorded="recorded", reason=d["why"],
+         pending=(risk and makes_fix(d)) or bool(d.get("after_build")))
+    if said:
+        said(d)
+    # A risk answered Fix it first (a fault, Raise it) is a fix to make, with the findings' fixes: written into the
+    # discussion's notes now, or, while Flow works on the change, once that work ends (sync_risk_fixes). On a review, a
+    # fault answered Comment on it is a comment to draft (sync_fault_comments).
+    fix = None
+    if risk and t.kind == "build":
+        synced = sync_risk_fixes(t)
+        fix = None if not makes_fix(d) else "waiting" if synced is None else "pending"
+    elif risk and t.kind == "review" and answer_prefix(d) == "Fault":
+        sync_fault_comments(t)
+    if check:
+        with contextlib.redirect_stdout(sys.stderr):
+            if d["about"]:
+                keep_record(t)  # links the behaviours it is about first, so the check sees their history
+            check_decision(t, d["id"])
+    # Whether it says again one of the card's decisions is the same-decisions pass's (record_plain).
+    plain_later(t)
+    # Taken back while the check ran (Cancel on a plan question's answer): nothing more to say of it.
+    out = next((x for x in fr.own(t.dir)["decisions"] if x["id"] == d["id"]), d)
+    if fix:
+        out = dict(out, fix=fix)
+    if d.get("after_build"):
+        # Checked above (it may say it changes what the change is for); now its fix (sync_change_fixes).
+        out = change_recorded(t, d["id"], check=False)
+    return out
+
+
 def record_add(t, args, fr):
     body = None
     path = args.add_decision or args.add_evidence
@@ -28742,43 +29156,14 @@ def record_add(t, args, fr):
             out = fr.settle_conflict(t.dir, rec.get("decisions") or [], str(s.get("decision") or ""),
                                      str(s.get("with") or ""), s.get("how"), s.get("winner"), s.get("said"))
             emit(t, "conflict_settled", pair=out["pair"], how=out["how"], winner=out.get("winner"))
+        elif args.add_decision and isinstance(body, dict) and "take_back" in body:
+            # Cancel on an answer to a plan question that still waits for the plan's conversation: taken off the
+            # record, and the answer before it, if any, stands again (lib/flowrecord.py take_back).
+            d = fr.take_back(t.dir, body["take_back"])
+            emit(t, "decision_taken_back", subject=body["take_back"], decision=d.get("chosen"))
+            out = {"id": d["id"], "taken_back": body["take_back"]}
         elif args.add_decision:
-            if isinstance(body, dict) and body.get("after_build"):
-                # Change what's built in the app (an app that sends it): only once it is built (design.md section 25).
-                if not built_change(t):
-                    raise FlowError("this change isn't built yet, so change its plan instead, then approve it")
-                accept_wording_edit(t)
-            elif changes_after_build(t, body):
-                # Any other decision about what it does or how it's built, once it is built (Record a decision, Change
-                # the decision, a chat's proposal accepted): the engine decides it is a change, never the button.
-                accept_wording_edit(t)
-                body = dict(body, after_build="asked")
-            d = fr.add_decision(t.dir, body, t.diff_hash())
-            risk = is_risk_answer(d)
-            emit(t, "decision", subject=d["id"], decision=d["chosen"], recorded="recorded", reason=d["why"],
-                 pending=(risk and makes_fix(d)) or bool(d.get("after_build")))
-            # A risk answered Fix it first (a fault, Raise it) is a fix to make, with the findings' fixes: written into
-            # the discussion's notes now, or, while Flow works on the change, once that work ends (sync_risk_fixes).
-            # On a review, a fault answered Comment on it is a comment to draft (sync_fault_comments).
-            fix = None
-            if risk and t.kind == "build":
-                synced = sync_risk_fixes(t)
-                fix = None if not makes_fix(d) else "waiting" if synced is None else "pending"
-            elif risk and t.kind == "review" and answer_prefix(d) == "Fault":
-                sync_fault_comments(t)
-            if not args.no_check:
-                with contextlib.redirect_stdout(sys.stderr):
-                    if d["about"]:
-                        keep_record(t)  # links the behaviours it is about first, so the check sees their history
-                    check_decision(t, d["id"])
-            # Whether it says again one of the card's decisions is the same-decisions pass's (record_plain).
-            plain_later(t)
-            out = next(x for x in fr.own(t.dir)["decisions"] if x["id"] == d["id"])
-            if fix:
-                out = dict(out, fix=fix)
-            if d.get("after_build"):
-                # Checked above (it may say it changes what the change is for); now its fix (sync_change_fixes).
-                out = change_recorded(t, d["id"], check=False)
+            out = decision_recorded(t, fr, body, check=not args.no_check)
         elif args.add_evidence:
             shot = body.get("screenshot") if isinstance(body, dict) else None
             if isinstance(shot, str) and os.path.isabs(shot):
@@ -29052,6 +29437,8 @@ def round_findings(t, rounds):
                     item[k] = f[k]
             if p and p.get("said"):
                 item["said"] = p["said"]
+            if decision and p.get("decided_in"):
+                item["decided_in"] = p["decided_in"]
             if item.get("same_as") and carried_from(t, item["same_as"]):
                 item["carried"] = carried_from(t, item["same_as"])
             out.append(item)
@@ -29165,7 +29552,7 @@ def review_status(t, out, locks):
     except FlowError:
         tdata = {}
     tdecisions = [dict({k: d.get(k) for k in ("id", "decision", "note", "reason", "file", "line", "verdict")},
-                       key=keys.get(d.get("id")), **({"said": d["said"]} if d.get("said") else {}))
+                       key=keys.get(d.get("id")), **{k: d[k] for k in ("said", "decided_in") if d.get(k)})
                   for d in carry_decisions([d for d in tdata.get("decisions") or [] if isinstance(d, dict)], findings)]
     decided = {d["id"] for d in tdecisions if d["decision"] in ("comment", "drop", "ask")}
     # Where the PR's repositories meet, as the cross-repository review's findings stand (lib/flowmulti.py checked_seams).

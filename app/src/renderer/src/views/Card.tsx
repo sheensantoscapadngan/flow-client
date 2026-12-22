@@ -17,6 +17,8 @@ import { useResource } from '../resource'
 import { STATUS_MS, taskStatus } from '../resources'
 import { Banner } from '../ui/feedback'
 import { Chat, sendTurn, useChatSession, type Pending } from '../components/Chat'
+import { answerTurn, planAnswerRequest, planKey, withPlanAnswer } from '../../../shared/planquestions'
+import { savingAnswer, sendPlanAnswer } from '../planAnswer'
 import { ChatStrip, useCardChats } from '../components/CardChats'
 import { cardChatEmpty, DRAFT_CHAT, DRAFT_EMPTY, DRAFT_SESSION, EARLIER_CHAT, flowRoundLine, flowsOwnTurn, personsTurn, PLAN_CHAT, type StripChat } from '../../../shared/chats'
 import { toChat } from '../../../shared/chat'
@@ -107,6 +109,7 @@ import { mod } from '../os'
 import { FailedReviews } from '../components/FailedReviews'
 import { LogView } from '../components/LogView'
 import { failedReviews } from '../../../shared/failed'
+import { useThreadFixes } from '../threadDecide'
 
 export interface CardNav {
   name: string
@@ -198,6 +201,7 @@ const sessionFor = (s: TaskStatus) => chatSession(s)
 const FLOW_LOG = 'What Flow did'
 
 let nonce = 1
+
 
 export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   nav: CardNav
@@ -394,6 +398,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       if (fresh.length && s.findings?.fixes_due) void fix(null)
     }
   }, [s, fix])
+  // A finding decided in its own conversation starts the fixes as its button would (threadDecide.ts).
+  const fixAll = useCallback(() => fix(null), [fix])
+  useThreadFixes(name, fixAll)
 
   if (!s || !primary)
     return (
@@ -451,18 +458,27 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     }
   }
 
-  const answer = (id: string, a: string) => {
+  // A plan question answered on the card (shared/planquestions.ts): the answer is the person's decision from the click,
+  // recorded under the question's key, its row folded to it in the same frame; the plan's conversation is told, and
+  // writes it into the plan. Waiting there behind Flow's reply, it can be taken back (its Cancel, the queue's ✕).
+  const answer = (id: string, chosen: string, why = '') => {
     const q = s.plan?.open_decisions?.find((d) => d.id === id)
     pick('conversation')
     chats.pick(PLAN_CHAT)
-    void sendTurn(name, 'plan', `${id}: ${a}${q ? ` (for “${q.question}”)` : ''}`)
+    if (!q) return void sendTurn(name, 'plan', answerTurn(id, chosen, null))
+    const req = planAnswerRequest(name, q, chosen, why)
+    if ('error' in req) return toast(req.error)
+    savingAnswer(name, id, new Promise<void>((done) => intents.run('record.decision', { ...req }, { target: planKey(id), line: true, status: (v) => withPlanAnswer(v, id, chosen), onAnswer: () => done() })))
+    sendAnswer(id, why ? `${chosen}, ${why}` : chosen, q.question)
   }
+  // Taken back (Cancel while it waits for Flow's reply, or the queue's ✕), at once on the row (planAnswer.ts).
+  const sendAnswer = (id: string, said: string, question: string) => void sendPlanAnswer(name, id, said, question, toast)
 
   // An open decision answered in Decisions: the plan's go to its conversation; any other is recorded as chosen.
   const choose = (d: RecDecision, option: string) => void answerOpen(d, option, '').then((error) => error && toast(error))
   // With the reason a chat suggested it for (components/SuggestedChoice.tsx): why it was not recorded, or null.
   const answerOpen = async (d: RecDecision, option: string, why: string): Promise<string | null> => {
-    if (d.id.startsWith('plan:')) return (answer(d.id.slice(5), option), null)
+    if (d.id.startsWith('plan:')) return (answer(d.id.slice(5), option, why), null)
     const req = decisionRequest({ task: name, question: d.title, chosen: option, why, options: d.options, settles: d.question, about: d.about, conversation: d.from?.conversation ?? 'discuss', quote: d.from?.quote })
     if ('error' in req) return req.error
     const r = await flow().recordDecision(req)
@@ -878,7 +894,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           // While it plans, a question an earlier card already answered says so here, with Use this.
           answerOpen={(d, answers) => stopCodes.has('open_decisions') && d.id.startsWith('plan:') ? (
             <DecidedBeforeHint repos={recordRepos(s)} task={name} about={recordQuery(s)} question={d.title} options={d.options}
-              onUse={(a) => answer(d.id.slice(5), a)}>
+              onUse={(a, why) => answer(d.id.slice(5), a, why)}>
               {answers}
             </DecidedBeforeHint>
           ) : answers}
@@ -888,6 +904,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
             setPicked({ tab: 'conversation', phase: key })
           }}
           onBehaviour={(id) => openView('behaviour', id)}
+          onResendAnswer={(a) => sendAnswer(a.id, a.chosen, a.question)}
           onShow={retest ? showIt : null} proving={proving.ids}
           // A ledger of only screened entries is no finding to show (shared/ledger.ts).
           deciding={s.findings?.open?.length || s.findings?.decided?.some((f) => !f.decided?.made) || s.findings?.error || s.findings?.carried?.length || ledgerSummary(s.run?.loop?.ledger ?? []).rows.length

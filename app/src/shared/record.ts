@@ -1366,7 +1366,7 @@ export const WHO_LABEL: Record<Who, string> = { user: 'You', reviewer: 'Reviewer
 /** Who made it, as a row says it: the PR author for a choice the walkthrough inferred on a review. */
 export const whoLabel = (d: Pick<RecDecision, 'who' | 'chosenBy'>): string => (d.chosenBy === 'author' ? 'The author' : WHO_LABEL[d.who])
 
-const CONVERSATION: Record<string, string> = { plan: 'While planning', discuss: 'In discussion', triage: 'Going through findings', thread: 'In a finding’s thread' }
+const CONVERSATION: Record<string, string> = { plan: 'While planning', discuss: 'In discussion', triage: 'Going through findings', thread: 'In conversation' }
 
 /**
  * Where a decision was made, in words people use: "While planning", "In discussion". Not the
@@ -1659,6 +1659,9 @@ export interface DecisionRequest {
   after_build?: 'asked' | 'plan_edit'
   /** Settles a conflict without a new decision (settleConflictRequest): the other fields only describe it. */
   settle_conflict?: { decision: string; with: string; how: 'both' | 'wins'; winner?: string }
+  /** Takes back the person's newest answer to a plan question (`plan:Q1`) the plan has not taken in yet (Cancel while
+   * it waits, shared/planquestions.ts): the other fields are not sent. */
+  take_back?: string
 }
 
 /** The engine's name for one of the app's conversations: plan, discuss, or thread-<finding> (letters, digits, ._-). */
@@ -1725,7 +1728,7 @@ export interface RecordHit {
   tone: 'needs' | 'failed' | null
   /** Evidence's screenshots and video. */
   media: Media[]
-  /** Where a decision was made ("In a finding’s thread"), and what the person said there. */
+  /** Where a decision was made ("In conversation"), and what the person said there. */
   from?: { label: string; quote: string | null } | null
   /** A decision's status on its card. */
   followed?: FollowedState | null
@@ -2573,9 +2576,10 @@ export function decidedBefore(r: RepoRecord, q: { question: string; options?: st
   return { d, answer, line: `Decided before${where}: ${displayText(d.chosen!)}${because(d.why)}` }
 }
 
-/** What Use this sends: the answer, citing the decision it comes from. */
-export function citedAnswer(x: DecidedBefore): string {
-  return `${x.answer}, as decided before${x.d.card ? ` on ‘${x.d.card.title}’` : ''}${because(x.d.why)}`
+/** Why an earlier decision's answer is used here (Use this): "as decided before on ‘…’ because …", its reason on the
+ * record, and said after the answer in the plan's conversation. */
+export function citedWhy(x: DecidedBefore): string {
+  return `as decided before${x.d.card ? ` on ‘${x.d.card.title}’` : ''}${because(x.d.why)}`
 }
 
 // ------------------------------------------------------------------------------------------------ ask about this
