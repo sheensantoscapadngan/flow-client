@@ -439,11 +439,11 @@ def emit(t, kind, **fields):
         return
     try:
         if kind == "needs_you" and fields.get("code") in PR_NOW_SKIPPED_STOPS and getattr(t, "state", None) \
-                and pr_now_marked(t, opened=True) and not since_early_pr(pr_now_of(t), asked_here()):
+                and pr_now_marked(t, opened=True) and event_passed_over(t, fields):
             # The person opened the PR before this step ended (Open the PR now), accepting what it had not done: what
             # it says now is a quiet line on the card, never a stop. Only once it is open: an opening that fails or
             # stops part-way leaves the stop as it was. Work they asked for after opening it was not passed over
-            # (since_early_pr), so what that needs still reaches them.
+            # (event_passed_over), so what that needs still reaches them.
             kind = "notice"
     except Exception:  # noqa: BLE001 - an event is never worth failing the command
         pass
@@ -19685,10 +19685,11 @@ def since_early_pr(mine, at):
     return bool(at and (mine or {}).get("requested")) and str(at) >= str(mine["requested"])
 
 
-def passed_over(t, stage=None, scenario=None):
+def passed_over(t, stage=None, scenario=None, mine=None):
     """Whether Open the PR now passed over what stage `stage`, or the test `scenario`, says on this card: it was chosen,
-    and the person has not asked for that work since. Always False on a card where it was not."""
-    mine = (t.state or {}).get("pr_now")
+    and the person has not asked for that work since. Always False on a card where it was not. `mine`: its pr_now, for a
+    command that loaded the card before it was chosen."""
+    mine = mine or (t.state or {}).get("pr_now")
     if not mine:
         return False
     st = t.state["stages"].get("test" if scenario is not None else stage) or {}
@@ -19700,13 +19701,29 @@ def passed_over(t, stage=None, scenario=None):
     return not since_early_pr(mine, (st.get("scenario_asked") or {}).get(str(scenario)))
 
 
-def finding_passed_over(t, f):
+def event_passed_over(t, fields):
+    """passed_over for an event (emit): by the tests or the findings it names, as the card's own stops go, so a command
+    run after the PR opened never asks again about what was there before. One that names none is about its command's
+    own stage, and goes by when the person asked for the command. The rework alarm is about rounds of fixes Flow no
+    longer makes by itself."""
+    mine, code = pr_now_of(t), fields.get("code")
+    if code == "rework_alarm":
+        return True
+    if t.kind == "build" and code == "test_needs_you":
+        return all(passed_over(t, scenario=i, mine=mine) for i in fields.get("scenarios") or [])
+    if t.kind == "build" and code == "high_findings":
+        named = set(fields.get("keys") or [])
+        return all(finding_passed_over(t, f, mine) for f in open_findings(t) if f.get("key") in named)
+    return not since_early_pr(mine, asked_here())
+
+
+def finding_passed_over(t, f, mine=None):
     """passed_over for a finding: by the test or the review it is from. One that was on the card when the PR was opened
     stays passed over when a review started again finds it again."""
     if f.get("review") == "test":
-        return passed_over(t, scenario=f.get("scenario"))
-    return bool(f.get("stale")) or f.get("key") in (((t.state or {}).get("pr_now") or {}).get("findings") or []) \
-        or passed_over(t, stage=f.get("review"))
+        return passed_over(t, scenario=f.get("scenario"), mine=mine)
+    known = (mine or (t.state or {}).get("pr_now") or {}).get("findings") or []
+    return bool(f.get("stale")) or f.get("key") in known or passed_over(t, stage=f.get("review"), mine=mine)
 
 
 def pr_now_running(t, locks):

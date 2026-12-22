@@ -9,6 +9,7 @@ ones run with tests/fake_agent.py.
 """
 import json
 import os
+import subprocess
 import sys
 
 sys.dont_write_bytecode = True
@@ -171,6 +172,24 @@ def rerun_test():
           "the secret is only where secrets go (%r)" % leaked)
 
 
+SAY = """import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("flow_said", sys.argv[1])
+flow = importlib.util.module_from_spec(importlib.util.spec_from_loader("flow_said", loader))
+loader.exec_module(flow)
+for code, more in (("test_needs_you", {"scenarios": ["T2"]}), ("rework_alarm", {})):
+    flow.emit(flow.Task(kind="build"), "needs_you", code=code, **more)
+"""
+
+
+def said(e, folder):
+    """What a command the person starts now makes of telling them about T2's step and of a rework alarm: the types of
+    the two events."""
+    subprocess.run([sys.executable, "-c", SAY, rt.FLOW], cwd=e.repo, env=e.env, check=True)
+    with open(os.path.join(folder, "events.jsonl")) as f:
+        return [json.loads(x)["type"] for x in f][-2:]
+
+
 def early_pr_test():
     print("== step: what Open the PR now passed over stays quiet, and what is asked for after it shows")
     e = rt.Env("step-early-pr")
@@ -189,6 +208,8 @@ def early_pr_test():
     # Flow running it again by itself is not the person asking.
     e.run("test", "--only", "T2", env=dict(STAND_IN, FLOW_BY="flow"))
     check(quiet(status(e)), "a run Flow started by itself keeps it quiet")
+    told = said(e, folder)
+    check(told == ["notice", "notice"], "a command started since that names it again only notes it (%r)" % told)
     edit_code(e, "an edit after the PR")
     e.run("test", "--only", "T2", env=STAND_IN)
     s = status(e)
@@ -198,6 +219,8 @@ def early_pr_test():
     check(s["phase"] == "finished" and s["next"]["action"] == "done" and s["reached"]["stage"] == "in_review"
           and s["open"]["counts"]["blocks"] == {"approve": 0, "finish": 0, "pr": 0},
           "it holds nothing, and the card stays at its PR (%s, %s)" % (s["phase"], s["next"]))
+    told = said(e, folder)
+    check(told == ["needs_you", "notice"], "and a command that names it says it needs them (%r)" % told)
     # A card from before Flow kept when each was asked for: a pass of one test only is always the person's.
 
     def older(at):

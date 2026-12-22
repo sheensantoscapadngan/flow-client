@@ -4358,8 +4358,9 @@ counts for neither), and what comes of work asked for after Open the PR now is n
 person's step, one that fails, a review started again that finds something serious or stops, and final checks run
 again show as usual, with their stop, notification and count. They never hold the PR (`blocks: false`) or move the
 stage bar back. A finding on the card when the PR was opened stays passed over when a later review finds it again. The
-steps passed over stay on their tests, there to act on, and ask for nothing (bin/flow `passed_over`,
-`finding_passed_over`).
+steps passed over stay on their tests, there to act on, and ask for nothing. A notification goes by the tests or
+findings it names, as the stops do, so a command run later never asks again about what was there before (bin/flow
+`passed_over`, `finding_passed_over`, `event_passed_over`).
 
 What keeps it from racing the code: it takes the code for reading (section 43), so it waits for whatever changes
 the code (a round of fixes, the build, a chat turn) once before it writes the PR text and again right before it
