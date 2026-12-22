@@ -206,9 +206,10 @@ PR_URL = re.compile(r"^https?://github\.com/([^/]+)/([^/]+)/pull/(\d+)")
 CHILDREN = []
 PROC_INFO = {}
 # What this command waits for now that is neither an agent nor its turn on the card's registry (a look at the old app
-# to end, a post behind work that conflicts with it): while it waits, its silence is no sign that it is stuck
+# to end, a post behind work that conflicts with it), each as an entry's `waits` says it ({res, what, eta_s}): while it
+# waits, its progress says so and shows no step's clock (command_waits), and its silence is no sign that it is stuck
 # (start_progress `helped`).
-WAITING_FOR = set()
+WAITING_FOR = {}
 # The Before pass running beside this command (start_before): set to stop it (stop_before), the processes it runs now,
 # its thread, and what it says meanwhile, which the main thread prints (say_later, flush_later) so a line never lands
 # inside a progress table being redrawn.
@@ -2764,13 +2765,15 @@ def card_app_start(t, worktree):
                                        text=True)
                     with open(str(log_path(t, "slot")), "a") as f:
                         f.write("$ flow stack down --slot %s\n%s%s" % (n, r.stdout, r.stderr))
-                WAITING_FOR.discard("old-app")
+                WAITING_FOR.pop("old-app", None)
+                progress_turn()
                 yield plan
                 return
         if not said:
             print("Waiting for the look at the old app to end before starting this change's app...")
             said = True
-            WAITING_FOR.add("old-app")
+            WAITING_FOR["old-app"] = {"res": "app", "what": {"code": "running.before"}, "eta_s": None}
+            progress_turn()
         time.sleep(2)
 
 
@@ -3569,6 +3572,7 @@ def waiting_line(t, stream=None, also=None):
     started = []
 
     def on_wait(blocker, waits):
+        progress_turn()
         fw = reasons_lib()
         code = fw.wait_code((waits or {}).get("res"))
         fields = {"what": (waits or {}).get("what") or {}, "eta_s": (waits or {}).get("eta_s")}
@@ -3613,13 +3617,16 @@ def entry_of(t, folder=None, label=None):
                    scopes=res_scopes(t))
 
 
-def hold(t, wants, what=None, label=None, stream=None, folder=None, also=None):
+def hold(t, wants, what=None, label=None, stream=None, folder=None, also=None, begins=True):
     """Takes `wants` for the rest of this command (or until a step gives them back), waiting its turn behind what
-    holds them and saying why once (waiting_line). Never refuses: Ctrl+C (or the app's Stop) cancels the wait."""
+    holds them and saying why once (waiting_line). Never refuses: Ctrl+C (or the app's Stop) cancels the wait.
+    With it the command has what its first step needs, so its progress starts there (progress_turn); `begins` False:
+    it is only the command's place in line (one build of a card at a time), and each step takes what it uses itself."""
     entry = entry_of(t, folder, label)
     on_wait, done = waiting_line(t, stream, also)
     entry.take(wants, what or entry.entry.get("what"), on_wait=on_wait)
     done()
+    progress_turn(begins=begins)
     return entry
 
 
@@ -3636,6 +3643,8 @@ def step(t, wants, what, label=None, stream=None, folder=None, own=False, also=N
     kw = dict(command=command_name(), label=label, scopes=res_scopes(t))
     with fr.step(folder, wants, what, on_wait=on_wait, cancel=cancel, own=own, **kw) as c:
         done()
+        # Work beside the command's other steps never starts its first one.
+        progress_turn(begins=not own)
         yield c
 
 
@@ -7587,7 +7596,7 @@ def cmd_run(t, args):
     # so a test, a chat or a decision runs beside the steps it shares nothing with. Approve's hold on the plan ends.
     entry = entry_of(t, label="run")
     entry.set_holds({}, "running.run")
-    hold(t, conversation("build"), "running.run", label="run")
+    hold(t, conversation("build"), "running.run", label="run", begins=False)
     start_progress(t, "run")  # also when approve or next goes on to run
     if not approved(t):
         raise FlowError("the current plan.md is not approved; run `flow approve`")
@@ -8512,7 +8521,8 @@ def cmd_comments(t, args):
     if only:
         hold(t, POST, "running.post", label="post")
     else:
-        hold(t, conversation("comments"), "running.comments", label="comments")
+        # Drafting them starts its first step (its agent); with the drafts current, what it needs is its turn to post.
+        hold(t, conversation("comments"), "running.comments", label="comments", begins=False)
     pr = t.state["review"].get("pr")
     if not pr:
         raise FlowError("branch %s has no PR on GitHub, so there is nowhere to post" % t.branch)
@@ -10991,7 +11001,7 @@ def cmd_followup(t, args):
         return followup_raise(t, args)
     # A round is one of the review's (one at a time with it), and writes the walkthrough throughout; the code is
     # held for writing only while it is brought to the PR's new head.
-    hold(t, dict(WALKTHROUGH, **conversation("review")), "running.followup", label="doc")
+    hold(t, dict(WALKTHROUGH, **conversation("review")), "running.followup", label="doc", begins=False)
     # The card says how far the round is: checking the new commits, then trying them end to end (the scenarios they
     # could affect, with the count).
     start_progress(t, "followup")
@@ -12809,8 +12819,8 @@ def findings_early(t, locks):
         w = progress_lib().current(t.dir)
     except Exception:  # noqa: BLE001 - a progress file being written is read as no progress
         w = None
-    if isinstance(w, dict) and w.get("command") == "run" and w.get("state") in ("running", "stalled"):
-        return w.get("phase") in EARLY_PHASES
+    if isinstance(w, dict) and w.get("command") == "run" and w.get("state") in progress_lib().ON and w.get("phase"):
+        return w["phase"] in EARLY_PHASES
     return any((t.state["stages"].get(n) or {}).get("status") == "running"
                for n in list(report_stages(t)) + ["gate", "autofix"])
 
@@ -16531,7 +16541,7 @@ class FixCheckProgress:
                 "fix-check", t.dir, ft.logs, ft.pending, lambda: saved().get("stages") or {}, procs,
                 emit=lambda ev: emit(t, "progress", **ev), repo=(t.state or {}).get("repo"), name=None,
                 also=[t.dir / fp.entry_file()], lanes=lambda: saved().get("selected"),
-                names={stage: spec["lane"]["name"] for stage, spec in CUSTOM_LANES.items()})
+                names={stage: spec["lane"]["name"] for stage, spec in CUSTOM_LANES.items()}, waits=command_waits)
         except Exception:  # noqa: BLE001 - progress never fails the check
             self.ticker = None
 
@@ -17880,11 +17890,14 @@ def post_waits_its_turn(t, keys, poll=0.5):
         if not wait or not wait.get("behind"):
             if said:
                 emit(t, "waiting", what="", state="done", waited=int(time.time() - said))
-            WAITING_FOR.discard("post")
+            WAITING_FOR.pop("post", None)
+            progress_turn(begins=True)
             return wait
         if said is None:
             said = time.time()
-            WAITING_FOR.add("post")
+            WAITING_FOR["post"] = {"res": "entry", "what": wait.get("what") or {}, "eta_s": wait.get("eta_s"),
+                                   "behind": wait.get("behind")}
+            progress_turn()
             print("%s. Press Ctrl+C to cancel." % wait["line"], file=sys.stderr, flush=True)
             emit(t, "waiting", what=(wait.get("what") or {}).get("code") or "running.other", state="started",
                  reason=reasons_lib().public("wait.entry", {"what": (wait.get("what") or {}).get("code")}))
@@ -19303,7 +19316,7 @@ def update_base_check(t, args):
 def cmd_finish(t, args):
     t.require()
     ask_while_replanning(t, args, "finish")
-    hold(t, conversation("build"), "running.finish", label="run")
+    hold(t, conversation("build"), "running.finish", label="run", begins=False)
     start_progress(t, "finish")
     left = walk_fixes(t)
     if left:
@@ -19795,7 +19808,7 @@ def pr_now_running(t, locks):
             w = progress_lib().current(t.dir)
         except Exception:  # noqa: BLE001 - a progress file being written is read as no progress
             w = None
-        phase = w.get("phase") if isinstance(w, dict) and w.get("state") in ("running", "stalled") else None
+        phase = w.get("phase") if isinstance(w, dict) and w.get("state") in progress_lib().ON else None
         if not phase:
             phase = next((p for p, names in (("autofix", ["autofix"]), ("test", ["test"]),
                                              ("implement", ["implement"]))
@@ -19896,7 +19909,7 @@ def finishing_now(t):
         w = progress_lib().current(t.dir)
     except Exception:  # noqa: BLE001 - a progress file being written is read as no progress
         w = None
-    if isinstance(w, dict) and w.get("command") == "finish" and w.get("state") in ("running", "stalled"):
+    if isinstance(w, dict) and w.get("command") == "finish" and w.get("state") in progress_lib().ON:
         return "finish"
     return None
 
@@ -20026,7 +20039,7 @@ def cmd_pr_now(t, args):
     imp = t.state["stages"].get("implement") or {}
     if not (imp.get("status") == "done" or imp.get("finished")):
         raise FlowError("nothing is built yet, so there is no pull request to open")
-    hold(t, conversation("pr"), "running.pr", label="pr")
+    hold(t, conversation("pr"), "running.pr", label="pr", begins=False)
     if finishing_now(t):
         # Finishing verifies, commits and opens the PR itself: the request is already in progress, said once.
         print("Flow is finishing this change and opens the pull request itself when it ends.")
@@ -20049,8 +20062,8 @@ def cmd_pr_now(t, args):
         with pr_now_code(t):
             pass
         draft_pr_now(t)
-        progress_to("pr-now", "commit")
         with pr_now_code(t):
+            progress_to("pr-now", "commit")
             commit_for_pr(t)
         progress_to("pr-now", "open")
         code = cmd_pr(t, argparse.Namespace(open_now=True, yes=True, draft=False, accept_findings=True,
@@ -31506,8 +31519,34 @@ def progress_beside(task):
     PROGRESS_BESIDE.append(task.dir)
 
 
+def command_waits():
+    """What the running command waits its turn for now, as its entry on the card's registry says it ({res, what, eta_s,
+    behind}), or None while it is at work. Its own entry waiting is the command waiting; a step running beside its
+    others in a thread waits for the whole command only while no agent works for it. The Before pass, which goes on
+    beside everything, never holds it up."""
+    waits, own = res_lib().waits_now(besides=("before",))
+    waits = waits or next(iter(list(WAITING_FOR.values())), None)
+    if waits and not own and any(p.poll() is None for p in list(CHILDREN)):
+        return None
+    return waits
+
+
+def progress_turn(begins=False):
+    """Where a command waits its turn, or has it: its progress says what it waits for, with no step and no clock, or
+    goes on; `begins`: it holds what its next step needs, so its first step and clock start now (lib/flowprogress.py
+    Ticker.turn). Called by everything that waits (waiting_line, hold, step), so no command shows work it has not
+    started. Never fails the command."""
+    if PROGRESS is None:
+        return
+    try:
+        PROGRESS.turn(begins)
+    except Exception:  # noqa: BLE001 - progress never fails the command
+        pass
+
+
 def start_progress(t, command, over=False):
-    """Keeps `t`'s progress.json and its progress events current while `command` runs (when it is a long one).
+    """Keeps `t`'s progress.json and its progress events current while `command` runs (when it is a long one). Its first
+    step and clock start once the command holds what that step needs (progress_turn), never here.
     `over`: the person asked for all of its work again (its START_OVER flag), so it keeps nothing of a last attempt."""
     global PROGRESS
     fp = progress_lib()
@@ -31590,7 +31629,7 @@ def start_progress(t, command, over=False):
                          resumed=resumed_as(t, command, over), log=os.environ.get("FLOW_LOG") or None,
                          # Each write is reported, so the open card shows the step or the agents' latest action at
                          # once rather than at flow home's next look (lib/flowclient.py: never slows the command).
-                         wrote=lambda: owner_report(t, {"type": "progress"}), helped=helped)
+                         wrote=lambda: owner_report(t, {"type": "progress"}), helped=helped, waits=command_waits)
     return PROGRESS
 
 

@@ -13388,13 +13388,36 @@ def pr_now_test():
         check(waiting and "Waiting for the build to finish with the code" in waiting
               and (not os.path.exists(gh) or "pr create" not in open(gh).read()),
               "while a round of fixes edits the code, the PR waits and says why (%r)" % waiting)
+        def pr_progress():
+            return [x for x in events(e, "ABC-124") if x["type"] == "progress" and x["command"] == "pr-now"]
+        before = pr_progress()
+        check(before and all(x["state"] == "waiting" and not x["step"] and not x["label"] and not x["started"]
+                             and not x["command_started"] and (x["waits"] or {}).get("res") == "code" for x in before),
+              "and its progress says the wait, with no step and no start time (%r)"
+              % [(x["state"], x["step"], x["started"], x.get("waits")) for x in before])
         d = json.loads(e.flow("status", "--json"))
         check((d.get("pr_now") or {}).get("waiting") == waiting and not d["pr_now"]["left"],
               "the card shows what it waits for, and offers it no second time meanwhile (%r)" % d.get("pr_now"))
+        sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+        import flowowner
+        import flowprogress
+        import flowres
+        mine = next((flowowner.with_progress(task, x) for x in flowres.holders(task) if x.get("pid") == p.pid), {})
+        check((mine.get("waits") or {}).get("res") == "code" and (mine.get("working") or {}).get("state") == "waiting"
+              and not mine["working"]["step"], "as its entry on the card does (%r)" % mine)
+        time.sleep(1.5)  # the clock starts after this, however long the wait
+        let_go = time.time()
         set_fix("done")
         sleeper.kill()
         sleeper.wait()
         out = p.communicate(timeout=180)[0]
+        after = pr_progress()[len(before):]
+        first = next((x for x in after if x["step"]), {})
+        check([x["step"] for x in after if x["state"] == "running" and x["step"]] == [1, 2, 3]
+              and flowprogress.seconds(first.get("started")) >= int(let_go)
+              and first["started"] == first["command_started"],
+              "once it holds the code, its own steps start, and its clock then (%r, let go at %s)"
+              % ([(x["state"], x["step"], x["started"]) for x in after], let_go))
         check(out.count("Waiting for the build") == 1 and "PR opened:" in out
               and e.state("ABC-124")["stages"]["pr"]["status"] == "done"
               and not (e.state("ABC-124").get("pr_now") or {}).get("waiting"),

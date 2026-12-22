@@ -196,6 +196,36 @@ export function waitLine(w: { res?: string; what?: unknown; eta_s?: unknown; n?:
 /** The waits that name what runs ahead (waits()): a request's own verb may replace theirs. */
 const WAITS_FOR = new Set(['wait.code', 'wait.app', 'wait.browser', 'wait.profile', 'wait.post', 'wait.walkthrough', 'wait.merge_check', 'wait.entry'])
 
+// What a piece of work waits for, where the noun above does not read before "to finish": the rest of "Waiting for …".
+const FINISHING: Record<string, string> = {
+  'running.review.context': 'the review’s setup to finish',
+  'running.review.writeup': 'the review’s write-up to finish',
+  'running.run.fixes': 'edits to finish',
+  'running.run.writeup': 'the change’s write-up to finish',
+  'running.revise_plan': 'the plan to be revised',
+  'running.setup': 'a test to be set up',
+  'running.address_prepare': 'the replies to be drafted',
+  'running.doc': 'the walkthrough to be written',
+  'running.triage': 'you to go through the findings',
+  'running.comments': 'the review comments to be drafted',
+  'running.update_base': 'the base branch to be brought in',
+  'running.finish': 'the final checks to finish',
+  'running.pr': 'the pull request to open',
+  'running.stack_init': 'the app’s setup to finish',
+  'running.post': 'the post to the pull request to finish',
+  'running.change': 'the change to be recorded'
+}
+// Work that changes the code when something waits for the code behind it: what the person knows it as is edits.
+const EDITING = new Set(['running.chat', 'running.discuss', 'running.thread', 'running.address', 'running.address.session', 'running.run.fixes'])
+
+/** What work that has started waits its turn for, from its `waits` ({res, what, eta_s}): "Waiting for edits to finish
+ * (about 4 min)". It has no step and no clock meanwhile (shared/running.ts waitOf). */
+export function waitingLine(w: { res?: string; what?: unknown; eta_s?: unknown } | null | undefined): string {
+  const code = codeOf(w?.what) ?? ''
+  const what = w?.res === 'code' && EDITING.has(code) ? FINISHING['running.run.fixes'] : FINISHING[code] ?? `${runningWhat(code)} to finish`
+  return `Waiting for ${what}${etaWords(w?.eta_s)}`
+}
+
 /** A running entry's line ("Writing up the review"), from its `what`. */
 export const entryLine = (e: { what?: unknown } | null | undefined): string =>
   capital(RUNNING[codeOf(e?.what) ?? '']?.[1] ?? RUNNING['running.other'][1])

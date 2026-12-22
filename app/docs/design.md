@@ -4361,9 +4361,12 @@ own (the same line its tooltip, so it reads over the chat too, where the panel h
 click, no modal, no second question: Flow commits and pushes what is there, writes
 the PR text with raise-pr from what exists (the plan, the diff, a walkthrough or test report if there is one; the
 description never says what was skipped), and opens a normal PR, never a draft. While it opens the panel says
-"Opening the pull request. Nothing needed from you."; when a step is changing the code right then (a round of fixes,
-a chat turn, the build) it says so in one line, "A round of fixes is changing the code; the pull request opens as
-soon as that ends.", and opens it when that ends. Afterwards the card is In review, the stages it passed over
+"Opening the pull request. Nothing needed from you.", with its own steps and clock, and what else runs on the card on
+the lines under it. When something is changing the code right then (a round of fixes, a chat turn, the build) the pull
+request waits, and is not opening yet (section 43, "A wait is not a step"): the panel goes on saying what runs, the fix
+being made and the reviews with how many are done, and the pull request is one quiet line under it, "Opening the pull
+request · Waiting for edits to finish (about 4 min) · Cancel" (docs/ux/pr-now-waiting-*.png). Its steps start, and their
+clock from zero, when that ends. Afterwards the card is In review, the stages it passed over
 skipped, and while what was still running goes on, one quiet line: "Reviews still running; what they find shows
 here." (docs/ux/pr-now-*.png).
 
@@ -7170,6 +7173,31 @@ A step that has to wait says it once (bin/flow `waiting_line`): one line in the 
 `waiting` event says how long it took. No wait has a time limit: Ctrl+C, or the app's Stop, cancels it. Open the PR
 now's "waiting for the code" note comes from the same wait.
 
+### A wait is not a step
+
+No work shows a step, a count or a clock before it has what it waits for. One rule for every command, applied where it
+waits: `hold`, `step` and `waiting_line` tell the command's progress (bin/flow `progress_turn`, lib/flowprogress.py
+`Ticker.turn`), so starting a command starts neither its first step nor its clock. Until it holds what that step needs,
+its progress is `waiting` with what for (docs/shapes-progress.md); then the step starts, from zero. A wait later on
+keeps the step it had reached, with no clock, and the time waited is no part of how long the step took. Building,
+testing, final checks, the walkthrough, follow-up rounds, drafting and posting comments and replies, bringing in the
+base branch, Fix it (lib/flowapi.py `fix_turn`) and Open the PR now all go through it.
+
+On the card, what waits never stands in for what is at work (shared/running.ts `waitOf`, `waitingRun`, `runsInTurn`):
+- The Next panel names the command at work. While the card's own command only waits, it names what goes on beside it:
+  the check of the edits, the fixes being made, or the edit in the chat (shared/intent.ts `goesOnBeside`).
+- What waits is one quiet line under it, after what runs: what it is, "Waiting for edits to finish (about 4 min)"
+  (shared/reasons.ts `waitingLine`) and Cancel. With nothing else at work the panel's sentence names it and the line
+  says only the wait.
+- Each running line says how many of its batch are done ("6 of 10 reviews done"). Flow's reply in a chat, never a row
+  otherwise, is one while the card's work waits behind it ("Making edits in the chat"), stopped in that chat.
+- A command an older Flow gave a first step and a clock as it was asked for reads the same way: what its entry waits
+  for decides (`withWaits`, where the app reads the status).
+
+Tests: `tests/progress_test.py` (every command: a wait has no step and no start time, then step 1 from zero),
+`tests/run.py pr_now_test`, `tests/norefuse_test.py`; `app/tests/unit/waits.test.ts`, `reasons.test.ts`; e2e
+`pr-now-waiting`.
+
 ### The person's requests: intents
 
 `lib/flowintent.py`, `lib/flowowner.py`. Every action is an intent `{id, kind, args}`. Records (a decision, a mark,
@@ -7302,8 +7330,8 @@ A request still waiting to start has Cancel the same way: on its starting line w
 own row, even when the panel's sentence already names it (shared/intent.ts `workRows`), so one is never without a way
 to take it back.
 The list is Flow's work on the change (a review, a follow-up, a test pass), on a change and a review alike. Flow's
-reply in a conversation (a chat, the plan's, a thread's) is never a row there, whatever the card's registry lists
-(shared/running.ts `isReply`, applied in shared/intent.ts `runningEntries`, the one place that decides the list): the
+reply in a conversation (a chat, the plan's, a thread's) is never a row there, unless the card's own work waits behind
+it ("A wait is not a step" above), whatever the card's registry lists (shared/running.ts `isReply`, applied in shared/intent.ts `runningEntries`, the one place that decides the list): the
 conversation shows its own reply and stops it (Stop in its box, or Esc), and a chat Flow is answering in while another
 is open has a dot on its name in the chat list, the plan's chat and a review's own chat included (`replying`).
 "Nothing needed from you" is said only when nothing is. An engine without that list (an older Flow, the demo) has its

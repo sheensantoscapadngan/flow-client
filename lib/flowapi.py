@@ -410,6 +410,20 @@ def flow_error(r):
     return "\n".join(lines[start:]).replace("flow: ", "", 1)[-500:]
 
 
+def fix_turn(progress, line):
+    """What one line of a "Fix it" step's stream says of its turn: its own waiting line (bin/flow waiting_line) has the
+    fix wait, with no step and no clock (lib/flowprogress.py); any other line is work, so it goes on."""
+    if line.get("type") == "flow" and line.get("event") == "waiting":
+        reason = line.get("reason") or {}
+        fields = reason.get("fields") or {}
+        progress.wait({"res": str(reason.get("code") or "").partition(".")[2] or "entry", "what": fields.get("what"),
+                       "eta_s": fields.get("eta_s"), "behind": line.get("behind")})
+        return
+    progress.go()
+    progress.begin()
+    progress.output()
+
+
 def address_prs_read(view):
     """The PRs on a card a read of its review threads reached (`flow address --threads`: its `prs`, without the ones it
     could not read; an engine before them lists the card's own `pr` alone), each as {url, repo}: `repo` what its
@@ -2831,16 +2845,19 @@ class Api:
             if point:
                 put({"type": "flow", "event": "decided", "point": point})
             # The same progress as every long command (lib/flowprogress.py): lines in this stream, and the task's
-            # progress.json for the card. It covers making and checking the fixes; `flow next` keeps its own.
+            # progress.json for the card. It covers making and checking the fixes; `flow next` keeps its own. While a
+            # step waits its turn, its line says so and the progress shows no clock (fix_turn).
+            # Beside a command that keeps the card's own (a pull request waiting for this very fix), the one beside it.
+            keeps = next((d / n for n in (flowprogress.FILE, flowprogress.DRAFTING_FILE) if flowprogress.free(d, name=n)),
+                         None)
             p = flowprogress.Progress("fix", flowprogress.STEPS["fix"], repo=self.task_state(d).get("repo"),
-                                      emit=lambda ev: put(dict(ev, type="flow", event="progress")),
-                                      path=d / flowprogress.FILE if flowprogress.free(d) else None)
+                                      emit=lambda ev: put(dict(ev, type="flow", event="progress")), path=keeps, held=True)
             again, i = False, 0
             while i < len(steps):
                 step, args, cleanup = steps[i]
                 if step == "next":
                     p.end("done")
-                else:
+                elif i:
                     p.step(i + 1)
                 put({"type": "flow", "event": "step", "step": step})
                 end = checked = None
@@ -2850,7 +2867,7 @@ class Api:
                     else:
                         if line.get("type") == "flow" and line.get("event") == "done":
                             checked = line
-                        p.output()
+                        fix_turn(p, line)
                         put(line)
                 end = dict(end or {"type": "flow", "event": "exit", "code": 1, "error": "no exit"}, step=step)
                 if end["code"] or end.get("stopped") or i == len(steps) - 1:

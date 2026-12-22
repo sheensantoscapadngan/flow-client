@@ -1422,7 +1422,7 @@ export class FixtureSource implements DataSource {
   /** Stop on one thing running; or Take it over: the terminal session the demo's message waits behind ends, and the
    * message goes on. */
   async stopEntry(name: string, entry: string) {
-    if (!this.held.delete(`${name}\u0000${entry}`) && !this.busyDemo.stop(name, entry)) await this.action(name, 'stop')
+    if (!this.held.delete(`${name}\u0000${entry}`) && !this.prNowDemo.stop(name, entry) && !this.busyDemo.stop(name, entry)) await this.action(name, 'stop')
     return { stopping: [entry] }
   }
 

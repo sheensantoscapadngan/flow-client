@@ -7,7 +7,7 @@
 import { useMemo, useRef, useState } from 'react'
 import type { LiveProgress } from '../../main/datasource'
 import { active, toWorking } from '../../shared/progress'
-import { runGoing, withItemNames } from '../../shared/running'
+import { runGoing, withItemNames, withWaits } from '../../shared/running'
 import type { TaskStatus } from '../../shared/types'
 import { flow, useRepeat } from './api'
 import { useFeedHealthy } from './push'
@@ -33,12 +33,13 @@ export function useLiveProgress(name: string, s: TaskStatus | undefined, refresh
     going.current = now
   }, LIVE_MS, [name], { on })
   const statusAt = seen.current.at
-  // Each scenario named by the card's own title when the engine sent none: never a bare id.
+  // Each scenario named by the card's own title when the engine sent none: never a bare id. And no step or clock of a
+  // command that only waits its turn (withWaits), whichever engine wrote it.
   return useMemo(() => {
-    if (!s || !live || live.name !== name) return s && withItemNames(s)
+    if (!s || !live || live.name !== name) return s && withWaits(withItemNames(s))
     const newer = live.at > statusAt
     const merged = { ...s, working: newest(live.v.working, s.working, newer), drafting: newest(live.v.drafting, s.drafting, newer) }
-    return withItemNames(merged)
+    return withWaits(withItemNames(merged))
   }, [s, live, name, statusAt])
 }
 

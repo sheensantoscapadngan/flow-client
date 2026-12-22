@@ -7,15 +7,15 @@ The engine side is `lib/flowprogress.py` (tests: `tests/progress_test.py`, and t
 
 ## The event
 
-A task's `events.jsonl` gets a `progress` event when a long command starts, at each step or count change, and at
-its end. A streamed route (`flow machine add|update --json`) sends the same object as a line with
+A task's `events.jsonl` gets a `progress` event when a long command starts its first step or has to wait, at each step
+or count change, and at its end. A streamed route (`flow machine add|update --json`) sends the same object as a line with
 `"event": "progress"`.
 
 ```
 {type: "progress", command, phase, step, of, label, steps: [label], count: {done, of, unit}|null,
  detail: {unit, now?, listed?, items}|null, started (this step), command_started, estimate_s|null, estimate_known,
  later_s, later_known, eta_s|null, took: [seconds per step done], last_output, pid,
- state: running|done|failed|stopped, skipped: [{step, why}],
+ state: running|waiting|done|failed|stopped, waits?: {res, what: {code}, eta_s|null, behind?}, skipped: [{step, why}],
  round: {kind, n, of, why, doing, count, started, estimate_s, estimate_known}|null, rework: "edits"|"plan"|null}
 ```
 
@@ -32,6 +32,13 @@ its end. A streamed route (`flow machine add|update --json`) sends the same obje
   "edits" (the code changed after it was tested) or "plan" (what an approved change to the plan needs). Null for a
   first build.
 
+- `state: "waiting"` is a command waiting its turn, with `waits` as its entry on the card's registry says it
+  (design.md section 43, "A wait is not a step"). Before its first step it has no `step`, `phase`, `label`, `started`,
+  `command_started` or `eta_s` at all (null), only `asked`, when it was started; its first step, and the command's own
+  start, are when it holds what that step needs. Waiting inside a step keeps `step` and `label`, with `started` and
+  `eta_s` null; when it goes on, `started` leaves out the time it waited. An event is written when it starts to wait
+  and when what it waits for changes. The app shows no progress for one (shared/progress.ts `toWorking` is null); what
+  it waits for is said on its line.
 - `step` is 1-based. The steps are fixed per command, and a command never goes back a step.
 - `count` is a step's inner count: reviews (6 of 10), a test pass's scenarios, and the walkthrough's parts.
 - `detail` is what is going on inside the step, when the command knows (null otherwise); a change to it is an event,
@@ -139,6 +146,9 @@ The home server moves the last four itself:
 - **review-start**: each starting PR in GET /api/reviews/inbox carries `working` until its card exists; a clone
   counts in percent (unit `percent`, shown as "42%").
 
+While a command waits its turn it keeps its progress files as any other, so another never writes over them; of the two
+the card keeps (`progress.json` and the one beside it), the one at work is `working` before one that waits.
+
 `flow stack-init --done` only checks for the profile, so it keeps no progress. A second `flow approve` or `flow run`
 while another process holds the card's lock keeps none either: the lock refuses it as it starts, and it never writes
 over the running one's progress.json. A SIGTERM (the app's Stop, when Ctrl+C was not enough) ends a command as Ctrl+C
@@ -149,7 +159,7 @@ does: its progress ends `stopped` and its exit event is written.
 `flow status --json` and the board items of GET /api/tasks carry the current one as `working`: the same fields, as judged now (never what its agents wrote: that stays in
 their logs, and `last_output` says only when):
 
-- `state`: running; stalled (nothing written and no action for 5 min while its process lives, and no action still
+- `state`: running; waiting (its turn, never stalled or late however long); stalled (nothing written and no action for 5 min while its process lives, and no action still
   going); stopped (the process is gone and no end was written); done; failed. An action still going (`activity.open`,
   a tool call whose result has not come: a 10-minute test suite) is running however long it takes.
 - `idle_s`: seconds since the last output or action, whichever is later.

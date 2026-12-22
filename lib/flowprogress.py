@@ -14,6 +14,13 @@ build attempt after the simplicity check, a round of the review-fix loop), with 
 `skipped` lists the steps the command did not do, each with why in plain words ([{step, why}], Progress.skip): a
 skipped step shows as skipped with its reason, never as running or done.
 
+No work shows a step or a clock before it has what it waits for. A command that has to wait its turn (for the code, the
+app, a conversation, a post) is `state: "waiting"` with `waits` ({res, what, eta_s, behind}, as its entry on the card's
+registry says it, lib/flowres.py): before its first step it has no `step`, `label`, `started` or `command_started` at
+all (`held`, until it holds what that step needs: Progress.begin), and a wait later on keeps the step it had reached,
+with no `started`. Once it goes on, the clocks go on without the time it waited (Progress.wait, go): a step that did
+nothing but wait starts from zero. One rule for every command, applied where it waits (bin/flow waiting_line).
+
 For a task, the running command keeps `progress.json` in the task folder current: a Ticker reads what the command is
 doing (its stages in state.json, the agents it started and the files they wrote) every few seconds and at once on
 every stage change, and appends a progress event whenever the step or a count changes. `last_output` is the last time
@@ -59,6 +66,8 @@ FILE = "progress.json"
 # The progress of drafting a review's comments, which runs beside whatever else runs on the card.
 DRAFTING_FILE = "progress-drafting.json"
 STALL_S = 300
+# The states of a command that has not ended: at work, quiet for long, or waiting its turn.
+ON = ("running", "stalled", "waiting")
 # How long each kind of command flow home starts may go on, in one place (lib/flowapi.py start_command):
 #   deadline_s  the longest it may run; past it flow home ends it and its end says so. Only for what nobody waits on
 #               or watches: a check after a reply, a record kept in the background.
@@ -168,10 +177,12 @@ class Progress:
     """A long command's progress: `step(n)`, `count(done, of, unit)`, `output()` when it writes anything, `end(state)`.
     `emit(event)` gets each progress event (a dict); with `path`, progress.json there is kept current too. `steps`
     is [(phase, label, default seconds, ...)], or plain labels (each a phase of its own, 60 s by default). `wrote()`
-    is called once progress.json was written (a command tells flow home, which pushes it to the app at once)."""
+    is called once progress.json was written (a command tells flow home, which pushes it to the app at once).
+    `held`: it may not have what its first step needs yet, so no step and no clock start until `begin()` (or a later
+    step is reached); `wait(waits)` and `go()` say when it waits its turn, before its first step or inside one."""
 
     def __init__(self, command, steps, emit=None, repo=None, path=None, pid=None, clock=time.time, first=1,
-                 rework=None, also=(), wrote=None, resumed=None, log=None):
+                 rework=None, also=(), wrote=None, resumed=None, log=None, held=False):
         self.command, self.emit, self.repo, self.wrote = command, emit, repo, wrote
         # What this attempt keeps of an earlier one that did not finish (bin/flow resumed_as), the log the service
         # keeps of it (FLOW_LOG), and the error it ended on (end): facts of the attempt, known where they are set.
@@ -205,9 +216,32 @@ class Progress:
         # What the agents are doing (Activity.seen): {activity, actions, last_activity, items}, or None without any
         # activity file; kept in progress.json only.
         self.seen = None
-        self.step(first)
+        # Its first step, and since when it has had what that step needs (begin); what it waits for now, and since when.
+        self.first, self.ready = first, self.began
+        self.waits = self.waiting_since = None
+        if held:
+            self._write()
+        else:
+            self.step(first)
+
+    def held_event(self):
+        """The event before the first step: what the command is and what it waits for, with no step and no clock.
+        `asked`: when it was started, which only a stop is judged by (stop_noted)."""
+        return {"command": self.command, "phase": None, "step": None, "of": len(self.steps), "label": None,
+                "steps": [s[1] for s in self.steps], "count": None, "detail": None, "started": None,
+                "command_started": None, "asked": stamp(self.began), "estimate_s": None, "estimate_known": False,
+                "later_s": 0, "later_known": False, "skipped": [], "eta_s": None, "took": [],
+                "last_output": stamp(self.last_output), "pid": self.pid,
+                "state": "waiting" if self.state == "running" else self.state, "waits": self.waits, "round": None,
+                "rework": self.rework, **self._attempt()}
+
+    def _attempt(self):
+        """What is known of the attempt itself, where it is set."""
+        return {k: v for k, v in (("resumed", self.resumed), ("log", self.log), ("error", self.error)) if v}
 
     def event(self):
+        if not self.n:
+            return self.held_event()
         phase, label, _ = self.steps[self.n - 1]
         now = self.clock()
         est = self.estimates[self.n - 1]
@@ -217,23 +251,27 @@ class Progress:
         r = self.round
         # In a round, what is left of the step is what is left of the round: each round has its own estimate.
         left = max((r["estimate_s"] - (now - r["began"])) if r else (est - (now - self.step_began)), 0) + later
+        # Waiting its turn inside a step: the step it reached, and no clock (the round's neither).
+        waiting = bool(self.waits) and self.state == "running"
         return {"command": self.command, "phase": phase, "step": self.n, "of": len(self.steps), "label": label,
                 "steps": [s[1] for s in self.steps], "count": self.counted, "detail": self.inside,
-                "started": stamp(self.step_began),
+                "started": None if waiting else stamp(self.step_began),
                 "command_started": stamp(self.began), "estimate_s": est, "estimate_known": self.known[self.n - 1],
                 "later_s": later, "later_known": all(self.known[i] for i in ahead),
                 "skipped": [{"step": n, "why": why} for n, why in sorted(self.skipped.items())],
-                "eta_s": int(left) if self.state == "running" else 0, "took": list(self.took),
+                "eta_s": None if waiting else int(left) if self.state == "running" else 0, "took": list(self.took),
                 "last_output": stamp(self.last_output),
-                "pid": self.pid, "state": self.state,
-                "round": dict({k: r[k] for k in ROUND_FIELDS}, started=stamp(r["began"])) if r else None,
-                "rework": self.rework,
-                **{k: v for k, v in (("resumed", self.resumed), ("log", self.log), ("error", self.error)) if v}}
+                "pid": self.pid, "state": "waiting" if waiting else self.state,
+                **({"waits": self.waits} if waiting else {}),
+                "round": dict({k: r[k] for k in ROUND_FIELDS}, started=None if waiting else stamp(r["began"]))
+                if r else None,
+                "rework": self.rework, **self._attempt()}
 
     def _changed(self):
         self.moved = self.clock()
         ev = self.event()
-        if self.emit:
+        # Held with nothing to wait for (yet): there is no news in that, only progress.json says the command is there.
+        if self.emit and (self.n or self.waits or self.state != "running"):
             try:
                 self.emit(ev)
             except Exception:  # noqa: BLE001 - progress never fails the command
@@ -277,15 +315,61 @@ class Progress:
                 return True
             return False
 
+    def wait(self, waits):
+        """The command waits its turn for `waits` ({res, what, eta_s, behind}): it says what for, and shows no clock
+        until `go()`. An event when what it waits for changes; how long is left of that only in progress.json."""
+        with self.lock:
+            if self.state != "running" or not waits or waits == self.waits:
+                return
+            before, self.waits = self.waits, dict(waits)
+            if before is None:
+                self.waiting_since = self.clock()
+            if before and (before.get("res"), before.get("what")) == (waits.get("res"), waits.get("what")):
+                self._write()
+            else:
+                self._changed()
+
+    def go(self):
+        """The command has what it waited for: the clocks go on without the time it waited, so a step that did nothing
+        but wait starts from zero. Before its first step nothing starts yet: `begin()` starts it."""
+        with self.lock:
+            if self.waits is None or self.state != "running":
+                return
+            now, since = self.clock(), self.waiting_since
+            self.waits = self.waiting_since = None
+
+            def on(began):
+                return now if began >= since else began + (now - since)
+            self.ready, self.last_output = now, max(self.last_output, now)
+            if self.n:
+                self.step_began = on(self.step_began)
+                if self.round:
+                    self.round["began"] = on(self.round["began"])
+            self._changed()
+
+    def begin(self):
+        """The command holds what its first step needs: that step and its clock start, from when it did (`ready`).
+        Nothing once it has begun, or while it waits. Returns whether it began."""
+        with self.lock:
+            if self.n or self.waits or self.state != "running":
+                return False
+            self.began = self.step_began = self.ready
+            if self.round:
+                self.round["began"] = self.ready
+            self.step(self.first)
+            return True
+
     def step(self, n, spans=None):
         """Moves to step `n` (1-based); a step already passed is never gone back to. `spans` is {step: (seconds,
         ran)} for the steps whose length their own work says (see `_close`)."""
         with self.lock:
+            if not self.n and n > self.first and not self.begin():
+                return
             n = max(1, min(int(n), len(self.steps)))
             # Never onto a step the command skipped: the one before it stays until a later one is reached.
             if n <= self.n or self.state != "running" or n in self.skipped:
                 return
-            now = self.clock()
+            now = self.clock() if self.n else self.began
             if self.n:
                 self._close(now, spans or {})
                 # Steps passed over without being seen count as taking no time, unless their work says otherwise.
@@ -378,7 +462,7 @@ class Progress:
         """This step should take about `seconds` (a live estimate the work itself gives, such as an image build's
         from the last build of it)."""
         with self.lock:
-            if self.state == "running" and seconds and int(seconds) != self.estimates[self.n - 1]:
+            if self.state == "running" and self.n and seconds and int(seconds) != self.estimates[self.n - 1]:
                 self.estimates[self.n - 1], self.known[self.n - 1] = int(seconds), True
                 self._changed()
 
@@ -424,6 +508,10 @@ class Progress:
             if self.state != "running":
                 return
             self.error = error
+            self.waits = self.waiting_since = None
+            if not self.n and state == "done":
+                # It ended well with nothing to do in any step: past them all, in no time.
+                self.n, self.took, self.step_began = len(self.steps), [0] * (len(self.steps) - 1), self.clock()
             if state == "done":
                 self._close(self.clock(), spans or {})
             # The round shows how the command ended inside it; only a finished one is kept for estimates.
@@ -711,8 +799,13 @@ class Ticker:
     folders, whose newest file is the last output."""
 
     def __init__(self, command, task_dir, logs, pending, stages, procs, emit, repo=None, clock=time.time, name=FILE,
-                 names=None, rework=None, lanes=None, also=(), wrote=None, helped=None, resumed=None, log=None):
+                 names=None, rework=None, lanes=None, also=(), wrote=None, helped=None, resumed=None, log=None,
+                 waits=None):
         self.rules = steps_for(command)
+        # waits() -> what the command waits its turn for now ({res, what, eta_s, behind}), or None (bin/flow
+        # command_waits). With it, no step starts until the command holds what its first one needs (turn), or its
+        # work shows.
+        self.waits, self.turning = waits, threading.Lock()
         # helped() -> whether anything works for the command besides itself now: an agent or a live turn it waits on,
         # a process it started, or a turn it waits for (bin/flow start_progress). The last time it said so.
         self.helped = helped
@@ -725,7 +818,7 @@ class Ticker:
         self.started = 0
         self.progress = Progress(command, self.rules, emit=emit, repo=repo,
                                  path=self.task_dir / name if name else None, clock=clock, rework=rework, also=also,
-                                 wrote=wrote, resumed=resumed, log=log)
+                                 wrote=wrote, resumed=resumed, log=log, held=waits is not None)
         # A count the command knows itself, by step (flow test: the scenarios its progress file has results for):
         # count_from(phase) -> (done, of, unit) | None, for a step whose rule has no count of its own.
         self.count_from = None
@@ -740,7 +833,10 @@ class Ticker:
         self.thread.start()
 
     def snap(self):
-        return Snap(self.stages(), self.procs(), self.pending, self.progress.began, now=self.progress.clock(),
+        # Before its first step, what counts as this command's is what came once it had nothing left to wait for:
+        # a stage another command finished meanwhile is not its own.
+        p = self.progress
+        return Snap(self.stages(), self.procs(), self.pending, p.began if p.n else p.ready, now=p.clock(),
                     names=self.names, lanes=self.lanes() if self.lanes else None)
 
     def spans(self, snap):
@@ -753,13 +849,35 @@ class Ticker:
                 out[i + 1] = (took, bool(snap.ran(*names)))
         return out
 
+    def turn(self, begins=False):
+        """Says what the command waits its turn for, or that it goes on; `begins`: it now holds what its next step
+        needs, so a command with no step yet starts its first. What it waits for is read and said in one piece, so a
+        look from the progress thread never puts back a wait that has just ended. Returns whether it waits."""
+        with self.turning:
+            waits = self.waits() if self.waits else None
+            if waits:
+                self.progress.wait(waits)
+                return True
+            self.progress.go()
+            if begins:
+                self.progress.begin()
+            return False
+
     def poke(self):
         try:
             self.look_alone()
         except Exception:  # noqa: BLE001 - progress never fails the command
             pass
         try:
+            if self.turn():
+                return
             snap = self.snap()
+            if not self.progress.n:
+                # Not begun by a hold: its work shows (an agent, a stage), or it has had nothing to wait for all along.
+                if not self.procs() and not any(r[3] and r[3](snap) for r in self.rules) \
+                        and self.progress.clock() - self.progress.ready < TICK_S:
+                    return
+                self.progress.begin()
             reached = max([i for i, r in enumerate(self.rules) if i == 0 or (r[3] and r[3](snap))])
             if reached + 1 > self.progress.n:
                 self.progress.step(reached + 1, self.spans(snap))
@@ -829,7 +947,8 @@ class Ticker:
                 self.poke()
                 continue
             try:
-                self.look()
+                if not self.turn():
+                    self.look()
             except Exception:  # noqa: BLE001 - progress never fails the command
                 pass
 
@@ -1035,9 +1154,9 @@ alive = flowpid.alive
 
 
 def judge(working, now=None, is_alive=alive):
-    """progress.json as status shows it: the same fields, with `state` running, stalled (nothing written and no action
-    for STALL_S while the process lives, and no action still going), stopped (the process is gone before it ended),
-    done or failed; `idle_s`; `eta_s` counted down to now; `over` once the step has run past its estimate, `late` once
+    """progress.json as status shows it: the same fields, with `state` running, waiting (its turn, with `waits`), stalled
+    (nothing written and no action for STALL_S while the process lives, and no action still going), stopped (the
+    process is gone before it ended), done or failed; `idle_s`; `eta_s` counted down to now; `over` once the step has run past its estimate, `late` once
     it has run far past it (late()), `usual_s` that estimate (a round's, in a round), and `late` on each running review
     against the step's estimate. Nothing is stopped for being late. An action
     still open (`activity.open`: a tool call whose result has not come, a 10-minute test suite) is running however
@@ -1052,7 +1171,10 @@ def judge(working, now=None, is_alive=alive):
     last = max([x for x in (seconds(out.get("last_output")), seconds(out.get("last_activity"))) if x] or
                [seconds(out.get("started")) or now])
     out["idle_s"] = max(0, int(now - last))
+    if out.get("state") == "waiting" and not is_alive(out.get("pid")):
+        out["state"] = "stopped"
     if out.get("state") != "running":
+        # Ended, or waiting its turn: neither late nor stalled, however long the wait.
         out["over"] = out["late"] = False
         return out
     going = (isinstance(out.get("activity"), dict) and out["activity"].get("open") is True) or out.get("busy") is True
@@ -1098,7 +1220,7 @@ def free(task_dir, pid=None, name=FILE):
     """Whether this process may keep the task's progress.json (`name`: DRAFTING_FILE, the one beside it): no other
     live process's command is running there."""
     w = read(task_dir, name=name)
-    return not w or w.get("state") not in ("running", "stalled") or w.get("pid") == (pid or os.getpid())
+    return not w or w.get("state") not in ON or w.get("pid") == (pid or os.getpid())
 
 
 def read(task_dir, now=None, is_alive=alive, name=FILE):
@@ -1111,7 +1233,7 @@ def read(task_dir, now=None, is_alive=alive, name=FILE):
     except (OSError, ValueError):
         return None
     if w and w.get("state") in ("stopped", "failed"):
-        chose = stop_noted(task_dir, w.get("pid"), w.get("command_started"))
+        chose = stop_noted(task_dir, w.get("pid"), w.get("command_started") or w.get("asked"))
         if chose:
             w["chosen"] = chose
     return w
@@ -1154,7 +1276,8 @@ def stop_noted(task_dir, pid, since):
 
 def attempts(task_dir, now=None, is_alive=alive):
     """Each command's latest run on the card, newest first, as read() says it: the commands' own progress files, kept
-    ENTRY_KEEP_S after they end. What a card says of a last attempt that did not finish comes from here."""
+    ENTRY_KEEP_S after they end. What a card says of a last attempt that did not finish comes from here. One that only
+    ever waited its turn did nothing, so it is no attempt: the one before it still stands."""
     latest = {}
     try:
         names = os.listdir(str(Path(task_dir) / ENTRY_DIR))
@@ -1164,7 +1287,7 @@ def attempts(task_dir, now=None, is_alive=alive):
         if not re.match(r"^p\d+\.json$", n):
             continue
         w = read(task_dir, now, is_alive, name="%s/%s" % (ENTRY_DIR, n))
-        if w and (w.get("command_started") or "") >= (latest.get(w["command"], {}).get("command_started") or ""):
+        if w and w.get("step") and (w.get("command_started") or "") >= (latest.get(w["command"], {}).get("command_started") or ""):
             latest[w["command"]] = w
     return sorted(latest.values(), key=lambda w: w.get("command_started") or "", reverse=True)
 
@@ -1201,8 +1324,8 @@ def prune_entries(task_dir, now=None):
 
 
 def current_all(task_dir, now=None, is_alive=alive):
-    """Every command's own progress on the card that is still running or stalled ({file: judged progress}), newest
-    first: two at once when two run side by side."""
+    """Every command's own progress on the card that has not ended (ON: {file: judged progress}), newest first: two at
+    once when two run side by side."""
     d = Path(task_dir) / ENTRY_DIR
     out = []
     try:
@@ -1213,22 +1336,26 @@ def current_all(task_dir, now=None, is_alive=alive):
         if not re.match(r"^p\d+\.json$", n):
             continue
         w = read(task_dir, now, is_alive, name="%s/%s" % (ENTRY_DIR, n))
-        if w and w.get("state") in ("running", "stalled"):
+        if w and w.get("state") in ON:
             out.append(("%s/%s" % (ENTRY_DIR, n), w))
-    return dict(sorted(out, key=lambda x: x[1].get("command_started") or "", reverse=True))
+    return dict(sorted(out, key=lambda x: x[1].get("command_started") or x[1].get("asked") or "",
+                       reverse=True))
 
 
 def current(task_dir, now=None, is_alive=alive):
     """What status shows as the card's running command: the card's command while it runs, else the comments' drafting
-    while that runs, else whichever of the two was written last (how the last one ended)."""
+    while that runs, else whichever of the two was written last (how the last one ended). One at work goes before one
+    that waits its turn."""
     main = read(task_dir, now, is_alive)
     side = read(task_dir, now, is_alive, DRAFTING_FILE)
     if not side:
         return main
-    on = ("running", "stalled")
-    if not main or (side["state"] in on and main["state"] not in on):
+
+    def rank(w):
+        return 0 if w["state"] in ("running", "stalled") else 1 if w["state"] in ON else 2
+    if not main or rank(side) < rank(main):
         return side
-    if main["state"] in on or side["state"] in on:
+    if rank(main) < 2:
         return main
 
     def written(name):

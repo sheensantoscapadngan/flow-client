@@ -738,6 +738,18 @@ def waiting_now():
         return any(c.entry.get("waits") and not c.entry.get("reserve") for c in _claims)
 
 
+def waits_now(besides=()):
+    """What this process waits its turn for now, as its entry says it ({res, behind, what, eta_s}), with whether that
+    entry is the command's own (work) rather than a step's running beside it in a thread: (waits, own), the command's
+    own first; (None, False) when it waits for nothing. `besides`: the labels of work that goes on beside the command
+    and never holds it up."""
+    with _mine_lock:
+        mine = list(_work.values())
+        found = [(c.entry.get("waits"), any(c is m for m in mine)) for c in _claims
+                 if c.entry.get("waits") and not c.entry.get("reserve") and c.entry.get("label") not in besides]
+    return min(found, key=lambda x: not x[1]) if found else (None, False)
+
+
 def _pgid(pid):
     try:
         return os.getpgid(pid)
