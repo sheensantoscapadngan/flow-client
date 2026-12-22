@@ -91,7 +91,8 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [Boolean(detail)])
   // Shown again: scrolled where it was left, and an item left open goes back to the page where the page was. The
-  // column's scroll is kept as it moves.
+  // column's scroll is kept as it moves, and as it is when the page goes: a scroll's event comes a frame later, so a
+  // tab or card left in the frame the page was scrolled in would otherwise keep where it was before.
   useLayoutEffect(() => {
     const el = self.current
     if (!el) return
@@ -104,7 +105,10 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
       if (e.target instanceof Element && e.target.contains(el)) keep(view, 'top', e.target.scrollTop)
     }
     document.addEventListener('scroll', save, { capture: true, passive: true })
-    return () => document.removeEventListener('scroll', save, { capture: true })
+    return () => {
+      document.removeEventListener('scroll', save, { capture: true })
+      if (el.isConnected) keep(view, 'top', box.scrollTop)
+    }
   }, [view])
   // Gone to from ⌘F (or anything that opens Behaviour at an item, `page:<key>`): the item opens, and a line of a folded
   // group unfolds, so its words show where they are on the way back.
