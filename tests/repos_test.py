@@ -268,6 +268,36 @@ def known_test():
           "clones_dir defaults to ~/src")
 
 
+def known_cost_test():
+    print("== known: a list asked for again asks git nothing")
+    asked, real = [], flowrepos.looked_up
+    flowrepos.looked_up = lambda args, cwd=None, **kw: (asked.append(list(args)), real(args, cwd, **kw))[1]
+    try:
+        before = flowrepos.known(WORK, CONFIG, CONFIG_DIR)
+        asked.clear()
+        check(flowrepos.known(WORK, CONFIG, CONFIG_DIR) == before and not asked,
+              "every letter typed lists the checkouts again without one git command: %s" % asked[:3])
+        # A restart: what was learned is put back from the cache folder.
+        flowrepos._FACTS.clear()
+        flowrepos._CHECKOUTS.update(file=None, saved=None)
+        check(flowrepos.known(WORK, CONFIG, CONFIG_DIR) == before and not asked,
+              "nor does the first list after a restart: %s" % asked[:3])
+        app = CODE / "app"
+        git("remote", "set-url", "origin", "https://github.com/acme/renamed.git", cwd=app)
+        names = {e["path"]: e["full_name"] for e in flowrepos.known(WORK, CONFIG, CONFIG_DIR)}
+        check(names[str(app)] == "acme/renamed" and asked and all("svc" not in str(a) for a in asked),
+              "a checkout that changed is asked about again")
+        git("remote", "set-url", "origin", "https://github.com/acme/app.git", cwd=app)
+        git("remote", "set-head", "origin", "feature-new", cwd=app)
+        by = {e["path"]: e for e in flowrepos.known(WORK, CONFIG, CONFIG_DIR)}
+        check(by[str(app)]["default_branch"] == "feature-new", "and so is one whose default branch moved")
+        git("remote", "set-head", "origin", "main", cwd=app)
+    finally:
+        flowrepos.looked_up = real
+    saved = HOME / ".cache" / "flow" / "checkouts.json"
+    check(saved.is_file() and oct(saved.stat().st_mode & 0o777) == "0o600", "what is kept is readable only by its owner")
+
+
 def remote_test():
     print("== remote: what gh can see, cached")
     GH_LOG.unlink() if GH_LOG.exists() else None
@@ -624,7 +654,7 @@ def mine_test():
     linear.server.shutdown()
 
 
-for test in (known_test, remote_test, resolve_test, branches_test, clone_test, search_test, mine_test):
+for test in (known_test, known_cost_test, remote_test, resolve_test, branches_test, clone_test, search_test, mine_test):
     try:
         test()
     except Exception as e:  # a crash fails that test and the rest still run

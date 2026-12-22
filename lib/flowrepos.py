@@ -24,6 +24,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -501,28 +502,121 @@ def gh_problem(r):
 # ---------------------------------------------------------------------------------------------------- local checkouts
 
 def main_checkout(path):
-    """The main checkout of the repository `path` is in (a worktree's main checkout), else None."""
+    """The main checkout of the repository `path` is in (a worktree's main checkout), else None. Read from its `.git`
+    alone: a list of repositories asks this for every card and checkout there is, and a git command for each made
+    opening the list take seconds. git is asked only where the files do not say."""
     if not path or not os.path.isdir(str(path)):
         return None
-    r = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path)
-    common = r.stdout.strip()
-    if r.returncode != 0 or not common.endswith("/.git"):
+    dirs = git_dirs(path)
+    if dirs and os.path.isfile(os.path.join(dirs[2], "HEAD")) and not any(os.environ.get(k) for k in ELSEWHERE):
+        common = dirs[2]
+    else:
+        r = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path)
+        common = r.stdout.strip() if r.returncode == 0 else ""
+    if not common.endswith("/.git"):
         return None
-    return os.path.realpath(os.path.dirname(common))
+    return true_path(os.path.dirname(common))
 
 
-def describe(path):
-    """{path, owner, name, full_name, url, default_branch} for a main checkout. origin is read as configured, before any
-    url.<base>.insteadOf rewrite, which `git remote get-url` would apply."""
+def true_path(path):
+    """os.path.realpath, with each folder's name in its own case where the disk ignores case (a Mac): `Shop` in a
+    setting and `shop` on disk are one checkout, listed once."""
+    if sys.platform == "darwin":
+        import fcntl
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            return os.path.realpath(path)
+        try:
+            return os.fsdecode(fcntl.fcntl(fd, getattr(fcntl, "F_GETPATH", 50), b"\0" * 1024).split(b"\0", 1)[0])
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    return os.path.realpath(path)
+
+
+def checkout_stamp(path):
+    """What describe()'s answer for the main checkout `path` depends on, from files' stats alone: the config (its own
+    and the person's), origin's HEAD, and whether main and master are there."""
+    common = os.path.join(str(path), ".git")
+    home = os.path.expanduser("~")
+    xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    return _digest([_stat(f) for f in (
+        os.path.join(common, "config"), os.path.join(common, "refs", "remotes", "origin", "HEAD"),
+        os.path.join(common, "refs", "heads", "main"), os.path.join(common, "refs", "heads", "master"),
+        os.path.join(common, "packed-refs"), os.path.join(common, "reftable", "tables.list"),
+        os.environ.get("GIT_CONFIG_GLOBAL") or os.path.join(home, ".gitconfig"), os.path.join(xdg, "git", "config"))])
+
+
+def ask_checkout(path):
+    """(owner, name, default branch) of a main checkout, from git: owner is None without a GitHub origin."""
     found = origin_of(git(["config", "--get", "remote.origin.url"], path).stdout)
     head = git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], path).stdout.strip()
     default = head.split("/", 1)[1] if head.startswith("origin/") else None
     if not default:
         default = next((b for b in ("main", "master") if git(["rev-parse", "--verify", "--quiet",
                                                                "refs/heads/%s" % b], path).returncode == 0), None)
-    owner, name = found if found else (None, os.path.basename(path))
-    return {"path": path, "owner": owner, "name": name, "full_name": "%s/%s" % found if found else None,
-            "url": web_url(*found) if found else None, "default_branch": default}
+    return (found or (None, os.path.basename(path))) + (default,)
+
+
+def describe(path):
+    """{path, owner, name, full_name, url, default_branch} for a main checkout. origin is read as configured, before any
+    url.<base>.insteadOf rewrite, which `git remote get-url` would apply. git's answers are kept (_kept) for as long as
+    checkout_stamp is the same."""
+    path = str(path)
+    owner, name, default = _kept(("checkout", path, checkout_stamp(path)), lambda: ask_checkout(path))
+    full = "%s/%s" % (owner, name) if owner else None
+    return {"path": path, "owner": owner, "name": name, "full_name": full,
+            "url": web_url(owner, name) if owner else None, "default_branch": default}
+
+
+def learn(paths):
+    """describe() of the main checkouts not known yet, a few at a time together: the first list after an install, or
+    after many clones, asks git about each."""
+    new = [p for p in paths if ("checkout", p, checkout_stamp(p)) not in _FACTS]
+    if len(new) > 3:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(describe, new))
+
+
+_CHECKOUTS = {"file": None, "saved": None}
+
+
+def checkouts_back(config):
+    """What describe() learned before a restart, put back once (restore): it counts while the checkout is unchanged."""
+    path = cache_dir(config) / "checkouts.json"
+    with _FACTS_LOCK:
+        if _CHECKOUTS["file"] == str(path):
+            return
+        _CHECKOUTS.update(file=str(path), saved=None)
+    restore(read_json(path).get("facts"))
+
+
+def checkouts_keep(config, paths):
+    """Saves what describe() knows of `paths` for the next start, when it says something new."""
+    keys = [("checkout", p, checkout_stamp(p)) for p in sorted(paths)]
+    with _FACTS_LOCK:
+        facts = [[_enc(k), _enc(_FACTS[k][0])] for k in keys if k in _FACTS]
+    new = _digest(facts)
+    if not facts or _CHECKOUTS["saved"] == new:
+        return
+    _CHECKOUTS["saved"] = new
+    try:
+        write_private(cache_dir(config) / "checkouts.json", {"facts": facts})
+    except OSError:
+        pass  # only the next start is slower
+
+
+def write_private(path, data):
+    """`data` as JSON at `path`, in place at once, readable only by its owner."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name("%s.%d.%d.tmp" % (path.name, os.getpid(), threading.get_ident()))
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f)
+    os.replace(str(tmp), str(path))
 
 
 def read_json(path):
@@ -543,6 +637,7 @@ def known(work_dir, config=None, config_dir=None):
     configured, clones_dir."""
     config = config or {}
     found = {}
+    checkouts_back(config)
 
     def add(path, source, used=None):
         main = main_checkout(path)
@@ -558,17 +653,21 @@ def known(work_dir, config=None, config_dir=None):
         return entry
 
     work = Path(os.path.expanduser(str(work_dir))) if work_dir else None
+    here = []
     for state in sorted(work.glob("*/state.json")) if work and work.is_dir() else []:
         data = read_json(state)
         repo = data.get("repo")
         path = os.path.dirname(repo) if isinstance(repo, str) and repo.endswith("/.git") else data.get("worktree")
-        add(path, "task", data.get("created") if isinstance(data.get("created"), str) else None)
+        here.append((path, "task", data.get("created") if isinstance(data.get("created"), str) else None))
 
     clones = clones_dir(config)
     if clones.is_dir():
         for d in sorted(clones.iterdir())[:500]:
             if not d.name.startswith(".") and (d / ".git").exists():
-                add(str(d), "clones_dir")
+                here.append((str(d), "clones_dir", None))
+    learn({main_checkout(path) for path, _, _ in here} - {None})
+    for path, source, used in here:
+        add(path, source, used)
 
     # The private folder: related repositories' local checkouts, and each repos/<name>/repo.json, found by name (its
     # "remote"'s, else its folder's, as repo settings match) in the clones folder or beside the checkouts known.
@@ -578,6 +677,7 @@ def known(work_dir, config=None, config_dir=None):
             for path in globbed(entry.get("local") if isinstance(entry, dict) else None):
                 add(path, "configured")
     folders = {clones} | {Path(e["path"]).parent for e in found.values()}
+    asked = set()  # looked at, listed or not: what git said of each is kept
     for f, data in repo_files:
         remote = data.get("remote") if isinstance(data.get("remote"), str) else None
         name = remote.split("/")[-1] if remote else f.parent.name
@@ -585,10 +685,12 @@ def known(work_dir, config=None, config_dir=None):
             main = main_checkout(str(folder / name))
             if not main:
                 continue
+            asked.add(main)
             if remote and (describe(main)["full_name"] or "").lower() != remote.lower():
                 continue
             add(main, "configured")
 
+    checkouts_keep(config, asked | set(found))
     out = sorted(found.values(), key=lambda e: (e["full_name"] or e["name"]).lower())
     out.sort(key=lambda e: e["last_used"] or "", reverse=True)  # stable: used ones first, newest first
     return out
@@ -825,8 +927,8 @@ def branches(repo, query=None, limit=200, work_dir=None, config=None, config_dir
 # ---------------------------------------------------------------------------------------------------- cloning
 
 def same_repo(path, owner, name):
-    found = origin_of(git(["config", "--get", "remote.origin.url"], path).stdout)
-    return bool(found) and ("%s/%s" % found).lower() == ("%s/%s" % (owner, name)).lower()
+    main = main_checkout(path)
+    return bool(main) and (describe(main)["full_name"] or "").lower() == ("%s/%s" % (owner, name)).lower()
 
 
 def clone_target(owner, name, base):
