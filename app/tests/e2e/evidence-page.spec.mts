@@ -226,8 +226,10 @@ test('↓ moves to the next item from its top; Esc goes back to the page where i
   await openPage()
   await settled()
   const scrollTop = () => page.evaluate(() => document.querySelector<HTMLElement>('.content')!.scrollTop)
-  // The page scrolled down to the broken row, and the never-seen line opened: both as they were on the way back.
-  await page.getByTestId('never-seen-toggle').click()
+  // The page scrolled down to the broken row, and the never-seen line opened (an earlier test may have left it open:
+  // the page is as it was left): both as they were on the way back.
+  const never = page.getByTestId('never-seen-toggle')
+  if ((await never.getAttribute('aria-expanded')) !== 'true') await never.click()
   await view().getByTestId('broken-list').evaluate((el) => el.scrollIntoView({ block: 'start' }))
   const was = await scrollTop()
   expect(was).toBeGreaterThan(0)

@@ -10,7 +10,7 @@
 // A row is a title and what was seen; everything else (every frame, the recording, each check, before and after, the
 // code, the finding's choices) is in its detail (ItemPane.tsx), read from the page already in hand, which a click shows
 // in the page's place in the card's column; back, the page is as it was: scrolled where it was, its groups opened as
-// they were, the item just seen marked.
+// they were, the item just seen marked. So it is after another tab or card too (ui/kept.ts).
 //
 // Only what was seen is here (the person's decision, 2026-12-19): what was only read in the code is on Findings or
 // Decisions, and a finding a seen failure shows is decided on its broken row here, so it is listed in one place; the
@@ -21,12 +21,13 @@
 // no counter. ⌘F finds the words of every item, the detail's included (shared/search.ts pageDocs): going to one opens
 // its detail, its line unfolded for the way back when it is in a folded group, and the words are marked where they show.
 import { ChevronRight, Play } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { changedSinceLook, goneKey, goneLine, lookHash, lookKey, pageEntity, pageItems, rowSeenOn, shiftMark, shiftNumber, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
 import { displayText } from '../../../../../shared/display'
 import { rowLeft, rowLeftLine } from '../../../../../shared/findings'
 import type { CardRecord } from '../../../../../shared/record'
 import { cn } from '../../../ui/cn'
+import { keep, kept, useKept } from '../../../ui/kept'
 import { Near } from '../../../ui/near'
 import { ProofRunTests, useProof } from '../../record/Evidence'
 import { useReadMarks } from '../../record/ReadMark'
@@ -36,8 +37,11 @@ import { ItemPane } from './ItemPane'
 
 export function EvidencePage({ task, page, record, ended, pr }: { task: string; page: Page; record: CardRecord | null; ended: boolean; pr: boolean }) {
   const items = useMemo(() => pageItems(page), [page])
-  // The item opened, or last opened and marked on the page (`detail` false: back on the page).
-  const [open, setOpen] = useState<{ key: string; watch: boolean; detail: boolean } | null>(null)
+  // The page as it was left (ui/kept.ts): another tab or card and back shows it the same, groups, marks and scroll.
+  const view = `${task}:behaviour`
+  // The item opened, or last opened and marked on the page (`detail` false: back on the page). A recording asked to
+  // play does not play again by itself on the way back to it.
+  const [open, setOpen] = useKept<{ key: string; watch: boolean; detail: boolean } | null>(view, 'open', null, (o) => o && { ...o, watch: false })
   // The item a key opened is gone after a new round: the page shows rather than something else.
   const at = open && items.some((x) => x.key === open.key) ? open : null
   const detail = at?.detail ? at : null
@@ -53,7 +57,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
     if (marks[lookKey(row)] !== hash) void look.current({ key: lookKey(row), hash }, true)
   }, [detail, rows, marks, page])
   // The page's own state, kept while an item is open: which folded groups are open (and the shift shown, below).
-  const [unfolded, setUnfolded] = useState<{ unseen: boolean; unchanged: boolean; gone: boolean }>({ unseen: false, unchanged: false, gone: false })
+  const [unfolded, setUnfolded] = useKept<{ unseen: boolean; unchanged: boolean; gone: boolean }>(view, 'unfolded', { unseen: false, unchanged: false, gone: false })
   const unfold = useCallback((group: 'unseen' | 'unchanged' | 'gone', on = true) => setUnfolded((u) => (u[group] === on ? u : { ...u, [group]: on })), [])
   // Where the page was scrolled when an item opened, for the way back (the detail scrolls the same column).
   const self = useRef<HTMLDivElement>(null)
@@ -64,17 +68,21 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
     if (onPage.current && self.current) {
       const box = scroller(self.current)
       scrolled.current = { box, top: box.scrollTop }
+      keep(view, 'back', box.scrollTop)
     }
     setOpen({ key, watch, detail: true })
-  }, [])
+  }, [view, setOpen])
   const back = useCallback(() => {
     setOpen((o) => o && { ...o, watch: false, detail: false })
     // An item the arrow keys reached in a folded group: its line shows, marked, on the way back.
     const it = items.find((x) => x.key === at?.key)
     if (it && it.kind !== 'row') unfold(it.kind)
-  }, [items, at, unfold])
+  }, [items, at, unfold, setOpen])
+  const was = useRef(Boolean(detail))
   useLayoutEffect(() => {
-    if (detail) return
+    const from = was.current
+    was.current = Boolean(detail)
+    if (detail || !from) return
     const s = scrolled.current
     scrolled.current = null
     if (s) s.box.scrollTop = s.top
@@ -82,6 +90,22 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
     // Only on the way back from an item, never as the page changes under the mark.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [Boolean(detail)])
+  // Shown again: scrolled where it was left, and an item left open goes back to the page where the page was. The
+  // column's scroll is kept as it moves.
+  useLayoutEffect(() => {
+    const el = self.current
+    if (!el) return
+    const box = scroller(el)
+    const back = kept<number>(view, 'back')
+    if (!onPage.current && back !== undefined) scrolled.current = { box, top: back }
+    const top = kept<number>(view, 'top')
+    if (top !== undefined) box.scrollTop = top
+    const save = (e: Event) => {
+      if (e.target instanceof Element && e.target.contains(el)) keep(view, 'top', e.target.scrollTop)
+    }
+    document.addEventListener('scroll', save, { capture: true, passive: true })
+    return () => document.removeEventListener('scroll', save, { capture: true })
+  }, [view])
   // Gone to from ⌘F (or anything that opens Behaviour at an item, `page:<key>`): the item opens, and a line of a folded
   // group unfolds, so its words show where they are on the way back.
   useEffect(() => {
@@ -105,7 +129,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
   const action = page.action ? rows.get(page.action.row) ?? null : null
   // The shift whose rows are marked: chosen in The change, cleared by choosing it again. One the page no longer has
   // (a new round) marks nothing.
-  const [shown, setShown] = useState<string | null>(null)
+  const [shown, setShown] = useKept<string | null>(view, 'shift', null)
   const shift = page.change.find((s) => s.id === shown) ?? null
   const showShift = (s: PageShift) => {
     const on = shown === s.id ? null : s.id

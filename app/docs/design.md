@@ -7218,12 +7218,15 @@ Never seen running is never a fault or a finding: what was only read in the code
   in a contained box (`contain: strict`), so a terminal measuring its letters lays out that box alone, never the page.
   Coming back draws nothing again: Back from an item shows the page that stayed, hidden, while the item was open, at
   its scroll, with no frame made or file read again; a tab or a card left and come back to shows the page from what
-  was read (the recordings from memory), its frames filling in near the view. Before, a page of 52 items held the
-  window for seconds on every open and every Back, sometimes until it crashed: every recording was made at once, and
-  the tab's `:has()` rule made each of a terminal's letter measurements look through the whole tab. Tests:
-  `app/tests/unit/near.test.ts`, `app/tests/e2e/page-speed.spec.mts` (the tab's first frame and a click within
-  150 ms, under 300 ms of long tasks; into an item and back the same, at the same scroll, no frame added, no file
-  read; a tab or a card and back with no recording read again).
+  was read (the recordings from memory), its frames filling in near the view, and as it was left: scrolled where it
+  was, its groups open or folded and its item marked or open as they were (`ui/kept.ts`, per card and tab, for the
+  last 50; only those few values, never the page itself, so many cards cost no more memory than one). Before, a page
+  of 52 items held the window for seconds on every open and every Back, sometimes until it crashed: every recording
+  was made at once, and the tab's `:has()` rule made each of a terminal's letter measurements look through the whole
+  tab. Tests: `app/tests/unit/near.test.ts`, `app/tests/unit/kept.test.ts`, `app/tests/e2e/page-speed.spec.mts` (the
+  tab's first frame and a click within 150 ms, under 300 ms of long tasks; into an item and back the same, at the same
+  scroll, no frame added, no file read; a tab or a card and back with no recording read again, scrolled and folded as
+  left).
 - **A seen failure is decided on its row.** A finding a broken row shows (`claimed_findings`, and each broken row's own
   `finding`) is decided in that row's detail with Comment on it, Drop it and Ask, by the Findings tab's own code
   (`FindingChoices`); the Findings tab (reviews) and Decisions (builds, `shared/rungate.ts` `buildFindings`) leave it

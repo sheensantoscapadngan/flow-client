@@ -3,7 +3,8 @@
 // (design.md section 47, "A page of many is light"): its structure paints in the click's first frames, the main thread
 // is never held (long tasks, measured in the renderer), and only the frames near the part in view are drawn and read
 // (ui/near.tsx). An item opened and closed comes back from memory: nothing read again, no frame drawn again, scrolled
-// where it was. Another tab or another card and back: the page shows at once with nothing read again. Before 0.5.9 the
+// where it was. Another tab or another card and back: the page shows at once with nothing read again, as it was left,
+// scrolled where it was with its groups open as they were (ui/kept.ts). Before 0.5.9 the
 // first open held the page for over a second on half these items and for over a minute on all of them, and each way
 // back drew every recording again.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -61,6 +62,7 @@ const rows = () => grid().locator('[data-testid="page-item"]')
 /** The files of the card read since the last call. */
 const reads = () => app.evaluate(() => (globalThis as unknown as { __reads: string[] }).__reads.splice(0))
 const now = () => page.evaluate(() => performance.now())
+const scrollTop = () => page.evaluate(() => document.querySelector('.content')!.scrollTop)
 /** The main thread held since `from` (ms, the renderer's clock), once the page has been still for a second. */
 async function held(from: number): Promise<number> {
   await page.waitForTimeout(1000)
@@ -171,4 +173,31 @@ test('another tab or another card and back: the page shows at once, with nothing
   await expect.poll(async () => (await boxes()).waiting, { timeout: 1000 }).toBe(0)
   expect(await held(from), 'the main thread held (ms)').toBeLessThanOrEqual(HELD)
   expect((await reads()).filter((p) => p.endsWith('.cast')), 'recordings read again').toEqual([])
+})
+
+test('another tab or another card and back: the page is as it was left, scrolled where it was, its groups as they were', async () => {
+  // A folded group opened, low on the page, and the page scrolled a little above it.
+  const toggle = page.getByTestId('unchanged-toggle')
+  await toggle.scrollIntoViewIfNeeded()
+  await toggle.click()
+  await expect(page.getByTestId('unchanged-list')).toBeVisible()
+  await page.evaluate(() => document.querySelector('.content')!.scrollBy(0, -150))
+  const top = await scrollTop()
+  expect(top).toBeGreaterThan(500)
+  // Another tab, gone to from where the page is, as a link on it does (the tab bar is above, and scrolling up to it
+  // would be where the page was left), and back.
+  await page.getByTestId('tab-conversation').evaluate((b) => (b as HTMLElement).click())
+  await expect(grid()).toHaveCount(0)
+  await page.getByTestId('tab-behaviour').click()
+  await expect(page.getByTestId('unchanged-list')).toBeVisible()
+  expect(Math.abs((await scrollTop()) - top)).toBeLessThanOrEqual(1)
+  // Another card, and back to this one from the board.
+  await page.getByTestId('nav-build').click()
+  await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
+  await expect(page.getByTestId('change-title')).toContainText('Export members as CSV')
+  await page.getByTestId('nav-build').click()
+  await page.getByTestId('tile').filter({ hasText: CARD }).locator('.tile-title').click()
+  await expect(grid()).toBeVisible()
+  await expect(page.getByTestId('unchanged-list')).toBeVisible()
+  expect(Math.abs((await scrollTop()) - top)).toBeLessThanOrEqual(1)
 })
