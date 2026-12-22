@@ -589,6 +589,30 @@ function toStop() {
   stop.querySelector<HTMLElement>('button')?.focus({ preventScroll: true })
 }
 
+/**
+ * A finding the Behaviour page decides on its Doesn't work row (a seen failure shows it, `claimed_findings`), on a
+ * build: its row as Decisions would list it, opened, with the same choices and decision code, in the row's pane (the
+ * build's half of ProofSetup.finding; a review's is record/Findings.tsx FindingChoices). Nothing once it is no longer
+ * open.
+ */
+export function ClaimedFinding({ s, findingKey, onDecide }: {
+  s: TaskStatus
+  findingKey: string
+  onDecide: (key: string, c: DecisionChoice, r: string) => Promise<boolean>
+}) {
+  const [open, setOpen] = useState(true)
+  const f = s.findings?.open?.find((x) => x.key === findingKey)
+  if (!f) return null
+  return (
+    <div data-testid="pane-finding" data-key={f.key}>
+      <Rows>
+        <FindingRow task={s.task!.name} f={f} blocking={(s.findings?.blocking ?? []).includes(f.key)} early={false} open={open} typing={false}
+          onToggle={() => setOpen((o) => !o)} onAsk={() => setOpen(true)} decideAbove={false} onDecide={onDecide} replies={s.threads?.[f.key]} />
+      </Rows>
+    </div>
+  )
+}
+
 /** What the reviews found: the open findings first (each a row that opens), then what happened to the rest. */
 export function Findings({ s, onDecide, onFixNow, focus, decideAbove }: {
   s: TaskStatus

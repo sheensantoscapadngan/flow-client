@@ -20,7 +20,9 @@ import { Chat, sendTurn, useChatSession, type Pending } from '../components/Chat
 import { ChatStrip, useCardChats } from '../components/CardChats'
 import { cardChatEmpty, DRAFT_CHAT, DRAFT_EMPTY, DRAFT_SESSION, EARLIER_CHAT, flowRoundLine, flowsOwnTurn, personsTurn, PLAN_CHAT, type StripChat } from '../../../shared/chats'
 import { toChat } from '../../../shared/chat'
-import { Changes, Findings, hasTests, PlanPanel } from '../components/panels'
+import { Changes, ClaimedFinding, Findings, hasTests, PlanPanel } from '../components/panels'
+import { buildLeft } from '../../../shared/findings'
+import { claimedFindings, pageOf } from '../../../shared/page'
 import { PlanReviewRows } from '../components/PlanReviewRows'
 import { planReviewSection } from '../../../shared/planreview'
 import { cardNeeds, commentsOpen, conflictsOpen, decisionsOpen, openOf, openParts, tabCount } from '../../../shared/open'
@@ -518,7 +520,11 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // notes read it. An older engine sends none: then the app's own sums, as before.
   const opened = openOf(s)
   // Findings the run has not checked yet are not counted: Decisions shows them once they are (shared/rungate.ts).
-  const blocking = runGate(s, 'build', 'findings').state === 'open' ? s.findings?.blocking?.length ?? 0 : 0
+  // What is left to decide (shared/findings.ts Left): a serious finding a seen failure shows is decided, and counted, on
+  // its Doesn't work row on Behaviour, the rest on Decisions.
+  const left = buildLeft(s, pageOf(s))
+  const claimed = claimedFindings(s)
+  const blocking = runGate(s, 'build', 'findings').state === 'open' ? (s.findings?.blocking ?? []).filter((k) => !claimed.has(k)).length : 0
   // The ids a reply may still name, shown by their names (shared/chatrefs.ts).
   const refs = chatRefs(s, record, choices.map((x) => x.c))
   // The change's name in full: the heading wraps, and the top bar cuts it only when it runs out of room.
@@ -817,7 +823,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       <TabRow
         // The comments on the PR that need the person are answered on Decisions: counted there, as the Next panel says.
         tabs={TABS.filter((t) => visible.has(t.id)).map((t) => ({ ...t, testid: `tab-${t.id}`, count: ended ? 0 : (t.id === 'decisions' && commentsOpen(opened) == null ? commentsLeft : 0)
-          + (opened ? tabCount(opened, t.id, choicesLeft) : t.id === 'decisions' ? blocking + (record?.summary.open ?? 0) + choicesLeft + planReviewLeft + recordLeft.faults + recordLeft.conflicts : 0),
+          + (opened ? tabCount(opened, t.id, choicesLeft) : t.id === 'decisions' ? blocking + (record?.summary.open ?? 0) + choicesLeft + planReviewLeft + recordLeft.faults + recordLeft.conflicts
+            : t.id === 'behaviour' ? left.behaviour : 0),
           // What is not read yet, quietly (design.md section 28).
           unread: t.id === 'behaviour' ? reading?.behaviours.unread.length : t.id === 'built' ? reading?.built.unread.length : 0 }))}
         current={tab}
@@ -852,6 +859,10 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       {tab === 'behaviour' && (
         <Behaviour task={name} kind="build" s={s} session={sess} proof={record ? {
           record, change: { s, kind: 'build' }, retest, built: canTest || built, setUp,
+          // A finding a seen failure shows is decided on its Doesn't work row, as Decisions would (the same choices),
+          // and each row says how many it waits on (shared/findings.ts Left).
+          finding: (key) => <ClaimedFinding s={s} findingKey={key} onDecide={decide} />,
+          left,
           // While the plan is being changed, the old build's step waits with its other stops (shared/replan.ts).
           steps: ended || replanning ? null : { steps: step.steps, groups: step.groups, at: step.at, onMarked: refresh,
             onWalk: (st) => (pick('conversation'), setPending({ message: stepMessage(st), nonce: nonce++, send: false })),

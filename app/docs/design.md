@@ -7223,6 +7223,12 @@ Never seen running is never a fault or a finding: what was only read in the code
   reason), and the decided row says "Flow drafts it once every finding is decided." in place of "Flow is drafting it".
   Tests: `app/tests/unit/left.test.ts` (and its guard that each place reads the shared functions),
   `tests/page_test.py` `new_file_test`.
+  A build card is the same (`buildLeft`, from the card's open list, else its serious findings not decided): a serious
+  finding a failing test shows leaves Decisions for its Doesn't work row, whose detail decides it with the choices
+  Decisions has (`panels.tsx` `ClaimedFinding`, through the same `ProofSetup.finding` a review's choices come by); the
+  row says "1 finding to decide", the Behaviour tab counts it and Decisions no longer does, and the Next panel's Decide
+  opens that row once nothing is left on Decisions. Until 0.5.8 a build card moved the finding there with no way to
+  decide it. Tests: `app/tests/unit/deciding.test.ts`, `app/tests/e2e/decide-findings.spec.mts`.
 - **Changed since you looked.** Opening a row keeps a `p:<row key>` mark holding a hash of its checks' results
   (`lookHash`); a later round whose results differ says "Changed since you looked" on that row. The page has no Mark
   read and no counter, and the card's reading progress leaves Behaviour out while the page is shown.

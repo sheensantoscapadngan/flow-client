@@ -5,8 +5,8 @@
 // hand (shared/page.ts), so a click shows at once with nothing to fetch. A recording of it is the first thing it shows,
 // the player ready to play (Media.tsx Recording), then what the test showed. Its actions are the card's own: Test
 // again, Replay it (a test with a browser recording, or why it can't be replayed and what to do), Show it working, the
-// person's step, "Also check that…" at the bottom of a row's detail, and on a review the comment, drop and ask choices
-// of the finding a broken row shows. Ask, in its head, opens the item's thread (the card's threads, InlineAsk), quoting
+// person's step, "Also check that…" at the bottom of a row's detail, and the choices of the finding a broken row shows
+// (a review's comment, drop and ask; a build's own, as Decisions has them). Ask, in its head, opens the item's thread (the card's threads, InlineAsk), quoting
 // everything the detail shows of it, so the thread knows what it is about.
 import { ArrowLeft, MessageSquare } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'

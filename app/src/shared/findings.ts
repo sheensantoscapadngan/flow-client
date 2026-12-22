@@ -7,6 +7,7 @@
 // comments are up (a case you added that fails, a follow-up round's own review) is the next round's, decided the same way.
 import type { ChangeChoice, ChoiceUnder } from './behaviour'
 import { displayText, nameOf } from './display'
+import { openOf } from './open'
 import type { Page } from './page'
 import { fillBlobLinks, LIKELIHOOD_LABEL, type ReviewView } from './review'
 import type { CarriedDecision, DiscussPoint, Finding, FindingScenario, OwnFinding, RoundFinding, TaskStatus } from './types'
@@ -86,10 +87,11 @@ export interface Tally {
 }
 
 /**
- * What is still to decide on a review, wherever it is decided: on Findings (Needs you and the tidy-ups), and on
- * Behaviour, where a finding a seen failure shows is decided on its Doesn't work row. The one count every place that
- * says what is left reads (the Findings tab, each Doesn't work row, the Next panel, the comments it holds back), so
- * none says "All decided" while one is left anywhere.
+ * What is still to decide, wherever it is decided: on Findings or Decisions (a review's Needs you and tidy-ups, a
+ * build's serious findings), and on Behaviour, where a finding a seen failure shows is decided on its Doesn't work row.
+ * The one count every place that says what is left reads (the Findings tab, each Doesn't work row, the Next panel, the
+ * comments it holds back), so none says "All decided" while one is left anywhere. A review's comes with its findings
+ * (findingsModel), a build's from its open list (buildLeft).
  */
 export interface Left {
   total: number
@@ -330,10 +332,29 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
 /** What is left (Left): the rows here still open, and the claimed ones still open, by the Doesn't work row that shows
  * each. */
 function leftOf(here: FindingRow[], claimed: FindingRow[], broken: Pick<Page['broken'][number], 'key' | 'title' | 'findings'>[]): Left {
-  const waiting = new Set(claimed.filter((r) => r.state === 'open').map((r) => r.key))
   const open = here.filter((r) => r.state === 'open')
+  return leftFrom(open.length, open.filter((r) => r.tidy).length, new Set(claimed.filter((r) => r.state === 'open').map((r) => r.key)), broken)
+}
+
+/** Left from what is still to decide here (`here`, `tidy` of them) and the claimed findings still to decide
+ * (`waiting`), by the Doesn't work row that shows each. */
+function leftFrom(here: number, tidy: number, waiting: Set<string>, broken: Pick<Page['broken'][number], 'key' | 'title' | 'findings'>[]): Left {
   const rows = broken.map((b) => ({ key: b.key, title: b.title, left: b.findings.filter((k) => waiting.has(k)).length })).filter((b) => b.left > 0)
-  return { total: open.length + waiting.size, findings: open.length, tidy: open.filter((r) => r.tidy).length, behaviour: waiting.size, rows }
+  return { total: here + waiting.size, findings: here, tidy, behaviour: waiting.size, rows }
+}
+
+/**
+ * What is left on a build (Left): its findings that need a decision (the serious ones: the rest are to look at, and
+ * hold nothing), on Decisions, and those a seen failure shows, each decided on its Doesn't work row on Behaviour. Read
+ * from the card's open list (shared/open.ts) when the engine sends one, else from its serious findings not decided.
+ */
+export function buildLeft(s: Pick<TaskStatus, 'open' | 'findings'>, page: Pick<Page, 'broken' | 'claimed'> | null): Left {
+  const o = openOf(s)
+  const needs = o ? o.items.filter((i) => i.kind === 'finding' && i.needs).map((i) => i.key)
+    : (s.findings?.blocking ?? []).filter((k) => !(s.findings?.open ?? []).some((f) => f.key === k && f.pending_fix))
+  const claimed = new Set(page?.claimed ?? [])
+  const waiting = new Set(needs.filter((k) => claimed.has(k)))
+  return leftFrom(needs.length - waiting.size, 0, waiting, page?.broken ?? [])
 }
 
 /** What a Doesn't work row waits on: "1 finding to decide", "2 findings to decide". */

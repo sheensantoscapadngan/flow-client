@@ -3,6 +3,8 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { decidedHere, decideOutcome, findingsStopSays, fixesWaiting, fixNowOnList, fixHow, planAnswered, rowDraft, startFixesAfter, triageDecided } from '@shared/deciding'
 import { nextView } from '@shared/stages'
+import { buildLeft } from '@shared/findings'
+import { pageOf } from '@shared/page'
 import { settleStops } from '@shared/logic'
 import type { Finding, TaskStatus } from '@shared/types'
 import { allSettled, decideStatus, demoDecide, MORE_FINDINGS } from '../../src/main/fixtures-decide'
@@ -166,5 +168,46 @@ describe('what a row keeps typed', () => {
     expect(rowDraft.get('acme\0B')).toBeNull()
     rowDraft.set('acme\0A', null)
     expect(rowDraft.get('acme\0A')).toBeNull()
+  })
+})
+
+describe('a serious finding a failing test shows, on a build', () => {
+  // The needs-you demo with its serious finding and two more; a failing test's Doesn't work row shows the first.
+  function claimed(): TaskStatus {
+    const s = stopped()
+    const [first] = s.findings!.open.map((f) => f.key)
+    const rec = ((s as { record?: unknown }).record ?? {}) as Record<string, unknown>
+    ;(s as { record?: unknown }).record = { ...rec, page: { v: 1, broken: [{ key: 'problem:T1/c1', group: 'broken', title: 'An empty list shows NaN', seen: 'NaN', expected: '0',
+      obs: ['T1/c1'], frames: [], items: [], findings: [first], decisions: [], fresh: true, parts: [], against: [], cause: [], shifts: [] }],
+    observations: { 'T1/c1': { scenario: 'T1', case: 'c1', result: 'broken', what: 'An empty list averages to 0' } },
+    claimed_findings: [first], counts: { working: 0, broken: 1, unseen: 0, unchanged: 0 } } }
+    return s
+  }
+
+  it('is counted where it is decided: on its Doesn’t work row, with the rest on Decisions (buildLeft)', () => {
+    const s = claimed()
+    const [first, , third] = s.findings!.open.map((f) => f.key)
+    expect(buildLeft(s, pageOf(s))).toEqual({ total: 3, findings: 2, tidy: 0, behaviour: 1, rows: [{ key: 'problem:T1/c1', title: 'An empty list shows NaN', left: 1 }] })
+    // The engine's own list, when it sends one, is what counts: here only the claimed one and one more need you.
+    const listed = { ...s, open: { items: [
+      { kind: 'finding', key: first, title: 'x', tab: 'evidence', source: 'current', needs: true, blocks: ['finish'] },
+      { kind: 'finding', key: third, title: 'y', tab: 'decisions', source: 'current', needs: true, blocks: ['finish'] }
+    ], counts: { tabs: {}, needs: 2, look: 0, kinds: {}, blocks: {} } } } as TaskStatus
+    expect(buildLeft(listed, pageOf(listed))).toMatchObject({ total: 2, findings: 1, behaviour: 1 })
+    // Decided, it no longer waits there.
+    const fixed = claimed()
+    fixed.findings!.open[0].pending_fix = true
+    expect(buildLeft(fixed, pageOf(fixed))).toMatchObject({ behaviour: 0, rows: [] })
+  })
+
+  it('Decide goes to Decisions while one is left there, then to the Doesn’t work row that decides the rest', () => {
+    const s = claimed()
+    const keys = s.findings!.open.map((f) => f.key)
+    expect(nextView(settleStops(s)).primary).toEqual({ kind: 'tab', label: 'Decide', tab: 'decisions', focus: keys[1] })
+    const only = claimed()
+    only.findings!.open = only.findings!.open.slice(0, 1)
+    only.findings!.blocking = [keys[0]]
+    only.needs_you = [{ code: 'high_findings', title: 'High', detail: '', keys: [keys[0]], action: 'discuss' }]
+    expect(nextView(settleStops(only)).primary).toEqual({ kind: 'tab', label: 'Decide', tab: 'behaviour', focus: 'page:problem:T1/c1' })
   })
 })

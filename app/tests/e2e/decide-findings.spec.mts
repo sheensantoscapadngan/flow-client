@@ -4,7 +4,7 @@
 // saved and applied when it is free; a save that fails keeps what was typed; once the last one is decided the fixes
 // start by themselves, one pass for all of them. Views go to docs/ux/decide-*.png, light and dark, and narrow.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
@@ -148,4 +148,69 @@ test('Make the fixes now makes the fixes chosen so far, and the rest still wait 
   await expect(page.getByTestId('next')).toContainText('2 serious findings need your decision.')
   // Made: nothing left to offer, anywhere.
   await oneFixNow('none')
+})
+
+/** The demo card's page, as the engine would build it with a failing test that shows a serious finding. */
+async function claim(p: unknown) {
+  await expect.poll(() => app.evaluate(() => Boolean((globalThis as { __flowFixtures?: unknown }).__flowFixtures))).toBe(true)
+  await app.evaluate((_e, x) => {
+    (globalThis as unknown as { __flowFixtures: { pages: Map<string, unknown> } }).__flowFixtures.pages.set('average-empty-lists', x)
+  }, p)
+}
+
+test('a serious finding a failing test shows is decided on its Doesn’t work row, counted there, and Decide goes to it', async () => {
+  // The demo card's page with a failing test that shows its first serious finding (as lib/flowpage.py claims it).
+  const demo = JSON.parse(readFileSync(join(root, 'fixtures', 'record', 'pages', 'average-empty-lists.json'), 'utf8'))
+  const BUG = 'BUG-1@8bcf29'
+  const row = 'problem:T1/c1'
+  const claimed = { ...demo, counts: { ...demo.counts, broken: 1 }, claimed_findings: [BUG],
+    observations: { ...demo.observations, 'T1/c1': { ...demo.observations['T1/c1'], result: 'broken', expected: 'the mean, 2.5' } },
+    working: demo.working.filter((r: { obs: string[] }) => !r.obs.includes('T1/c1')),
+    broken: [{ key: row, group: 'broken', title: 'The average page showed 2 for 2 and 3', seen: 'The page showed 2', expected: 'the mean, 2.5',
+      obs: ['T1/c1'], frames: [], items: ['T1', 'S1'], findings: [BUG], decisions: [], fresh: true, parts: [], against: [], cause: [], shifts: [] }] }
+  await page.getByTestId('nav-build').click()
+  await claim(claimed)
+  await page.getByTestId('tile').filter({ hasText: CARD }).first().click()
+  await expect(page.getByTestId('next')).toContainText('3 serious findings need your decision.')
+  // Two are on Decisions and one on Behaviour, each counted where it is decided.
+  await expect(page.getByTestId('tab-decisions').locator('.badge')).toHaveText('2')
+  await expect(page.getByTestId('tab-behaviour').locator('.badge')).toHaveText('1')
+  await page.getByTestId('next').getByTestId('primary').click()
+  await expect(page.getByTestId('finding')).toHaveCount(2)
+  await expect(page.locator(`[data-testid="finding"][data-key="${BUG}"]`)).toHaveCount(0)
+  // Its row says what it waits on; its detail decides it with the choices Decisions has.
+  await page.getByTestId('tab-behaviour').click()
+  const item = page.locator(`[data-testid="page-item"][data-key="${row}"]`)
+  await expect(item.getByTestId('item-waits')).toHaveText('1 finding to decide')
+  await item.click()
+  const finding = page.getByTestId('item-pane').locator(`[data-testid="pane-finding"][data-key="${BUG}"]`)
+  await finding.getByTestId('decide-fix').click()
+  await expect(finding.getByTestId('finding-fix-pending')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(item.getByTestId('item-waits')).toHaveCount(0)
+  await expect(page.getByTestId('tab-behaviour').locator('.badge')).toHaveCount(0)
+  await expect(page.getByTestId('next')).toContainText('2 serious findings need your decision.')
+})
+
+test('with only the one a failing test shows left, Decide opens its Doesn’t work row', async () => {
+  const demo = JSON.parse(readFileSync(join(root, 'fixtures', 'record', 'pages', 'average-empty-lists.json'), 'utf8'))
+  const row = 'problem:T1/c1'
+  // The one serious finding of the plain demo card, shown by a failing test.
+  await app.close()
+  app = await electron.launch({
+    args: [process.env.FLOW_APP_E2E_APP || root], cwd: root,
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
+  })
+  page = await app.firstWindow()
+  await page.setViewportSize({ width: 1240, height: 860 })
+  const BUG = 'BUG-1@8bcf29'
+  await page.getByTestId('nav-build').click()
+  await claim({ ...demo, claimed_findings: [BUG], counts: { ...demo.counts, broken: 1 },
+    broken: [{ key: row, group: 'broken', title: 'The average page showed 2 for 2 and 3', seen: 'The page showed 2', expected: 'the mean, 2.5',
+      obs: ['T1/c1'], frames: [], items: ['T1', 'S1'], findings: [BUG], decisions: [], fresh: true, parts: [], against: [], cause: [], shifts: [] }] })
+  await page.getByTestId('tile').filter({ hasText: CARD }).first().click()
+  await expect(page.getByTestId('next')).toContainText('A serious finding needs your decision.')
+  await page.getByTestId('next').getByTestId('primary').click()
+  await expect(page.getByTestId('tab-behaviour')).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('item-pane').locator(`[data-testid="pane-finding"][data-key="${BUG}"]`)).toBeVisible()
 })

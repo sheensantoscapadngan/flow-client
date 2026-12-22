@@ -13,8 +13,8 @@
 // they were, the item just seen marked.
 //
 // Only what was seen is here (the person's decision, 2026-12-19): what was only read in the code is on Findings or
-// Decisions, and a finding a seen failure shows is decided on its broken row here, so it is listed in one place; on a
-// review the row says how many it still waits on, as the Findings tab counts them.
+// Decisions, and a finding a seen failure shows is decided on its broken row here, so it is listed in one place; the
+// row says how many it still waits on, as what is left is counted everywhere.
 // A row that shows a shift says so quietly, and a shift points at its rows: choosing it marks them on the page and
 // brings the first into view. The rows stay evidence: no row carries a before or an after of its own.
 // "Changed since you looked" marks a row whose results changed after the person opened it; there is no Mark read and
@@ -176,8 +176,8 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
                   {againstOf(r).map((d) => (
                     <span key={d.id} className="text-failed" data-testid="item-against" data-entity={d.id}><span className="font-medium">Goes against: </span>{displayText(d.chosen ?? d.title)}</span>
                   ))}
-                  {/* On a review, the findings it shows still to decide: decided in its detail, counted where Findings
-                      counts them (shared/findings.ts Left). */}
+                  {/* The findings it shows still to decide: decided in its detail, counted where Findings or Decisions
+                      count what is left (shared/findings.ts Left). */}
                   {rowLeft(left, r.key) > 0 && (
                     <span className="text-[12px] font-medium text-needs" data-testid="item-waits" data-count={rowLeft(left, r.key)}>{rowLeftLine(rowLeft(left, r.key))}</span>
                   )}

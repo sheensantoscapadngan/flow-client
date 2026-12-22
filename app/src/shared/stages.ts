@@ -13,7 +13,8 @@ import { autoReviewSoon, drafting, draftsDueKey, newToDecide, REVIEW_AGAIN, revi
 import { currentRound, reviewConversations, sinceLine, stateCounts } from './rounds'
 import { changingView } from './replan'
 import { stopOnceText, stopText } from './signins'
-import { tallyLine, type Tally } from './findings'
+import { buildLeft, tallyLine, type Tally } from './findings'
+import { claimedFindings, pageEntity, pageOf } from './page'
 import { findingsStopSays, fixesWaiting } from './deciding'
 import { baseLine, lookWords, toBase } from './base'
 import { failedNames, failedReviews, failedSays, failedSwitch } from './failed'
@@ -444,11 +445,15 @@ function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string
     case 'high_findings': {
       // Each button only records the choice; the fixes chosen start once the rest are decided, or now if asked.
       const waiting = fixesWaiting(s)
-      // Decide opens Decisions at the first one still to decide, below the open questions and the walkthrough's
-      // choices, in whatever stage the card is (Planning too).
-      const first = (n.keys ?? []).find((k) => !(s.findings?.open ?? []).some((f) => f.key === k && f.pending_fix))
-      return { says: findingsStopSays(many(n.keys), waiting), act: first ? { kind: 'tab', label: 'Decide', tab: 'decisions', focus: first } : { kind: 'tab', label: 'Decide', tab: 'decisions' },
-        second: waiting ? { kind: 'fix', label: 'Make the fixes now' } : null }
+      // Decide opens where the first one still to decide is decided: Decisions, at it, below the open questions and the
+      // walkthrough's choices, in whatever stage the card is (Planning too); else the Doesn't work row on Behaviour that
+      // a seen failure shows it on (shared/findings.ts Left), where it is decided.
+      const claimed = claimedFindings(s)
+      const first = (n.keys ?? []).find((k) => !claimed.has(k) && !(s.findings?.open ?? []).some((f) => f.key === k && f.pending_fix))
+      const row = first ? null : buildLeft(s, pageOf(s)).rows[0]
+      const act: NextAct = first ? { kind: 'tab', label: 'Decide', tab: 'decisions', focus: first }
+        : row ? { kind: 'tab', label: 'Decide', tab: 'behaviour', focus: pageEntity(row.key) } : { kind: 'tab', label: 'Decide', tab: 'decisions' }
+      return { says: findingsStopSays(many(n.keys), waiting), act, second: waiting ? { kind: 'fix', label: 'Make the fixes now' } : null }
     }
     case 'decision_conflict':
       return { says: `${many(undefined) === 1 ? 'A decision goes' : `${many(undefined)} decisions go`} against one made before.`, act: conflictAt(n.items?.[0]?.key ?? n.decisions?.[0]) }
