@@ -1,11 +1,13 @@
 """Chats: conversations a person has with Flow on a card, and about repositories before there is a card
 (app/docs/design.md section 38).
 
-A card's own conversations are its plan's and its discussion's (the app shows the plan's as the chat Plan, and the
-discussion as Flow's own work, What Flow did; app/docs/design.md section 37). A person opens chats on the card,
-each its own agent session with its own history: they are kept in the task folder's chats.json (one file, so the
-service's status stamp sees every change), their transcripts in conversations/chat-<session>.jsonl beside the main
-chat's. Ids are c1, c2, ... per card.
+A card's own conversations are its plan's and its discussion's (the app shows the plan's as the chat Plan, a review's
+discussion as the review's own chat, and a change's discussion as Flow's own work, What Flow did; app/docs/design.md
+section 37). A person opens chats on the card, each its own agent session with its own history: they are kept in the
+task folder's chats.json (one file, so the service's status stamp sees every change), their transcripts in
+conversations/chat-<session>.jsonl beside the main chat's. Ids are c1, c2, ... per card. Every chat the app shows
+closes and reopens alike, the card's own conversations too: of those, chats.json keeps only whether each is closed
+(CARD_CONVERSATIONS).
 
 A repository chat has no card: it lives in the work folder's .chats/<id>/ (chat.json, conversations/, logs/,
 attachments/, and read/ for the worktrees it reads chosen branches from), never in the private folder. Ids are
@@ -48,6 +50,11 @@ REPO_READ = "read"
 MAIN = "main"
 TITLE_MAX = 60
 CARD_ID = re.compile(r"^c[1-9][0-9]{0,5}$")
+# The card's own conversations the app shows as chats, by the id the app gives each, with their sessions: on a change
+# the plan's (Plan, while the plan is open), on a review the review's own chat (its discussion). Each closes and
+# reopens as any chat does, and a turn in it reopens it (talked); it is set aside, never deleted, its session and
+# transcript staying its stage's. chats.json keeps {id: {closed, closed_at}} of them under "conversations".
+CARD_CONVERSATIONS = {"build": {"plan": "plan"}, "review": {"review": "discuss"}}
 REPO_ID = re.compile(r"^rc-[0-9a-f]{8}$")
 # A repository chat spans one repository, or up to three (a card across repositories).
 REPO_MAX = 3
@@ -212,10 +219,15 @@ def files_line(folder):
 
 # ------------------------------------------------------------------------------------------------- card chats
 
-def card_load(task_dir):
-    """The card's chats as kept, oldest first; [] when there are none or the file cannot be read."""
+def card_data(task_dir):
+    """chats.json as kept: {} when it is missing or cannot be read."""
     data = read_json(Path(task_dir) / CARD_FILE, {})
-    chats = data.get("chats") if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def card_load(task_dir, data=None):
+    """The card's chats as kept, oldest first; [] when there are none or the file cannot be read."""
+    chats = (card_data(task_dir) if data is None else data).get("chats")
     return [c for c in chats if isinstance(c, dict) and CARD_ID.match(str(c.get("id") or ""))] \
         if isinstance(chats, list) else []
 
@@ -231,9 +243,54 @@ def card_public(task_dir, c):
             "running": card_running(task_dir, c["id"]), "edits": bool(c.get("edits"))}
 
 
-def card_list(task_dir):
-    """GET /api/tasks/<task>/chats and `flow status --json`'s `chats`: every chat, open and closed, oldest first."""
-    return [card_public(task_dir, c) for c in card_load(task_dir)]
+def card_list(task_dir, data=None):
+    """The person's chats on the card, open and closed, oldest first (`flow chat --list`)."""
+    return [card_public(task_dir, c) for c in card_load(task_dir, data)]
+
+
+def card_shown(task_dir, kind):
+    """Every chat the app shows on a card of `kind`, open and closed (GET /api/tasks/<task>/chats, `flow status
+    --json`'s `chats`): the person's, then the card's own conversations, each {id, session, closed}."""
+    data = card_data(task_dir)
+    return card_list(task_dir, data) + [conversation_public(data, cid, session)
+                                        for cid, session in conversations(kind).items()]
+
+
+def conversations(kind):
+    """{id: session} of the card's own conversations the app shows as chats on a card of `kind` (none: a change)."""
+    return CARD_CONVERSATIONS.get(kind or "build", {})
+
+
+def conversation_public(data, cid, session):
+    # Only whether it is closed: its title, turns and work are its conversation's, which the app reads there.
+    kept = data.get("conversations") if isinstance(data.get("conversations"), dict) else {}
+    return {"id": cid, "session": session, "closed": bool((kept.get(cid) or {}).get("closed"))}
+
+
+def conversation_set(task_dir, kind, cid, closed):
+    """Closes (or reopens) one of the card's own conversations shown as a chat, as a chat of the person's closes: set
+    aside, nothing of it deleted. Returns it as listed."""
+    session = conversations(kind).get(cid) if isinstance(cid, str) else None
+    if not session:
+        raise ChatError("no chat %s on this card" % cid, 404, "no_chat")
+    task_dir = Path(task_dir)
+    with locked(task_dir, CARD_LOCK):
+        data = card_data(task_dir)
+        kept = dict(data.get("conversations")) if isinstance(data.get("conversations"), dict) else {}
+        kept[cid] = {"closed": bool(closed), "closed_at": now() if closed else None}
+        data["conversations"] = kept
+        write_json(task_dir / CARD_FILE, data)
+    return conversation_public(data, cid, session)
+
+
+def talked(task_dir, kind, session):
+    """A turn the person sends to the card's own conversation `session` (plan, discuss): one the app shows as a chat
+    and that was closed is open again, as sending to a closed chat of theirs reopens it (bin/flow chat_turn). Writes
+    nothing otherwise."""
+    data = card_data(task_dir)
+    for cid, own in conversations(kind).items():
+        if own == session and conversation_public(data, cid, own)["closed"]:
+            conversation_set(task_dir, kind, cid, False)
 
 
 def card_get(task_dir, cid):
@@ -248,8 +305,8 @@ def card_update(task_dir, cid=None, change=None, new=None):
     next free one). Returns the chat as kept."""
     task_dir = Path(task_dir)
     with locked(task_dir, CARD_LOCK):
-        data = read_json(task_dir / CARD_FILE, {})
-        chats = data.get("chats") if isinstance(data, dict) and isinstance(data.get("chats"), list) else []
+        data = card_data(task_dir)
+        chats = data.get("chats") if isinstance(data.get("chats"), list) else []
         if new is not None:
             used = [int(c["id"][1:]) for c in chats if isinstance(c, dict) and CARD_ID.match(str(c.get("id") or ""))]
             chat = dict(new, id="c%d" % (max(used + [0]) + 1))
@@ -259,7 +316,8 @@ def card_update(task_dir, cid=None, change=None, new=None):
             if chat is None:
                 raise ChatError("no chat %s on this card" % cid, 404, "no_chat")
             change(chat)
-        write_json(task_dir / CARD_FILE, {"chats": chats})
+        data["chats"] = chats
+        write_json(task_dir / CARD_FILE, data)
     return chat
 
 

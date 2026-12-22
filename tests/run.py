@@ -9231,6 +9231,48 @@ def review_chat_test():
           "on an idle review the chats answer without a confirmation or a check")
     out = e.flow("discuss", "--done", expect=1)
     check("edits nothing" in out, "Done is refused on a review's chat in the app")
+    review_own_chat_closes(e, turn)
+
+
+def review_own_chat_closes(e, turn):
+    """review_chat_test's close and reopen of the review's own chat: set aside as any chat is, never
+    deleted, opened again by a message sent to it from anywhere, its conversation carrying on."""
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    folder = os.path.join(e.work, "review-feature")
+    said_json = lambda *a: json.loads(turn(*a).stdout)  # noqa: E731
+    listed = lambda: said_json("status", "--json")["chats"]  # noqa: E731
+    sid = e.state("review-feature")["stages"]["discuss"]["session_id"]
+    transcript = os.path.join(folder, "conversations", "discuss-%s.jsonl" % sid)
+    said = open(transcript).read()
+    check(listed()[-1] == {"id": "review", "session": "discuss", "closed": False} and "plan" not in str(listed()),
+          "a review's status lists its own chat after the person's, open, and no Plan")
+    out = said_json("chat", "review", "--close", "--json")
+    check(out == {"id": "review", "session": "discuss", "closed": True} and listed()[-1]["closed"]
+          and e.state("review-feature")["stages"]["discuss"]["session_id"] == sid and open(transcript).read() == said,
+          "flow chat review --close sets the review's own chat aside, its session and transcript as they were")
+    out = said_json("chat", "review", "--reopen", "--json")
+    check(not out["closed"] and not listed()[-1]["closed"], "flow chat review --reopen brings it back")
+    said_json("chat", "review", "--close", "--json")
+    r = turn("discuss", "--turn", "--message", "one more question")
+    prompts = turn_prompts(e, "discuss") or [{"resume": None, "prompt": ""}]
+    check(r.returncode == 0 and not listed()[-1]["closed"] and prompts[-1]["resume"]
+          and prompts[-1]["prompt"].endswith("one more question")
+          and e.state("review-feature")["stages"]["discuss"]["session_id"] == sid
+          and open(transcript).read().startswith(said) and "one more question" in open(transcript).read(),
+          "a message sent to it while closed (Ask about this, a step's walk) opens it again, and the conversation "
+          "carries on")
+    check(turn("chat", "review", "--turn", "--message", "x").returncode == 1
+          and turn("chat", "plan", "--close").returncode == 1,
+          "it is talked to as the discussion, and a review has no Plan to close")
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test",
+                      env={k: v for k, v in e.env.items() if k.startswith(("FLOW_", "FAKE_")) or k == "PATH"})
+    for what, closed in (("close", True), ("reopen", False)):
+        code, got = api.route("POST", "/api/tasks/review-feature/chats/review/%s" % what, {}, {})
+        check(code == 200 and got == {"id": "review", "session": "discuss", "closed": closed},
+              "POST /chats/review/%s" % what)
+    code, got = api.route("GET", "/api/tasks/review-feature/chats", {}, None)
+    check(code == 200 and got["chats"][-1]["id"] == "review", "GET /chats lists it too")
 
 
 def review_chat_turn(e):

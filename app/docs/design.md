@@ -5636,10 +5636,19 @@ the Chat tab sits a quiet row: the open chats by their titles, **New chat**, and
   other turns, `personsTurn`) is under Closed as "Earlier discussion", readable, with no box.
 - **On a review**, the first chat is the review's own conversation (`discuss`), titled by its first message like any
   other, and the person's other chats sit beside it.
-The title comes from the first message (status `chats`), and can be changed in place: double-click the chip, or ⋯ ›
-Rename. × closes a chat; a click under Closed reads Plan or Earlier discussion and reopens one of the person's own. The
-chat you were on is remembered per card (`flow.chat.<card>` in localStorage, read and written inside try/catch). An
-engine without chats gives the status no `chats`; then the row is not shown and the card's one conversation is its
+- **Every chat closes alike.** On an unfinished card every open chat, whichever it is (one of the person's, Plan while
+  the plan is open, a review's own chat), has × on its chip (on hover, and always on the chat shown) and ⋯ › Close
+  (shared/chats.ts `chatActions`). The chip moves under Closed at once; a close that fails comes back with the reason
+  and Try again. Closed is set aside, never deleted: the conversation stays as it was and reopens from Closed
+  (**Reopen**), and anything that talks to it opens it again: a message sent to Plan (an answer to a plan question)
+  or to the review's own chat (Ask about this, a step's walk), and the plan reopened to change. The engine keeps it
+  (section 38). What is under Closed only to read (Plan once approved, Earlier discussion) says **Read**; a finished
+  card's chats are read, and none closes. With every chat closed the tab is the box alone, a review's too ("Ask about
+  the pull request. Sending starts a chat.").
+The title comes from the first message (status `chats`). A chat of the person's own can be renamed in place:
+double-click the chip, or ⋯ › Rename. The chat you were on is remembered per card (`flow.chat.<card>` in localStorage,
+read and written inside try/catch). An engine without chats gives the status no `chats`; then the row is not shown and
+the card's one conversation is its
 chat. A card's chats can use the card's running app in Flow's browser when asked, shown live in the card's pane
 (section 16, "A chat drives the browser"); a repository chat has no app and no browser.
 
@@ -5767,6 +5776,15 @@ title is its first message's first line, cut to about 60 characters, until it is
 and can be reopened. On Done, the cleanup's scratch step removes `chats.json` and the status it keeps lists none; the
 transcripts stay, like the main chat's.
 
+**The card's own conversations close too** (lib/flowchats.py `CARD_CONVERSATIONS`): Plan (the `plan` session) on a
+change and the review's own chat (`discuss`) on a review close and reopen as the person's chats do (`flow chat plan
+--close`, `flow chat review --reopen`; `POST /api/tasks/<t>/chats/plan|review/close|reopen`). Closing sets it aside:
+`chats.json` keeps only `{closed, closed_at}` of it under `conversations`, and its session, transcript and stage stay
+as they were. A turn the person sends to it opens it again (`talked`: `flow plan --turn`, the review's `flow discuss
+--turn`, as `chat_turn` does for a chat of theirs), as does `flow plan --reopen`. `flow status --json` and
+`GET …/chats` list every chat the card shows (`card_shown`): the person's, then these as `{id, session, closed}`,
+their titles and work being their conversations'. `flow chat --list` stays the person's chats.
+
 What one may do follows where the card is, worked out on each turn (`chat_powers`):
 - **Planning** (the plan not approved, or reopened to change): it answers questions about the plan and the code and
   edits nothing; its agent runs without the editing tools, as a finding thread does. Changing the plan is the Plan
@@ -5885,8 +5903,9 @@ fails the turn, saying to pick another.
 `GET /chats/<id>` ({chat, lines}), `POST /chats/<id>/turn {message, attachments?, at?}` (a stream like the
 discussion's, 409 while the chat or, for one that may edit, another editing turn runs; `at` is the page the card's pane
 shows, where a turn that uses the app starts, section 16, and the main chat's turn takes it too), `/stop`, `/rename
-{title}`, `/close`, `/reopen`, and `/done` (the check of the edits). `POST /record/draft` takes `"session": "chat:<id>"`, and `flow status
---json` carries `chats`. Repository chats: `GET /api/chats` (most recently active first), `POST /api/chats {repos:
+{title}`, `/close`, `/reopen`, and `/done` (the check of the edits); `/close` and `/reopen` also take `plan` and
+`review`, the card's own conversations. `POST /record/draft` takes `"session": "chat:<id>"`, and `flow status
+--json` carries `chats`, the card's own conversations last. Repository chats: `GET /api/chats` (most recently active first), `POST /api/chats {repos:
 [{repo, branch?}|{github, branch?}], title?}` (1 to 3, 201; a branch that is nowhere is 400), `POST
 /api/chats/<id>/repos {repos}` (the same shape), `POST /api/chats/<id>/branch {repo|github, branch}` (the branch the
 chat reads of one of its repositories from its next turn on; null: the checkout), `GET /api/chats/branches?repo=&q=`

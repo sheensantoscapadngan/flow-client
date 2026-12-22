@@ -1098,11 +1098,13 @@ class Api:
             raise ApiError(e.code, str(e), e.reason)
 
     def card_chats_route(self, method, name, rest, body):
-        """/api/tasks/<task>/chats[/<id>[/turn|/stop|/done|/rename|/close|/reopen]]: the card's other chats."""
+        """/api/tasks/<task>/chats[/<id>[/turn|/stop|/done|/rename|/close|/reopen]]: the card's other chats, and
+        /close and /reopen of its own conversations the app shows as chats (plan, review)."""
         import flowchats
         d = self.task_dir(name)
+        kind = self.task_state(d).get("kind")
         if not rest and method == "GET":
-            return 200, {"chats": flowchats.card_list(d)}
+            return 200, {"chats": flowchats.card_shown(d, kind)}
         if not rest and method == "POST":
             title = (body or {}).get("title")
             if title is not None and (not isinstance(title, str) or not title.strip()):
@@ -1110,6 +1112,8 @@ class Api:
             return 201, self.flow_out(["chat", "--new", "--json"] + (["--title=" + title] if title else []),
                                       self.worktree(d), name)
         cid = rest[0]
+        if cid in flowchats.conversations(kind) and method == "POST" and rest[1:] in (["close"], ["reopen"]):
+            return 200, self.flow_out(["chat", cid, "--json", "--" + rest[1]], self.worktree(d), name)
         chat = self.card_chat(d, cid)
         if len(rest) == 1 and method == "GET":
             return 200, {"chat": flowchats.card_public(d, chat), "lines": flowchats.lines(d, chat.get("session_id"))}

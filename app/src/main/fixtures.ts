@@ -1000,7 +1000,7 @@ export class FixtureSource implements DataSource {
     if (session.startsWith('chat:')) {
       finished = this.chatsDemo.begin(name, session, message, c.kind === 'build' && !planning)
       c.transcript[session] ??= this.chatsDemo.seed(name, session.slice('chat:'.length)) ?? []
-    }
+    } else this.chatsDemo.talked(name, c.kind, session)
     // A card's chat asked to do something in the app drives Flow's browser (fixtures-chat-browser.ts).
     const drives = session === 'discuss' || session.startsWith('chat:')
       ? browserTurn(this.dir, message, opts?.at, (c.transcript[session] ?? []).length) : null
@@ -1950,15 +1950,14 @@ export class FixtureSource implements DataSource {
   // ---- chats (design.md section 37, fixtures-chats.ts)
 
   async chats(name: string) {
-    this.card(name)
-    return this.chatsDemo.list(name)
+    return this.chatsDemo.shown(name, this.card(name).kind)
   }
   async chatNew(name: string, title?: string) {
     this.card(name)
     return this.chatsDemo.create(name, title)
   }
   async chatSet(name: string, id: string, op: 'rename' | 'close' | 'reopen', title?: string) {
-    return this.chatsDemo.set(name, id, op, title)
+    return this.chatsDemo.set(name, this.card(name).kind, id, op, title)
   }
   async repoChats() {
     return this.chatsDemo.repoList()

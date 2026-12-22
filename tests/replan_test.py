@@ -140,8 +140,13 @@ def cli_test():
     code = {f: open(os.path.join(worktree, f)).read() for f in os.listdir(worktree) if f.endswith(".js")}
     report = open(os.path.join(task, "test-report.md")).read() if os.path.exists(os.path.join(task, "test-report.md")) else None
 
+    # Plan closed in the app while the plan was first written: the plan opened to change opens it again, where it
+    # changes.
+    e.json("chat", "plan", "--close", "--json")
     e.run("plan", "--reopen", "--open-only", "--message", "make an empty list an error")
     s = e.json("status", "--json")
+    check([c for c in s["chats"] if c["id"] == "plan"] == [{"id": "plan", "session": "plan", "closed": False}],
+          "reopening the plan opens the Plan chat again, closed or not")
     check(s.get("phase") == "planning" and (s.get("replan") or {}).get("open")
           and s["replan"]["why"] == "make an empty list an error" and s["next"]["action"] == "plan"
           and "keep the old plan" in s["next"]["why"],
