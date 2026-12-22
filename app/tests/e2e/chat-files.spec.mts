@@ -17,9 +17,13 @@ let app: ElectronApplication
 let page: Page
 let userData: string
 
-/** A chat file's address, as shared/pane-tabs.ts fileUrl makes it. */
+/** A chat file's address, as renderer/src/api.ts fileUrl makes it, with no version (read each time). */
 const fileUrl = (chat: string, path: string) =>
   `flow-file://${Buffer.from(chat).toString('hex').match(/.{1,60}/g)!.join('.')}/${path}`
+/** The same with the version its chat knows: when the turn that last wrote or named it started, and that step
+ * (shared/chat-files.ts fileStamps). */
+const SEEN = /^\d+\.\d+$/
+const versioned = (chat: string, path: string) => new RegExp(`^${fileUrl(chat, path).replace(/[.]/g, '\\.')}\\?seen=\\d+\\.\\d+$`)
 
 test.beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'flow-app-chat-files-'))
@@ -71,13 +75,15 @@ test("a reply's chart shows inline and opens in the media viewer", async () => {
   await expect(page.getByTestId('repo-chat-heading')).toHaveText('How do invoice totals add up?')
   const image = page.getByTestId('chat-image')
   await expect(image).toBeVisible()
-  await expect(image).toHaveAttribute('src', fileUrl(CHAT, 'chart.png'))
+  await expect(image).toHaveAttribute('src', versioned(CHAT, 'chart.png'))
+  const chart = (await image.getAttribute('src'))!
   await expect.poll(() => image.evaluate((i: HTMLImageElement) => i.complete && [i.naturalWidth, i.getBoundingClientRect().width])).toEqual([560, 562])
   await expect(page.getByTestId('browser-toggle')).toHaveCount(0)
   await expect(page.getByTestId('chat-pane')).toHaveCount(0)
   await shot('files')
+  // The same address wherever it shows, so the viewer shows what the window has.
   await image.click()
-  await expect(page.getByTestId('viewer-image')).toHaveAttribute('src', fileUrl(CHAT, 'chart.png'))
+  await expect(page.getByTestId('viewer-image')).toHaveAttribute('src', chart)
   await expect(page.getByTestId('viewer-caption')).toHaveText('Totals by month')
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('media-viewer')).toHaveCount(0)
@@ -90,12 +96,12 @@ test('the files the turn made are chips: a picture opens the viewer, a page a ta
   await expect(chips.nth(0)).toHaveAttribute('data-kind', 'page')
   await expect(chips.nth(1)).toHaveText('chart.png')
   await chips.nth(1).click()
-  await expect(page.getByTestId('viewer-image')).toHaveAttribute('src', fileUrl(CHAT, 'chart.png'))
+  await expect(page.getByTestId('viewer-image')).toHaveAttribute('src', (await page.getByTestId('chat-image').getAttribute('src'))!)
   await page.keyboard.press('Escape')
   expect(await opened()).toEqual([])
 
   await chips.nth(0).click()
-  expect(await opened()).toEqual([{ chat: CHAT, target: { kind: 'file', chat: CHAT, path: 'demo.html' } }])
+  expect(await opened()).toEqual([{ chat: CHAT, target: { kind: 'file', chat: CHAT, path: 'demo.html', seen: expect.stringMatching(SEEN) } }])
   // The chat's own pane opens beside it, resizable, and the Browser toggle hides and shows it again.
   await expect(page.getByTestId('chat-pane')).toHaveAttribute('data-chat', CHAT)
   await expect(page.getByTestId('browser-handle')).toBeVisible()

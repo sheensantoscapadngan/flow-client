@@ -3631,7 +3631,8 @@ version and takes its place only when it is complete.
   test's file shows: a step waiting on you (its `ran_at`), the evidence on Decisions and in a behaviour's history (its
   `at`, `api.ts` `mediaUrl`), and a picture the walkthrough's words name (the card's newest result, `testsSeen`). Every
   address of a task file says its stamp, or why its file needs none (`WRITTEN_ONCE`: an attachment, kept by its id;
-  `READ_EACH_TIME`: a log or a report's text, read with fetch each time). Tests: tests/unit_test.py
+  `READ_EACH_TIME`: a log or a report's text, read with fetch each time); a chat's file carries the version its
+  chat knows (section 37, "A file written again"). Tests: tests/unit_test.py
   `land_media_test`, tests/run.py `results_kept_test`, `rec_test`, `http_cmd_test`, tests/play_test.py `view_test`,
   tests/page_test.py `stamp_test`, app `tests/unit/media-address.test.ts`.
 - **One result per scenario, as old as its own pass.** A scenario's result is replaced only by a pass that has a
@@ -6090,6 +6091,13 @@ light and dark, which runs nothing (micromark, raw HTML shown as text); a PDF op
   app, another chat's files or the person's own. Beside the policy, the files profile refuses every request to this
   machine or the local network and every `file:` address, whatever a page does (navigation included), and grants no
   permission but full screen. The agent is told the same, so it puts a page's data and images in the folder.
+- **A file written again.** An agent writes a file again under its name (a chart drawn again), so a file's address
+  carries the version its chat knows: the last step of the chat's turns that wrote it or named it (in the reply's
+  words, or as an image or a link it shows), by when its turn started and the step's place in it. The address is the
+  same in the reply, its chip, the viewer and its tab. A file written again gets a new one everywhere it shows and is
+  read again, and its open tab loads it again when the chat opens it; a file left alone keeps its address, and the
+  window keeps what it read (served `immutable`). A file no turn shown wrote or named (a recent file from "+", a
+  page's link to another file of its folder) has no version and is read each time (`no-store`).
 
 **Older engines.** Every chat route that answers 404 "no such endpoint" gives the app null: no Chat in the sidebar or
 ⌘K, no row on a card. Nothing errors.
@@ -6108,12 +6116,13 @@ planning), `chats-card-after-approval-*.png` (a chat of the person's own, Plan u
 (What Flow did). Tests also `app/tests/unit/timeline.test.ts` and `app/tests/e2e/flow-log.spec.mts`.
 
 A chat's files: `shared/chat-files.ts` (a chat's key, paths in its folder, the reply's images and links, the files a
-turn made), `shared/pane-tabs.ts` (`chatHost`; the address is `renderer/src/api.ts` `fileUrl({ chat }, path,
-READ_EACH_TIME)`, the one every file Flow keeps is addressed by), `components/ChatFiles.tsx` (images, links, chips),
-`renderer/src/chat-open.ts` (asking the pane), `main/chat-files.ts` (serving, types, Markdown, the policy, the files
-profile), `lib/flowchats.py` (`card_files`, `repo_files`, `chat_file`, `files_line`), `lib/flowhome.py` (the routes),
-`bin/flow` (`run_turn`'s `files`), `hooks/guard.py` (`FLOW_EDIT_ONLY`); demo `fixtures/chat-files/` with
-FLOW_APP_DEMO_FILES=1. Tests: `app/tests/unit/chat-files.test.ts`, `app/tests/e2e/chat-files.spec.mts`,
+turn made, `fileStamps`: the version of each file), `shared/pane-tabs.ts` (`chatHost`; the address is
+`renderer/src/api.ts` `fileUrl({ chat }, path, seen)`, the one every file Flow keeps is addressed by),
+`components/ChatFiles.tsx` (images, links, chips; `chatFileSeen`), `renderer/src/chat-open.ts` (asking the pane),
+`main/chat-files.ts` (serving, types, Markdown, the policy, the files profile), `lib/flowchats.py` (`card_files`,
+`repo_files`, `chat_file`, `files_line`), `lib/flowhome.py` (the routes), `bin/flow` (`run_turn`'s `files`),
+`hooks/guard.py` (`FLOW_EDIT_ONLY`); demo `fixtures/chat-files/` with FLOW_APP_DEMO_FILES=1. Tests:
+`app/tests/unit/chat-files.test.ts`, `media-address.test.ts` (a file written again), `app/tests/e2e/chat-files.spec.mts`,
 `tests/chats_test.py`, `tests/unit_test.py` (guard). Shots: `docs/ux/chats-files-*.png` (a reply with its chart and
 its files).
 

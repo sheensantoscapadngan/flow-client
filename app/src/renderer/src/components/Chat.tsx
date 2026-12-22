@@ -5,7 +5,7 @@
 // in a queue and go out in order; Stop (or Esc) interrupts the turn and the session goes on.
 import { Check, Copy, FileText, Map as MapIcon, RotateCcw, X } from 'lucide-react'
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
-import { chatKey, turnFiles } from '../../../shared/chat-files'
+import { chatKey, fileStamps, turnFiles } from '../../../shared/chat-files'
 import { ChatFilesContext, FileChips, type ChatFilesValue } from './ChatFiles'
 import { MediaViewer, type Zoomed } from './Media'
 import { answerText, chatBusy, linkIds, liveStatus, splitTurn, toChat, turnShots, workSummary, type Attachment, type ChatRef, type ChatTurn, type Note, type Step } from '../../../shared/chat'
@@ -541,7 +541,10 @@ export function Chat({
   // The chat's own folder of files: its replies' images, links and the files they made (components/ChatFiles.tsx).
   const [zoom, setZoom] = useState<Zoomed | null>(null)
   const chat = chatKey(task, session)
-  const chatFiles = useMemo<ChatFilesValue | null>(() => (chat ? { chat, view: setZoom } : null), [chat])
+  // Which version of each of its files the chat's turns know; the same while that holds, so only a file written or
+  // named again redraws the places it shows.
+  const stampsKey = useMemo(() => JSON.stringify([...fileStamps(chat, all)]), [chat, all])
+  const chatFiles = useMemo<ChatFilesValue | null>(() => (chat ? { chat, view: setZoom, stamps: new Map(JSON.parse(stampsKey)) } : null), [chat, stampsKey])
   const box = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {

@@ -155,7 +155,8 @@ describe('the files a turn offers', () => {
 describe('the files profile (main process)', () => {
   const chat = 'repo-chat:rc-1a2b3c4d'
   it("reads a file's address, refusing one that climbs out or names no chat", () => {
-    expect(chatFileRequest(fileUrl(chat, 'pages/a b.html'))).toEqual({ chat, place: { kind: 'repo', id: 'rc-1a2b3c4d' }, path: 'pages/a b.html' })
+    expect(chatFileRequest(fileUrl(chat, 'pages/a b.html'))).toEqual({ chat, place: { kind: 'repo', id: 'rc-1a2b3c4d' }, path: 'pages/a b.html', seen: null })
+    expect(chatFileRequest(fileAt({ chat }, 'chart.png', '1765364400000.2'))?.seen).toBe('1765364400000.2')
     const host = chatHost(chat)
     for (const u of [`flow-file://${host}/..%2F..%2Fchat.json`, `flow-file://${host}/`,
       'flow-file://task/add-search/plan.md', `flow-file://${chatHost('not a chat')}/x.html`, `https://${host}/x.html`, 'nonsense'])
@@ -202,6 +203,10 @@ describe('the files profile (main process)', () => {
     const img = await chatFileResponse(files, req(chat, 'chart.png'), null, { images: true })
     expect(img.status).toBe(200)
     expect(img.headers.get('Content-Type')).toBe('image/png')
+    // An address with no version is read each time; one naming the version its chat knows is kept.
+    expect(img.headers.get('Cache-Control')).toBe('no-store')
+    const kept = await chatFileResponse(files, chatFileRequest(fileAt({ chat }, 'chart.png', '1765364400000.2'))!, null, { images: true })
+    expect(kept.headers.get('Cache-Control')).toBe('private, max-age=31536000, immutable')
     expect((await chatFileResponse({}, req(chat, 'chart.png'), null)).status).toBe(404)
   })
 

@@ -6,8 +6,8 @@
 //
 // How it is asked to open something: `openInPane('repo-chat:<id>', target)` from BrowserPane.tsx, the same call a card
 // uses, keyed by the chat's folder key instead of a card's name (the chat side's `openFromChat` makes it):
-//   - a file: { kind: 'file', chat: 'repo-chat:<id>', path: 'pages/report.html' } (a file always goes to the pane of the
-//     chat that made it, whatever the first argument says: pane-model.ts paneFor);
+//   - a file: { kind: 'file', chat: 'repo-chat:<id>', path: 'pages/report.html', seen } (a file always goes to the pane
+//     of the chat that made it, whatever the first argument says: pane-model.ts paneFor);
 //   - a web address: { kind: 'url', url: 'https://example.com/docs' }.
 // A path in an app or a stack page means nothing here and is dropped. A request made before the pane is on screen
 // waits for it.
@@ -21,7 +21,7 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2, RotateCw, X } from 'lu
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { SHEET_BELOW } from '../../../shared/browser'
 import { chatKey, fileName, fullAddress, routeTyped, suggest, targetKey, webName, type Suggestion } from '../../../shared/pane-model'
-import { flow } from '../api'
+import { flow, READ_EACH_TIME } from '../api'
 import { usePaneMemory, useOpenRequests } from './BrowserPane'
 import { AddressField, IconButton, newWindowFrom, NewTabPage, Overflow, recentFiles, TabStrip, useTabs, WebTab, type StripTab } from './PaneTabs'
 
@@ -38,7 +38,7 @@ export function ChatPane({ chat }: { chat: string }) {
   const [wanted, opened] = useOpenRequests(key)
   useEffect(() => {
     for (const w of wanted) {
-      if (w.req.kind === 'file') ops.openFile(w.req.chat, w.req.path)
+      if (w.req.kind === 'file') ops.openFile(w.req.chat, w.req.path, w.req.seen ?? READ_EACH_TIME)
       else if (w.req.kind === 'url') {
         const r = routeTyped(w.req.url, { inApp: false, apps: [], pages: [] })
         if (r?.to === 'web') follow(r.url, null)
@@ -82,7 +82,7 @@ export function ChatPane({ chat }: { chat: string }) {
     if (s.kind === 'go') return follow(s.url, tab)
     if (s.kind !== 'file') return
     const from = tab
-    ops.openFile(s.chat, s.path)
+    ops.openFile(s.chat, s.path, READ_EACH_TIME)
     if (from?.kind === 'new') ops.settleNew(from.id, null)
   }
   const go = (input: string) => {

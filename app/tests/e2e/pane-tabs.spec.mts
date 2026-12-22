@@ -197,6 +197,13 @@ test("a chat's file opens as a tab in the locked-down files profile, and offers 
   })), [TASK])
   await expect(file).toHaveAttribute('aria-selected', 'true')
   await expect(tab('report.html')).toHaveCount(1)
+  // Opened by a chat that knows it was written again since (a newer version): the same tab loads it as it is now.
+  const fileView = async () => (await views()).find((v) => v.url.startsWith('flow-file://'))?.url
+  await page.evaluate(([t]) => window.dispatchEvent(new CustomEvent('flow:open-in-pane', {
+    detail: { task: t, target: { kind: 'file', chat: `${t}/chat:c1`, path: 'pages/report.html', seen: '1765364400000.2' } }
+  })), [TASK])
+  await expect.poll(fileView).toMatch(/\/pages\/report\.html\?seen=1765364400000\.2$/)
+  await expect(tab('report.html')).toHaveCount(1)
   await pane().getByTestId('pane-new-tab').click()
   await expect(pane().locator('[data-testid=pane-suggestion][data-kind=file]')).toHaveText(/report\.html/)
   await tab('New tab').getByTestId('close-tab').click()

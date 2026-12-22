@@ -42,8 +42,8 @@ export interface Tab {
   repo?: string
   /** page: its StackPage id. */
   page?: string
-  /** file: the chat's folder key and the path in it. */
-  file?: { chat: string; path: string }
+  /** file: the chat's folder key, the path in it, and the version of it the tab shows (PaneTarget `seen`). */
+  file?: { chat: string; path: string; seen: string | null }
   /** replay: the test it plays and how to tell its replay from an earlier one (shared/replay.ts ReplayAsk), and
    * whether the person took it over here (final: it stays theirs). */
   replay?: ReplayAsk & { taken: boolean }
@@ -134,11 +134,16 @@ export function useTabs(pane: string) {
     setActive(t.id)
     return t.id
   }, [])
-  const openFile = useCallback((chat: string, path: string) => {
+  /** A chat's file, by the version its chat knows (`seen`), or READ_EACH_TIME (a recent file, a page's link). */
+  const openFile = useCallback((chat: string, path: string, seen: string | null) => {
     rememberRecent(chat, path)
-    return show(targetKey({ kind: 'file', chat, path }), () =>
-      makeTab('file', { file: { chat, path }, partition: FILES_PARTITION, src: fileUrl({ chat }, path, READ_EACH_TIME), title: fileName(path) }))
-  }, [show])
+    const src = fileUrl({ chat }, path, seen)
+    const id = show(targetKey({ kind: 'file', chat, path }), () => makeTab('file', { file: { chat, path, seen }, partition: FILES_PARTITION, src, title: fileName(path) }))
+    // Its tab was open on a version the file has since been written over: it shows the file as it is now.
+    const open = now.current.tabs.find((t) => t.id === id)?.file
+    if (open && seen && open.seen !== seen) patch(id, { file: { chat, path, seen }, next: { url: src, n: ++loads } })
+    return id
+  }, [show, patch])
   /** A web address in its own tab: the kept web profile, unless it opened from a page of the stack's (its session). */
   const openWeb = useCallback((url: string, from?: { partition: string | null; base: string | null }) => {
     if (from?.base && from.partition) return show(`link:${tabIds}`, () => makeTab('web', { partition: from.partition, base: from.base, src: url }))
@@ -172,7 +177,7 @@ export function newWindowFrom(ops: ReturnType<typeof useTabs>, from: number, url
   const opener = ops.tabs.find((t) => t.wc === from)
   if (!opener) return false
   const file = fileOf(url)
-  if (file) ops.openFile(file.chat, file.path)
+  if (file) ops.openFile(file.chat, file.path, READ_EACH_TIME)
   else if (page?.(url)) return true
   else ops.openWeb(url, opener.kind === 'file' ? undefined : { partition: opener.partition, base: opener.base })
   return true

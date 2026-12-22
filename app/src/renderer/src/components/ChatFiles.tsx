@@ -16,12 +16,21 @@ export interface ChatFilesValue {
   chat: string
   /** Opens a picture in the media viewer. */
   view: (z: Zoomed) => void
+  /** Which version of each file its turns know (shared/chat-files.ts fileStamps). */
+  stamps: ReadonlyMap<string, string>
 }
 
 /** The chat a reply belongs to; none (a finding's thread) shows links and images as it always did. */
 export const ChatFilesContext = createContext<ChatFilesValue | null>(null)
 
 const IN_BROWSER = `${keys('⌘')}-click to open it in your browser`
+
+/** A file of the chat's folder, by the version its turns know, the same wherever it shows (its reply, its chip, the
+ * viewer, its tab): a file written again under its name is a new address, read again, and one left alone keeps its
+ * address and what the window kept of it. One no turn wrote or named is read each time. */
+export function chatFileSeen(ctx: ChatFilesValue | null, path: string): string | null {
+  return ctx?.stamps.get(path) ?? READ_EACH_TIME
+}
 
 /**
  * A link in a reply: a web page opens as a tab beside the chat (⌘-click, Ctrl-click on Linux, in the browser); a
@@ -34,8 +43,8 @@ export function useChatLink(): ((href: string, e: MouseEvent) => boolean) | null
   return (href, e) => {
     const path = chatFileOf(href)
     if (path) {
-      if (IMAGE.test(path)) ctx.view({ src: fileUrl({ chat: ctx.chat }, path, READ_EACH_TIME), caption: path.split('/').pop() })
-      else openFromChat(ctx.chat, { kind: 'file', chat: ctx.chat, path })
+      if (IMAGE.test(path)) ctx.view({ src: fileUrl({ chat: ctx.chat }, path, chatFileSeen(ctx, path)), caption: path.split('/').pop() })
+      else openFromChat(ctx.chat, { kind: 'file', chat: ctx.chat, path, seen: chatFileSeen(ctx, path) })
       return true
     }
     if (!/^https?:\/\//i.test(href)) return false
@@ -59,9 +68,11 @@ export function chatLinkTitle(href: string): string | undefined {
 export function ChatImage({ src = '', alt = '' }: { src?: string; alt?: string }) {
   const ctx = useContext(ChatFilesContext)
   const [asked, setAsked] = useState(false)
-  const [failed, setFailed] = useState(false)
+  // The address that could not be shown: a file written again later is a new one, tried again.
+  const [failed, setFailed] = useState<string | null>(null)
   const source = imageSource(ctx?.chat ?? null, src)
-  if (!source || failed)
+  const url = !source ? null : source.kind === 'web' ? webImageUrl(source.url) : fileUrl({ chat: source.chat }, source.path, chatFileSeen(ctx, source.path))
+  if (!source || !url || failed === url)
     return <span className="text-muted" data-testid="chat-image-missing">{alt || src.split('/').pop()}</span>
   if (source.kind === 'web' && !asked) {
     let host = source.url
@@ -77,7 +88,6 @@ export function ChatImage({ src = '', alt = '' }: { src?: string; alt?: string }
       </button>
     )
   }
-  const url = source.kind === 'web' ? webImageUrl(source.url) : fileUrl({ chat: source.chat }, source.path, READ_EACH_TIME)
   const open = () => ctx?.view({ src: url, caption: alt || undefined })
   // The picture itself is the button: in a block of its own, so its max width is the reply's (a button around it would
   // shrink to fit and leave it no width).
@@ -85,7 +95,7 @@ export function ChatImage({ src = '', alt = '' }: { src?: string; alt?: string }
     <span className="my-1 block">
       <img src={url} alt={alt} title={alt || undefined} role="button" tabIndex={0} draggable={false} data-testid="chat-image"
         className="block max-h-[360px] max-w-full cursor-zoom-in rounded-lg border border-border bg-surface-2 object-contain outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-        onClick={open} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), open())} onError={() => setFailed(true)} />
+        onClick={open} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), open())} onError={() => setFailed(url)} />
     </span>
   )
 }
@@ -97,11 +107,11 @@ const ICON: Record<FileKind, typeof FileText> = { image: ImageIcon, page: AppWin
 export function FileChips({ files }: { files: ChatFile[] }) {
   const ctx = useContext(ChatFilesContext)
   if (!ctx || !files.length) return null
-  const src = (f: ChatFile) => fileUrl({ chat: ctx.chat }, f.path, READ_EACH_TIME)
+  const src = (f: ChatFile) => fileUrl({ chat: ctx.chat }, f.path, chatFileSeen(ctx, f.path))
   const images = files.filter((f) => f.kind === 'image').map((f) => ({ src: src(f), caption: f.name }))
   const open = (f: ChatFile) =>
     f.kind === 'image' ? ctx.view({ src: src(f), caption: f.name, items: images })
-      : openFromChat(ctx.chat, { kind: 'file', chat: ctx.chat, path: f.path })
+      : openFromChat(ctx.chat, { kind: 'file', chat: ctx.chat, path: f.path, seen: chatFileSeen(ctx, f.path) })
   return (
     <div className="flex flex-wrap gap-1.5" data-testid="file-chips">
       {files.map((f) => {

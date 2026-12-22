@@ -3,7 +3,7 @@
 // task folder (`chat-files/<id>/`, the Plan chat's and Flow's own discussion's `chat-files/main/`), a repository chat in its own folder
 // (`.chats/<id>/files/`); lib/flowchats.py is the engine's side. This file names a chat by its key (the contract's,
 // shared/pane-tabs.ts), finds the paths a reply names inside its folder, and picks the files a reply offers.
-import type { ChatTurn } from './chat'
+import type { ChatTurn, Step } from './chat'
 import { IMAGE, OPENABLE } from './pane-tabs'
 
 /** Where a chat is: a card's (`card` is the card's key, with its machine for another machine's) or a repository's. */
@@ -161,14 +161,48 @@ const PATHS = /(?:file:\/\/)?\/[^\s`'"<>()[\]{}]+/g
 export function turnFiles(chat: string | null, t: ChatTurn): ChatFile[] {
   if (!chat || t.state === 'running') return []
   const seen = new Map<string, ChatFile>()
-  const add = (raw: string) => {
-    const path = inChatFolder(chat, raw.replace(/[.,;:!?]+$/, ''))
-    if (!path || !OPENABLE.test(path) || seen.has(path)) return
-    seen.set(path, { path, name: path.split('/').pop()!, kind: fileKind(path) })
-  }
-  for (const s of t.steps) {
-    if (s.type === 'tool' && s.call.kind === 'edit' && s.call.status !== 'error') for (const d of s.call.diff ?? []) add(d.path)
-    else if (s.type === 'text') for (const m of s.text.match(PATHS) ?? []) add(m)
-  }
+  for (const s of t.steps)
+    for (const path of stepPaths(chat, s))
+      if (OPENABLE.test(path) && !seen.has(path)) seen.set(path, { path, name: path.split('/').pop()!, kind: fileKind(path) })
   return [...seen.values()]
+}
+
+/** The paths in the chat's folder a step wrote (an edit's or a new file's) or named in its words. */
+function stepPaths(chat: string, s: Step): string[] {
+  const raw = s.type === 'tool' ? (s.call.kind === 'edit' && s.call.status !== 'error' ? (s.call.diff ?? []).map((d) => d.path) : [])
+    : s.type === 'text' ? s.text.match(PATHS) ?? [] : []
+  return raw.map((r) => inChatFolder(chat, r.replace(/[.,;:!?]+$/, ''))).filter((p) => p != null)
+}
+
+/**
+ * Which version of each file of the chat's folder its turns know: the last step that wrote the file or named it (in
+ * its words, or as an image or a link the reply shows), as `<when its turn started>.<the step's place in the turn>`.
+ * An agent that writes a file again under its name, by an edit or by a command, names it again in the reply that
+ * shows it, so the file gets a new stamp and every place it shows a new address (renderer/src/api.ts fileUrl), read
+ * again; a file left alone keeps its address, and the window's copy. A path no turn wrote or named has none.
+ */
+export function fileStamps(chat: string | null, turns: readonly ChatTurn[]): Map<string, string> {
+  const out = new Map<string, string>()
+  if (!chat) return out
+  for (const t of turns) for (const [path, step] of touched(chat, t)) out.set(path, `${t.startedAt ?? t.id}.${step}`)
+  return out
+}
+
+// A chat file's address in the reply as its renderer reads it (chatMarkdown), up to the end of its Markdown.
+const ADDRESS = new RegExp(`${CHAT_FILE_PREFIX.replace(/\./g, '\\.')}[^\\s)"\\]]+`, 'g')
+// A turn's paths are read once: the chat keeps an unchanged turn the same object (components/Chat.tsx useTurns).
+const touchedBy = new WeakMap<ChatTurn, { chat: string; paths: Map<string, number> }>()
+
+/** The paths of the chat's folder a turn wrote or named, each with the last of its steps that did. */
+function touched(chat: string, t: ChatTurn): Map<string, number> {
+  const kept = touchedBy.get(t)
+  if (kept?.chat === chat) return kept.paths
+  const paths = new Map<string, number>()
+  t.steps.forEach((s, i) => {
+    // As the reply shows them too: an image's path relative to the folder is the folder's.
+    const shown = s.type === 'text' ? (chatMarkdown(s.text, chat).match(ADDRESS) ?? []).map(chatFileOf) : []
+    for (const path of [...stepPaths(chat, s), ...shown]) if (path) paths.set(path, i)
+  })
+  touchedBy.set(t, { chat, paths })
+  return paths
 }

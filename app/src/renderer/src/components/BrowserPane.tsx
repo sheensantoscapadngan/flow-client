@@ -17,7 +17,7 @@ import {
 } from '../../../shared/pane-model'
 import type { LiveFrame, LiveStatus, TaskStatus } from '../../../shared/types'
 import { heldNow, mayStart, startsByItself, TRY_TITLE, type TryHeld } from '../../../shared/tryit'
-import { flow } from '../api'
+import { flow, READ_EACH_TIME } from '../api'
 import { ask as askFlow } from '../ask'
 import { useResource } from '../resource'
 import { appState, appStreaming } from '../resources'
@@ -699,7 +699,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
     for (const w of wanted) {
       if (w.req.kind === 'live') (showLive(), opened(w.n))
       else if (w.req.kind === 'replay') (showReplay(w.req), opened(w.n))
-      else if (w.req.kind === 'file') (ops.openFile(w.req.chat, w.req.path), opened(w.n))
+      else if (w.req.kind === 'file') (ops.openFile(w.req.chat, w.req.path, w.req.seen ?? READ_EACH_TIME), opened(w.n))
       else if (w.req.kind === 'url') {
         const r = routeTyped(w.req.url, { inApp: false, apps: loadedApps, pages: shownPages })
         if (r) follow(r, null)
@@ -775,7 +775,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
     if (s.kind === 'app') follow({ to: 'app', repo: s.repo, path: '' }, from)
     else if (s.kind === 'page') follow({ to: 'page', id: s.id, path: '' }, from)
     else {
-      ops.openFile(s.chat, s.path)
+      ops.openFile(s.chat, s.path, READ_EACH_TIME)
       if (from?.kind === 'new') ops.settleNew(from.id, null)
     }
   }

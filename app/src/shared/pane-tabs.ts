@@ -60,8 +60,9 @@ export function toStackPages(v: unknown): StackPage[] {
 export type PaneTarget =
   /** One of the stack's pages, by its `StackPage.id`. */
   | { kind: 'page'; id: string }
-  /** A file an agent wrote in a chat's own folder, by its path inside that folder. */
-  | { kind: 'file'; chat: string; path: string }
+  /** A file an agent wrote in a chat's own folder, by its path inside that folder; `seen`, the version its chat knows
+   * (components/ChatFiles.tsx chatFileSeen), so a file written again since its tab opened shows as it is now. */
+  | { kind: 'file'; chat: string; path: string; seen?: string | null }
   /** Any address the person typed or a chat linked to. */
   | { kind: 'url'; url: string }
   /** Flow's browser, live: the agent browser a card's chat drives (design.md section 16, "A chat drives the

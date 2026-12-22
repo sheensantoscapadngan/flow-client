@@ -2,15 +2,20 @@
 // test the app shows is addressed with when the result that shows it was seen (shared/page.ts PageFrame `seen`, the
 // result's own time; api.ts fileUrl): a new result is read again, never shown from what the window kept of the old one,
 // whatever the file's kind and wherever it shows. Every address says its stamp, or why its file needs none
-// (WRITTEN_ONCE, READ_EACH_TIME). Invented demo data only.
+// (WRITTEN_ONCE, READ_EACH_TIME). A chat's agent writes its files again under the same names too (chart.png, drawn
+// again), so a chat's file is addressed by the last step that wrote or named it (shared/chat-files.ts fileStamps).
+// Invented demo data only.
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { fileUrl, mediaUrl } from '../../src/renderer/src/api'
+import { toChat } from '../../src/shared/chat'
+import { fileStamps } from '../../src/shared/chat-files'
+import { chatFileRequest } from '../../src/main/chat-files'
 import { rowMedia, toPage, type Page, type PageFrame } from '../../src/shared/page'
 import { yourSteps } from '../../src/shared/step'
 import { testsSeen } from '../../src/shared/tests'
-import type { TaskStatus } from '../../src/shared/types'
+import type { StreamLine, TaskStatus } from '../../src/shared/types'
 
 const FIRST = '2026-12-10T11:00:00'
 const RERUN = '2026-12-10T12:30:00'
@@ -117,16 +122,73 @@ function args(src: string, open: number): string[] {
   return out
 }
 
-describe('every address of a task file in the app', () => {
+describe("a chat's file", () => {
+  const chat = 'shop-export/chat:c1'
+  const FOLDER = '/Users/tester/work/shop-export/chat-files/c1'
+  const tool = (id: string, name: string, input: unknown): StreamLine[] => [
+    { type: 'assistant', message: { id: `m_${id}`, content: [{ type: 'tool_use', id, name, input }] } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } }
+  ]
+  const turn = (at: string, lines: StreamLine[], text: string): StreamLine[] => [
+    { type: 'flow', event: 'turn_start', text: 'Show me', at }, ...lines,
+    { type: 'assistant', message: { id: `m_${at}`, content: [{ type: 'text', text }] } },
+    { type: 'flow', event: 'turn_end', code: 0 }
+  ]
+  // The chart is drawn by a command and shown; the page is written; the notes are named.
+  const first = turn(FIRST, [...tool('t1', 'Bash', { command: `python3 ${FOLDER}/chart.py` }), ...tool('t2', 'Write', { file_path: `${FOLDER}/demo.html`, content: '<p>' })],
+    `![Totals](${FOLDER}/chart.png) The page is ${FOLDER}/demo.html, the notes \`${FOLDER}/notes.md\`.`)
+  // The chart drawn again under its name, shown by its path in the folder.
+  const redrawn = turn(RERUN, tool('t3', 'Bash', { command: `python3 ${FOLDER}/chart.py --by-week` }), 'By week now: ![Totals](chart.png)')
+  // The page edited, named nowhere in the reply.
+  const edited = turn('2026-12-10T13:00:00', tool('t4', 'Edit', { file_path: `${FOLDER}/demo.html`, old_string: '<p>', new_string: '<p>Totals' }), 'Done.')
+  const address = (lines: StreamLine[]) => {
+    const stamps = fileStamps(chat, toChat(lines))
+    return Object.fromEntries(['chart.png', 'demo.html', 'notes.md'].map((p) => [p, fileUrl({ chat }, p, stamps.get(p))]))
+  }
+
+  it('says which version of it the chat knows, and is new once a later step writes it again or shows it again', () => {
+    const was = address(first)
+    for (const url of Object.values(was)) expect(url).toMatch(/\?seen=\d+\.\d+$/)
+    const now = address([...first, ...redrawn])
+    expect(now['chart.png']).not.toBe(was['chart.png'])
+    expect(now['demo.html']).toBe(was['demo.html'])
+    expect(now['notes.md']).toBe(was['notes.md'])
+    const later = address([...first, ...redrawn, ...edited])
+    expect(later['demo.html']).not.toBe(now['demo.html'])
+    expect(later['chart.png']).toBe(now['chart.png'])
+    // The main process reads the version back, and serves the file as it is (main/chat-files.ts).
+    expect(chatFileRequest(later['chart.png'])).toMatchObject({ chat, path: 'chart.png', seen: expect.stringMatching(/^\d+\.\d+$/) })
+  })
+
+  it('is the same on every reading of the same turns, and none for a file they never wrote or named', () => {
+    const turns = toChat([...first, ...redrawn])
+    expect([...fileStamps(chat, turns)]).toEqual([...fileStamps(chat, toChat([...first, ...redrawn]))])
+    expect(fileStamps(chat, turns).get('chart.py')).toBeUndefined()
+    expect(fileStamps(null, turns).size).toBe(0)
+  })
+})
+
+describe('every address of a file Flow keeps in the app', () => {
   const root = join(import.meta.dirname, '..', '..', 'src', 'renderer', 'src')
   const files = (readdirSync(root, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && f !== 'api.ts')
     .map((f) => ({ f, src: readFileSync(join(root, f), 'utf8') }))
-    // Task files through the main process (api.ts); a chat's own files have their own address (shared/pane-tabs.ts).
+  const calls = files
     .filter(({ src }) => /import \{[^}]*\bfileUrl\b[^}]*\} from '(?:\.\.?\/)+api'/.test(src))
-  const calls = files.flatMap(({ f, src }) => [...src.matchAll(/\bfileUrl\(/g)].map((m) => ({ at: f, args: args(src, m.index! + 'fileUrl'.length) })))
+    .flatMap(({ f, src }) => [...src.matchAll(/\bfileUrl\(/g)].map((m) => ({ at: f, args: args(src, m.index! + 'fileUrl'.length) })))
+  const said = (c: { at: string; args: string[] }) => `${c.at}: fileUrl(${c.args.join(', ')})`
 
   it('says when its file was seen, or why it needs no stamp, and never leaves it out', () => {
     expect(calls.length).toBeGreaterThan(15)
-    expect(calls.filter((c) => c.args.length !== 3 || /^(null|undefined|''|"")$/.test(c.args[2])).map((c) => `${c.at}: fileUrl(${c.args.join(', ')})`)).toEqual([])
+    expect(calls.filter((c) => c.args.length !== 3 || /^(null|undefined|''|"")$/.test(c.args[2])).map(said)).toEqual([])
+  })
+
+  it("of a chat's file carries the version its chat knows, wherever it shows or opens", () => {
+    const chatCalls = calls.filter((c) => c.args[0].startsWith('{ chat'))
+    expect(chatCalls.length).toBeGreaterThan(3)
+    expect(chatCalls.filter((c) => /^(READ_EACH_TIME|WRITTEN_ONCE)$/.test(c.args[2])).map(said)).toEqual([])
+    // Asking a pane for a chat's file says its version too (shared/pane-tabs.ts PaneTarget `seen`).
+    const asks = files.flatMap(({ f, src }) => [...src.matchAll(/\bopenFromChat\([^,]+, \{ kind: 'file'[^}]*\}/g)].map((m) => `${f}: ${m[0]}`))
+    expect(asks.length).toBeGreaterThan(1)
+    expect(asks.filter((a) => !/\bseen: /.test(a))).toEqual([])
   })
 })

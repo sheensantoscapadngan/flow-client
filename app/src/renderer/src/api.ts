@@ -24,9 +24,10 @@ export function faviconUrl(webContentsId: number, url: string): string {
 export type FileHome = string | { chat: string }
 
 /** A file Flow keeps, through the main process, which adds the token when there is one: a task file (screenshot, video,
- * report) or a chat's own file. `seen`: when the result that shows it was seen (shared/page.ts PageFrame `seen`), so a
- * rerun that writes the same file again is a new address; the main process reads only the path. Every caller says it,
- * or why its file needs none (WRITTEN_ONCE, READ_EACH_TIME). */
+ * report) or a chat's own file. `seen`: which version of the file the address is, so one written again under its name
+ * is a new address: when the result that shows it was seen (shared/page.ts PageFrame `seen`), or a chat's file's last
+ * step that wrote or named it (shared/chat-files.ts fileStamps). The file is read by its path alone. Every caller says
+ * it, or why its file needs none (WRITTEN_ONCE, READ_EACH_TIME). */
 export function fileUrl(home: FileHome, path: string, seen: string | null | undefined): string {
   const url = typeof home === 'string'
     ? `${FILES_SCHEME}://task/${encodeURIComponent(home)}/${path.split('/').map(encodeURIComponent).join('/')}`
@@ -46,7 +47,8 @@ export function mediaUrl(card: CardLink | null, path: string, seen: string | nul
 /** fileUrl's `seen` for a file never written again under its name: an attachment, kept by its id. */
 export const WRITTEN_ONCE = null
 /** fileUrl's `seen` for a file read each time it is wanted, which nothing keeps: a log or a report's text read with
- * fetch, or a chat's own file, which its folder serves with nothing kept (main/chat-files.ts, `no-store`). */
+ * fetch, or a chat's file no turn shown wrote or named (a recent file, a page's link to another; main/chat-files.ts
+ * serves it `no-store`). */
 export const READ_EACH_TIME = null
 
 /** Calls `load` now and again `ms` after each answer while mounted (shared/poll.ts: never two at once, slower while

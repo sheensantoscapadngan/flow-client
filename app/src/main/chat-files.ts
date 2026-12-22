@@ -56,6 +56,8 @@ export interface ChatFileRequest {
   chat: string
   place: ChatPlace
   path: string
+  /** The version the address names (renderer/src/api.ts fileUrl `seen`), or null for one read each time. */
+  seen: string | null
 }
 
 /** The chat and the path inside its folder a flow-file address names, or null when it names none. */
@@ -76,7 +78,7 @@ export function chatFileRequest(url: string): ChatFileRequest | null {
   } catch {
     return null
   }
-  return path ? { chat, place, path } : null
+  return path ? { chat, place, path, seen: u.searchParams.get('seen') || null } : null
 }
 
 /** What serves a chat's file: the DataSource's chatFile (the card's own machine for a card's chat). */
@@ -99,7 +101,9 @@ export async function chatFileResponse(files: ChatFiles, req: ChatFileRequest, r
     void r?.body?.cancel().catch(() => {})
     return notFound()
   }
-  const headers = new Headers({ 'Content-Type': mimeOf(path), 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' })
+  // An address that names a version is that version for good: the window keeps it. One without is read each time.
+  const headers = new Headers({ 'Content-Type': mimeOf(path), 'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': req.seen ? 'private, max-age=31536000, immutable' : 'no-store' })
   if (/\.(md|markdown)$/i.test(path)) {
     headers.set('Content-Security-Policy', MARKDOWN_CSP)
     return new Response(markdownPage(await r.text(), path.split('/').pop()!), { headers })
