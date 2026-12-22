@@ -309,7 +309,7 @@ function ContractRow({ c }: { c: ContractCard }) {
     <ShowRow label={label} verb="Show contract" startOpen={read.state !== 'read'} testid="touches-contract"
       right={<><Trailing b={b} />{read.mark}</>} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
       {...showRowRead(read, { 'data-entity': `touch:${c.id ?? c.title}` })}>
-      <ContractView c={c} />
+      <ContractView c={c} inRow />
     </ShowRow>
   )
 }

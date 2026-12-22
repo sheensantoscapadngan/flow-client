@@ -258,6 +258,9 @@ test('a contract no route opens to is one row with its mark, open until read, fo
   // Unread, it shows the contract as it always has; marked read, it closes to its line, its mark still in view.
   await expect(contract).toHaveAttribute('data-open', '')
   await expect(contract.getByTestId('contract')).toBeVisible()
+  // In its row, the contract is its body: the row's line already says its kind and name and carries its chips.
+  await expect(contract.getByTestId('contract')).toHaveAttribute('data-in-row', 'true')
+  await expect(contract.getByTestId('contract-open')).toHaveCount(0)
   await check('h:contract:C2')
   await expect(contract).toHaveAttribute('data-read', 'read')
   await expect(contract).toHaveAttribute('data-read-collapsed', '')
