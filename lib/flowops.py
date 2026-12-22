@@ -832,7 +832,11 @@ def bundled(root):
 # `runs_on`), Code review one tool with no `mix`, and the tools a machine uses unset meaning the ones installed there.
 # An older Flow refuses a setting naming the role, which Settings then leaves out of what it gives that machine
 # (shared/models.ts wholeModels); it ignores a lane's `runs_on`, so that lane runs on its main reviewer there.
-API_LEVEL = 28
+# 29: an upload's answer (POST .../attachments) carries `path`, where the file was kept on this machine (absolute), and
+# an upload with X-Flow-Any-Kind: 1 (a file pasted into a card's terminal) is kept whatever its kind. The app reads
+# `path` where it is there; from an older Flow, which gives none, a paste into that card's terminal says the
+# machine's Flow needs an update.
+API_LEVEL = 29
 
 
 def version(root):

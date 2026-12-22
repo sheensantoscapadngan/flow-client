@@ -2753,8 +2753,10 @@ class Api:
         return args
 
     def attach(self, name, body):
-        """Keeps one uploaded file in the task's attachments folder: {id, name, kind, size}. Without a task (New card),
-        it waits in the service's uploads folder until POST /api/cards names it."""
+        """Keeps one uploaded file in the task's attachments folder: {id, name, kind, size, path}, `path` where it was
+        kept on this machine (absolute). Without a task (New card), it waits in the service's uploads folder until
+        POST /api/cards names it. `any_kind` (X-Flow-Any-Kind: 1, a file pasted into a card's terminal) keeps a file
+        of any kind (lib/flowattach.py)."""
         return self.attach_to(self.task_dir(name) if name else self.work / UPLOADS, body)
 
     def attach_to(self, d, body):
@@ -2763,7 +2765,7 @@ class Api:
         if not isinstance(raw, bytes) or not filename:
             raise ApiError(400, "send the file's bytes as the body, with its name in X-Filename")
         try:
-            return flowattach.public(flowattach.store(d, filename, raw))
+            return flowattach.uploaded(flowattach.store(d, filename, raw, bool((body or {}).get("any_kind"))))
         except flowattach.AttachError as e:
             raise ApiError(413 if e.reason == "too_large" else 415 if e.reason == "unknown_type" else 400, str(e),
                            e.reason)

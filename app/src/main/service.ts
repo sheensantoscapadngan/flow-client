@@ -305,11 +305,17 @@ export class ServiceSource implements DataSource {
 
   private async uploadTo(path: string, file: Upload): Promise<Attachment> {
     const r = await this.request(path, {
-      method: 'POST', body: file.bytes as Uint8Array<ArrayBuffer>, headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Filename': encodeURIComponent(file.name) }
+      method: 'POST', body: file.bytes as Uint8Array<ArrayBuffer>, headers: {
+        'Content-Type': file.type || 'application/octet-stream', 'X-Filename': encodeURIComponent(file.name),
+        ...(file.anyKind ? { 'X-Flow-Any-Kind': '1' } : {})
+      }
     })
     if (!r.ok) throw new Error(apiError(r.status, await r.text()))
     const body = (await r.json()) as Record<string, unknown>
-    return { id: String(body.id), name: String(body.name ?? file.name), kind: body.kind === 'image' ? 'image' : 'file', size: Number(body.size ?? file.bytes.length) }
+    return {
+      id: String(body.id), name: String(body.name ?? file.name), kind: body.kind === 'image' ? 'image' : 'file', size: Number(body.size ?? file.bytes.length),
+      ...(typeof body.path === 'string' && body.path ? { path: body.path } : {})
+    }
   }
 
   async stopTurn(name: string, session: SessionKind | `thread:${string}`) {

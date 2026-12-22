@@ -14,6 +14,9 @@ export interface Attachment {
   size?: number
   /** A local preview (a data: URL) for what this app just sent; transcripts name the stored file by id only. */
   preview?: string
+  /** Where the upload was kept, absolute, on the machine that keeps it: in the upload's answer only (API level 29;
+   * an older Flow gives none). A terminal there is given the file by it. */
+  path?: string
 }
 
 export type ToolKind = 'read' | 'search' | 'edit' | 'run' | 'web' | 'agent' | 'browser' | 'other'

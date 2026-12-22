@@ -9,7 +9,7 @@ import type { Attachment } from '../shared/chat'
 import type { CardChat, ChatBranches, ChatBrief, ChatRepoRequest, RepoChat } from '../shared/chats'
 import type { Connection, TicketLookup } from '../shared/tickets'
 import type { Branches, MyTickets, RepoSearch } from '../shared/repos'
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { BehaviourRead, BehaviourWant, CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
 import type { PatchEntry } from '../shared/diff'
 import type { RepliesPosted, RoundReply } from '../shared/rounds'
@@ -404,6 +404,17 @@ const api = {
     busy: (id: string): Promise<{ busy: boolean; name: string | null }> => ipcRenderer.invoke('term-busy', id),
     restart: (id: string): Promise<TermInfo | null> => ipcRenderer.invoke('term-restart', id),
     close: (id: string): Promise<void> => ipcRenderer.invoke('term-close', id),
+    /** A file pasted or dropped onto a terminal, kept where its shell runs: its absolute path there. */
+    place: (id: string, file: { name: string; type: string; bytes: ArrayBuffer }): Promise<Result & { value?: string }> =>
+      ipcRenderer.invoke('term-place', id, file),
+    /** Where a dropped or pasted file already is on this computer ('' for one that is only in memory, a pasted picture). */
+    pathOf: (file: File): string => {
+      try {
+        return webUtils.getPathForFile(file)
+      } catch {
+        return ''
+      }
+    },
     onData: (cb: (d: { id: string; at: number; data: Uint8Array }) => void) => listen('term-data', cb),
     onState: (cb: (s: TermInfo | { id: string; closed: true }) => void) => listen('term-state', cb)
   },

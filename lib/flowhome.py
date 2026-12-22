@@ -357,7 +357,8 @@ def make_handler(work_dir, page_data, health, password_for=None, api=None, token
                     self.close_connection = True
                     return True
                 body = {"raw": self.rfile.read(length) if length else b"",
-                        "filename": unquote(self.headers.get("X-Filename") or "")}
+                        "filename": unquote(self.headers.get("X-Filename") or ""),
+                        "any_kind": self.headers.get("X-Flow-Any-Kind") == "1"}
             elif method in ("POST", "PUT"):
                 length = self.body_length()
                 if length is None:

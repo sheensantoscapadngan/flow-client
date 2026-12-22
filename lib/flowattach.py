@@ -2,7 +2,8 @@
 
 Images (png, jpeg, gif, webp, up to 5 MB) reach Claude as image content blocks; other files of a known kind (text,
 code, data, PDF; up to 10 MB) are named by path in the message so Claude reads them. Anything else is refused with
-the reason, before it is stored.
+the reason, before it is stored. A file pasted into a card's terminal (`any_kind`) is kept whatever its kind, up to
+10 MB, since the program in the terminal reads it by its path; an image keeps the same rules either way.
 """
 import base64
 import os
@@ -56,8 +57,9 @@ def safe_name(name):
     return (stem[:80] + dot + ext[:12]) if dot and stem else name[:90]
 
 
-def classify(name, data):
-    """'image' or 'file', or raises AttachError: an image is known by its bytes, a file by its name."""
+def classify(name, data, any_kind=False):
+    """'image' or 'file', or raises AttachError: an image is known by its bytes, a file by its name (any name with
+    `any_kind`)."""
     size = len(data)
     if not size:
         raise AttachError("empty", "%s is empty" % name)
@@ -70,7 +72,7 @@ def classify(name, data):
         return "image"
     if suffix in IMAGE_SUFFIXES:
         raise AttachError("unknown_type", "%s is named like an image but is not a png, jpeg, gif or webp" % name)
-    if suffix not in FILE_SUFFIXES:
+    if suffix not in FILE_SUFFIXES and not any_kind:
         raise AttachError("unknown_type", "flow does not attach %s files (%s); attach images, text, code, data or PDF"
                           % (suffix or "extensionless", name))
     if size > FILE_MAX:
@@ -91,10 +93,10 @@ def info(path):
     return out
 
 
-def store(task_dir, name, data):
+def store(task_dir, name, data, any_kind=False):
     """Checks and keeps one file in the task's attachments folder; returns its info."""
     name = safe_name(name)
-    if classify(name, data) == "image" and Path(name).suffix.lower() not in IMAGE_SUFFIXES:
+    if classify(name, data, any_kind) == "image" and Path(name).suffix.lower() not in IMAGE_SUFFIXES:
         # The card's files route serves a file by its suffix (lib/flowhome.py task_file): an image named without one
         # of an image's (a paste named "screen") is kept under its own, or the app could never show it.
         name += "." + image_type(data)
@@ -169,6 +171,12 @@ def adopt(task_dir, path):
 def public(found):
     """What the app and the transcript see of an attachment (no local path)."""
     return {k: found[k] for k in ("id", "name", "kind", "size")}
+
+
+def uploaded(found):
+    """The upload's answer: what the app sees of it, and where it was kept on this machine (`path`, absolute), so a
+    terminal there can be given the file (API level 29)."""
+    return dict(public(found), path=str(Path(found["path"]).resolve()))
 
 
 def message(text, attachments):
