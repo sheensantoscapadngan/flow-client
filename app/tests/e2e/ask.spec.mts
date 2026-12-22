@@ -385,17 +385,19 @@ test('a finding: the first click lets you type, `a` opens it too, and once it ha
   // The serious finding is decided here, not above, and as the one open finding it opens by itself: closed, the first
   // click opens it with the cursor in the box.
   const row = page.getByTestId('finding').first()
-  await row.getByRole('button', { expanded: true }).click()
-  await row.getByRole('button', { expanded: false }).click()
+  // The row's own open/close, not its places in the code beside it.
+  const head = (expanded: boolean) => row.getByRole('button', { expanded }).filter({ has: page.getByTestId('finding-title') })
+  await head(true).click()
+  await head(false).click()
   const box = row.getByTestId('finding-thread').locator('textarea')
   await expectFocused(box)
   await box.fill('Is this real?')
   await box.press('Enter')
   await expect(row.getByTestId('finding-thread').getByTestId('turn')).toHaveCount(1, { timeout: 10_000 })
   // Closed, `a` on its row opens it with the cursor in the box.
-  await row.getByRole('button', { expanded: true }).click()
+  await head(true).click()
   await expect(row.getByTestId('finding-thread')).toHaveCount(0)
-  await row.getByRole('button', { expanded: false }).focus()
+  await head(false).focus()
   await page.keyboard.press('a')
   await expectFocused(box)
   // Back on the card later, the finding with replies is open.

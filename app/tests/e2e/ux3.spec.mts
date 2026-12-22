@@ -55,8 +55,10 @@ test('the serious finding is said once in the Next panel and decided in Decision
   await expect(page.getByTestId('tab-decisions')).toHaveAttribute('aria-current', 'page')
   const row = page.getByTestId('finding').filter({ hasText: 'Off by one in average()' })
   await expect(row).toHaveCount(1)
+  // The row's own open/close, not its places in the code beside it.
+  const head = (expanded: boolean) => row.getByRole('button', { expanded }).filter({ has: page.getByTestId('finding-title') })
   // The one open finding opens by itself: what goes wrong, its thread's questions, and the choices under them.
-  await expect(row.getByRole('button', { expanded: true })).toContainText('Off by one in average()')
+  await expect(head(true)).toContainText('Off by one in average()')
   await expect(row).toContainText('What goes wrong')
   await expect(row.getByTestId('finding-thread').getByTestId('chat-suggestions')).toContainText('Is this real?')
   // And one for "I don't get it" (issue 24): Flow says it again in plain words.
@@ -64,8 +66,8 @@ test('the serious finding is said once in the Next panel and decided in Decision
   await expect(row.getByTestId('decide-fix')).toBeVisible()
   await shot('needs-you-decisions')
   // Closed and opened by a click, the box takes the cursor at once, so the first key types (design.md section 19).
-  await row.getByRole('button', { expanded: true }).click()
-  await row.getByRole('button', { expanded: false }).click()
+  await head(true).click()
+  await head(false).click()
   await expect(row.getByTestId('finding-thread').locator('textarea')).toBeFocused()
   await shot('needs-you-thread')
 })
