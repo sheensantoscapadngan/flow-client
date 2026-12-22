@@ -3,8 +3,8 @@
 // sentence, what else needs the person, and at most two buttons. The engine says the panel's state
 // (`next.state`, `next.stopped`); an older engine (another machine's) is read from its phase. No I/O: unit tested.
 import type { NeedsYou, Phase, Reached, TaskStatus, TaskSummary } from './types'
-import { asked, type Asked } from './intent'
-import { runs, underWay } from './running'
+import { asked, goesOnBeside, type Asked } from './intent'
+import { entryOfRun, progressOf, runs, runsInTurn, underWay, waitingRun } from './running'
 import { unreadNote } from './readmarks'
 import { besideDocRun, onlyDocRuns } from './autodoc'
 import { asRework, commandWords, retestWords, runWords, toWorking, type Working } from './progress'
@@ -229,6 +229,9 @@ export interface NextView {
   secondary: NextAct | null
   /** While it runs: the progress the panel shows under the sentence. */
   working: Working | null
+  /** While it runs: the entry the sentence names (its id on the card's registry), which the panel's list leaves out,
+   * or, while that one only waits its turn, lists as what it waits for (shared/intent.ts workRows). Absent: not known. */
+  leads?: string
   /** Fix it with Flow, beside the buttons of a stop whose cause is Flow's own running (set only then). */
   fix?: FixWithFlow
 }
@@ -611,19 +614,23 @@ function notesOf(stage: BuildStage, ctx: NextContext, skip: Set<string>): NextNo
  * the notes and the buttons. `ended`: merged and cleaned up (the kept record, opened from Done · N). Open the PR now
  * (shared/prnow.ts) joins whatever the panel says: one line of what isn't done, settled by one click while it is
  * offered; "Opening the pull request" while it opens; and once it opened the PR, one quiet line while what was still
- * running goes on.
+ * running goes on. A pull request that only waits its turn is not opening yet: the panel says what goes on, and the
+ * pull request is one line of its list, with what it waits for and Cancel (shared/running.ts waitingRun).
  */
 export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | null = null): NextView {
   if (ended) return changeNextView(s, ctx, ended)
   const v = withLast(changeNextView(s, ctx, ended), s, ctx.plainError)
-  if (runs(s).some((r) => r.command === 'pr')) {
-    const waiting = prNowWaiting(s)
+  const pr = runs(s).find((r) => r.command === 'pr')
+  const prWaits = pr && waitingRun(s, pr)
+  // Its row says what it waits for; from an engine that lists none, a note does.
+  if (prWaits) return prWaits.entry ? v : { ...v, notes: [...v.notes, ...[prNowWaiting(s)].flatMap((text) => (text ? [{ text }] : []))] }
+  if (pr) {
     // Its own progress when the engine writes it (0.4.1 on: commit, push, write the description, open it), with what
     // its agent is doing; an older engine's says only the sentence.
     // Beside a test pass it reports in `drafting` instead.
-    const own = [toWorking(s.working), toWorking(s.drafting)].find((w) => w && (w.command === 'pr' || w.command === 'pr-now')) ?? null
-    return { ...v, state: 'running', says: `Opening the pull request.${quietTail(s)}`, notes: waiting ? [{ text: waiting }] : [],
-      primary: null, secondary: null, working: own, fix: undefined }
+    const own = [toWorking(s.working), toWorking(s.drafting), progressOf(s, pr)].find((w) => w && (w.command === 'pr' || w.command === 'pr-now')) ?? null
+    return { ...v, state: 'running', says: `Opening the pull request.${quietTail(s)}`, notes: [],
+      primary: null, secondary: null, working: own, leads: entryOfRun(s, pr), fix: undefined }
   }
   if (openedEarly(s)) {
     const line = afterPrLine(s)
@@ -638,8 +645,6 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
 
 function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): NextView {
   const stage = actStage(s)
-  // A run on a change already in Discussion is a re-check, said so from its first progress event (asRework).
-  const working = asRework(toWorking(s.working), s.reached?.stage)
   const base = { notes: [] as NextNote[], primary: null as NextAct | null, secondary: null as NextAct | null, working: null as Working | null }
   if (ended) return { ...base, state: 'ready', says: ended }
   const state = nextState(s)
@@ -660,26 +665,35 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
     }
     // `flow approve` goes on into the run in the same process, so its lock still says approve: once the run's own steps
     // show, it is building. A request still starting is named for what it starts; the progress there is the last run's.
-    const lead = runs(s)[0]?.command
+    // Of several, the one at work is named, never one that waits its turn; while they all wait, what goes on beside
+    // them (an edit in the chat, the fixes being made, the check of them) is.
+    const first = runsInTurn(s)[0]
+    const lead = first?.command
+    const waits = first ? waitingRun(s, first) : null
+    const beside = waits ? goesOnBeside(s) : null
+    // A run on a change already in Discussion is a re-check, said so from its first progress event (asRework).
+    const working = asRework(first ? progressOf(s, first) : toWorking(s.working), s.reached?.stage)
     const what = (lead === 'approve' && working?.command === 'run' ? 'run' : lead) ?? asked(s)[0]?.command ?? working?.command ?? ''
-    const ran = lead ? working : null
+    const ran = beside ? beside.working : lead && !waits ? working : null
     // A run on a change already in Discussion is rework inside it, said as such ("Re-checking your edits"), never
     // "Building" (shownStage).
-    const doing = what === 'test' && shownStage(s) === 'discussion' ? 'Testing it again'
+    const doing = beside ? beside.says : what === 'test' && shownStage(s) === 'discussion' ? 'Testing it again'
       : what === 'run' || what === 'next' ? runWords(ran) : commandWords(what)
     const going = ran && ran.state !== 'done' && ran.state !== 'failed' ? ran : null
     // The step and the time left are the progress line's, under the sentence (the engine's progress.json). Without
     // one (an older engine), the sentence names the step from the stages (QA fresh P14).
-    const step = going || !lead ? null : stepNow(s)
-    const stop: NextAct | null = ctx.canStop ? { kind: 'stop', label: 'Stop' } : null
+    const step = going || !lead || waits ? null : stepNow(s)
+    // One that waits its turn has Cancel on its row, and what goes on beside it its own Stop, where it runs.
+    const stop: NextAct | null = ctx.canStop && !waits?.entry ? { kind: 'stop', label: 'Stop' } : null
+    const leads = beside ? beside.entry ?? undefined : waits ? waits.entry ?? undefined : first && entryOfRun(s, first)
     // What needs the person is the sentence whatever runs (design.md section 43, #84): the panel says it, with what
     // runs on the line under it.
     if (needsWhileUnderWay(s)) {
-      const beside = changeNextView(besideRuns(s), ctx, ended)
-      if (beside.state === 'needs_you') return { ...beside, working: going, secondary: beside.secondary ?? stop }
-      return { ...base, state, working: going, says: `${doing}${step ? `: ${step}` : ''}.`, notes: beside.notes.filter((n) => n.needs), secondary: stop }
+      const then = changeNextView(besideRuns(s), ctx, ended)
+      if (then.state === 'needs_you') return { ...then, working: going, secondary: then.secondary ?? stop }
+      return { ...base, state, working: going, leads, says: `${doing}${step ? `: ${step}` : ''}.`, notes: then.notes.filter((n) => n.needs), secondary: stop }
     }
-    return { ...base, state, working: going, says: `${doing}${step ? `: ${step}` : ''}.${quietTail(s)}`, secondary: stop }
+    return { ...base, state, working: going, leads, says: `${doing}${step ? `: ${step}` : ''}.${quietTail(s)}`, secondary: stop }
   }
 
   if (state === 'stopped') {
@@ -861,6 +875,8 @@ export interface ReviewNextView {
   primary: ReviewAct | null
   secondary: ReviewAct | null
   working: Working | null
+  /** The entry the sentence names, as on a change's panel. */
+  leads?: string
   /** Fix it with Flow, as on a change's panel. */
   fix?: FixWithFlow<ReviewAct>
 }
@@ -902,30 +918,36 @@ function reviewStepView(s: TaskStatus, v: ReviewView, ctx: {
   if (state === 'running') {
     // Drafting the comments beside a test pass: the test pass is what runs, with the drafting said beside it. A request
     // still starting is named for what it starts; the progress there is the last run's.
-    const going = [...runs(s).map((r) => r.command), ...asked(s).map((a) => a.command)]
-    const what = going.find((c) => c !== 'comments') ?? going[0] ?? (draftingNow ? 'comments' : working?.command ?? 'review')
+    // What only waits its turn is named last, as on a change's panel, and shows no step (shared/running.ts).
+    const inTurn = runsInTurn(s)
+    const going = [...inTurn.filter((r) => !waitingRun(s, r)), ...asked(s)].map((r) => r.command)
+    const what = going.find((c) => c !== 'comments') ?? going[0] ?? inTurn[0]?.command ?? (draftingNow ? 'comments' : working?.command ?? 'review')
+    const first = inTurn.find((r) => r.command === what) ?? inTurn[0]
+    const waits = first ? waitingRun(s, first) : null
+    const beside = waits ? goesOnBeside(s) : null
     const besides = what !== 'comments' && draftingNow ? ', and drafting your comments' : ''
     // A test pass after the author's new commits (a follow-up's, or a review run again) says how much it reruns and how
     // far it is: "Retesting 10 of 59 scenarios the new commits could affect, 4 done".
-    const ran = runs(s).length ? working : null
+    const ran = beside ? beside.working : first && !waits ? progressOf(s, first) : null
     const retest = ran?.phase === 'test' && ran.state !== 'done' && what !== 'comments' ? retestWords(ran.detail, 'the new commits') : null
-    const doing = (retest ?? (what === 'followup' ? 'Checking the new commits' : what === 'comments' ? 'Drafting your comments' : commandWords(what))) + besides
-    const stop: ReviewAct | null = ctx.canStop && what !== 'followup' ? { kind: 'stop', label: 'Stop' } : null
+    const doing = (retest ?? beside?.says ?? (what === 'followup' ? 'Checking the new commits' : what === 'comments' ? 'Drafting your comments' : commandWords(what))) + besides
+    const stop: ReviewAct | null = ctx.canStop && what !== 'followup' && !waits?.entry ? { kind: 'stop', label: 'Stop' } : null
+    const leads = beside ? beside.entry ?? undefined : waits ? waits.entry ?? undefined : first && entryOfRun(s, first)
     const shown = ran && ran.state !== 'done' && ran.state !== 'failed' ? ran : null
     // The comments are text only: drafted and posted while a test pass runs. The drafts to look at, or Draft again,
     // stay the next thing to do.
     if ((primary?.kind === 'action' && primary.action === 'draft') || (v.stage === 'comments' && primary?.kind === 'tab')) {
       const n = v.drafts.filter((d) => !d.posted).length
       const then = primary.kind === 'tab' ? `${plural(n, 'drafted comment')} to look at.` : "Flow didn't finish drafting your comments."
-      return { ...base, state, working: shown, says: `${doing}. ${then}`, primary, secondary: stop }
+      return { ...base, state, working: shown, leads, says: `${doing}. ${then}`, primary, secondary: stop }
     }
     // What needs the person is the sentence whatever runs (as on a change's panel).
     if (needsWhileUnderWay(s)) {
-      const beside = reviewStepView(besideRuns(s), v, ctx, ended)
-      if (beside.state === 'needs_you') return { ...beside, working: shown, secondary: beside.secondary ?? stop }
-      return { ...base, state, working: shown, says: `${doing}.`, notes: beside.notes.filter((n) => n.needs), secondary: stop }
+      const then = reviewStepView(besideRuns(s), v, ctx, ended)
+      if (then.state === 'needs_you') return { ...then, working: shown, secondary: then.secondary ?? stop }
+      return { ...base, state, working: shown, leads, says: `${doing}.`, notes: then.notes.filter((n) => n.needs), secondary: stop }
     }
-    return { ...base, state, working: shown, says: `${doing}.${quietTail(s)}`, secondary: stop }
+    return { ...base, state, working: shown, leads, says: `${doing}.${quietTail(s)}`, secondary: stop }
   }
   if (state === 'stopped') {
     const st = stoppedOf(s)

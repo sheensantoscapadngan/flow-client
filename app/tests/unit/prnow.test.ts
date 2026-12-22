@@ -46,14 +46,21 @@ describe('Open the PR now', () => {
     expect(nextView(offered(), {}, 'Merged').notes).toEqual([])
   })
 
-  it('while it opens, says so, and what it waits for when something is changing the code', () => {
+  it('while it opens, says so', () => {
+    const v = nextView({ ...offered(), running: [{ lock: 'run', command: 'run', pid: 1 }, { lock: 'pr', command: 'pr', pid: 2 }],
+      pr_now: { left: [], running: ['reviews'], waiting: null } })
+    expect(v.says).toBe('Opening the pull request. Nothing needed from you.')
+    expect(v.notes).toEqual([])
+    expect(v.primary).toBeNull()
+  })
+
+  it('from an engine that lists no entries, what it waits for is a note under what runs', () => {
     const s: TaskStatus = { ...offered(), running: [{ lock: 'run', command: 'run', pid: 1 }, { lock: 'pr', command: 'pr', pid: 2 }],
       pr_now: { left: [], running: ['fixes'], waiting: 'a round of fixes is changing the code' } }
     const v = nextView(s)
-    expect(v.says).toBe('Opening the pull request. Nothing needed from you.')
+    expect(v.says).toMatch(/^Building/)
     expect(prNowWaiting(s)).toBe('A round of fixes is changing the code; the pull request opens as soon as that ends.')
     expect(v.notes.map((n) => n.text)).toEqual([prNowWaiting(s)])
-    expect(v.primary).toBeNull()
   })
 
   it('once open, one quiet line while what was running goes on, then the usual In review panel', () => {

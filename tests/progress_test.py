@@ -5,6 +5,7 @@ about a command that is still going, stalled or gone: python3 tests/progress_tes
 Runs with a throwaway state folder; nothing outside a temp folder is read or written."""
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -1148,8 +1149,135 @@ def skipped_step_test():
           "Run their code on a card already reviewed is the end-to-end pass alone")
 
 
+CODE = {"res": "code", "what": {"code": "running.chat"}, "eta_s": 240, "behind": "w-1"}
+
+
+def waits_test():
+    print("== no work shows a step or a clock before it has what it waits for, whichever command it is")
+    fp.TICK_S = fp.ACTIVITY_S = 3600  # the test pokes it by hand
+    history()
+    false_starts, late_clocks = [], []
+    for command in fp.STEPS:
+        d = card("waits-" + command)
+        clock, events, waits = Clock(), [], [dict(CODE)]
+        t = fp.Ticker(command, d, d / "logs", d / "pending", lambda: {}, lambda: [], emit=events.append, clock=clock,
+                      waits=lambda: waits[0])
+        t.turn()
+        clock.t += 90
+        t.poke()
+        kept = json.loads((d / fp.FILE).read_text())
+        if [w for w in events + [kept] if w["state"] != "waiting" or w["step"] or w["label"] or w["started"]
+                or w["command_started"] or w["eta_s"] is not None or w["waits"]["res"] != "code"]:
+            false_starts.append(command)
+        waits[0] = None
+        clock.t += 30
+        t.turn(begins=True)
+        w = events[-1]
+        if (w["step"], w["state"], w["started"], w["command_started"]) != (1, "running", fp.stamp(clock.t),
+                                                                          fp.stamp(clock.t)) or w.get("waits"):
+            late_clocks.append((command, w["step"], w["state"], w["started"]))
+        t.end("done")
+    check(not false_starts, "while it waits every command says what for, with no step, no start and no time left (%s)"
+          % ", ".join(false_starts))
+    check(not late_clocks, "once it holds that, its first step starts, from zero (%r)" % late_clocks)
+
+    print("== a wait before the first step")
+    d = card("waits-first")
+    clock, events, stages, procs, waits = Clock(), [], {}, [], [None]
+    alive = lambda pid: True  # noqa: E731
+    t = fp.Ticker("test", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append, clock=clock,
+                  waits=lambda: waits[0])
+    w = fp.read(d, now=clock.t, is_alive=alive)
+    check(not events and w["state"] == "waiting" and not w["step"] and not w["started"],
+          "started, and not yet known to hold what it needs: on the card with no step, and no event")
+    waits[0] = dict(CODE)
+    t.turn()
+    waits[0] = dict(CODE, eta_s=200)
+    t.turn()
+    check(len(events) == 1 and json.loads((d / fp.FILE).read_text())["waits"]["eta_s"] == 200,
+          "it says the wait once; how long is left of it is kept current without another event")
+    w = fp.read(d, now=clock.t + 4 * fp.STALL_S, is_alive=alive)
+    check(w["state"] == "waiting" and not w["late"], "a long wait is neither stalled nor late")
+    check(fp.read(d, now=clock.t, is_alive=lambda pid: False)["state"] == "stopped", "and a gone command's wait is over")
+    check(not fp.free(d, pid=1), "the card's progress file is its own while it waits")
+    clock.t += 60
+    stages["test"] = {"status": "done", "started": fp.stamp(clock.t - 50), "finished": fp.stamp(clock.t - 1)}
+    waits[0] = None
+    clock.t += 2
+    t.turn(begins=True)
+    t.poke()
+    check(events[-1]["step"] == 1, "what another command finished while it waited is no step of its own")
+    check(t.progress.event()["started"] == fp.stamp(clock.t), "its clock starts when it goes on")
+    t.end("done")
+    check(events[-1]["state"] == "done", "and it ends as any other")
+
+    print("== a wait inside a step, and a command that only ever waited")
+    p = fp.Progress("pr-now", fp.STEPS["pr-now"], emit=events.append, clock=clock)
+    clock.t += 40
+    p.wait(CODE)
+    check(events[-1]["state"] == "waiting" and events[-1]["step"] == 1 and events[-1]["started"] is None
+          and events[-1]["eta_s"] is None, "a wait later on keeps the step it reached, and shows no clock")
+    clock.t += 300
+    p.go()
+    check(events[-1]["state"] == "running" and events[-1]["started"] == fp.stamp(clock.t - 40),
+          "then the clock goes on without the time it waited")
+    p.step(2)
+    p.wait(CODE)
+    clock.t += 100
+    p.go()
+    check(events[-1]["step"] == 2 and events[-1]["started"] == fp.stamp(clock.t) and p.took == [40],
+          "a step that did nothing but wait starts from zero, and a wait is no part of how long a step took (%r)" % p.took)
+    p.end("done")
+    d = card("waits-only")
+    (d / fp.ENTRY_DIR).mkdir()
+    p = fp.Progress("test", fp.STEPS["test"], clock=clock, pid=999994, also=[d / fp.entry_file(999994)], held=True)
+    p.wait(CODE)
+    check([w["state"] for w in fp.current_all(d, is_alive=alive).values()] == ["waiting"],
+          "the card lists it among what goes on")
+    p.end("stopped")
+    check(not fp.attempts(d, is_alive=alive), "one that only ever waited did nothing: no attempt to say anything about")
+
+    print("== the card's line: one at work goes before one that waits")
+    d = card("waits-beside")
+    lead = fp.Progress("run", fp.STEPS["run"], path=d / fp.FILE, held=True)
+    side = fp.Progress("draft-comments", fp.STEPS["draft-comments"], path=d / fp.DRAFTING_FILE)
+    lead.wait(CODE)
+    check(fp.current(d, is_alive=alive)["command"] == "draft-comments", "the drafting at work leads while the run waits")
+    side.wait(CODE)
+    check(fp.current(d, is_alive=alive)["command"] == "run", "with both waiting, the card's own command does")
+
+
+def fix_turn_test():
+    print("== Fix it: while the edit waits its turn it says so, and making the fixes starts with the edit")
+    import flowapi
+    history()
+    clock, events = Clock(), []
+    p = fp.Progress("fix", fp.STEPS["fix"], emit=events.append, clock=clock, held=True)
+    flowapi.fix_turn(p, {"type": "flow", "event": "waiting", "message": "x", "reason": {
+        "code": "wait.code", "fields": {"what": {"code": "running.test"}, "eta_s": 60}}})
+    check(events[-1]["state"] == "waiting" and not events[-1]["step"] and events[-1]["waits"]["res"] == "code"
+          and events[-1]["waits"]["what"] == {"code": "running.test"}, "it waits for the code, behind the test")
+    clock.t += 600
+    flowapi.fix_turn(p, {"type": "flow", "event": "started"})
+    check(events[-1]["step"] == 1 and events[-1]["started"] == fp.stamp(clock.t), "then the fixes are made, from zero")
+    p.end("done")
+
+
+def every_wait_test():
+    print("== guard: every command's progress is told what the command waits for")
+    source = open(os.path.join(os.path.dirname(HERE), "bin", "flow")).read()
+    calls = [source[m.start():source.index("\n", source.index("waits=", m.start()))]
+             if "waits=" in source[m.start():m.start() + 1600] else source[m.start():m.start() + 80]
+             for m in re.finditer(r"\b\w+\.Ticker\(", source)]
+    check(calls and all("waits=command_waits" in c for c in calls), "each Ticker in bin/flow has it (%d)" % len(calls))
+    waiting = source[source.index("def waiting_line("):source.index("def entry_of(")]
+    held = source[source.index("\ndef hold("):source.index("\ndef step(") + 1400]
+    check("progress_turn()" in waiting and held.count("progress_turn(begins=") == 2,
+          "and where a command waits for the card's registry, its progress is told, both ways")
+
+
 try:
-    for suite in (entries_test, estimate_test, progress_test, judge_test, zone_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test, round_test,
+    for suite in (waits_test, fix_turn_test, every_wait_test, entries_test, estimate_test, progress_test, judge_test, zone_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test, round_test,
                   activity_test, stall_test, detail_activity_test, newest_action_test, lanes_detail_test,
                   resumed_run_test, command_steps_test, light_read_test, latest_shown_test, busy_beside_test,
                   fix_check_steps_test, chosen_stop_test, skipped_step_test):

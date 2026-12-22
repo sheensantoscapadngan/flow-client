@@ -3,9 +3,10 @@
 // settled), and at most two buttons (three on a stop of Flow's own running, with Fix it with Flow); while Flow works it
 // shows how far along it is. shared/stages.ts decides all of it.
 import { Check, ChevronRight, LoaderCircle, Minus } from 'lucide-react'
-import { savedLine, startKind, workRows, type CardIntent, type RegistryEntry } from '../../../shared/intent'
-import { active, toWorking, whenWords } from '../../../shared/progress'
-import { entryLine } from '../../../shared/reasons'
+import { savedLine, startKind, workLine, workRows, type CardIntent, type RegistryEntry } from '../../../shared/intent'
+import { active, batchWords, toWorking, whenWords } from '../../../shared/progress'
+import { waitingLine } from '../../../shared/reasons'
+import { isReply, waitOf } from '../../../shared/running'
 import { startingCancels, startingPhase } from '../../../shared/starting'
 import type { NextAct, NextNote, NextView, ReviewAct, StepView } from '../../../shared/stages'
 import type { TaskStatus } from '../../../shared/types'
@@ -168,7 +169,7 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
       </div>
       {line ? <StartingLine start={line} onRetry={onRetryStart} onDismiss={onDismissStart} />
         : view.working && <ProgressLine w={view.working} onStop={onStop} onRetry={onRetry} named={false} />}
-      {card && s && <WorkList card={card} s={s} toast={toast ?? null} lead={view.state === 'running'} compact={compact}
+      {card && s && <WorkList card={card} s={s} toast={toast ?? null} lead={view.state === 'running' && (view.leads ?? true)} compact={compact}
         starting={line && startingCancels({ ...line, late: gaveUp }) ? line.id : undefined} />}
       {flowLine && !view.working && (
         <button type="button" onClick={flowLine.onOpen} data-testid="flow-log-line" data-palette="What Flow did"
@@ -189,15 +190,17 @@ export const actKey = (a: Act): string => (a.kind === 'action' ? a.action : a.ki
 /**
  * What runs on the card and what waits its turn (design.md section 43, "One list of what needs you"), under the
  * panel's sentence: each running entry with its own line, how long it has left, where it runs when that is a terminal,
- * and Stop (Stopping… from the click); each saved request with what it waits for and Cancel; a request not picked up
- * yet with Cancel (shared/intent.ts workRows): one row per request.
+ * how many of its batch are done ("6 of 10 reviews done"), and Stop (Stopping… from the click); what has started and
+ * waits its turn, and each saved request, with what it waits for and Cancel, never a step or a clock; a request not
+ * picked up yet with Cancel (shared/intent.ts workRows): one row per request.
  */
-export function WorkList({ card, s, toast, lead, compact, starting }: { card: string; s: TaskStatus; toast: Toast | null; lead: boolean; compact?: boolean; starting?: string }) {
+export function WorkList({ card, s, toast, lead, compact, starting }: { card: string; s: TaskStatus; toast: Toast | null; lead: boolean | string; compact?: boolean; starting?: string }) {
   const { entries: shown, saved } = workRows(s, lead, starting)
   if (!shown.length && !saved.length) return null
   return (
     <ul className={cn('m-0 flex list-none flex-col gap-1 p-0 text-[12px]', compact && 'gap-0.5')} data-testid="work-list" data-intent-region="">
-      {shown.map((e) => <EntryRow key={e.id} card={card} e={e} toast={toast} also={!lead} />)}
+      {shown.map((e) => (waitOf(e) ? <WaitingRow key={e.id} card={card} e={e} toast={toast} named={e.id === lead} />
+        : <EntryRow key={e.id} card={card} e={e} toast={toast} also={!lead} />))}
       {saved.map((i) => <SavedRow key={i.id} card={card} i={i} />)}
     </ul>
   )
@@ -206,14 +209,16 @@ export function WorkList({ card, s, toast, lead, compact, starting }: { card: st
 function EntryRow({ card, e, toast, also }: { card: string; e: RegistryEntry; toast: Toast | null; also: boolean }) {
   const w = toWorking(e.working)
   const when = w ? whenWords(w) : ''
+  const line = workLine(e)
   const where = e.where?.kind === 'terminal' ? (e.where.name ? `in ${e.where.name}` : 'in a terminal') : ''
-  const words = [`${also ? 'Also running: ' : ''}${also ? entryLine(e).replace(/^./, (c) => c.toLowerCase()) : entryLine(e)}`, where, when].filter(Boolean).join(' · ')
+  const words = [also ? `Also running: ${lower(line)}` : line, where, w && batchWords(w), when].filter(Boolean).join(' · ')
   return (
     <li className="flex min-w-0 items-center gap-1.5 text-muted" data-testid="work-entry" data-pending={e.pending ? '' : undefined}>
       {e.pending || e.stopping ? <LoaderCircle className="size-3 flex-none animate-spin text-faint" aria-hidden />
         : <span aria-hidden className="size-1.5 flex-none animate-pulse rounded-full bg-running" />}
-      <span className="min-w-0 truncate">{e.stopping ? `Stopping: ${entryLine(e).replace(/^./, (c) => c.toLowerCase())}` : words}</span>
-      {!e.pending && !e.reserve && !e.stopping && (
+      <span className="min-w-0 truncate">{e.stopping ? `Stopping: ${lower(line)}` : words}</span>
+      {/* A reply in a chat is stopped in that chat, which shows it. */}
+      {!e.pending && !e.reserve && !e.stopping && !isReply(e) && (
         <button type="button" data-testid="work-stop" data-intent="stop"
           className="flex-none cursor-pointer rounded-sm text-muted outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2"
           onClick={() => stopWork(card, e.id, toast)}>
@@ -225,6 +230,28 @@ function EntryRow({ card, e, toast, also }: { card: string; e: RegistryEntry; to
         <button type="button" data-testid="work-cancel-start" data-intent="intent.cancel"
           className="flex-none cursor-pointer rounded-sm text-muted outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2"
           onClick={() => cancelRequest(card, e.intent!)}>
+          · Cancel
+        </button>
+      )}
+    </li>
+  )
+}
+
+const lower = (s: string) => s.replace(/^./, (c) => c.toLowerCase())
+
+/** Work that has started and waits its turn: one quiet line, "Opening the pull request · Waiting for edits to finish
+ * (about 4 min)", with Cancel. `named`: the panel's sentence already says which it is. */
+function WaitingRow({ card, e, toast, named }: { card: string; e: RegistryEntry; toast: Toast | null; named: boolean }) {
+  const words = [named ? '' : workLine(e), waitingLine(waitOf(e))].filter(Boolean).join(' · ')
+  return (
+    <li className="flex min-w-0 items-center gap-1.5 text-muted" data-testid="work-waiting">
+      {e.stopping ? <LoaderCircle className="size-3 flex-none animate-spin text-faint" aria-hidden />
+        : <span aria-hidden className="size-1.5 flex-none rounded-full border border-border-strong" />}
+      <span className="min-w-0 truncate">{e.stopping ? `Cancelling: ${lower(workLine(e))}` : words}</span>
+      {!e.stopping && (
+        <button type="button" data-testid="work-cancel-waiting" data-intent="stop"
+          className="flex-none cursor-pointer rounded-sm text-muted outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2"
+          onClick={() => stopWork(card, e.id, toast)}>
           · Cancel
         </button>
       )}

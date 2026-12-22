@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import REASONS from '../../../lib/flowreasons.json'
 import { engineWords } from '../../src/shared/display'
-import { entryLine, etaWords, KNOWN_REASONS, reasonLine, runningWhat, UNKNOWN_REASON, waitLine } from '../../src/shared/reasons'
+import { entryLine, etaWords, KNOWN_REASONS, reasonLine, runningWhat, UNKNOWN_REASON, waitingLine, waitLine } from '../../src/shared/reasons'
 
 const CODES = Object.keys(REASONS)
 const RUNNING = CODES.filter((c) => c.startsWith('running.'))
@@ -61,6 +61,19 @@ describe('words are the app’s', () => {
     expect(reasonLine({ code: 'failed.something_new' })).toBe(UNKNOWN_REASON)
     expect(reasonLine(null)).toBe(UNKNOWN_REASON)
     warn.mockRestore()
+  })
+
+  it('says what work that has started waits its turn for, in one phrase that reads for every running code', () => {
+    // The code held by an edit: what the person knows it as.
+    for (const code of ['running.chat', 'running.discuss', 'running.run.fixes'])
+      expect(waitingLine({ res: 'code', what: { code }, eta_s: 240 })).toBe('Waiting for edits to finish (about 4 min)')
+    expect(waitingLine({ res: 'conversation:discuss', what: { code: 'running.discuss' } })).toBe('Waiting for Flow’s reply to finish')
+    expect(waitingLine({ res: 'app', what: { code: 'running.review.test' }, eta_s: 20 })).toBe('Waiting for the review’s test pass to finish (under a minute)')
+    expect(waitingLine({ res: 'post', what: { code: 'running.pr' } })).toBe('Waiting for the pull request to open')
+    for (const code of KNOWN_REASONS.filter((c) => c.startsWith('running.')))
+      // Never "Waiting for opening …": a name, then what it has to do.
+      expect(waitingLine({ res: 'app', what: { code } }), code).toMatch(/^Waiting for (?!\w+ing )[^·.]+ to (be )?\w+/)
+    expect(waitingLine(null)).toBe('Waiting for Flow’s work on this card to finish')
   })
 
   it('says what a saved request waits for, and roughly how long', () => {

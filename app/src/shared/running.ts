@@ -1,6 +1,7 @@
 // What is running on a task, as the card means it.
+import type { RegistryEntry, Waits } from './intent'
 import type { TaskStatus, TaskSummary } from './types'
-import { active, toWorking } from './progress'
+import { active, toWorking, type Working } from './progress'
 
 /**
  * The commands holding the task's locks that are runs, not conversations. A chat turn holds a lock too (`plan`,
@@ -68,6 +69,76 @@ export const isReply = (e: Entry): boolean => (e.what?.code ?? '') in REPLY
  * that chat in the card's chat list. A click's own entry and a place kept in line are not a reply running yet. */
 export const replying = (s: Pick<TaskStatus, 'entries'> | undefined, conversation: 'plan' | 'discuss'): boolean =>
   (s?.entries ?? []).some((e) => !e.pending && !e.reserve && REPLY[e.what?.code ?? ''] === conversation)
+
+// ------------------------------------------------------------------------------------------------ waiting its turn
+//
+// Work that waits its turn shows what it waits for, with Cancel, and never a step, a count or a clock: those start once
+// it has what it waits for (design.md section 43, "A wait is not a step"). These are the one reading of it.
+
+type Card = Pick<TaskStatus, 'running' | 'entries' | 'pr_now' | 'working' | 'drafting'>
+type Run = { command: string; pid?: number }
+
+const waitIn = (progress: unknown): Waits | null => {
+  const w = progress && typeof progress === 'object' ? (progress as { state?: unknown; waits?: Waits | null }) : null
+  return w?.state === 'waiting' ? (w.waits ?? {}) : null
+}
+
+/** What an entry on the card waits its turn for, or null while it is at work: what it stands in line for on the
+ * card's registry, or what its own progress says. */
+export const waitOf = (e: Pick<RegistryEntry, 'waits' | 'working'>): Waits | null => e.waits ?? waitIn(e.working)
+
+/** The entries of one running command (its process's), not the places kept for requests still starting. */
+const entriesOf = (s: Pick<Card, 'entries'>, run: Run): RegistryEntry[] =>
+  run.pid == null ? [] : (s.entries ?? []).filter((e) => !e.pending && !e.reserve && e.pid === run.pid)
+
+/**
+ * Whether a running command only waits its turn, and on which entry: its progress says so, or (an engine from before
+ * that) everything it has on the card's registry stands in line. An engine that lists no entries says it of the pull
+ * request alone (`pr_now.waiting`).
+ */
+export function waitingRun(s: Pick<Card, 'entries' | 'pr_now'>, run: Run): { entry: string | null } | null {
+  const own = entriesOf(s, run)
+  if (own.length) {
+    const said = own.find((e) => waitIn(e.working)) ?? (own.every((e) => e.waits) ? own[0] : null)
+    return said ? { entry: said.id } : null
+  }
+  return run.command === 'pr' && !s.entries?.length && s.pr_now?.waiting ? { entry: null } : null
+}
+
+/** The card's running commands (runs), the ones at work before the ones that wait their turn: the first is the one
+ * the card names. */
+export function runsInTurn(s: Pick<Card, 'running' | 'entries' | 'pr_now'>): ReturnType<typeof runs> {
+  const all = runs(s)
+  return [...all.filter((r) => !waitingRun(s, r)), ...all.filter((r) => waitingRun(s, r))]
+}
+
+/** The entry that is this running command's own, or undefined when the card's registry does not list it. */
+export const entryOfRun = (s: Pick<Card, 'entries'>, run: Run): string | undefined => entriesOf(s, run)[0]?.id
+
+/** How far one running command is: its own progress where its entry has it, else the card's, unless that is known to
+ * be another command's (two run side by side and one keeps the card's line). */
+export function progressOf(s: Pick<Card, 'running' | 'entries' | 'working'>, run: Run): Working | null {
+  const w = toWorking(s.working)
+  const others = new Set([...runs(s), ...(s.entries ?? [])].map((x) => x.pid).filter((pid) => pid != null && pid !== run.pid))
+  if (w && !(w.pid != null && others.has(w.pid))) return w
+  return entriesOf(s, run).map((e) => toWorking(e.working)).find(Boolean) ?? null
+}
+
+/** The card's status with the progress of every command that waits its turn read as waiting: an engine from before
+ * progress said so wrote its first step, with a clock, as the command was started. */
+export function withWaits(s: TaskStatus): TaskStatus {
+  const held = new Map((s.entries ?? []).flatMap((e) => {
+    const run = { command: e.command ?? '', pid: e.pid }
+    return e.pid != null && !e.pending && !e.reserve && waitingRun(s, run) ? [[e.pid, e.waits ?? null] as const] : []
+  }))
+  if (!held.size) return s
+  const read = (v: unknown): unknown => {
+    const w = toWorking(v)
+    return w && w.pid != null && held.has(w.pid) && (w.state === 'running' || w.state === 'stalled')
+      ? { ...(v as object), state: 'waiting', waits: held.get(w.pid) } : v
+  }
+  return { ...s, working: read(s.working), drafting: read(s.drafting), entries: (s.entries ?? []).map((e) => ({ ...e, working: read(e.working) })) }
+}
 
 /**
  * Has an action flow accepted shown up yet: a run holds the task's lock, or the card moved on from `where` (what it

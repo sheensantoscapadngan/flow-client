@@ -230,9 +230,21 @@ def test_waits_proof_test():
         said = open(log).read()
         check(said.count("review's test pass") == 1 and "Ctrl+C" in said,
               "it says once what it waits for and how to cancel (%r)" % said.strip()[-200:])
+
+        def progress():
+            path = os.path.join(folder, "events.jsonl")
+            rows = [json.loads(line) for line in open(path)] if os.path.exists(path) else []
+            return [x for x in rows if x["type"] == "progress" and x["command"] == "test"]
+        held = progress()
+        check(held and all(x["state"] == "waiting" and not x["step"] and not x["started"] for x in held),
+              "while it waits its progress says so, with no step and no clock (%r)"
+              % [(x["state"], x["step"], x["started"]) for x in held])
         open(until, "w").write("go")
         test.wait(timeout=300)
         check(test.returncode == 0, "once the review's test pass ends, the test runs and ends well")
+        ran = [x for x in progress()[len(held):] if x["step"]]
+        check(ran and ran[0]["step"] == 1 and ran[0]["state"] == "running" and ran[0]["started"],
+              "and only then its first step and its clock start (%r)" % [(x["state"], x["step"]) for x in ran])
     finally:
         if test is not None:
             stop(test)

@@ -13,7 +13,7 @@ import type {
 import { toCardRepos } from './multi'
 import { isDone, toDone } from './done'
 import { prRef, reviewProgress, reviewView } from './review'
-import { runs } from './running'
+import { runs, runsInTurn } from './running'
 import { asRework, toWorking } from './progress'
 import { cardRecord, recordNeeds } from './record'
 import { boardStops, settingUp } from './unblock'
@@ -309,7 +309,8 @@ export function primaryAction(s: TaskStatus): Primary {
 
 /** Stop, beside the primary while flow builds (an outline button that asks first). */
 export function secondaryAction(s: TaskStatus): { label: string; action: 'stop'; title: string; body: string } | null {
-  const what = runs(s)[0]?.command
+  // The one at work: one that waits its turn has its own Cancel (shared/running.ts).
+  const what = runsInTurn(s)[0]?.command
   if (!what || s.phase === 'discussing' || what === 'finish' || what === 'pr') return null
   if (what === 'merge-check') return { label: 'Stop', action: 'stop', title: 'Stop the merge check?', body: 'Check the merge runs it again.' }
   if (what === 'test') return { label: 'Stop', action: 'stop', title: 'Stop testing?', body: 'Try again runs the tests again.' }

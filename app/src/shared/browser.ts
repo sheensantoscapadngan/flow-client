@@ -5,6 +5,7 @@ import { toAppTabs, type AppTab } from './multi'
 import type { LiveStatus, TaskStatus } from './types'
 import { testingWords, toWorking, type Working } from './progress'
 import type { RegistryEntry } from './intent'
+import { waitOf } from './running'
 import { toStackPages, type StackPage } from './pane-tabs'
 
 export type AppStateName = 'none' | 'no_setup' | 'starting' | 'running' | 'failed' | 'stopped' | 'busy'
@@ -366,7 +367,7 @@ export function testingLine(s: Pick<Testing, 'working' | 'entries'> | null | und
 
 /** The running entry that tests (a test pass, or the test step of a build or a review), which the pane's Stop ends. */
 export function testEntry(s: Pick<Testing, 'entries'> | null | undefined): RegistryEntry | null {
-  return (s?.entries ?? []).find((e) => !e.pending && !e.reserve && /^running\.(.+\.)?(test|ui)$/.test(e.what?.code ?? '')) ?? null
+  return (s?.entries ?? []).find((e) => !e.pending && !e.reserve && !waitOf(e) && /^running\.(.+\.)?(test|ui)$/.test(e.what?.code ?? '')) ?? null
 }
 
 /** Flow's browser is up with no page open in it (nothing has used it yet, or whatever did is gone). */

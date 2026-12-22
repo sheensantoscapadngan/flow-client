@@ -6,8 +6,9 @@
 // lib/flowintent_kinds.json), their words, the overlay each lays on the card's status, the answer's shape, and when
 // the engine's status shows a click's request (`shownRequests`, `caughtUp`).
 import KIND_FILE from '../../../lib/flowintent_kinds.json'
-import { waitLine, type Reason } from './reasons'
-import { isReply } from './running'
+import { active, commandWords, toWorking, type Working } from './progress'
+import { entryLine, waitLine, type Reason } from './reasons'
+import { isReply, waitOf } from './running'
 import type { TaskStatus } from './types'
 
 /** Every kind of request, as the engine knows them. */
@@ -37,6 +38,8 @@ export interface RegistryEntry {
   id: string
   /** What it is, as a running reason code (`running.review.writeup`). */
   what?: { code?: string } | null
+  /** Its process, the one the card's `running` and its progress name. */
+  pid?: number
   holds?: Record<string, string>
   wants?: Record<string, string>
   waits?: Waits | null
@@ -232,17 +235,47 @@ export const savedOf = (s: Pick<TaskStatus, 'intents'> | undefined, kind: Intent
   savedIntents(s).find((i) => i.kind === kind) ?? null
 
 /**
- * The rows under the Next panel (components/Next.tsx WorkList): what runs and what waits its turn, one row per request.
- * While the panel's sentence says what runs (`lead`), the entry it names is not listed again: the panel's Stop is its
- * own. Nor is the request whose starting line shows its Cancel (`starting`). A request not picked up yet (the click's
+ * The rows under the Next panel (components/Next.tsx WorkList): what runs and what waits its turn, one row per request,
+ * the work under way before what waits. While the panel's sentence says what runs (`lead`: that entry's id, or true
+ * for the first at work), the entry it names is not listed again: the panel's Stop is its own. One that only waits its
+ * turn keeps its row, which says what for, with Cancel. So does Flow's reply in a chat while other work waits behind
+ * it: what holds the card up is always in sight, in the chat's words and stopped there. Nor is the request whose
+ * starting line shows its Cancel (`starting`) listed. A request not picked up yet (the click's
  * own entry, or the place the owner keeps while it starts) is listed otherwise, its row with Cancel, as a saved
  * request's row has: one waiting to start always shows a way to take it back.
  */
-export function workRows(s: Pick<TaskStatus, 'entries' | 'intents'>, lead: boolean, starting?: string): { entries: RegistryEntry[]; saved: CardIntent[] } {
-  const all = runningEntries(s)
-  const waiting = (e: RegistryEntry) => Boolean(e.pending || e.reserve)
-  const entries = (lead && all[0] && !waiting(all[0]) ? all.slice(1) : all).filter((e) => !(starting && e.intent === starting && waiting(e)))
-  return { entries, saved: savedIntents(s) }
+export function workRows(s: Pick<TaskStatus, 'entries' | 'intents'>, lead: boolean | string, starting?: string): { entries: RegistryEntry[]; saved: CardIntent[] } {
+  const all = [...runningEntries(s), ...repliesInTheWay(s)]
+  const starts = (e: RegistryEntry) => Boolean(e.pending || e.reserve)
+  const named = typeof lead === 'string' ? all.find((e) => e.id === lead) : lead ? all.find((e) => !waitOf(e)) : undefined
+  const entries = all.filter((e) => !(e === named && !starts(e) && !waitOf(e)) && !(starting && e.intent === starting && starts(e)))
+  return { entries: [...entries.filter((e) => !waitOf(e)), ...entries.filter((e) => waitOf(e))], saved: savedIntents(s) }
+}
+
+/** Flow's replies in the card's chats that the card's own work waits behind: work of the card's while it does. */
+function repliesInTheWay(s: Pick<TaskStatus, 'entries'>): RegistryEntry[] {
+  const all = s.entries ?? []
+  const behind = new Set(all.filter((e) => !e.reserve && !isReply(e)).map((e) => waitOf(e)?.behind).filter(Boolean))
+  return all.filter((e) => isReply(e) && !e.pending && !e.reserve && !waitOf(e) && behind.has(e.id))
+}
+
+/** One entry in the card's words: a reply in a chat that holds the code to change it is making edits, everything else
+ * is what its code says (shared/reasons.ts). */
+export const workLine = (e: Pick<RegistryEntry, 'what' | 'holds'>): string =>
+  (isReply(e) && e.holds?.code === 'write' ? 'Making edits in the chat' : entryLine(e))
+
+/**
+ * What goes on on the card while its own command only waits its turn, for the panel to name in its place: a piece of
+ * work beside it (the check of the edits), the fixes being made (Fix it's own progress), or the reply it waits behind.
+ * `entry`: its row, named by the sentence instead. Null when nothing else is at work.
+ */
+export function goesOnBeside(s: Pick<TaskStatus, 'entries' | 'working' | 'drafting'>): { says: string; working: Working | null; entry: string | null } | null {
+  const at = runningEntries(s).find((e) => !e.pending && !e.reserve && !waitOf(e))
+  if (at) return { says: workLine(at), working: toWorking(at.working), entry: at.id }
+  const reply = repliesInTheWay(s)[0]
+  const fix = [s.working, s.drafting].map(toWorking).find((w) => w?.command === 'fix' && active(w)) ?? null
+  if (!fix && !reply) return null
+  return { says: fix ? commandWords('fix') : workLine(reply), working: fix, entry: reply?.id ?? null }
 }
 
 /** A request on its way for the card's work, as the command it starts ("approve", "review", "post"). */

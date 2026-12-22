@@ -148,10 +148,13 @@ const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFi
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
 const STATES = ['running', 'stalled', 'stopped', 'done', 'failed'] as const
 
-/** A progress event, or status's `working`, in the app's shape; null for anything else. */
+/** A progress event, or status's `working`, in the app's shape; null for anything else. Work that waits its turn
+ * (`state: "waiting"`) has none to show: no step, no count and no clock before it has what it waits for. What it waits
+ * for is said where it is listed (shared/running.ts waitOf). */
 export function toWorking(v: unknown): Working | null {
   if (!v || typeof v !== 'object') return null
   const x = v as Raw
+  if (x.state === 'waiting') return null
   const step = num(x.step)
   const of = num(x.of)
   if (!str(x.command) || !step || !of) return null
@@ -526,6 +529,14 @@ export function testingWords(w: Working | null): string | null {
   const at = d.items.findIndex((i) => i.state === 'trying')
   if (at < 0 || !d.items[at].name) return null
   return `Testing${d.listed ? ` ${at + 1} of ${d.items.length}` : ''}: ${d.items[at].name}`
+}
+
+/** How many of the step's batch have finished, for one short line about it beside other work: "6 of 10 reviews done",
+ * "4 of 12 scenarios"; null when the engine does not say. */
+export function batchWords(w: Working): string | null {
+  const ran = w.detail?.unit === 'reviews' ? w.detail.items.filter((i) => i.state !== 'skipped') : []
+  if (ran.length) return `${ran.filter((i) => i.state === 'done' || i.state === 'failed').length} of ${plural(ran.length, 'review')} done`
+  return w.count ? countWords(w.count) : null
 }
 
 /**
