@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canReopen, deleteWords, endOffer, endWords, isDone, prsClosed, progressOf, stepWords, toDeleteCheck, toDone, toMerge } from '../../src/shared/done'
+import { canReopen, deleteWords, endOffer, endWords, hasFolder, isDone, prsClosed, progressOf, stepWords, toDeleteCheck, toDone, toMerge } from '../../src/shared/done'
 import { summarize } from '../../src/shared/logic'
 import { BUILD_STAGES, columnOf } from '../../src/shared/stages'
 import type { PrRef, TaskStatus } from '../../src/shared/types'
@@ -38,6 +38,13 @@ describe("a card's end", () => {
     expect(isDone({ pr: pr(1, 'open'), done: null })).toBe(false)
     expect(isDone({ pr: pr(1, 'open'), done: toDone({ state: 'running' }) })).toBe(true)
     expect(isDone({ pr: pr(1, 'closed'), done: null })).toBe(true)
+  })
+
+  it('has its folder, and its terminals, until a cleanup starts, and after one that kept the worktree', () => {
+    expect(hasFolder({ done: null })).toBe(true)
+    expect(hasFolder({ done: toDone({ state: 'running' }) })).toBe(false)
+    expect(hasFolder({ done: toDone({ state: 'done', worktree_removed: true }) })).toBe(false)
+    expect(hasFolder({ done: toDone({ state: 'done', kept: 'Kept the worktree: 2 commits not pushed', can_force: true }) })).toBe(true)
   })
 
   it('offers Merge or Mark done while a PR is open, Mark done once it is merged, and Reopen only before a merge', () => {

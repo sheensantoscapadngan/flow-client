@@ -160,6 +160,9 @@ test('Merge shows when GitHub says it can, confirms once with the method, cleans
   await row.click()
   await expect(strip()).toHaveAttribute('data-offer', 'done')
   await expect(strip()).toContainText('Removed the worktree, its branch and its stack and data · 1.2 GB freed')
+  // Its folder is gone: no terminal of its own, and the top bar's opens in the home folder as on any other page.
+  await expect(page.getByTestId('card-terminal-button')).toHaveCount(0)
+  await expect(page.getByTestId('terminal-button')).toHaveAttribute('title', /^Terminal in your home folder \(/)
   // Merged: a follow-up is a new change, so no Reopen.
   await expect(strip().getByTestId('done-reopen')).toHaveCount(0)
   await expectDone(/^Merged just now/)
@@ -222,6 +225,9 @@ test('Mark done keeps a worktree with work not pushed until Delete anyway; a don
   const row = await doneRow('Export members as CSV')
   await expect(row).toBeVisible()
   await row.click()
+  // The kept worktree is still there to work in, with the card's own terminals.
+  await expect(page.getByTestId('card-terminal-button')).toBeVisible()
+  await expect(page.getByTestId('terminal-button')).toHaveCount(0)
   await strip().getByTestId('done-force').click()
   await expect(dialog()).toHaveAttribute('data-mode', 'force')
   await expect(dialog()).toContainText('Deleting removes that work for good.')

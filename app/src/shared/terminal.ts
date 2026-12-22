@@ -3,7 +3,9 @@
 // lib/flowpty.py each; the window only shows them (components/Terminal.tsx).
 
 import { linkTarget } from './browser'
+import { repoLabel, type RepoChat } from './chats'
 import { toCardRepos } from './multi'
+import type { Repo } from './repos'
 
 /** Where a terminal opens. The window names a card (the main process finds its folder and machine), the home folder,
  * or one of the repositories the app knows; never a folder or a command line of its own. */
@@ -22,6 +24,10 @@ export interface TermInfo {
   folder: string
   /** The machine it runs on, for a card on another machine; null on this computer. */
   machine: string | null
+  /** The repository it was opened for, as the window named it (its checkout); null for a card's and the home folder's. */
+  repo: string | null
+  /** That repository's name when it is not on this computer, so the terminal opened in the home folder instead. */
+  missing: string | null
   state: TermState
   /** How the shell ended (state ended). */
   code: number | null
@@ -60,6 +66,76 @@ export function toWhere(v: unknown): TermWhere | null {
 /** The pane a terminal opened at `where` belongs to. */
 export function paneOfWhere(where: TermWhere): string {
   return where.kind === 'card' ? where.card : HOME_PANE
+}
+
+/** The page a terminal is asked for from, and what "a terminal here" means on it. */
+export interface TermHere {
+  /** Tells one card or chat from another, and every other page (Build, Review, Chat's list, Machines, Settings) apart
+   * from both: a panel hidden and shown again on the same one comes back exactly as it was. */
+  page: string
+  /** Where a new terminal opens. */
+  start: TermWhere
+  /** The open chat's repositories that are on this computer, in the chat's order; none on any other page. */
+  repos: { path: string; name: string }[]
+  /** The names of the open chat's repositories that are not on this computer (Flow gets one with the chat's first
+   * message). */
+  away: string[]
+}
+
+/** A card: its own folder, on its own machine. */
+export function onCard(card: string): TermHere {
+  return { page: `card:${card}`, start: { kind: 'card', card }, repos: [], away: [] }
+}
+
+/** Everywhere else. In an open chat a terminal opens in the chat's first repository that is on this computer; in a
+ * chat with none of them here, and on every page about nothing in particular, in the home folder. */
+export function outsideCards(chat?: Pick<RepoChat, 'id' | 'repos'> | null): TermHere {
+  const repos = (chat?.repos ?? []).flatMap((r) => (r.repo ? [{ path: r.repo, name: repoLabel(r) }] : []))
+  return {
+    page: chat ? `chat:${chat.id}` : '',
+    start: repos.length ? { kind: 'repo', repo: repos[0].path } : { kind: 'home' },
+    repos,
+    away: (chat?.repos ?? []).filter((r) => !r.repo).map(repoLabel)
+  }
+}
+
+/**
+ * What showing a panel shows: one of its terminals, or a new one. With none it opens one here. With some, it comes
+ * back as the person left it (`was`: the one that was up, and the page it was hidden on). The one exception is a chat
+ * about a repository, asked from elsewhere: the terminal is then in that repository, the latest one already there or
+ * a new one beside the others, since a shell somewhere else is not what the button offered.
+ */
+export function termToShow(list: Pick<TermInfo, 'id' | 'repo'>[], here: TermHere, was: { up: string | null; page: string | null }): { show: string } | { open: TermWhere } {
+  if (!list.length) return { open: here.start }
+  const up = list.find((t) => t.id === was.up) ?? list[list.length - 1]
+  const inChat = (t: Pick<TermInfo, 'repo'>) => here.repos.some((r) => r.path === t.repo)
+  if (!here.repos.length || was.page === here.page || inChat(up)) return { show: up.id }
+  const there = [...list].reverse().find(inChat)
+  return there ? { show: there.id } : { open: here.start }
+}
+
+/** What the terminal button and ⌘K say on a card. */
+export function cardLabel(shown: boolean, kind: 'build' | 'review'): string {
+  const what = kind === 'review' ? 'review' : 'change'
+  return shown ? `Hide this ${what}’s terminals` : `Terminal in this ${what}’s folder`
+}
+
+/** What they say everywhere else: what a click does now (`next`, termToShow's answer). */
+export function outsideLabel(shown: boolean, next: ReturnType<typeof termToShow>, here: TermHere): string {
+  if (shown) return 'Hide the terminals'
+  return 'show' in next ? 'Show the terminals' : `Terminal in ${folderWords(here)}`
+}
+
+/** What a panel's "+" says it opens. */
+export function anotherLabel(here: TermHere): string {
+  return here.start.kind === 'card' ? 'New terminal' : `New terminal in ${folderWords(here)}`
+}
+
+const folderWords = (here: TermHere) => (here.repos.length ? `${here.repos[0].name}’s folder` : 'your home folder')
+
+/** The checkouts the chats are about: Flow knows them whether or not New card's list has them. */
+export function chatCheckouts(chats: Pick<RepoChat, 'repos'>[] | null | undefined): Pick<Repo, 'key' | 'name' | 'path'>[] {
+  return (chats ?? []).flatMap((c) => c.repos).filter((r) => r.repo).map((r) => ({ key: r.github ?? r.repo!, name: repoLabel(r), path: r.repo }))
 }
 
 /** A folder for showing: the home folder as ~. */

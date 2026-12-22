@@ -262,12 +262,14 @@ export function TabGlyph({ icon, favicon, repo, terminal, onBroken }: { icon: Ta
 }
 
 /** The pane's one strip: the app first, the stack's pages by name, then files and pages opened, and "+" at its end. */
-export function TabStrip({ tabs, active, onPick, onClose, onNew, onBrokenIcon }: {
+export function TabStrip({ tabs, active, onPick, onClose, onNew, newLabel = 'New tab', onBrokenIcon }: {
   tabs: StripTab[]
   active: number | null
   onPick: (id: number) => void
   onClose: (id: number) => void
   onNew: () => void
+  /** What "+" opens. */
+  newLabel?: string
   onBrokenIcon?: (id: number) => void
 }) {
   const strip = useRef<HTMLDivElement>(null)
@@ -316,7 +318,7 @@ export function TabStrip({ tabs, active, onPick, onClose, onNew, onBrokenIcon }:
           )
         })}
       </div>
-      <button type="button" onClick={onNew} aria-label="New tab" title="New tab"
+      <button type="button" onClick={onNew} aria-label={newLabel} title={newLabel}
         className="inline-flex size-6 flex-none items-center justify-center rounded-md text-muted outline-none transition-colors duration-150 ease-out hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3.5"
         data-testid="pane-new-tab">
         <Plus strokeWidth={1.75} />

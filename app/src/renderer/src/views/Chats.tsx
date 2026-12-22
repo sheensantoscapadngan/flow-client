@@ -6,7 +6,7 @@
 // building, for more talk.
 import { ChevronDown, ChevronRight, FolderGit2, GitBranch, Hammer, Plus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { REPO_CHAT_EMPTY, repoChipLabel, repoLabel, sameBrief, turnProposal, type ChatBrief, type ChatRepo, type RepoChat } from '../../../shared/chats'
+import { chatOpen, REPO_CHAT_EMPTY, repoChipLabel, repoLabel, sameBrief, turnProposal, type ChatBrief, type ChatRepo, type RepoChat } from '../../../shared/chats'
 import { ChatBranchSheet } from '../components/ChatBranch'
 import { couldnt } from '../../../shared/errors'
 import { flow, timeAgo } from '../api'
@@ -39,7 +39,7 @@ export function Chats({ chats, refresh, openId, onOpen, onNew, onOpenCard, onBui
 }) {
   const open = (chats ?? []).filter((c) => !c.closed)
   const closed = (chats ?? []).filter((c) => c.closed)
-  const current = (chats ?? []).find((c) => c.id === openId) ?? (openId ? null : open[0] ?? null)
+  const current = chatOpen(chats, openId)
   const [showClosed, setShowClosed] = useState(Boolean(current?.closed))
 
   const header = (

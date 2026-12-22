@@ -112,6 +112,8 @@ export interface Launch {
   folder: string
   machine: string | null
   argv?: string[]
+  /** The repository asked for that is not on this computer: this is the home folder instead. */
+  missing?: string
 }
 
 /** The shell a terminal on another machine runs there: the card's folder, then the person's own login shell. */
@@ -124,6 +126,8 @@ export function demoName(card: string): string {
   return card.replace(/[^\w.-]+/g, '-').replace(/^[.-]+/, '').slice(0, 80) || 'card'
 }
 
+type Checkout = Pick<Repo, 'key' | 'name' | 'path'>
+
 export interface ResolveContext {
   /** Demo data: every terminal opens in a throwaway folder (never a real repository). */
   demo: boolean
@@ -131,12 +135,18 @@ export interface ResolveContext {
   /** A card's status, from its own machine's flow home. */
   task: (key: string) => Promise<TaskStatus>
   /** The repositories the app knows, with their checkouts. */
-  repos: () => Promise<Repo[]>
+  repos: () => Promise<Checkout[]>
+  /** The checkouts the chats are about, asked first: Flow has them at hand, and a chat's may not be in `repos`. */
+  chatRepos?: () => Promise<Checkout[]>
   /** ssh and its arguments for a terminal on `host` running `command` there; throws (a MachineError) when it can't be reached. */
   sshCommand: (host: string, command: string) => Promise<string[]>
   /** The demo's folder for a pane (made when missing). */
   demoFolder?: (name: string) => string
+  /** Whether a folder is there. */
+  isFolder?: (path: string) => boolean
 }
+
+const isFolder = (path: string) => statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false
 
 /** The demo's throwaway folder for a pane's terminals, in the system's temporary folder. */
 export function demoFolder(name: string): string {
@@ -148,13 +158,18 @@ export function demoFolder(name: string): string {
 /** Where a terminal opens, resolved here from what the window named. */
 export async function resolveWhere(where: TermWhere, ctx: ResolveContext): Promise<Launch> {
   const demoDir = ctx.demoFolder ?? demoFolder
-  if (where.kind === 'home') {
+  const atHome = (): Launch => {
     const cwd = ctx.demo ? demoDir('home') : ctx.home
     return { cwd, folder: tildePath(cwd, ctx.home), machine: null }
   }
+  if (where.kind === 'home') return atHome()
   if (where.kind === 'repo') {
-    const repo = (await ctx.repos()).find((r) => r.path && (r.key === where.repo || r.path === where.repo))
-    if (!repo?.path) throw new Error('Flow doesn’t know that repository on this computer.')
+    const asked = (r: Checkout) => Boolean(r.path) && (r.key === where.repo || r.path === where.repo)
+    const repo = (await ctx.chatRepos?.().catch(() => []) ?? []).find(asked) ?? (await ctx.repos()).find(asked)
+    // Moved, deleted or never here: an ordinary thing, so the person still gets a shell, in the home folder, and the
+    // panel says which repository isn't here. A path the window names is never opened just because it named it.
+    if (!repo?.path || !(ctx.demo || (ctx.isFolder ?? isFolder)(repo.path)))
+      return { ...atHome(), missing: repo?.name ?? (where.repo.startsWith('/') ? where.repo.replace(/\/+$/, '').split('/').pop() || where.repo : where.repo) }
     const cwd = ctx.demo ? demoDir(repo.name) : repo.path
     return { cwd, folder: tildePath(cwd, ctx.home), machine: null }
   }
@@ -220,7 +235,8 @@ export class Terminals {
     const n = nextNumber(this.list(pane).map((i) => i.n))
     const id = `term-${++this.ids}-${Date.now().toString(36)}`
     const t: Term = {
-      info: { id, pane, n, folder: '', machine: where.kind === 'card' ? parseKey(where.card).machine : null, state: 'starting', code: null, error: null, details: null },
+      info: { id, pane, n, folder: '', machine: where.kind === 'card' ? parseKey(where.card).machine : null,
+        repo: where.kind === 'repo' ? where.repo : null, missing: null, state: 'starting', code: null, error: null, details: null },
       where, size: { cols: clamp(size?.cols, 2, 1000, 80), rows: clamp(size?.rows, 1, 1000, 24) },
       proc: null, back: new Scrollback(this.opts.scrollback), asks: [], stderr: '', run: 0
     }
@@ -242,7 +258,7 @@ export class Terminals {
     try {
       launch = await this.opts.resolve(t.where)
       if (!live()) return
-      this.set(t, { folder: launch.folder, machine: launch.machine })
+      this.set(t, { folder: launch.folder, machine: launch.machine, missing: launch.missing ?? null })
       proc = await this.opts.spawn(['--cwd', launch.cwd, '--cols', String(t.size.cols), '--rows', String(t.size.rows),
         ...(launch.argv?.length ? ['--', ...launch.argv] : [])])
     } catch (e) {

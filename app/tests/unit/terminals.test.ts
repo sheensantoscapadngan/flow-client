@@ -16,8 +16,10 @@ import {
 } from '../../src/main/terminals'
 import { MachineError, SshManager } from '../../src/main/ssh'
 import {
-  closeQuestion, endedLine, HOME_PANE, keepOpened, nextNumber, paneOfWhere, termTheme, termTitle, tildePath, toTermInfos, toWhere, type TermInfo
+  anotherLabel, cardLabel, chatCheckouts, closeQuestion, endedLine, HOME_PANE, keepOpened, nextNumber, onCard, outsideCards, outsideLabel, paneOfWhere,
+  termTheme, termTitle, termToShow, tildePath, toTermInfos, toWhere, type TermInfo, type TermWhere
 } from '../../src/shared/terminal'
+import { chatOpen, toRepoChats } from '../../src/shared/chats'
 import type { TaskStatus } from '../../src/shared/types'
 import type { Repo } from '../../src/shared/repos'
 
@@ -129,7 +131,8 @@ describe('where a terminal opens', () => {
     },
     repos: async () => repos,
     sshCommand: async (host, command) => (ssh.push([host, command]), ['ssh', '-tt', host, command]),
-    demoFolder: (name) => `/tmp/flow-demo-terminals/${demoName(name)}`
+    demoFolder: (name) => `/tmp/flow-demo-terminals/${demoName(name)}`,
+    isFolder: () => true
   }
 
   it("a card's terminal opens in its folder", async () => {
@@ -149,12 +152,30 @@ describe('where a terminal opens', () => {
     await expect(resolveWhere({ kind: 'card', card: 'build-box:acme-1' }, down)).rejects.toThrow("Can't reach build-box")
   })
 
-  it('the home folder, a known repository, and nothing it does not know', async () => {
+  it('the home folder, a known repository, and never a folder only the window named', async () => {
     expect(await resolveWhere({ kind: 'home' }, ctx)).toEqual({ cwd: '/home/tester', folder: '~', machine: null })
     expect((await resolveWhere({ kind: 'repo', repo: 'acme/shop' }, ctx)).cwd).toBe('/home/tester/src/shop')
     expect((await resolveWhere({ kind: 'repo', repo: '/home/tester/src/shop' }, ctx)).folder).toBe('~/src/shop')
-    await expect(resolveWhere({ kind: 'repo', repo: '/etc' }, ctx)).rejects.toThrow(/doesn’t know that repository/)
+    expect(await resolveWhere({ kind: 'repo', repo: '/etc' }, ctx)).toEqual({ cwd: '/home/tester', folder: '~', machine: null, missing: 'etc' })
     await expect(resolveWhere({ kind: 'card', card: 'acme-none' }, ctx)).rejects.toThrow(/no folder/)
+  })
+
+  it('a repository that is not on this computer, or not any more: the home folder, saying which one is missing', async () => {
+    expect(await resolveWhere({ kind: 'repo', repo: 'acme/api' }, ctx)).toEqual({ cwd: '/home/tester', folder: '~', machine: null, missing: 'acme/api' })
+    // Its folder was moved or deleted since.
+    expect(await resolveWhere({ kind: 'repo', repo: '/home/tester/src/shop' }, { ...ctx, isFolder: () => false }))
+      .toEqual({ cwd: '/home/tester', folder: '~', machine: null, missing: 'acme/shop' })
+  })
+
+  it('a chat’s repository opens whether or not the list of repositories has it, without waiting for that list', async () => {
+    const chats = toRepoChats([{ id: 'rc-1', repos: [{ name: 'docs', repo: '/home/tester/work/docs', github: 'acme/docs' }, { name: 'api', github: 'acme/api' }] }])
+    const listed: string[] = []
+    const at = { ...ctx, chatRepos: async () => chatCheckouts(chats), repos: async () => (listed.push('asked'), repos) }
+    expect((await resolveWhere({ kind: 'repo', repo: '/home/tester/work/docs' }, at)).cwd).toBe('/home/tester/work/docs')
+    expect(listed).toEqual([])
+    expect((await resolveWhere({ kind: 'repo', repo: 'acme/shop' }, at)).cwd).toBe('/home/tester/src/shop')
+    // A Flow that can't say its chats just now: the list still answers.
+    expect((await resolveWhere({ kind: 'repo', repo: 'acme/shop' }, { ...at, chatRepos: async () => { throw new Error('down') } })).cwd).toBe('/home/tester/src/shop')
   })
 
   it('with demo data, a throwaway folder, never a real repository', async () => {
@@ -162,6 +183,70 @@ describe('where a terminal opens', () => {
     expect((await resolveWhere({ kind: 'card', card: 'acme-1' }, demo)).cwd).toBe('/tmp/flow-demo-terminals/acme-1')
     expect((await resolveWhere({ kind: 'home' }, demo)).cwd).toBe('/tmp/flow-demo-terminals/home')
     expect((await resolveWhere({ kind: 'repo', repo: 'acme/shop' }, demo)).cwd).toBe('/tmp/flow-demo-terminals/acme-shop')
+  })
+})
+
+describe('which folder the terminal button opens, page by page', () => {
+  const [one, two, far, none] = toRepoChats([
+    { id: 'rc-1', title: 'One', repos: [{ name: 'shop', repo: '/src/shop', github: 'acme/shop' }] },
+    { id: 'rc-2', title: 'Two', repos: [{ name: 'api', github: 'acme/api' }, { name: 'docs', repo: '/src/docs', github: 'acme/docs' }, { name: 'shop', repo: '/src/shop', github: 'acme/shop' }] },
+    { id: 'rc-3', title: 'Far', repos: [{ name: 'api', github: 'acme/api' }] },
+    { id: 'rc-4', title: 'None', repos: [] }
+  ])
+  const t = (id: string, repo: string | null) => ({ id, repo })
+  const fresh = { up: null, page: null }
+
+  it('a card its own folder; a chat its first repository here; anything else the home folder', () => {
+    expect(onCard('acme-1').start).toEqual({ kind: 'card', card: 'acme-1' })
+    expect(outsideCards(null).start).toEqual({ kind: 'home' })
+    expect(outsideCards(one).start).toEqual({ kind: 'repo', repo: '/src/shop' })
+    // The first of several that is on this computer; the others that are here are offered, the one that isn't is named.
+    expect(outsideCards(two)).toMatchObject({ start: { kind: 'repo', repo: '/src/docs' }, away: ['acme/api'],
+      repos: [{ path: '/src/docs', name: 'acme/docs' }, { path: '/src/shop', name: 'acme/shop' }] })
+    expect(outsideCards(far)).toMatchObject({ start: { kind: 'home' }, repos: [], away: ['acme/api'] })
+    expect(outsideCards(none).start).toEqual({ kind: 'home' })
+  })
+
+  it('the chat open is the one picked, else the newest that isn’t closed, as the Chat page shows it', () => {
+    const list = toRepoChats([{ id: 'a', closed: true }, { id: 'b' }, { id: 'c' }])
+    expect(chatOpen(list, null)?.id).toBe('b')
+    expect(chatOpen(list, 'a')?.id).toBe('a')
+    expect(chatOpen(list, 'gone')).toBeNull()
+    expect(chatOpen(null, null)).toBeNull()
+  })
+
+  it('with no terminal it opens one there; with some it comes back as it was left', () => {
+    expect(termToShow([], outsideCards(null), fresh)).toEqual({ open: { kind: 'home' } })
+    expect(termToShow([], outsideCards(one), fresh)).toEqual({ open: { kind: 'repo', repo: '/src/shop' } })
+    const list = [t('1', null), t('2', '/src/shop'), t('3', null)]
+    expect(termToShow(list, outsideCards(null), { up: '2', page: '' })).toEqual({ show: '2' })
+    // The one that was up is closed: the latest.
+    expect(termToShow(list, outsideCards(null), { up: '9', page: '' })).toEqual({ show: '3' })
+    expect(termToShow([t('1', null)], onCard('acme-1'), fresh)).toEqual({ show: '1' })
+  })
+
+  it('asked for in a chat, after being left elsewhere, it is in one of the chat’s repositories', () => {
+    const home = [t('1', null)]
+    const left = { up: '1', page: '' }
+    expect(termToShow(home, outsideCards(one), left)).toEqual({ open: { kind: 'repo', repo: '/src/shop' } })
+    // One is there already: that one, not another.
+    expect(termToShow([...home, t('2', '/src/shop'), t('3', '/src/docs')], outsideCards(one), left)).toEqual({ show: '2' })
+    expect(termToShow([...home, t('2', '/src/shop')], outsideCards(two), { up: '2', page: 'chat:rc-1' })).toEqual({ show: '2' })
+    // Hidden in this very chat with the home folder's up: as it was left.
+    expect(termToShow([...home, t('2', '/src/shop')], outsideCards(one), { up: '1', page: 'chat:rc-1' })).toEqual({ show: '1' })
+    // A chat with none of its repositories here has no better place.
+    expect(termToShow(home, outsideCards(far), left)).toEqual({ show: '1' })
+  })
+
+  it('says what a click does', () => {
+    const says = (list: { id: string; repo: string | null }[], here: ReturnType<typeof outsideCards>, shown = false) => outsideLabel(shown, termToShow(list, here, fresh), here)
+    expect(says([], outsideCards(null))).toBe('Terminal in your home folder')
+    expect(says([], outsideCards(one))).toBe('Terminal in acme/shop’s folder')
+    expect(says([t('1', null)], outsideCards(null))).toBe('Show the terminals')
+    expect(says([t('1', null)], outsideCards(one))).toBe('Terminal in acme/shop’s folder')
+    expect(says([t('1', null)], outsideCards(one), true)).toBe('Hide the terminals')
+    expect([cardLabel(false, 'build'), cardLabel(true, 'review')]).toEqual(['Terminal in this change’s folder', 'Hide this review’s terminals'])
+    expect([anotherLabel(onCard('acme-1')), anotherLabel(outsideCards(two))]).toEqual(['New terminal', 'New terminal in acme/docs’s folder'])
   })
 })
 
@@ -193,7 +278,7 @@ class FakeHelper extends EventEmitter {
 
 const tick = () => new Promise((r) => setTimeout(r, 10))
 
-function manager(resolve: (w: unknown) => Promise<Launch> = async () => ({ cwd: '/w', folder: '~/w', machine: null })) {
+function manager(resolve: (w: TermWhere) => Promise<Launch> = async () => ({ cwd: '/w', folder: '~/w', machine: null })) {
   const helpers: FakeHelper[] = []
   const args: string[][] = []
   const events: { channel: string; payload: any }[] = []
@@ -267,6 +352,15 @@ describe('the terminals in the main process', () => {
     // It did not exit after Close: killed.
     await new Promise((r) => setTimeout(r, 80))
     expect(helpers[0].killed).toEqual(['SIGKILL'])
+  })
+
+  it('a terminal keeps the repository it was opened for, and says when that one isn’t here', async () => {
+    const { terms } = manager(async (w: TermWhere) => ({ cwd: '/w', folder: '~', machine: null, ...(w.kind === 'repo' && w.repo === 'acme/api' ? { missing: 'acme/api' } : {}) }))
+    terms.open({ kind: 'repo', repo: '/src/shop' })
+    terms.open({ kind: 'repo', repo: 'acme/api' })
+    terms.open({ kind: 'home' })
+    await tick()
+    expect(terms.list(HOME_PANE).map((i) => [i.repo, i.missing])).toEqual([['/src/shop', null], ['acme/api', 'acme/api'], [null, null]])
   })
 
   it('says how the shell ended, and starts again in the same place', async () => {

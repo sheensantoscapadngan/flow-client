@@ -56,7 +56,7 @@ import { CHANGE_LABEL, CHANGE_TITLE, canChangeWhatItDoes, isBuilt, onlyChangesPe
 import { openNewCard } from './newcard-open'
 import { asksFirst, REPLAN_PLACEHOLDER, type PlanAsk } from '../../../shared/replan'
 import { TryItButton } from '../components/TryIt'
-import { TerminalButton } from '../components/Terminal'
+import { CardTerminalButton } from '../components/Terminal'
 import { tryHeld } from '../../../shared/tryit'
 import { timeOf } from '../../../shared/timeline'
 import { DecidedBeforeHint, FromRecord, recordQuery, recordRepos } from '../components/record/Earlier'
@@ -78,7 +78,7 @@ import { MoreMenu } from '../ui/menu'
 import { TabView } from '../ui/tab-view'
 import { CardSkeleton, HeadLink, RepoBranch, TabRow } from '../ui/card-parts'
 import { Page, PageHeader } from '../ui/page'
-import { CardEnd, cardEnded, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
+import { CardEnd, cardEnded, cardHasFolder, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
 import { useDeleteCard } from '../components/DeleteCard'
 import { EditableHeading } from '../ui/editable-title'
 import type { Toast } from '../intent'
@@ -731,8 +731,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         {/* The one button for the pane, there until the card ends: before the change is built it says so, and so does
             the pane it opens (shared/tryit.ts tryHeld). */}
         <TryItButton task={name} app={app} status={s} pane={pane} live={!ended} held={held} />
-        {/* A shell in the card's folder, in a panel below the page and the browser pane (Terminal.tsx). */}
-        {!ended && <TerminalButton card={name} kind="build" />}
+        {/* A shell in the card's folder while it has one, in a panel below the page and the browser pane (Terminal.tsx);
+            with none, the top bar's own button takes its place (App.tsx, by the same rule). */}
+        {cardHasFolder(s) && <CardTerminalButton card={name} kind="build" />}
         {/* ⋯ holds only what is rare or can't be undone (design.md section 24); the everyday actions are on the card
             itself: Rename is the title's pencil, the plan and the changes are in the head row, Change what's built is
             beside the tabs and Open the PR now is in the Next panel. */}

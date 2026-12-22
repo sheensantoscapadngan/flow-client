@@ -1,16 +1,18 @@
 // Terminals inside the app (design.md, "Terminals"): a real shell per tab, drawn by xterm.js. The shells live in the
 // main process (main/terminals.ts, one lib/flowpty.py each), so this only shows them: a view attaches to its terminal
 // for the output kept so far, then follows it. Closing a card, switching tabs or reloading the window never ends one.
-// Every terminal is in a panel (TerminalPanel): a card's in its own, at the foot of the card below the page and the
-// browser pane, shown by the terminal button beside Try it (TerminalButton) or Ctrl+` on the card; the others in the
-// panel at the foot of the window (Ctrl+` anywhere else), opened in the home folder or a repository Flow knows.
+// Every terminal is in a panel (TerminalPanel) at the foot of the page: a card's in its own, below the card and its
+// browser pane, shown by the terminal button beside Try it (CardTerminalButton) or Ctrl+` on the card; the others in one
+// panel on every other page, shown by the same button at the end of the top bar (TopTerminalButton) or Ctrl+` there,
+// opened in the open chat's repository, the home folder or a repository Flow knows (shared/terminal.ts TermHere).
 import '@xterm/xterm/css/xterm.css'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal as XTerm, type ITheme } from '@xterm/xterm'
 import { ChevronDown, FolderGit2, House, Loader2, Plus, RotateCw, SquareTerminal } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  closeQuestion, endedLine, HOME_PANE, keepOpened, termTheme, termTitle, toTermInfos, type TermInfo, type TermWhere
+  anotherLabel, cardLabel, closeQuestion, endedLine, HOME_PANE, keepOpened, onCard, outsideLabel, termTheme, termTitle, termToShow, toTermInfos,
+  type TermHere, type TermInfo, type TermWhere
 } from '../../../shared/terminal'
 import type { Repo } from '../../../shared/repos'
 import { flow } from '../api'
@@ -81,54 +83,96 @@ export function useTerminal(id: string): TermInfo | null {
 /** The terminals' key, on a Mac too: Control and the backtick (App.tsx). */
 export const TERMINALS_KEY = OS === 'mac' ? '⌃`' : 'Ctrl+`'
 
-// Each pane's panel (a card's, or HOME_PANE's) shown or hidden, kept for the window's session so a reload shows it
-// again (its terminals come back from the main process); a new start of the app opens none.
-const panels = new Map<string, boolean>()
-/** What the person asked of a panel they just showed: a first terminal when it has none, or a new one. */
-const asks = new Map<string, 'first' | 'new'>()
-const shownKey = (pane: string) => `flow.terminals.shown.${pane}`
-
-function panelShown(pane: string): boolean {
-  if (!panels.has(pane)) {
-    let v = false
-    try {
-      v = sessionStorage.getItem(shownKey(pane)) === '1'
-    } catch {
-      // storage off: hidden until shown
+/** One word per pane, kept for the window's session so a reload has it too; a new start of the app has none. */
+function perPane(what: string) {
+  const held = new Map<string, string | null>()
+  const key = (pane: string) => `flow.terminals.${what}.${pane}`
+  return {
+    get(pane: string): string | null {
+      if (!held.has(pane)) {
+        let v: string | null = null
+        try {
+          v = sessionStorage.getItem(key(pane))
+        } catch {
+          // storage off: none until set
+        }
+        held.set(pane, v)
+      }
+      return held.get(pane)!
+    },
+    set(pane: string, v: string | null) {
+      held.set(pane, v)
+      try {
+        if (v === null) sessionStorage.removeItem(key(pane))
+        else sessionStorage.setItem(key(pane), v)
+      } catch {
+        // storage off: a reload forgets it
+      }
     }
-    panels.set(pane, v)
   }
-  return panels.get(pane)!
 }
 
-function setPanel(pane: string, shown: boolean, ask?: 'first' | 'new') {
-  panels.set(pane, shown)
-  if (ask) asks.set(pane, ask)
-  else if (!shown) asks.delete(pane)
-  try {
-    if (shown) sessionStorage.setItem(shownKey(pane), '1')
-    else sessionStorage.removeItem(shownKey(pane))
-  } catch {
-    // storage off: a reload hides it
-  }
+// Each pane's panel (a card's, or HOME_PANE's): whether it shows, the terminal that is up in it, and the page it was
+// last hidden on. A reload, or a page left and come back to, finds it as it was (its terminals are the main process's).
+const shownIn = perPane('shown')
+const upIn = perPane('up')
+const hiddenOn = perPane('hidden')
+/** What the person asked of a panel they just showed: a terminal here (termToShow), or a new one. */
+const asks = new Map<string, 'here' | 'new'>()
+/** What had the keyboard when the person showed a panel: it gets it back when they hide it. */
+const before = new Map<string, Element | null>()
+
+function showPanel(pane: string, ask: 'here' | 'new') {
+  shownIn.set(pane, '1')
+  asks.set(pane, ask)
   bump()
 }
 
-/** Shows or hides a pane's panel (the terminal button, Ctrl+`, ⌘K). Shown, it opens a first terminal if it has none. */
-export function togglePanel(pane: string) {
-  if (panelShown(pane)) setPanel(pane, false)
-  else setPanel(pane, true, 'first')
+function hidePanel(pane: string, page: string) {
+  const had = document.activeElement?.closest('[data-terminals]') != null
+  const was = before.get(pane)
+  shownIn.set(pane, null)
+  hiddenOn.set(pane, page)
+  asks.delete(pane)
+  before.delete(pane)
+  bump()
+  if (!had && was === undefined) return
+  requestAnimationFrame(() => {
+    // Somewhere else by now (the button just clicked, a field picked meanwhile): it stays there.
+    if (document.activeElement && document.activeElement !== document.body) return
+    // Nothing had it: nothing gets it, so the page's own keys work as they did.
+    if (was === document.body) return
+    const to = was?.isConnected ? was : document.querySelector('[data-terminal-button]')
+    if (to instanceof HTMLElement) to.focus({ preventScroll: true })
+  })
+}
+
+/** Shows or hides a pane's panel (the terminal button, Ctrl+`, ⌘K), on the page `here` is. */
+export function togglePanel(pane: string, here: TermHere) {
+  if (shownIn.get(pane)) hidePanel(pane, here.page)
+  else showPanel(pane, 'here')
 }
 
 /** Shows a pane's panel with a new terminal in it ("+"'s New terminal in the browser pane). */
 export function newTerminalIn(pane: string) {
-  setPanel(pane, true, 'new')
+  showPanel(pane, 'new')
 }
 
 /** Whether a pane's panel shows, kept up to date. */
 export function usePanelShown(pane: string): boolean {
   useSyncExternalStore(subscribe, () => version)
-  return panelShown(pane)
+  return Boolean(shownIn.get(pane))
+}
+
+/** What showing a pane's panel brings up here, from its terminals and how it was left. */
+const nextIn = (pane: string, list: TermInfo[], here: TermHere) =>
+  termToShow(list, here, { up: upIn.get(pane), page: hiddenOn.get(pane) })
+
+/** The panel outside cards, for the top bar's button and ⌘K: whether it shows, and what a click does now, in words. */
+export function useOutsidePanel(here: TermHere): { shown: boolean; label: string } {
+  const { list } = useTerminals(HOME_PANE)
+  const shown = usePanelShown(HOME_PANE)
+  return { shown, label: outsideLabel(shown, nextIn(HOME_PANE, list, here), here) }
 }
 
 // The size of the last terminal shown, so a new one starts at about its size before it is fitted.
@@ -199,7 +243,12 @@ export const monoFont = () => getComputedStyle(document.documentElement).getProp
  * Ctrl+` (the terminals' own key), ⌘ shortcuts on a Mac, and Ctrl with a digit or a comma on Linux reach the app. A
  * picture or file pasted or dropped onto it is sent where its shell runs and its path typed (TermFiles.tsx).
  */
-export function TerminalView({ id, visible }: { id: string; visible: boolean }) {
+export function TerminalView({ id, visible, keyboard }: {
+  id: string
+  visible: boolean
+  /** Whether it takes the keyboard as it comes up: the person asked for it, not only for the page it is on. */
+  keyboard: { current: boolean }
+}) {
   const box = useRef<HTMLDivElement>(null)
   const xterm = useRef<{ term: XTerm; fit: () => void } | null>(null)
   const info = useTerminal(id)
@@ -298,7 +347,7 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
       // until it is shown and fitted.
       if (shown.current) {
         flow().terminal.resize(id, term.cols, term.rows)
-        term.focus()
+        if (keyboard.current) term.focus()
       }
     })
     const ro = new ResizeObserver(() => fit())
@@ -316,7 +365,7 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
       xterm.current = null
       term.dispose()
     }
-  }, [id, linkUp, filesUp, pasteKeys, onAnotherMachine])
+  }, [id, linkUp, filesUp, pasteKeys, onAnotherMachine, keyboard])
 
   // Shown again: fitted to the box as it is now, and the keyboard.
   useEffect(() => {
@@ -326,10 +375,10 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
       x?.fit()
       // Attached while hidden, it never told the shell a size: it does now (the same size twice is sent once).
       if (x && ready.current) flow().terminal.resize(id, x.term.cols, x.term.rows)
-      x?.term.focus()
+      if (keyboard.current) x?.term.focus()
     })
     return () => cancelAnimationFrame(r)
-  }, [visible, id])
+  }, [visible, id, keyboard])
 
   const over = info && (info.state === 'ended' || info.state === 'failed')
   return (
@@ -379,21 +428,33 @@ export function termStrip(list: TermInfo[]): StripTab[] {
 }
 
 /**
- * A pane's terminals in a panel: a card's at the foot of the card, below its page and its browser pane, so a page and
- * a terminal show together; the others at the foot of the window. Tabs, "+" for another in the same place (outside a
- * card, "+▾" for one in a repository Flow knows), where the shown one runs, and the height dragged from its top edge
- * and remembered. The terminal button, Ctrl+` and ⌘K show and hide it (togglePanel): it shows at once, and a first
- * terminal opens after if it has none. Hiding it, or closing its last terminal, ends nothing else.
+ * A pane's terminals in a panel at the foot of the page: a card's below its page and its browser pane, so a page and a
+ * terminal show together; the others on every other page. Tabs, "+" for another here (outside a card, "+▾" for one
+ * anywhere else Flow knows), where the shown one runs, and the height dragged from its top edge and remembered. The
+ * terminal button, Ctrl+` and ⌘K show and hide it (togglePanel): it shows at once, and a terminal opens after if it
+ * needs one (termToShow). Hiding it, or closing its last terminal, ends nothing else. It takes the keyboard when the
+ * person shows it or picks in it; coming back with a page it is already on, it leaves the keyboard where it is.
  */
-export function TerminalPanel({ pane, toast }: { pane: string; toast?: (text: string, tone?: 'error' | 'info') => void }) {
+export function TerminalPanel({ pane, here, toast }: { pane: string; here: TermHere; toast?: (text: string, tone?: 'error' | 'info') => void }) {
   const home = pane === HOME_PANE
   const { list, loaded } = useTerminals(pane)
   const want = asks.get(pane) ?? null
-  const [active, setActive] = useState<string | null>(null)
+  const keyboard = useRef(want !== null)
+  useEffect(() => {
+    if (keyboard.current) before.set(pane, document.activeElement)
+  }, [pane])
+  const up = useCallback((id: string | null) => {
+    keyboard.current = true
+    upIn.set(pane, id)
+    bump()
+  }, [pane])
   const [height, setHeight] = useState(panelHeight)
   // Terminals asked for and not answered yet: the panel waits for them instead of hiding as empty.
   const opening = useRef(0)
-  const hide = useCallback(() => setPanel(pane, false), [pane])
+  // The page as it is now, for what runs later (a chat's list is read again every few seconds).
+  const at = useRef(here)
+  at.current = here
+  const hide = useCallback(() => hidePanel(pane, at.current.page), [pane])
   const open = useCallback(async (where: TermWhere) => {
     opening.current++
     let r: Awaited<ReturnType<typeof openTerminal>>
@@ -404,11 +465,10 @@ export function TerminalPanel({ pane, toast }: { pane: string; toast?: (text: st
     } finally {
       opening.current--
     }
-    if (r.info) return setActive(r.info.id)
+    if (r.info) return up(r.info.id)
     toast?.(r.error ?? 'Flow couldn’t open a terminal.', 'error')
     if (![...infos.values()].some((i) => i.pane === pane)) hide()
-  }, [toast, pane, hide])
-  const here = useCallback((): TermWhere => (home ? { kind: 'home' } : { kind: 'card', card: pane }), [home, pane])
+  }, [toast, pane, hide, up])
   // What the person asked for when they showed it; shown with nothing to show (a reload after its last one closed),
   // it hides again.
   useEffect(() => {
@@ -416,16 +476,18 @@ export function TerminalPanel({ pane, toast }: { pane: string; toast?: (text: st
     const a = asks.get(pane)
     if (a) {
       asks.delete(pane)
-      if (a === 'new' || !list.length) void open(here())
+      const next = a === 'new' ? { open: at.current.start } : nextIn(pane, list, at.current)
+      if ('open' in next) void open(next.open)
+      else up(next.show)
       return
     }
     if (!list.length && !opening.current) hide()
-  }, [loaded, want, list.length, open, here, hide, pane])
-  const shown = list.find((t) => t.id === active) ?? list[list.length - 1] ?? null
+  }, [loaded, want, list, open, up, hide, pane])
+  const shown = list.find((t) => t.id === upIn.get(pane)) ?? list[list.length - 1] ?? null
   const { close, ask } = useCloseTerminal(useCallback((id: string) => {
     const left = list.filter((t) => t.id !== id)
-    if (left.length && id === shown?.id) setActive(left[Math.max(0, list.findIndex((t) => t.id === id) - 1)].id)
-  }, [list, shown]))
+    if (left.length && id === shown?.id) up(left[Math.max(0, list.findIndex((t) => t.id === id) - 1)].id)
+  }, [list, shown, up]))
 
   const drag = (e: React.PointerEvent) => {
     const start = e.clientY
@@ -449,14 +511,15 @@ export function TerminalPanel({ pane, toast }: { pane: string; toast?: (text: st
 
   const byN = (n: number) => list.find((t) => t.n === n)
   return (
-    <section className="relative flex flex-none flex-col border-t border-border bg-surface" style={{ height }} aria-label="Terminals"
-      data-testid={home ? 'terminal-panel' : 'card-terminal-panel'}>
+    // Its own height, but never so much that a smaller window has no page left above it.
+    <section className="relative flex max-h-[max(140px,calc(100%-160px))] flex-none flex-col border-t border-border bg-surface" style={{ height }} aria-label="Terminals"
+      data-terminals data-testid={home ? 'terminal-panel' : 'card-terminal-panel'}>
       <div className="absolute -top-1 right-0 left-0 z-10 h-2 cursor-row-resize" onPointerDown={drag} aria-hidden data-testid="terminal-panel-resize" />
       <div className="flex flex-none items-center bg-surface-2 pr-1.5 [&>[data-testid=pane-tabs]]:min-w-0 [&>[data-testid=pane-tabs]]:flex-1 [&>[data-testid=pane-tabs]]:border-b-0">
-        <TabStrip tabs={termStrip(list)} active={shown?.n ?? null} onPick={(n) => setActive(byN(n)?.id ?? null)}
-          onClose={(n) => { const t = byN(n); if (t) void close(t.id) }} onNew={() => void open(here())} />
+        <TabStrip tabs={termStrip(list)} active={shown?.n ?? null} onPick={(n) => up(byN(n)?.id ?? null)}
+          onClose={(n) => { const t = byN(n); if (t) void close(t.id) }} onNew={() => void open(here.start)} newLabel={anotherLabel(here)} />
         <TerminalPlace info={shown} />
-        {home && <PlaceMenu onPick={(w) => void open(w)} />}
+        {home && <PlaceMenu here={here} onPick={(w) => void open(w)} />}
         <button type="button" onClick={hide} aria-label="Hide the terminals" title={`Hide the terminals (${TERMINALS_KEY})`}
           className="inline-flex size-6 flex-none items-center justify-center rounded-md text-muted outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3.5"
           data-testid="terminal-panel-hide">
@@ -464,7 +527,7 @@ export function TerminalPanel({ pane, toast }: { pane: string; toast?: (text: st
         </button>
       </div>
       <div className="relative min-h-0 flex-1 border-t border-border">
-        {list.map((t) => <TerminalView key={t.id} id={t.id} visible={t.id === shown?.id} />)}
+        {list.map((t) => <TerminalView key={t.id} id={t.id} visible={t.id === shown?.id} keyboard={keyboard} />)}
         {!list.length && (
           <div className="absolute inset-0 flex items-center justify-center text-xs text-muted"><Loader2 className="size-4 animate-spin" aria-label="Opening" /></div>
         )}
@@ -474,28 +537,36 @@ export function TerminalPanel({ pane, toast }: { pane: string; toast?: (text: st
   )
 }
 
-/**
- * The terminal button beside Try it in a card's header: shows and hides the card's terminals panel, opening a first
- * terminal in the card's folder if there is none. Try it's size and look, pressed while the panel shows. ⌘K offers the
- * same from App.tsx, so the button carries no `data-palette` of its own (listed once).
- */
-export function TerminalButton({ card, kind }: { card: string; kind: 'build' | 'review' }) {
-  const shown = usePanelShown(card)
-  const what = kind === 'review' ? 'review' : 'change'
-  const label = shown ? `Hide this ${what}’s terminals` : `Terminal in this ${what}’s folder`
+/** The terminal button, the same everywhere: Try it's size and look, pressed while the panel it stands for shows. ⌘K
+ * offers the same from App.tsx, so it carries no `data-palette` of its own (listed once). */
+function TerminalButton({ shown, label, onClick, testid }: { shown: boolean; label: string; onClick: () => void; testid: string }) {
   return (
-    <Button variant="outline" size="sm" onClick={() => togglePanel(card)} aria-pressed={shown} aria-label={label}
-      title={`${label} (${TERMINALS_KEY})`} data-testid="card-terminal-button"
+    <Button variant="outline" size="sm" onClick={onClick} aria-pressed={shown} aria-label={label}
+      title={`${label} (${TERMINALS_KEY})`} data-testid={testid} data-terminal-button
       className={cn('w-7 px-0', shown && 'border-border-strong bg-surface-2 hover:bg-surface-2')}>
       <SquareTerminal strokeWidth={1.75} />
     </Button>
   )
 }
 
-/** The panel's "in…" menu: a terminal in the home folder, or in one of the repositories Flow knows on this computer. */
-function PlaceMenu({ onPick }: { onPick: (w: TermWhere) => void }) {
+/** Beside Try it in a card's header: the card's terminals, opening a first one in the card's folder if it has none. */
+export function CardTerminalButton({ card, kind }: { card: string; kind: 'build' | 'review' }) {
+  const shown = usePanelShown(card)
+  return <TerminalButton shown={shown} label={cardLabel(shown, kind)} onClick={() => togglePanel(card, onCard(card))} testid="card-terminal-button" />
+}
+
+/** At the end of the top bar on every page that isn't a card (App.tsx): the terminals outside cards. */
+export function TopTerminalButton({ here }: { here: TermHere }) {
+  const { shown, label } = useOutsidePanel(here)
+  return <TerminalButton shown={shown} label={label} onClick={() => togglePanel(HOME_PANE, here)} testid="terminal-button" />
+}
+
+/** The panel's "in…" menu: a terminal in one of the open chat's repositories, in the home folder, or in another
+ * repository Flow knows on this computer. It opens toward the side with more room, and scrolls when that isn't enough. */
+function PlaceMenu({ here, onPick }: { here: TermHere; onPick: (w: TermWhere) => void }) {
   const { open, setOpen, toggle, menu } = useMenu()
   const [repos, setRepos] = useState<Repo[] | null>(null)
+  const [room, setRoom] = useState({ up: true, height: 400 })
   useEffect(() => {
     if (!open || repos) return
     void flow().repos('').then((r) => {
@@ -504,39 +575,65 @@ function PlaceMenu({ onPick }: { onPick: (w: TermWhere) => void }) {
       setRepos(all.filter((x) => x.path && !seen.has(x.path) && (seen.add(x.path), true)).slice(0, 12))
     }, () => setRepos([]))
   }, [open, repos])
-  const item = 'flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] text-text outline-none hover:bg-hover focus-visible:bg-hover [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-muted'
+  const others = repos?.filter((r) => !here.repos.some((h) => h.path === r.path))
+  const item = 'flex h-8 w-full min-w-0 flex-none cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] text-text outline-none hover:bg-hover focus-visible:bg-hover [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-muted'
+  const repo = (path: string, name: string) => (
+    <button key={path} role="menuitem" type="button" className={item} title={path} onClick={() => (setOpen(false), onPick({ kind: 'repo', repo: path }))}>
+      <FolderGit2 /><span className="min-w-0 flex-1 truncate">{name}</span>
+    </button>
+  )
+  const chat = here.repos.length + here.away.length > 0
+  const heading = 'flex-none px-2 pt-1.5 pb-1 text-[11px] font-medium text-muted'
   return (
     <div {...menu} className="relative flex-none">
-      <button type="button" onClick={toggle} aria-haspopup="menu" aria-expanded={open} aria-label="New terminal in…" title="New terminal in…"
+      <button type="button" aria-haspopup="menu" aria-expanded={open} aria-label="New terminal in…" title="New terminal in…"
+        onClick={(e) => {
+          const b = e.currentTarget.getBoundingClientRect()
+          const [above, below] = [b.top - 48, window.innerHeight - b.bottom - 12]
+          setRoom({ up: above >= below, height: Math.max(above, below) })
+          toggle(e)
+        }}
         className="inline-flex h-6 flex-none items-center gap-1 rounded-md px-1.5 text-xs text-muted outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3.5"
         data-testid="terminal-place">
         <Plus strokeWidth={1.75} /><ChevronDown strokeWidth={1.75} className="-ml-1 !size-3" />
       </button>
       {open && (
-        <div role="menu" className="absolute right-0 bottom-[calc(100%+4px)] z-30 w-64 rounded-lg border border-border-strong bg-surface-raised p-1 shadow-[var(--shadow-raised)]" data-testid="terminal-place-menu">
+        <div role="menu" style={{ maxHeight: room.height }} data-testid="terminal-place-menu"
+          className={cn('absolute right-0 z-30 flex w-64 flex-col overflow-y-auto rounded-lg border border-border-strong bg-surface-raised p-1 shadow-[var(--shadow-raised)]',
+            room.up ? 'bottom-[calc(100%+4px)]' : 'top-[calc(100%+4px)]')}>
+          {chat && (
+            <>
+              <div className={heading}>This chat</div>
+              {here.repos.map((r) => repo(r.path, r.name))}
+              {here.away.map((name) => (
+                <div key={name} className="flex min-h-8 flex-none items-center gap-2 px-2 py-1 text-[12px] text-muted" data-testid="terminal-place-away">
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{name} isn’t on this computer</span>
+                </div>
+              ))}
+              <div className={heading}>Elsewhere</div>
+            </>
+          )}
           <button role="menuitem" type="button" className={item} onClick={() => (setOpen(false), onPick({ kind: 'home' }))}><House />Home folder</button>
-          {repos == null ? (
-            <div className="flex h-8 items-center gap-2 px-2 text-xs text-muted"><Loader2 className="size-3.5 animate-spin" />Repositories…</div>
-          ) : repos.map((r) => (
-            <button key={r.path} role="menuitem" type="button" className={item} title={r.path ?? undefined}
-              onClick={() => (setOpen(false), onPick({ kind: 'repo', repo: r.path! }))}>
-              <FolderGit2 /><span className="min-w-0 flex-1 truncate">{r.name}</span>
-            </button>
-          ))}
+          {!others ? (
+            <div className="flex h-8 flex-none items-center gap-2 px-2 text-xs text-muted"><Loader2 className="size-3.5 animate-spin" />Repositories…</div>
+          ) : others.map((r) => repo(r.path!, r.name))}
         </div>
       )}
     </div>
   )
 }
 
-/** The panel's line for the terminal it shows: where it runs (the machine, for a card on another one). */
+/** The panel's line for the terminal it shows: where it runs (the machine, for a card on another one), and why, when the
+ * repository it was asked for is not on this computer. */
 function TerminalPlace({ info }: { info: TermInfo | null }) {
   if (!info) return null
+  const missing = info.missing && `${info.missing} isn’t on this computer`
   return (
-    <span className="flex min-w-0 max-w-[45%] flex-none items-center gap-1.5 px-2 text-xs text-muted" data-testid="terminal-place-line" title={info.folder}>
+    <span className="flex min-w-0 max-w-[45%] flex-none items-center gap-1.5 px-2 text-xs text-muted" data-testid="terminal-place-line" title={missing ? `${missing}, so this is your home folder` : info.folder}>
       <SquareTerminal className="size-3.5 flex-none" strokeWidth={1.75} />
       {info.machine && <span className="flex-none text-text">{info.machine}</span>}
-      <span className="min-w-0 truncate font-mono text-[11px]">{info.folder || '…'}</span>
+      {info.missing && <span className="min-w-0 truncate" data-testid="terminal-missing">{missing}</span>}
+      <span className={cn('truncate font-mono text-[11px]', info.missing ? 'flex-none' : 'min-w-0')}>{info.folder || '…'}</span>
     </span>
   )
 }

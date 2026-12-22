@@ -45,13 +45,12 @@ export function matchesAll(text: string, query: string): boolean {
   return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => t.includes(w))
 }
 
-export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onOpenAt, onClose, terminals = [], sidebar }: {
+export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onOpenAt, onClose, terminal, sidebar }: {
   tasks: TaskSummary[] | undefined
   /** The chats about a repository; null where this Flow has no Chat (none is offered). */
   chats?: RepoChat[] | null
-  /** Terminals (components/Terminal.tsx): the card's terminals on a card, and the panel outside any card; `shortcut`
-   * marks the one Ctrl+` shows and hides here. */
-  terminals?: { key: string; label: string; detail?: string; shortcut?: boolean; run: () => void }[]
+  /** The page's terminals (components/Terminal.tsx): what its terminal button and Ctrl+` do here. */
+  terminal?: { label: string; run: () => void }
   /** The sidebar, hidden or shown (App.tsx): Hide the sidebar, or Show the sidebar. */
   sidebar?: { hidden: boolean; toggle: () => void }
   onGo: (to: PaletteGo) => void
@@ -130,8 +129,7 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onOpenAt, onCl
       key: 'ask', icon: <MessageSquare />, label: 'Ask about this', kbd: 'A',
       run: () => (onClose(), requestAnimationFrame(() => row.dispatchEvent(new CustomEvent('flow-ask', { bubbles: true }))))
     }].filter((i) => !query.trim() || matchesAll(i.label, query)) : []
-    const shells: Item[] = terminals.map((t) => ({ key: t.key, icon: <SquareTerminal />, label: t.label, detail: t.detail,
-      kbd: t.shortcut ? TERMINALS_KEY : undefined, run: () => (onClose(), t.run()) }))
+    const shells: Item[] = (terminal ? [{ key: 'terminal', icon: <SquareTerminal />, label: terminal.label, kbd: TERMINALS_KEY, run: () => (onClose(), terminal.run()) }] : [])
       .filter((i) => !query.trim() || matchesAll(`${i.label} terminal shell`, query))
     const page: Item[] = offers.map((b, i) => ({
       key: `offer:${i}`, icon: PALETTE_ICON[b.dataset.paletteIcon ?? ''] ?? <CircleArrowRight />, label: b.dataset.palette!,
@@ -154,13 +152,15 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onOpenAt, onCl
       { key: 'key-back', icon: <MessageSquare />, label: 'Open the last minimized thread again', kbd: '⌘.', run: onClose },
       { key: 'key-terminals', icon: <SquareTerminal />, label: 'Show or hide the terminals', kbd: TERMINALS_KEY, run: onClose }
     ].filter((i) => query.trim() ? matchesAll(`${i.label} keys shortcuts keyboard`, query) : false)
+      // The terminals' own row above already shows its key: named once.
+      .filter((i) => i.key !== 'key-terminals' || !shells.length)
     // What the cards say: one row a match, opened at it.
     const said: Item[] = hits.map((h, i) => ({
       key: `hit:${h.card}:${i}`, icon: <FileSearch />, label: h.title, detail: whereWords(h.kind, h.place, h.chat), hit: h,
       run: () => (onClose(), openAt.current?.(h, asked))
     }))
     return [{ title: 'This row', items: here }, { title: 'On this page', items: page }, { title: 'Go to', items: pages }, { title: 'Terminal', items: shells }, { title: 'Changes and reviews', items: cards }, { title: 'Chats', items: talks }, { title: 'Keyboard shortcuts', items: keys }, { title: 'In cards', items: said }].filter((s) => s.items.length)
-  }, [query, tasks, chats, onGo, onOpen, onOpenChat, onClose, row, offers, terminals, sidebar, hits, asked, inCards])
+  }, [query, tasks, chats, onGo, onOpen, onOpenChat, onClose, row, offers, terminal, sidebar, hits, asked, inCards])
   const flat = sections.flatMap((s) => s.items)
   const at = Math.min(active, Math.max(0, flat.length - 1))
 
