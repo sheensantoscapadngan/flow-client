@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 
@@ -60,7 +61,7 @@ test("Settings' Troubleshooting: Save logs for support lists what is and isn't i
     await expect(section.getByTestId('support-save-row')).toContainText("Saved flow-logs-picked.zip. Send it to Flow's developer.")
     expect(readFileSync(out).subarray(0, 2).toString()).toBe('PK')
     expect(readFileSync(out).includes(Buffer.from('flow-logs/README.txt'))).toBe(true)
-    await section.screenshot({ path: join(root, 'test-results', 'shots', 'support-saved.png') })
+    await screenshot(section, join(root, 'test-results', 'shots', 'support-saved.png'))
     await section.getByTestId('support-show').click()
     await expect.poll(async () => (await seen()).shown).toBe(out)
 

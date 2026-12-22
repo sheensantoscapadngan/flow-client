@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { thisMachine } from '../helpers/os.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots'), 'tickets')
@@ -41,7 +42,7 @@ test.afterAll(async () => {
 })
 
 const opened = () => app.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened.splice(0))
-const shot = (name: string) => page.screenshot({ path: join(shots, `dark-${name}.png`) })
+const shot = (name: string) => screenshot(page, join(shots, `dark-${name}.png`))
 
 test('New card: the repository used last, no tracker connected, and a description is enough', async () => {
   await page.getByTestId('nav-build').click()

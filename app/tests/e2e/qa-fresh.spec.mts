@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 test.skip(!process.env.FLOW_APP_QA_FRESH, 'the fresh-eyes walk runs only with FLOW_APP_QA_FRESH=1')
 
@@ -92,7 +93,7 @@ async function shot(name: string) {
       await app.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
       await page.emulateMedia({ colorScheme: theme })
       await page.waitForTimeout(150)
-      await page.screenshot({ path: join(shots, `${name}-${w}-${theme}.png`) })
+      await screenshot(page, join(shots, `${name}-${w}-${theme}.png`))
     }
   }
   await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))

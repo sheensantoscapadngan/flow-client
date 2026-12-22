@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { openItem } from '../helpers/item.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -92,7 +93,7 @@ async function shoot(name: string) {
   await size(1100, Math.max(height, 860))
   await page.evaluate(() => (document.querySelector('.content')!.scrollTop = 0))
   await page.waitForTimeout(150)
-  await page.screenshot({ path: join(shots, `${name}.png`), animations: 'disabled' })
+  await screenshot(page, join(shots, `${name}.png`))
   await size(1100, 860)
 }
 
@@ -160,7 +161,7 @@ for (const theme of ['light', 'dark'] as const) {
     // Narrow, nothing runs off the page.
     await size(720, 860)
     expect(await overflow(page)).toEqual([])
-    await pane.screenshot({ path: join(shots, `record-exchanges-${theme}.png`), animations: 'disabled' })
+    await screenshot(pane, join(shots, `record-exchanges-${theme}.png`))
     await size(1100, 860)
     // A UI test shows its screenshots instead.
     await openItem(page, 'scenario:T1')
@@ -210,7 +211,7 @@ for (const theme of ['light', 'dark'] as const) {
     await dialog.locator('textarea').fill('Show an empty state on the invoices page')
     await expect(dialog.getByTestId('from-record-item').first()).toContainText('Chose ‘A line and the first action’')
     await page.waitForTimeout(200)
-    await page.screenshot({ path: join(shots, `record-new-card-from-record-${theme}.png`), animations: 'disabled' })
+    await screenshot(page, join(shots, `record-new-card-from-record-${theme}.png`))
     // Nothing when nothing fits: no filler.
     await dialog.locator('textarea').fill('Rate limit the login endpoint')
     await page.waitForTimeout(900)
@@ -273,7 +274,7 @@ test('a finding’s thread opens from Ask; Comment on it records its one decisio
   await row.getByTestId('finding-keep').click()
   await expect(row.getByTestId('finding-your-comment')).toHaveText('Worth asking whether empty lists ever reach it')
   await page.waitForTimeout(200)
-  await page.screenshot({ path: join(shots, 'record-thread-decide-light.png'), animations: 'disabled' })
+  await screenshot(page, join(shots, 'record-thread-decide-light.png'))
   // Undo puts it back in Needs you; then Drop it: still one decision for the finding, folded away under Dropped.
   await row.getByTestId('finding-undo').click()
   await expect(row).toHaveAttribute('data-state', 'open')

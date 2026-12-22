@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -85,14 +86,14 @@ test('found again: decided before lists apart, a changed one asks again with the
   for (const t of ['light', 'dark'] as const) {
     await theme(t)
     await again.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: join(shots, `findings-carried-${t}.png`) })
+    await screenshot(page, join(shots, `findings-carried-${t}.png`))
   }
   await theme('light')
   await page.setViewportSize({ width: 640, height: 880 })
   await again.getByTestId('finding-keep-earlier').scrollIntoViewIfNeeded()
   await expect(again.getByTestId('finding-keep-earlier')).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-  await page.screenshot({ path: join(shots, 'findings-carried-narrow.png') })
+  await screenshot(page, join(shots, 'findings-carried-narrow.png'))
   await page.setViewportSize({ width: 1360, height: 880 })
   // Keep that decision records it again, and the row leaves the list.
   await again.getByTestId('finding-keep-earlier').click()
@@ -112,7 +113,7 @@ test('while the reviews still run, what shows is early: no Needs you, no count, 
   for (const t of ['light', 'dark'] as const) {
     await theme(t)
     await section.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: join(shots, `findings-carried-early-${t}.png`) })
+    await screenshot(page, join(shots, `findings-carried-early-${t}.png`))
   }
   await theme('light')
   await app.evaluate(() => ((globalThis as { __flowDemoEarly?: boolean }).__flowDemoEarly = false))

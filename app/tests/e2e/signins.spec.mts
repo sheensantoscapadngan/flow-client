@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { A_TERMINAL, DISPLAY_ENV, THIS_MACHINE } from '../helpers/os.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const standins = join(import.meta.dirname, 'setup-standins')
@@ -61,7 +62,7 @@ for (const theme of ['light', 'dark'] as const) {
       const shot = async (name: string) => {
         await page.waitForTimeout(150)
         expect(await page.evaluate(() => { const c = document.querySelector('.content')!; return c.scrollWidth > c.clientWidth + 1 }), name).toBe(false)
-        await page.screenshot({ path: join(shots, `${theme}-${name}.png`) })
+        await screenshot(page, join(shots, `${theme}-${name}.png`))
       }
       const banner = page.getByTestId('signin-banner')
 
@@ -160,7 +161,7 @@ test("a run refused because Claude's sign-in ended stops the card with Sign in a
       await app.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
       await page.emulateMedia({ colorScheme: theme })
       await page.waitForTimeout(200)
-      await page.screenshot({ path: join(shots, `${theme}-05-card-stop.png`) })
+      await screenshot(page, join(shots, `${theme}-05-card-stop.png`))
     }
     // Demo data is not this Mac: the card says where to sign in rather than starting a sign-in.
     await next.getByTestId('primary').click()

@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -71,7 +72,7 @@ for (const theme of ['light', 'dark'] as const) {
     expect(order.indexOf('Built differently from the plan · 2 changes')).toBe(order.indexOf('What it touches') + 1)
     await expect(view.getByTestId('build-choices')).toBeVisible()
     await expect(view.getByTestId('how-parts-fit')).toBeVisible()
-    await from.screenshot({ path: join(shots, `how-built-build-deviations-${theme}.png`), animations: 'disabled' })
+    await screenshot(from, join(shots, `how-built-build-deviations-${theme}.png`))
   })
 }
 
@@ -85,7 +86,7 @@ test('while building, the tab is there and says how it works comes once the code
   await expect(pending).toContainText('How it works is written once the code settles')
   await expect(pending).toContainText('after the reviews and their fixes, while it tests the change')
   await expect(pending.getByTestId('write-how-built')).toHaveCount(0)
-  await pending.screenshot({ path: join(shots, 'how-built-build-pending-light.png'), animations: 'disabled' })
+  await screenshot(pending, join(shots, 'how-built-build-pending-light.png'))
 })
 
 test('built with none written: it says so, and Write it now shows it being written', async () => {

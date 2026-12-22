@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { openItem } from '../helpers/item.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -68,7 +69,7 @@ test('Behaviour says the pass is owed and runs it: only the failing ones, then e
     await app.evaluate(({ nativeTheme }, x) => (nativeTheme.themeSource = x), t)
     await page.emulateMedia({ colorScheme: t })
     await page.waitForTimeout(250)
-    await page.screenshot({ path: join(shots, `run-tests-row-${t}.png`) })
+    await screenshot(page, join(shots, `run-tests-row-${t}.png`))
   }
   await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
   await page.emulateMedia({ colorScheme: 'light' })

@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -69,7 +70,7 @@ test('Comment on it and Drop it ask for an optional note in the row first; Enter
   await expect(rounding).toHaveAttribute('data-state', 'open')
   for (const t of ['light', 'dark'] as const) {
     await theme(t)
-    await page.screenshot({ path: join(shots, `findings-note-field-${t}.png`) })
+    await screenshot(page, join(shots, `findings-note-field-${t}.png`))
   }
   await theme('light')
 
@@ -125,7 +126,7 @@ test('Comment on it and Drop it ask for an optional note in the row first; Enter
   await expect(rounding.getByTestId('finding-note-text')).toHaveText('Only a nit, say so.')
   for (const t of ['light', 'dark'] as const) {
     await theme(t)
-    await page.screenshot({ path: join(shots, `findings-note-rows-${t}.png`) })
+    await screenshot(page, join(shots, `findings-note-rows-${t}.png`))
   }
   await theme('light')
   // In a narrow window the line goes under the title, inside the row.
@@ -135,7 +136,7 @@ test('Comment on it and Drop it ask for an optional note in the row first; Enter
   await expect(title.getByTestId('finding-choose')).toBeVisible()
   const box = await title.getByTestId('finding-choose').boundingBox()
   expect(box!.x + box!.width).toBeLessThanOrEqual(720)
-  await page.screenshot({ path: join(shots, 'findings-note-narrow.png') })
+  await screenshot(page, join(shots, 'findings-note-narrow.png'))
   await title.getByTestId('finding-choose-note').press('Escape')
   await expect(title).toHaveAttribute('data-state', 'open')
   await page.setViewportSize({ width: 1360, height: 880 })

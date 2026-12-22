@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots'), 'tryit')
@@ -43,7 +44,7 @@ async function shot(name: string) {
       }, theme)
       await page.emulateMedia({ colorScheme: theme })
       await page.waitForTimeout(150)
-      await page.screenshot({ path: join(shots, `${theme}-${width}-${name}.png`) })
+      await screenshot(page, join(shots, `${theme}-${width}-${name}.png`))
     }
   }
   await page.setViewportSize({ width: 1100, height: 800 })
@@ -136,14 +137,14 @@ test('the top bar, closed and open, light and dark', async () => {
     // The pointer away from the bar, so no button shows its hover.
     await page.mouse.move(400, 500)
     await page.waitForTimeout(150)
-    await bar.screenshot({ path: join(shots, `topbar-${theme}-closed.png`) })
+    await screenshot(bar, join(shots, `topbar-${theme}-closed.png`))
     await tryIt().click()
     await expect(page.getByTestId('browser-pane')).toBeVisible()
     await expect(tryIt()).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByTestId('try-it-state')).toContainText('Running', { timeout: 10_000 })
     await page.mouse.move(400, 500)
     await page.waitForTimeout(150)
-    await bar.screenshot({ path: join(shots, `topbar-${theme}-open.png`) })
+    await screenshot(bar, join(shots, `topbar-${theme}-open.png`))
     await tryIt().click()
     await expect(page.getByTestId('browser-pane')).toHaveCount(0)
   }
@@ -161,7 +162,7 @@ test('the top bar, closed and open, light and dark', async () => {
     }, theme)
     await page.emulateMedia({ colorScheme: theme })
     await page.waitForTimeout(150)
-    await bar.screenshot({ path: join(shots, `topbar-${theme}-not-built.png`) })
+    await screenshot(bar, join(shots, `topbar-${theme}-not-built.png`))
   }
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('flow:open-in-pane', { detail: { task: 'login-rate-limit', path: '/' } })))
   await expect(tryIt()).toHaveAttribute('aria-pressed', 'true')

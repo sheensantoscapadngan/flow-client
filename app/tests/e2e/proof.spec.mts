@@ -11,6 +11,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -58,14 +59,14 @@ async function shoot(name: string) {
   await size(1100, Math.max(height, 860))
   await page.evaluate(() => (document.querySelector('.content')!.scrollTop = 0))
   await page.waitForTimeout(150)
-  await page.screenshot({ path: join(shots, `${name}.png`), animations: 'disabled' })
+  await screenshot(page, join(shots, `${name}.png`))
   await size(1100, 860)
 }
 
 /** The window as it is, unscrolled or where it was left: the first screen at 1440 x 900. */
 async function shootScreen(name: string) {
   await page.waitForTimeout(150)
-  await page.screenshot({ path: join(shots, `${name}.png`), animations: 'disabled' })
+  await screenshot(page, join(shots, `${name}.png`))
 }
 
 /** What a scope says, without code: what the person reads. */

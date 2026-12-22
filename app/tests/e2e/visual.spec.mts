@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots'), 'visual')
@@ -63,7 +64,7 @@ async function overflow(p: Page) {
 async function look(name: string, theme: string, width: number) {
   await page.waitForTimeout(150)
   expect(await overflow(page), `${name} (${theme}, ${width}px)`).toEqual([])
-  await page.screenshot({ path: join(shots, `${theme}-${width}-${name}.png`) })
+  await screenshot(page, join(shots, `${theme}-${width}-${name}.png`))
 }
 
 async function size(width: number, height = 860) {

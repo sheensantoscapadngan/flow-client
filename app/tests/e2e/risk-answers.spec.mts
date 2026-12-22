@@ -11,6 +11,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -155,11 +156,11 @@ test('a later pass keeps the answers that still mean the same, asks again what c
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await added.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: join(shots, `decision-context-${theme}.png`) })
+    await screenshot(page, join(shots, `decision-context-${theme}.png`))
     await changed.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: join(shots, `risk-answers-${theme}.png`) })
+    await screenshot(page, join(shots, `risk-answers-${theme}.png`))
     await orphans.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: join(shots, `risk-answers-earlier-${theme}.png`) })
+    await screenshot(page, join(shots, `risk-answers-earlier-${theme}.png`))
   }
   await setTheme('light')
   // A narrow window: nothing crosses the page's edge.

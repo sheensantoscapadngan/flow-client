@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -85,7 +86,7 @@ async function shoot(name: string) {
   await size(1100, Math.max(height, 900))
   await page.evaluate(() => (document.querySelector('.content')!.scrollTop = 0))
   await page.waitForTimeout(150)
-  await page.screenshot({ path: join(shots, `${name}.png`), animations: 'disabled' })
+  await screenshot(page, join(shots, `${name}.png`))
   await size(1100, 900)
 }
 
@@ -187,7 +188,7 @@ test('a decision not followed is a Needs-you item: what you would see, what was 
     await expect(next.getByTestId('next-secondary')).toHaveText('Change the decision')
     expect(await overflow()).toEqual([])
     await page.evaluate(() => (document.querySelector('.content')!.scrollTop = 0))
-    await page.screenshot({ path: join(shots, `followed-needs-you-${theme}.png`), animations: 'disabled' })
+    await screenshot(page, join(shots, `followed-needs-you-${theme}.png`))
   }
   // The note opens Decisions at that decision, with the test that saw it.
   await page.getByTestId('next').getByTestId('next-note').first().click()

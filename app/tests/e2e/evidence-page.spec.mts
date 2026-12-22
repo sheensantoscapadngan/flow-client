@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -118,7 +119,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.getByTestId('action-frame')).toHaveCount(2)
     await expect(page.getByTestId('watch-action')).toBeVisible()
     await settled()
-    await page.screenshot({ path: join(shots, `evidence-page-${theme}.png`) })
+    await screenshot(page, join(shots, `evidence-page-${theme}.png`))
     // Never seen running and the unchanged line: one line each, opened in place.
     await expect(page.getByTestId('never-seen-list')).toHaveCount(0)
     await page.getByTestId('never-seen-toggle').click()
@@ -285,7 +286,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(finding.getByTestId('finding-drop')).toBeVisible()
     await expect(finding.getByTestId('finding-ask')).toBeVisible()
     await settled()
-    await page.screenshot({ path: join(shots, `evidence-page-pane-${theme}.png`) })
+    await screenshot(page, join(shots, `evidence-page-pane-${theme}.png`))
     await page.keyboard.press('Escape')
     // Findings lists what was only read in the code; the paging finding is the page's.
     await page.getByTestId('tab-decisions').click()
@@ -605,7 +606,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(change.getByTestId('shift-from')).toHaveCount(0)
     await expect(change.getByTestId('shift-seen').first().locator('[data-side="before"] .xterm-rows')).toContainText(/unknown\sformat\s'json'/)
     await settled()
-    await page.screenshot({ path: join(shots, `evidence-cast-change-${theme}.png`) })
+    await screenshot(page, join(shots, `evidence-cast-change-${theme}.png`))
     // The tile: both terminals, their last screen at once, nothing to press.
     const tile = item('scenario:T1').locator('[data-testid="frame"][data-kind="cast"]')
     await expect(tile).toHaveAttribute('data-pair', 'true')
@@ -634,7 +635,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(frame.getByTestId('cast-screen').first()).toHaveAttribute('data-ready', 'true')
     await expect(frame.getByTestId('cast-replay')).toHaveCount(0)
     await settled()
-    await page.screenshot({ path: join(shots, `evidence-cast-${theme}.png`) })
+    await screenshot(page, join(shots, `evidence-cast-${theme}.png`))
     expect(await sideways('[data-testid="item-pane"]')).toEqual([])
     await frame.getByTestId('cast-play').click()
     await expect(frame.getByTestId('cast-play')).toHaveAttribute('data-playing', 'true')

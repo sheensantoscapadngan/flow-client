@@ -11,6 +11,7 @@ import { createRequire } from 'node:module'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const given = process.env.FLOW_APP_REAL_ENV ? (JSON.parse(readFileSync(process.env.FLOW_APP_REAL_ENV, 'utf8')) as Record<string, string>) : null
@@ -88,7 +89,7 @@ test('real cards read in people’s words', async () => {
       if (process.env.FLOW_APP_REAL_OUT) {
         const name = `${title.replace(/\W+/g, '-').slice(0, 40)}-${id}`
         writeFileSync(join(process.env.FLOW_APP_REAL_OUT, `${name}.txt`), await page.locator('main').innerText())
-        await page.screenshot({ path: join(process.env.FLOW_APP_REAL_OUT, `${name}.png`), fullPage: true })
+        await screenshot(page, join(process.env.FLOW_APP_REAL_OUT, `${name}.png`), { fullPage: true })
       }
       for (const f of [...engineWords(text), ...MORE.flatMap((m) => [...text.matchAll(m.re)].map((x) => ({ name: m.name, match: x[0] })))])
         found.push(`${title}, ${id}: ${f.name} ${f.match}`)

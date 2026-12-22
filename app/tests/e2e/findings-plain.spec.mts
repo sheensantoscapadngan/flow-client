@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -55,14 +56,14 @@ test('a review finding opens with what this part does, who it hits in plain word
   for (const t of ['light', 'dark'] as const) {
     await theme(t)
     await row.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: join(shots, `findings-plain-review-${t}.png`) })
+    await screenshot(page, join(shots, `findings-plain-review-${t}.png`))
   }
   await theme('light')
   await page.setViewportSize({ width: 640, height: 880 })
   await row.scrollIntoViewIfNeeded()
   await expect(row.getByTestId('finding-context')).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-  await page.screenshot({ path: join(shots, 'findings-plain-review-narrow.png') })
+  await screenshot(page, join(shots, 'findings-plain-review-narrow.png'))
   await page.setViewportSize({ width: 1360, height: 880 })
 })
 
@@ -81,7 +82,7 @@ test('a build card’s finding says what this part does before what goes wrong, 
   await expect(row.locator('code', { hasText: 'average' })).toHaveCount(1)
   for (const t of ['light', 'dark'] as const) {
     await theme(t)
-    await page.screenshot({ path: join(shots, `findings-plain-build-${t}.png`) })
+    await screenshot(page, join(shots, `findings-plain-build-${t}.png`))
   }
   await theme('light')
 })

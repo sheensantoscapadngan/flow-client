@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -83,7 +84,7 @@ async function highlight(el: Locator) {
 /** The window as it is: the panel over the page. */
 async function shot(name: string) {
   await page.waitForTimeout(200)
-  await page.screenshot({ path: join(shots, `${name}.png`), animations: 'disabled' })
+  await screenshot(page, join(shots, `${name}.png`))
 }
 
 test('a decision row: Ask opens a panel over the page; it answers, minimizes to the dock, and reopens from the chip, the replies, `a` and ⌘.', async () => {
@@ -212,7 +213,7 @@ test('a reply that lands while the thread is minimized marks its chip', async ()
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await page.waitForTimeout(150)
-    await page.screenshot({ path: join(shots, `record-ask-dock-${theme}.png`), animations: 'disabled' })
+    await screenshot(page, join(shots, `record-ask-dock-${theme}.png`))
   }
   await setTheme('light')
   await chip.locator('button').first().click()
