@@ -1,8 +1,9 @@
 // The demo's chats (design.md section 37), as the engine keeps them: a card's extra chats (each a session
-// `chat:<id>` whose lines live with the card's other transcripts) and the chats about a repository before there is a
-// card. Turns stream the way the stand-in agent streams: a look at the code, then the answer word by word. A repo
-// chat proposes what to build once the talk lands on something ("let's build it", or by its third turn), and Build
-// this makes the card through New change's own stand-in (fixtures.ts createCard).
+// `chat:<id>` whose lines live with the card's other transcripts), whether the card's own conversation shown as a chat
+// (Plan, a review's own chat) is closed, and the chats about a repository before there is a card. Turns stream the way
+// the stand-in agent streams: a look at the code, then the answer word by word. A repo chat proposes what to build once
+// the talk lands on something ("let's build it", or by its third turn), and Build this makes the card through New
+// change's own stand-in (fixtures.ts createCard).
 import type { CardChat, ChatBranches, ChatBrief, ChatRepo, ChatRepoRequest, RepoChat } from '../shared/chats'
 import { NEW_CHAT_TITLE, titleFrom } from '../shared/chats'
 import type { StreamLine } from '../shared/types'
@@ -10,6 +11,10 @@ import type { StreamLine } from '../shared/types'
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
 const now = () => new Date().toISOString()
+
+/** The card's own conversations shown as chats, by the app's id, with their sessions (lib/flowchats.py
+ * CARD_CONVERSATIONS). */
+const CONVERSATIONS: Record<'build' | 'review', Record<string, string>> = { build: { plan: 'plan' }, review: { review: 'discuss' } }
 
 /** The fixture repository: acme/app, checked out at /fixture/repo (fixtures.ts repos()). */
 const APP: ChatRepo = { name: 'app', repo: '/fixture/repo', github: 'acme/app', branch: null }
@@ -129,6 +134,8 @@ export class DemoChats {
   private repos = new Map<string, RepoChatRec>()
   /** The session of the turn that can edit, per card: only one at a time (the same lock as a discussion turn). */
   private editing = new Map<string, string>()
+  /** The card's own conversations closed, by the app's id, per card. */
+  private aside = new Map<string, Set<string>>()
   private next = 1
 
   constructor(private speed = 1) {
@@ -190,9 +197,18 @@ export class DemoChats {
     return (this.cards.get(task) ?? []).map((c) => ({ ...c, running: this.editing.get(task) === `chat:${c.id}` || c.running }))
   }
 
+  /** Every chat the card shows, as `flow status --json` lists them: the person's, then the card's own conversations. */
+  shown(task: string, kind: 'build' | 'review'): CardChat[] {
+    return [...this.list(task), ...Object.entries(CONVERSATIONS[kind]).map(([id, session]) => this.conversation(task, id, session))]
+  }
+
+  private conversation(task: string, id: string, session: string): CardChat {
+    return { id, session, title: NEW_CHAT_TITLE, created: null, updated: null, turns: 0, closed: Boolean(this.aside.get(task)?.has(id)), running: false, edits: null }
+  }
+
   /** The card's status with its chats, as `flow status --json` carries them. */
   status<T extends object>(task: string, s: T): T {
-    return { ...s, chats: this.list(task) }
+    return { ...s, chats: this.shown(task, (s as { task?: { kind?: string } }).task?.kind === 'review' ? 'review' : 'build') }
   }
 
   create(task: string, title?: string): CardChat {
@@ -203,7 +219,16 @@ export class DemoChats {
     return chat
   }
 
-  set(task: string, id: string, op: 'rename' | 'close' | 'reopen', title?: string): CardChat {
+  set(task: string, kind: 'build' | 'review', id: string, op: 'rename' | 'close' | 'reopen', title?: string): CardChat {
+    // The card's own conversation closes and reopens as any chat does (lib/flowchats.py conversation_set).
+    const session = CONVERSATIONS[kind][id]
+    if (session && op !== 'rename') {
+      const aside = this.aside.get(task) ?? new Set<string>()
+      if (op === 'close') aside.add(id)
+      else aside.delete(id)
+      this.aside.set(task, aside)
+      return this.conversation(task, id, session)
+    }
     const c = (this.cards.get(task) ?? []).find((x) => x.id === id)
     if (!c) throw new Error(`no chat ${id} on ${task}`)
     if (op === 'rename' && title?.trim()) c.title = title.trim()
@@ -245,6 +270,12 @@ export class DemoChats {
       c.updated = now()
       if (this.editing.get(task) === session) this.editing.delete(task)
     }
+  }
+
+  /** A turn the person sends to the card's own conversation (`plan`, `discuss`): closed, it is open again
+   * (lib/flowchats.py talked). */
+  talked(task: string, kind: 'build' | 'review', session: string): void {
+    for (const [id, own] of Object.entries(CONVERSATIONS[kind])) if (own === session) this.aside.get(task)?.delete(id)
   }
 
   /** A discussion turn on the card holds the same lock (Flow's own fixes after approval). */

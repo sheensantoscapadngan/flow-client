@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  cardChatEmpty, cardStrip, chatRepoRequest, chatSession, chatStrip, currentChat, DRAFT_CHAT, EARLIER_CHAT, flowRoundLine, flowsOwnTurn,
+  cardChatEmpty, cardStrip, chatActions, chatChanged, chatRepoRequest, chatSession, chatStrip, currentChat, DRAFT_CHAT, EARLIER_CHAT, flowRoundLine, flowsOwnTurn,
   isChatSession, NEW_CHAT_TITLE, PLAN_CHAT, REVIEW_CHAT, sameBrief, stillPending, titleFrom, toCardChats, toRepoChat, toRepoChats,
   turnProposal, type CardChat, type StripPlace
 } from '../../src/shared/chats'
@@ -23,6 +23,10 @@ describe("a card's chats", () => {
     // Whether a chat has edited, from an engine that says.
     expect(toCardChats([{ id: 'c1', edits: true }, { id: 'c2', edits: false }])?.map((c) => c.edits)).toEqual([true, false])
     expect(toCardChats([])).toEqual([])
+    // The card's own conversation shown as a chat says which it is, and whether it is closed.
+    expect(toCardChats([{ id: REVIEW_CHAT, session: 'discuss', closed: true }])).toEqual([
+      { id: REVIEW_CHAT, title: NEW_CHAT_TITLE, created: null, updated: null, turns: 0, closed: true, running: false, edits: null, session: 'discuss' }
+    ])
   })
 
   it('names the session the way thread sessions are named', () => {
@@ -64,10 +68,25 @@ describe("a card's chats", () => {
     expect(JSON.stringify(cardStrip(build({ planning: true }), chats))).not.toMatch(/Main/)
   })
 
+  it('sets Plan aside while the plan is open, to reopen; once approved Plan is to read, whatever it said', () => {
+    const chats = chatStrip(toCardChats([chat('c1'), { id: PLAN_CHAT, session: 'plan', closed: true }])!)
+    const planning = cardStrip(build({ planning: true }), chats)
+    expect(ids(planning.open)).toEqual(['c1'])
+    expect(planning.closed.map((c) => [c.id, c.readOnly])).toEqual([[PLAN_CHAT, false]])
+    expect(cardStrip(build(), chats).closed.map((c) => [c.id, c.readOnly])).toEqual([[PLAN_CHAT, true]])
+    // An engine that lists no conversations of the card's (older): Plan is open while the plan is.
+    expect(ids(cardStrip(build({ planning: true }), chatStrip([chat('c1')])).open)).toEqual([PLAN_CHAT, 'c1'])
+  })
+
   it("puts a review's own chat first, titled by its first message", () => {
     const strip = cardStrip({ kind: 'review', planning: false, planned: false, earlier: false, reviewFirst: 'Why is the average rounded down?\nmore' }, chatStrip([chat('c1')]))
     expect(strip.open.map((c) => [c.id, c.title, c.session])).toEqual([[REVIEW_CHAT, 'Why is the average rounded down?', 'discuss'], ['c1', 'Chat c1', 'chat:c1']])
     expect(cardStrip({ kind: 'review', planning: false, planned: false, earlier: false }, chatStrip([])).open[0].title).toBe(NEW_CHAT_TITLE)
+    // Closed, it waits first under Closed, titled and talked in as before.
+    const closed = cardStrip({ kind: 'review', planning: false, planned: false, earlier: false, reviewFirst: 'Why is the average rounded down?' },
+      chatStrip(toCardChats([chat('c1'), { id: REVIEW_CHAT, session: 'discuss', closed: true }])!))
+    expect(ids(closed.open)).toEqual(['c1'])
+    expect(closed.closed.map((c) => [c.id, c.title, c.session, c.readOnly])).toEqual([[REVIEW_CHAT, 'Why is the average rounded down?', 'discuss', false]])
   })
 
   it('marks the chat Flow is answering in, whichever it is: the plan, a review\'s own chat, a chat of the card\'s own', () => {
@@ -101,6 +120,46 @@ describe("a card's chats", () => {
     expect(currentChat('main', cardStrip(build(), chatStrip([])))).toBe(DRAFT_CHAT)
     // While the plan is open, Plan.
     expect(currentChat(null, cardStrip(build({ planning: true }), chatStrip([])))).toBe(PLAN_CHAT)
+  })
+
+  // Guard: no chat in the row is special. Every open chat on an unfinished card offers close, whichever it is
+  // (the person's own, Plan while the plan is open, a review's own chat); closed through the same change the app lays
+  // on the status, it waits under Closed with Reopen, its conversation the same, and reopened it is back where it was.
+  // A finished card's chats are read: none closes or reopens.
+  describe('every chat closes alike', () => {
+    // As the engine lists a card's chats (lib/flowchats.py card_shown): the person's, then the card's own
+    // conversations.
+    const listed = (kind: 'build' | 'review') => ({ chats: [chat('c1'), chat('c2', { closed: true }), chat('c3'),
+      kind === 'review' ? { id: REVIEW_CHAT, session: 'discuss', closed: false } : { id: PLAN_CHAT, session: 'plan', closed: false }] })
+    const review: StripPlace = { kind: 'review', planning: false, planned: false, earlier: false, reviewFirst: 'Why is the average rounded down?' }
+    const places: [string, StripPlace][] = [
+      ['a change while its plan is written', build({ planning: true, planned: false })],
+      ['a change whose plan is open to change', build({ planning: true })],
+      ['a change after approval, from before chats', build({ earlier: true })],
+      ['a review', review],
+      ['a review with no message yet', { ...review, reviewFirst: null }]
+    ]
+    const stripOf = (place: StripPlace, status: { chats?: unknown }) => cardStrip(place, chatStrip(toCardChats(status.chats)!))
+    for (const [where, place] of places) {
+      it(`on ${where}`, () => {
+        const status = listed(place.kind)
+        const before = stripOf(place, status)
+        expect(before.open.length).toBeGreaterThan(1)
+        for (const c of before.open) {
+          expect([c.id, chatActions(c, before)]).toEqual([c.id, { close: true, reopen: false, rename: c.own }])
+          expect([c.id, chatActions(c, before, true)]).toEqual([c.id, { close: false, reopen: false, rename: false }])
+          const shut = chatChanged(c.id, { closed: true })(status)
+          const after = stripOf(place, shut)
+          expect(ids(after.open)).toEqual(ids(before.open).filter((id) => id !== c.id))
+          const aside = after.closed.find((x) => x.id === c.id)
+          expect(aside).toEqual(c)
+          expect([c.id, chatActions(aside!, after)]).toEqual([c.id, { close: false, reopen: true, rename: c.own }])
+          expect(stripOf(place, chatChanged(c.id, { closed: false })(shut))).toEqual(before)
+        }
+        // What is under Closed reopens, but what is there only to read (Plan once approved, Earlier discussion).
+        for (const c of before.closed) expect([c.id, chatActions(c, before).reopen]).toEqual([c.id, !c.readOnly])
+      })
+    }
   })
 
   it("tells Flow's own turns in the discussion from what the person typed there", () => {

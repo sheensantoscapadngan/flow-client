@@ -128,6 +128,43 @@ def unit_test():
         missing = x.code
     check(missing == 404, "an unknown chat is a 404")
 
+    print("== the card's own conversations shown as chats close and reopen as any chat does")
+    shown = fc.card_shown(d, "review")
+    check([c["id"] for c in shown] == ["c1", "c2", "c3", "review"]
+          and shown[-1] == {"id": "review", "session": "discuss", "closed": False},
+          "a review lists every chat it shows: the person's, then its own chat (its discussion), open")
+    check(fc.card_shown(d, "build")[-1] == {"id": "plan", "session": "plan", "closed": False}
+          and fc.card_shown(d, None)[-1]["id"] == "plan" and fc.card_shown(d, "fixes") == fc.card_list(d),
+          "a change lists its Plan; a card that is neither shows only the person's chats")
+    out = fc.conversation_set(d, "review", "review", True)
+    kept = json.loads((d / "chats.json").read_text())
+    check(out == {"id": "review", "session": "discuss", "closed": True} and fc.card_shown(d, "review")[-1]["closed"]
+          and kept["conversations"]["review"]["closed_at"] and [c["id"] for c in fc.card_list(d)] == ["c1", "c2", "c3"],
+          "closing a review's own chat keeps only that it is closed, beside the person's chats")
+    fc.card_update(d, "c1", lambda c: c.update(closed=True))
+    fc.card_new(d)
+    check(fc.card_shown(d, "review")[-1]["closed"] and fc.card_get(d, "c1")["closed"],
+          "changing or adding a chat of the person's keeps it closed")
+    stamp = (d / "chats.json").stat().st_mtime_ns
+    fc.talked(d, "review", "plan")
+    fc.talked(d, "build", "discuss")
+    check((d / "chats.json").stat().st_mtime_ns == stamp and fc.card_shown(d, "review")[-1]["closed"],
+          "a turn of another conversation leaves it closed and writes nothing")
+    fc.talked(d, "review", "discuss")
+    check(not fc.card_shown(d, "review")[-1]["closed"], "a turn the person sends to it opens it again")
+    stamp = (d / "chats.json").stat().st_mtime_ns
+    fc.talked(d, "review", "discuss")
+    check((d / "chats.json").stat().st_mtime_ns == stamp, "a turn of it while it is open writes nothing")
+    check(fc.conversation_set(d, "build", "plan", True)["closed"] and not fc.conversation_set(d, "build", "plan", False)["closed"],
+          "a change's Plan closes and reopens")
+    for kind, cid in (("build", "review"), ("review", "plan"), ("review", "c1"), ("review", None)):
+        try:
+            fc.conversation_set(d, kind, cid, True)
+            wrong = None
+        except fc.ChatError as x:
+            wrong = x.code
+        check(wrong == 404, "no such conversation on a %s card: %r is a 404" % (kind, cid))
+
     print("== a chat's own folder of files, and nothing outside it")
     check(fc.card_files(d, "main") == d / "chat-files" / "main" and fc.card_files(d, "c2") == d / "chat-files" / "c2",
           "a card's chats keep their files in the task folder, the main chat's under main")
@@ -217,9 +254,10 @@ def card_test():
           and "not in the repository, unless they ask for a file in the repository" in first
           and os.path.isdir(files), "its first turn names the chat's own folder of files, made outside the repository")
     chats = e.json("status", "--json").get("chats") or []
-    check(len(chats) == 1 and chats[0]["id"] == "c1" and chats[0]["title"] == "How does average handle negatives?"
-          and chats[0]["turns"] == 1 and chats[0]["updated"] and not chats[0]["running"],
-          "flow status --json lists the chat, titled by its first message's first line")
+    check(len(chats) == 2 and chats[0]["id"] == "c1" and chats[0]["title"] == "How does average handle negatives?"
+          and chats[0]["turns"] == 1 and chats[0]["updated"] and not chats[0]["running"]
+          and chats[1] == {"id": "plan", "session": "plan", "closed": False},
+          "flow status --json lists the chat, titled by its first message's first line, then Plan")
     sid = json.load(open(os.path.join(task, "chats.json")))["chats"][0]["session_id"]
     check(os.path.exists(os.path.join(task, "conversations", "chat-%s.jsonl" % sid)),
           "its transcript is kept beside the main chat's")
@@ -249,6 +287,24 @@ def card_test():
     renamed = e.json("chat", "c1", "--rename", "Negatives", "--json")
     check(renamed.get("title") == "Negatives", "a chat can be renamed")
 
+    # Plan, the plan's conversation shown as a chat while the plan is open, closes and reopens as any chat does, and
+    # a message sent to it opens it again, its conversation carrying on.
+    plan_sid = json.load(open(os.path.join(task, "state.json")))["stages"]["plan"]["session_id"]
+    out = e.json("chat", "plan", "--close", "--json")
+    check(out == {"id": "plan", "session": "plan", "closed": True}
+          and e.json("status", "--json")["chats"][-1]["closed"], "flow chat plan --close sets Plan aside")
+    check(e.json("chat", "plan", "--reopen", "--json")["closed"] is False, "and --reopen brings it back")
+    for argv in (["chat", "plan"], ["chat", "plan", "--turn", "--message", "hi"], ["chat", "plan", "--rename", "x"],
+                 ["chat", "review", "--close"]):
+        check(e.run(*argv, expect=1).returncode == 1, "flow %s is refused" % " ".join(argv))
+    e.json("chat", "plan", "--close", "--json")
+    # (The stand-in agent never saw this card's planning session, made in a terminal: its reply fails, the turn not.)
+    r = e.run("plan", "--turn", "--message", "Keep the old behaviour for an empty list.", expect=None)
+    start = events(ndjson(r.stdout), "turn_start")
+    check(start and start[0]["session"] == plan_sid and start[0]["first"] is False
+          and not e.json("status", "--json")["chats"][-1]["closed"],
+          "a message sent to Plan set aside opens it again, and its conversation carries on")
+
     draft = e.json("record", "--draft", "TEST-80", "--session", "chat:c1", "--json", env={"FAKE_DRAFT": "decision"})
     check(draft.get("conversation") == "chat-%s" % sid and draft.get("proposals")
           and draft["proposals"][0]["quote"] == "more",
@@ -265,7 +321,7 @@ def card_test():
 
     # The API's routes, on the same card.
     code, out = api.route("GET", "/api/tasks/TEST-80/chats", {}, None)
-    check(code == 200 and [c["id"] for c in out["chats"]] == ["c1"], "GET /chats lists the card's chats")
+    check(code == 200 and [c["id"] for c in out["chats"]] == ["c1", "plan"], "GET /chats lists the card's chats")
     code, made = api.route("POST", "/api/tasks/TEST-80/chats", {}, {"title": "Edge cases"})
     check(code == 201 and made["id"] == "c2" and made["title"] == "Edge cases" and made["turns"] == 0,
           "POST /chats opens an empty chat, with the title given")
@@ -288,6 +344,14 @@ def card_test():
     check(code == 200 and got["title"] == "Empty lists", "POST /chats/<id>/rename")
     check(refused(api, "POST", "/api/tasks/TEST-80/chats/c9/turn", {"message": "x"})[0] == 404
           and refused(api, "GET", "/api/tasks/TEST-80/chats/..", None)[0] == 404, "an unknown chat is a 404")
+    for path, want in (("/api/tasks/TEST-80/chats/plan/close", True), ("/api/tasks/TEST-80/chats/plan/reopen", False)):
+        code, got = api.route("POST", path, {}, {})
+        check(code == 200 and got == {"id": "plan", "session": "plan", "closed": want}, "POST plan/%s"
+              % path.rsplit("/", 1)[1])
+    check(refused(api, "POST", "/api/tasks/TEST-80/chats/review/close", {})[0] == 404
+          and refused(api, "POST", "/api/tasks/TEST-80/chats/plan/turn", {"message": "x"})[0] == 404
+          and refused(api, "POST", "/api/tasks/TEST-80/chats/--reopen/close", {})[0] == 404,
+          "a change has no review chat, Plan is talked to as the plan, and an id that is no chat is a 404")
     code, out = api.route("POST", "/api/tasks/TEST-80/chats/c2/stop", {}, {})
     check(code == 200 and out == {"stopped": False}, "stopping a chat with no turn running stops nothing")
     holder = Holder(task, ".lock-chat-c2", "chat")
@@ -308,7 +372,7 @@ def card_test():
           "while planning, a chat edits nothing, so a discussion turn does not hold it up")
     holder.end()
     code, s = api.route("GET", "/api/tasks/TEST-80", {}, None)
-    check(code == 200 and [c["id"] for c in s.get("chats") or []] == ["c1", "c2"],
+    check(code == 200 and [c["id"] for c in s.get("chats") or []] == ["c1", "c2", "plan"],
           "the card's status in the API carries its chats")
     code, d = api.route("POST", "/api/tasks/TEST-80/record/draft", {}, {"session": "chat:c2"})
     check(code == 200 and d["conversation"].startswith("chat-"), "POST /record/draft takes chat:<id>")

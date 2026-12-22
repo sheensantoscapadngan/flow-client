@@ -65,7 +65,7 @@ import { runGate } from '../../../shared/rungate'
 import { AuthorSays } from '../components/behaviour/Behaviour'
 import { Chat, useChatSession, type Pending } from '../components/Chat'
 import { ChatStrip, useCardChats } from '../components/CardChats'
-import { cardChatEmpty, REVIEW_CHAT } from '../../../shared/chats'
+import { cardChatEmpty, DRAFT_SESSION, REVIEW_CHAT, REVIEW_DRAFT_EMPTY } from '../../../shared/chats'
 import { useYourStep, YourStepPanel } from '../components/YourStep'
 import { stepMessage } from '../../../shared/step'
 import { cn } from '../ui/cn'
@@ -213,7 +213,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const retest = useRetest(name, s, { enabled: Boolean(s && !cardEnded(s)), onError: (why) => toast(proveError(why)), toast })
   const [pending, setPending] = useState<Pending | null>(null)
   // The chats (design.md section 37): the review's own (its discussion) first, titled by its first message, then the
-  // others; no Main chat. Something sent to the chat from elsewhere (a step's walk) goes to the review's own.
+  // others; no Main chat. Something sent to the chat from elsewhere (a step's walk) goes to the review's own, closed or
+  // not: sending to it reopens it.
   const reviewFirst = useChatSession(name, 'discuss').lines.find((l) => l.type === 'user_message' || (l.type === 'flow' && l.event === 'turn_start' && l.text))
   const chats = useCardChats(name, s, { kind: 'review', planning: false, planned: false, earlier: false, reviewFirst: reviewFirst ? String(reviewFirst.text ?? '') : null,
     replying: { plan: false, discuss: replying(s, 'discuss') } }, toast)
@@ -514,12 +515,19 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       )}
 
       {/* The review's own chat (QA fresh P13), its first: its discussion, where what is worth raising is drafted as a
-          comment for the person to confirm. An ordinary chat in the row, titled by its first message. */}
+          comment for the person to confirm. An ordinary chat in the row, titled by its first message, closed and
+          reopened as any other. */}
       {chat && (!chats.supported || chats.current === REVIEW_CHAT) && (
         <Chat key="discuss" task={name} session="discuss" bare pending={pending}
           closed={ended ? 'This review is finished.' : undefined}
           aboveComposer={<RecordDecision task={name} from="conversation" session="discuss" onRecorded={refresh} className="mb-2" />}
           empty="Ask about the pull request, or say what you would raise with its author." />
+      )}
+
+      {/* Every chat closed, the review's own too: the box alone, where sending starts a chat. */}
+      {chat && chats.supported && !chats.entry && (
+        <Chat key="draft" task={name} session={DRAFT_SESSION} bare autoFocus closed={ended ? 'This review is finished.' : undefined}
+          onSend={(text, files) => void chats.start(text, files)} empty={REVIEW_DRAFT_EMPTY} />
       )}
 
       {/* Highlight anything on these tabs and ask about it in line, or raise it as a finding (design.md section 19). */}

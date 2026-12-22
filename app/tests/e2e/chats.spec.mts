@@ -1,7 +1,8 @@
 // Chats (design.md section 37) on the demo data's stand-in engine (src/main/fixtures-chats.ts): Chat beside Build and
 // Review, where a new chat about a repository talks an idea through, proposes what to build, and Build this makes the
 // card and opens it, the chat then saying what it is building; closing, reopening and deleting a chat; and more than
-// one chat on a card, kept across a reload, and closed again. Views go to docs/ux/chats-*.png in light and dark.
+// one chat on a card, kept across a reload, and closed again, every one alike (Plan and a review's own chat too).
+// Views go to docs/ux/chats-*.png in light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -244,6 +245,7 @@ async function openCard(title: string) {
 
 const chips = () => page.getByTestId('chat-chip')
 const chip = (id: string) => page.locator(`[data-testid=chat-chip][data-id="${id}"]`)
+const closedItem = (id: string) => page.locator(`[data-testid=chat-closed-item][data-id="${id}"]`)
 
 test("a card's chats: Plan while it plans, + New chat, a turn in it, back to Plan, and a reload keeps them", async () => {
   await openCard('Add retries to webhook delivery')
@@ -286,6 +288,20 @@ test("a card's chats: Plan while it plans, + New chat, a turn in it, back to Pla
   await expect(chips().last().getByTestId('chat-chip-title')).toHaveText('Failed deliveries')
   await expect(chips().last()).toHaveAttribute('data-active', 'true')
   await expect(page.getByTestId('user-message')).toContainText('How are failed deliveries logged today?')
+
+  // Plan closes as any chat does: ⋯ › Close, then under Closed, and reopened from there as it was.
+  await chip('plan').getByRole('button').first().click()
+  await page.getByTestId('chat-more').click()
+  await expect(page.getByTestId('chat-rename')).toHaveCount(0)
+  await page.getByTestId('chat-close-menu').click()
+  await expect(chip('plan')).toHaveCount(0)
+  await expect(chips().first()).toHaveAttribute('data-active', 'true')
+  await page.getByTestId('chat-closed-menu').click()
+  await expect(closedItem('plan')).toContainText('Reopen')
+  await closedItem('plan').click()
+  await expect(chips().first()).toHaveAttribute('data-id', 'plan')
+  await expect(chip('plan')).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('chat')).not.toContainText('How are failed deliveries logged today?')
 })
 
 test("once approved, Plan is closed to read; closing the last chat leaves the box, and sending starts a chat with Done discussing", async () => {
@@ -345,16 +361,48 @@ test("an old card's Main turns are its Earlier discussion, to read", async () =>
   await expect(box()).toHaveCount(0)
 })
 
-test("a review card's own chat is its first chat, titled by its first message", async () => {
+test("a review card's own chat is its first chat, titled by its first message, and closes and reopens as any chat", async () => {
   await page.getByTestId('nav-review').click()
   await page.getByTestId('tile').filter({ hasText: 'Fix average' }).locator('.tile-title').click()
   await page.getByTestId('tab-conversation').click()
   await expect(chips()).toHaveCount(2)
   await expect(page.getByTestId('chat-strip')).not.toContainText('Main')
   await expect(chips().first()).toHaveAttribute('data-id', 'review')
-  await chips().last().getByRole('button').first().click()
+  // Its first message titles it.
+  await chip('review').getByRole('button').first().click()
+  await box().fill('Why is the average rounded down?')
+  await box().press('Enter')
+  await expect(page.getByTestId('turn').last()).toHaveAttribute('data-state', 'done', { timeout: 20_000 })
+  await expect(chip('review').getByTestId('chat-chip-title')).toHaveText('Why is the average rounded down?', { timeout: 5_000 })
+
+  // Like the chat beside it, it has ×: closed, it waits under Closed and the next chat shows.
+  await chips().last().hover()
+  await expect(chips().last().getByTestId('chat-close')).toBeVisible()
+  await chip('review').hover()
+  await chip('review').getByTestId('chat-close').click()
+  await expect(chip('review')).toHaveCount(0)
+  await expect(page.getByTestId('chat-closed-menu')).toHaveText('Closed (1)')
+  await expect(chips().first()).toHaveAttribute('data-active', 'true')
   await expect(page.getByTestId('chat')).toContainText('It answers 0')
+  // Reopened from Closed, first again, its conversation as it was.
+  await page.getByTestId('chat-closed-menu').click()
+  await expect(closedItem('review')).toContainText('Reopen')
+  await closedItem('review').click()
+  await expect(chips().first()).toHaveAttribute('data-id', 'review')
+  await expect(chip('review')).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('user-message').first()).toContainText('Why is the average rounded down?')
+
+  // ⋯ › Close too; with the other chat closed as well, the box alone, where sending starts a chat.
+  await page.getByTestId('chat-more').click()
+  await page.getByTestId('chat-close-menu').click()
+  await chips().first().getByTestId('chat-close').click()
+  await expect(chips()).toHaveCount(0)
+  await expect(page.getByTestId('chat-closed-menu')).toHaveText('Closed (2)')
+  await expect(page.getByTestId('chat')).toContainText('Sending starts a chat')
+  await page.getByTestId('chat-closed-menu').click()
+  await closedItem('review').click()
+  await expect(chip('review')).toHaveAttribute('data-active', 'true')
   await page.getByTestId('chat-new').click()
   await expect(page.getByTestId('chat')).toContainText('it changes nothing')
-  await expect(chips()).toHaveCount(3)
+  await expect(chips()).toHaveCount(2)
 })

@@ -1,14 +1,17 @@
 // Chats (design.md section 37): a conversation is a chat, and there can be many. There is no "Main" chat (0.4.3): a
 // card's chats are its own chats, each its own session `chat:<id>` under /api/tasks/<task>/chats/<id>; while the plan is
 // open its conversation is a chat named Plan (the engine's `plan` session), closed but readable once it is approved; a
-// review's own chat (its `discuss` session) is its first chat. Flow's own turns in a change's discussion (the fixes it
-// makes, their check) are not a chat: they are What Flow did. Beside Build and Review, Chat holds conversations about a
-// repository before there is a card (/api/chats); one turns into a build card in a click. This file reads what the
-// engine answers, and holds the small rules both views share.
+// review's own chat (its `discuss` session) is its first chat. Every open chat on an unfinished card closes and reopens
+// alike, whichever it is (`chatActions`). Flow's own turns in a change's discussion (the fixes it makes, their check)
+// are not a chat: they are What Flow did. Beside Build and Review, Chat holds conversations about a repository before
+// there is a card (/api/chats); one turns into a build card in a click. This file reads what the engine answers, and
+// holds the small rules both views share.
 import type { ChatTurn } from './chat'
 import type { StreamLine } from './types'
 
-/** One of a card's extra chats, as GET /api/tasks/<t>/chats and the status's `chats` list it. */
+/** One of a card's chats, as GET /api/tasks/<t>/chats and the status's `chats` list it: a chat of the person's own, or
+ * (with `session`) one of the card's own conversations shown as a chat, Plan or a review's own chat, of which the list
+ * says only whether it is closed (lib/flowchats.py CARD_CONVERSATIONS); the rest is its conversation's. */
 export interface CardChat {
   id: string
   title: string
@@ -20,6 +23,8 @@ export interface CardChat {
   /** It has run a turn that may edit the code, so Done discussing has its edits to check; null from an engine that
    * does not say. */
   edits: boolean | null
+  /** The card's own conversation this entry is (`plan`, `discuss`); absent on a chat of the person's own. */
+  session?: string
 }
 
 /** A repository a repo chat is about: its name, the checkout on this Mac, its GitHub `owner/name`, and the branch the
@@ -105,7 +110,8 @@ export function toCardChat(v: unknown): CardChat | null {
     turns: Number(o.turns) || 0,
     closed: o.closed === true,
     running: o.running === true,
-    edits: typeof o.edits === 'boolean' ? o.edits : null
+    edits: typeof o.edits === 'boolean' ? o.edits : null,
+    ...(str(o.session) ? { session: String(o.session) } : {})
   }
 }
 
@@ -260,6 +266,16 @@ function order(c: CardChat): number {
   return n ? Number(n[1]) : Date.parse(c.created ?? '') || Number.MAX_SAFE_INTEGER
 }
 
+/** The card's chats with one changed (closed, reopened, renamed), as the next status lists them: shown at once
+ * (CardChats.tsx useCardChats, through the intent's overlay). Any chat the strip shows, the card's own conversations
+ * too, since the engine lists them all. */
+export const chatChanged = (id: string, patch: Partial<CardChat>) => <S extends { chats?: unknown }>(s: S): S => {
+  const fix = (l: unknown[]) => l.map((c) => (c && typeof c === 'object' && (c as { id?: unknown }).id === id ? { ...c, ...patch } : c))
+  const v = s.chats
+  const list = v && typeof v === 'object' && !Array.isArray(v) ? (v as { chats?: unknown }).chats : null
+  return { ...s, chats: Array.isArray(v) ? fix(v) : Array.isArray(list) ? { ...(v as object), chats: fix(list) } : v }
+}
+
 /** The pending chats the status does not agree with yet; the rest have landed and are dropped. */
 export function stillPending(chats: CardChat[], pending: CardChat[]): CardChat[] {
   return pending.filter((p) => {
@@ -268,7 +284,7 @@ export function stillPending(chats: CardChat[], pending: CardChat[]): CardChat[]
   })
 }
 
-/** One entry of the strip over a card's Chat tab: a chat of its own (`own`: renamed and closed), or one of the card's
+/** One entry of the strip over a card's Chat tab: a chat of its own (`own`: it can be renamed), or one of the card's
  * conversations shown as a chat (Plan, a review's own chat, Earlier discussion). `readOnly`: read, never added to. */
 export interface StripChat {
   id: string
@@ -296,23 +312,37 @@ export interface StripPlace {
 }
 
 const own = (c: CardChat): StripChat => ({ id: c.id, title: c.title, session: chatSession(c.id), own: true, running: c.running, readOnly: false, edits: c.edits })
+const mine = (l: CardChat[]) => l.filter((c) => !c.session).map(own)
 
 /**
  * The strip (design.md section 37): on a change, Plan while the plan is open, then its own chats; Plan once approved,
  * and an old card's Earlier discussion, under Closed to read. On a review, its own chat first, titled by its first
- * message, then the others. No "Main".
+ * message, then the others. No "Main". Plan while the plan is open, and a review's own chat, wait under Closed to be
+ * reopened when the engine lists them closed, as the person's own chats do.
  */
 export function cardStrip(place: StripPlace, chats: { open: CardChat[]; closed: CardChat[] }): { open: StripChat[]; closed: StripChat[] } {
+  const aside = (id: string) => chats.closed.some((c) => c.id === id && c.session)
   const plan: StripChat = { id: PLAN_CHAT, title: PLAN_TITLE, session: 'plan', own: false, running: Boolean(place.replying?.plan), readOnly: !place.planning }
   const earlier: StripChat = { id: EARLIER_CHAT, title: EARLIER_TITLE, session: 'discuss', own: false, running: false, readOnly: true }
   if (place.kind === 'review') {
     const review: StripChat = { id: REVIEW_CHAT, title: place.reviewFirst ? titleFrom(place.reviewFirst) : NEW_CHAT_TITLE, session: 'discuss', own: false, running: Boolean(place.replying?.discuss), readOnly: false }
-    return { open: [review, ...chats.open.map(own)], closed: chats.closed.map(own) }
+    return aside(REVIEW_CHAT) ? { open: mine(chats.open), closed: [review, ...mine(chats.closed)] } : { open: [review, ...mine(chats.open)], closed: mine(chats.closed) }
   }
+  const planOpen = place.planning && !aside(PLAN_CHAT)
   return {
-    open: [...(place.planning ? [plan] : []), ...chats.open.map(own)],
-    closed: [...(!place.planning && place.planned ? [plan] : []), ...(place.earlier ? [earlier] : []), ...chats.closed.map(own)]
+    open: [...(planOpen ? [plan] : []), ...mine(chats.open)],
+    closed: [...(!planOpen && (place.planning || place.planned) ? [plan] : []), ...(place.earlier ? [earlier] : []), ...mine(chats.closed)]
   }
+}
+
+/**
+ * What a chat in the strip offers (design.md section 37), the same for every chat whichever it is: on an unfinished
+ * card an open chat closes (× on its chip, ⋯ › Close) and a closed one reopens from Closed, unless it is there only to
+ * read (Plan once approved, Earlier discussion); a chat of the person's own is renamed. A finished card's chats are read.
+ */
+export function chatActions(c: StripChat, strip: { open: StripChat[] }, ended = false): { close: boolean; reopen: boolean; rename: boolean } {
+  const open = strip.open.some((o) => o.id === c.id)
+  return { close: !ended && open, reopen: !ended && !open && !c.readOnly, rename: !ended && c.own }
 }
 
 /** The chat to show: a conversation opened just now from Closed to read (`reading`, never remembered: Plan, Earlier
@@ -339,6 +369,8 @@ export function cardChatEmpty(kind: 'build' | 'review', planning: boolean): stri
 
 /** The box with no chat yet, on a change: sending starts one. */
 export const DRAFT_EMPTY = 'Ask about the change, or say what should change. Sending starts a chat.'
+/** The box with no chat yet, on a review (its own chat closed too). */
+export const REVIEW_DRAFT_EMPTY = 'Ask about the pull request. Sending starts a chat.'
 
 /**
  * The messages Flow sends a change's discussion itself (lib/flowapi.py FIX_MESSAGE; bin/flow address_fix_message and

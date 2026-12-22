@@ -4889,6 +4889,8 @@ def replan_open(t, why):
     except fp.ReplanError as e:
         raise FlowError(str(e))
     t.save()
+    # The plan opened to change is changed in the Plan chat: one closed while the plan was first written opens again.
+    chats_lib().talked(t.dir, t.kind, "plan")
     emit(t, "notice", code="replan_opened", message="The plan is open to change; the build waits until you approve it.")
 
 
@@ -6040,6 +6042,8 @@ def plan_app(t, args):
             raise FlowError("the plan is approved; `flow plan --reopen` opens it to change, or discuss the change in "
                             "`flow discuss`")
         attached = turn_attachments(t, args)
+        # Sent to the Plan chat closed in the app (an answer to a plan question, Ask about this): it is open again.
+        chats_lib().talked(t.dir, t.kind, "plan")
         st = t.stage("plan")
         before = t.plan_hash()
         if st.get("session_id") and not args.new:
@@ -11940,6 +11944,8 @@ def review_chat_turn(t, args):
     if not words and not attached:
         raise FlowError("a discussion turn needs a message (--message)")
     hold(t, conversation("discuss"), "running.discuss", label="discuss")
+    # Sent to the review's own chat closed in the app (from Ask about this, a step's walk): it is open again.
+    chats_lib().talked(t.dir, t.kind, "discuss")
     running = holder_line(next(iter(others(t, "review", "followup")), None))
     if not running and not t.p("pr-context.md").exists():
         raise FlowError("run `flow review` first so the change is checked out and its context fetched")
@@ -14483,7 +14489,8 @@ def chat_done(t, cid):
 def cmd_chat(t, args):
     """`flow chat`: more chats on this card beside its main one. --list lists them; --new opens one (with --turn, its
     first turn too); `flow chat <id> --turn --message ...` is one turn; --rename, --close and --reopen keep them;
-    --done checks the edits a chat made, as Done discussing does."""
+    --done checks the edits a chat made, as Done discussing does. `flow chat plan` (a change) and `flow chat review`
+    (a review) close and reopen the card's own conversation the app shows as that chat."""
     fc = chats_lib()
     t.require()
     try:
@@ -14508,6 +14515,16 @@ def cmd_chat(t, args):
                 chat = fc.card_public(t.dir, fc.card_get(t.dir, cid))
                 print(json.dumps(chat) if args.json else "Opened chat %s." % cid)
                 return 0
+        own = fc.conversations(t.kind).get(cid)
+        if own:
+            # The card's own conversation shown as a chat (Plan, a review's own chat): it closes and reopens as any
+            # chat does; it is talked to as itself.
+            if not (args.close or args.reopen) or args.turn or args.done or args.rename is not None:
+                raise FlowError("%s is the card's own conversation: `flow chat %s --close` or --reopen sets it aside "
+                                "or brings it back; talk in it with `flow %s --turn`" % (cid, cid, own))
+            out = fc.conversation_set(t.dir, t.kind, cid, args.close)
+            print(json.dumps(out) if args.json else "%s: %s" % (cid, "closed" if out["closed"] else "open"))
+            return 0
         if not fc.CARD_ID.match(cid or ""):
             raise FlowError("a card's chats are c1, c2, ...; `flow chat --list` lists them")
         if args.turn:
@@ -27097,8 +27114,9 @@ def status_snapshot(t):
            "stages": stages, "next": {"action": action, "why": why}, "running": locks,
            "events": t.p(EVENT_LOG).exists() and sum(1 for _ in open(str(t.p(EVENT_LOG)), "rb")),
            "walkthrough": walkthrough_view(t), "threads": thread_counts(t), "passages": thread_passages(t),
-           # The card's other chats, open and closed (lib/flowchats.py), so the app needs no poll of its own.
-           "chats": chats_lib().card_list(t.dir),
+           # Every chat the card shows, open and closed, its own conversations' among them (lib/flowchats.py), so
+           # the app needs no poll of its own.
+           "chats": chats_lib().card_shown(t.dir, t.kind),
            # What a running command is doing now, how far along and how long is left (lib/flowprogress.py), and the
            # comments' drafting on its own, as it runs beside the others.
            "working": progress_lib().current(t.dir),
@@ -33986,7 +34004,8 @@ def main():
                                     "one may do follows the card (questions while planning, changes once the plan is "
                                     "approved, checked by Done discussing; read-only on someone else's PR). "
                                     "Chats about repositories before there is a card: `flow repo-chat --help`")
-    p.add_argument("id", nargs="?", help="the chat's id (c1, c2, ...); leave it out to list the chats")
+    p.add_argument("id", nargs="?", help="the chat's id (c1, c2, ...; plan or review, the card's own conversation, "
+                                         "to --close or --reopen it); leave it out to list the chats")
     p.add_argument("--list", action="store_true", help="list the card's chats, open and closed (the default)")
     p.add_argument("--new", action="store_true", help="open a new chat (with --turn, also its first turn); with an id "
                                                       "and --turn, start that chat's conversation over")
