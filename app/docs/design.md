@@ -2877,9 +2877,20 @@ details are a section of their own, after Decisions, so Behaviour stays light.
   endpoint shows the building state, Make average handle empty lists the unwritten one. Views:
   docs/ux/how-built-build-*.png (how-built-build.spec.mts).
 - **Read marks, for progress only** (2026-12-16; section 28). Someone who cares about the implementation can go
-  through the tab as through Behaviour: the Database part, each API route, each row of Also underneath, the
-  "Everything people and clients touch" group and each choice made while building have Mark read, and fold to their
-  line once read (a part to its label, a route to its row, a choice to what was chosen), chips and mark still in view.
+  through the tab as through Behaviour: everything it shows has Mark read, the Database part, each API route, each row
+  of Also underneath (an area with none, its line saying so, as the Database's "No database change"), each contract no
+  route opens to, each place the repositories meet, the "Everything people and
+  clients touch" group, each change from the plan, each choice made while building, and How the parts fit together
+  (its words, and each journey), and folds to its line once read (a part to its label, a route or a contract to its
+  row, a choice, a change from the plan or a place the repositories meet to its first line), chips and mark still in
+  view. A contract no route opens to is one row as a route is, its kind and its line, open to its request and response
+  until it is read (2026-12-22: before, Other contracts, where the repositories meet and the changes from the plan had
+  no mark). The tab draws its parts from one list (`BuiltParts`, shared/builtread.ts) and its read items come from the
+  same list, each part saying whether it is one item or one per row (`READ`, typed over every part), so a part added
+  to the tab cannot go without its mark; a unit test over the demo's cards checks that every row has its item and
+  every item its row, and read-marks-built.spec.mts that no words on the tab sit outside a marked row but its own
+  (the lead, the headings, the notes on what was not checked). Details by area, the walkthrough's reference at the
+  end, has no marks: it is looked things up in, not read through.
   A row of What it touches (a table, a migration, Also underneath) ends its first line with its chips, its mark and
   then Ask (and Raise), side by side in the flow, so the mark never sits under Ask, read or not, with a line under
   it or not; a contract's head and an opened route keep the card's Ask gutter, Raise's width on a review included
@@ -4692,17 +4703,25 @@ card comes back unread (shared/readmarks.ts `markOf`, `carryMarks`; shared/evide
 What is left before the PR counts each behaviour once, by its row.
 
 **How it's built, for progress only** (section 19). Its rows are read the same way, under `h:` keys
-(shared/builtread.ts): the database (`h:db`) keeps each of its changes in a line; an API route (`h:route:<id>`, or its
-method and path) its method and path, what it does, a short hash of its request and response, and its status chip
-(Proven, Not proven, …); a row of Also underneath (`h:also:<id>`) its area, name, kind and what it does; everything
-people and clients touch (`h:inventory`) each row's line; a choice made while building its words, what else was
-weighed, why, whether it is followed and where it is in the code; How the parts fit together, its words over the
-journeys (`h:flows`) and each journey with its diagrams (`h:flow:<id>`, or its title), their words by line and their
+(shared/builtread.ts), every part it shows (`BuiltParts`) by one rule each (`READ`): the database (`h:db`) as one, as
+its tables, migrations, backfills and JSON keys are one change to the data, keeping each change in a line; an API
+route (`h:route:<id>`, or its method and path) its method and path, what it does, a short hash of its request and
+response, and its status chip (Proven, Not proven, …); a row of Also underneath (`h:also:<id>`) its area, name, kind
+and what it does; API routes or Also underneath with none (`h:routes`, `h:also`) the line saying so, as the database
+with no change is read; a contract no route opens to (`h:contract:<id>`, or its line), one as a route is, its line, the
+same hash of its request and response and its status chip; a place the repositories meet (`h:seam:<hash of its two
+files>`, then `:2`… for another between the same two), each its own as each agrees or not and is decided apart, what
+was compared, whether they agree, and why not or what was decided, keyed by its files as the review writes its ledger
+again each round in other words and order; everything people and clients touch (`h:inventory`) as one, a table of
+short lines, each row's line; a change from the plan (`h:deviation:<n>`, by its place in the build's list, as the
+record numbers it) what the build did and why; a choice made while building its words, what else was weighed, why,
+whether it is followed and where it is in the code; How the parts fit together, its words over the journeys
+(`h:flows`) and each journey with its diagrams (`h:flow:<id>`, or its title), their words by line and their
 diagrams as a short hash. A choice the record holds as a decision keeps its
 mark under that decision (`d:<id>`). What changed reads "What it does was …", "Its request or response changed",
 "The diagram changed",
-"Rather than … then", "The code moved: a.js:83-89 → b.js:12-30", or what the database or the list says now and no
-longer. The tab has its own progress, Next unread, Show unread only and quiet count, but none of it is in the card's
+"Rather than … then", "The code moved: a.js:83-89 → b.js:12-30", "Agree then, disagree now", "Why was …", or what
+the database, the list or a disagreement says now and no longer. The tab has its own progress, Next unread, Show unread only and quiet count, but none of it is in the card's
 count of what is left or the Next panel's "N not read yet". Decisions about the code (shown only on How it's built) are not Decisions' items either.
 
 **Kept with the card.** The engine keeps the marks in the task folder's `marks/read.json` (GET and POST
@@ -4728,11 +4747,13 @@ once, as every click is, section 43),
 `components/record/reading.ts` (the card's counts), lib/flowmeaning.py and `flow record --meaning` (the check), wired into
 `behaviour/Layers.tsx` and `record/Evidence.tsx` (Behaviour's rows, header line and Not tied items, with
 `shared/evidence.ts`), `record/Decisions.tsx`,
-`behaviour/HowBuilt.tsx` and `behaviour/Underneath.tsx` (with `shared/builtread.ts` and `behaviour/BuiltRead.tsx`),
+`behaviour/HowBuilt.tsx`, `behaviour/Underneath.tsx` and `behaviour/CrossRepo.tsx` (with `shared/builtread.ts` and
+`behaviour/BuiltRead.tsx`),
 `views/Card.tsx` and `views/ReviewCard.tsx`. Tests:
 `tests/run.py read_marks_test`, `tests/meaning_test.py`, `app/tests/unit/readmarks.test.ts` (the carry-over),
 `app/tests/unit/evidence.test.ts`, `app/tests/unit/builtread.test.ts`,
-`app/tests/e2e/read-marks.spec.mts`, `app/tests/e2e/read-marks-built.spec.mts` (docs/ux/read-marks-*.png).
+`app/tests/e2e/read-marks.spec.mts`, `app/tests/e2e/read-marks-built.spec.mts` (docs/ux/read-marks-*.png),
+`app/tests/e2e/multi.spec.mts` (a place the repositories meet).
 
 ## 29. Load and polling (2026-12-14 incident: load average 360, "Can't reach Flow")
 

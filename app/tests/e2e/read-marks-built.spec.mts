@@ -1,9 +1,10 @@
-// Read marks on How it's built (design.md sections 19 and 28), on demo data, for progress only: each row of What it
-// touches (the database, each API route, each other change underneath, everything people and clients touch) and each
-// choice made while building has Mark read, and folds to its line once read. The tab has its own "N of M read", Next
-// unread (`n`), Show unread only and a quiet count, on a build card and on a review card; none of it counts in the Next
-// panel's quiet "N not read yet", and a done card shows no marks. A row read before that changed since is unread
-// again and says what changed. Saved in light and dark to docs/ux/read-marks-built-*.png.
+// Read marks on How it's built (design.md sections 19 and 28), on demo data, for progress only: every part the tab
+// shows (the database, each API route, each other change underneath, each contract no route opens to, everything
+// people and clients touch, each change from the plan, each choice made while building, How the parts fit together) has
+// Mark read, and folds to its line once read; nothing the tab shows is outside a row with a mark but its own words. The
+// tab has its own "N of M read", Next unread (`n`), Show unread only and a quiet count, on a build card and on a review
+// card; none of it counts in the Next panel's quiet "N not read yet", and a done card shows no marks. A row read before
+// that changed since is unread again and says what changed. Saved in light and dark to docs/ux/read-marks-built-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -31,7 +32,9 @@ test.beforeAll(async () => {
     cwd: root,
     env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
       // A review merged on GitHub: a done card.
-      FLOW_APP_DEMO_DONE: JSON.stringify({ 'review-csv-import': 'merged' }) } as Record<string, string>
+      FLOW_APP_DEMO_DONE: JSON.stringify({ 'review-csv-import': 'merged' }),
+      // "Search your orders", whose walkthrough has a contract no route opens to (its command line).
+      FLOW_APP_DEMO_SHOP: '1' } as Record<string, string>
   })
   await app.evaluate(({ shell }) => {
     shell.openExternal = async () => {}
@@ -73,6 +76,26 @@ const progress = () => bar().getByTestId('read-progress')
 const unreadOn = (tab: string) => page.getByTestId(`tab-${tab}`).getByTestId('unread-count')
 const check = (key: string) => row(key).getByTestId('read-mark').first().getByRole('checkbox').check()
 
+/** What How it's built shows outside every row with a mark: only the tab's own words should be (its lead and bar, the
+ * headings and What it touches' line, notes on what was not checked, the way back), and Details by area, the
+ * walkthrough's reference. */
+async function unmarked(): Promise<string[]> {
+  const fold = page.getByTestId('underneath-fold').getByTestId('show-row').first()
+  if ((await fold.count()) && (await fold.getAttribute('aria-expanded')) !== 'true') await fold.click()
+  return page.getByTestId('how-built').evaluate((root) => {
+    const own = ['how-built-lead', 'stale', 'updating', 'read-bar', 'not-checked', 'unchecked', 'underneath-missing', 'details-by-area', 'ask-actions', 'jump-back-bar']
+      .map((t) => `[data-testid=${t}]`).concat('h3', '[data-testid=underneath-fold] > :first-child').join(', ')
+    const out: string[] = []
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const el = n.parentElement
+      if (!n.textContent?.trim() || !el?.checkVisibility() || el.closest('[data-read-key]') || el.closest(own)) continue
+      out.push(n.textContent.trim().slice(0, 60))
+    }
+    return out
+  })
+}
+
 test('a build card: each row of What it touches and each choice is marked read, folds, and counts on the tab alone', async () => {
   await openCard('build', 'Export members as CSV')
   // Nothing on Behaviour or Decisions is marked read (the evidence page says on its row what changed), and How it's
@@ -84,8 +107,10 @@ test('a build card: each row of What it touches and each choice is marked read, 
   await page.getByTestId('tab-built').click()
   await expect(bar()).toBeVisible()
   // Read before and changed since: the route says what it did then, the choice where its code was.
-  await expect(progress()).toHaveText('0 of 10 read · 2 changed')
-  await expect(unreadOn('built')).toHaveText('10')
+  await expect(progress()).toHaveText('0 of 12 read · 2 changed')
+  await expect(unreadOn('built')).toHaveText('12')
+  // Everything it shows is in a row with a mark.
+  expect(await unmarked()).toEqual([])
   await expect(row('h:route:P2')).toHaveAttribute('data-read', 'changed')
   await expect(row('h:route:P2').getByTestId('read-mark').first()).toHaveText('Mark read again')
   await expect(row('h:route:P2').getByTestId('read-changes')).toContainText('Changed since you read it:')
@@ -106,8 +131,8 @@ test('a build card: each row of What it touches and each choice is marked read, 
   await expect(route).toHaveAttribute('data-read-collapsed', '')
   await expect(route).not.toHaveAttribute('data-open', '')
   await expect(route.getByTestId('read-mark').first()).toHaveText('Read')
-  await expect(progress()).toHaveText('1 of 10 read · 2 changed')
-  await expect(unreadOn('built')).toHaveText('9')
+  await expect(progress()).toHaveText('1 of 12 read · 2 changed')
+  await expect(unreadOn('built')).toHaveText('11')
   // Opened again, it stays read; closed, it folds back.
   await route.getByTestId('show-row').first().click()
   await expect(route).not.toHaveAttribute('data-read-collapsed', '')
@@ -138,15 +163,15 @@ test('a build card: each row of What it touches and each choice is marked read, 
   await expect(row('h:route:P2')).toHaveAttribute('data-read', 'read')
   await expect(row('h:route:P2').getByTestId('read-changes')).toHaveCount(0)
   await expect(route).toHaveAttribute('data-read-collapsed', '')
-  await expect(progress()).toHaveText('5 of 10 read · 1 changed')
-  await expect(unreadOn('built')).toHaveText('5')
+  await expect(progress()).toHaveText('5 of 12 read · 1 changed')
+  await expect(unreadOn('built')).toHaveText('7')
 
-  // Next unread goes to what is left, in page order; `n` to the one after.
+  // Next unread goes to what is left, in page order; `n` to the one after: the build's first change from the plan.
   await bar().getByTestId('next-unread').click()
   await expect(row('h:inventory')).toHaveAttribute('data-focused', 'true')
   await page.locator('body').click({ position: { x: 5, y: 5 } })
   await page.keyboard.press('n')
-  await expect(row('h:choice:DC3')).toHaveAttribute('data-focused', 'true')
+  await expect(row('h:deviation:1')).toHaveAttribute('data-focused', 'true')
   await page.waitForTimeout(1700)
   await page.evaluate(() => (document.querySelector('.content')!.scrollTop = 0))
   await shoot('read-marks-built')
@@ -160,11 +185,23 @@ test('a build card: each row of What it touches and each choice is marked read, 
   await check(jkey)
   await expect(row(jkey)).toHaveAttribute('data-read', 'read')
   await expect(row(jkey)).not.toHaveAttribute('data-open', '')
-  await expect(progress()).toHaveText('6 of 10 read · 1 changed')
+  await expect(progress()).toHaveText('6 of 12 read · 1 changed')
   // A journey without a diagram (its words only) is read the same way.
   const words = page.locator('[data-testid=flow][data-read-key]').nth(2)
   await check((await words.getAttribute('data-read-key'))!)
-  await expect(progress()).toHaveText('7 of 10 read · 1 changed')
+  await expect(progress()).toHaveText('7 of 12 read · 1 changed')
+
+  // A change from the plan folds to what the build did; why hides until it is opened again.
+  const deviation = row('h:deviation:1')
+  await expect(deviation.getByTestId('deviation-why')).toBeVisible()
+  await check('h:deviation:1')
+  await expect(deviation).toHaveAttribute('data-read-collapsed', '')
+  await expect(deviation.getByTestId('deviation-summary')).toBeVisible()
+  await expect(deviation.getByTestId('deviation-why')).toBeHidden()
+  await expect(progress()).toHaveText('8 of 12 read · 1 changed')
+  await deviation.click({ position: { x: 40, y: 12 } })
+  await expect(deviation).not.toHaveAttribute('data-read-collapsed', '')
+  await expect(deviation.getByTestId('deviation-why')).toBeVisible()
 
   // Show unread only: what is read leaves the tab until it is turned off.
   await bar().getByTestId('unread-only').getByRole('checkbox').check()
@@ -205,6 +242,41 @@ test('a review card reads its How it’s built the same way, and Next unread ope
   await expect(progress()).toHaveText(`2 of ${total} read`)
   // How it's built adds nothing to the Next panel: no reading line there.
   await expect(page.getByTestId('next-note').filter({ hasText: / read · Next unread$/ })).toHaveCount(0)
+})
+
+test('a contract no route opens to is one row with its mark, open until read, folded to its line once read', async () => {
+  await openCard('review', 'Search your orders')
+  await page.getByTestId('tab-built').click()
+  await expect(bar()).toBeVisible()
+  const total = Number(/of (\d+) read/.exec((await progress().textContent()) ?? '')?.[1])
+  expect(await unmarked()).toEqual([])
+  const contract = row('h:contract:C2')
+  await expect(page.getByTestId('touches-contracts')).toContainText('Other contracts')
+  await expect(contract).toHaveAttribute('data-testid', 'touches-contract')
+  await expect(contract.getByTestId('show-row').first()).toContainText('shop orders search')
+  // Unread, it shows the contract as it always has; marked read, it closes to its line, its mark still in view.
+  await expect(contract).toHaveAttribute('data-open', '')
+  await expect(contract.getByTestId('contract')).toBeVisible()
+  await check('h:contract:C2')
+  await expect(contract).toHaveAttribute('data-read', 'read')
+  await expect(contract).toHaveAttribute('data-read-collapsed', '')
+  await expect(contract).not.toHaveAttribute('data-open', '')
+  await expect(contract.getByTestId('contract')).toHaveCount(0)
+  await expect(contract.getByTestId('read-mark').first()).toHaveText('Read')
+  await expect(progress()).toHaveText(`1 of ${total} read`)
+  await expect(unreadOn('built')).toHaveText(String(total - 1))
+  // Opened again it stays read; closed, it folds back.
+  await contract.getByTestId('show-row').first().click()
+  await expect(contract.getByTestId('contract')).toBeVisible()
+  await expect(contract).not.toHaveAttribute('data-read-collapsed', '')
+  await expect(contract).toHaveAttribute('data-read', 'read')
+  await contract.getByTestId('show-row').first().click()
+  await expect(contract).toHaveAttribute('data-read-collapsed', '')
+  // Read, it starts closed the next time the tab is drawn.
+  await page.getByTestId('tab-read').click()
+  await page.getByTestId('tab-built').click()
+  await expect(contract).toHaveAttribute('data-read-collapsed', '')
+  await expect(contract).not.toHaveAttribute('data-open', '')
 })
 
 test('a done card shows How it’s built without marks', async () => {

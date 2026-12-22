@@ -237,6 +237,14 @@ test('How it’s built › What it touches leads where the repositories meet wit
   await expect(rows.first().getByTestId('seam-where').locator('[data-testid=code-place][data-repo=dashboard]')).toContainText('exports.ts:14')
   await expect(rows.first().getByTestId('code-places-toggle')).toHaveAttribute('aria-expanded', 'true')
   await shot('contracts-where')
+  // Each place they meet is read on its own (design.md section 28): marked, the disagreement folds to what was compared.
+  await expect(rows.getByTestId('read-mark')).toHaveCount(4)
+  await rows.nth(2).getByTestId('read-mark').getByRole('checkbox').check()
+  await expect(rows.nth(2)).toHaveAttribute('data-read', 'read')
+  await expect(rows.nth(2)).toHaveAttribute('data-read-collapsed', '')
+  await expect(rows.nth(2).getByTestId('seam-what')).toBeVisible()
+  await expect(rows.nth(2).getByTestId('seam-finding')).toBeHidden()
+  await expect(rows.nth(3).getByTestId('read-mark')).toHaveAttribute('data-state', 'unread')
 })
 
 test('New card across two repositories: a row each, a base each, and every worktree named', async () => {

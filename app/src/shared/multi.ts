@@ -265,6 +265,12 @@ const DECIDED_WORDS: Record<string, string> = {
 /** What the person decided on a disagreement, in words, or null when it is still open. */
 export const seamDecided = (s: Seam): string | null => (s.ok || !s.decided ? null : DECIDED_WORDS[s.decided] ?? 'You decided it')
 
+/** What was compared, as the row says it; a seam the review gave no words says only whether they agree. */
+export const seamWhat = (s: Seam): string => s.what || (s.ok ? 'They agree here' : 'They disagree here')
+
+/** Whether the two sides agree, in a word or two, as the row's dot says it. */
+export const seamVerdict = (s: Seam): string => (s.ok ? 'Agree' : seamDecided(s) ? 'Disagree, decided' : 'Disagree')
+
 /** The disagreements still open: not decided. */
 export const openDisagreements = (seams: Seam[]): number => seams.filter((s) => !s.ok && !s.decided).length
 

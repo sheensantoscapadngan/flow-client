@@ -18,5 +18,7 @@ export function useBuiltRow(key: string): ReadRow {
   return useReadRow(c?.task ?? '', c?.byKey.get(key) ?? null)
 }
 
-/** The attributes How it's built's styles fold a read row by (styles.css), with the row's own. */
-export const builtRowAttrs = (r: ReadRow, shape: 'part' | 'row' | 'show' | 'choice') => (r.props['data-read-key'] ? { ...r.props, 'data-built-read': shape } : {})
+/** The attributes How it's built's styles fold a read row by (styles.css), with the row's own: a `part` to its label,
+ * a `row` to its first line, a `show` row closed, a `line` (a choice, a change from the plan, a place the repositories
+ * meet) to its first line, dimmed. */
+export const builtRowAttrs = (r: ReadRow, shape: 'part' | 'row' | 'show' | 'line') => (r.props['data-read-key'] ? { ...r.props, 'data-built-read': shape } : {})

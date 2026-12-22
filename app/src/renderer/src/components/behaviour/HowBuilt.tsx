@@ -6,14 +6,14 @@
 // then the choices made while building, each reading as what it is, where it is in the code and the existing code it
 // copies a click away behind the row's `</>` control (2026-12-22), each opening in the side sheet; then the system
 // diagrams of how the parts fit together. A change an outside client would notice is also a row on Behaviour, saying what the client sees.
-// Each row of What it touches and each choice can be marked read (design.md section 28), for progress only: the tab's
-// "N of M read" and its quiet count, never part of what is read before opening the PR or posting a review.
+// Everything the tab shows a person can be marked read (design.md section 28), from one list of its parts
+// (shared/builtread.ts BuiltParts), for progress only: the tab's "N of M read" and its quiet count, never part of what
+// is read before opening the PR or posting a review.
 import { useCallback, useMemo } from 'react'
-import { behaviourModel, behaviourRef, freshness, hasWalkthrough, repoRef, underneathAnswer, type BehaviourModel, type ContractCard, type Flows, type Underneath } from '../../../../shared/behaviour'
-import { builtPartsOf, builtReadItems, choiceKey, codeKeysOf, flowKey, FLOWS_INTRO_KEY, INVENTORY_KEY } from '../../../../shared/builtread'
-import { buildChoices, deviationsOf, howItWorksPending, type BuildChoice, type Deviation, type HowItWorksPending } from '../../../../shared/built'
+import { behaviourModel, behaviourRef, freshness, hasWalkthrough, repoRef, underneathAnswer, type BehaviourModel, type ContractCard, type Flows } from '../../../../shared/behaviour'
+import { builtPartsOf, builtReadItems, choiceKey, codeKeysOf, contractKey, contractName, deviationKey, flowKey, FLOWS_INTRO_KEY, hasTouched, hasTouches, INVENTORY_KEY, type BuiltParts } from '../../../../shared/builtread'
+import { howItWorksPending, type BuildChoice, type Deviation, type HowItWorksPending } from '../../../../shared/built'
 import { displayText } from '../../../../shared/display'
-import { seamsOf, type Seam } from '../../../../shared/multi'
 import { followedOf, type CardRecord } from '../../../../shared/record'
 import { attentionContext, attentionOf, reasonLabel } from '../../../../shared/attention'
 import { Badge } from '../../ui/badge'
@@ -40,7 +40,7 @@ import { BuiltReads, builtRowAttrs, useBuiltRow, type BuiltReadsValue } from './
 import { CrossRepoContracts } from './CrossRepo'
 import { Inline, Md } from './Md'
 import { ShowRow, ShowRows } from './More'
-import { ContractView, Inventory, Part, Unchecked } from './Parts'
+import { ContractView, Inventory, KindBadge, Part, Unchecked } from './Parts'
 import { Trailing } from './slots'
 import { UnderneathView } from './Underneath'
 import { useCodePlaces, type CodePlace } from '../CodePlaces'
@@ -51,39 +51,20 @@ export const HOW_BUILT_LEAD = 'How the code does it: what it touches underneath,
 /** What reads it before the page has its status: nothing, and nothing is read. */
 const NO_STATUS = {} as TaskStatus
 
-/** What it touches: the walkthrough's underneath part, the contracts no route of it shows, where the repositories meet,
- * and the list of everything people and clients touch. */
-export interface Touches {
-  u: Underneath | null
-  /** Contracts no API route in `u` already opens to (a CLI flag, an event, an older walkthrough's API). */
-  contracts: ContractCard[]
-  seams: { seams: Seam[]; own: string | null }
-  m: BehaviourModel
-}
-
-/** Whether there is anything to say about what it touches: the underneath part (its "nothing changes" line counts),
- * a contract, or where the repositories meet. */
-export const hasTouches = (t: Touches | null): boolean => Boolean(t && (t.u || t.contracts.length || t.seams.seams.length || t.m.surface?.inventory?.length))
-
 /**
- * The tab's content: what it touches, the choices, and the walkthrough's diagrams of how the parts touch. `has` says
- * whether there is anything for the tab, so the card shows it only then.
+ * The tab's content: its parts (shared/builtread.ts BuiltParts: what it touches, the changes from the plan, the
+ * choices, and the walkthrough's diagrams of how the parts touch), each drawn from there and read from there. `has`
+ * says whether there is anything for the tab, so the card shows it only then.
  */
 export function useHowBuilt(task: string, kind: 'build' | 'review', s: TaskStatus | undefined, record: CardRecord | null) {
   const { read, error, w } = useWalkthrough(task, kind, s ?? NO_STATUS, Boolean(s))
   const m = useMemo(() => (w ? behaviourModel(w) : null), [w])
   const flows = m?.flows ?? null
-  const choices = useMemo(() => buildChoices(flows?.decisions, record), [flows, record])
-  const diagrams = flows ? flows.subs : []
-  const touches = useMemo((): Touches | null => {
-    if (!m) return null
-    const shown = new Set((m.underneath?.md ? [] : m.underneath?.routes ?? []).map((r) => r.contract).filter(Boolean))
-    return { u: m.underneath, contracts: (m.surface?.contracts ?? []).filter((c) => !shown.has(c)), seams: seamsOf(s), m }
-  }, [m, s])
+  const parts = useMemo(() => builtPartsOf(m, s, kind, record), [m, s, kind, record])
   // Written by Flow (the status says so) and not read: the tab is there and says why, never hidden as if not written.
   const unread = Boolean(error) && !read && s != null && hasWalkthrough(s) === true
-  const has = choices.length > 0 || diagrams.length > 0 || Boolean(flows?.intro) || hasTouches(touches) || Boolean(w?.chapters?.length) || unread
-  return { read, error, w, flows, choices, diagrams, touches, has }
+  const has = parts.choices.length > 0 || parts.flows.subs.length > 0 || Boolean(parts.flows.intro) || hasTouches(parts) || Boolean(w?.chapters?.length) || unread
+  return { read, error, w, m, flows, choices: parts.choices, parts, has }
 }
 
 export function HowBuilt({ task, kind, s, session, record }: {
@@ -93,10 +74,10 @@ export function HowBuilt({ task, kind, s, session, record }: {
   session: 'plan' | 'discuss'
   record: CardRecord | null
 }) {
-  const { read, error, w, flows, choices, diagrams, touches } = useHowBuilt(task, kind, s, record)
+  const { read, error, w, m, parts } = useHowBuilt(task, kind, s, record)
   // A build card shows the tab from the start of the build (Card.tsx), so before Flow has written how it works it
-  // says when it will, and what the build already did differently from the plan.
-  const deviations = kind === 'build' ? deviationsOf(s) : []
+  // says when it will, and what the build already did differently from the plan (`parts.deviations`).
+  const { choices, deviations, flows } = parts
   // A choice worth a second look carries the chip it has on Decisions: why it is there (shared/attention.ts).
   const looks = useMemo(() => new Map(record ? attentionOf(record, attentionContext(s), kind).look.map((l) => [l.e.d.id, reasonLabel(l, kind)]) : []), [record, s, kind])
   const pending = kind === 'build' && read && !w ? howItWorksPending(s) : null
@@ -112,9 +93,10 @@ export function HowBuilt({ task, kind, s, session, record }: {
   const mark = w && (update.writing || fresh?.stale)
     ? <StaleMark s={s} written={fresh?.written ?? null} ended={ended} writing={update.writing} onUpdate={() => update.run(true)} />
     : null
-  // What can be marked read, in page order: only once something built is written, and never on a done card.
+  // What can be marked read, in page order, from the same parts the tab draws: only once something built is written,
+  // and never on a done card.
   const codeKeys = useMemo(() => codeKeysOf(s), [s])
-  const reads = useMemo(() => (w && !ended ? builtReadItems(touches ? builtPartsOf(touches.m) : null, choices, record, flows, codeKeys) : []), [w, ended, touches, choices, record, flows, codeKeys])
+  const reads = useMemo(() => (w && !ended ? builtReadItems(parts, record, codeKeys) : []), [w, ended, parts, record, codeKeys])
   const readsValue = useMemo((): BuiltReadsValue => ({ task, byKey: new Map(reads.map((i) => [i.key, i])) }), [task, reads])
   // Next unread opens What it touches first when a row in it is folded away.
   const reveal = useCallback(() => {
@@ -145,7 +127,7 @@ export function HowBuilt({ task, kind, s, session, record }: {
           </div>
           {reads.length > 0 && <ReadBar task={task} tab="built" items={reads} reveal={reveal} className="mt-2" />}
           {pending && <NotWritten task={task} s={s} state={pending} />}
-          {hasTouches(touches) && <WhatItTouches t={touches!} task={task} />}
+          {m && hasTouches(parts) && <WhatItTouches parts={parts} m={m} task={task} />}
           {/* What it touches stays first (design.md section 19); what the build did differently from the plan comes
               next, beside the choices made while building. */}
           {deviations.length > 0 && <FromThePlan deviations={deviations} />}
@@ -159,10 +141,10 @@ export function HowBuilt({ task, kind, s, session, record }: {
               </div>
             </section>
           )}
-          {(flows?.intro || diagrams.length > 0) && (
+          {(flows.intro || flows.subs.length > 0) && (
             <Cluster title="How the parts fit together" testid="how-parts-fit">
-              {flows?.intro && <FlowsIntro md={flows.intro} />}
-              {diagrams.map((f, i) => <Journey key={f.id ?? i} f={f} />)}
+              {flows.intro && <FlowsIntro md={flows.intro} />}
+              {flows.subs.map((f, i) => <Journey key={f.id ?? i} f={f} />)}
             </Cluster>
           )}
           <DetailsByArea task={task} w={w} />
@@ -254,15 +236,25 @@ function FromThePlan({ deviations }: { deviations: Deviation[] }) {
       <NotChecked line text={DEVIATIONS_ASIDE} className="mb-2" />
 
       <div className="divide-y divide-border rounded-[10px] border border-border bg-surface">
-        {deviations.map((d, i) => (
-          <Askable key={i} attrs={{ 'data-testid': 'deviation' }} quote={() => ({ text: [d.summary, d.reason && `Why: ${d.reason}`].filter(Boolean).join('. '), where: 'Built differently from the plan', item: null })}
-            className="px-4 py-3">
-            <div className="pr-[var(--ask-gutter,4rem)] text-[13px] font-medium" data-testid="deviation-summary"><Inline text={d.summary} /></div>
-            {d.reason && <div className="mt-1 text-[13px]" data-testid="deviation-why"><span className="text-muted">Why: </span><Inline text={d.reason} /></div>}
-          </Askable>
-        ))}
+        {deviations.map((d, i) => <FromPlanRow key={i} d={d} i={i} />)}
       </div>
     </section>
+  )
+}
+
+/** One change from the plan, shaped as a choice is: what the build did, its mark, then why. Read, it folds to its line. */
+function FromPlanRow({ d, i }: { d: Deviation; i: number }) {
+  const read = useBuiltRow(deviationKey(i))
+  return (
+    <Askable attrs={{ 'data-testid': 'deviation', ...builtRowAttrs(read, 'line') }} quote={() => ({ text: [d.summary, d.reason && `Why: ${d.reason}`].filter(Boolean).join('. '), where: 'Built differently from the plan', item: null })}
+      className="px-4 py-3">
+      <div className="flex min-w-0 items-start gap-2 pr-[var(--ask-gutter,4rem)]">
+        <div className="min-w-0 flex-1 text-[13px] font-medium" data-testid="deviation-summary"><Inline text={d.summary} /></div>
+        {read.mark}
+      </div>
+      {read.changes}
+      {d.reason && <div className="mt-1 text-[13px]" data-testid="deviation-why"><span className="text-muted">Why: </span><Inline text={d.reason} /></div>}
+    </Askable>
   )
 }
 
@@ -272,10 +264,11 @@ function FromThePlan({ deviations }: { deviations: Deviation[] }) {
  * response), the rest underneath, the contracts no route shows, where the repositories meet, and everything people and
  * clients touch. Open from the start when something changes, or when a Behaviour row asked for one of its contracts.
  */
-function WhatItTouches({ t, task }: { t: Touches; task: string }) {
-  const { u, contracts, seams, m } = t
+function WhatItTouches({ parts, m, task }: { parts: BuiltParts; m: BehaviourModel; task: string }) {
+  const { u, contracts, seams, touched } = parts
   const changes = Boolean(u && !u.md && (u.schema.length || u.migrations.length || u.backfills.length || u.jsonKeys.length || u.routes.length || u.also.length))
-  const line = u ? underneathAnswer(u) : contracts.length ? `${contracts.length} ${contracts.length === 1 ? 'contract' : 'contracts'} clients call` : 'Where the repositories meet'
+  const line = u ? underneathAnswer(u) : contracts.length ? `${contracts.length} ${contracts.length === 1 ? 'contract' : 'contracts'} clients call`
+    : seams.seams.length ? 'Where the repositories meet' : 'Everything people and clients touch'
   const asked = peekFocus(task)?.startsWith('touch:') ?? false
   return (
     <section className="mt-5" data-testid="what-it-touches" data-part="What it touches">
@@ -287,30 +280,53 @@ function WhatItTouches({ t, task }: { t: Touches; task: string }) {
           {contracts.length > 0 && (
             <Part label={u && !u.md ? 'Other contracts' : 'Contracts'} testid="touches-contracts">
               {unchecked(m, 'surface') && <Unchecked />}
-              <div className="flex flex-col gap-3">
-                {contracts.map((c, i) => <div key={c.id ?? i} data-entity={`touch:${c.id ?? c.title}`}><ContractView c={c} /></div>)}
-              </div>
+              <ShowRows>
+                {contracts.map((c, i) => <ContractRow key={c.id ?? i} c={c} />)}
+              </ShowRows>
             </Part>
           )}
           {seams.seams.length > 0 && <Part label="Where the repositories meet" testid="touches-seams"><CrossRepoContracts {...seams} /></Part>}
-          {(m.surface?.inventory?.length || m.surface?.intro || m.surface?.other.length) ? <Touched m={m} /> : null}
+          {hasTouched(touched) && <Touched t={touched} />}
         </ShowRow>
       </ShowRows>
     </section>
   )
 }
 
+/**
+ * A contract no route opens to (a CLI flag, an event), one row as a route is: its line, its chips and its mark, opening
+ * to its request and response. Unread it starts open, as the contract has always shown; read, it folds to its line.
+ */
+function ContractRow({ c }: { c: ContractCard }) {
+  const read = useBuiltRow(contractKey(c))
+  const b = behaviourRef('contract', 'rules', c.title, c.id)
+  const label = (
+    <span className="inline-flex min-w-0 items-center gap-2">
+      <KindBadge kind={c.kind} />
+      <span className="truncate font-mono text-[12px]">{contractName(c)}</span>
+    </span>
+  )
+  return (
+    <ShowRow label={label} verb="Show contract" startOpen={read.state !== 'read'} testid="touches-contract"
+      right={<><Trailing b={b} />{read.mark}</>} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
+      fold={read.collapsed} onToggle={(open) => (open ? read.collapsed && read.expand() : read.state === 'read' && read.fold())}
+      attrs={{ 'data-entity': `touch:${c.id ?? c.title}`, ...builtRowAttrs(read, 'show') }}>
+      <ContractView c={c} />
+    </ShowRow>
+  )
+}
+
 /** Everything people and clients touch, one row opening to the list; read as a whole. */
-function Touched({ m }: { m: BehaviourModel }) {
+function Touched({ t }: { t: BuiltParts['touched'] }) {
   const read = useBuiltRow(INVENTORY_KEY)
   return (
     <ShowRows>
-      <ShowRow label="Everything people and clients touch" detail={m.surface?.inventory?.length ? `${m.surface?.inventory.length}` : undefined} testid="touches-inventory"
+      <ShowRow label="Everything people and clients touch" detail={t.inventory?.length ? `${t.inventory.length}` : undefined} testid="touches-inventory"
         right={read.mark} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
         fold={read.collapsed} onToggle={(open) => (open ? read.collapsed && read.expand() : read.state === 'read' && read.fold())} attrs={builtRowAttrs(read, 'show')}>
-        {m.surface?.intro && <Md text={m.surface.intro} where="What users and clients touch" />}
-        {m.surface?.inventory && <div className={cn(m.surface?.intro && 'mt-2')}><Inventory rows={m.surface?.inventory} /></div>}
-        {m.surface?.other.map((o, i) => <Part key={i} label={o.title}><Md text={o.md} where={o.title} /></Part>)}
+        {t.intro && <Md text={t.intro} where="What users and clients touch" />}
+        {t.inventory && <div className={cn(t.intro && 'mt-2')}><Inventory rows={t.inventory} /></div>}
+        {t.other.map((o, i) => <Part key={i} label={o.title}><Md text={o.md} where={o.title} /></Part>)}
       </ShowRow>
     </ShowRows>
   )
@@ -327,7 +343,7 @@ function Choice({ c, task, record, look, change }: { c: BuildChoice; task: strin
   const read = useBuiltRow(choiceKey(c))
   const places = useChoicePlaces(c)
   const quote = [c.choice, c.instead && `Rather than ${c.instead}`, c.why && `Why: ${c.why}`, c.precedent?.text].filter(Boolean).join('. ')
-  const attrs = { 'data-testid': 'build-choice', 'data-entity': c.id, ...(c.ref ? { 'data-decision-id': c.ref } : {}), ...places.row, ...builtRowAttrs(read, 'choice') }
+  const attrs = { 'data-testid': 'build-choice', 'data-entity': c.id, ...(c.ref ? { 'data-decision-id': c.ref } : {}), ...places.row, ...builtRowAttrs(read, 'line') }
   return (
     <Askable attrs={attrs} quote={() => ({ text: quote, where: 'How it’s built', item: c.ref ? `flows:${c.ref}` : null })}
       className="px-4 py-3 outline-none data-[focused=true]:bg-hover">

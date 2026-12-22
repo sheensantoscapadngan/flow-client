@@ -1,10 +1,16 @@
-import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 import {
-  alsoReadItem, builtReadItems, choiceReadItem, codeKeysOf, contractText, databaseReadItem, diagramText, flowReadItem, flowsIntroReadItem, inventoryReadItem, routeReadItem, underneathTextReadItem,
-  type BuiltParts
+  alsoKey, alsoReadItem, builtPartsOf, builtReadItems, choiceKey, choiceReadItem, codeKeysOf, contractKey, contractReadItem, contractText, databaseReadItem, DB_KEY, deviationKey,
+  deviationReadItem, diagramText, flowKey, flowReadItem, FLOWS_INTRO_KEY, flowsIntroReadItem, hasTouched, INVENTORY_KEY, inventoryReadItem, NO_ALSO_KEY, NO_ROUTES_KEY, routeKey,
+  routeReadItem, seamKeys,
+  seamReadItem, UNDERNEATH_KEY, underneathTextReadItem, type BuiltParts
 } from '@shared/builtread'
 import type { BuildChoice } from '@shared/built'
-import type { ContractCard, OtherChange, RouteChange, Underneath } from '@shared/behaviour'
+import type { Seam } from '@shared/multi'
+import { behaviourModel, toWalkthrough, type ContractCard, type OtherChange, type RouteChange, type Underneath } from '@shared/behaviour'
+import { MULTI_CARD, MultiDemo } from '../../src/main/fixtures-multi'
 import { readProgress, readState, whatChanged } from '@shared/readmarks'
 import { cardRecord, type CardRecord, type RecDecision } from '@shared/record'
 import type { TaskStatus } from '@shared/types'
@@ -30,6 +36,15 @@ const underneath = (over: Partial<Underneath> = {}): Underneath => ({
 const choice = (over: Partial<BuildChoice> = {}): BuildChoice => ({
   id: 'F1', ref: 'F1', choice: 'Cache orders in memory', instead: 'a cache table', why: 'Fewer writes', precedent: null, decision: null,
   code: ['shop/orders.js:83-89'], precedentCode: [], ...over
+})
+const seam = (over: Partial<Seam> = {}): Seam => ({
+  sides: ['storefront:src/api/orders.ts:14', 'api/orders/show.ts:22'], what: 'The storefront and the API agree on what an order carries', ok: true,
+  finding: null, title: null, ...over
+})
+/** How it's built with nothing in it but what is given. */
+const built = (over: Partial<BuiltParts> = {}): BuiltParts => ({
+  u: null, contracts: [], seams: { seams: [], own: null }, touched: { inventory: null, intro: '', other: [] }, deviations: [], choices: [],
+  flows: { intro: '', subs: [] }, ...over
 })
 
 describe('How it’s built read marks', () => {
@@ -117,15 +132,25 @@ describe('How it’s built read marks', () => {
   })
 
   it('lists the tab’s items in page order, each key once', () => {
-    const parts: BuiltParts = { u: underneath({ routes: [route(), route({ id: null, method: 'POST', path: '/api/orders' })] }), inventory: null, intro: 'One new endpoint.', other: [] }
-    const items = builtReadItems(parts, [choice(), choice({ id: 'F2', ref: 'F2', choice: 'Expire after a minute' })], null)
-    expect(items.map((i) => i.key)).toEqual(['h:db', 'h:route:P1', 'h:route:POST /api/orders', 'h:also:X1', 'h:inventory', 'h:choice:F1', 'h:choice:F2'])
+    const parts = built({
+      u: underneath({ routes: [route(), route({ id: null, method: 'POST', path: '/api/orders' })] }), contracts: [contract({ id: 'C2', kind: 'new', method: null, path: 'shop orders --since' })],
+      seams: { seams: [seam()], own: 'shop' }, touched: { inventory: null, intro: 'One new endpoint.', other: [] },
+      deviations: [{ summary: 'Kept the old route', reason: null }], choices: [choice(), choice({ id: 'F2', ref: 'F2', choice: 'Expire after a minute' })]
+    })
+    const items = builtReadItems(parts, null)
+    expect(items.map((i) => i.key)).toEqual(['h:db', 'h:route:P1', 'h:route:POST /api/orders', 'h:also:X1', 'h:contract:C2', seamKeys([seam()])[0], 'h:inventory',
+      'h:deviation:1', 'h:choice:F1', 'h:choice:F2'])
     expect(items.every((i) => i.tab === 'built')).toBe(true)
     // Written as Markdown, What it touches is one row.
-    expect(builtReadItems({ ...parts, u: underneath({ md: '- New route' }) }, [], null).map((i) => i.key)).toEqual(['h:underneath', 'h:inventory'])
-    expect(builtReadItems(null, [], null)).toEqual([])
-    const p = readProgress(items, { 'h:db': items[0].hash, 'h:choice:F1': items[5].hash })
-    expect(p).toMatchObject({ total: 7, read: 2 })
+    expect(builtReadItems(built({ ...parts, u: underneath({ md: '- New route' }), contracts: [], seams: { seams: [], own: null }, deviations: [], choices: [] }), null).map((i) => i.key))
+      .toEqual(['h:underneath', 'h:inventory'])
+    expect(builtReadItems(built(), null)).toEqual([])
+    // An area with nothing in it says so in a line, read as one, as the database's is.
+    const none = builtReadItems(built({ u: underneath({ routes: [], also: [] }) }), null)
+    expect(none.map((i) => [i.key, i.title])).toEqual([['h:db', 'No database change'], ['h:routes', 'No API route changed'],
+      ['h:also', 'No config, permission, job, outside service or dependency change']])
+    const p = readProgress(items, { 'h:db': items[0].hash, 'h:choice:F1': items[8].hash })
+    expect(p).toMatchObject({ total: 10, read: 2 })
   })
 
   it('reads each journey of How the parts fit together with its diagrams, and says when the diagram or its words changed', () => {
@@ -150,7 +175,122 @@ describe('How it’s built read marks', () => {
     // A journey with no id is keyed by its title.
     expect(flowReadItem({ ...j, id: null }).key).toMatch(/^h:flow:[0-9a-z]+$/)
     expect(flowsIntroReadItem('  ')).toBeNull()
-    const items = builtReadItems(null, [choice()], null, { intro: 'The form talks to the API.', subs: [j, { ...j, id: 'J2', title: '2. Signing in' }] })
+    const items = builtReadItems(built({ choices: [choice()], flows: { intro: 'The form talks to the API.', subs: [j, { ...j, id: 'J2', title: '2. Signing in' }] } }), null)
     expect(items.map((i) => i.key)).toEqual(['h:choice:F1', 'h:flows', 'h:flow:J1', 'h:flow:J2'])
+  })
+})
+
+describe('How it’s built: contracts, where the repositories meet, and the changes from the plan', () => {
+  it('reads a contract no route opens to as one, as a route is, by its request and response', () => {
+    const cli = contract({ id: 'C2', title: 'shop orders --since', method: null, path: 'shop orders --since', parts: [{ label: 'Output', code: 'id,total' }] as never })
+    const was = contractReadItem(cli, null)
+    expect(was).toMatchObject({ key: 'h:contract:C2', tab: 'built', id: 'touch:C2', title: 'shop orders --since' })
+    expect(contractKey({ ...cli, id: null })).toBe('h:contract:shop orders --since')
+    expect(contractKey(contract({ id: null }))).toBe('h:contract:GET /api/orders/{id}')
+    const marks = { [was.key]: was.hash }
+    const seen = { [was.key]: was.seen! }
+    // Laid out again, the same contract stays read; one whose output changed says so.
+    expect(readState(marks, contractReadItem({ ...cli, parts: [{ label: 'output', code: 'id, total' }] as never }, null), seen)).toBe('read')
+    const now = contractReadItem({ ...cli, parts: [{ label: 'Output', code: 'id,total,currency' }] as never }, null)
+    expect(readState(marks, now, seen)).toBe('changed')
+    expect(whatChanged(was.seen, now.seen)).toEqual(['Its request or response changed'])
+    // A route reads its contract the same way, so a mark kept before stays as it was.
+    expect(routeReadItem(route({ contract: cli }), null).seen?.contract).toBe(was.seen?.contract)
+  })
+
+  it('keys each place the repositories meet by its two files, so a review written again keeps its marks', () => {
+    const a = seam()
+    const b = seam({ sides: ['cli:src/orders.ts:30', 'docs/api/orders.md:12'], what: 'The CLI and the docs on which formats an export takes' })
+    const [ka, kb] = seamKeys([a, b])
+    expect(ka).toMatch(/^h:seam:[0-9a-f]{8}$/)
+    // In another order, its lines moved: the same keys.
+    expect(seamKeys([{ ...b, sides: ['docs/api/orders.md:15', 'cli:src/orders.ts:31-40'] }, { ...a, sides: [...a.sides].reverse() }])).toEqual([kb, ka])
+    // Two between the same two files are told apart by their turn.
+    const [k1, k2] = seamKeys([a, { ...a, sides: ['storefront:src/api/orders.ts:40', 'api/orders/show.ts:60'], what: 'They agree on the totals' }])
+    expect(k1).toBe(ka)
+    expect(k2).toBe(`${ka}:2`)
+    const was = seamReadItem(a, ka)
+    expect(was).toMatchObject({ key: ka, tab: 'built', title: a.what })
+    const now = seamReadItem({ ...a, ok: false, finding: 'XR-1', title: 'XR-1: The storefront drops the order’s currency' }, ka)
+    expect(readState({ [ka]: was.hash }, now, { [ka]: was.seen! })).toBe('changed')
+    expect(whatChanged(was.seen, now.seen)).toEqual(['Agree then, disagree now', 'Now: The storefront drops the order’s currency'])
+    const decided = seamReadItem({ ...a, ok: false, finding: 'XR-1', title: 'XR-1: The storefront drops the order’s currency', decided: 'drop' }, ka)
+    expect(whatChanged(now.seen, decided.seen)).toEqual(['Disagree then, disagree, decided now', 'Now: You dropped it'])
+  })
+
+  it('reads each change from the plan by its place in the build’s list, with why', () => {
+    const d = { summary: 'Kept the old export route', reason: 'Two clients still call it' }
+    const was = deviationReadItem(d, 0)
+    expect(was).toMatchObject({ key: 'h:deviation:1', tab: 'built', title: 'Kept the old export route' })
+    expect(deviationKey(1)).toBe('h:deviation:2')
+    const now = deviationReadItem({ ...d, reason: 'One client still calls it' }, 0)
+    expect(readState({ [was.key]: was.hash }, now, { [was.key]: was.seen! })).toBe('changed')
+    expect(whatChanged(was.seen, now.seen)).toEqual(['Why was “Two clients still call it”'])
+  })
+
+  it('lists apart only the contracts no route opens to, the changes from the plan on a build card, and where repositories meet once they are several', () => {
+    const opened = contract({ id: 'C1' })
+    const cli = contract({ id: 'C2', method: null, path: 'shop orders --since' })
+    const m = { underneath: underneath({ routes: [route({ contract: opened })] }), surface: { intro: '', inventory: null, contracts: [opened, cli], other: [] }, flows: null }
+    const run = { run: { deviations: [{ summary: 'Kept the old route', reason: null }] } } as never
+    const parts = builtPartsOf(m, run, 'build', null)
+    expect(parts.contracts).toEqual([cli])
+    expect(parts.deviations).toHaveLength(1)
+    expect(builtPartsOf(m, run, 'review', null).deviations).toEqual([])
+    // Written as Markdown, What it touches opens no route: every contract is listed.
+    expect(builtPartsOf({ ...m, underneath: underneath({ md: '- New route' }) }, null, 'build', null).contracts).toEqual([opened, cli])
+    expect(builtPartsOf(m, run, 'build', null).seams.seams).toEqual([])
+    // Before the walkthrough: nothing it touches, the build's own changes from the plan still.
+    const before = builtPartsOf(null, run, 'build', null)
+    expect([before.u, before.contracts, before.seams.seams, hasTouched(before.touched)]).toEqual([null, [], [], false])
+    expect(before.deviations).toHaveLength(1)
+  })
+})
+
+// ------------------------------------------------------------------------------------------------ the guard
+
+/**
+ * The rows How it's built draws for each part, each by the key its row looks its mark up by (the rows' own, in
+ * HowBuilt.tsx, Underneath.tsx and CrossRepo.tsx): the database as one, each route and each other change underneath
+ * (an area with none, its line saying so), each contract no route opens to, each place the repositories meet, everything people and clients touch as one, each
+ * change from the plan, each choice, the words over the journeys as one, and each journey. Typed over every part, so a
+ * part added to the tab must say here what rows it draws.
+ */
+const ROWS: { [K in keyof BuiltParts]: (p: BuiltParts[K]) => string[] } = {
+  u: (u) => (!u ? [] : u.md ? [UNDERNEATH_KEY] : [DB_KEY, ...(u.routes.length ? u.routes.map(routeKey) : [NO_ROUTES_KEY]), ...(u.also.length ? u.also.map(alsoKey) : [NO_ALSO_KEY])]),
+  contracts: (cs) => cs.map(contractKey),
+  seams: ({ seams }) => seamKeys(seams),
+  touched: (t) => (hasTouched(t) ? [INVENTORY_KEY] : []),
+  deviations: (ds) => ds.map((_, i) => deviationKey(i)),
+  choices: (cs) => cs.map(choiceKey),
+  flows: (f) => [...(f.intro ? [FLOWS_INTRO_KEY] : []), ...f.subs.map(flowKey)]
+}
+const rowsOf = (p: BuiltParts) => (Object.keys(ROWS) as (keyof BuiltParts)[]).flatMap((k) => ROWS[k](p[k] as never).map((key) => ({ part: k, key })))
+
+describe('every part How it’s built shows is read', () => {
+  const fx = join(import.meta.dirname, '..', '..', 'fixtures')
+  const json = (p: string) => JSON.parse(readFileSync(join(fx, p), 'utf8'))
+  const model = (card: string) => behaviourModel(toWalkthrough(json(`behaviour/${card}/walkthrough.json`))!)
+  // The demo's card across three repositories (FLOW_APP_DEMO_MULTI): its walkthrough, its changes from the plan and
+  // where its repositories meet; and the review whose walkthrough has a contract no route opens to.
+  vi.stubEnv('FLOW_APP_DEMO_MULTI', '1')
+  const multi = new MultiDemo()
+  vi.unstubAllEnvs()
+  const cards: [string, BuiltParts][] = [
+    [MULTI_CARD, builtPartsOf(model(MULTI_CARD), multi.status(MULTI_CARD, json(`behaviour/${MULTI_CARD}/status.json`) as TaskStatus), 'build', null)],
+    ['review-shop-orders', builtPartsOf(model('review-shop-orders'), {} as TaskStatus, 'review', null)]
+  ]
+
+  it('between them, the demo cards show every part', () => {
+    for (const part of Object.keys(ROWS) as (keyof BuiltParts)[]) expect(cards.some(([, p]) => ROWS[part](p[part] as never).length > 0), part).toBe(true)
+  })
+
+  it('gives every row the tab draws a read item under the key its row looks up, and reads nothing it does not draw', () => {
+    for (const [card, parts] of cards) {
+      const items = builtReadItems(parts, null).map((i) => i.key)
+      const rows = rowsOf(parts)
+      for (const r of rows) expect(items, `${card}: ${r.part} ${r.key}`).toContain(r.key)
+      expect(items, card).toEqual(rows.map((r) => r.key))
+    }
   })
 })
