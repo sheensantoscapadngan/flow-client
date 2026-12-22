@@ -375,7 +375,11 @@ test('comments: edit a draft, then post each one by itself, at once', async () =
   await expect(page.getByTestId('drafting')).toHaveCount(0)
   const drafts = page.getByTestId('comments').getByTestId('draft')
   await expect(drafts).toHaveCount(3)
-  await expect(drafts.first().getByTestId('draft-where')).toHaveText('calc.js:2')
+  // Where it goes, one click away beside Edit and Post.
+  await expect(drafts.first().getByTestId('draft-where')).toHaveCount(0)
+  await drafts.first().getByTestId('code-places-toggle').click()
+  await expect(drafts.first().getByTestId('draft-where').getByTestId('code-place')).toHaveText('calc.js:2')
+  await drafts.first().getByTestId('code-places-toggle').click()
   await expect(drafts.first()).toContainText('average() returns NaN for an empty list')
   await expect(drafts.first()).not.toContainText('BUG-1')
 
@@ -581,7 +585,8 @@ test('follow-up: Review what changed once the author pushed; each comment says w
   await expect(page.getByTestId('round-intro')).toContainText('Each goes to GitHub when you post it.')
   await expect(page.getByTestId('post-button')).toHaveCount(0)
   await page.screenshot({ path: join(shots, 'r9-followup.png'), fullPage: true })
-  await threads.first().getByTestId('thread-where').click()
+  await threads.first().getByTestId('code-places-toggle').click()
+  await threads.first().getByTestId('thread-where').getByTestId('code-place').click()
   // A comment opens its thread on GitHub.
   expect((await opened()).at(-1)).toBe('https://github.com/acme/app/pull/21#discussion_r100')
 })

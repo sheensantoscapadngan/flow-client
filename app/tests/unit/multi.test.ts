@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { toAppState } from '../../src/shared/browser'
-import { appSlot,  duplicateAt, finishedAcross, multiSummary, paneTabs, parsePr, relatedProblems, relatedProgress, relatedUrls, repoFields, seamOpensWhere, seamReason, seamSide, seamsOf, spansRepos, tileRepos, toAppTabs, toCardRepos, toSeams, type RepoEntry } from '../../src/shared/multi'
+import { appSlot, duplicateAt, finishedAcross, multiSummary, paneTabs, parsePr, relatedProblems, relatedProgress, relatedUrls, repoFields, seamReason, seamSide, seamsOf, spansRepos, tileRepos, toAppTabs, toCardRepos, toSeams, type RepoEntry } from '../../src/shared/multi'
 import { toEvidence } from '../../src/shared/record'
 import type { Repo } from '../../src/shared/repos'
 
@@ -155,14 +155,6 @@ describe('where the repositories meet', () => {
     expect(seamReason(seam('The docs promise Excel files; the app refuses anything but CSV.'))).toBe('The docs promise Excel files; the app refuses anything but CSV.')
     expect(seamReason(seam('XR-2: the CLI never retries'))).toBe('the CLI never retries')
     expect(['x', 'XR-1: x', 'tbd', 'n/a', '', null].map((t) => seamReason(seam(t)))).toEqual([null, null, null, null, null, null])
-  })
-
-  it('shows where a disagreement is at once only when the review gave no reason for it', () => {
-    const seam = (ok: boolean, title: string | null) => ({ sides: ['a.ts:1', 'cli:b.ts:2'], what: 'the flag', ok, finding: ok ? null : 'XR-1', title })
-    expect(seamOpensWhere(seam(false, null))).toBe(true)
-    expect(seamOpensWhere(seam(false, 'XR-1: x'))).toBe(true)
-    expect(seamOpensWhere(seam(false, 'Sign-in codes last minutes on core; cli reads `expires_in` as seconds'))).toBe(false)
-    expect(seamOpensWhere(seam(true, null))).toBe(false)
   })
 
   it('says which apps a test scenario exercised, in its evidence too', () => {

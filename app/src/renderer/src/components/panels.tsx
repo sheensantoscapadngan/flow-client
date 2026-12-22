@@ -21,10 +21,10 @@ import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { Banner, EmptyState } from '../ui/feedback'
 import { Changes } from './Changes'
+import { useCodePlaces } from './CodePlaces'
 import { Chat } from './Chat'
 import { Markdown } from './Markdown'
 import { NotChecked } from './NotChecked'
-import { openGithub } from './PrChip'
 
 export function useText(task: string, path: string | null, enabled = true): string | null | undefined {
   const [text, setText] = useState<string | null>()
@@ -94,15 +94,6 @@ const severityTone = (s?: string): Tone | null => (s === 'high' || s === 'critic
 export function Severity({ s }: { s?: string }) {
   const tone = severityTone(s)
   return tone ? <Badge tone={tone} className="flex-none">{s === 'critical' ? 'Critical' : s === 'high' ? 'High' : 'Medium'}</Badge> : null
-}
-
-export function FileChip({ file, line }: { file?: string; line?: number }) {
-  if (!file) return null
-  return (
-    <span className="inline-flex h-5 max-w-[220px] flex-none items-center truncate rounded-full border border-border px-2 font-mono text-[11px] text-muted" title={`${file}${line ? `:${line}` : ''}`}>
-      {file.split('/').pop()}{line ? `:${line}` : ''}
-    </span>
-  )
 }
 
 // ------------------------------------------------------------------------------------------------ plan
@@ -394,23 +385,14 @@ export function CodeText({ text }: { text: string }) {
   )
 }
 
-/** Where in the code, folded: the place and the engine's account of the problem (design.md section 17). */
-export function ShowCode({ f, url }: { f: Pick<Finding, 'file' | 'line' | 'problem'> & Partial<Finding>; url?: string | null }) {
+/** The review's own account of the problem, where it says more than what goes wrong: folded under Details. */
+function Account({ f }: { f: Finding }) {
   const [open, setOpen] = useState(false)
-  if (!f.file && !(f.problem && f.problem !== consequence(f as Finding))) return null
+  if (!f.problem || f.problem === consequence(f)) return null
   return (
     <div>
-      <Fold open={open} onToggle={() => setOpen((v) => !v)} testid="show-code">Show code</Fold>
-      {open && (
-        <div className="mt-1.5 flex flex-col items-start gap-1.5 pl-4 text-[12px] text-muted">
-          {f.file && (url ? (
-            <button type="button" onClick={() => openGithub(url)} title="Open on GitHub" data-testid="finding-where" className="cursor-pointer hover:[&>span]:text-text">
-              <FileChip file={f.file} line={f.line} />
-            </button>
-          ) : <FileChip file={f.file} line={f.line} />)}
-          {f.problem && f.problem !== consequence(f as Finding) && <p className="m-0">{f.problem}</p>}
-        </div>
-      )}
+      <Fold open={open} onToggle={() => setOpen((v) => !v)} testid="finding-account">Details</Fold>
+      {open && <p className="m-0 mt-1.5 pl-4 text-[12px] text-muted">{f.problem}</p>}
     </div>
   )
 }
@@ -490,6 +472,8 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
   const row = useRef<HTMLDivElement>(null)
   const ask = useRef(onAsk)
   ask.current = onAsk
+  // Where it is in the code, behind its `</>` control beside the row's marks.
+  const places = useCodePlaces([{ places: f.file ? [{ path: f.file, line: f.line ?? null }] : [] }], 'px-4 pb-2 pl-9')
   useEffect(() => {
     const el = row.current
     const on = () => ask.current()
@@ -497,7 +481,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
     return () => el?.removeEventListener('flow-ask', on)
   }, [])
   return (
-    <div ref={row} className="finding min-w-0" data-testid="finding" data-intent-region="" data-key={f.key} data-entity={f.key} data-above={above || undefined}
+    <div ref={row} className="finding min-w-0" data-testid="finding" data-intent-region="" data-key={f.key} data-entity={f.key} data-above={above || undefined} {...places.row}
       onKeyDown={(e) => {
         if (e.key !== 'a' || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest('input, textarea, [contenteditable=true]')) return
         e.preventDefault()
@@ -527,7 +511,9 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
             </button>
           ) : early ? <span title={EARLY_TITLE}><Badge tone="neutral" className="flex-none" data-testid="finding-early">{EARLY_MARK}</Badge></span>
           : blocking ? <Badge tone="needs" className="flex-none">Needs you</Badge> : null}
+        {places.toggle}
       </div>
+      {places.list}
       {open && (
         <div className="flex min-w-0 flex-col gap-3 px-4 pt-1 pb-4 pl-9">
           {early && !decided && <p className="m-0 text-[12px] text-muted" data-testid="finding-early-line">{EARLY_TITLE}</p>}
@@ -572,7 +558,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
           {how && (f.pending_fix || how.from === 'thread') && (
             <FixHow how={how} draftId={`${task}\0how\0${f.key}`} onSave={f.pending_fix ? (text) => onDecide(f.key, 'fix', text) : null} />
           )}
-          <ShowCode f={f} />
+          <Account f={f} />
           {/* The same problem from other sources, folded here (bin/flow fold_sources), and the walkthrough's risks and
               points that restate it (fold_choices): said once, decided with this row. */}
           {(alsoFoundBy(f) || restatedBy(f)) && (

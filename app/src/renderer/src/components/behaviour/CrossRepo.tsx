@@ -2,31 +2,18 @@
 // against what the other accepts, as the cross-repository review checked them (skills/review-cross-repo's seam
 // ledger, read by lib/flowmulti.py seams). Shown on How it's built › What it touches, so the reader sees how the repositories touch:
 // each row leads with whether they agree and the sentence saying what was compared, then the repositories as chips; the
-// files are behind "Show where", and a disagreement says what goes wrong in words, without its finding's key.
+// files are behind the row's `</>` control (CodePlaces.tsx), and a disagreement says what goes wrong in words, without
+// its finding's key.
 import { ArrowLeftRight } from 'lucide-react'
-import { useState } from 'react'
-import { openDisagreements, seamDecided, seamOpensWhere, seamReason, seamSide, seamsUnchecked, type Seam } from '../../../../shared/multi'
+import { openDisagreements, seamDecided, seamReason, seamSide, seamsUnchecked, type Seam } from '../../../../shared/multi'
 import { codeRef } from '../../../../shared/behaviour'
 import { Dot } from '../../ui/badge'
 import { cn } from '../../ui/cn'
 import { NotChecked } from '../NotChecked'
 import { RepoTag } from '../RepoChips'
 import { InChapter, useBehaviour } from './context'
-import { Inline, Ref } from './Md'
-
-function Side({ text, own }: { text: string; own: string | null }) {
-  const c = useBehaviour()
-  if (c.w && codeRef(text, c.w)) return <Ref text={text} own={own} />
-  // A place the review named that is not in the change: its repository and the place, as text.
-  const s = seamSide(text, Object.keys(c.w?.linkBases ?? {}))
-  const repo = s.repo ?? own
-  return (
-    <span className="mx-0.5 inline-flex h-5 items-center gap-1 rounded-full border border-border px-1.5 font-mono text-[11px] text-muted" data-testid="seam-place">
-      {repo && <RepoTag name={repo} className="-ml-0.5" />}
-      {s.at}
-    </span>
-  )
-}
+import { Inline } from './Md'
+import { useCodePlaces, type CodePlace } from '../CodePlaces'
 
 /** The repositories a seam's two sides are in, the card's own for a side without a prefix. */
 function seamRepos(s: Seam, own: string | null, linked: string[]): string[] {
@@ -37,30 +24,31 @@ function Contract({ s, own }: { s: Seam; own: string | null }) {
   const c = useBehaviour()
   const decided = seamDecided(s)
   const reason = s.ok ? null : seamReason(s)
-  const [where, setWhere] = useState(() => seamOpensWhere(s))
+  // Each side a place: a file of the change opens beside the page; a place the review named that is not in the change
+  // is named, in its repository, as written.
+  const side = (text: string): CodePlace => {
+    const r = c.w ? codeRef(text, c.w) : null
+    if (r) return { ...r, repo: r.repo || own, open: () => c.openRef(r) }
+    const at = seamSide(text, Object.keys(c.w?.linkBases ?? {}))
+    return { repo: at.repo ?? own, path: at.at, name: at.at }
+  }
+  const places = useCodePlaces([{
+    places: s.sides.slice(0, 2).map(side), testid: 'seam-where',
+    between: <ArrowLeftRight className="size-3 flex-none text-muted" aria-label="meets" />
+  }], 'mt-0.5 pl-3.5')
   return (
-    <div className="flex min-w-0 flex-col gap-1 px-3.5 py-2.5" data-testid="cross-repo-contract" data-ok={s.ok}>
+    <div className="flex min-w-0 flex-col gap-1 px-3.5 py-2.5" data-testid="cross-repo-contract" data-ok={s.ok} {...places.row}>
       <div className="flex min-w-0 items-start gap-2">
         <Dot tone={s.ok ? 'ready' : decided ? 'neutral' : 'failed'} label={s.ok ? 'Agree' : decided ? 'Disagree, decided' : 'Disagree'} className="mt-[7px]" />
         <p className="m-0 min-w-0 flex-1 text-[13px] first-letter:uppercase" data-testid="seam-what"><Inline text={s.what || (s.ok ? 'They agree here' : 'They disagree here')} /></p>
         <span className="mt-0.5 flex flex-none items-center gap-1">
           {seamRepos(s, own, Object.keys(c.w?.linkBases ?? {})).map((r) => <RepoTag key={r} name={r} />)}
         </span>
+        {places.toggle && <span className="-my-0.5 flex-none">{places.toggle}</span>}
       </div>
       {reason && <p className={cn('m-0 pl-3.5 text-[12px] first-letter:uppercase', decided ? 'text-muted' : 'text-failed')} data-testid="seam-finding"><Inline text={reason} /></p>}
       {decided && <p className="m-0 pl-3.5 text-[12px] text-muted" data-testid="seam-decided">{decided}.</p>}
-      <div className="pl-3.5">
-        <button type="button" aria-expanded={where} onClick={() => setWhere((x) => !x)} data-testid="seam-where-toggle"
-          className="cursor-pointer rounded text-[12px] text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
-          {where ? 'Hide where' : 'Show where'}
-        </button>
-        {where && (
-          <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1" data-testid="seam-where">
-            <Side text={s.sides[0]} own={own} />
-            {s.sides[1] && <><ArrowLeftRight className="size-3 flex-none text-muted" aria-label="meets" /><Side text={s.sides[1]} own={own} /></>}
-          </div>
-        )}
-      </div>
+      {places.list}
     </div>
   )
 }

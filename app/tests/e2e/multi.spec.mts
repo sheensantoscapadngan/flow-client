@@ -220,7 +220,7 @@ test('How it’s built › What it touches leads where the repositories meet wit
   await expect(rows).toHaveCount(4)
   await expect(rows.nth(3).getByTestId('seam-decided')).toHaveText('You dropped it.')
   await expect(rows.nth(3)).not.toContainText('XR-2')
-  // A sentence first, the repositories as plain chips, and no file until "Show where".
+  // A sentence first, the repositories as plain chips, and no file until its `</>` control opens them.
   await expect(rows.first().getByTestId('seam-what')).toHaveText("The dashboard's Export button and the app agree on what an export request carries")
   await expect(rows.first().getByTestId('repo-tag')).toHaveText(['dashboard', 'app'])
   await expect(rows.first().getByTestId('seam-where')).toHaveCount(0)
@@ -232,9 +232,10 @@ test('How it’s built › What it touches leads where the repositories meet wit
   expect(await overflowing('[data-testid="cross-repo-contracts"]')).toEqual([])
   await across.evaluate((el) => el.scrollIntoView({ block: 'center' }))
   await shot('contracts')
-  await rows.first().getByTestId('seam-where-toggle').click()
-  await expect(rows.first().locator('[data-testid=code-ref][data-repo=dashboard]')).toContainText('exports.ts:14')
-  await expect(rows.first().getByTestId('seam-where-toggle')).toHaveText('Hide where')
+  await expect(rows.first().getByTestId('code-places-toggle')).toHaveAccessibleName('2 places in the code')
+  await rows.first().getByTestId('code-places-toggle').click()
+  await expect(rows.first().getByTestId('seam-where').locator('[data-testid=code-place][data-repo=dashboard]')).toContainText('exports.ts:14')
+  await expect(rows.first().getByTestId('code-places-toggle')).toHaveAttribute('aria-expanded', 'true')
   await shot('contracts-where')
 })
 

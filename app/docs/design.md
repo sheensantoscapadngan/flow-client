@@ -1612,8 +1612,9 @@ end of the same tab: there is no Evidence tab), and Decisions takes the risks to
 
 **Findings and triage.** Each finding leads with its behavioural consequence: what goes wrong, for whom, and when
 (`failure_scenario`). Its title is the short form of that same line, a statement (a behaviour change to confirm may
-end in ": intended?"), and the line is not repeated when it says no more than the title. `file:line` and the code
-excerpt sit behind "Show code"; a finding merged from repeats lists the other places they were found there too.
+end in ": intended?"), and the line is not repeated when it says no more than the title. Its `file:line` waits
+behind the row's `</>` control (places in the code, below), with the other places a finding merged from repeats was
+found; the review's own account of the problem sits behind Details.
 
 **Decisions** stay first-class: in Behaviour beside the flow they shape, and in the plan. A decision states
 options and consequences, never implementation detail.
@@ -1665,6 +1666,19 @@ component, not as Markdown tables:
   does the mapping, so the user doesn't.
 - `</>` references open the code in a slide-over at that spot, inside the app. A secondary action there opens
   GitHub.
+- **Places in the code are never shown until asked for** (2026-12-22, after rows of file chips under each choice and
+  each behaviour filled more room than what the rows said; components/CodePlaces.tsx). Anywhere in the app, a row
+  that is somewhere in the code (a choice made while building, what the change says on a behaviour's page, a fault, a
+  choice worth a second look, a finding, a comment and its thread, where two repositories meet) shows one quiet
+  control among its other actions: `</>` and how many places, seen while the row is hovered or holds keyboard focus,
+  and while open. It keeps its room, so nothing moves as it shows; a screen reader hears how many places and whether
+  they are open (`aria-expanded`). A click opens the places under the row as chips (the file and its lines, a linked
+  repository's name first), each opening its code: beside the view in the code sheet, or on GitHub where the row is
+  a pull request's; a click again folds them away. Words that mean something stay: "Same as: …" keeps its sentence,
+  only the files it copies fold. The walkthrough's prose keeps its references in its own folded "Where this is in the
+  code" lists (skills/walkthrough-doc), each a `</> code` mention, named by its file only in Details by area. One
+  component draws every place (`useCodePlaces`, `CodeMention`, `placeName`); no view draws its own chip or writes a
+  file at its line (tests/unit/code-places.test.ts).
 - Worth raising and each disputed claim also open their own conversation.
 - What the user decides there lands in the decisions view.
 
@@ -2165,7 +2179,8 @@ screen. Where it conflicts with an earlier section, it wins.
        findings to decide, the comments on the PR), plus two kinds of row:
        - **A conflict**, shown only here (its Settle it / Keep both in place), never also under Worth a second look.
        - **A fault no test showed** (open item `fault:<id>`, record/FaultRow.tsx): its plain title, what goes wrong,
-         that it was read in the code and no test has shown it yet, and its place in the code (opens beside the view).
+         that it was read in the code and no test has shown it yet, and its places in the code behind its `</>`
+         control (each opens beside the view).
          **Raise it / Drop it** on a build, **Comment on it / Drop it** on a review, recorded as a decision
          (`record.decision`, question "Fault: <title>", subject `fault:<id>`): Raise it makes a pending fix, Comment
          on it a draft comment. The row leaves at the click (the shared click mechanism), and a failure puts it back
@@ -2178,8 +2193,9 @@ screen. Where it conflicts with an earlier section, it wins.
        this** (W3: made without the person, and a different answer would change what someone sees, or be costly to
        undo and contested; "Not judged yet" while the second look has not run), **Flow set this aside** (W3': the fix
        rounds deferred or rejected a serious finding). Under it, what a different answer would change, in the
-       person's words, and **Applies to:** the Behaviour row it is about (its pane opens), else its code (beside the
-       view, with "Why it's like this"), else How it's built.
+       person's words, and **Applies to:** the Behaviour row it is about (its pane opens), else How it's built. Its
+       code is not where it applies: it waits behind the row's `</>` control, each place opening beside the view with
+       "Why it's like this".
        - **Keep it / Change it** on a build; **Comment on it / Fine as is** on a review. Keep it and Fine as is show
          their result at the click: the shared click mechanism (renderer/src/intent.ts, intent kind `decision.keep`)
          lays `accepted` on the decision, the row moves into the record in the same frame, and POST
@@ -2766,15 +2782,17 @@ details are a section of their own, after Decisions, so Behaviour stays light.
   first letter lowercased unless a name); "Why: …"; and a chip naming the existing code it copies, "Same as: …",
   "Follows: <repo rule>", "New: nothing in the code does this yet", or "Unlike existing code: …" (amber for the last
   two). Its status (Followed, Not seen yet) where the record has one, what was seen instead when not followed, and Ask.
-- Each choice can be seen in the code (2026-12-15). "In the code" holds a chip per place the choice is in the change
-  (`SignUpPage.tsx:37-45`), and the existing code it copies sits as chips beside the "Same as" chip. A chip opens
-  the side code sheet, the same one a `</>` reference opens. A file in the change opens on its diff, with the choice's
-  lines marked and in view. Any other file (the precedent, usually) opens whole at the branch's head, marked
-  "Unchanged on this branch". The refs are the walkthrough's `code` and `precedent_code` per choice (`path:line` or
-  `path:start-end`; skills/walkthrough-doc). A walkthrough written before them points at the backticked
-  `path:line` its precedent names, if any. They resolve with `repoRef` (shared/behaviour.ts): a file of the change as
-  `codeRef` finds it, else a path with a folder in it, as written. A ref that names no file shows as written, not as
-  a chip, and a choice the record alone holds has none.
+- Each choice can be seen in the code (2026-12-15), one click away (2026-12-22): its `</>` control, at the end of
+  its line beside Ask, says how many places (section 17, places in the code). Opened, "In the code" holds a chip per
+  place the choice is in the change (`SignUpPage.tsx:37-45`), and "The code it copies" the existing code it copies;
+  the "Same as" chip keeps its sentence where it was. A chip opens the side code sheet, the same one a `</>`
+  reference opens. A file in the change opens on its diff, with the choice's lines marked and in view. Any other file
+  (the precedent, usually) opens whole at the branch's head, marked "Unchanged on this branch". The refs are the
+  walkthrough's `code` and `precedent_code` per choice (`path:line` or `path:start-end`; skills/walkthrough-doc). A
+  walkthrough written before them points at the backticked `path:line` its precedent names, if any. They resolve
+  with `repoRef` (shared/behaviour.ts): a file of the change as `codeRef` finds it, else a path with a folder in it,
+  as written. A ref that names no file shows as written and opens nothing, and a choice the record alone holds has
+  none.
   Views: docs/ux/record-proof-how-built-*.png (`-code-` the change's lines, `-precedent-` the code it copies).
 - **On a build card, from the start of the build** (issue #13, 2026-12-16). A plan always differs a little from what
   gets built, so the person's own change has How it's built as a review does, not only once something is written: the
@@ -3547,7 +3565,9 @@ decisions: Flow makes none.
   has its own Post, and several can be selected and posted with one confirm; "All n on GitHub" opens the PR's
   threads.
 - **The Next panel** says "n review comments wait on you", with **Go through them**, which opens the list.
-- **After posting:** the comment moves to the answered list, which says who asked what, where, and what you chose.
+- **After posting:** the comment moves to the answered list, which says who asked what and what you chose; where
+  it is in the code waits behind the row's `</>` control (section 17, places in the code), as on the rows still to
+  answer. The comment being answered names who, and Show the code under it gives each place with its code.
 
 The board's chip still counts what GitHub has waiting on the author (the inbox's `mine`), Flow's unposted replies
 included.
@@ -3674,9 +3694,10 @@ address work sees the linked worktrees too: their code, their diff, the fix chec
 - **Read per PR, in its own worktree.** `address_fetch` reads each PR's threads with `gh` in that repository's
   worktree. A linked repository's thread carries `repo` (its name; null for the card's own) and is named
   `<repo>:<path>`, as findings name its files (`address_file`): in comments.md, the read ahead, the proposal's code,
-  the app's rows (`api:orders.go:42`; shared/address.ts `whereOf`, `fileOf`). Keys are GitHub's node ids, which no two
-  PRs share. comments.md gives a linked thread its repository and worktree, and the read ahead and the skill read,
-  check and fix its code there, never in the card's own.
+  the app's sentences (`api:orders.go:42`; shared/address.ts `whereOf`, `fileOf`) and its places in the code (the
+  repository's name first). Keys are GitHub's node ids, which no two PRs share. comments.md gives a linked thread its
+  repository and worktree, and the read ahead and the skill read, check and fix its code there, never in the card's
+  own.
 - **A PR that can't be read just now** keeps the threads its last read found, and the view's `prs` says why
   (`error`); the app says "Couldn't read the comments on api's PR just now: they're as last read." The others are read
   as usual. Only the card's own PR missing is an error, as before.
@@ -5014,7 +5035,8 @@ small word on the row: Likely, Uncommon, Unlikely), then impact; tidy-ups are a 
 says what goes wrong, then its parts under labels in a column of their own beside them, so each label stands
 clear of its text: Who it hits; Failing tests, each a small card with
 its name and what it Expected and Got, two lines each until More; Why (Flow's reading, three lines until More); The
-fix, its code as code. The file:line, the raw scenario lines and the confirmation are behind Details.
+fix, its code as code. The raw scenario lines and the confirmation are behind Details; the file:line, and the other
+places a merged finding was found, behind the row's `</>` control beside Ask (section 17, places in the code).
 
 **A finding reads on its own (2026-12-17).** Flow's point is that someone with little context can read a card and
 understand the change well enough to approve it. Findings assumed the context instead: a title that named the
@@ -7030,8 +7052,8 @@ Never seen running is never a fault or a finding: what was only read in the code
   when ...`) is its own line under it. An existing sibling is "Compared with the most similar one that already exists".
 - **Nothing raw.** The page says nothing it can't say plainly (engine side in `docs/shapes-page.md`): a changed part
   is called by its name once the caption pass gave it one; until then the parts are one line, "A changed part" (or
-  "3 changed parts"), whose detail says Flow names each part once it has read the change and links to where each one is
-  in the code. A file or function is never a title.
+  "3 changed parts"), whose detail says Flow names each part once it has read the change, with where each one is in
+  the code behind its `</>` control. A file or function is never a title.
 - **⌘F finds the page.** The card's search (`shared/search.ts` `pageDocs`; the engine's ⌘K, `lib/flowsearch.py`
   `page_docs`, the same) reads the page's own words, the detail's too: each row's and line's title, its checks'
   captions, what was checked and with what, its steps, and the before, after and why of what the change says of it.

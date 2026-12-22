@@ -149,17 +149,28 @@ test('How it’s built: its own tab after Decisions, one line saying what it is,
     // The system diagrams are here, not on Behaviour.
     await expect(view.getByTestId('how-parts-fit').getByTestId('flow').first()).toBeVisible()
     expect(engineWords(await words('[data-testid="how-built"]')).map((f) => `${f.name}: ${f.match}`)).toEqual([])
-    // Each choice in the code (2026-12-15): where it is in the change, and beside "Same as" the existing code it copies.
-    await expect(first.getByTestId('choice-code')).toContainText('In the code')
-    await expect(first.getByTestId('choice-code-ref')).toHaveText(['SignUpPage.tsx:37-45', 'AdminSignUpPage.tsx:55-63'])
-    await expect(first.getByTestId('choice-precedent-code')).toHaveText(['adminSignUpSchema.ts:6-15'])
-    await expect(first.getByTestId('choice-precedent-code')).toHaveAttribute('title', 'The existing code it copies: web/src/pages/admin/SignUpPage/adminSignUpSchema.ts:6-15')
+    // Each choice in the code (2026-12-15), one click away (2026-12-22): no place in the code shows until the row's
+    // `</>` control, with how many, opens where it is in the change and the existing code it copies.
+    const toggle = first.getByTestId('code-places-toggle')
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(toggle).toHaveAccessibleName('3 places in the code')
+    await expect(view.getByTestId('code-place')).toHaveCount(0)
+    await expect(view.getByTestId('choice-code')).toHaveCount(0)
     // A repository rule has no code to point at, and says nothing about code.
-    await expect(choices.nth(3).getByTestId('choice-code')).toHaveCount(0)
-    await expect(choices.nth(3).getByTestId('choice-precedent-code')).toHaveCount(0)
+    await expect(choices.nth(3).getByTestId('code-places-toggle')).toHaveCount(0)
+    await page.mouse.move(0, 0)
     await shoot(`record-proof-how-built-${theme}`)
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(first.getByTestId('choice-code')).toContainText('In the code')
+    await expect(first.getByTestId('choice-code').getByTestId('code-place')).toHaveText(['SignUpPage.tsx:37-45', 'AdminSignUpPage.tsx:55-63'])
+    const copies = first.getByTestId('choice-precedent-code').getByTestId('code-place')
+    await expect(copies).toHaveText(['adminSignUpSchema.ts:6-15'])
+    await expect(copies).toHaveAttribute('title', 'The existing code it copies: web/src/pages/admin/SignUpPage/adminSignUpSchema.ts:6-15')
+    // "Same as" keeps its sentence: it is what the choice copies, not where.
+    await expect(first.getByTestId('choice-precedent')).toHaveText('Same as: The account step also defines its own required messages')
     // A chip opens the change's diff beside the page, the choice's lines marked and in view.
-    await first.getByTestId('choice-code-ref').first().click()
+    await first.getByTestId('choice-code').getByTestId('code-place').first().click()
     const sheet = page.getByTestId('code-sheet')
     await expect(sheet).toContainText('web/src/pages/admin/SignUpPage/SignUpPage.tsx:37-45')
     await expect(sheet.getByTestId('diff-lines').locator('[data-hit]')).toHaveCount(9)
@@ -167,7 +178,7 @@ test('How it’s built: its own tab after Decisions, one line saying what it is,
     await shootScreen(`record-proof-how-built-code-${theme}`)
     // The code it copies, which the change leaves alone: the whole file at the branch's head, in the same sheet.
     await sheet.getByRole('button', { name: 'Close' }).click()
-    await first.getByTestId('choice-precedent-code').click()
+    await copies.click()
     await expect(sheet).toContainText('web/src/pages/admin/SignUpPage/adminSignUpSchema.ts:6-15')
     await expect(sheet.getByTestId('file-note')).toHaveText(/^Unchanged on this branch/)
     await expect(sheet.getByTestId('file-lines').locator('[data-hit]')).toHaveCount(10)
@@ -175,6 +186,10 @@ test('How it’s built: its own tab after Decisions, one line saying what it is,
     await shootScreen(`record-proof-how-built-precedent-${theme}`)
     await sheet.getByRole('button', { name: 'Close' }).click()
     await expect(sheet).toHaveCount(0)
+    // A click again folds them away.
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(view.getByTestId('code-place')).toHaveCount(0)
   }
 })
 

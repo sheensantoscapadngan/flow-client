@@ -330,6 +330,12 @@ input[type='email'], input[type='password'] { border: 1px solid var(--border-str
 /* The row or block a thread is open on, while its panel is open (InlineAsk); unlayered, over the row's own background. */
 [data-asking] { background: color-mix(in srgb, var(--running) 9%, transparent) !important; box-shadow: inset 2px 0 0 var(--running); }
 
+/* A row's places in the code (components/CodePlaces.tsx): its control is seen while the row is hovered or holds keyboard
+   focus, and while open. It keeps its room, so nothing moves as it shows; a row folded as read shows its line only. */
+.code-places-toggle[aria-expanded='false'] { opacity: 0; }
+[data-code-row]:is(:hover, :focus-visible, :has(:focus-visible)) .code-places-toggle, .code-places-toggle:focus-visible { opacity: 1; }
+[data-read-collapsed] .code-places-toggle { display: none; }
+
 /* A decision marked read (record/ReadMark.tsx, design.md section 28): its question and answer in one dimmed line, its
    status and its mark still in view; a click opens it again. Behaviour rows fold themselves (behaviour/Layers.tsx). */
 [data-testid='decision'][data-read-collapsed] { cursor: pointer; padding-block: 8px; }

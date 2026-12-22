@@ -3,9 +3,9 @@
 // "how does the code do it, and what does it touch?"). One plain line says what the tab is; then What it touches (the
 // database, the API routes with their request and response, config, permissions, jobs, outside services,
 // dependencies, other contracts, and where the repositories meet), usually one line saying nothing underneath changes;
-// then the choices made while building, each reading as what it is, with chips that open where it is in the code and
-// the existing code it copies in the side sheet (2026-12-15); then the system diagrams of how the parts fit
-// together. A change an outside client would notice is also a row on Behaviour, saying what the client sees.
+// then the choices made while building, each reading as what it is, where it is in the code and the existing code it
+// copies a click away behind the row's `</>` control (2026-12-22), each opening in the side sheet; then the system
+// diagrams of how the parts fit together. A change an outside client would notice is also a row on Behaviour, saying what the client sees.
 // Each row of What it touches and each choice can be marked read (design.md section 28), for progress only: the tab's
 // "N of M read" and its quiet count, never part of what is read before opening the PR or posting a review.
 import { useCallback, useMemo } from 'react'
@@ -38,11 +38,12 @@ import { Stopped } from './Stopped'
 import { Askable, rowAttrs, useBehaviour } from './context'
 import { BuiltReads, builtRowAttrs, useBuiltRow, type BuiltReadsValue } from './BuiltRead'
 import { CrossRepoContracts } from './CrossRepo'
-import { Inline, Md, RefChip, refName } from './Md'
+import { Inline, Md } from './Md'
 import { ShowRow, ShowRows } from './More'
 import { ContractView, Inventory, Part, Unchecked } from './Parts'
 import { Trailing } from './slots'
 import { UnderneathView } from './Underneath'
+import { useCodePlaces, type CodePlace } from '../CodePlaces'
 
 /** What the tab opens with: what it is, in one line. */
 export const HOW_BUILT_LEAD = 'How the code does it: what it touches underneath, the choices made while building and why, and how the parts fit together. What people see is on Behaviour.'
@@ -317,14 +318,16 @@ function Touched({ m }: { m: BehaviourModel }) {
 
 /**
  * One choice, each part saying what it is: the choice; "Rather than" what else was weighed; "Why:" the reason; and a
- * chip naming the existing code it copies ("Same as: …") or that it is new. Its status where the record has one.
+ * chip naming the existing code it copies ("Same as: …") or that it is new. Its status where the record has one. Where
+ * it is in the code, and the code it copies, wait behind the row's `</>` control (CodePlaces.tsx).
  */
 function Choice({ c, task, record, look, change }: { c: BuildChoice; task: string; record: CardRecord | null; look: string | null; change: ChangeStatus | null }) {
   const f = c.decision && record ? followedOf(record, c.decision) : null
   // Read, it folds to the choice's line (styles.css), its status and its mark still in view.
   const read = useBuiltRow(choiceKey(c))
+  const places = useChoicePlaces(c)
   const quote = [c.choice, c.instead && `Rather than ${c.instead}`, c.why && `Why: ${c.why}`, c.precedent?.text].filter(Boolean).join('. ')
-  const attrs = { 'data-testid': 'build-choice', 'data-entity': c.id, ...(c.ref ? { 'data-decision-id': c.ref } : {}), ...builtRowAttrs(read, 'choice') }
+  const attrs = { 'data-testid': 'build-choice', 'data-entity': c.id, ...(c.ref ? { 'data-decision-id': c.ref } : {}), ...places.row, ...builtRowAttrs(read, 'choice') }
   return (
     <Askable attrs={attrs} quote={() => ({ text: quote, where: 'How it’s built', item: c.ref ? `flows:${c.ref}` : null })}
       className="px-4 py-3 outline-none data-[focused=true]:bg-hover">
@@ -334,39 +337,37 @@ function Choice({ c, task, record, look, change }: { c: BuildChoice; task: strin
         {/* A change after the build about how it's built: where making it stands, in place of whether it's followed. */}
         {change ? <ChangeChip status={change} className="mt-px" /> : f && <FollowedChip f={f} className="mt-px" />}
         {read.mark}
+        {places.toggle && <span className="-my-0.5 flex-none">{places.toggle}</span>}
       </div>
       {read.changes}
       {c.instead && <div className="mt-0.5 text-[12px] text-muted" data-testid="choice-instead">Rather than <Inline text={c.instead} /></div>}
       {c.why && (
         <div className="mt-1.5 text-[13px]" data-testid="choice-why"><span className="text-muted">Why: </span><Inline text={c.why} /></div>
       )}
-      {c.code.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="choice-code">
-          <span className="text-[11px] text-muted">In the code</span>
-          {c.code.map((t) => <ChoiceRef key={t} text={t} title="Where this choice is" testid="choice-code-ref" />)}
+      {c.precedent && (
+        <div className="mt-2 flex">
+          <div data-testid="choice-precedent" data-kind={c.precedent.kind}
+            className={cn('inline-flex max-w-full rounded-full px-2 py-0.5 text-[11px] font-medium', c.precedent.kind === 'same' ? 'bg-surface-2 text-muted' : 'bg-needs-soft text-needs')}>
+            <span className="min-w-0"><Inline text={c.precedent.text} /></span>
+          </div>
         </div>
       )}
-      {(c.precedent || c.precedentCode.length > 0) && (
-        // The existing code it copies sits beside the chip that names it, so "Same as" opens to that code.
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          {c.precedent ? (
-            <div data-testid="choice-precedent" data-kind={c.precedent.kind}
-              className={cn('inline-flex max-w-full rounded-full px-2 py-0.5 text-[11px] font-medium', c.precedent.kind === 'same' ? 'bg-surface-2 text-muted' : 'bg-needs-soft text-needs')}>
-              <span className="min-w-0"><Inline text={c.precedent.text} /></span>
-            </div>
-          ) : <span className="text-[11px] text-muted">Same as</span>}
-          {c.precedentCode.map((t) => <ChoiceRef key={t} text={t} title="The existing code it copies" testid="choice-precedent-code" />)}
-        </div>
-      )}
+      {places.list}
       {f?.state === 'not_followed' && <div className="mt-2"><FollowedDetail task={c.decision?.card?.task ?? task} f={f} /></div>}
     </Askable>
   )
 }
 
-/** A choice's `path:line`, as a chip that opens the code beside the page; a reference it cannot place shows as written. */
-function ChoiceRef({ text, title, testid }: { text: string; title: string; testid: string }) {
-  const { w } = useBehaviour()
-  const r = w ? repoRef(text, w) : null
-  if (!r) return <code className="rounded bg-surface-2 px-1 py-px font-mono text-[11px] text-muted" data-testid={testid}>{text}</code>
-  return <RefChip r={r} label={refName(r)} title={title} testid={testid} />
+/** A choice's places: where it is in the change, and the existing code it copies, each `path:line` opening the code
+ * beside the page; a reference it cannot place shows as written. */
+function useChoicePlaces(c: BuildChoice) {
+  const { w, openRef } = useBehaviour()
+  const place = (text: string): CodePlace => {
+    const r = w ? repoRef(text, w) : null
+    return r ? { ...r, open: () => openRef(r) } : { path: text, name: text }
+  }
+  return useCodePlaces([
+    { label: 'In the code', title: 'Where this choice is', places: c.code.map(place), testid: 'choice-code' },
+    { label: 'The code it copies', title: 'The existing code it copies', places: c.precedentCode.map(place), testid: 'choice-precedent-code' }
+  ])
 }

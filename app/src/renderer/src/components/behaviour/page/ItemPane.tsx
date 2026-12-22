@@ -11,7 +11,7 @@ import { ArrowLeft, MessageSquare, Play } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
-import { isPicture, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowObservations, rowSeenOn, rowVideo, seconds, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
+import { isPicture, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowObservations, rowSeenOn, rowVideo, seconds, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
 import type { CardRecord, RecDecision } from '../../../../../shared/record'
 import { rowChoices } from '../../../../../shared/attention'
 import { ChoiceWhy } from '../../record/ChoiceWhy'
@@ -27,12 +27,12 @@ import { Replay } from '../../Replay'
 import { useProof } from '../../record/Evidence'
 import { YourStepPanel } from '../../YourStep'
 import { useBehaviour } from '../context'
-import { RefChip } from '../Md'
 import { BeforeAfter } from '../Parts'
 import { typingIn, useEscape } from '../../../ui/escape'
 import { FULL_VIEW } from '../../../ui/tab-view'
 import { scroller } from '../../record/store'
 import { FrameView } from './Frame'
+import { useCodePlaces, type CodePlace } from '../../CodePlaces'
 
 const TONE: Record<PageObservation['result'], Tone> = { works: 'ready', broken: 'failed', waits: 'needs', skipped: 'neutral', couldnt: 'neutral' }
 
@@ -248,7 +248,7 @@ function ObservationList({ task, obs, pictures = true }: { task: string; obs: Pa
 /** Items whose before and after are code, a request or a command, drawn as such: a contract, a route, an output. */
 const CODE_KINDS = new Set(['contracts', 'routes', 'outputs', 'schema'])
 
-/** What the change says of the items a row shows: before and after, why, and where in the code. */
+/** What the change says of the items a row shows: before and after, why, and where in the code (behind its `</>`). */
 function Detail({ ids, page }: { ids: string[]; page: Page }) {
   const shown = ids.map((id) => [id, page.detail[id]] as const).filter(([, d]) => d && (d.title || d.before || d.after))
   if (!shown.length) return null
@@ -256,53 +256,64 @@ function Detail({ ids, page }: { ids: string[]; page: Page }) {
     <>
       <Label>What the change says</Label>
       <div className="flex flex-col gap-3" data-testid="pane-detail">
-        {shown.map(([id, d]) => (
-          <div key={id} className="flex flex-col gap-1.5 text-[13px]">
-            {d.title && <div className="font-medium">{displayText(d.title)}</div>}
-            {d.before && d.after ? (CODE_KINDS.has(d.kind ?? '')
-              ? <BeforeAfter before={d.before} after={d.after} />
-              : <BeforeAfter before={displayText(d.before)} after={displayText(d.after)} mono={false} labels={['Before', 'Now']} />)
-              : d.after ? <div><span className="text-muted">Now: </span>{displayText(d.after)}</div> : null}
-            {d.why && <div className="text-[12px] text-muted">Why: {displayText(d.why)}</div>}
-            <Refs refs={d.refs} />
-          </div>
-        ))}
+        {shown.map(([id, d]) => <DetailItem key={id} d={d} />)}
       </div>
     </>
   )
 }
 
-/** Code references that open the code slide-over. */
-function Refs({ refs }: { refs: string[] }) {
-  const chips = refs.map((r) => parseRef(r)).filter((r): r is NonNullable<typeof r> => r !== null)
-  if (!chips.length) return null
+function DetailItem({ d }: { d: PageDetail }) {
+  const places = useRefPlaces(d.refs)
   return (
-    <div className="flex flex-wrap gap-1" data-testid="pane-refs">
-      {chips.map((r, i) => <RefChip key={i} r={{ ...r, github: null }} label={`${r.path.split('/').pop()}:${r.line}`} />)}
+    <div className="flex flex-col gap-1.5 text-[13px]" {...places.row}>
+      {(d.title || places.toggle) && (
+        <div className="flex min-w-0 items-start gap-2">
+          <div className="min-w-0 flex-1 font-medium">{d.title && displayText(d.title)}</div>
+          {places.toggle && <span className="-my-0.5 flex-none">{places.toggle}</span>}
+        </div>
+      )}
+      {d.before && d.after ? (CODE_KINDS.has(d.kind ?? '')
+        ? <BeforeAfter before={d.before} after={d.after} />
+        : <BeforeAfter before={displayText(d.before)} after={displayText(d.after)} mono={false} labels={['Before', 'Now']} />)
+        : d.after ? <div><span className="text-muted">Now: </span>{displayText(d.after)}</div> : null}
+      {d.why && <div className="text-[12px] text-muted">Why: {displayText(d.why)}</div>}
+      {places.list}
     </div>
   )
 }
 
+/** The page's `path:line` references as places in the code, each opening the code beside the pane. */
+function useRefPlaces(refs: string[]) {
+  const { openRef } = useBehaviour()
+  const places = refs.map((r) => parseRef(r)).filter((r): r is NonNullable<typeof r> => r !== null).map((r): CodePlace => {
+    const at = { ...r, github: null }
+    return { ...at, open: () => openRef(at) }
+  })
+  return useCodePlaces([{ places }], '')
+}
+
 function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: PageUnseen; ended: boolean }) {
   const proof = useProof()
+  const places = useRefPlaces(u.refs)
   const steps = proof?.setup.steps && u.scenario ? proof.setup.steps.steps.filter((st) => st.id === u.scenario) : []
   const retest = !ended ? proof?.setup.retest ?? null : null
   const showable = !ended && proof?.setup.built !== false && u.action === 'show' && u.items[0] && proof?.show
   return (
-    <div className="flex flex-col gap-2" data-testid="pane-unseen" data-why={u.why}>
+    <div className="flex flex-col gap-2" data-testid="pane-unseen" data-why={u.why} {...places.row}>
       <div><Badge tone={u.why === 'waits_on_you' ? 'needs' : 'neutral'}>{unseenTag(u)}</Badge></div>
       <p className={cn('m-0 text-[13px] text-muted', READ)}>{UNSEEN_WHY[u.why]}</p>
       {/* Changed parts Flow has not named yet: each one's place in the code, never its file as a name. */}
-      {u.key.startsWith('parts:') && <p className="m-0 text-[13px] text-muted" data-testid="pane-unnamed-parts">Flow names each part once it has read the change. Until then, here is where each one is in the code.</p>}
+      {u.key.startsWith('parts:') && <p className="m-0 text-[13px] text-muted" data-testid="pane-unnamed-parts">Flow names each part once it has read the change. Until then, each one is its place in the code.</p>}
       <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions">
         {showable && <ShowItSlot task={task} id={u.items[0]} fails={false} show={proof!.show} />}
         {retest && u.scenario && u.why !== 'waits_on_you' && <RetestLink retest={retest} ids={[u.scenario]} />}
+        {places.toggle}
       </div>
+      {places.list}
       {steps.length > 0 && proof?.setup.steps && (
         <YourStepPanel task={task} steps={steps} at={proof.setup.steps.at} onMarked={proof.setup.steps.onMarked}
           onWalk={proof.setup.steps.onWalk} onRerun={proof.setup.steps.onRerun} />
       )}
-      <Refs refs={u.refs} />
       <Detail ids={u.items} page={page} />
     </div>
   )
