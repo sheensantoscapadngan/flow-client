@@ -519,6 +519,18 @@ app.whenReady().then(() => {
       if (typeof setup !== 'boolean') throw new Error('auto_setup is true or false')
       return s.setTesting(machine || null, { auto_setup: setup })
     }))
+  ipcMain.handle('storage', (_e, machine: string | null) =>
+    result(async () => {
+      const s = await ds()
+      return s.storage ? s.storage(machine || null) : null
+    }))
+  ipcMain.handle('set-storage', (_e, machine: string | null, trim: unknown) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.setStorage) throw new Error("This Flow can't change this yet.")
+      if (typeof trim !== 'boolean') throw new Error('trim is true or false')
+      return s.setStorage(machine || null, { trim })
+    }))
   ipcMain.handle('repair-undo', (_e, name: string) =>
     result(async () => {
       const s = await ds()

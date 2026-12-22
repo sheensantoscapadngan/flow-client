@@ -384,6 +384,7 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
 | `GET /api/tasks/<t>/walkthrough` | the walkthrough's data (`walkthrough.json`), which the files route does not serve |
 | `GET /api/tasks/<t>/diff` | the code, only when asked ("code behind a click") |
 | `GET/POST /api/browser` | the agent browser for the live pane (below) |
+| `GET/POST /api/machine/storage` | what the clean-up of Docker's storage last did, and `{trim}` to turn trimming the build cache on or off (section 13) |
 
 `home_version()` adds any new lib module to its hash, so `flow home start` replaces an old server after an
 update.
@@ -1299,12 +1300,57 @@ This Mac and every other machine get the same page (components/MachinePage.tsx),
   free", amber when nearly full, as on the list; side by side, one under the other in a narrow window), then the
   machine's cards, each opening its card and marked while Flow runs it, or "No cards here right now." (Called
   "Running here" until 0.5.9, though most of its cards wait for the person rather than run.)
+- **Storage.** One quiet line, "Docker storage · Freed 32 GB on Dec 22", and a warning while the machine's disk is low
+  ("Docker storage keeps itself in check", below).
 - **Top bar.** The one thing to do for the whole machine (Repair, Set up), and Check again in ⋯ on every
   machine's page, so nothing is cut at the window's edge. The Machines list says This Mac's status the same way ("1 to
   look at").
 
 Demo: `FLOW_APP_DEMO_DOCTOR=fine|look|ending` gives This Mac a set-up doctor (all fine, Docker short of memory,
 Claude's sign-in ending in two days); `1` is the failing one Repair uses. Shots: `docs/ux/machine-page-*.png`.
+
+### Docker storage keeps itself in check
+
+A card's cleanup (section 23) removes what the card's own slot made. What is left belongs to no card, and it used to
+stay for good: images built for a worktree that went without a slot to give back, the stacks' older shared images,
+data of a slot nobody holds, and Docker's build cache. `lib/flowstorage.py` (`flow storage clean`) removes it, on
+every machine Flow runs on.
+
+- **When.** flow home's upkeep (`Api.machine_upkeep`, `flowstorage.Keeper`) starts it once a day, and shortly after a
+  worktree that was there is gone, whoever removed it: Mark done, a merge, Delete card, a terminal. When the next one
+  is due is on disk (`<stacks' state>/.docker/storage.json`), so a service that starts again runs none early.
+- **What goes, only when it is proved to be Flow's and of something gone.**
+  - *Images* named `flow-<stack>-<worktree>-<image>`. Since 0.5.13 each carries labels: the stack, the worktree's
+    path and its repository. An older one has only its name, which is held against every worktree there is (`git
+    worktree list` of the stack's repositories, and every card's). One repository or list that can't be read keeps
+    them all. Then each stack's older shared images, by the rule a build already used.
+  - *Volumes* of a slot nobody holds, by their compose project's label and exact name. Never a baseline, a volume
+    several slots share, or one without a label of Flow's.
+  - *Build cache* not used for 7 days, and only while there is more than 20 GB of it, the least recently used first.
+    The flag for "keep this much" is the one Docker's own help lists; when it lists none Flow knows, nothing is
+    trimmed. Builds outside Flow share this cache, so machine.json's `"trim_build_cache": false` turns it off.
+  - Everything but the cache is removed by its exact name and never forced, so Docker refuses what a container uses.
+- **Never in the way of a build.** Docker's storage is a resource of the machine (`docker`, section 43): a build holds
+  it to `use`, with others; the clean-up holds it to `clean`, alone, takes it only when nobody has it, and stops where
+  it is as soon as a build waits. A build never waits for it longer than 15 seconds.
+- **Quiet.** Nothing is asked of Docker on a machine where no stack was ever set up. No Docker, one that isn't running
+  or doesn't answer in time: nothing is done, nothing is said, and Docker is never started for it.
+- **Unnamed volumes stop at their source.** `docker compose down` leaves the volumes nobody named (a compose file's
+  bare `/app/node_modules`, a folder an image declares), a new set with every reset and stop of a slot. Flow now
+  removes a container together with its unnamed volumes everywhere it removes one (tests/storage_test.py holds every
+  call to it). The ones already there can't be told from anyone else's: Flow leaves them and says how many there are.
+
+**On the machine's page** (components/Storage.tsx, words in shared/storage.ts): the section Storage has one quiet
+line with what was last cleaned up and how much that freed. It opens to what was removed, by kind and size, never by an
+image's name; what uses the space now that Flow can name; and the setting, which is this machine's own and shows a
+click at once. While the disk is low an amber row says so first ("The disk is nearly full · 8.7 GB of 245 GB free"),
+with what Docker uses of it. Low is under a tenth of the disk free, but never with 50 GB free, and always under 15 GB
+(`flowcapacity.disk_low`), of the work folder's disk or Docker's own, whichever is fuller. It changes neither the
+machine's status nor where a card runs, and nothing notifies. The page has it from `flow capacity` (`disk`,
+`storage`), so another machine's page has the same; a Flow older than this, or a machine where no app was ever set up,
+shows no line. Demo: this Mac's line, and mini's disk nearly full (`FLOW_APP_DEMO_MACHINES=1`). Tests:
+tests/storage_test.py against a stand-in Docker (tests/fake_docker.py), tests/unit/storage.test.ts,
+tests/e2e/machine-page.spec.mts. Shots: `docs/ux/machine-page-storage*-{light,dark}.png`.
 
 ### Sign-ins that end
 
@@ -4200,9 +4246,9 @@ one run at a time.
 1. **Keeping the record.** `flow record --save`, and the status as it is now (`status-final.json`). The card shows
    that status once its worktree is gone.
 2. **Removing the stack.** `flow stack teardown --holder <worktree>`, per repository. It removes the slot's
-   containers, networks, named volumes and images by exact name, never by prune or filters. It also removes seeded
-   data, mocks' state, router entries, the https domain and the holder line, and what it removes is counted inside
-   this step ("3 of 5 containers").
+   containers, networks, named volumes and images by exact name, never by prune or filters (what belongs to no card is
+   the storage clean-up's, section 13). It also removes seeded data, mocks' state, router entries, the https domain
+   and the holder line, and what it removes is counted inside this step ("3 of 5 containers").
    The browser pane's profile for that slot (`persist:slot-<stack>-<slot>`) is cleared by the app, which then
    tells the engine (`POST …/done/browser`).
 3. **Removing test files.** The task folder's logs, browser output, test results, traces and temp files go. A raw
@@ -5966,7 +6012,8 @@ same on every machine. Changes save at once and apply to This Mac and mini." Eac
 goes to each other linked machine that answers (Models as the whole setting, `wholeModels`; lanes as `{"replace":
 stored}`); a machine that didn't take it is one line with Try again. A machine that answers for the first time in a
 session (newly linked, or back from sleep) gets This Mac's setting without anyone opening Settings
-(`useSettingsEverywhere`). Machine pages keep only what is about the machine: its checks, its AI tools, what runs there.
+(`useSettingsEverywhere`). Machine pages keep only what is about the machine: its checks, its AI tools, its storage (with whether Docker's build
+cache is trimmed there), what runs there.
 **Less on screen at first** (0.5.9): what most people never need on first open waits behind one closed row, the same
 `DisclosureRow` everywhere: the review lanes one by one (the presets are what shows) and Troubleshooting. Models,
 Testing (one setting, its line saying what it does) and About Flow (one row) stay as they are, and nothing behind a row
@@ -7140,6 +7187,7 @@ same resource in modes that conflict (`COMPAT`); the card itself is never a reso
 | `app` (the card's slot) | drive, restart | a test pass, a UI review, a replay drive it; a test's setup (Go ahead), Fix it with Flow restart it |
 | `profile` (the repository's) | read, write | stack-init writes |
 | `browser` (the machine's) | tab (shared), whole | a chat turn takes a tab; a replay takes the whole browser |
+| `docker` (the machine's storage) | use (shared), clean | a build or a slot starting uses it; the storage clean-up takes it alone, only when free, and gives it up when a build comes (section 13) |
 | `conversation:<id>` | turn | one agent conversation: a chat, a thread, the build, the review, a round of comments |
 | `post`, `walkthrough`, `merge-check` | x | posting to GitHub, writing the walkthrough, one merge check |
 
