@@ -4,7 +4,8 @@
 // work, what was never seen running and the unchanged line, counted in one strip that equals the groups. An item opens
 // in the page's place, one at a time: the arrow keys move through the items, and Esc or "Behaviour" goes back to the
 // page where it was scrolled, the item marked. A finding a seen failure shows is decided in that item's detail and is
-// not on Findings, which says how many are left there and links to the row; the row says how many it waits on. Before and after boxes wrap their long lines, mark the words that differ, and put a condition
+// not on Findings, which says how many are left there and links to the row (docs/ux/findings-on-behaviour-*.png); the row
+// says how many it waits on. Before and after boxes wrap their long lines, mark the words that differ, and put a condition
 // comment on its own line, in the detail and in the old view alike. Saved in light and dark to docs/ux/evidence-page-*.png. A command-line test (FLOW_APP_DEMO_CLI, "Export
 // orders as JSON from the command line", recorded by `flow rec`) shows its real terminal, Before and After: the last
 // screen at once on its tile, played in its detail (docs/ux/evidence-cast-*.png).
@@ -320,6 +321,12 @@ test('what is left on Behaviour is said on Findings, with the way to its row, an
   await expect(left.getByTestId('findings-on-behaviour-line')).toHaveText("And 3 on Behaviour, under Doesn't work:")
   await expect(left.getByTestId('findings-behaviour-left')).toHaveText('3 findings to decide')
   await expect(page.getByTestId('findings-needs-none')).toHaveCount(0)
+  // Needs you with the line under its own rows, in both themes (docs/ux/findings-on-behaviour-*.png).
+  for (const theme of ['light', 'dark'] as const) {
+    await setTheme(theme)
+    await screenshot(page.getByTestId('findings-needs'), join(shots, `findings-on-behaviour-${theme}.png`))
+  }
+  await setTheme('light')
   // Its link opens the row's detail, where they are decided.
   await left.getByTestId('findings-behaviour-row').click()
   await expect(page.getByTestId('tab-read')).toHaveAttribute('aria-current', 'page')

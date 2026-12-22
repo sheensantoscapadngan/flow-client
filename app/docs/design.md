@@ -2451,6 +2451,8 @@ minimised and opened again.
   cards missing) or whose machine Flow no longer lists leaves, and at launch one whose thread has nothing said in it
   leaves too. Every Ask host (renderer InlineAsk) feeds the one dock (components/ask-dock.ts,
   drawn by AskDock.tsx in the shell) and says where it is (its page, tab and part), so any floating chat has it.
+  Shot: `docs/ux/record-ask-dock-{light,dark}.png` (a minimized conversation's chip at the window's foot, marked with a
+  reply that landed after it was minimized; `tests/e2e/ask.spec.mts`).
 - **Pinned, or a sheet.** The pin keeps the panel on the card's right edge, full height, its box at the foot, and
   the page moves over to make room, so the panel never covers what it is about. A card narrower than 860 px has no
   pin (there is no room for both); one narrower than 760 px gets a bottom sheet instead, which minimizes the same way.
@@ -7236,7 +7238,8 @@ Never seen running is never a fault or a finding: what was only read in the code
   your 2 comments once every finding is decided. 3 are still to decide." with Go through them (never hidden with no
   reason), and the decided row says "Flow drafts it once every finding is decided." in place of "Flow is drafting it".
   Tests: `app/tests/unit/left.test.ts` (and its guard that each place reads the shared functions),
-  `tests/page_test.py` `new_file_test`.
+  `tests/page_test.py` `new_file_test`. Shot: `docs/ux/findings-on-behaviour-{light,dark}.png` (Needs you, with "And 3
+  on Behaviour, under Doesn't work:" under its own rows).
   A build card is the same (`buildLeft`, from the card's open list, else its serious findings not decided): a serious
   finding a failing test shows leaves Decisions for its Doesn't work row, whose detail decides it with the choices
   Decisions has (`panels.tsx` `ClaimedFinding`, through the same `ProofSetup.finding` a review's choices come by); the
