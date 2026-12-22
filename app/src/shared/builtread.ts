@@ -36,13 +36,13 @@ function databaseLines(u: Underneath): string[] {
 export function databaseReadItem(u: Underneath): ReadItem {
   const lines = databaseLines(u)
   const title = lines.length ? `Database: ${lines.length} ${lines.length === 1 ? 'change' : 'changes'}` : 'No database change'
-  return { key: DB_KEY, tab: 'built', id: DB_KEY, title, hash: contentHash(['db', ...lines]),
+  return { key: DB_KEY, tab: 'built', title, hash: contentHash(['db', ...lines]),
     seen: { words: title, rules: lines.map((l) => cut(l, 200)!).slice(0, LINES) } }
 }
 
 /** What it touches written as Markdown, before the part had its block: read as a whole. */
 export function underneathTextReadItem(md: string): ReadItem {
-  return { key: UNDERNEATH_KEY, tab: 'built', id: UNDERNEATH_KEY, title: 'What changed underneath', hash: contentHash(['md', md]),
+  return { key: UNDERNEATH_KEY, tab: 'built', title: 'What changed underneath', hash: contentHash(['md', md]),
     seen: { words: 'What changed underneath', rules: md.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => cut(l, 200)!).slice(0, LINES) } }
 }
 
@@ -61,7 +61,7 @@ export const NO_ALSO = 'No config, permission, job, outside service or dependenc
 /** An area of What it touches that says nothing changes in it, read as that one line, as the database is. */
 export function noneReadItem(key: typeof NO_ROUTES_KEY | typeof NO_ALSO_KEY): ReadItem {
   const words = key === NO_ROUTES_KEY ? NO_ROUTES : NO_ALSO
-  return { key, tab: 'built', id: key, title: words, hash: contentHash(['none', words]), seen: { words } }
+  return { key, tab: 'built', title: words, hash: contentHash(['none', words]), seen: { words } }
 }
 
 /** A route's key: its id where the walkthrough gives one, else its method and path. */
@@ -89,7 +89,7 @@ export function routeReadItem(r: RouteChange, record: Chips | null): ReadItem {
   const status = statusOf(record, behaviourRef('underneath', 'rules', title, r.id))
   const key = routeKey(r)
   return {
-    key, tab: 'built', id: key, title,
+    key, tab: 'built', title,
     hash: contentHash(['route', r.method, r.path, r.kind, r.what, r.sibling, contract, status]),
     seen: { words: title, does: cut(r.what), contract, status }
   }
@@ -104,15 +104,14 @@ export const contractKey = (c: ContractCard) => `h:contract:${c.id || contractNa
 
 /**
  * One contract no route opens to (a CLI flag, an event, an older walkthrough's API), read as one, as a route is: its
- * line, its request and response, and its status chip. Its id is the row's (`touch:<id>`), so a Behaviour row asking
- * for it opens it, still read.
+ * line, its request and response, and its status chip.
  */
 export function contractReadItem(c: ContractCard, record: Chips | null): ReadItem {
   const title = contractName(c)
   const contract = contractShape(c)
   const status = statusOf(record, behaviourRef('contract', 'rules', c.title, c.id))
   return {
-    key: contractKey(c), tab: 'built', id: `touch:${c.id ?? c.title}`, title,
+    key: contractKey(c), tab: 'built', title,
     hash: contentHash(['contract', title, contract, status]),
     seen: { words: title, contract, status }
   }
@@ -137,7 +136,7 @@ export function seamKeys(seams: Seam[]): string[] {
 export function seamReadItem(s: Seam, key: string): ReadItem {
   const what = seamWhat(s)
   const lines = [seamReason(s), seamDecided(s)].filter((x): x is string => Boolean(x))
-  return { key, tab: 'built', id: key, title: what, hash: contentHash(['seam', what, seamVerdict(s), ...lines]),
+  return { key, tab: 'built', title: what, hash: contentHash(['seam', what, seamVerdict(s), ...lines]),
     seen: { words: cut(what) ?? '', status: seamVerdict(s), rules: lines.map((l) => cut(l, 200)!) } }
 }
 
@@ -147,7 +146,7 @@ export const deviationKey = (i: number) => `h:deviation:${i + 1}`
 /** One change from the plan: what the build did, and why. */
 export function deviationReadItem(d: Deviation, i: number): ReadItem {
   const key = deviationKey(i)
-  return { key, tab: 'built', id: key, title: d.summary, hash: contentHash(['deviation', d.summary, d.reason]),
+  return { key, tab: 'built', title: d.summary, hash: contentHash(['deviation', d.summary, d.reason]),
     seen: { words: cut(d.summary) ?? '', why: cut(d.reason) } }
 }
 
@@ -155,7 +154,7 @@ export function deviationReadItem(d: Deviation, i: number): ReadItem {
 export function alsoReadItem(x: OtherChange): ReadItem {
   const title = `${AREA[x.area]}: ${x.name}`
   const key = alsoKey(x)
-  return { key, tab: 'built', id: key, title, hash: contentHash(['also', x.area, x.name, x.kind, x.what]),
+  return { key, tab: 'built', title, hash: contentHash(['also', x.area, x.name, x.kind, x.what]),
     seen: { words: title, status: KIND[x.kind] ?? x.kind, does: cut(x.what) } }
 }
 
@@ -174,7 +173,7 @@ export function inventoryReadItem(rows: InventoryRow[] | null, intro: string, ot
   if (!hasTouched({ inventory: rows, intro, other })) return null
   const lines = (rows ?? []).map((r) => `${r.surface}: ${r.change}${r.who ? ` (${r.who})` : ''}${r.why ? `. ${r.why}` : ''}`)
   const title = 'Everything people and clients touch'
-  return { key: INVENTORY_KEY, tab: 'built', id: INVENTORY_KEY, title,
+  return { key: INVENTORY_KEY, tab: 'built', title,
     hash: contentHash(['inventory', ...lines, ...(rows ?? []).map((r) => r.kind), intro, ...other.map((o) => `${o.title}|${o.md}`)]),
     seen: { words: title, rules: lines.map((l) => cut(l, 200)!).slice(0, LINES) } }
 }
@@ -190,7 +189,7 @@ export function choiceReadItem(c: BuildChoice, record: Pick<CardRecord, 'evidenc
   // moved keeps its key, so the mark stays read; code that changed there gets another. Without a key, its `path:line`.
   const code = c.code.map((r) => codeKeys[r] ?? r).sort()
   return {
-    key: choiceKey(c), tab: 'built', id: c.id, title: c.choice,
+    key: choiceKey(c), tab: 'built', title: c.choice,
     hash: contentHash(['choice', c.choice, c.instead, c.why, c.precedent?.text, c.decision?.chosen, c.decision?.why, f?.state, ...code]),
     seen: { words: cut(c.choice) ?? '', instead: cut(c.instead), why: cut(c.why), followed: f?.state ?? null, code: code.slice(0, 20).map((x) => cut(x, 200)!) }
   }
@@ -255,7 +254,7 @@ function prose(md: string): { lines: string[]; diagram: string | null } {
 export function flowReadItem(f: Journey): ReadItem {
   const key = flowKey(f)
   const { lines, diagram } = prose(f.md)
-  return { key, tab: 'built', id: key, title: f.title, hash: contentHash(['flow', f.title, f.statement ?? null, f.md.trim()]),
+  return { key, tab: 'built', title: f.title, hash: contentHash(['flow', f.title, f.statement ?? null, f.md.trim()]),
     seen: { words: cut(f.title) ?? '', does: cut(f.statement ?? null), rules: lines, diagram } }
 }
 
@@ -264,7 +263,7 @@ export function flowsIntroReadItem(md: string): ReadItem | null {
   if (!md.trim()) return null
   const { lines, diagram } = prose(md)
   const title = 'How the parts touch'
-  return { key: FLOWS_INTRO_KEY, tab: 'built', id: FLOWS_INTRO_KEY, title, hash: contentHash(['flows', md.trim()]),
+  return { key: FLOWS_INTRO_KEY, tab: 'built', title, hash: contentHash(['flows', md.trim()]),
     seen: { words: title, rules: lines, diagram } }
 }
 

@@ -279,6 +279,61 @@ test('a contract no route opens to is one row with its mark, open until read, fo
   await expect(contract).not.toHaveAttribute('data-open', '')
 })
 
+test('a search or a link that lands on a row folded as read opens it there, still read, whatever the row', async () => {
+  await openCard('build', 'Export members as CSV')
+  await page.getByTestId('tab-built').click()
+  await expect(bar()).toBeVisible()
+  const choice = row('h:choice:DC2')
+  const fold = async () => {
+    await choice.getByTestId('read-mark').getByRole('checkbox').uncheck()
+    await check('h:choice:DC2')
+    await expect(choice).toHaveAttribute('data-read-collapsed', '')
+    await expect(choice.getByTestId('choice-why')).toBeHidden()
+  }
+  await fold()
+  const read = (await progress().textContent())!
+  // Found by its why, on the choice's own hit (not the walkthrough's chapter that says it too).
+  const find = async () => {
+    await page.keyboard.press('ControlOrMeta+f')
+    await page.getByTestId('find-input').fill('a double click would make two files')
+    await page.locator('[data-testid=find-hit][data-tab=built]').filter({ hasText: 'One export at a time per organisation' }).first().click()
+    await expect(page.getByTestId('tab-built')).toHaveAttribute('aria-current', 'page')
+  }
+  // From another tab: ⌘F finds the choice's why, folded away; going there opens the row, and it stays read.
+  await page.getByTestId('tab-decisions').click()
+  await find()
+  await expect(choice).not.toHaveAttribute('data-read-collapsed', '')
+  await expect(choice.getByTestId('choice-why')).toBeVisible()
+  await expect(choice).toHaveAttribute('data-read', 'read')
+  await expect(progress()).toHaveText(read)
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('find-bar')).toHaveCount(0)
+  // With the tab already open, the same.
+  await fold()
+  await find()
+  await expect(choice).not.toHaveAttribute('data-read-collapsed', '')
+  await expect(choice.getByTestId('choice-why')).toBeVisible()
+  await expect(choice).toHaveAttribute('data-read', 'read')
+  await page.keyboard.press('Escape')
+
+  // A row that opens to what it holds (a route, to its request and response) opens with the row, however the row is
+  // opened again: here a click on the row beside its line, not on its own Show.
+  const route = row('h:route:P1')
+  await check('h:route:P1')
+  await expect(route).toHaveAttribute('data-read-collapsed', '')
+  await expect(route).not.toHaveAttribute('data-open', '')
+  const box = (await route.boundingBox())!
+  const line = (await route.getByTestId('show-row').first().boundingBox())!
+  await route.click({ position: { x: line.x + line.width + 4 - box.x, y: line.y + line.height / 2 - box.y } })
+  await expect(route).not.toHaveAttribute('data-read-collapsed', '')
+  await expect(route).toHaveAttribute('data-open', '')
+  await expect(route).toHaveAttribute('data-read', 'read')
+  // Closed by its own Show, it folds back.
+  await route.getByTestId('show-row').first().click()
+  await expect(route).toHaveAttribute('data-read-collapsed', '')
+  await expect(route).not.toHaveAttribute('data-open', '')
+})
+
 test('a done card shows How it’s built without marks', async () => {
   await page.getByTestId('nav-review').click()
   await page.getByTestId('done-link').click()

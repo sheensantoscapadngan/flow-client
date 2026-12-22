@@ -4621,8 +4621,9 @@ that stands before raising the PR or posting a review (2026-12-18: "it shouldn't
 **On each row.** Every behaviour row (Behaviour, What it does: one mark for the row and all its proof), each item of
 Not tied to a behaviour (on Behaviour), every row of How it's built (below) has a small checkbox, "Mark read", beside its status chip; checked, it says "Read". A read row folds to its one
 line, dimmed, its status chip and mark still in view; a click opens it again (still read), and closing it folds it
-back. Opened at from anywhere else (a chip on Behaviour, a link to a piece of proof inside it), a folded read row
-opens too, still read (`useReadRow`'s `inside`). A row never asks to be unmarked to see proof it holds: "Also shown
+back. Opened at from anywhere else (a link, a search), a folded read row opens too, still read. That happens in one
+place, where the view lands on what was asked for (`useFocus`, `openReadAround`), for every kind of row alike; a row
+that opens to what it holds (a route, a contract, a journey) opens with it (`showRowRead`). A row never asks to be unmarked to see proof it holds: "Also shown
 by" opens that proof in place (section 19). "All N tests Flow ran" and "Everything the tests captured" have no marks:
 they are other views of proof already read on the rows, and marking them would mean reading everything twice again. Open decisions are not read but answered, so they have none: the tab's amber count stays theirs.
 

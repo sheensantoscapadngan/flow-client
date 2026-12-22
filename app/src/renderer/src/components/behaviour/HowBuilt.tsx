@@ -36,7 +36,7 @@ import { DetailsByArea } from './DetailsByArea'
 import { StaleMark } from './StaleMark'
 import { Stopped } from './Stopped'
 import { Askable, rowAttrs, useBehaviour } from './context'
-import { BuiltReads, builtRowAttrs, useBuiltRow, type BuiltReadsValue } from './BuiltRead'
+import { BuiltReads, builtRowAttrs, showRowRead, useBuiltRow, type BuiltReadsValue } from './BuiltRead'
 import { CrossRepoContracts } from './CrossRepo'
 import { Inline, Md } from './Md'
 import { ShowRow, ShowRows } from './More'
@@ -159,8 +159,7 @@ function FlowsIntro({ md }: { md: string }) {
   const read = useBuiltRow(FLOWS_INTRO_KEY)
   return (
     <ShowRow label="How the parts touch" testid="flows-intro" right={read.mark} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
-      fold={read.collapsed} onToggle={(open) => (open ? read.collapsed && read.expand() : read.state === 'read' && read.fold())}
-      attrs={{ 'data-part': 'How the parts touch', ...builtRowAttrs(read, 'show') }}>
+      {...showRowRead(read, { 'data-part': 'How the parts touch' })}>
       <Md text={md} where="How the parts touch" />
     </ShowRow>
   )
@@ -173,8 +172,7 @@ function Journey({ f }: { f: Flows['subs'][number] }) {
   return (
     <ShowRow label={displayText(f.title)} verb={/```mermaid/.test(f.md) ? 'Show diagram' : 'Show'} testid="flow"
       right={<><Trailing b={b} />{read.mark}</>} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
-      fold={read.collapsed} onToggle={(open) => (open ? read.collapsed && read.expand() : read.state === 'read' && read.fold())}
-      attrs={{ ...rowAttrs(b), ...builtRowAttrs(read, 'show') }}>
+      {...showRowRead(read, rowAttrs(b))}>
       <Md text={f.md} where={f.title} />
     </ShowRow>
   )
@@ -309,8 +307,7 @@ function ContractRow({ c }: { c: ContractCard }) {
   return (
     <ShowRow label={label} verb="Show contract" startOpen={read.state !== 'read'} testid="touches-contract"
       right={<><Trailing b={b} />{read.mark}</>} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
-      fold={read.collapsed} onToggle={(open) => (open ? read.collapsed && read.expand() : read.state === 'read' && read.fold())}
-      attrs={{ 'data-entity': `touch:${c.id ?? c.title}`, ...builtRowAttrs(read, 'show') }}>
+      {...showRowRead(read, { 'data-entity': `touch:${c.id ?? c.title}` })}>
       <ContractView c={c} />
     </ShowRow>
   )
@@ -323,7 +320,7 @@ function Touched({ t }: { t: BuiltParts['touched'] }) {
     <ShowRows>
       <ShowRow label="Everything people and clients touch" detail={t.inventory?.length ? `${t.inventory.length}` : undefined} testid="touches-inventory"
         right={read.mark} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
-        fold={read.collapsed} onToggle={(open) => (open ? read.collapsed && read.expand() : read.state === 'read' && read.fold())} attrs={builtRowAttrs(read, 'show')}>
+        {...showRowRead(read)}>
         {t.intro && <Md text={t.intro} where="What users and clients touch" />}
         {t.inventory && <div className={cn(t.intro && 'mt-2')}><Inventory rows={t.inventory} /></div>}
         {t.other.map((o, i) => <Part key={i} label={o.title}><Md text={o.md} where={o.title} /></Part>)}

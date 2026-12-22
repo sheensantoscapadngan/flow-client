@@ -37,17 +37,17 @@ describe('read marks', () => {
   })
 
   it('counts progress and goes to the next unread in page order, wrapping round', () => {
-    const items: ReadItem[] = ['a', 'b', 'c', 'd'].map((k) => ({ key: `b:${k}`, tab: 'behaviour', id: k, title: k, hash: '1' }))
+    const items: ReadItem[] = ['a', 'b', 'c', 'd'].map((k) => ({ key: `b:${k}`, tab: 'behaviour', title: k, hash: '1' }))
     const marks = { 'b:a': '1', 'b:c': '2' }
     const p = readProgress(items, marks)
     expect(p).toMatchObject({ total: 4, read: 1, changed: 1 })
-    expect(p.unread.map((i) => i.id)).toEqual(['b', 'c', 'd'])
+    expect(p.unread.map((i) => i.key)).toEqual(['b:b', 'b:c', 'b:d'])
     expect(progressLine(p)).toBe('1 of 4 read')
     expect(progressLine(readProgress(items, { 'b:a': '1', 'b:b': '1', 'b:c': '1', 'b:d': '1' }))).toBe('All 4 read')
-    expect(nextUnread(p, items)?.id).toBe('b')
-    expect(nextUnread(p, items, 'b:b')?.id).toBe('c')
-    expect(nextUnread(p, items, 'b:d')?.id).toBe('b')
-    expect(nextUnread(p, items, 'b:gone')?.id).toBe('b')
+    expect(nextUnread(p, items)?.key).toBe('b:b')
+    expect(nextUnread(p, items, 'b:b')?.key).toBe('b:c')
+    expect(nextUnread(p, items, 'b:d')?.key).toBe('b:b')
+    expect(nextUnread(p, items, 'b:gone')?.key).toBe('b:b')
     expect(nextUnread(readProgress(items, { 'b:a': '1', 'b:b': '1', 'b:c': '1', 'b:d': '1' }), items)).toBeNull()
   })
 
@@ -134,7 +134,7 @@ describe('what changed since it was read', () => {
   })
 
   it('a row is changed only where there is something to say: marked before the words were kept, it is unread again', () => {
-    const item: ReadItem = { key: 'b:A1', tab: 'behaviour', id: 'A1', title: 'Search', hash: 'new', seen: { ...was, words: 'Search finds notes by title' } }
+    const item: ReadItem = { key: 'b:A1', tab: 'behaviour', title: 'Search', hash: 'new', seen: { ...was, words: 'Search finds notes by title' } }
     const marks = { 'b:A1': 'old' }
     expect(readState(marks, item, { 'b:A1': was })).toBe('changed')
     expect(readState(marks, item, {})).toBe('unread')
@@ -161,7 +161,7 @@ describe('what changed since it was read', () => {
 describe('changed only in meaning or result (design.md section 28)', () => {
   const was: ReadSeen = { words: 'A shopper tries to create a coupon code takes 0.3 s', status: 'Proven', before: null, after: 'The refusal comes back at once',
     proof: [{ title: 'A shopper can still list coupons but can’t edit them', result: 'passed' }] }
-  const item = (seen: ReadSeen): ReadItem => ({ key: 'b:A1', tab: 'behaviour', id: 'A1', title: seen.words ?? '', hash: 'new', seen })
+  const item = (seen: ReadSeen): ReadItem => ({ key: 'b:A1', tab: 'behaviour', title: seen.words ?? '', hash: 'new', seen })
   const marks = { 'b:A1': 'old' }
 
   it('takes a time out of the words, and says it in seconds', () => {

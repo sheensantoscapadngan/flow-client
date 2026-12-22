@@ -15,7 +15,7 @@ import {
 } from '../../../../shared/behaviour'
 import { alsoKey, DB_KEY, NO_ALSO, NO_ALSO_KEY, NO_ROUTES, NO_ROUTES_KEY, routeKey, UNDERNEATH_KEY } from '../../../../shared/builtread'
 import type { ReadRow } from '../record/ReadMark'
-import { builtRowAttrs, useBuiltRow } from './BuiltRead'
+import { builtRowAttrs, showRowRead, useBuiltRow } from './BuiltRead'
 import { Badge } from '../../ui/badge'
 import { Askable, rowAttrs } from './context'
 import { ShowRow, ShowRows } from './More'
@@ -191,8 +191,7 @@ function Route({ r }: { r: RouteChange }) {
   return (
     <ShowRow label={label} detail={detail || undefined} verb={r.contract ? 'Show request and response' : 'Show'}
       right={<><Trailing b={b} />{read.mark}</>} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
-      fold={read.collapsed} onToggle={(open) => (open ? read.collapsed && read.expand() : read.state === 'read' && read.fold())}
-      attrs={{ 'data-testid': 'underneath-route', ...rowAttrs(b), ...(r.contract ? { 'data-entity': `touch:${r.contract.id ?? r.contract.title}` } : {}), ...builtRowAttrs(read, 'show') }}>
+      {...showRowRead(read, { 'data-testid': 'underneath-route', ...rowAttrs(b), ...(r.contract ? { 'data-entity': `touch:${r.contract.id ?? r.contract.title}` } : {}) })}>
       {r.contract ? <ContractView c={r.contract} /> : (
         <Askable about={b} quote={() => ({ text: `${title}: ${r.what}`, where: 'API routes' })} className="pr-[var(--ask-gutter,5rem)] text-[13px]">
           <Inline text={r.what} />

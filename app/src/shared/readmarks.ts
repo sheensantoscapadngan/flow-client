@@ -22,8 +22,6 @@ export interface ReadItem {
    * behaviour) or `h:<part>` (How it's built: `h:db`, `h:route:<id>` …): what the mark is kept under. */
   key: string
   tab: ReadTab
-  /** The row's own id on the page (its data-entity or data-behaviour-id). */
-  id: string
   /** What it says, in a line. */
   title: string
   /** A short hash of what the person reads on it. */
@@ -98,7 +96,7 @@ export function contentHash(parts: (string | number | boolean | null | undefined
 export function decisionReadItem(d: RecDecision, record: Pick<CardRecord, 'evidence'>): ReadItem {
   const f = followedOf(record, d)
   return {
-    key: `d:${d.id}`, tab: 'decisions', id: d.id, title: outcomeOf(d) ? d.title : d.chosen ?? d.title, hash: contentHash([d.title, d.chosen, d.why, f?.state]),
+    key: `d:${d.id}`, tab: 'decisions', title: outcomeOf(d) ? d.title : d.chosen ?? d.title, hash: contentHash([d.title, d.chosen, d.why, f?.state]),
     seen: { words: cut(d.title)!, answer: cut(d.chosen), why: cut(d.why), followed: f?.state ?? null }
   }
 }

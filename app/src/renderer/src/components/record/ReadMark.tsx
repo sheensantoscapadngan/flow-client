@@ -11,7 +11,6 @@ import { flow } from '../../api'
 import { intentsOf, latest, runIntent, useIntent } from '../../intent'
 import { useResource } from '../../resource'
 import { readMarks } from '../../resources'
-import { peekFocus, setFocus, watchFocus } from './store'
 import { Checkbox } from '../../ui/checkbox'
 import { cn } from '../../ui/cn'
 
@@ -21,7 +20,8 @@ import { cn } from '../../ui/cn'
 interface Local {
   /** The meaning check's verdicts as they came in (readmarks.ts meaningPair), and the pairs it gave none for. */
   meaning: MeaningMap
-  /** Read items opened again by a click, this session: they show in full while staying read. */
+  /** Read items opened again, this session (a click, or a link or a search landing on them): they show in full while
+   * staying read. */
   peek: Set<string>
   unreadOnly: Set<ReadTab>
   /** Where Next unread was last: the next one is after it. */
@@ -205,6 +205,18 @@ function goTo(key: string, reveal?: (key: string) => void, tries = 30) {
   setTimeout(() => delete el.dataset.focused, 1600)
 }
 
+/**
+ * Opens every read row folded around `el` (the row a link or a search landed on, or one it sits in), still read, so
+ * what was asked for shows: called where a view's focus lands (record/Decisions.tsx useFocus), for every kind of row.
+ */
+export function openReadAround(task: string, el: Element) {
+  let opened = false
+  for (let at = el.closest<HTMLElement>('[data-read-collapsed]'); at; at = at.parentElement?.closest<HTMLElement>('[data-read-collapsed]') ?? null) {
+    if (at.dataset.readKey) (entry(task).peek.add(at.dataset.readKey), opened = true)
+  }
+  if (opened) changed(task)
+}
+
 // ------------------------------------------------------------------------------------------------ one row
 
 export interface ReadRow {
@@ -230,27 +242,11 @@ export interface ReadRow {
 const onControl = (t: EventTarget) => t instanceof HTMLElement && Boolean(t.closest('button, a, label, input, [role=button]'))
 
 /**
- * `inside`: the ids of what shows only inside this row (a piece of proof under a behaviour). Opened at the row, or at
- * one of those, from anywhere (a link, a chip, Next), a read row opens, still read, so what was asked for is in view.
+ * One row as read. A link or a search that lands on it while it is folded opens it, still read: where the view lands
+ * (openReadAround), for every row alike.
  */
-export function useReadRow(task: string, item: ReadItem | null, inside?: readonly string[]): ReadRow {
+export function useReadRow(task: string, item: ReadItem | null): ReadRow {
   const { marks, entry: e, set } = useReadMarks(task)
-  const insideKey = inside?.join('\n') ?? ''
-  useEffect(() => {
-    if (!item) return
-    const ids = new Set([item.id, ...(insideKey ? insideKey.split('\n') : [])])
-    const open = (watching: boolean) => {
-      const id = peekFocus(task)
-      const cur = entry(task)
-      if (!id || !ids.has(id) || cur.peek.has(item.key)) return
-      cur.peek.add(item.key)
-      changed(task)
-      // On a view already open, what was asked for draws only now: ask for it again, so the view goes to it.
-      if (watching && id !== item.id) requestAnimationFrame(() => setFocus(task, id))
-    }
-    open(false)
-    return watchFocus((t) => t === task && open(true))
-  }, [task, item?.key, item?.id, insideKey])
   const on = Boolean(item && marks)
   const state: ReadState = item && marks ? readState(marks, item, e?.seen, e?.meaning) : 'unread'
   const peeking = Boolean(item && e?.peek.has(item.key))

@@ -184,7 +184,7 @@ describe('How it’s built: contracts, where the repositories meet, and the chan
   it('reads a contract no route opens to as one, as a route is, by its request and response', () => {
     const cli = contract({ id: 'C2', title: 'shop orders --since', method: null, path: 'shop orders --since', parts: [{ label: 'Output', code: 'id,total' }] as never })
     const was = contractReadItem(cli, null)
-    expect(was).toMatchObject({ key: 'h:contract:C2', tab: 'built', id: 'touch:C2', title: 'shop orders --since' })
+    expect(was).toMatchObject({ key: 'h:contract:C2', tab: 'built', title: 'shop orders --since' })
     expect(contractKey({ ...cli, id: null })).toBe('h:contract:shop orders --since')
     expect(contractKey(contract({ id: null }))).toBe('h:contract:GET /api/orders/{id}')
     const marks = { [was.key]: was.hash }
