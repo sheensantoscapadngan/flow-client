@@ -213,7 +213,8 @@ notification).
   The manager keeps how to start each conversation's agent again in the card's `sessions/live.json` (no secrets), so
   the first warm after `flow home` restarts works. A turn's stream says `answered` right after the agent's result,
   before the command's own bookkeeping, and the app frees its box then. The items a person goes through one by one
-  (findings on their change or on a review, the reviewers' comments on their PR) share one agent session per group
+  (findings on their change or on a review and its follow-up rounds, the reviewers' comments on their PR, exactly as
+  the app lists them to decide) share one agent session per group
   (`passes.json`), each item's first message carrying its brief (`lib/flowbriefs.py`).
 - `setup_chat()` (a short question before a run) only runs on a TTY and is skipped with `FLOW_SETUP=0`.
 - No card locks: each step of a command holds the resources it uses (the code, the app, a conversation, ...) for as

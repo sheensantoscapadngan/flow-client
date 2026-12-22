@@ -5942,10 +5942,11 @@ Each turn is still its own CLI process; one that stays up for the conversation i
 **A chat counts open findings as the app does.** Every chat on a card, the main chat included, is told which findings
 are open for the person, by key and how many, from the same list the app shows (bin/flow `decidable_findings`: the
 status's `findings.open` less the candidates nothing has checked against the code yet; on a review, its
-`triage.undecided`), and that `findings.md` lists more (unchecked candidates, folded findings, findings already
-decided) that are never "left to decide" (`findings_count_line`, skills/discuss-change "Open findings come first"). A
-later turn is told again only when that list changed (`findings_told`, kept as `told_findings` with the chat), so a
-chat never says more findings are left than the app shows.
+`followup.undecided`: the review's own and its latest follow-up round's, `review_undecided`, a round's finding read
+from the round's own `findings.json`), and that `findings.md` lists more (unchecked candidates, folded findings,
+findings already decided) that are never "left to decide" (`findings_count_line`, skills/discuss-change "Open findings
+come first"). A later turn is told again only when that list changed (`findings_told`, kept as `told_findings` with the
+chat), so a chat never says more findings are left than the app shows.
 A chat that moved from one to another between turns is told so on its next turn, with what it now needs. Each first
 turn says what the chat may and may not do, and that there can be several chats on the change.
 
@@ -6881,9 +6882,18 @@ only), so the first warm after `flow home` restarts starts it as before.
 Every list of items a person goes through one by one is a pass (`pass_kind`): the findings on their own change; the
 findings of a review of someone else's PR (its Findings tab); and the reviewers' comments on their own PR (Decisions,
 "Comments on your pull request", each thread asked about as `pr:<thread id>`, the case `flow address` covers in a
-terminal). The items open to decide are grouped by file into passes of at most `pass_group_items` (`passes.json`, with
-each pass's `kind` and its items' titles); each group is one agent session (`agent-sessions.json`: `native`, `started`,
-`pass_id`). An item already in a pass stays in it when others are decided, so the rest of the list keeps its session.
+terminal). The items of a findings pass are exactly the ones the app asks the person to decide (`decidable_findings`:
+on their own change the open list's findings; on a review the status's `followup.undecided`, the review's own and its
+latest follow-up round's, by `review_undecided`), so no finding the app lists starts a cold thread of its own. They are
+grouped by file into groups of at most `pass_group_items` (`passes.json`, with each pass's `kind` and its items'
+titles); each group is one agent session (`agent-sessions.json`: `native`, `started`, `pass_id`). An item already in a
+pass stays in it when others are decided, so the rest of the list keeps its session; items that turn up later (a
+follow-up round's findings, a later review's) join the pass open then as its next groups, so the earlier items keep
+their sessions and reaching the last group before them starts theirs. A walkthrough's risks and points worth raising,
+the plan review's findings, a record entry and a quoted passage stay threads of their own: each is answered with its
+own kind of decision, from its own opening. Before 0.5.9 a follow-up round's findings were left out of every pass, so
+each first question started an agent of its own on Send that read its way into the change (with the stand-in agent and
+a 2 s start: 2.4 s to the first word, against 0.3 s for the review's own findings; now 0.3 s for both).
 The group's first message carries its opening once: how to answer for that kind (the buttons the app offers: Fix it,
 Drop, Note or Later; Comment on it or Drop it, by the triage-findings rules; Fix it, Reply or Skip), the items' titles,
 the card's context and the diff of its files (the whole diff when small). The first message about each item carries
@@ -6891,9 +6901,9 @@ its brief (`lib/flowbriefs.py`): a finding's fields, or a comment's words from e
 proposal for it (fix, reply or skip, with the change and the reply drafted by `flow address --prepare`), then the code
 at its line numbered with what it calls and what calls it, the code the comment was written on when that has changed,
 and the decisions that touch it. Later messages carry one line per item decided since ("Decided since: “…” → drop
-it", "→ skip it: the next PR covers it"), from the item's own record: the card's answers, the review's triage notes, or
-the address notes. Reaching a group's last item starts the next group's agent while the person reads. The main chat
-gets a finding's brief, once, when the person names it.
+it", "→ skip it: the next PR covers it"), from the item's own record: the card's answers, the review's triage notes and
+its rounds' decisions, or the address notes. Reaching a group's last item starts the next group's agent while the
+person reads. The main chat gets a finding's brief, once, when the person names it.
 
 Briefs are not cached: one takes about 0.2 ms to build. What a pass's first turn reads (the items, the manifest, the
 diff: 230–250 ms on the test card) is read ahead by the prepared turn, so Send never waits for it.
@@ -6955,11 +6965,12 @@ first word, a hang, idle and cap closing, the terminal claim, a stale session fi
 early, and starting again after a restart from `sessions/live.json`; briefs; on an invented card through the API: the
 pass, the briefs, `answered` before the bookkeeping, the overhead guard, the code-changed line, Decided since, rollover,
 the main chat's briefs, the terminal wait and Take it over; the reviewers' comments on an invented PR and a review's
-findings as passes; the terminal picking a conversation up after a rollover; a repository chat's prepared turn),
-`tests/runners_test.py`, `app/tests/unit/chat.test.ts`, and `app/tests/e2e/live-notes.spec.mts` on the demo data
-(`src/main/fixtures-live.ts`), whose views are `docs/ux/live-terminal-*.png` (a message waiting behind the terminal,
-with Take it over), `docs/ux/live-summary-*.png` (the summary note open) and `docs/ux/live-answered-*.png` (Send back
-while Flow finishes after the answer). The code-changed line goes to the agent only; the chat shows nothing for it.
+findings as passes; a follow-up round's findings joining the pass open then, each asked through it; the terminal
+picking a conversation up after a rollover; a repository chat's prepared turn), `tests/runners_test.py`,
+`app/tests/unit/chat.test.ts`, and `app/tests/e2e/live-notes.spec.mts` on the demo data (`src/main/fixtures-live.ts`),
+whose views are `docs/ux/live-terminal-*.png` (a message waiting behind the terminal, with Take it over),
+`docs/ux/live-summary-*.png` (the summary note open) and `docs/ux/live-answered-*.png` (Send back while Flow finishes
+after the answer). The code-changed line goes to the agent only; the chat shows nothing for it.
 
 ## 46. Changes reach you at once; reads never wait on a command (0.4.3)
 

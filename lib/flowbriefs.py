@@ -11,9 +11,9 @@ A brief is deterministic, made from files on disk in milliseconds, with no model
   - the decisions already made that touch it, one line each.
 It stays under BRIEF_CHARS (about 6k tokens): the surroundings are cut first, then the code window.
 
-A pass is a list of items a person goes through one at a time (the findings open after a review, the reviewers'
-comments on their own PR), in the app's order, grouped by file into groups of at most `pass_group_items`; each group
-is one agent session (bin/flow pass_turn).
+A pass is a list of items a person goes through one at a time (the findings open after a review and its follow-up
+rounds, the reviewers' comments on their own PR), in the app's order, grouped by file into groups of at most
+`pass_group_items`; each group is one agent session (bin/flow pass_turn).
 
 earlier() finds the exchange of a long conversation that a message is about, by the words they share, for a session
 that was rolled over to a summary (bin/flow session_rollover).
@@ -292,7 +292,8 @@ def groups(items, size):
 
 
 def pass_id(keys):
-    """A pass's id: what its items are (a new review round with other findings is another pass)."""
+    """A pass's id, from the items it was made with (items that turn up while it is open join it: bin/flow
+    pass_parts)."""
     return hashlib.sha256("\n".join(sorted(keys)).encode()).hexdigest()[:12]
 
 

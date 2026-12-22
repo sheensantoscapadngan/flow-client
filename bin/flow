@@ -11611,19 +11611,23 @@ def decidable_findings(t):
     `key`: on the person's own change, the status's `findings.open` (open_findings, once the plan is approved) less
     the candidates nothing has checked against the code yet (app/src/shared/rungate.ts buildFindings), once its build
     ever started (built_once, as the status lists them); on a review,
-    its `triage.undecided` (review_status). A chat is told these, so it never counts what findings.md lists besides
-    them: unchecked candidates, findings folded into others."""
+    its `followup.undecided` (review_undecided): the review's own and the follow-up rounds' own, each as its row
+    (review_row). A chat is told these, so it never counts what findings.md lists besides them: unchecked candidates,
+    findings folded into others; and a pass is made of exactly these (pass_parts), so every finding the app asks the
+    person to decide has its session and its brief ready."""
     if t.kind == "review":
-        findings = cached_findings(t)
+        findings = [dict(f, key=finding_key(f)) for f in cached_findings(t)
+                    if f.get("confirmation_verdict") != "unconfirmed"]
         notes = t.p("triage-notes.md")
         try:
             data = last_json(notes) if notes.exists() else {}
         except FlowError:
             data = {}
         decided = {d.get("id") for d in carry_decisions([d for d in data.get("decisions") or [] if isinstance(d, dict)],
-                                                        findings) if d.get("decision") in ("comment", "drop", "ask")}
-        return [dict(f, key=finding_key(f)) for f in findings if f.get("confirmation_verdict") != "unconfirmed"
-                and f["id"] not in decided and not f.get("same_as")]
+                                                        findings) if d.get("decision") in TRIAGE_DECISIONS}
+        rows = review_rows(t, findings)
+        later = round_findings(t, ((t.state.get("review") or {}).get("followup") or {}).get("rounds") or [])
+        return [review_row(t, key, rows)[1] for key in review_undecided(findings, decided, later)]
     if not built_once(t):
         return []
     # The card's open list (open_items) says which: not a candidate unchecked, not one whose fix is decided and waits
@@ -11641,6 +11645,10 @@ def findings_count_line(t, found):
     others = ("findings.md lists more than these: candidates not yet checked against the code (Validation: "
               "unconfirmed), findings folded into another, and findings already decided. Never count those as left "
               "to decide; read a finding's details there by its key.")
+    if any(re.match(r"round\d+:", f["key"]) for f in found):
+        # A follow-up round's own findings are kept with the round (round_file_findings), not in findings.md.
+        others += (" A follow-up round's own finding (its key starts with round<n>:) is in %s, under its id "
+                   "(its key between the colon and the @)." % (t.p("followup") / "round-<n>" / "findings.json"))
     if not found:
         return ("Findings open for the user to decide: none, and the app shows none. Never say findings are left to "
                 "decide. " + others)
@@ -13621,8 +13629,9 @@ def thread_opening(t, plan_f, item, entity, passage, review, f):
 THREAD_TOOLS = ["--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit"]
 # ------------------------------------------------------------------------------------ passes
 # With live sessions, every list of items a person goes through one at a time is gone through as a pass (design.md
-# section 45): the findings left to decide on their own change or on a review of someone else's PR ("findings"), and
-# the reviewers' threads on their own PR, Comments on your pull request ("comments"). A pass is grouped by file
+# section 45): the findings left to decide on their own change or on a review of someone else's PR, its follow-up
+# rounds' own among them, exactly as the app lists them (decidable_findings: "findings"), and the reviewers' threads on
+# their own PR, Comments on your pull request ("comments"). A pass is grouped by file
 # (lib/flowbriefs.py groups, at most `pass_group_items` each), each group one agent session that is given the change
 # once (the pass's opening: how to answer about its items, and the diff), and each item's thread a conversation of its
 # own whose turns go to its group's session (agent_of), its first one with the item's brief. Two items asked at once
@@ -13692,8 +13701,14 @@ def pass_decided(t, kind, address=None):
             data = last_json(notes) if notes.exists() else {}
         except FlowError:
             data = {}
-        return {d["key"]: ANSWER_WORDS.get(d.get("decision"), d.get("decision")) for d in data.get("decisions") or []
-                if isinstance(d, dict) and d.get("key") and d.get("decision") and d.get("decision") != TRIAGE_UNDO}
+        out = {d["key"]: ANSWER_WORDS.get(d.get("decision"), d.get("decision")) for d in data.get("decisions") or []
+               if isinstance(d, dict) and d.get("key") and d.get("decision") and d.get("decision") != TRIAGE_UNDO}
+        # A follow-up round's own finding is decided as a discussion point (round_decide), under its row's key: the
+        # rounds' rows alone, read on Send, so never the review's own findings (cached_findings) again.
+        rows = {(n, f["id"]): key for key, (n, f) in review_rows(t, findings=[]).items()}
+        out.update({rows[at]: ANSWER_WORDS.get(p["decision"], p["decision"]) for at, p in round_points(t).items()
+                    if at in rows and p.get("decision") in ROUND_DECISIONS})
+        return out
     return {a["id"]: a["answer"] for a in card_answers(t) if a.get("kind") == "finding" and a.get("id")}
 
 
@@ -13779,16 +13794,25 @@ def pass_parts(t, key, target):
         return None
 
     def keep(data):
-        # The pass the item is already in, so deciding one item never moves the rest to a new pass; else a new one
-        # of the items open now.
-        pid = next((i for i, p in sorted(data.items(), key=lambda kv: kv[1].get("made") or "", reverse=True)
-                    if p.get("kind", "findings") == kind and key in (p.get("keys") or [])), None)
-        if pid is None:
-            pid = fb.pass_id(keys)
-            data[pid] = {"made": now(), "kind": kind, "keys": keys, "sessions": {}, "told": {},
-                         "groups": fb.groups(found, live_settings()["pass_group_items"]),
-                         "titles": {x["key"]: x.get("title") or x["key"] for x in found}}
-        p = data[pid]
+        # Every item stays in the pass it is in, so deciding one never moves the rest to a new pass. Items open now and
+        # in none yet (a follow-up round's findings, a later review's) join the pass open now as its next groups, so
+        # reaching its last group starts theirs; with no pass open, they make a new one.
+        mine = sorted(((i, p) for i, p in data.items() if p.get("kind", "findings") == kind),
+                      key=lambda kv: kv[1].get("made") or "", reverse=True)
+        placed = {k for _, p in mine for k in p.get("keys") or []}
+        new = [x for x in found if x["key"] not in placed]
+        if new:
+            pid = next((i for i, p in mine if set(p.get("keys") or []) & set(keys)), None)
+            if pid is None:
+                pid = fb.pass_id([x["key"] for x in new])
+                data[pid] = {"made": now(), "kind": kind, "keys": [], "sessions": {}, "told": {}, "groups": [],
+                             "titles": {}}
+                mine.insert(0, (pid, data[pid]))
+            p = data[pid]
+            p["keys"] += [x["key"] for x in new]
+            p["groups"] += fb.groups(new, live_settings()["pass_group_items"])
+            p["titles"].update({x["key"]: x.get("title") or x["key"] for x in new})
+        pid, p = next((i, p) for i, p in mine if key in (p.get("keys") or []))
         for i in range(len(p["groups"])):
             p["sessions"].setdefault(str(i), str(uuid.uuid4()))
         return pid, p
@@ -28841,6 +28865,10 @@ def round_file_findings(t, n):
     return [f for f in found if isinstance(f, dict) and f.get("id")] if isinstance(found, list) else []
 
 
+# What decides a follow-up round's own finding, as its discussion point holds it (round_decide).
+ROUND_DECISIONS = ("comment", "drop")
+
+
 def round_points(t):
     """The discussion points that hold the decisions on follow-up rounds' findings, by (round, finding id)."""
     notes = t.p("discuss-notes.md")
@@ -28875,7 +28903,7 @@ def round_findings(t, rounds):
             if not f.get("same_as") and matched.get(round_key(n, f)):
                 f = dict(f, same_as=matched[round_key(n, f)])
             p = points.get((n, f["id"]))
-            decision = p.get("decision") if p and p.get("decision") in ("comment", "drop") else None
+            decision = p.get("decision") if p and p.get("decision") in ROUND_DECISIONS else None
             if not decision and n != latest:
                 continue
             item = dict(compact_finding(f), key=round_key(n, f), round=n, decision=decision,
@@ -28889,6 +28917,17 @@ def round_findings(t, rounds):
                 item["carried"] = carried_from(t, item["same_as"])
             out.append(item)
     return out
+
+
+def review_undecided(findings, decided, later=()):
+    """The keys of what a review leaves for the person to decide: its own findings checked against the code
+    (`findings`, each with its key) that triage has not decided (`decided`: their ids), then the follow-up rounds' own
+    (`later`, round_findings, which already leaves an over round's undecided out) with no decision; never one
+    restating an earlier decision (`same_as`), whose decision stands. The one list of it: the status's
+    `triage.undecided` (the review's own) and `followup.undecided` (what the open list counts), what a chat is told is
+    left, and what a pass is made of (decidable_findings)."""
+    return [f["key"] for f in findings if f["id"] not in decided and not f.get("same_as")] + [
+        f["key"] for f in later if not f.get("decision") and not f.get("same_as")]
 
 
 def restated_line(t, f):
@@ -29003,7 +29042,7 @@ def review_status(t, out, locks):
     for f in shown:
         f["round"] = seen.get(f["key"]) or (1 if first and f["id"] in decided else now_round)
     # One that restates a finding of an earlier round (`same_as`) is not new: the earlier decision stands.
-    undecided = [f["key"] for f in shown if f["id"] not in decided and not f.get("same_as")]
+    undecided = review_undecided(shown, decided)
     # A finding that turns up after triage was done (a failing case added later) leaves it incomplete again.
     # `notes`: this engine keeps the person's own note on a decision (`said`, `flow decide --said`); an app talking to an
     # older one hides Add a note.
@@ -29082,8 +29121,7 @@ def review_status(t, out, locks):
     followup["replies_due"] = bool(latest) and any(
         (p["history"] or [{}])[-1].get("round") == latest and (p["history"] or [{}])[-1].get("reply")
         and not any(x.get("round") == latest + 1 for x in p["replied"]) for p in followup["points"])
-    followup["undecided"] = triage["undecided"] + [f["key"] for f in followup["findings"] if f["round"] == latest
-                                                  and not f["decision"] and not f.get("same_as")]
+    followup["undecided"] = review_undecided(shown, decided, followup["findings"])
     # The board and a refreshed PR show both without a second lookup: new commits since the code you last reviewed,
     # and whether they are the author's answer to comments you posted (a follow-up round is due).
     pr.update(author_pushed=followup["author_pushed"], new_commits=followup["new_commits"])
