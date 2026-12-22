@@ -114,10 +114,12 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
   const lit = (r: PageRow) => (shift ? (shift.rows.includes(r.key) ? 'on' : 'off') : undefined)
   return (
     <div ref={self} className="flex flex-col gap-5 pt-4" data-testid="evidence-page">
-      {detail ? (
+      {detail && (
         <ItemPane task={task} page={page} items={items} at={detail.key} watch={detail.watch} record={record} ended={ended}
           onMove={(key) => setOpen({ key, watch: false, detail: true })} onClose={back} />
-      ) : (<>
+      )}
+      {/* The page stays while an item is open, hidden: the way back shows it as it was, with nothing drawn again. */}
+      <div hidden={Boolean(detail)} className="flex flex-col gap-5" data-testid="page-list">
       <ProofRunTests />
       <div className="flex flex-col gap-2">
         {page.change.length > 0
@@ -209,7 +211,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
       {page.unseen.length > 0 && <NeverSeen page={page} open={at?.key ?? null} onOpen={openItem} shown={unfolded.unseen} onToggle={() => unfold('unseen', !unfolded.unseen)} />}
       {page.unchanged.items.length > 0 && <Unchanged page={page} open={at?.key ?? null} onOpen={openItem} shown={unfolded.unchanged} onToggle={() => unfold('unchanged', !unfolded.unchanged)} />}
       {page.gone.length > 0 && <Gone page={page} pr={pr} open={at?.key ?? null} onOpen={openItem} shown={unfolded.gone} onToggle={() => unfold('gone', !unfolded.gone)} />}
-      </>)}
+      </div>
     </div>
   )
 }

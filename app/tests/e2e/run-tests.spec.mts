@@ -92,8 +92,8 @@ test('Behaviour says the pass is owed and runs it: only the failing ones, then e
 test('one behaviour’s page runs just the tests that prove it', async () => {
   await openItem(page, 'scenario:T1')
   const pane = page.getByTestId('item-pane-body')
-  // The row for the whole card is the page's, not an opened item's.
-  await expect(page.getByTestId('run-tests')).toHaveCount(0)
+  // The row for the whole card is the page's, not an opened item's: hidden with the page.
+  await expect(page.getByTestId('run-tests')).toBeHidden()
   await pane.getByTestId('test-again').click()
   await expect(pane.getByTestId('retesting')).toHaveText('Testing again…')
   await expect(pane.getByTestId('retesting')).toHaveCount(0, { timeout: 20_000 })

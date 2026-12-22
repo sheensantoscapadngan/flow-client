@@ -7192,9 +7192,9 @@ Never seen running is never a fault or a finding: what was only read in the code
   one more block of the list. One rule for every card and every tab (`TabView` and `useFullView` in ui/tab-view.tsx,
   a line of CSS in styles.css): the tab's content is one column, and while a full view (the item's detail) is shown,
   it marks the tab and its own block, and the column's other blocks are hidden, not removed, so the way back finds
-  them as they were, at the same scroll position. Never a `:has()` over the tab: with one, every change inside the
-  tab made the browser look through the whole tab again. Tests: `app/tests/e2e/item-view.spec.mts`,
-  `app/tests/unit/tab-view.test.ts`.
+  them as they were, at the same scroll position. The page's own list stays too, hidden while the detail shows. Never
+  a `:has()` over the tab: with one, every change inside the tab made the browser look through the whole tab again.
+  Tests: `app/tests/e2e/item-view.spec.mts`, `app/tests/unit/tab-view.test.ts`.
 - **Video first** (0.5.8). When a test of the item has a recording, the player is the first thing its detail shows,
   above Test again and Replay and above what the test showed ("What it showed"), ready to play: its poster (or first
   frame) with the player's controls, never playing by itself; "Watch the recording" on the page opens the detail with

@@ -79,12 +79,14 @@ export function ItemPane({ task, page, items, at, record, watch, ended, onMove, 
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   }, [items, at])
-  // Another item reads from its top: scrolled into the last one, the column goes back up to where this one starts.
+  // Opened, or another item: it reads from its top, right under the tab bar. Scrolled further down (the page it was
+  // opened from, the last item), the column goes back up to the tab bar (`.tabs`, ui/card-parts.tsx `TabRow`), or to
+  // where this one starts in a column without one.
   useLayoutEffect(() => {
     const el = self.current
     if (!el) return
     const box = scroller(el)
-    const off = el.getBoundingClientRect().top - box.getBoundingClientRect().top
+    const off = (box.querySelector('.tabs') ?? el).getBoundingClientRect().top - box.getBoundingClientRect().top
     if (off < 0) box.scrollTop += off
   }, [at])
   const i = items.findIndex((x) => x.key === at)

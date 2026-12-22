@@ -167,13 +167,14 @@ test('an item opens in the page’s place, back to the page in one step, each sh
   await setTheme('light')
   await openPage()
   await settled()
-  // The detail takes the page's place on the same tab: the page's groups are gone, the card's tabs stay; "Behaviour"
-  // goes back to the page, the item just seen marked.
+  // The detail takes the page's place on the same tab: the page's groups are hidden, kept as they were for the way
+  // back; the card's tabs stay; "Behaviour" goes back to the page, the item just seen marked.
   for (const key of ['scenario:T1', 'scenario:T4', `problem:${BUG}`]) {
     await item(key).click()
     await expect(pane()).toHaveCount(1)
     await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', key)
-    await expect(view().locator('section[data-group]')).toHaveCount(0)
+    await expect(view().getByTestId('page-list')).toBeHidden()
+    await expect(view().locator('section[data-group]').first()).toBeHidden()
     await expect(page.getByTestId('tab-read')).toBeVisible()
     await expect(pane().getByTestId('item-back')).toHaveText('Behaviour')
     await pane().getByTestId('item-back').click()
