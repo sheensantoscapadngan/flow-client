@@ -9,8 +9,8 @@ and another writer, a copy for a second item asked at once, and starting early. 
 the API's routes on an invented card with five findings: the overhead guard (Send to the agent under 100 ms on a
 thread's prepared path), passes and briefs, the code-changed note, rollover to a summary, the main chat's briefs, and
 a message that waits behind a terminal session with the way to take it over. The passes part goes through the reviewers'
-comments on the person's own PR and the findings of a review of someone else's PR the same way. Never a real agent or
-the real ~/.claude.
+comments on the person's own PR and the findings of a review of someone else's PR the same way, a follow-up round's
+findings joining the pass open then. Never a real agent or the real ~/.claude.
 """
 import json
 import os
@@ -416,6 +416,10 @@ def card_live(e, api, task, keys):
     s2, s3 = thread_sid(task, keys["BUG-2"]), None
     group = sessions_file(task)[s2]["native"]
     check(group != s2 and json.load(open(os.path.join(task, "passes.json"))), "the thread goes to its group's session")
+    opened = e.json("status", "--json", cwd=e.repo)["open"]
+    listed = {k for p in json.load(open(os.path.join(task, "passes.json"))).values() for k in p["keys"]}
+    want = {i["key"] for i in opened["items"] if i["kind"] == "finding"} | set(opened["early"])
+    check(want and want <= listed, "every finding the card lists to decide is an item of the pass (%r)" % (want - listed))
     starts = counter(e.count, "live-start")
     lines = turn_lines(api, name, keys["BUG-3"], "And this one?")
     second = prompts(e, "thread")[-1]["prompt"]
@@ -658,6 +662,126 @@ def review_findings_test():
         api.live_close()
 
 
+ROUND = [
+    {"id": "BUG-11", "file": "shop/refund.py", "line": 2, "severity": "high", "title": "Refunds round down to the cent",
+     "problem": "int() drops the fraction.", "fix": "Round half up.", "who": "every refund"},
+    {"id": "BUG-12", "file": "shop/refund.py", "line": 2, "severity": "medium",
+     "title": "A refund above the total goes through", "problem": "Nothing caps it.", "fix": "Cap it at the total.",
+     "who": "support staff"},
+]
+
+
+def follow_up_round(e, task, where):
+    """One comment of yours on the PR, the author's push, and the follow-up round on it: its own review finds ROUND."""
+    path = os.path.join(task, "state.json")
+    state = json.load(open(path))
+    state["review"].setdefault("posted_comments", []).append("BUG-1|shop/api.py|5")
+    json.dump(state, open(path, "w"))
+    e.env["FAKE_THREADS"] = os.path.join(e.count, "threads.json")
+    json.dump([{"id": "T9", "isResolved": False, "isOutdated": False, "path": "shop/api.py", "line": 5,
+                "originalLine": 5, "comments": {"nodes": [{
+                    "databaseId": 1, "author": {"login": "lead"}, "body": "Spend it when ordered.",
+                    "url": "https://github.com/acme/app/pull/7#discussion_r9", "createdAt": "t", "diffHunk": ""}]}}],
+              open(e.env["FAKE_THREADS"], "w"))
+    open(e.repo + "/shop/refund.py", "w").write("def refund(amount):\n    return int(amount)\n")
+    commit_all(e, "author adds refunds")
+    found = json.dumps({"review-bugs": ROUND, "*": []})
+    return e.run("followup", "--no-test", cwd=where, env={"FAKE_REVIEW_FINDINGS": found}, expect=None)
+
+
+def review_round_test():
+    print("== a review's follow-up round: its findings are items of the pass open then, never asked cold")
+    e = pass_env("sessions-round")
+    open(e.repo + "/shop/pricing.py", "w").write("def total(cart):\n    return sum(cart)\n")
+    open(e.repo + "/shop/api.py", "w").write("def quote(cart):\n    return total(cart)\n")
+    commit_all(e, "init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/shop/pricing.py", "a").write("\n\ndef shipping(sub):\n    return 0 if sub >= 50 else 5\n")
+    open(e.repo + "/shop/api.py", "a").write("\n\ndef apply(code):\n    return lookup(code)\n")
+    commit_all(e, "change")
+    e.run("review", "https://github.com/acme/app/pull/7", "--no-triage", "--no-test",
+          env={"FAKE_REVIEW_FINDINGS": json.dumps({"review-bugs": FINDINGS, "*": []})}, expect=None)
+    task = os.path.join(e.work, "review-feature")
+    where = json.load(open(os.path.join(task, "state.json")))["worktree"]
+    keys = {f["id"]: f["key"] for f in e.json("status", "--json", cwd=where)["findings"]["open"]}
+    check(sorted(keys) == ["BUG-1", "BUG-2", "BUG-3"], "the review has three findings to decide (%s)" % sorted(keys))
+    if sorted(keys) != ["BUG-1", "BUG-2", "BUG-3"]:
+        return
+    api = card_api(e)
+    name = "review-feature"
+
+    def passes():
+        return [p for p in json.load(open(os.path.join(task, "passes.json"))).values() if p.get("kind") == "findings"]
+    try:
+        turn_lines(api, name, keys["BUG-2"], "Is this real?")
+        group = sessions_file(task)[thread_sid(task, keys["BUG-2"])]["native"]
+        before = passes()
+        r = follow_up_round(e, task, where)
+        status = e.json("status", "--json", cwd=where)
+        later = [f["key"] for f in status["followup"]["findings"]]
+        open_now = status["followup"]["undecided"]
+        landed = len(later) == 2 and set(later) <= set(open_now) and len(open_now) == 5
+        check(landed, "the round's two findings are open to decide with the review's own (%r)%s"
+              % (open_now, "" if landed else ": " + " ".join((r.stdout + r.stderr).split())[-300:]))
+
+        print("== the review's main chat counts them, and knows where a round's finding is")
+        e.run("discuss", "--turn", "--message", "How many are left?", cwd=where, expect=None)
+        said = (prompts(e, "discuss") or [{"prompt": ""}])[-1]["prompt"]
+        check("Findings open for the user to decide: 5" in said and all(k in said for k in later)
+              and "round-<n>/findings.json" in said,
+              "the chat is told the five the app shows, the round's among them (%s)"
+              % next((l for l in said.splitlines() if "Findings open" in l), said[-300:]))
+
+        print("== the last finding before them starts the round's group, and the round's first goes into it")
+        last = before[0]["groups"][-1][-1] if before else None
+        check(last and last != keys["BUG-2"], "the pass's last finding is one not asked yet (%r)" % before)
+        starts = counter(e.count, "live-start")
+        lines = turn_lines(api, name, last, "And this one?")
+        said = prompts(e, "thread")[-1]["prompt"]
+        check(sessions_file(task)[thread_sid(task, last)]["native"] == group
+              and "Brief for the finding “%s”" % before[0]["titles"][last] in said,
+              "a finding of the first review asked after the round stays in its group's session")
+        check(wait_for(lambda: counter(e.count, "live-start") == starts + 1, 30),
+              "reaching its group's last finding starts the next group, the round's, while the person reads (%d)"
+              % (counter(e.count, "live-start") - starts))
+        starts = counter(e.count, "live-start")
+        lines = turn_lines(api, name, later[0], "Is this real?")
+        said = prompts(e, "thread")[-1]["prompt"]
+        native = sessions_file(task).get(thread_sid(task, later[0]), {}).get("native")
+        check(flow_events(lines, "exit")[-1]["code"] == 0 and said.startswith("Findings pass:")
+              and "“Refunds round down to the cent”; “A refund above the total goes through”" in said
+              and "+def refund(amount):" in said
+              and "Brief for the finding “Refunds round down to the cent”" in said
+              and said.rstrip().endswith("about “Refunds round down to the cent”: Is this real?"),
+              "a round's finding goes through its pass: the group's opening with the code as it is now, and its brief")
+        check(native and native not in (group, thread_sid(task, later[0])) and counter(e.count, "live-start") == starts
+              and flow_events(lines, "timing")[-1].get("live") is True,
+              "into the session already started for it, no agent started on Send")
+        after = passes()
+        check(len(before) == len(after) == 1 and after[0]["groups"][:len(before[0]["groups"])] == before[0]["groups"]
+              and after[0]["groups"][len(before[0]["groups"]):] == [later],
+              "the round's findings joined the pass open then as its next group, the earlier groups as they were "
+              "(%r -> %r)" % ([p["groups"] for p in before], [p["groups"] for p in after]))
+
+        print("== every finding open to decide is an item of the pass; a round's decision is said once")
+        e.run("decide", later[0], "comment", cwd=where, expect=None)
+        turn_lines(api, name, later[1], "And the cap?")
+        said = prompts(e, "thread")[-1]["prompt"]
+        check(native and sessions_file(task).get(thread_sid(task, later[1]), {}).get("native") == native
+              and "Decided since: “Refunds round down to the cent” → comment on it" in said
+              and "Brief for the finding “A refund above the total goes through”" in said,
+              "the round's next finding shares its session, told the decision on the first since")
+        for key in set(keys.values()) - {keys["BUG-2"], last}:
+            turn_lines(api, name, key, "And this?")
+        undecided = e.json("status", "--json", cwd=where)["followup"]["undecided"]
+        listed = {k for p in passes() for k in p["keys"]}
+        asked = {k: sessions_file(task).get(thread_sid(task, k), {}).get("pass_id") for k in undecided}
+        check(undecided and set(undecided) <= listed and all(asked.values()),
+              "every finding the app lists to decide was asked through the pass (%r)" % asked)
+    finally:
+        api.live_close()
+
+
 def repo_chat_test():
     print("== a repository chat: its next turn prepared ahead too, so Send only hands the words over")
     e = pass_env("sessions-repochat")
@@ -701,6 +825,7 @@ def main():
         if "passes" in which:
             comments_test()
             review_findings_test()
+            review_round_test()
             repo_chat_test()
     finally:
         import shutil
