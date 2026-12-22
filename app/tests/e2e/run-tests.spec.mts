@@ -4,7 +4,7 @@
 // runs from the top of Behaviour (every test, or only the failing ones, or only the ones not seen on this code), from
 // one behaviour's page (just its tests), and from the Try it pane; one asked while another runs waits its turn, with
 // Cancel. On a review that owes only its pass, the Next panel's button runs the tests, and Review again says what it
-// runs again before it does.
+// runs again before it does. View: docs/ux/run-tests-row-*.png (the row at the top of Behaviour, the pass owed).
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -13,6 +13,7 @@ import { closeApp } from '../helpers/close-app.mts'
 import { openItem } from '../helpers/item.mts'
 
 const root = join(import.meta.dirname, '..', '..')
+const shots = join(root, 'docs', 'ux')
 let app: ElectronApplication
 let page: Page
 let userData: string
@@ -63,6 +64,14 @@ test('Behaviour says the pass is owed and runs it: only the failing ones, then e
   await expect(row().getByTestId('run-tests-all')).toBeEnabled()
   await expect(scope('failing')).toHaveText('Only the one that fails')
   await expect(scope('unseen')).toHaveText('Only the one not seen on this code')
+  for (const t of ['light', 'dark'] as const) {
+    await app.evaluate(({ nativeTheme }, x) => (nativeTheme.themeSource = x), t)
+    await page.emulateMedia({ colorScheme: t })
+    await page.waitForTimeout(250)
+    await page.screenshot({ path: join(shots, `run-tests-row-${t}.png`) })
+  }
+  await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
+  await page.emulateMedia({ colorScheme: 'light' })
 
   // Only the failing one: it runs at once, as its own run of the tests, and nothing else of the card runs again.
   await scope('failing').click()

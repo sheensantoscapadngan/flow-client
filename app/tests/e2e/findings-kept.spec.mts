@@ -1,7 +1,9 @@
 // Confirmed findings are never hidden (design.md section 32). A review that started again and stopped part-way, and a
 // push by the author, both leave the reviews of older code: every finding the finished review confirmed is still
 // listed on Findings and decided as before; only the findings whose own code changed are said to be so, once, above the
-// list. Demo data (fixtures-kept.ts).
+// list. A newer review that finished on the newer code takes over its own findings: one it no longer finds goes to No
+// longer found, with why. Demo data (fixtures-kept.ts). View: docs/ux/findings-kept-*.png (the kept list, the note on
+// changed code, and No longer found, opened).
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -9,12 +11,13 @@ import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 
 const root = join(import.meta.dirname, '..', '..')
+const shots = join(root, 'docs', 'ux')
 const CARD = 'review-fix-average'
 let app: ElectronApplication
 let page: Page
 let userData: string
 
-const launch = async (state: 'stopped' | 'pushed') => {
+const launch = async (state: 'stopped' | 'pushed' | 'again') => {
   userData = mkdtempSync(join(tmpdir(), 'flow-app-kept-'))
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
   app = await electron.launch({
@@ -90,5 +93,35 @@ test.describe('the author pushed', () => {
     await expect(page.getByTestId('findings-needs-label')).toHaveText('Needs you · 4')
     await expect(page.getByTestId('findings-changed')).toHaveText('1 finding is about code that changed since Flow checked it. It is last in the list.')
     await expect(page.getByTestId('findings-comments-toggle')).toContainText('Your comments · 2')
+  })
+})
+
+test.describe('after the push, the review started again and was stopped once one review had finished', () => {
+  test.beforeAll(() => launch('again'))
+  test.afterAll(close)
+
+  test('the finding that review no longer finds is under No longer found, with why; the rest stay listed', async () => {
+    await expect(needs()).toHaveCount(4)
+    await expect(row('ROB-1')).toHaveCount(0)
+    // The security review did not run again: its finding is still about code that changed since, and said so once.
+    await expect(page.getByTestId('findings-changed')).toHaveText('1 finding is about code that changed since Flow checked it. It is last in the list.')
+    await expect(row('SEC-1')).toHaveAttribute('data-changed', /.*/)
+    // Off the list to decide, in one closed fold at the foot, each with why.
+    const gone = page.getByTestId('findings-resolved')
+    await expect(gone.getByTestId('findings-resolved-toggle')).toHaveText('No longer found · 1')
+    await expect(gone.getByTestId('finding-resolved')).toHaveCount(0)
+    await gone.getByTestId('findings-resolved-toggle').click()
+    const was = gone.getByTestId('finding-resolved')
+    await expect(was).toHaveCount(1)
+    await expect(was).toContainText('A very long list can lose precision in the running sum')
+    await expect(was).toContainText('The robustness review ran again on the newer code and no longer finds it.')
+    for (const t of ['light', 'dark'] as const) {
+      await app.evaluate(({ nativeTheme }, x) => (nativeTheme.themeSource = x), t)
+      await page.emulateMedia({ colorScheme: t })
+      await page.waitForTimeout(250)
+      await page.getByTestId('findings').screenshot({ path: join(shots, `findings-kept-${t}.png`) })
+    }
+    await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
+    await page.emulateMedia({ colorScheme: 'light' })
   })
 })

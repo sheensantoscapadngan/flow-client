@@ -4,13 +4,15 @@
 // page's files and a retest reran only the API's tests; then the page's tests ran again and a commit took one
 // behaviour's code out of the PR. The rows are the same at every step: only the proof under them changes. A row whose
 // code changed since it was last seen says so in one line and comes first; what left the PR is one closed line.
-import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
+// Views: docs/ux/story-changed-*.png (the marks), docs/ux/story-gone-*.png (the closed line, opened).
+import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 
 const root = join(import.meta.dirname, '..', '..')
+const shots = join(root, 'docs', 'ux')
 const MARK = 'Last seen working on a1b2c3d. Changed since.'
 const ROWS = ['scenario:T1', 'scenario:T2', 'scenario:T3', 'scenario:T4', 'scenario:T5', 'scenario:T6', 'copy:FC6', 'you:obs:1']
 const STRIP = ['8 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)']
@@ -43,6 +45,19 @@ test.afterEach(async () => {
   rmSync(userData, { recursive: true, force: true })
 })
 
+/** The page as it is, in light and dark, with `at` scrolled into view. */
+async function shot(name: string, at: Locator) {
+  for (const t of ['light', 'dark'] as const) {
+    await app.evaluate(({ nativeTheme }, x) => (nativeTheme.themeSource = x), t)
+    await page.emulateMedia({ colorScheme: t })
+    await page.waitForTimeout(250)
+    await at.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: join(shots, `${name}-${t}.png`) })
+  }
+  await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
+  await page.emulateMedia({ colorScheme: 'light' })
+}
+
 const view = () => page.getByTestId('evidence-page')
 const pane = () => page.getByTestId('item-pane')
 const item = (key: string) => view().locator(`[data-testid="page-item"][data-key="${key}"]`)
@@ -73,6 +88,7 @@ test('a pass that reran only the API leaves the same rows, the page\'s ones mark
   await expect(page.getByTestId('seen-grid').getByTestId('item-older')).toHaveCount(3)
   // The problem one of those tests showed was last seen on that commit too, and never says "working".
   await expect(page.getByTestId('broken-list').getByTestId('item-older')).toHaveText('Last seen on a1b2c3d. Changed since.')
+  await shot('story-changed', page.getByTestId('seen-grid'))
   // Its proof is still under it, one click down: the pictures and the recording of the pass that saw it.
   await expect(item('scenario:T1').locator('img').first()).toBeVisible()
   await item('scenario:T1').click()
@@ -99,6 +115,7 @@ test('a behaviour whose code left the PR is one closed line at the foot, with wh
   await expect(gone.getByTestId('page-item')).toHaveCount(1)
   await expect(gone.getByTestId('item-title')).toHaveText('Typed markup shows as text in the results heading')
   await expect(gone.getByTestId('gone-why')).toHaveText('The code it went through is no longer part of this change.')
+  await shot('story-gone', gone)
   // Its proof was not erased: a click shows what was last seen of it.
   await gone.getByTestId('page-item').click()
   await expect(pane().getByTestId('pane-gone-why')).toHaveText('The code it went through is no longer part of this change.')

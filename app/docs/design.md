@@ -3265,7 +3265,8 @@ reruns any test whenever they like, on the code as it is, and is never told to w
 - Demo: `FLOW_APP_DEMO_RETEST=<card>` makes one test fail and the last full test old (main/fixtures-retest.ts);
   `FLOW_APP_DEMO_OWES=<card>[:<why>]` makes a card owe only its pass (main/fixtures-owes.ts, tests/e2e/run-tests.spec.mts).
 - Views: docs/ux/retest-next-*.png, docs/ux/retest-failed-*.png, docs/ux/retest-retesting-*.png,
-  docs/ux/retest-queued-*.png, docs/ux/retest-running-*.png.
+  docs/ux/retest-queued-*.png, docs/ux/retest-running-*.png, docs/ux/run-tests-row-*.png (Run the tests, the pass
+  owed).
 
 ### The story of the change
 
@@ -3311,6 +3312,8 @@ and screenshot a pass made. Three rules keep it so, each in one place.
   back brings the row back.
 - Demo: `FLOW_APP_DEMO_STORY=changed|gone` gives "Search your orders" the page at a step of one change's story
   (main/fixtures.ts `storyPage`).
+- Views: docs/ux/story-changed-*.png (rows marked changed since, first), docs/ux/story-gone-*.png (the closed line,
+  opened).
 - Tests: tests/proof_test.py, tests/run.py story_test (a first pass, a commit to the page's file, a pass that reruns
   only the API, a backend commit, the page's rerun, a behaviour whose code leaves the diff and comes back, a card
   from before the record) and retest_scope_test; app/tests/unit/page.test.ts and record.test.ts;
@@ -5158,6 +5161,9 @@ part-way takes nothing off it). What is not confirmed is never sent (`findings.u
   `changedLine`), and puts those rows last in Needs you; findings.md says it in one line too. They stay decidable. A
   review stage records the commit it read (`code`); one recorded before that falls back to the files' change times.
 Tests: `tests/run.py findings_kept_test`, `app/tests/unit/findings.test.ts`, `app/tests/e2e/findings-kept.spec.mts`.
+Demo: `FLOW_APP_DEMO_KEPT=<card>:stopped|pushed|again` (main/fixtures-kept.ts; `again`: after a push the reviews ran
+again and were stopped once the robustness review had finished, and it no longer finds its finding). View:
+docs/ux/findings-kept-*.png (the kept list, the note on changed code, No longer found opened).
 
 **Next panel: one action, one path.** "6 findings to go through" with Go through findings, which opens the tab at the
 first one not decided (Start triage only ever switched tabs; the one-at-a-time judgment mode it led to is gone, as the
