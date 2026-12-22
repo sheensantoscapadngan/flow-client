@@ -1065,9 +1065,14 @@ The probe finds Flow on `~/bin/flow` or, without that link, in `~/flow` where Se
 never updates one by hand. The one place that decides is the engine's `lib/flowmachines.py` `update_plan` (per machine:
 whether to update it now, and to what), which `Updates` acts on inside flow home; the app only shows what it says (each
 entry's `update` in the registry, docs/shapes-machines.md; its words are `shared/machines.ts` `flowLine`). It looks
-whenever the machines are read anyway: as flow home starts (so after the app updates, whose new Flow restarts it), each
-time the app asks for the list (every minute while the window shows, every 5 s while an update runs), and before a card
-is placed; no loop of its own. Each machine's row and page say where its Flow stands:
+whenever the machines are read: as flow home starts (so after the app updates, whose new Flow restarts it), each time
+the app asks for the list (every minute while the window shows, every 5 s while an update runs), before a card is
+placed, and on its own while a machine is still to be updated. A machine that waits for its cards, wasn't reached or
+whose try failed goes on only at a read, so while any does, flow home reads the machines every minute by itself
+(`Api.watch_machines`, the same read a queued card's look for room makes, `Updates.pending`), and stops once none is
+left: a machine behind and idle is updated within a minute of its last card finishing, with the app closed and no one
+on Machines. (Until 0.5.9 only someone looking moved it on, so with the app closed one could stay behind for good.)
+Each machine's row and page say where its Flow stands:
 - **Up to date**: the same Flow as this Mac's.
 - **Updating to 0.5.8…** (first "Checking its version…" for a moment): `flow machine update <host> --auto` runs.
 - **Will update when 2 cards finish**: it is behind and cards run there. It is never updated under a card: the next
