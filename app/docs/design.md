@@ -7280,7 +7280,9 @@ Never seen running is never a fault or a finding: what was only read in the code
   output at its real times, long pauses shortened, the window growing as it fills; at the end the whole session stays,
   with Replay. Space or Enter on the focused terminal plays and pauses; the arrows and Esc stay the page's. With reduced
   motion, Play shows the last screen at once. The facts are not printed into the terminal: how each command ended, how
-  long they took and whether Flow cut one sit in a quiet line under the window ("Exited 0 · 1.2 s"). A run of the same
+  long they took and whether Flow cut one sit in a quiet line under the window ("Exited 0 · 1.2 s"), the one place a
+  run's time is said: the check's step line ("Run the export · 1.2 s") is left out under a run or a call that says how
+  long it took (`shared/checklist.ts` `stepLine`). A run of the same
   commands on the base branch, or in the Before pass, is Before and After as a toggle over the same window; once played,
   a side shows whole at once, to compare. `flow rec` records one command at a time and refuses a shell with its trace
   on (`bash -x`, `set -x`), whose `+ command` lines read as the program's own output: a check that runs two commands
@@ -7290,19 +7292,19 @@ Never seen running is never a fault or a finding: what was only read in the code
   `docs/ux/evidence-terminal-played-*.png`).
 - **A behaviour proven by commands and calls is a checklist.** Its detail is as long as its tests at one line each,
   never as what they printed (`Checklist.tsx`, `shared/checklist.ts`). A line is a test: how it ended (works as a quiet
-  dot, anything else in words), what it saw, and the command or call it made, less the words every line's begins
-  with, so the option that differs shows (`… --status paid`; the whole on hover). One click opens the line in place and
-  plays its terminal, or opens its call; opening another closes it, so one terminal is open at a time. A behaviour's
-  only test, and the test that failed on one that doesn't work, are open from the start, at rest. The first four lines show and the rest are behind "Show N more", in place:
-  four read at a glance as a set and leave room on one screen for what the change says below. A test that needs the
-  person (it failed, waits on them, could not run or was not run) comes first, in the order run, and is never behind
-  "Show N more", however many there are. Every line is a button: Tab reaches each, Enter or Space opens it, and the
-  arrow keys stay the detail's. A behaviour with a screen, a picture or a video keeps its frames over its checks. Three
-  layouts were compared on the demo's behaviour of seven commands: lines that open in place; one terminal over the
-  list playing the line chosen, which put output before the reader knew what was checked, sat far from a line chosen
-  low in the list and took the arrow keys from the page; and one session of every command with the list as chapters,
-  which mixed every output in one window and lost each test's own result, exit code and Before. Tests:
-  `app/tests/unit/checklist.test.ts`, `app/tests/e2e/evidence-page.spec.mts` (screenshot
+  dot, anything else in words), what it saw, and the command or call it made, less the words every line's begins with,
+  so the option that differs shows (`… --status paid`; the whole on hover). One click opens the line in place and plays
+  its terminal, or opens its call; opening another closes it, so one terminal is open at a time. A behaviour's only
+  test, and the test that failed on one that doesn't work, are open from the start, at rest. The first four lines show
+  and the rest are behind "Show N more", in place: four read at a glance as a set and leave room on one screen for what
+  the change says below. A test that needs the person (it failed, waits on them, could not run or was not run) comes
+  first, in the order run, and is never behind "Show N more", however many there are. Every line is a button: Tab
+  reaches each, Enter or Space opens it, and the arrow keys stay the detail's. A behaviour with a screen, a picture or a
+  video keeps its frames over its checks. Three layouts were compared on the demo's behaviour of seven commands: lines
+  that open in place; one terminal over the list playing the line chosen, which put output before the reader knew what
+  was checked, sat far from a line chosen low in the list and took the arrow keys from the page; and one session of
+  every command with the list as chapters, which mixed every output in one window and lost each test's own result, exit
+  code and Before. Tests: `app/tests/unit/checklist.test.ts`, `app/tests/e2e/evidence-page.spec.mts` (screenshot
   `docs/ux/evidence-checklist-*.png`).
 - **One behaviour is one row, with every check.** A test that failed one check, and a test whose every behaviour a
   failure is about, are in that failure's Doesn't work row: its failures first, then the checks that passed. Nothing

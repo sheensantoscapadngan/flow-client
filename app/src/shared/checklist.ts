@@ -4,7 +4,7 @@
 // long as its tests at one line each, the first few shown and the rest behind "Show N more", and a test that needs the
 // person (it failed, it waits on them, it did not run) is always among the first shown.
 import { callSummary } from './exchange'
-import { isPicture, type PageFrame, type PageObservation } from './page'
+import { isPicture, seconds, type PageFrame, type PageObservation } from './page'
 import { commandLines, isRun } from './session'
 
 type Result = PageObservation['result']
@@ -38,6 +38,18 @@ export const needsLook = (l: Pick<ChecklistLine, 'result'>): boolean => l.result
  * at, and keeps its own place. */
 export const isChecklist = (frames: PageFrame[], videos: number): boolean =>
   videos === 0 && frames.length > 0 && frames.every((f) => !isPicture(f) && (isRun(f) || (f.kind === 'exchange' && Boolean(f.exchange))))
+
+/** Whether a frame says how long it took itself: a recorded run, in the facts line under its window, or a call Flow
+ * timed, on its line. */
+const timed = (f: PageFrame): boolean =>
+  (f.kind === 'cast' && f.cast?.duration != null) || (f.kind === 'exchange' && f.exchange?.kind === 'http' && f.exchange.ms != null)
+
+/** A check's step and how long it took ("Run the export · 0.8 s"), or '' when it has none or one of its frames already
+ * says how long: one quiet line of facts per run, never the same time twice. */
+export function stepLine(o: Pick<PageObservation, 'step' | 'frames'>): string {
+  if (!o.step || o.frames.some(timed)) return ''
+  return `${o.step.name}${o.step.ms != null ? ` · ${seconds(o.step.ms)}` : ''}`
+}
 
 /** A frame's one line: its command as typed (its first line), or its call's method, path and status. */
 export function frameLine(f: PageFrame): string {

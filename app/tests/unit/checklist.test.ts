@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { checklistLines, FIRST_LINES, frameLine, isChecklist, sharedWords, shownFirst } from '../../src/shared/checklist'
+import { checklistLines, FIRST_LINES, frameLine, isChecklist, sharedWords, shownFirst, stepLine } from '../../src/shared/checklist'
 import { rowMedia, rowObservations, toPage, type PageFrame, type PageObservation } from '../../src/shared/page'
 
 const obs = (id: string, result: PageObservation['result'] = 'works', caption = `saw ${id}`): PageObservation =>
@@ -83,6 +83,27 @@ describe('the first lines shown', () => {
   it('never hides one line alone', () => {
     expect(shownFirst(lines(Array(5).fill('works'))).shown).toBe(5)
     expect(shownFirst(lines(Array(3).fill('works'))).shown).toBe(3)
+  })
+})
+
+describe('how long a check took', () => {
+  const step = { name: 'Run the export', ms: 840 }
+  const http = (ms?: number): PageFrame => ({ kind: 'exchange', src: null, caption: '', obs: 'T1/c1', base: null, cast: null,
+    exchange: { kind: 'http', request: 'GET /orders/42', response: 'HTTP/1.1 200 OK', status: 200, ...(ms === undefined ? {} : { ms }) } })
+
+  it('is said once: by a recorded run or a timed call, never again on its step line', () => {
+    const page = toPage(JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'record', 'pages', 'shop-cli-export.json'), 'utf8')))!
+    const ran = page.observations['T5/c1']
+    expect(ran.step?.ms).toBe(840)
+    expect(stepLine(ran)).toBe('')
+    expect(stepLine({ step, frames: [http(84)] })).toBe('')
+  })
+
+  it('is on the step line when nothing else says it: a call not timed, a written-down command, a screen', () => {
+    expect(stepLine({ step, frames: [http()] })).toBe('Run the export · 0.8 s')
+    expect(stepLine({ step, frames: [{ ...http(), exchange: { kind: 'cli', request: './bin/shop orders export', response: 'ok', status: 0 } }] })).toBe('Run the export · 0.8 s')
+    expect(stepLine({ step, frames: [] })).toBe('Run the export · 0.8 s')
+    expect(stepLine({ step: null, frames: [] })).toBe('')
   })
 })
 

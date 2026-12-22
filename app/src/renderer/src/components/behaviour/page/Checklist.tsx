@@ -6,9 +6,9 @@
 // Tab reaches every one, Enter or Space opens it, and the arrow keys stay the detail's (the next behaviour).
 import { ChevronRight } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { checklistLines, needsLook, shownFirst, type ChecklistLine } from '../../../../../shared/checklist'
+import { checklistLines, needsLook, shownFirst, stepLine, type ChecklistLine } from '../../../../../shared/checklist'
 import { displayText } from '../../../../../shared/display'
-import { beforeLabel, obsSeenOn, RESULT_WORD, seconds, type PageFrame, type PageObservation } from '../../../../../shared/page'
+import { beforeLabel, obsSeenOn, RESULT_WORD, type PageFrame, type PageObservation } from '../../../../../shared/page'
 import { frameGroups } from '../../../../../shared/session'
 import { Badge, Dot, type Tone } from '../../../ui/badge'
 import { cn } from '../../../ui/cn'
@@ -25,14 +25,13 @@ function Mark({ result }: { result: PageObservation['result'] | null }) {
 }
 
 /** What a line's test checked beyond its line: each check when there are several, what it was to show, the input and
- * how long its step took. */
+ * how long its step took when its terminal or call does not say so already. */
 function Checks({ line }: { line: ChecklistLine }) {
   const one = line.obs.length === 1
   return (
     <div className="flex flex-col gap-1.5 text-[12px] text-muted" data-testid="check-line-checks">
       {line.obs.map((o) => {
-        const more = [o.what && o.what !== o.caption ? `Checked: ${o.what}` : '', o.input ? `With: ${o.input}` : '',
-          o.step ? `${o.step.name}${o.step.ms != null ? ` · ${seconds(o.step.ms)}` : ''}` : ''].filter(Boolean)
+        const more = [o.what && o.what !== o.caption ? `Checked: ${o.what}` : '', o.input ? `With: ${o.input}` : '', stepLine(o)].filter(Boolean)
         return (
           <div key={o.id} className="flex flex-col gap-0.5" data-testid="check-line-check" data-result={o.result}>
             {!one && <div className="flex items-start gap-2 text-[13px] text-text"><Mark result={o.result} /><span className="min-w-0 flex-1">{displayText(o.caption)}</span></div>}

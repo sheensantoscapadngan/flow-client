@@ -12,7 +12,7 @@ import { ArrowLeft, MessageSquare } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
-import { framesBeside, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowMedia, rowObservations, rowSeenOn, seconds, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
+import { framesBeside, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowMedia, rowObservations, rowSeenOn, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
 import type { CardRecord, RecDecision } from '../../../../../shared/record'
 import { rowChoices } from '../../../../../shared/attention'
 import { ChoiceWhy } from '../../record/ChoiceWhy'
@@ -35,7 +35,7 @@ import { scroller } from '../../record/store'
 import { FrameView } from './Frame'
 import { TerminalRunView } from './CastPlayer'
 import { frameGroups } from '../../../../../shared/session'
-import { isChecklist } from '../../../../../shared/checklist'
+import { isChecklist, stepLine } from '../../../../../shared/checklist'
 import { Checklist } from './Checklist'
 import { useCodePlaces, type CodePlace } from '../../CodePlaces'
 
@@ -260,7 +260,7 @@ function ObservationList({ task, obs, pictures = true }: { task: string; obs: Pa
           </div>
           {o.what && o.what !== o.caption && <div className="mt-1 text-[12px] text-muted">Checked: {displayText(o.what)}</div>}
           {o.input && <div className="mt-0.5 text-[12px] text-muted">With: {displayText(o.input)}</div>}
-          {o.step && <div className="mt-0.5 text-[12px] text-muted" data-testid="pane-step">{displayText(o.step.name)}{o.step.ms != null ? ` · ${seconds(o.step.ms)}` : ''}</div>}
+          {stepLine(o) && <div className="mt-0.5 text-[12px] text-muted" data-testid="pane-step">{displayText(stepLine(o))}</div>}
           {obsSeenOn(o) && <div className="mt-0.5 text-[12px] text-needs" data-testid="obs-older">{obsSeenOn(o)}</div>}
           {pictures && firstWith(o) && <Recording src={fileUrl(task, o.video!)} label={displayText(o.caption)} className={cn('mt-2', FRAME_MAX)} />}
           {pictures && framesBeside(o.frames, o.video ? [o.video] : []).length > 0 && (

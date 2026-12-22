@@ -723,6 +723,9 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(term).toHaveAttribute('data-state', 'ended', { timeout: 15_000 })
     await expect(term.locator('.xterm-rows')).toContainText('--since 2026-12-05')
     await expect(lines.nth(2).getByTestId('check-line-checks')).toContainText('Checked: --since keeps the orders placed on or after that day')
+    // How long it took is said once, in the facts line under the window, never again by its step.
+    await expect(lines.nth(2).getByTestId('terminal-facts')).toHaveText(/^Exited 0 · 0\.8 s$/)
+    await expect(lines.nth(2).getByTestId('check-line-checks')).not.toContainText('Run the export')
     await expect(lines.first()).not.toHaveAttribute('data-open', 'true')
     await lines.nth(3).getByTestId('check-line-open').click()
     await expect(pane().getByTestId('terminal')).toHaveCount(1)
