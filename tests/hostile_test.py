@@ -213,7 +213,7 @@ def patterns_test():
 # agent wrote for a page, the logs a support export reads, and the plan, walkthrough and report a record is built from.
 MODULES = ("flowcast", "flowscenarios", "flowactivity", "flowfailure", "flowgithub", "flowprogress", "flowhttp",
            "flowinbox", "flowmeaning", "flowexplain", "flowdraft", "flowpty", "flowreplay", "flowwriting",
-           "flowsupport", "flowrecord", "flowpage")
+           "flowsupport", "flowrecord", "flowpage", "flowdecidemcp")
 
 
 def as_file(text, name="text.md"):
@@ -406,6 +406,42 @@ def record_decision(m, s):
     return out
 
 
+def plan_answers(m, s):
+    """The person's answers to the plan's questions: given (under a question's key, or a key that is text), read
+    against what plan.md says (its JSON block, text too), and taken back."""
+    d = record_card(s, "plan-answers-card")
+    plan = {"open_decisions": [{"id": "Q1", "question": s, "answer": s}, {"id": s[:40], "question": s, "answer": None}]}
+    out = []
+    for body in ({"question": s, "chosen": s, "subject": "plan:Q1"}, {"question": s, "chosen": "Yes " + s, "subject": "plan:" + s[:40]}):
+        try:
+            out.append(m.add_decision(d, body))
+        except m.RecordError:
+            pass
+    out += [m.plan_answers(d, plan), m.plan_answers(d)]
+    for subject in ("plan:Q1", s, "plan:" + s[:40]):
+        try:
+            out.append(m.take_back(d, subject))
+        except m.RecordError:
+            pass
+    return out
+
+
+def decide_call(m, s):
+    """A thread agent's record_decision call (lib/flowdecidemcp.py): its choice, why and which item, all the agent's
+    words, against items whose titles and options are text from the card."""
+    spec = {"noun": "finding", "several": True, "asking": {"k1": 1, s[:40]: 1}, "items": [
+        {"key": "k1", "title": s, "options": ["Comment on it", s], "fixed": True},
+        {"key": s[:40], "title": "Totals are off " + s, "options": [s]}]}
+    out = []
+    for args in ({"choice": s, "why": s, "about": s}, {"choice": "Comment on it", "why": s, "about": "Totals are off " + s},
+                 {"choice": s, "about": s[:300]}, s):
+        try:
+            out.append(m.call(spec, "record_decision", args, now=lambda: 0))
+        except m.Refused:
+            pass
+    return out
+
+
 READERS = {
     "flowreplay.tokens": lambda m, s: m.tokens(s),
     "flowreplay._Reader": js_reader,
@@ -498,6 +534,12 @@ READERS = {
     "flowrecord.terms": lambda m, s: m.terms(s),
     "flowrecord.term_in": lambda m, s: m.term_in(s[:200], s),
     "flowrecord.content_words": lambda m, s: m.content_words(s),
+    "flowrecord.plan_answers": plan_answers,
+    "flowrecord.take_back": plan_answers,
+    "flowrecord.parse_closes": lambda m, s: (m.parse_closes({"closes": [{"id": "Q1", "answer": s}, {"id": s, "answer": s}, s]},
+                                                            {"card_questions": [{"id": "Q1"}, {"id": s}]}), m.parse_closes(s, {})),
+    "flowdecidemcp._one_line": decide_call,
+    "flowdecidemcp._same": decide_call,
     "flowpage.raw": lambda m, s: m.raw(s),
     "flowpage.said": lambda m, s: m.said(s, "(T1) " + s),
     "flowpage.place_of": lambda m, s: m.place_of([s, "cart.js:12"]),
