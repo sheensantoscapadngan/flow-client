@@ -1150,14 +1150,6 @@ export function engineChoices(given: unknown, choices: Pick<ChangeChoice, 'id'>[
   return { of, under, orphans: (g!.orphans as unknown[]).map(engineAnswer).filter((a): a is ChoiceAnswer => a !== null) }
 }
 
-/**
- * Each choice's standing against the answers already recorded, and the answers nothing on the page is about any more.
- * The engine decides it (design.md "Answered once") and the record carries it (`given`, the record's `choices`);
- * this reads it. For an engine that does not send it, the same model runs here: a later pass rewords and reorders the
- * walkthrough's risks, so an answer is found by the risk's key first (when its words have not moved too far), then by
- * the same words, then by the closest earlier answer in other words; a choice never takes an answer another one took.
- * Pure and deterministic: it runs on every read and asks no model.
- */
 /** The record's decisions that answer the given choices now (each one's current answer): what a choice kept in place
  * on the page shows, so the record's line leaves it out while it does (shared/attention.ts recordApart). */
 export function choiceAnswerIds(choices: readonly Pick<ChangeChoice, 'id'>[], m: ChoiceMatches): string[] {
@@ -1167,6 +1159,14 @@ export function choiceAnswerIds(choices: readonly Pick<ChangeChoice, 'id'>[], m:
   })
 }
 
+/**
+ * Each choice's standing against the answers already recorded, and the answers nothing on the page is about any more.
+ * The engine decides it (design.md "Answered once") and the record carries it (`given`, the record's `choices`);
+ * this reads it. For an engine that does not send it, the same model runs here: a later pass rewords and reorders the
+ * walkthrough's risks, so an answer is found by the risk's key first (when its words have not moved too far), then by
+ * the same words, then by the closest earlier answer in other words; a choice never takes an answer another one took.
+ * Pure and deterministic: it runs on every read and asks no model.
+ */
 export function matchChoices(choices: (Pick<ChangeChoice, 'id' | 'kind' | 'title' | 'subject' | 'since'> & { detail?: string | null })[], decisions: AnswerDecision[], given?: unknown): ChoiceMatches {
   const engine = given === undefined ? null : engineChoices(given, choices)
   if (engine) return engine
