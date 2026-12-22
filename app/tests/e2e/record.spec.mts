@@ -154,6 +154,11 @@ for (const theme of ['light', 'dark'] as const) {
     const pane = page.getByTestId('item-pane')
     const sent = pane.locator('[data-testid=frame][data-kind=exchange]')
     await expect(sent).toHaveCount(3)
+    // The test's line says its first call and how many more, the count never cut; every call on hover.
+    const ran = pane.getByTestId('check-line-ran')
+    await expect(ran.getByTestId('check-line-first')).toHaveText('POST /api/members/export')
+    await expect(ran.getByTestId('check-line-more')).toHaveText('+2')
+    await expect(ran).toHaveAttribute('title', 'POST /api/members/export → 202 Accepted\nPOST /api/members/export → 409 Conflict\nGET /api/exports/exp_8f2k → 200 OK')
     await expect(sent.getByTestId('exchange-path')).toHaveText(['/api/members/export', '/api/members/export', '/api/exports/exp_8f2k'])
     await expect(sent.getByTestId('exchange-status')).toHaveText(['202 Accepted', '409 Conflict', '200 OK'])
     await expect(sent.getByTestId('exchange-request')).toHaveCount(0)
@@ -172,6 +177,11 @@ for (const theme of ['light', 'dark'] as const) {
     // Narrow, nothing runs off the page.
     await size(720, 860)
     expect(await overflow(page)).toEqual([])
+    // Narrow, the first call gives way and the count stays whole, inside the line.
+    await expect(ran.getByTestId('check-line-more')).toBeVisible()
+    const [col, count] = [(await ran.boundingBox())!, (await ran.getByTestId('check-line-more').boundingBox())!]
+    expect(count.x + count.width).toBeLessThanOrEqual(col.x + col.width + 1)
+    expect(await ran.getByTestId('check-line-more').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
     await pane.screenshot({ path: join(shots, `record-exchanges-${theme}.png`), animations: 'disabled' })
     await size(1100, 860)
     // A UI test shows its screenshots instead.

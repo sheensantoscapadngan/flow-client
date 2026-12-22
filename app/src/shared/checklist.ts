@@ -19,11 +19,15 @@ export interface ChecklistLine {
   result: Result | null
   /** What it saw: its one check's caption, or with several the test's name when it has one. */
   title: string
-  /** What it ran: the first command, or the first call's one line; "and N more" past one. */
-  ran: string
-  /** What it ran as the line shows it: without the words every line's begins with (`./bin/shop orders export --format
-   * json`), so the part that differs shows ("… --status paid"); the whole is `ran`. */
+  /** What it ran, in order: each command as typed (its first line), each call as its method, path and status. The
+   * line says them all on hover; opened, it shows each. */
+  ran: string[]
+  /** The first of them as the line's column shows it: a command without the words every line's first command begins
+   * with (`./bin/shop orders export --format json`), so the part that differs shows ("… --status paid"); a call as
+   * its method and its path without the part every line's first path begins with ("GET …/43"). */
   short: string
+  /** How many it ran past the first: "+2" beside `short`, never cut. */
+  more: number
   /** Its commands and calls, each once. */
   frames: PageFrame[]
 }
@@ -61,6 +65,14 @@ export function frameLine(f: PageFrame): string {
   return [s.method, s.path].filter(Boolean).join(' ') + (s.words ? ` → ${s.words}` : '')
 }
 
+/** A frame as a line's column starts from: a command as typed (its first line), or a call's method and path. */
+function columnOf(f: PageFrame): { method: string | null; text: string } {
+  const x = f.kind === 'exchange' ? f.exchange : null
+  if (x?.kind !== 'http') return { method: null, text: frameLine(f) }
+  const s = callSummary(x)
+  return { method: s.method, text: s.path }
+}
+
 const sameFrame = (a: PageFrame, b: PageFrame) =>
   a.cast && b.cast ? a.cast.src === b.cast.src : Boolean(a.exchange && b.exchange && a.exchange.request === b.exchange.request && a.exchange.response === b.exchange.response)
 
@@ -76,7 +88,7 @@ export function checklistLines(obs: PageObservation[], frames: PageFrame[], name
     const key = o.scenario ?? o.id
     let line = byKey.get(key)
     if (!line) {
-      line = { key, obs: [], result: null, title: '', ran: '', short: '', frames: [] }
+      line = { key, obs: [], result: null, title: '', ran: [], short: '', more: 0, frames: [] }
       byKey.set(key, line)
       lines.push(line)
     }
@@ -86,7 +98,7 @@ export function checklistLines(obs: PageObservation[], frames: PageFrame[], name
   for (const f of frames) {
     let line = lineOf.get(f.obs)
     if (!line) {
-      line = { key: f.obs || `frame:${lines.length}`, obs: [], result: null, title: f.caption, ran: '', short: '', frames: [] }
+      line = { key: f.obs || `frame:${lines.length}`, obs: [], result: null, title: f.caption, ran: [], short: '', more: 0, frames: [] }
       lines.push(line)
       if (f.obs) lineOf.set(f.obs, line)
     }
@@ -97,12 +109,30 @@ export function checklistLines(obs: PageObservation[], frames: PageFrame[], name
       l.result = l.obs.map((o) => o.result).reduce((a, b) => (NEED[b] < NEED[a] ? b : a))
       l.title = (l.obs.length > 1 && l.obs[0].scenario && names(l.obs[0].scenario)) || l.obs[0].caption
     }
-    const ran = l.frames.map(frameLine).filter(Boolean)
-    l.ran = ran.length > 1 ? `${ran[0]} and ${ran.length - 1} more` : ran[0] ?? ''
+    l.ran = l.frames.map(frameLine).filter(Boolean)
+    l.more = Math.max(0, l.ran.length - 1)
   }
-  const shared = sharedWords(lines.map((l) => l.ran).filter(Boolean))
-  for (const l of lines) l.short = shared && l.ran.length > shared.length ? `… ${l.ran.slice(shared.length).trimStart()}` : l.ran
+  // Each line's first command or call, less what every line's first one begins with.
+  const firsts = lines.map((l) => (l.frames[0] ? columnOf(l.frames[0]) : null))
+  const words = sharedWords(firsts.filter((c) => c && c.method === null && c.text).map((c) => c!.text))
+  const path = sharedPath(firsts.filter((c) => c && c.method !== null).map((c) => c!.text))
+  lines.forEach((l, i) => {
+    const c = firsts[i]
+    if (!c || !c.text) return
+    if (c.method === null) l.short = words && c.text.length > words.length ? `… ${c.text.slice(words.length).trimStart()}` : c.text
+    else l.short = [c.method, path ? `…/${c.text.slice(path.length)}` : c.text].filter(Boolean).join(' ')
+  })
   return lines
+}
+
+/** The path every one of some calls' paths begins with, up to a slash, when there are two or more, they share at least
+ * one part after the root, and each has more after it; '' otherwise ("/orders/" of "/orders/42" and "/orders/43"). */
+export function sharedPath(paths: string[]): string {
+  if (paths.length < 2) return ''
+  const parts = paths.map((p) => p.split('/'))
+  let n = 0
+  while (parts.every((x) => x.length > n + 1 && x[n] === parts[0][n])) n++
+  return n >= 2 ? `${parts[0].slice(0, n).join('/')}/` : ''
 }
 
 /** The words every one of some lines begins with, when there are two lines or more and they share at least two words

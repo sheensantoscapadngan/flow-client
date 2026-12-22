@@ -7295,7 +7295,9 @@ Never seen running is never a fault or a finding: what was only read in the code
 - **A behaviour proven by commands and calls is a checklist.** Its detail is as long as its tests at one line each,
   never as what they printed (`Checklist.tsx`, `shared/checklist.ts`). A line is a test: how it ended (works as a quiet
   dot, anything else in words), what it saw, and the command or call it made, less the words every line's begins with,
-  so the option that differs shows (`… --status paid`; the whole on hover). One click opens the line in place and plays
+  so the option that differs shows (`… --status paid`); a call is its method and the part of its path that differs
+  (`GET …/43`). A test of several shows its first and how many more (`POST /api/members/export +2`): the first gives
+  way at any width, the count is never cut, and every one is on hover and in the line opened. One click opens the line in place and plays
   its terminal, or opens its call; opening another closes it, so one terminal is open at a time. A behaviour's only
   test, and the test that failed on one that doesn't work, are open from the start, at rest. The first four lines show
   and the rest are behind "Show N more", in place: four read at a glance as a set and leave room on one screen for what

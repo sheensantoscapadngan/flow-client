@@ -87,7 +87,13 @@ export function Checklist({ task, obs, frames, names }: { task: string; obs: Pag
                 <ChevronRight className={cn('size-3 flex-none text-muted transition-transform duration-150', on && 'rotate-90')} aria-hidden />
                 <Mark result={l.result} />
                 <span className="min-w-0 flex-1 truncate" data-testid="check-line-title">{displayText(l.title)}</span>
-                {l.short && <span className="w-[32%] flex-none truncate font-mono text-[11px] text-muted" title={l.ran} data-testid="check-line-ran">{l.short}</span>}
+                {l.short && (
+                  // What it ran: the first, cut to fit, and how many more, never cut; every one on hover.
+                  <span className="flex w-[32%] min-w-0 flex-none items-baseline gap-1 font-mono text-[11px] text-muted" title={l.ran.join('\n')} data-testid="check-line-ran">
+                    <span className="min-w-0 truncate" data-testid="check-line-first">{l.short}</span>
+                    {l.more > 0 && <><span className="flex-none" aria-hidden data-testid="check-line-more">+{l.more}</span><span className="sr-only"> and {l.more} more</span></>}
+                  </span>
+                )}
               </button>
               {on && <Opened task={task} line={l} play={open?.play ?? false} />}
             </li>

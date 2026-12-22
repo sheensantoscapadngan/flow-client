@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { checklistLines, FIRST_LINES, frameLine, isChecklist, sharedWords, shownFirst, stepLine } from '../../src/shared/checklist'
+import { checklistLines, FIRST_LINES, frameLine, isChecklist, sharedPath, sharedWords, shownFirst, stepLine } from '../../src/shared/checklist'
 import { rowMedia, rowObservations, toPage, type PageFrame, type PageObservation } from '../../src/shared/page'
 
 const obs = (id: string, result: PageObservation['result'] = 'works', caption = `saw ${id}`): PageObservation =>
@@ -36,16 +36,27 @@ describe('a behaviour’s tests as lines', () => {
     const lines = checklistLines([obs('T4/c1'), obs('T5/c1')],
       [run('T4/c1', './bin/shop orders export --format json --status paid'), run('T5/c1', './bin/shop orders export --format json --since 2026-12-05')])
     expect(lines.map((l) => l.short)).toEqual(['… --status paid', '… --since 2026-12-05'])
-    expect(lines[0].ran).toBe('./bin/shop orders export --format json --status paid')
+    expect(lines[0].ran).toEqual(['./bin/shop orders export --format json --status paid'])
     expect(sharedWords(['GET /orders/42', 'GET /orders/43'])).toBe('')
     expect(sharedWords(['./bin/shop orders', './bin/shop orders'])).toBe('')
     expect(sharedWords(['one'])).toBe('')
   })
 
-  it('says a call as its one line, and a test of several frames as its first and how many more', () => {
+  it('says a call as its one line, and a test of several frames as its first and how many more, every one kept', () => {
     expect(frameLine(call('T1/c1', 'POST /orders/42/refunds\n\n{}', 201))).toBe('POST /orders/42/refunds → 201 X')
     const [line] = checklistLines([obs('T1/c1')], [call('T1/c1', 'GET /orders/42'), call('T1/c1', 'GET /orders/43', 404)])
-    expect(line.ran).toBe('GET /orders/42 → 200 X and 1 more')
+    expect(line.ran).toEqual(['GET /orders/42 → 200 X', 'GET /orders/43 → 404 X'])
+    expect([line.short, line.more]).toEqual(['GET /orders/42', 1])
+  })
+
+  it('shows a call by its method and the part of its path that differs between the lines', () => {
+    const lines = checklistLines([obs('T1/c1'), obs('T2/c1')],
+      [call('T1/c1', 'GET /shop/orders/42'), call('T1/c1', 'DELETE /shop/orders/42'), call('T2/c1', 'POST /shop/orders/43/refunds')])
+    expect(lines.map((l) => [l.short, l.more])).toEqual([['GET …/42', 1], ['POST …/43/refunds', 0]])
+    expect(sharedPath(['/shop/orders/42', '/shop/orders/43/refunds'])).toBe('/shop/orders/')
+    expect(sharedPath(['/orders/42', '/invoices/7'])).toBe('')
+    expect(sharedPath(['/orders', '/orders'])).toBe('')
+    expect(sharedPath(['/orders/42'])).toBe('')
   })
 
   it('gives frames no check names a line of their own', () => {
@@ -116,6 +127,9 @@ describe('the demo’s test with no checks of its own', () => {
     const lines = checklistLines(rowObservations(page, row), media.frames)
     expect(lines).toHaveLength(1)
     expect(lines[0].frames.map(frameLine)).toEqual(['POST /api/members/export → 202 Accepted', 'POST /api/members/export → 409 Conflict', 'GET /api/exports/exp_8f2k → 200 OK'])
+    // Its column: the first call's method and path, and a count of the rest that is never cut; every call on hover.
+    expect([lines[0].short, lines[0].more]).toEqual(['POST /api/members/export', 2])
+    expect(lines[0].ran).toEqual(lines[0].frames.map(frameLine))
   })
 })
 
