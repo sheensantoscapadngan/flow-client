@@ -80,8 +80,8 @@ test('a finding decided in its thread folds its row as a click does, saying so, 
   // Change from the chat: the row's choices again, ready to decide.
   await first.getByTestId('chat-recorded-change').click()
   await expect(first.getByTestId('decide-drop')).toBeVisible()
-  await first.getByTestId('decide-note').click()
-  await first.getByLabel('Reason').fill('Worth a line in the report docs')
+  await first.getByTestId('decide-defer').click()
+  await first.getByLabel('Reason').fill('A separate change covers the report')
   await first.getByTestId('decide-save').click()
   // Decided on the row now: it no longer says it was decided in conversation.
   await expect(first.getByTestId('finding-decided')).not.toHaveText('Won’t fix')

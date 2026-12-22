@@ -1,7 +1,7 @@
 // The build card's panels: the plan (with the decisions) and the findings; the changes open over the body from the
 // `⋯` menu. Each reads only what flow wrote, with no engine IDs.
 import { ChevronRight, CircleCheck } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { stageName } from '../../../shared/logic'
 import { alsoFoundBy, restatedBy } from '../../../shared/also'
 import type { DecisionChoice, Finding, PlanReviewFinding, TaskStatus } from '../../../shared/types'
@@ -291,37 +291,42 @@ export const hasTests = (s: TaskStatus) => Boolean(s.test && s.test.status !== '
 
 // ------------------------------------------------------------------------------------------------ findings
 
-const REASON: Record<string, { label: string; placeholder: string; field: string; save: string }> = {
-  fix: { label: 'Say how', placeholder: 'Keep the old flag working, say', field: 'How to fix it', save: 'Fix it' },
-  drop: { label: 'Drop', placeholder: "Why you're dropping it", field: 'Reason', save: 'Save' },
-  note: { label: 'Note', placeholder: "Why it's only a note", field: 'Reason', save: 'Save' },
-  defer: { label: 'Later', placeholder: 'Why it can wait', field: 'Reason', save: 'Save' }
+/**
+ * A finding's choices on the person's own change. Each opens one line in the row, and Enter (or its button) records
+ * it: Fix it with a line on how, which the fix follows; Drop with a note on why; Later with why it can wait. Only
+ * Later needs its line: an empty line is the plain Fix it or Drop (design.md section 19).
+ */
+const CHOICES: Record<RowChoice, { label: string; field: string; placeholder: string; save: string; needs: boolean }> = {
+  fix: { label: 'Fix it', field: 'How to fix it', placeholder: 'Anything on how to fix it? Optional', save: 'Fix it', needs: false },
+  drop: { label: 'Drop', field: 'Note', placeholder: 'Why it can stay as it is? Optional', save: 'Drop', needs: false },
+  defer: { label: 'Later', field: 'Reason', placeholder: 'Why it can wait', save: 'Save', needs: true }
 }
 
-type RowChoice = 'fix' | 'drop' | 'note' | 'defer'
+type RowChoice = 'fix' | 'drop' | 'defer'
+
+/** A choice kept from before Drop and Note were one (a draft, a save that failed): a note is a drop now. */
+const rowChoice = (c: string | null | undefined): RowChoice | null =>
+  c === 'fix' || c === 'drop' || c === 'defer' ? c : c === 'note' ? 'drop' : null
 
 /**
- * A finding's decision: Fix it, then Drop, Note and Later. Those three ask for a reason first, in a field
- * that appears only once one is chosen. Fix it stays one click; Say how beside it opens the same field for a line on
- * how to fix it, which the fix follows (design.md section 19). Each only records the choice: the fixes start once
- * every serious finding is decided (Card.tsx). What is typed is kept (shared/deciding.ts rowDraft) until it is saved,
- * so a refresh or a save that fails never loses it.
+ * A finding's decision: Fix it, Drop and Later, each opening its line in the row (CHOICES); Enter records it. Each
+ * only records the choice: the fixes start once every serious finding is decided (Card.tsx). What is typed is kept
+ * (shared/deciding.ts rowDraft) until it is saved, so a refresh or a save that fails never loses it.
  */
-export function DecideRow({ draftId, failed, onDecide, onAsk, onCancel, howDefault }: {
+export function DecideRow({ draftId, failed, onDecide, onAsk, onCancel }: {
   /** Where the row's typing is kept until it is saved: the task and the finding. */
   draftId: string
-  /** The decision clicked here that Flow did not save (its request failed): the field opens again with it. */
-  failed?: { choice: RowChoice; reason: string } | null
+  /** The decision clicked here that Flow did not save (its request failed): the line opens again with it. */
+  failed?: { choice: string; reason: string } | null
   /** Records the choice; true once saved. */
   onDecide: (choice: DecisionChoice, reason: string) => Promise<boolean>
   onAsk?: () => void
   /** Changing a decision made before: Cancel leaves it as it was. */
   onCancel?: () => void
-  /** What Say how's field starts with: the way the finding's thread settled. */
-  howDefault?: string
 }) {
-  const kept = rowDraft.get(draftId) ?? (failed && (failed.choice !== 'fix' || failed.reason) ? failed : null)
-  const [choice, setChoice] = useState<RowChoice | null>(kept?.choice ?? null)
+  const kept = rowDraft.get(draftId) ?? failed ?? null
+  const field = useId()
+  const [choice, setChoice] = useState<RowChoice | null>(rowChoice(kept?.choice))
   const [reason, setReason] = useState(kept?.reason ?? '')
   const open = (c: RowChoice | null, r = '') => {
     setChoice(c)
@@ -333,31 +338,31 @@ export function DecideRow({ draftId, failed, onDecide, onAsk, onCancel, howDefau
     if (choice) rowDraft.set(draftId, { choice, reason: r })
   }
   // The row shows it decided at once (the card lays the decision over its status); not saved, the row comes back with
-  // the field open on what was typed (`failed`), and the card says why, with Try again.
+  // the line open on what was typed (`failed`), and the card says why, with Try again.
   const run = (c: RowChoice, r: string) => void onDecide(c, r).then((ok) => ok && open(null))
-  // How to fix it may be left empty: it is then the plain Fix it.
-  const save = () => choice === 'fix' ? run('fix', reason.trim()) : choice && reason.trim() && run(choice, reason.trim())
+  const short = choice !== null && CHOICES[choice].needs && !reason.trim()
+  // Enter records it and goes no further (its default prevented): the row folds and the next one takes the keyboard in
+  // that same keystroke, and an Enter let through would press the next row's own button, its title, closing it again.
+  const save = () => choice && !short && run(choice, reason.trim())
   if (choice)
     return (
       <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="decide-reason" data-choice={choice}>
-        <label className="text-[12px] font-medium text-muted" htmlFor="decide-reason">{REASON[choice].field}</label>
-        <input id="decide-reason" type="text" autoFocus value={reason} placeholder={REASON[choice].placeholder} className="h-7 min-w-[200px] flex-1 text-[13px]"
+        <label className="text-[12px] font-medium text-muted" htmlFor={field}>{CHOICES[choice].field}</label>
+        <input id={field} type="text" autoFocus value={reason} placeholder={CHOICES[choice].placeholder} className="h-7 min-w-[200px] flex-1 text-[13px]"
           onChange={(e) => type(e.target.value)}
-          onKeyDown={(e) => (e.key === 'Enter' ? save() : e.key === 'Escape' ? (e.stopPropagation(), open(null)) : undefined)} />
-        <Button variant="outline" size="sm" disabled={choice !== 'fix' && !reason.trim()} onClick={save}
-          title={choice !== 'fix' && !reason.trim() ? 'Say why first, in a line' : undefined}
-          data-testid="decide-save" data-intent="decide">{REASON[choice].save}</Button>
+          onKeyDown={(e) => (e.key === 'Enter' ? (e.preventDefault(), save()) : e.key === 'Escape' ? (e.stopPropagation(), open(null)) : undefined)} />
+        <Button variant="outline" size="sm" disabled={short} onClick={save} title={short ? 'Say why first, in a line' : undefined}
+          data-testid="decide-save" data-intent="decide">{CHOICES[choice].save}</Button>
         <Button variant="ghost" size="sm" onClick={() => open(null)}>Cancel</Button>
       </div>
     )
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="decide">
-      <Button variant="outline" size="sm" onClick={() => run('fix', '')} data-testid="decide-fix" data-intent="decide">Fix it</Button>
-      <Button variant="ghost" size="sm" onClick={() => open('fix', howDefault ?? '')} title="Fix it, with a line on how you want it fixed"
-        data-testid="decide-fix-how">{REASON.fix.label}</Button>
+      <Button variant="outline" size="sm" onClick={() => open('fix')} title="Fix it, with a line on how if you want to say"
+        data-testid="decide-fix">{CHOICES.fix.label}</Button>
       <span aria-hidden className="mx-1 h-4 w-px bg-border" />
-      {(['drop', 'note', 'defer'] as const).map((c) => (
-        <Button key={c} variant="ghost" size="sm" onClick={() => open(c)} data-testid={`decide-${c}`}>{REASON[c].label}</Button>
+      {(['drop', 'defer'] as const).map((c) => (
+        <Button key={c} variant="ghost" size="sm" onClick={() => open(c)} data-testid={`decide-${c}`}>{CHOICES[c].label}</Button>
       ))}
       {onCancel && <Button variant="ghost" size="sm" onClick={onCancel} data-testid="decide-cancel">Cancel</Button>}
       {onAsk && (
@@ -408,7 +413,7 @@ function Account({ f }: { f: Finding }) {
 /**
  * "How you want it fixed" on a finding's row: the line the fix follows, in the person's words or as its thread settled
  * it (shared/deciding.ts fixHow). With `onSave` (a fix that waits), Change edits it in place, and the line saved is
- * the fix's Say how line.
+ * the fix's line on how (Fix it's own).
  */
 function FixHow({ how, draftId, onSave }: {
   how: { text: string; from: 'you' | 'thread' }
@@ -437,8 +442,8 @@ function FixHow({ how, draftId, onSave }: {
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <input id="fix-how-edit" type="text" autoFocus value={text} className="h-7 min-w-[200px] flex-1 text-[13px]"
             onChange={(e) => edit(e.target.value)}
-            onKeyDown={(e) => (e.key === 'Enter' ? save() : e.key === 'Escape' ? (e.stopPropagation(), edit(null)) : undefined)} />
-          <Button variant="outline" size="sm" disabled={!text.trim()} title={text.trim() ? undefined : 'Say how first, in a line'} onClick={save}
+            onKeyDown={(e) => (e.key === 'Enter' ? (e.preventDefault(), save()) : e.key === 'Escape' ? (e.stopPropagation(), edit(null)) : undefined)} />
+          <Button variant="outline" size="sm" disabled={!text.trim()} title={text.trim() ? undefined : 'Type how first, in a line'} onClick={save}
             data-testid="fix-how-save" data-intent="decide">Save</Button>
           <Button variant="ghost" size="sm" onClick={() => edit(null)}>Cancel</Button>
         </div>
@@ -486,7 +491,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
   const mine = useIntent(task).forTarget(f.key)
   const last = mine.at(-1)
   const failedDecision = last?.kind === 'decide' && last.phase === 'failed'
-    ? { choice: last.args.decision as RowChoice, reason: String(last.args.note ?? '') } : null
+    ? { choice: String(last.args.decision), reason: String(last.args.note ?? '') } : null
   const reason = f.decided?.reason && !restates(f.decided.reason, f.title) ? f.decided.reason : null
   // A highlight in the row (InlineAsk) or the palette's Ask about this opens its own thread here.
   const row = useRef<HTMLDivElement>(null)
@@ -584,7 +589,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
             </div>
           )}
           {/* How the fix will be made, before the fixes start: the person's line, or what the finding's thread settled
-              (the newer). While a fix waits, it can be changed here: it becomes the fix's Say how line. */}
+              (the newer). While a fix waits, it can be changed here: it becomes the fix's line on how. */}
           {how && !made && (f.pending_fix || how.from === 'thread') && (
             <FixHow how={how} draftId={`${task}\0how\0${f.key}`} onSave={f.pending_fix ? (text) => onDecide(f.key, 'fix', text) : null} />
           )}
@@ -601,7 +606,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
             <p className="m-0 text-[12px] text-muted [overflow-wrap:anywhere]" data-testid="finding-review-title">The review's words: {f.review_title}</p>
           )}
           <div className="thread [&_.convo]:h-auto [&_.convo]:min-h-0 [&_.convo:has([data-testid=turn])]:h-[360px]" data-testid="finding-thread">
-            <Chat key={String(typing)} task={task} session={`thread:${f.key}`} empty="" compact chipsFirst autoFocus={typing} className="border-0 bg-transparent"
+            <Chat key={String(typing)} task={task} session={`thread:${f.key}`} empty="" compact flush autoFocus={typing} className="border-0 bg-transparent"
               suggestions={['Is this real?', 'How would you fix it?', 'What breaks if we leave it?', EXPLAIN_SIMPLY]} />
           </div>
           {reason && (
@@ -612,7 +617,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
           )}
           <IntentLine views={mine} testid="finding-line" />
           {(!decided || changing || failedDecision) && (
-            <DecideRow draftId={`${task}\0${f.key}`} failed={failedDecision} onDecide={(c, r) => onDecide(f.key, c, r)} howDefault={f.agreed_fix}
+            <DecideRow draftId={`${task}\0${f.key}`} failed={failedDecision} onDecide={(c, r) => onDecide(f.key, c, r)}
               onCancel={decided && changing ? () => setChanging(false) : undefined} />
           )}
         </div>
@@ -646,15 +651,16 @@ export function ClaimedFindings({ s, keys, heading, onDecide }: {
   return (
     <>
     {heading}
-    <div ref={root} className="flex flex-col gap-2">
-      {rows.map((f) => (
-        <div key={f.key} data-testid="pane-finding" data-key={f.key}>
-          <Rows>
+    {/* One list, as Decisions has it: one border round all of them and a line between each. */}
+    <div ref={root}>
+      <Rows>
+        {rows.map((f) => (
+          <div key={f.key} data-testid="pane-finding" data-key={f.key}>
             <FindingRow task={s.task!.name} f={f} blocking={(s.findings?.blocking ?? []).includes(f.key)} early={false} open={fold.isOpen(f.key)} typing={false}
               onToggle={() => fold.toggle(f.key)} onAsk={() => fold.toggle(f.key, true)} onDecide={onDecide} replies={s.threads?.[f.key]} />
-          </Rows>
-        </div>
-      ))}
+          </div>
+        ))}
+      </Rows>
     </div>
     </>
   )

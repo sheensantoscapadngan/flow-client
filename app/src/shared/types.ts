@@ -234,7 +234,7 @@ export interface PlanView {
     revise?: PlanRevise | null
     /** The review of the current plan stands only on findings the person kept: the plan can be approved. */
     answered?: boolean
-    /** The way to change the plan a finding's thread settled ("Say how:"), by finding id. */
+    /** The way to change the plan a finding's thread settled ("How to change the plan:"), by finding id. */
     agreed?: Record<string, string>
     /** Open findings the change had already settled, with their source: listed, never asked, never blocking. */
     synced?: PlanSynced[]
@@ -352,9 +352,9 @@ export interface Finding {
   decided_in?: 'thread'
   /** How the person wants the pending fix made, in their words (Fix it's line). */
   fix_note?: string
-  /** The way to fix it the finding's thread settled, in one line (its "Say how:" line, bin/flow cmd_thread). */
+  /** The way to fix it the finding's thread settled, in one line (its "How to fix it:" line, bin/flow cmd_thread). */
   agreed_fix?: string
-  /** How the fix will be made: the person's Say how line or what the thread settled, the newer (bin/flow
+  /** How the fix will be made: the person's line on how (Fix it's) or what the thread settled, the newer (bin/flow
    * open_finding_view). */
   fix_how?: { text: string; from: 'you' | 'thread' }
   /** The review's own title, when the confirmation gave the finding a plain one (`title`). */

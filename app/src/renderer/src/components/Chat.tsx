@@ -490,7 +490,7 @@ export function Chat({
   closed,
   aboveComposer,
   compact,
-  chipsFirst,
+  flush,
   autoFocus,
   preface,
   marks,
@@ -516,11 +516,11 @@ export function Chat({
   closed?: string
   /** Pinned just above the box (a thread's decision buttons). */
   aboveComposer?: ReactNode
-  /** Until something is said, only the box: no empty transcript holding space (a finding's thread). */
+  /** Until something is said, only the box, the suggested questions over it: no empty transcript holding space (a
+   * finding's thread). The box always shows, so the first thing said can be typed; a suggestion is a shortcut. */
   compact?: boolean
-  /** With `compact`: until something is said, only the suggested questions and "Ask something else", which opens the
-   * box (a finding's thread). It sits flush with the text above it, not centred in its own column. */
-  chipsFirst?: boolean
+  /** Flush with the text above it, not centred in its own column (a thread inside a row). */
+  flush?: boolean
   /** The box opens with the cursor in it, so the first key types (Ask about this, a finding's thread). */
   autoFocus?: boolean
   /** Put before the first message only, unseen in the box: a highlighted passage, quoted, for its own thread. */
@@ -570,7 +570,6 @@ export function Chat({
   // What is typed (and attached) stays when the person switches tabs and comes back.
   const kept = drafts.get(`${task}\u0000${session}`)
   const [draft, setDraft] = useState(kept?.text ?? '')
-  const [asking, setAsking] = useState(Boolean(autoFocus))
   // A repository chat keeps its files itself; a card's chats share the card's.
   const upload = useCallback<Upload>((file) => (session === 'repo' ? flow().repoChats.upload(task, file) : flow().upload(task, file)), [task, session])
   const { files, setFiles, add, remove, removeLast } = useAttachments(upload, kept?.files ?? [])
@@ -662,9 +661,8 @@ export function Chat({
     if (e.dataTransfer.files.length) addFiles([...e.dataTransfer.files])
   }
 
-  const chipsOnly = Boolean(compact && chipsFirst && !turns.length && !asking && !draft && !files.length && suggestions.length && !snap.queue.length)
-  // "Ask something else" opens the box with the cursor in it; so does a chat that opens to be typed in.
-  useEffect(() => void (asking && box.current?.focus({ preventScroll: Boolean(autoFocus) })), [asking, autoFocus])
+  // A chat that opens to be typed in has the cursor in its box.
+  useEffect(() => void (autoFocus && box.current?.focus({ preventScroll: true })), [autoFocus])
   const reason = snap.finishing
     ? session === 'plan' ? 'Wait for the plan review to finish.' : 'Wait for the check to finish.'
     : held
@@ -720,21 +718,17 @@ export function Chat({
           <p className={cn('m-0 text-[12px] text-muted', bare && COLUMN)} data-testid="chat-closed">{closed}</p>
         </ConversationFooter>
       ) : (
-      <ConversationFooter className={cn(bare ? 'pb-4' : chipsFirst ? 'pb-1' : 'px-5 pb-3')}>
+      <ConversationFooter className={cn(bare ? 'pb-4' : flush ? 'pb-1' : 'px-5 pb-3')}>
         <ConversationScrollButton />
-        <div className={bare ? COLUMN : chipsFirst ? 'w-full' : 'mx-auto w-full max-w-[720px]'}>
+        <div className={bare ? COLUMN : flush ? 'w-full' : 'mx-auto w-full max-w-[720px]'}>
           {aboveComposer}
           {!turns.length && suggestions.length > 0 && (
-            <div className={cn('flex flex-wrap gap-1.5', !chipsOnly && 'mb-2')} data-testid="chat-suggestions">
+            <div className="mb-2 flex flex-wrap gap-1.5" data-testid="chat-suggestions">
               {suggestions.map((q) => (
                 <button key={q} type="button" className="chip" onClick={() => send(q)}>{q}</button>
               ))}
-              {chipsOnly && (
-                <button type="button" className="chip" onClick={() => setAsking(true)} data-testid="chat-ask-own">Ask something else</button>
-              )}
             </div>
           )}
-          {!chipsOnly && (
           <PromptInput>
             {/* Queued messages wait inside the box, in the order they go. */}
             {snap.queue.length > 0 && (
@@ -774,7 +768,6 @@ export function Chat({
               <PromptInputSubmit busy={busy} canSend={canSend} onSend={() => send()} onStop={stop} stopping={snap.stopping} />
             </PromptInputFooter>
           </PromptInput>
-          )}
         </div>
       </ConversationFooter>
       )}

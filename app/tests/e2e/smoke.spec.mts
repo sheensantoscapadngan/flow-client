@@ -65,9 +65,9 @@ test('a card that needs you says so in the Next panel, and its one button opens 
   const finding = page.getByTestId('finding').filter({ hasText: 'Off by one in average()' })
   await expect(finding.getByTestId('decide-fix')).toBeEnabled()
   await screenshot(page, join(shots, '2-card-needs-you.png'))
-  // Drop asks why first; saving it moves the card on.
+  // Drop takes a note on why first; saving it moves the card on.
   await finding.getByTestId('decide-drop').click()
-  await finding.getByLabel('Reason').fill('callers check for empty lists first')
+  await finding.getByLabel('Note').fill('callers check for empty lists first')
   await page.getByTestId('decide-save').click()
   await expect(next.getByTestId('primary')).toHaveText('Open the pull request', { timeout: 5000 })
   // The proof on Behaviour, the evidence page (0.5.0): each test seen working is a cell with what it captured.

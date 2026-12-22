@@ -116,8 +116,9 @@ A read-only snapshot computed by flow (never starts an agent), one JSON object:
   `needed`: the serious ones with no answer; `due`: every serious one answered and the plan not revised for them yet;
   `revise`: `flow revise-plan` for this round `{round, status: running|done|failed|stopped, error?, review_error?}`;
   `answered`: the review of the current plan stands only on findings the person kept (it can be approved);
-  `agreed`: a finding thread's "Say how:" line, by id (bin/flow `plan_review_answers`); `synced`: open findings the
-  change had already settled `{id, title, severity, source, ref, quote, by, applied, error}`, never asked (section
+  `agreed`: a finding thread's "How to change the plan:" line ("Say how:" before 0.5.10), by id (bin/flow
+  `plan_review_answers`); `synced`: open findings the change had already settled `{id, title, severity, source, ref,
+  quote, by, applied, error}`, never asked (section
   24); `live`: the review is of the plan as it stands for approving; `folded` `{PLAN-n: the finding it repeats}` and
   `asks` `{PLAN-n: Qn}`, never rows; `earlier` `{PLAN-n: {id, round, answer, outcome, text, title, tier, why,
   unchanged}}`, an earlier round's answer offered; `kept_text` a kept-before finding's reason; `changed` the rounds
@@ -192,16 +193,44 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   status), started with the finding's claim, code location, likelihood and impact, confirmation evidence,
   and the discuss-change skill's rules, asked for a short prepared take first. Suggested questions are
   plain turns.
+- **An open thread always has its box (0.5.10).** Opened, a finding's thread shows its box, with the suggested
+  questions over it as shortcuts, wherever the row is (Decisions, a Behaviour row's detail, a plan review's row, a
+  quoted passage's Ask): the person types to the finding at once. Opened by hand (a click on its row, `a`), the box
+  takes the cursor too. Before 0.5.10 a thread with nothing said showed only its suggestions and "Ask something else",
+  which opened the box, unless the row was opened by hand; a row that opened by itself (the first one still to
+  decide, the next after a decision, every one on a Behaviour row's detail) had no way to type to it. One rule in the
+  thread's chat (Chat.tsx: `compact` shows the box and the suggestions over it; `flush` only sets it flush with the
+  row's text), so no page can hide it.
+- **One list, one border (0.5.10).** A finding's row (`.finding`, panels.tsx FindingRow) draws no box of its own: the
+  list it is in draws the one border and a line between rows (panels.tsx `Rows`), on Decisions and on a Behaviour row's
+  detail alike, where the findings it shows are one list too (panels.tsx `ClaimedFindings`; a review's
+  `FindingChoices` the same). Before, an old rule from when each finding was its own card (styles.css `.finding`:
+  border, radius, its own background, 10 px under it) drew a second box inside the list's, offset from it, with a gap
+  under each row; the Behaviour detail wrapped each finding in a list of its own on top, so each was a box in a box,
+  then the thread's box inside that.
 - Decision buttons call `flow decide`: flow writes the point into `discuss-notes.md` (under the file lock,
   keeping the agent-written format), which is what settles a finding everywhere in flow today. Own
-  branch: `fix` (recorded as `change`, status `pending`), `drop`, `note` (follow-up), `defer` (`note`).
+  branch: `fix` (recorded as `change`, status `pending`), `drop`, `defer` (`note`). `note` (a follow-up) is still
+  recorded by `flow decide KEY note` and still shows on a row decided with it (**Noted, no change**), but the app no
+  longer offers it: Drop takes a note (0.5.10, below).
 - Pending fixes are made by one discuss turn ("make the decided changes"), and `flow discuss --done` runs
   the fixes check, the same path walk fixes take today. `flow finish` already refuses while a change is
   pending.
-- **How to fix it.** Fix it stays one click. **Say how** beside it opens the same one-line field Drop, Note and
-  Later use for their reason, labelled **How to fix it** ("Keep the old flag working, say"); Enter, or its **Fix
-  it**, records the fix with the line, and an empty line is the plain Fix it. The line goes as `note` on
-  `POST /api/tasks/<t>/decisions` (`flow decide KEY fix --reason`) and is kept on the point as `note` and `said`.
+- **Three choices, each one line (0.5.10).** A finding on the person's own change has **Fix it**, **Drop** and
+  **Later**, and nothing else (panels.tsx `DecideRow`, `CHOICES`). Each opens one line in the row, with the cursor in
+  it, and Enter (or the line's own button) records it. Fix it's line is **How to fix it** ("Anything on how to fix it?
+  Optional"); Drop's is **Note** ("Why it can stay as it is? Optional"); Later's is **Reason** ("Why it can wait"), the
+  only one that must be filled. Enter with Fix it's or Drop's line empty is the plain fix or drop. Before 0.5.10 Fix it
+  was one click with **Say how** beside it for the line, and Drop and **Note** were two buttons that both asked why and
+  both left the code as it was; people read them as the same choice, and the second button on the fix read as a
+  different fix. One Fix it that takes the line, and one Drop that takes the note, say each choice once. A Drop with
+  no note is recorded with `flow decide`'s own words ("not worth acting on: …"), which the row never repeats (it says
+  only the title again); a decision recorded as `note` before still reads **Noted, no change**, and a line kept from
+  one (a draft, a save that failed) opens as Drop's.
+- **How to fix it.** Fix it's line, labelled **How to fix it**: Enter, or its **Fix it**, records the fix with the
+  line, and an empty line is the plain Fix it. It starts empty even when the finding's thread settled a way, which the
+  row shows above it (**How it would be fixed**, below): left empty, the fix follows that way. The line goes as `note`
+  on `POST /api/tasks/<t>/decisions` (`flow decide KEY fix --reason`) and is kept on the point as `note` and `said`.
   While the fix waits, the open finding shows it under **How you want it fixed** (status `findings.open[].fix_how`,
   below); once made, the decided row on Decisions says it as its title, with what changed under it. Make the fixes
   (every fix decided) takes no line: each fix keeps its own.
@@ -212,7 +241,7 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   Planning too, and its **Decide** opens Decisions at the first one still to decide (`focus`, the row's
   `data-entity`), below the open questions and the walkthrough's choices.
 - **Deciding never blocks (2026-12-18).** Every button on a finding only records the choice (`flow decide`), Fix it
-  as much as Drop, Note and Later: the row then says **Fix pending**, and the person goes down the list. The fixes
+  as much as Drop and Later: the row then says **Fix pending**, and the person goes down the list. The fixes
   start by themselves once every finding that needs the person (the high-severity ones the stop lists,
   `blocking_findings`) is decided and at least one is a fix: `flow decide --json` answers `fixes_due: true` (bin/flow
   `fixes_due`; status `findings.fixes_due` too), and the app then starts Fix it's stream with no key, one pass for all
@@ -236,7 +265,8 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
 - **Deciding folds the row (0.5.9).** Deciding a finding had nothing to show for it on an open row: the row stayed
   open as it was, or, decided other than with a fix, it was gone. Now a decision folds its row in the frame of the
   click (the request's overlay, intent.ts, and the fold in the same render), where it is, to its one line, which says
-  what was decided: **Fix pending**, **Won’t fix**, **Noted, no change** or **Left for later** on a build, **Your
+  what was decided: **Fix pending**, **Won’t fix**, **Noted, no change** (a Note from before 0.5.10) or **Left for
+  later** on a build, **Your
   comment** or **Dropped** on a review, the answer on a plan review's row. The way to change it stays one click away:
   **Change** beside a build row's line opens its choices again (Cancel leaves it as it was; the newest decision is the
   one that counts), Undo on a review's, Change and Undo on a plan review's. Opened, a build row decided other than
@@ -257,30 +287,32 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   line is the one that sent it, so it is never said twice. One mechanism for all of them:
   shared/fold.ts (the fold, pure, tests/unit/fold.test.ts) through renderer/src/decideFold.ts `useDecideFold`.
 - **Decided in conversation (0.5.9).** A finding decided in its own thread is decided as its buttons would decide it.
-  The thread's agent has the record_decision tool (lib/flowdecidemcp.py, bin/flow `thread_tool`), whose choices are
-  the row's buttons word for word: Fix it, Say how, Drop, Note and Later on the person's own change, Comment on it and
-  Drop it on someone else's PR (asking the author is a comment). It calls it once the person has decided ("Drop it,
-  nobody checks out an empty cart", "Yes" to a fix it put to them), never while they weigh it ("Is this worth
-  fixing?"), with `why` as the row would take it: the reason, the line on how for Say how, the person's note on a
-  review. Flow records the call through the path the buttons take (`decide_items`, the same as `flow decide` and the
-  app's route), marked `decided_in: thread` on the decision (a later decision on the row drops it), and says it under
-  the reply ("Recorded: Drop · **Change**", Change opening the row on its choices). The app lays that decision on the
-  row as the click's request, already answered (renderer/src/threadDecide.ts), so the row folds where it is and the
-  next one opens, exactly as after a click, and the fixes start once they are due, as after a click. The folded row
-  says **Decided in conversation**, which opens it on that conversation. A finding's thread in a pass (section 45)
-  has the tool too: the group's agent is given one for the whole group, named by its title in `about`, and a call
-  records only the finding the person's message is about (the others are refused, so the agent never says it recorded
-  one it did not). Nothing reads the agent's words for a decision: the old "Decision:" line is gone from every
-  thread. A thread with nothing of its own to record (a walkthrough item, a passage, a decision its own row answers)
-  says plainly what the person settled, and Flow offers to keep it on the record from the conversation
-  (skills/draft-record), for them to confirm. The reviewers' threads on the person's own PR are decided on their
-  rows: their Fix it and Reply carry words the person writes or checks before anything is posted.
+  The thread's agent has the record_decision tool (lib/flowdecidemcp.py, bin/flow `thread_tool`), whose choices are the
+  row's buttons word for word: Fix it, Drop and Later on the person's own change (Say how and Note before 0.5.10),
+  Comment on it and Drop it on someone else's PR (asking the author is a comment). It calls it once the person has
+  decided ("Drop it, nobody checks out an empty cart", "Yes" to a fix it put to them), never while they weigh it ("Is
+  this worth fixing?"), with `why` as the row's line would take it: for Fix it the line on how when they said one, else
+  empty; for Drop the note on why, or empty; for Later the reason; the person's note on a review. Flow records the call
+  through the path the buttons take (`decide_items`, the same as `flow decide` and the app's route), marked `decided_in:
+  thread` on the decision (a later decision on the row drops it), and says it under the reply ("Recorded: Drop ·
+  **Change**", Change opening the row on its choices). The app lays that decision on the row as the click's request,
+  already answered (renderer/src/threadDecide.ts), so the row folds where it is and the next one opens, exactly as after
+  a click, and the fixes start once they are due, as after a click. The folded row says **Decided in conversation**,
+  which opens it on that conversation. A finding's thread in a pass (section 45) has the tool too: the group's agent is
+  given one for the whole group, named by its title in `about`, and a call records only the finding the person's message
+  is about (the others are refused, so the agent never says it recorded one it did not). Nothing reads the agent's words
+  for a decision: the old "Decision:" line is gone from every thread. A thread with nothing of its own to record (a
+  walkthrough item, a passage, a decision its own row answers) says plainly what the person settled, and Flow offers to
+  keep it on the record from the conversation (skills/draft-record), for them to confirm. The reviewers' threads on the
+  person's own PR are decided on their rows: their Fix it and Reply carry words the person writes or checks before
+  anything is posted.
 - **How it will be fixed, before the fixes start.** Each open finding gives `fix_how: {text, from: you|thread}`
-  (bin/flow `open_finding_view`, local files only): the person's Say how line, or the way the finding's thread
-  settled (the thread file's `agreed_fix`, below), the newer of the two. A fix that waits shows it under **How you want
-  it fixed**, with "As agreed in the thread below." when it came from the thread, and **Change** edits it in place: the
-  line saved is the fix's Say how line (`flow decide KEY fix --reason`, `said`). An undecided finding whose thread
-  settled a way shows it under **How it would be fixed**, and its Say how field starts with it.
+  (bin/flow `open_finding_view`, local files only): the person's line on how (Fix it's), or the way the finding's
+  thread settled (the thread file's `agreed_fix`, below), the newer of the two. A fix that waits shows it under **How
+  you want it fixed**, with "As agreed in the thread below." when it came from the thread, and **Change** edits it in
+  place: the line saved is the fix's line on how (`flow decide KEY fix --reason`, `said`). An undecided finding whose
+  thread settled a way shows it under **How it would be fixed**, over Fix it, whose line starts empty: left empty, the
+  fix follows that way.
 - **The fix follows the person, not the review.** The discuss turn that makes the pending fixes (`flow discuss`
   in a terminal too) is told each fix's line, and gets `decided-fixes.json` in the task folder: per fix being made,
   the line (`user_note`), the finding's own thread both sides (its newest turns within 6,000 characters, with
@@ -289,24 +321,25 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   read gathers nothing. The discuss-change skill's "Fixes decided in the app": the line and what the thread settled
   win over the finding's suggested fix, the newer word wins when they disagree, and a fix that cannot be made as
   asked, or not safely, is said in the reply and left pending, never swapped for the suggested one.
-- **The thread names the real buttons, and ends in a Say how line (2026-12-18).** A finding thread's opening on the
-  person's own change (`thread_prompt`, `FINDING_BUTTONS` in bin/flow) lists the finding's buttons as the app has
-  them, and only those: **Fix it** (follows what the thread settled), **Say how**, **Drop**, **Note**, **Later** (each
-  of the last three asks for a reason). It never sends the person anywhere else to say what they want. Once the
-  person and the agent settle on a way to fix it, the reply ends with one line, `Say how: <the way, short and
-  plain>`, ready to paste into Say how. After the turn Flow reads that line from the reply's own words (the last
-  `Say how:` line of the turn's transcript, `agreed_fix_line`; no model call) and keeps it in the thread file as
+- **The thread names the real buttons, and ends in a line on how (2026-12-18; 0.5.10).** A finding thread's opening on
+  the person's own change (`thread_prompt`, `FINDING_BUTTONS` in bin/flow) lists the finding's buttons as the app has
+  them, and only those: **Fix it** (follows what the thread settled; takes an optional line on how), **Drop** (takes an
+  optional note) and **Later** (asks for a reason). It never sends the person anywhere else to say what they want. Once
+  the person and the agent settle on a way to fix it, the reply ends with one line, `How to fix it: <the way, short and
+  plain>` (a plan review finding's thread: `How to change the plan: …`; both were `Say how:` before 0.5.10, which is
+  still read in an older reply). After the turn Flow reads that line from the reply's own words (the last such line of
+  the turn's transcript, `agreed_fix_line`, `SAY_HOW_LINE`; no model call) and keeps it in the thread file as
   `agreed_fix` (one line, at most 300 characters) with `agreed_fix_at`; a reply without the line leaves the last one
   standing, and a new thread starts without one. The turn's `result` event carries `agreed_fix` too, and
-  decided-fixes.json gives it to the turn that makes the fix (discuss-change skill, "Fixes decided in the app"). It
-  is what the app can show as how the finding will be fixed. On a review the thread names the review's two buttons,
+  decided-fixes.json gives it to the turn that makes the fix (discuss-change skill, "Fixes decided in the app"). It is
+  what the app can show as how the finding will be fixed. On a review the thread names the review's two buttons,
   **Comment on it** (a question for the author is a comment too) and **Drop it**.
 - **Suggested in the chat: one click, not copy and click (2026-12-19).** When a reply recommends an answer to an
   open item, it ends with a line the app turns into a button, never a request to click a button and copy a reason:
   `Choose: <button> · <the reason, one plain sentence>` in a thread about one item, `Choose for “<the item's title>”:
   <button> · <reason>` in a chat about the whole change (bin/flow `choose_rule`, `CHOOSE_LINE`; at most two a reply,
   `CHOOSE_MAX`). Every conversation that decides something carries the rule with its item's own buttons: a finding
-  thread (Fix it, Drop, Note, Later), a plan review finding's (Change the plan, Keep the plan), a point worth
+  thread (Fix it, Drop, Later), a plan review finding's (Change the plan, Keep the plan), a point worth
   raising's (Raise it, Drop it; Comment on it, Drop it on a review), an open decision's thread (its options), a review
   finding's (Comment on it, Drop it), and the build card's discussion and other chats from the app (`app_discuss_lines`,
   `chat_choose_rule`, titled, every kind's buttons); the terminal's discussion does not get it. The engine keeps the
@@ -317,7 +350,7 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   reason, and **Change the reason**, an inline field that starts from it (components/SuggestedChoice.tsx). A line no
   item or button fits stays in the reply as written. The click shows **Recorded: Drop · <reason>** at once with
   "Saving…", and records it the way the item's own row does (a finding: `flow decide` with the reason, Fix it with none,
-  since the fix follows the thread's Say how line; a plan review finding: its answer; a walkthrough choice:
+  since the fix follows the thread's line on how; a plan review finding: its answer; a walkthrough choice:
   `recordChoice`; an open decision: Card.tsx `answerOpen`); if saving fails the button comes back with why and "Click
   it to try again." An item answered already shows its answer, not a button. The card publishes one host for all its
   threads (`usePublishChoose`); a review finding's thread gets its own. `docs/ux/choose-buttons-*.png`.
@@ -4036,7 +4069,7 @@ runs it when you ask.
   Check the merge runs it again.
 - What it finds is checked against the code by the same command (section 19, "Verified, on every item"), then joins
   the card's findings with `merge:MRG@<hash>` keys that name no merge, and review `review-merge`. In the Decisions tab
-  each one says **Merge check** where it came from, and takes Fix it, Drop, Note and Later like any other finding;
+  each one says **Merge check** where it came from, and takes Fix it, Drop and Later like any other finding;
   one its confirmation did not get to says **Not checked against the code** and holds nothing up.
 - **⌘K offers what the page offers.** Under "On this page", the palette lists the enabled buttons on the page that
   are marked for it (`data-palette`): Check the merge, and each Repair. Choosing one clicks it.
@@ -4308,8 +4341,9 @@ build's findings are: its severity (High and Medium badges), its title, "Needs y
 answer ("Optional" on a low one), and, opened, What goes wrong, Suggested change and **Show more** (the review's
 account of the problem). The first one still to answer is open. Its buttons record the answer at once, beside
 plan.md (`flow plan-answer`, POST /api/tasks/<id>/plan-review/answers; plan-review-answers.json, so the review
-of the plan as it is still stands): **Change the plan** (as the review suggests), **Say how** (Change the plan
-with a line on how, starting from what the finding's thread settled, its "Say how:" line), **Keep the plan**
+of the plan as it is still stands): **Change the plan**, which opens its line on how, starting from what the finding's
+thread settled (its "How to change the plan:" line); left empty, the plan changes as the review suggests (before
+0.5.10 a **Say how** beside it took the line and Change the plan was one click), **Keep the plan**
 (with a short reason, needed: the next round reads it), and **Ask** (a thread about that one finding,
 `thread:plan-review:<id>`, which names only these buttons and no terminal command). An answered row says the
 answer and its line, with Change and Undo. Refused (Keep without a reason, Flow revising the plan right now), the
@@ -7244,7 +7278,7 @@ own kind of decision, from its own opening. Before 0.5.9 a follow-up round's fin
 each first question started an agent of its own on Send that read its way into the change (with the stand-in agent and
 a 2 s start: 2.4 s to the first word, against 0.3 s for the review's own findings; now 0.3 s for both).
 The group's first message carries its opening once: how to answer for that kind (the buttons the app offers: Fix it,
-Drop, Note or Later; Comment on it or Drop it, by the triage-findings rules; Fix it, Reply or Skip), the items' titles,
+Drop or Later; Comment on it or Drop it, by the triage-findings rules; Fix it, Reply or Skip), the items' titles,
 the card's context and the diff of its files (the whole diff when small). The first message about each item carries
 its brief (`lib/flowbriefs.py`): a finding's fields, or a comment's words from each reviewer in order and Flow's
 proposal for it (fix, reply or skip, with the change and the reply drafted by `flow address --prepare`), then the code
@@ -7589,17 +7623,18 @@ Never seen running is never a fault or a finding: what was only read in the code
   left, a checklist's "Show more" and its line open as left).
 - **A seen failure is decided on its row.** A finding a broken row shows (`claimed_findings`, and each broken row's own
   `finding`) is decided in that row's detail with Comment on it, Drop it and Ask, by the Findings tab's own code
-  (`FindingChoices`); the Findings tab (reviews) and Decisions (builds, `shared/rungate.ts` `buildFindings`) leave it
-  out, so it is listed in one place and counted once. Once its fix is made the finding stays there, folded, saying
-  **Changed in the code** with nothing left to choose (opened, the finding as it was), so the failure says what became
-  of what it showed until the tests run again: the status lists a fix made in `findings.decided` with `made: true`
-  (bin/flow `decided_views`), which Decisions leaves out (the record lists it among the changes). **The finding it
+  (`FindingChoices`; on a build, Fix it, Drop and Later, `ClaimedFindings`), all of them one list with a line between
+  each, as the tab has them; the Findings tab (reviews) and Decisions (builds, `shared/rungate.ts` `buildFindings`)
+  leave it out, so it is listed in one place and counted once. Once its fix is made the finding stays there, folded,
+  saying **Changed in the code** with nothing left to choose (opened, the finding as it was), so the failure says what
+  became of what it showed until the tests run again: the status lists a fix made in `findings.decided` with `made:
+  true` (bin/flow `decided_views`), which Decisions leaves out (the record lists it among the changes). **The finding it
   shows** is drawn only over a finding that shows (ProofSetup.finding takes it as `heading`): one the card no longer
   has, a newer review having replaced it, draws neither. A failure claims only the findings linked to its test (its own,
   and those that name it) and those within 15 lines of its cause in the same file (`lib/flowpage.py` `same_place`). A
   changed hunk is no measure of closeness: a new file is one hunk from its first line to its last, and when it was one
-  place, one failing test claimed every finding in the file. The same nearness places a walkthrough fault on a row and
-  a fault phrased as a choice (`lib/flowattention.py`).
+  place, one failing test claimed every finding in the file. The same nearness places a walkthrough fault on a row and a
+  fault phrased as a choice (`lib/flowattention.py`).
 - **What is left is counted wherever it is decided** (reviews; `shared/findings.ts` `Left`, built with the Findings
   model). Still to decide is the rows on Findings and the claimed findings on their Doesn't work rows, and every place
   that says what is left reads that one count: each Doesn't work row says "2 findings to decide" in amber (`rowLeft`);

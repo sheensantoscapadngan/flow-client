@@ -109,8 +109,13 @@ test('each plan review finding is a row on Decisions, answered there; the plan i
   await shoot('narrow')
   await size(1200, 860)
 
-  // Change the plan: shown on the row at once, and the next serious one opens; the row says it, no toast repeats it.
+  // One Change the plan, no Say how beside it (0.5.10): it opens its line on how, and Enter with the line empty
+  // changes the plan as the review suggests. Shown on the row at once, and the next serious one opens; the row says
+  // it, no toast repeats it.
+  await expect(row('PLAN-1').getByTestId('plan-review-row-buttons').getByRole('button')).toHaveText(['Change the plan', 'Keep the plan', 'Ask'])
   await row('PLAN-1').getByTestId('plan-review-change').click()
+  await expect(row('PLAN-1').getByTestId('plan-review-row-field')).toHaveAttribute('data-answer', 'change')
+  await row('PLAN-1').getByTestId('plan-review-row-field').locator('input').press('Enter')
   await expect(row('PLAN-1')).toHaveAttribute('data-state', 'change', { timeout: 1000 })
   await expect(toast()).toHaveCount(0)
   await expect(row('PLAN-1').getByTestId('plan-review-row-answer')).toHaveText('Change the plan')
@@ -121,6 +126,7 @@ test('each plan review finding is a row on Decisions, answered there; the plan i
   // Ask opens a thread about that one finding, in place.
   await row('PLAN-2').getByTestId('plan-review-ask').click()
   await expect(row('PLAN-2').getByTestId('plan-review-thread')).toBeVisible()
+  await expect(row('PLAN-2').getByTestId('plan-review-thread').locator('textarea')).toBeVisible()
 
   // Keep the plan asks for a reason first; the answer it saves is the last serious one, so Flow revises the plan.
   await row('PLAN-2').getByTestId('plan-review-keep').click()

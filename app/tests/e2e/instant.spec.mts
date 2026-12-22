@@ -103,6 +103,10 @@ test('every click on a busy card shows its answer at once, with Flow slow', asyn
     await openCard(title)
     for (const tab of tabs) {
       if (!(await onTab(tab))) continue
+      // A finding's choices each open their line first (Fix it's on how, 0.5.10): the line's own button sends the
+      // decision, so it is the one to time.
+      const fix = page.getByTestId('decide-fix').first()
+      if (await fix.isVisible()) await fix.click()
       const seen = new Set<string>()
       for (let n = 0; n < 25; n++) {
         const next = await nextButton(seen)

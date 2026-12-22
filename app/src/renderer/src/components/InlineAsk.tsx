@@ -517,7 +517,7 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
       </div>
       <div className={cn('flex min-h-0 flex-1 flex-col [&_.convo]:min-h-0',
         mode === 'pinned' ? '[&_.convo]:h-full [&_[role=log]]:justify-end' : '[&_.convo]:h-auto')}>
-        <Chat task={t.task} session={t.conversation?.session ?? `thread:${t.key}`} empty="" compact chipsFirst autoFocus preface={t.preface} suggestions={t.suggestions ?? PASSAGE_SUGGESTIONS}
+        <Chat task={t.task} session={t.conversation?.session ?? `thread:${t.key}`} empty="" compact flush autoFocus preface={t.preface} suggestions={t.suggestions ?? PASSAGE_SUGGESTIONS}
           className="border-0 bg-transparent px-2 pt-2 pb-1" aboveComposer={end ? <div className="pb-2 empty:hidden" data-slot="conversation-end">{end}</div> : undefined} />
       </div>
     </div>

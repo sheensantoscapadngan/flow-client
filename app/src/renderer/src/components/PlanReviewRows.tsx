@@ -1,11 +1,11 @@
 // The plan review's findings on Decisions (design.md section 24): while the plan review asks for changes, one row per
 // finding it left open, styled as the build's findings are (panels.tsx FindingRow): severity, title, what goes wrong,
 // the suggested change, and Show more for the rest. Each is answered on its row, and the answer is recorded at once
-// (`flow plan-answer`): Change the plan (Say how adds a line on how), Keep the plan (with a short reason, which the
-// next round of the plan review reads; it counts as answered for approving too), or Ask (a thread about that one
-// finding, `thread:plan-review:<id>`). Once every serious finding has an answer, Flow revises the plan with them in one
-// pass and the plan review checks it again (`flow revise-plan`, started by the engine as the last answer lands). No
-// chat walk-through, and no terminal command to fall back on. Model: shared/planreview.ts.
+// (`flow plan-answer`): Change the plan (with a line on how, or as the review suggests), Keep the plan (with a short
+// reason, which the next round of the plan review reads; it counts as answered for approving too), or Ask (a thread
+// about that one finding, `thread:plan-review:<id>`). Once every serious finding has an answer, Flow revises the plan
+// with them in one pass and the plan review checks it again (`flow revise-plan`, started by the engine as the last
+// answer lands). No chat walk-through, and no terminal command to fall back on. Model: shared/planreview.ts.
 import { ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { changedLine, earlierAfter, earlierWords, planReviewSection, toLookAt, type PlanQuestionFold, type PlanReviewRow, type PlanReviewSection, type PlanSyncedRow } from '../../../shared/planreview'
@@ -175,7 +175,7 @@ function Row({ task, r, open, editable, replies, onToggle, onAnswer }: {
 }) {
   const draftId = `${task}\0${r.key}`
   const kept = drafts.get(draftId)
-  // Typing a line: how to change the plan (Say how) or why it stays (Keep the plan).
+  // Typing a line: how to change the plan (Change the plan) or why it stays (Keep the plan).
   const [typing, setTyping] = useState<Answer | null>(kept?.answer ?? null)
   const [text, setText] = useState(kept?.text ?? '')
   const [more, setMore] = useState(false)
@@ -293,7 +293,7 @@ function Row({ task, r, open, editable, replies, onToggle, onAnswer }: {
               <input id={`plan-answer-${r.f.id}`} type="text" autoFocus value={text} className="h-7 min-w-[200px] flex-1 text-[13px]"
                 placeholder={typing === 'keep' ? 'Why the plan is right as it is' : 'How to change the plan, or leave it to the suggestion'}
                 onChange={(e) => type(e.target.value)}
-                onKeyDown={(e) => (e.key === 'Enter' ? save() : e.key === 'Escape' ? (e.stopPropagation(), start(null)) : undefined)} />
+                onKeyDown={(e) => (e.key === 'Enter' ? (e.preventDefault(), save()) : e.key === 'Escape' ? (e.stopPropagation(), start(null)) : undefined)} />
               <Button variant="outline" size="sm" disabled={typing === 'keep' && !text.trim()} title={typing === 'keep' && !text.trim() ? 'Say why first, in a line' : undefined}
                 onClick={save} data-testid="plan-review-row-save" data-intent="plan.answer">
                 {typing === 'keep' ? 'Keep the plan' : 'Change the plan'}
@@ -302,10 +302,10 @@ function Row({ task, r, open, editable, replies, onToggle, onAnswer }: {
             </div>
           ) : (
             <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="plan-review-row-buttons">
-              <Button variant="outline" size="sm" onClick={() => run('change', '')} data-testid="plan-review-change" data-intent="plan.answer"
-                title="Flow changes the plan for it, as the review suggests, once every serious finding has an answer">Change the plan</Button>
-              <Button variant="ghost" size="sm" onClick={() => start('change', r.agreed ?? '')} data-testid="plan-review-change-how"
-                title="Change the plan, with a line on how">Say how</Button>
+              {/* One Change the plan: its line on how starts from what the finding's thread settled, and left empty the
+                  plan changes as the review suggests. */}
+              <Button variant="outline" size="sm" onClick={() => start('change', r.agreed ?? '')} data-testid="plan-review-change"
+                title="Change the plan, with a line on how if you want to say; Flow changes it once every serious finding has an answer">Change the plan</Button>
               <span aria-hidden className="mx-1 h-4 w-px bg-border" />
               <Button variant="ghost" size="sm" onClick={() => start('keep')} data-testid="plan-review-keep"
                 title="The plan stays as it is; your reason goes to the next round of the plan review">Keep the plan</Button>
@@ -316,7 +316,7 @@ function Row({ task, r, open, editable, replies, onToggle, onAnswer }: {
           ))}
           {asking && (
             <div className="thread [&_.convo]:h-auto [&_.convo]:min-h-0 [&_.convo:has([data-testid=turn])]:h-[360px]" data-testid="plan-review-thread">
-              <Chat task={task} session={`thread:${r.key}`} empty="" compact chipsFirst autoFocus={!replies} className="border-0 bg-transparent"
+              <Chat task={task} session={`thread:${r.key}`} empty="" compact flush autoFocus={!replies} className="border-0 bg-transparent"
                 suggestions={['Is this real?', 'How would you change the plan?', 'What breaks if we keep it?', EXPLAIN_SIMPLY]} />
             </div>
           )}

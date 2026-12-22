@@ -2385,7 +2385,7 @@ function extraDrafts(c: Card, s: TaskStatus) {
 /**
  * Fix it on a build card's finding, over the snapshot it moved to: the finding fixed, as the discussion that made it
  * records it (bin/flow `decide`, then the turn sets the point `applied`). The point's note is the person's line on how
- * to fix it when they gave one (Say how), else what `flow decide` writes; the newest decision on a finding wins.
+ * to fix it when they gave one (Fix it's line), else what `flow decide` writes; the newest decision on a finding wins.
  */
 function fixedHere(c: Card, s: TaskStatus): TaskStatus {
   const fixes = [...new Map(c.decided.map((d) => [d.subject, d])).values()].filter((d) => d.choice === 'fix' && c.made?.has(d.subject))

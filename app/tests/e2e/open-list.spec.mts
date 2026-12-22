@@ -66,6 +66,7 @@ test('the tab count, the Reviews label and the Next panel say the same, before a
   const first = row('Off by one in average()')
   if (!(await first.getByTestId('finding-thread').isVisible())) await first.locator('button[aria-expanded]').first().click()
   await first.getByTestId('decide-fix').click()
+  await first.getByTestId('decide-save').click()
   await expect(first.getByTestId('finding-fix-pending')).toBeVisible()
   await expect(page.getByTestId('next-says')).toContainText('2 serious findings need your decision.')
   await expect(reviews()).toContainText(/Reviews · 2 need you/)

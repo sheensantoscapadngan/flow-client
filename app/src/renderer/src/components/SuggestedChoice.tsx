@@ -57,8 +57,10 @@ export function usePublishedChoose(task: string): ChooseHost | null {
 export const threadOf = (session: string) => (session.startsWith('thread:') ? session.slice('thread:'.length) : null)
 
 /** A finding's buttons on the person's own change, by the decision each records (panels.tsx DecideRow). */
-const FINDING_OPTIONS: [string, DecisionChoice][] = [['Fix it', 'fix'], ['Drop', 'drop'], ['Note', 'note'], ['Later', 'defer']]
-const findingAnswer = (a: string | null | undefined) => (a ? FINDING_OPTIONS.find(([, c]) => c === a || (a === 'change' && c === 'fix'))?.[0] ?? a : null)
+const FINDING_OPTIONS: [string, DecisionChoice][] = [['Fix it', 'fix'], ['Drop', 'drop'], ['Later', 'defer']]
+/** The button an answer was given with: a note, from before Drop and Note were one, is a Drop. */
+const findingAnswer = (a: string | null | undefined) =>
+  (a ? FINDING_OPTIONS.find(([, c]) => c === a || (a === 'change' && c === 'fix') || (a === 'note' && c === 'drop'))?.[0] ?? a : null)
 
 /**
  * The host of a change on the person's own branch (views/Card.tsx): its open findings (and those decided on the
@@ -109,7 +111,7 @@ export function useCardChoose({ task, s, record, choices, session, decide, answe
     record: (t, option, reason) => {
       const { decide, answerOpen, refresh, choices, record, session, planRows } = latest.current
       const finding = FINDING_OPTIONS.find(([o]) => o === option)
-      // Fix it's reason says why, not how: the fix follows what the thread settled (its Say how line), not this.
+      // Fix it's reason says why, not how: the fix follows what the thread settled (its line on how), not this.
       if (t.options.includes('Fix it') && finding) return void decide(t.key, finding[1], finding[1] === 'fix' ? '' : reason)
       const row = planRows.find((r) => r.key === t.key)
       const keep = option === 'Keep the plan'

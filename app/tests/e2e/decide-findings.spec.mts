@@ -1,9 +1,11 @@
 // Deciding a build card's serious findings never blocks (design.md section 19, "Deciding never blocks"), on the demo
-// card that waits on three (FLOW_APP_DEMO_FINDINGS): Fix it records the choice only and the row says "Fix pending";
+// card that waits on three (FLOW_APP_DEMO_FINDINGS): Fix it opens its line on how (Enter with it empty is the plain
+// fix), records the choice only and the row says "Fix pending"; Drop takes an optional note, Later a reason;
 // a decided row folds where it is to a line that says what was decided, and the next one opens ("Deciding folds the
 // row"); the stop says the fixes start once the rest are decided and offers them now; a decision made while Flow is
 // busy is saved and applied when it is free; a save that fails opens the row again, saying why, with what was typed;
-// once the last one is decided the fixes start by themselves, one pass for all of them. Views go to
+// once the last one is decided the fixes start by themselves, one pass for all of them. A finding on a Behaviour
+// row's detail is one row of one list, its thread's box there to type in (docs/ux/decide-behaviour-*.png). Views go to
 // docs/ux/decide-*.png, light and dark, and narrow.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -52,6 +54,12 @@ const setFlag = (name: '__flowDemoBusy' | '__flowDemoDecideFails', on: boolean) 
   app.evaluate((_e, [n, v]) => { (globalThis as Record<string, unknown>)[n as string] = v }, [name, on] as const)
 
 const row = (title: string) => page.getByTestId('finding').filter({ hasText: title })
+/** A box a finding's row would draw itself, inside the list that draws its own: its sides and the gap under it. The
+ * list's lines between rows are top and bottom only, so a row with neither side nor gap draws no box. */
+const ownBox = (r: ReturnType<typeof row>) => r.evaluate((el) => {
+  const cs = getComputedStyle(el)
+  return [cs.borderLeftWidth, cs.borderRightWidth, cs.marginBottom].join(' ')
+})
 /** Whether a finding's row is open: its title is the button that opens it. */
 const expanded = (r: ReturnType<typeof row>) => r.locator('button[aria-expanded]').first()
 
@@ -85,7 +93,16 @@ test('Fix it records the choice, the rest are decided at once even while Flow is
   // Fix it on the first: recorded, nothing started, the row says so and the others can be decided straight away.
   const first = await open('Off by one in average()')
   await expect(page.getByTestId('finding').first()).toContainText('Off by one in average()')
+  // One Fix it, then Drop and Later: no Say how, no Note (0.5.10).
+  await expect(first.getByTestId('decide').getByRole('button')).toHaveText(['Fix it', 'Drop', 'Later'])
+  // Its row draws no box of its own: the list's one border and the lines between rows are all there is.
+  expect(await ownBox(first)).toBe('0px 0px 0px')
+  // Fix it opens its line on how, empty; Enter with nothing in it is the plain fix.
   await first.getByTestId('decide-fix').click()
+  await expect(first.getByLabel('How to fix it')).toHaveValue('')
+  await expect(first.getByLabel('How to fix it')).toBeFocused()
+  await expect(first.getByTestId('decide-save')).toHaveText('Fix it')
+  await first.getByLabel('How to fix it').press('Enter')
   // Decided, it folds where it is to its line, which says so with Change beside it, and the next one opens.
   await expect(first.getByTestId('finding-fix-pending')).toBeVisible()
   await expect(expanded(first)).toHaveAttribute('aria-expanded', 'false')
@@ -100,20 +117,21 @@ test('Fix it records the choice, the rest are decided at once even while Flow is
   await oneFixNow('notice')
   await shot('decide-pending')
 
-  // The thread settled how to fix the second: the row shows it, and Say how starts from it.
+  // The thread settled how to fix the second: the row shows it over its Fix it, whose line starts empty for anything
+  // more (left empty, the fix follows what the thread settled).
   const second = await open('Rounding drops the last digit')
   await expect(second.getByTestId('fix-note')).toContainText('How it would be fixed')
   await expect(second.getByTestId('fix-how-text')).toHaveText('Keep two decimals and round half up')
   await expect(second.getByTestId('fix-note')).toContainText('As agreed in the thread below.')
-  await second.getByTestId('decide-fix-how').click()
-  await expect(second.getByLabel('How to fix it')).toHaveValue('Keep two decimals and round half up')
+  await second.getByTestId('decide-fix').click()
+  await expect(second.getByLabel('How to fix it')).toHaveValue('')
   await second.getByLabel('How to fix it').press('Escape')
 
   // Flow busy on the change: the decision is recorded at once all the same (a record waits on nothing), no toast,
   // nothing said to wait.
   await setFlag('__flowDemoBusy', true)
   await second.getByTestId('decide-drop').click()
-  await second.getByLabel('Reason').fill('The report rounds it again anyway')
+  await second.getByLabel('Note').fill('The report rounds it again anyway')
   await second.getByTestId('decide-save').click()
   // Dropped: still there, folded, saying so; opened, its reason, and Change opens its choices again.
   await expect(second.getByTestId('finding-decided')).toHaveText('Won’t fix')
@@ -150,7 +168,7 @@ test('a save that fails opens the row again, saying why, with what was typed', a
   const r = await open('The averages page skips the sign-in check')
   await setFlag('__flowDemoDecideFails', true)
   await r.getByTestId('decide-drop').click()
-  await r.getByLabel('Reason').fill('Covered by the gateway')
+  await r.getByLabel('Note').fill('Covered by the gateway')
   await r.getByTestId('decide-save').click()
   // Shown decided at once; not saved, it opens again on the field with what was typed, and says why on the row with
   // Try again.
@@ -158,7 +176,7 @@ test('a save that fails opens the row again, saying why, with what was typed', a
   await expect(r.getByTestId('finding-line')).toContainText('Try again')
   await expect(page.getByTestId('toast')).toHaveCount(0)
   await expect(expanded(r)).toHaveAttribute('aria-expanded', 'true')
-  await expect(r.getByLabel('Reason')).toHaveValue('Covered by the gateway')
+  await expect(r.getByLabel('Note')).toHaveValue('Covered by the gateway')
   await expect(r.getByTestId('finding-decided')).toHaveCount(0)
   await setFlag('__flowDemoDecideFails', false)
   await r.getByTestId('decide-save').click()
@@ -171,6 +189,7 @@ test('Make the fixes now makes the fixes chosen so far, and the rest still wait 
   await decisions()
   const first = await open('Off by one in average()')
   await first.getByTestId('decide-fix').click()
+  await first.getByTestId('decide-save').click()
   await expect(first.getByTestId('finding-fix-pending')).toBeVisible()
   await oneFixNow('notice')
   await page.getByTestId('next').getByTestId('next-secondary').click()
@@ -215,15 +234,25 @@ test('a serious finding a failing test shows is decided on its Doesn’t work ro
   await expect(item.getByTestId('item-waits')).toHaveText('1 finding to decide')
   await item.click()
   const finding = page.getByTestId('item-pane').locator(`[data-testid="pane-finding"][data-key="${BUG}"]`)
-  // A save that fails opens it again, saying why on the row.
+  // Opened by itself, its thread's box is there to type in, the suggestions over it as shortcuts, and it decides with
+  // the same one Fix it, Drop and Later as on Decisions.
+  await expect(finding.getByTestId('finding-thread').getByRole('textbox')).toBeVisible()
+  await expect(finding.getByTestId('finding-thread').getByTestId('chat-suggestions')).toContainText('Is this real?')
+  await expect(finding.getByTestId('decide').getByRole('button')).toHaveText(['Fix it', 'Drop', 'Later'])
+  // One list, as on Decisions: the row draws no box of its own inside the list's (a second border, before 0.5.10).
+  expect(await ownBox(finding.getByTestId('finding'))).toBe('0px 0px 0px')
+  await finding.scrollIntoViewIfNeeded()
+  await shot('decide-behaviour')
+  // A save that fails opens it again on its line, saying why on the row.
   await setFlag('__flowDemoDecideFails', true)
   await finding.getByTestId('decide-fix').click()
+  await finding.getByLabel('How to fix it').press('Enter')
   await expect(finding.getByTestId('finding-line')).toContainText('Flow could not reach the change to save it.')
   await expect(finding.locator('button[aria-expanded]').first()).toHaveAttribute('aria-expanded', 'true')
-  await expect(finding.getByTestId('decide-fix')).toBeVisible()
+  await expect(finding.getByTestId('decide-reason')).toHaveAttribute('data-choice', 'fix')
   await setFlag('__flowDemoDecideFails', false)
   // Decided, it folds where it is to its line, which says so: the label over it never stands alone.
-  await finding.getByTestId('decide-fix').click()
+  await finding.getByTestId('decide-save').click()
   await expect(finding.getByTestId('finding-fix-pending')).toBeVisible()
   await expect(finding.locator('button[aria-expanded]').first()).toHaveAttribute('aria-expanded', 'false')
   await expect(finding.getByTestId('finding-line')).toHaveCount(0)

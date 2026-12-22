@@ -291,6 +291,8 @@ for (const theme of ['light', 'dark'] as const) {
     await item(`problem:${BUG}`).click()
     // The review's finding and the two the failing tests were written up as: one fault, each decided here.
     await expect(pane().getByTestId('pane-finding')).toHaveCount(3)
+    // One list with a line between each, as the Findings tab has them: not a box of its own for each (0.5.10).
+    expect(await pane().getByTestId('pane-finding').evaluateAll((els) => new Set(els.map((e) => e.parentElement)).size)).toBe(1)
     const finding = pane().locator(`[data-testid="pane-finding"][data-key="${BUG}"]`)
     await expect(finding.getByTestId('finding-comment')).toBeVisible()
     await expect(finding.getByTestId('finding-drop')).toBeVisible()

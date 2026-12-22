@@ -40,7 +40,7 @@ export interface PlanReviewRow {
   /** Where the answer is: on the row this round (it can still change until the plan is revised), recorded in the plan
    * for this round (the chat recorded it), or an earlier round's Keep the plan the review did not take. */
   from: 'row' | 'plan' | 'earlier' | null
-  /** The way to change the plan its thread settled ("Say how:"), for Say how to start from. */
+  /** The way to change the plan its thread settled ("How to change the plan:"), where Change the plan's line starts. */
   agreed: string | null
   /** Open, and the same finding an earlier round asked, its answer offered to keep in one click ("You answered this
    * before as …"): reworded past a silent carry, or the plan text it rested on changed since. */

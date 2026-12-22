@@ -366,9 +366,10 @@ export function FindingChoices({ s, v, model, keys, heading, toast, onChanged }:
   return (
     <>
     {heading}
-    <div ref={root} className="flex flex-col gap-2">
+    {/* One list, as the Findings tab has it: one border round all of them and a line between each. */}
+    <div ref={root} className="divide-y divide-border overflow-hidden rounded-[10px] border border-border bg-surface">
       {rows.map((r) => (
-        <div key={r.key} className="overflow-hidden rounded-[10px] border border-border bg-surface" data-testid="pane-finding" data-key={r.key}>
+        <div key={r.key} data-testid="pane-finding" data-key={r.key}>
           <Row task={task} r={r} v={v} editable={editable} mixed asking={asking.has(r.key)} open={fold.isOpen(r.key)} replies={s.threads?.[threadKey(r)]}
             canNote={notes && !r.carried && !r.comment?.posted} onNote={(said) => saveNote(r, said)} asksNote={notes && !r.carried}
             together={false} waits={commentsWait(v, model.left)} onToggle={() => fold.toggle(r.key)} onAsk={() => ask(r.key)}

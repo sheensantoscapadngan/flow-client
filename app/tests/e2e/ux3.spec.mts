@@ -65,6 +65,9 @@ test('the serious finding is said once in the Next panel and decided in Decision
   // And one for "I don't get it" (issue 24): Flow says it again in plain words.
   await expect(row.getByTestId('finding-thread').getByTestId('chat-suggestions')).toContainText('Can you explain it simply?')
   await expect(row.getByTestId('decide-fix')).toBeVisible()
+  // Opened by itself, not by hand, its box is there all the same: the person can type to the finding at once, the
+  // questions only shortcuts over it (0.5.10).
+  await expect(row.getByTestId('finding-thread').locator('textarea')).toBeVisible()
   await shot('needs-you-decisions')
   // Closed and opened by a click, the box takes the cursor at once, so the first key types (design.md section 19).
   await head(true).click()
