@@ -1437,7 +1437,7 @@ class Api:
         tmp.write_text(json.dumps(value) + "\n")
         os.replace(str(tmp), str(path))
         merge = (value.get("details") or {}).get("merge_commit")
-        # Merged or closed on GitHub, by anyone: the card is done, and flow cleans up after it (which keeps its record).
+        # Merged on GitHub, by anyone: the card is done, and flow cleans up after it (which keeps its record).
         due = self.done_later(name)
         if merge and merge != ((cached or {}).get("details") or {}).get("merge_commit") and not due:
             # The PR merged since the last lookup: the card's record is kept again, now with its merge commit.
@@ -1490,21 +1490,22 @@ class Api:
         threading.Thread(target=run, daemon=True).start()
 
     def done_later(self, name):
-        """Starts `flow done` detached for a card whose PRs are all merged or closed (lib/flowdone.py auto_due), once:
-        not while a flow command runs for it, nor again after it was reopened for the same state. True when it
-        started."""
+        """Starts `flow done` detached for a card whose PRs are all merged (lib/flowdone.py auto_due), once: it stops
+        what still runs on the card, then cleans up. Never for one closed without merging, nor again after it was
+        reopened for the same state. True when it started."""
         import flowdone
         d = self.task_dir(name)
         try:
-            if not flowdone.auto_due(d, self.task_state(d)) or self.lock_holders(d):
+            due = flowdone.auto_due(d, self.task_state(d))
+            if not due:
                 return False
         except (OSError, ValueError):
             return False
         # Its log outlives the card's folder, which it removes.
         proc = self.start_command("done", ["done", name, "--json"], self.work, "upkeep", name, log=self.work / ".app-logs" / (
             "done-%s-%s.log" % (name, time.strftime("%Y%m%d-%H%M%S"))))
-        print("flow home: %s is merged or closed on GitHub; cleaning up after it (pid %d)" % (name, proc.pid),
-              file=sys.stderr, flush=True)
+        print("flow home: %s is %s on GitHub; cleaning up after it (pid %d)" % (name, due, proc.pid), file=sys.stderr,
+              flush=True)
         return True
 
     def done_status(self, d):
@@ -1547,13 +1548,12 @@ class Api:
 
     def merge(self, name, body):
         """POST /api/tasks/<t>/merge {method?}: the person confirmed; `flow merge --yes` merges the card's PRs with
-        their gh and then cleans up after the card (`flow done`), as one stream: `merging`/`merged` per PR, the
-        cleanup's `progress` lines, `done`, then `exit`."""
+        their gh, then stops what runs on the card and cleans up after it (`flow done`), as one stream:
+        `merging`/`merged` per PR, `stopping`, the cleanup's `progress` lines, `done`, then `exit`."""
         method = (body or {}).get("method")
         if method is not None and method not in ("squash", "merge", "rebase"):
             raise ApiError(400, "method is squash, merge or rebase")
         self.task_dir(name)
-        # It waits for what runs on the card, said once in its stream (bin/flow wait_for_card).
         with self._lock:
             self._cache.pop(("merge", name), None)
         args = ["merge", name, "--yes", "--json"] + (["--method", method] if method else [])
@@ -1562,8 +1562,8 @@ class Api:
 
     def done(self, name, body):
         """POST /api/tasks/<t>/done {force?}: the person marks the card done (or deletes a kept worktree anyway):
-        `flow done` as a stream of `progress` lines, then `done` and `exit`. It waits for what runs on the card, said
-        once (bin/flow wait_for_card)."""
+        `flow done` as a stream: a `stopping` line for what it stops first ({label}), `progress` lines, then `done` and
+        `exit`. It goes on when the app goes away."""
         self.task_dir(name)
         args = ["done", name, "--json"] + (["--force"] if (body or {}).get("force") else [])
         return self.stream(args, self.work, name, self.work / ".app-logs" / ("done-%s-%s.log" % (
@@ -1603,25 +1603,13 @@ class Api:
         return dict(out, running=sorted({h["command"] for h in self.lock_holders(d)}))
 
     def delete(self, name, body):
-        """POST /api/tasks/<t>/delete {force?}: the person confirmed. What works on the card stops first, as Stop does
-        (its commands, Try it, its app), then `flow delete --yes` runs as a stream of `progress` lines, `deleted`, and
-        `exit`. Without `force`, a worktree with work not committed or not pushed refuses it (an `unpushed` line). A
-        review deleted leaves the inbox showing its PR as waiting again; nothing on GitHub changes."""
+        """POST /api/tasks/<t>/delete {force?}: the person confirmed. `flow delete --yes` stops what works on the card,
+        then deletes it, as a stream: `stopping`, `progress` lines, `deleted`, and `exit`. Without `force`, a worktree
+        with work not committed or not pushed refuses it (an `unpushed` line), and nothing is stopped. A review deleted
+        leaves the inbox showing its PR as waiting again; nothing on GitHub changes."""
         import flowinbox
         d = self.task_dir(name)
         state = self.task_state(d)
-        self.stop(name)
-        for what in ("command", "log"):
-            self.try_stop(name, {"log": what == "log"})
-        try:
-            # Only a card whose app was ever started (its .app-slot*.json): one that never was holds no slot, and
-            # deleting it never asks Docker anything.
-            if any(d.glob(".app-slot*.json")):
-                for _ in self.apps().act(d, "stop", {}):
-                    pass
-        except Exception as e:  # noqa: BLE001 - the stack's teardown in `flow delete` still gives the slot back
-            print("flow home: could not stop the app of %s before deleting it: %s" % (name, e), file=sys.stderr,
-                  flush=True)
         args = ["delete", name, "--yes", "--json"] + (["--force"] if (body or {}).get("force") else [])
         lines = self.stream(args, self.work, name, self.work / ".app-logs" / ("delete-%s-%s.log" % (
             name, time.strftime("%Y%m%d-%H%M%S"))))
@@ -1813,6 +1801,9 @@ class Api:
         if not (isinstance(s, dict) and "task" in s):
             return
         d = self.task_dir(name)
+        if flowres.ending(d):
+            # Its work is being ended (a merge, Mark done, a delete): nothing starts on it.
+            return
         self.base_fetch_later(name, d, s)
         live = self.owner.sections(name)
         if any(i.get("state") == "saved" for i in live["intents"]):
@@ -2550,11 +2541,11 @@ class Api:
 
     def stoppable(self, d):
         """What the card's Stop stops: every process holding something for the card (its registry, lib/flowres.py),
-        one entry per process, but never a reservation of this service's or a session in a terminal that needs its
-        own confirm."""
+        one entry per process, but never a reservation of this service's, the cleanup itself, or a session in a terminal
+        that needs its own confirm."""
         out = []
         for h in flowres.holders(d, waiting=False):
-            if h.get("reserve") or (h.get("stop") or {}).get("confirm") or not h.get("pid") \
+            if h.get("reserve") or h.get("ending") or (h.get("stop") or {}).get("confirm") or not h.get("pid") \
                     or h["pid"] in [x["pid"] for x in out]:
                 continue
             name = flowres.name_of(h)
@@ -2688,12 +2679,22 @@ class Api:
             return self._sessions
 
     def live_loop(self):
-        """Once a second while live sessions run: idle agents and prepared turns past `idle_minutes` end, and an idle
-        agent whose conversation a terminal took is closed (the terminal's session then writes it alone)."""
+        """Once a second while live sessions run: idle agents and prepared turns past `idle_minutes` end, as do those of
+        a card whose work was ended, and an idle agent whose conversation a terminal took is closed (the terminal's
+        session then writes it alone)."""
+        import flowdone
         m, p = self._sessions, self._prepared
         while m is not None and m.server is not None:
             time.sleep(1.0)
             try:
+                # Nobody writes to a card whose work was ended: what waits for a message there goes with its worktree.
+                over = lambda d: bool(flowres.ending(d) or flowdone.load(d))  # noqa: E731
+                for session, lp in list(m.procs.items()):
+                    if lp.card and not lp.busy and over(Path(lp.card)):
+                        m.end(session, "done")
+                for key in list(p.waiting):
+                    if key[0] and over(self.work / key[0]):
+                        p.drop(key)
                 m.tick(holders=lambda card, conv: flowres.holding(Path(card), conv))
                 p.tick(self.live_settings()["idle_minutes"] * 60)
             except Exception as e:  # noqa: BLE001 - one bad look never stops the loop
@@ -4291,6 +4292,8 @@ class Api:
             url = None
         if url:
             env["FLOW_URL"] = url
+        if flowres.ending(d):
+            raise ApiError(409, "Flow is cleaning up after this card", "busy")
         with self._lock:
             old = self._tries.get(key)
             if old is not None and old.poll() is None:
@@ -4302,6 +4305,8 @@ class Api:
             proc = subprocess.Popen(argv, cwd=str(wt), env=env, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
             self._tries[key] = proc
+        beside = flowres.beside(d, proc.pid)
+        threading.Thread(target=lambda: (proc.wait(), beside.release()), daemon=True).start()
 
         def lines():
             yield {"type": "flow", "event": "started", "command": command, "cwd": str(wt), "url": url}

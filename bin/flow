@@ -17139,6 +17139,7 @@ def cmd_replies(t, args):
                 print("Nothing posted.")
                 return 0
             held = {int(n) for n in numbers}
+        hold(t, POST, "running.post", label="post")
         progress_to("replies", "post")
         # Each PR's replies go on their own: a reply GitHub refuses stops that PR's, never another's.
         where = {k: r for r, ks in groups for k in ks}
@@ -17931,6 +17932,7 @@ def confirmed_replies(t, args):
     if held:
         raise FlowError("Not posting: %s. A reply that describes a fix goes once the fix is in what gets pushed."
                         % held["line"])
+    hold(t, POST, "running.post", label="post")
     with contextlib.redirect_stdout(sys.stderr):
         prs = card_prs(t)
     by_name = {p["name"]: p for p in prs}
@@ -20235,8 +20237,11 @@ def cmd_pr(t, args):
     existing = (t.state["stages"].get("pr") or {}).get("url") if t.state["stages"].get("pr", {}).get("status") == "done" \
         else sh(["gh", "pr", "view", "--json", "url,state", "-q", 'select(.state == "OPEN") | .url'], cwd=str(t.worktree),
              check=False).strip()
+    # From here it writes to GitHub: a pushed branch and its PR, or several PRs that name each other, belong together, so
+    # it holds what every post holds and is never stopped half-way (lib/flowres.py ended).
     if existing:
         progress_to("pr", "open")
+        hold(t, POST, "running.pr")
         for link, _, _ in others:
             push_for_pr(link["worktree"])
         push_for_pr(t.worktree)
@@ -20265,6 +20270,7 @@ def cmd_pr(t, args):
         print("Not opened.")
         return 1
     progress_to("pr", "open")
+    hold(t, POST, "running.pr")
 
     def open_pr(worktree, title, body_file, base_branch):
         push_for_pr(worktree)
@@ -34274,22 +34280,24 @@ def json_line(obj):
 
 
 def cmd_done(argv):
-    """`flow done [<task>] [--force] [--json]`: the card is done; clean up after it (lib/flowdone.py). Idempotent,
-    and a run that stopped picks up where it was. `--force` also removes a worktree with work not committed or not
-    pushed, which is then lost. With --json, a `progress` line per step, then {event: done, done: <status's done>}."""
-    p = argparse.ArgumentParser(prog="flow done", description="the card is done: keep its record, give back its "
-                                "app's slot, remove its test files, worktrees and branches")
+    """`flow done [<task>] [--force] [--json]`: the card is done; stop what runs on it, then clean up after it
+    (lib/flowdone.py). Idempotent, and a run that stopped picks up where it was. `--force` also removes a worktree with
+    work not committed or not pushed, which is then lost. With --json, a `stopping` line for what is being stopped, a
+    `progress` line per step, then {event: done, done: <status's done>}."""
+    p = argparse.ArgumentParser(prog="flow done", description="the card is done: stop what runs on it, keep its "
+                                "record, give back its app's slot, remove its test files, worktrees and branches")
     p.add_argument("task", nargs="?", help="the task's folder name in %s (default: this worktree's task)" % WORK)
     p.add_argument("--force", action="store_true", help="also remove a worktree with work not committed or pushed")
     p.add_argument("--json", action="store_true", help="NDJSON lines for the app")
     args = p.parse_args(argv)
     d = task_folder(args.task)
     lib = done_lib()
-    wait_for_card(d)
 
     def put(line):
         if args.json:
             json_line(line)
+        elif line.get("event") == "stopping":
+            print("%s..." % line["label"], flush=True)
         elif line.get("event") == "progress":
             print("%s... (%d of %d)" % (line["label"], line["step"], line["of"]), flush=True)
     try:
@@ -34303,30 +34311,6 @@ def cmd_done(argv):
         if out.get("kept"):
             print(out["kept"] + (". `flow done --force` deletes it anyway." if out.get("can_force") else "."))
     return 0
-
-
-def card_ref(d):
-    """A card's folder as the resource helpers take it (hold, step): its folder, worktree and repository."""
-    state = done_lib().read_json(Path(d) / "state.json", {}) or {}
-    return argparse.Namespace(dir=Path(d), worktree=state.get("worktree"), repo=state.get("repo"), state=state)
-
-
-# The mode of each kind of resource that waits for every other holder of it.
-EXCLUSIVE = {"code": "write", "app": "restart", "conversation": "turn", "post": "x", "walkthrough": "x",
-             "merge-check": "x"}
-
-
-def wait_for_card(d):
-    """Marking a card done (or merging it) waits for everything running on it to end, said once: it takes, for the
-    rest of the command, every resource of the card's that something holds or waits for now. Stop ends them sooner."""
-    fr = res_lib()
-    wants = {}
-    for e in fr.running(Path(d)):
-        for res in dict(e.get("holds") or {}, **(e.get("wants") or {})):
-            if fr.kind_of(res) in EXCLUSIVE:
-                wants[res] = EXCLUSIVE[fr.kind_of(res)]
-    if wants:
-        hold(card_ref(d), wants)
 
 
 def mark_merged(d, urls):
@@ -34351,7 +34335,8 @@ def mark_merged(d, urls):
 def cmd_merge(argv):
     """`flow merge [<task>] [--method squash|merge|rebase] [--check] [--yes] [--json]`: merges the card's PRs with
     your own gh (lib/flowmerge.py): only when each is approved, green, free of conflicts and yours to merge; never as
-    an admin. Then the card is done (`flow done`) unless --no-done. --check only says whether it can."""
+    an admin. Then the card is done (`flow done`) unless --no-done: what runs on it stops only once the merge went
+    through, so one GitHub refuses costs no work. --check only says whether it can."""
     p = argparse.ArgumentParser(prog="flow merge", description="merge the card's PRs, then clean up after it")
     p.add_argument("task", nargs="?", help="the task's folder name in %s (default: this worktree's task)" % WORK)
     p.add_argument("--method", choices=("squash", "merge", "rebase"), help="default: the repository's own")
@@ -34377,7 +34362,6 @@ def cmd_merge(argv):
         return 0 if ready["ready"] else 1
     if not ready["ready"]:
         raise FlowError("can't merge yet: %s" % ready["why"])
-    wait_for_card(d)
     method = args.method or ready["method"]
     if not args.yes:
         if not sys.stdin.isatty():
@@ -34454,7 +34438,7 @@ def cmd_delete(argv):
             if check["pending"]:
                 print("It has %s; `flow delete --force` loses that work." % check["pending"])
         return 0
-    running = {int(e["pid"]): e for e in res_lib().running(d) if e.get("pid")}
+    running = res_lib().running(d)
     if not args.yes:
         if not sys.stdin.isatty():
             raise FlowError("deleting a card cannot be undone; confirm with --yes")
@@ -34463,17 +34447,11 @@ def cmd_delete(argv):
         if input("Delete %s from this machine?%s%s [y/N] " % (d.name, lost, stops)).strip().lower() not in ("y", "yes"):
             print("Nothing deleted.")
             return 1
-    if running:
-        # Deleting stops everything on the card first, as its Stop does.
-        import flowapi
-        try:
-            flowapi.interrupt([{"pid": pid, "command": e.get("command") or "flow"} for pid, e in running.items()], 5.0)
-        except flowapi.ApiError as e:
-            raise FlowError("%s, so nothing was deleted" % e)
-
     def put(line):
         if args.json:
             json_line(line)
+        elif line.get("event") == "stopping":
+            print("%s..." % line["label"], flush=True)
         elif line.get("event") == "progress" and line.get("state") == "running":
             print("%s... (%d of %d)" % (line["label"], line["step"], line["of"]), flush=True)
     try:
@@ -34481,7 +34459,7 @@ def cmd_delete(argv):
                          record_lib().repo_stores(CONFIG_DIR))
     except lib.DoneError as e:
         if args.json and e.reason == "unpushed":
-            json_line({"type": "flow", "event": "unpushed", "pending": check["pending"]})
+            json_line({"type": "flow", "event": "unpushed", "pending": lib.delete_check(d)["pending"]})
         raise FlowError(str(e))
     if args.json:
         json_line({"type": "flow", "event": "deleted", "deleted": out})

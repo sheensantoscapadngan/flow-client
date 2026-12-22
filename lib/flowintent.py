@@ -54,8 +54,6 @@ ACTION_WANTS = {"approve": {"conversation:plan": "turn"}, "run": {"conversation:
                 "reopen-plan": {"conversation:plan": "turn"},
                 "keep-plan": {"conversation:plan": "turn"}, "revise-plan": {"conversation:plan": "turn"},
                 "change-match": {}, "change-undo": CODE_WRITE, "change-here": {}, "change-new-card": {}}
-# Everything on a card: Mark done and Merge wait for all of it.
-ALL = {"code": "write", "app": "restart", "walkthrough": "x", "post": "x", "merge-check": "x"}
 
 
 def action_wants(action):
@@ -397,9 +395,10 @@ kind("replay.start", ("POST", "/api/tasks/{card}/replay"), wants={"browser": "wh
      target=lambda a: "replay", merge=lambda saved, new: new)
 kind("repair.send", ("POST", "/api/tasks/{card}/sessions/repair/turn"),
      wants={"conversation:repair": "turn", "app": "restart"})
-kind("done.mark", ("POST", "/api/tasks/{card}/done"), wants=ALL, target=lambda a: "done",
+# Mark done and Merge never wait for what runs on the card: they stop it themselves (lib/flowres.py ended).
+kind("done.mark", ("POST", "/api/tasks/{card}/done"), wants={}, target=lambda a: "done",
      merge=lambda saved, new: new, slow=True)
-kind("done.merge", ("POST", "/api/tasks/{card}/merge"), wants=ALL, target=lambda a: "done",
+kind("done.merge", ("POST", "/api/tasks/{card}/merge"), wants={}, target=lambda a: "done",
      merge=lambda saved, new: new, slow=True)
 kind("done.reopen", ("POST", "/api/tasks/{card}/reopen"))
 
@@ -437,8 +436,13 @@ class Due:
 
 
 def _ended(s):
-    """In Done: cleaned up after, or its PR merged or closed (shared/done.ts isDone)."""
-    return bool(s.get("done")) or str((s.get("pr") or {}).get("state") or "").upper() in ("MERGED", "CLOSED")
+    """In Done: cleaned up after, or every PR it has merged (shared/done.ts isDone). One closed without merging is as
+    live as before until the person marks it done."""
+    if s.get("done"):
+        return True
+    prs = [s.get("pr")] + [r.get("pr") for r in s.get("repos") or [] if isinstance(r, dict)]
+    states = {p["url"]: str(p.get("state") or "").upper() for p in prs if isinstance(p, dict) and p.get("url")}
+    return bool(states) and set(states.values()) == {"MERGED"}
 
 
 def _drafts_due(s):

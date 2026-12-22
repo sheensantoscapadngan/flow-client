@@ -437,7 +437,7 @@ class Owner:
             if w.code == 0:
                 w.intent.update(state="done")
                 c.applied.append(w.intent["id"])
-            elif w.code in (130, -2, -15, 143):
+            elif w.code in (130, -2, -15, 143) or self._ended_under(c, w.intent):
                 w.intent.update(state="cancelled", reason=flowreasons.public("failed.stopped"))
             else:
                 w.intent.update(state="failed", reason=w.error or logged_reason(w.log) or flowreasons.public("failed.engine"))
@@ -446,6 +446,15 @@ class Owner:
         # (joined when a build from it is under way), and its due work checked once built (check_due).
         self.ensure(c)
         self.drain(c.name)
+
+    def _ended_under(self, c, intent):
+        """Whether the card's work was ended (Mark done, a merge, a delete: lib/flowres.py ended) after this request was
+        made: it was stopped with the rest, however it ended, and never failed. Not the request that ends it."""
+        if str(intent.get("kind")).startswith("done."):
+            return False
+        import flowdone
+        at = flowdone.ended_ns(c.dir)
+        return bool(at and (intent.get("created_ns") or 0) < at) or flowres.ending(c.dir) is not None
 
     # ------------------------------------------------------------------------------------------- due work
 
@@ -603,9 +612,19 @@ class Owner:
         if not (c.dir / "state.json").exists():
             return
         behind_status = False
+        import flowdone
         with c.lock:
             changed = False
+            over = flowdone.ended_ns(c.dir)
             for intent in flowintent.order(c.items):
+                if over and (intent.get("created_ns") or 0) < over and not str(intent["kind"]).startswith("done."):
+                    # Its card's work was ended since it was asked: taken back with the rest, as Stop takes it back.
+                    intent.update(state="cancelled", reason=flowreasons.public("failed.stopped"), waits=None)
+                    claim = c.waiting.pop(intent["id"], None)
+                    if claim is not None:
+                        claim.release()
+                    changed = True
+                    continue
                 if intent.get("due") and (c.status is None or c.status_read < c.moved_at):
                     # Started by the owner once due: never from before what runs last changed (a review that ended may
                     # have changed what is due). The status is built again, and its check starts or drops it.
@@ -1106,6 +1125,15 @@ class Owner:
         if not busy:
             return
         with c.lock:
+            if c.work and flowres.ending(c.dir):
+                # The card's work is being ended (Mark done, a merge, a delete): a command that has not reached the
+                # registry yet is stopped too. What the service itself posts to GitHub finishes.
+                there = {h.get("intent") for h in flowres.holders(c.dir) if not h.get("reserve")}
+                for w in list(c.work.values()):
+                    if not w.cancelled and w.intent["id"] not in there \
+                            and not str(w.intent["kind"]).startswith("done.") \
+                            and not (w.claim is not None and "post" in (w.claim.entry.get("holds") or {})):
+                        self._stop_intent(c, w.intent["id"])
             for w in list(c.work.values()):
                 if w.claim is not None and w.claim.entry.get("holds") and not w.claim._written():
                     # The command holds its resources itself now: the reservation goes.
