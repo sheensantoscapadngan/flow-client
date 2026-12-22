@@ -380,8 +380,8 @@ test('comments: edit a draft, then post each one by itself, at once', async () =
   await expect(drafts.first()).not.toContainText('BUG-1')
 
   // flow's status can lag a save by a few seconds (a slow `flow status` in flight, its cache): for 8 s after the save,
-  // the stand-in answers with the status from before it. The saved text stays on screen all the same, and the
-  // confirmation lists it.
+  // the stand-in answers with the status from before it, marked as being built again (`stale`), as Flow marks one
+  // (design.md "Never back in time"). The saved text stays on screen all the same, and the confirmation lists it.
   await app.evaluate(() => {
     type F = { task: (n: string) => Promise<unknown>; editDraft: (n: string, i: number, b: string) => Promise<unknown>; caughtUp?: () => void }
     const f = (globalThis as unknown as { __flowFixtures: F }).__flowFixtures
@@ -394,7 +394,7 @@ test('comments: edit a draft, then post each one by itself, at once', async () =
       until = Date.now() + 8000
       return edit(name, n, body)
     }
-    f.task = async (name) => (Date.now() < until && before?.name === name ? structuredClone(before.status) : task(name))
+    f.task = async (name) => (Date.now() < until && before?.name === name ? { ...(structuredClone(before.status) as object), stale: true } : task(name))
     f.caughtUp = () => {
       until = 0
     }
