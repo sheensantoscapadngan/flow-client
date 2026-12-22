@@ -6,14 +6,16 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { chatRepoRequest, MAX_CHAT_REPOS, repoChipLabel, repoLabel, type ChatBrief, type RepoChat } from '../../../shared/chats'
 import { couldnt } from '../../../shared/errors'
 import type { RepoEntry } from '../../../shared/multi'
-import type { Branches, Repo, RepoSearch } from '../../../shared/repos'
+import { firstRepo, reposOf } from '../../../shared/picks'
+import type { Repo } from '../../../shared/repos'
 import { flow } from '../api'
 import { Button } from '../ui/button'
 import { useEscape } from '../ui/escape'
 import { Shimmer } from '../ai-elements/shimmer'
-import { Picker, type PickerSection } from './Picker'
-import { RepoList, repoSections, RepoValue } from './RepoList'
-import { ChatBranchPicker, useChatBranches } from './ChatBranch'
+import { startingRepo, useBranches, useChatBranchList, useCurrent, useRepos } from '../picks'
+import { Picker } from './Picker'
+import { branchSections, RepoList, repoSections, RepoValue } from './RepoList'
+import { ChatBranchPicker } from './ChatBranch'
 import { mod } from '../os'
 
 /** ⌘↵ anywhere in a dialog runs its action. */
@@ -32,42 +34,22 @@ function useCmdEnter(run: () => void) {
 /** The repository search New change uses (the ones used recently first), and the one picked; `preselect` picks the
  * one used last at once. */
 function useRepoSearch(preselect: boolean) {
-  const [repo, setRepo] = useState<Repo | null>(null)
+  const [repo, setRepo] = useState<Repo | null>(() => (preselect ? startingRepo() : null))
   const [query, setQuery] = useState('')
-  const [search, setSearch] = useState<RepoSearch | null>(null)
-  const [home, setHome] = useState('')
-  const [searching, setSearching] = useState(true)
+  const { search, home, reading, last } = useRepos(query)
+  const first = useMemo(() => (preselect && !query ? firstRepo(search, last) : null), [preselect, query, search, last])
   useEffect(() => {
-    let live = true
-    setSearching(true)
-    const t = setTimeout(async () => {
-      const r = await flow().repos(query)
-      if (!live) return
-      setSearching(false)
-      if (!r.ok || !r.value) return
-      setHome(r.value.home)
-      setSearch(r.value)
-      if (!query && preselect) {
-        const s = await flow().settings().catch(() => ({} as { newCard?: { repo?: string }; repos?: string[] }))
-        const all = [...r.value.recent, ...r.value.local, ...r.value.remote]
-        const want = s.newCard?.repo ?? s.repos?.[0]
-        const hit = all.find((x) => x.key === want || x.path === want) ?? r.value.recent[0] ?? r.value.local[0] ?? null
-        if (live) setRepo((cur) => cur ?? hit)
-      }
-    }, query ? 200 : 0)
-    return () => {
-      live = false
-      clearTimeout(t)
-    }
-  }, [query, preselect])
-  const all = useMemo(() => (search ? [search.resolved, ...search.recent, ...search.local, ...search.remote].filter((r): r is Repo => Boolean(r)) : []), [search])
-  return { repo, setRepo, query, setQuery, search, home, searching, all }
+    if (first) setRepo((cur) => cur ?? first)
+  }, [first])
+  useCurrent(repo, search, setRepo)
+  const all = useMemo(() => reposOf(search), [search])
+  return { repo, setRepo, query, setQuery, search, home, searching: reading, all }
 }
 
 /** One repository picker over useRepoSearch, with a way to take the pick back when it is optional; `side` goes beside
  * it (a chat's branch picker). */
 function RepoField({ s, taken, testid, optional, side }: { s: ReturnType<typeof useRepoSearch>; taken: Set<string>; testid: string; optional?: boolean; side?: ReactNode }) {
-  const sections = useMemo(() => repoSections(s.search, s.query, s.home, taken), [s.search, s.query, s.home, taken])
+  const sections = useMemo(() => repoSections(s.search, s.query, s.home, { taken, reading: s.searching }), [s.search, s.query, s.home, s.searching, taken])
   return (
     <div className="flex min-w-0 items-center gap-1.5">
       <div className="min-w-0 flex-1">
@@ -91,9 +73,9 @@ function RepoField({ s, taken, testid, optional, side }: { s: ReturnType<typeof 
 /** The branch a chat reads of `repo`, beside it: nothing until a repository is picked, or where this Flow cannot read
  * a chosen branch. */
 function RepoBranch({ repo, value, onChange, testid, disabled }: { repo: Repo | null; value: string | null; onChange: (b: string | null) => void; testid: string; disabled?: boolean }) {
-  const list = useChatBranches(repo ? repo.path ?? repo.github : null)
+  const { list, reading } = useChatBranchList(repo ? repo.path ?? repo.github : null)
   if (!repo || list === null) return null
-  return <ChatBranchPicker list={list} value={value} onChange={onChange} testid={testid} disabled={disabled} className="w-[176px] flex-none" />
+  return <ChatBranchPicker list={list} reading={reading} value={value} onChange={onChange} testid={testid} disabled={disabled} className="w-[176px] flex-none" />
 }
 
 export function NewChat({ onClose, onStarted }: { onClose: () => void; onStarted: (chat: RepoChat) => void }) {
@@ -232,31 +214,17 @@ export function BuildSheet({ chat, brief, onClose, onStart }: {
   // The base branch of the first repository; the default unless picked.
   const first = chat.repos[0]
   const ref = first ? first.github ?? first.repo ?? '' : pick.repo ? pick.repo.github ?? pick.repo.path ?? '' : ''
-  const [branches, setBranches] = useState<Branches | null>(null)
+  const { list: branches, reading } = useBranches(ref)
   // A chat that read a branch of its first repository builds on it: that branch is the base, the default one pick away.
   const read = first?.branch ?? null
   const [base, setBase] = useState<string | null>(read)
   const [branchQuery, setBranchQuery] = useState('')
   const [adding, setAdding] = useState(false)
-  useEffect(() => {
-    setBranches(null)
-    setBase(read)
-    if (!ref) return
-    let live = true
-    void flow().branches(ref).then((r) => live && setBranches(r.ok && r.value ? r.value : { default: null, branches: [] }))
-    return () => {
-      live = false
-    }
-  }, [ref, read])
-  const baseName = base ?? branches?.default ?? null
-  const branchSections = useMemo<PickerSection[]>(() => {
-    const q = branchQuery.trim().toLowerCase()
-    // The branch the chat read is offered even when GitHub's list lacks it (a branch on this Mac only).
-    const all = read && branches && !branches.branches.includes(read) ? [read, ...branches.branches] : branches?.branches ?? []
-    const list = all.filter((b) => !q || b.toLowerCase().includes(q)).slice(0, 200)
-    return [{ title: 'Branches', items: list.map((b) => ({ key: b, icon: <GitBranch />, label: b,
-      trail: b === branches?.default ? 'default' : b === read ? 'this chat read it' : undefined })) }]
-  }, [branches, branchQuery, read])
+  useEffect(() => setBase(read), [ref, read])
+  const baseName = base ?? branches?.default ?? pick.repo?.defaultBranch ?? null
+  // The branch the chat read is offered even when GitHub's list lacks it (a branch on this Mac only).
+  const ofBase = useMemo(() => branchSections(branches, branchQuery, reading, read ? { name: read, tag: 'this chat read it' } : null),
+    [branches, branchQuery, reading, read])
   // The other repositories start from the branch the chat read of each, if any (the engine does it).
   const othersRead = chat.repos.slice(1).filter((r) => r.branch)
 
@@ -308,9 +276,9 @@ export function BuildSheet({ chat, brief, onClose, onStart }: {
         <div className="flex min-w-0 items-end gap-3">
           <div className="w-[200px] flex-none">
             <div className="mb-1.5 text-[12px] font-medium text-text">Base branch</div>
-            <Picker label="Base branch" testid="build-base" placeholder="Search branches" disabled={!branches}
+            <Picker label="Base branch" testid="build-base" placeholder="Search branches" disabled={!ref}
               value={baseName && <><GitBranch className="size-3.5 flex-none text-muted" /><span className="truncate" data-testid="build-base-value">{baseName}</span></>}
-              query={branchQuery} onQuery={setBranchQuery} sections={branchSections} onPick={setBase} loading={!branches} empty="No branches match" />
+              query={branchQuery} onQuery={setBranchQuery} sections={ofBase} onPick={setBase} loading={reading} empty="No branches match" />
           </div>
           <span className="flex-1" />
           <Button variant="ghost" onClick={onClose}>Cancel</Button>

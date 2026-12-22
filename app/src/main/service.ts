@@ -48,6 +48,10 @@ export interface Endpoint {
   version?: string
 }
 
+/** How a picker's list is asked for (lib/flowkept.py): what Flow knows now, or once it has something newer than `after`.
+ * An older engine reads neither and answers when GitHub has. */
+const asOf = (after?: number): Record<string, string> => (after === undefined ? { now: '1' } : { after: String(after) })
+
 /** A Flow older than push: GET /api/feed answered 404, so its views poll (feed.ts marks the machine `old`). */
 export class FeedMissing extends Error {}
 
@@ -392,8 +396,8 @@ export class ServiceSource implements DataSource {
     return c
   }
 
-  async repoChatBranches(repo: string): Promise<ChatBranches | null> {
-    const r = await this.request(`/api/chats/branches?repo=${encodeURIComponent(repo)}`)
+  async repoChatBranches(repo: string, after?: number): Promise<ChatBranches | null> {
+    const r = await this.request(`/api/chats/branches?${new URLSearchParams({ repo, ...asOf(after) })}`)
     if (r.ok) return toChatBranches(await r.json())
     const why = await r.text()
     // An engine from before chats read branches: "no such endpoint", or "no chat branches" from GET /api/chats/<id>.
@@ -1073,8 +1077,8 @@ export class ServiceSource implements DataSource {
     if (failed) throw new Error(failed)
   }
 
-  async repos(q: string, known: string[]): Promise<RepoSearch> {
-    const params = new URLSearchParams({ q })
+  async repos(q: string, known: string[], after?: number): Promise<RepoSearch> {
+    const params = new URLSearchParams({ q, ...asOf(after) })
     for (const k of known) params.append('repo', k)
     const r = await this.request(`/api/repos?${params}`)
     // An engine from before section 14: the checkouts the app knows, nothing from GitHub.
@@ -1086,8 +1090,8 @@ export class ServiceSource implements DataSource {
     return toRepoSearch(await r.json())
   }
 
-  async branches(repo: string): Promise<Branches> {
-    const r = await this.request(`/api/repos/branches?repo=${encodeURIComponent(repo)}`)
+  async branches(repo: string, after?: number): Promise<Branches> {
+    const r = await this.request(`/api/repos/branches?${new URLSearchParams({ repo, ...asOf(after) })}`)
     if (r.status === 404) {
       drop(r)
       return { default: null, branches: [] }

@@ -4,6 +4,7 @@ import type { TabId } from '../../shared/logic'
 import { withAsked } from '../../shared/stages'
 import { whatNeedsYou } from '../../shared/needsyou'
 import type { NoticePlace } from '../../shared/notice'
+import { prefetchPicks } from './picks'
 import { useAskedCards } from './intent'
 import { hasFolder } from '../../shared/done'
 import type { CardRequest, DoctorItem, MachineInfo, StreamLine, TaskSummary } from '../../shared/types'
@@ -84,6 +85,8 @@ export function App() {
   // Catching up after the Mac woke (main/catchup.ts): a quiet line in the sidebar while it does.
   const [catchingUp, setCatchingUp] = useState(false)
   useEffect(() => flow().onCatchingUp(setCatchingUp), [])
+  // New change opens with the repository used last and its base already there (picks.ts).
+  useEffect(() => void prefetchPicks(), [])
   const [creating, setCreating] = useState<BoardKind | 'chat' | null>(null)
   // What Start a new card does once the card New change starts exists (newcard-open.ts).
   const pendingMade = useMemo(() => new PendingMade(), [])

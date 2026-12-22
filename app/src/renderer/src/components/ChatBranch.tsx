@@ -7,31 +7,13 @@ import { GitBranch } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { branchChoices, chatBranchPick, repoLabel, unpickedBranch, type ChatBranches, type ChatRepo, type RepoChat } from '../../../shared/chats'
 import { couldnt } from '../../../shared/errors'
+import { listNote } from '../../../shared/picks'
 import { flow, timeAgo } from '../api'
+import { useChatBranchList } from '../picks'
 import { Button } from '../ui/button'
 import { useEscape } from '../ui/escape'
 import { mod } from '../os'
 import { Picker, type PickerItem, type PickerSection } from './Picker'
-
-/** The branches of `ref` (a GitHub owner/name or a checkout's path): undefined while loading, null where the engine
- * cannot read a chosen branch. A failed list is an empty one with its reason, so the person can still type a name. */
-export function useChatBranches(ref: string | null): ChatBranches | null | undefined {
-  const [list, setList] = useState<ChatBranches | null | undefined>(undefined)
-  useEffect(() => {
-    setList(undefined)
-    if (!ref) return
-    let live = true
-    void flow().repoChats.branches(ref).then((r) => {
-      if (!live) return
-      if (r.ok) setList(r.value ?? null)
-      else setList({ default: null, current: null, branches: [], error: r.error ?? "Flow couldn't list the branches" })
-    })
-    return () => {
-      live = false
-    }
-  }, [ref])
-  return list
-}
 
 /** Where a branch is and when it last changed, as its row's second line. */
 function whereWhen(b: { local: boolean; remote: boolean; at: string | null }): string {
@@ -44,8 +26,10 @@ function whereWhen(b: { local: boolean; remote: boolean; at: string | null }): s
  * The branch a chat reads of one repository. `value` null is its checkout as it is (on `current`, else the default
  * branch), shown by name with "checked out" or "default". Picking that branch is null again; any other is its name.
  */
-export function ChatBranchPicker({ list, value, onChange, testid, className, disabled }: {
+export function ChatBranchPicker({ list, reading, value, onChange, testid, className, disabled }: {
   list: ChatBranches | null | undefined
+  /** GitHub is still being asked (renderer/src/picks.ts useChatBranchList). */
+  reading: boolean
   value: string | null
   onChange: (branch: string | null) => void
   testid: string
@@ -58,16 +42,16 @@ export function ChatBranchPicker({ list, value, onChange, testid, className, dis
   const unpicked = unpickedBranch(loaded)
   const tag = (name: string) => (name === loaded?.default ? 'default' : name === loaded?.current ? 'checked out' : undefined)
   const sections = useMemo<PickerSection[]>(() => {
-    const { items, typed } = branchChoices(loaded, query)
+    const { items, typed } = branchChoices(loaded, query, Infinity)
     const rows: PickerItem[] = items.map((b) => ({ key: b.name, icon: <GitBranch />, label: b.name, detail: whereWhen(b), trail: tag(b.name) }))
-    const out: PickerSection[] = [{ title: 'Branches', items: rows, note: loaded?.error ? `The list may be old: ${loaded.error}` : undefined }]
+    const out: PickerSection[] = [{ title: 'Branches', items: rows, gone: 'Not there now', note: listNote(loaded, reading, 'the branches') }]
     if (typed) out.push({ title: 'Another branch', items: [{ key: typed, icon: <GitBranch />, label: `Read ${typed}`, detail: 'Flow checks it is on GitHub' }] })
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded, query])
+  }, [loaded, query, reading])
   return (
     <Picker label="Branch" testid={testid} placeholder="Search branches" className={className} listClassName="left-auto w-[320px] max-w-[calc(100vw-48px)]"
-      disabled={disabled || list === undefined}
+      disabled={disabled}
       value={shown && (
         <>
           <GitBranch className="size-3.5 flex-none text-muted" aria-hidden />
@@ -75,7 +59,7 @@ export function ChatBranchPicker({ list, value, onChange, testid, className, dis
           {!value && tag(shown) && <span className="flex-none text-[11px] text-muted" data-testid={`${testid}-tag`}>{tag(shown)}</span>}
         </>
       )}
-      query={query} onQuery={setQuery} sections={sections} loading={list === undefined} empty="No branches match"
+      query={query} onQuery={setQuery} sections={sections} loading={reading} empty="No branches match"
       onPick={(name) => onChange(name === unpicked ? null : chatBranchPick(loaded, name))} />
   )
 }
@@ -83,7 +67,7 @@ export function ChatBranchPicker({ list, value, onChange, testid, className, dis
 /** A header chip's dialog: which branch the chat reads of `repo` from its next answer on. */
 export function ChatBranchSheet({ chat, repo, onClose, onSaved }: { chat: RepoChat; repo: ChatRepo; onClose: () => void; onSaved: (chat: RepoChat) => void }) {
   const ref = repo.github ?? repo.repo
-  const list = useChatBranches(repo.repo ?? repo.github)
+  const { list, reading } = useChatBranchList(repo.repo ?? repo.github)
   const [branch, setBranch] = useState<string | null>(repo.branch)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -108,7 +92,7 @@ export function ChatBranchSheet({ chat, repo, onClose, onSaved }: { chat: RepoCh
   // The picker opens at once, ready to type in.
   const opened = useRef(false)
   useEffect(() => {
-    if (opened.current || list === undefined) return
+    if (opened.current || list === null) return
     opened.current = true
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-testid="chat-branch-pick-button"]')?.focus())
   }, [list])
@@ -125,12 +109,12 @@ export function ChatBranchSheet({ chat, repo, onClose, onSaved }: { chat: RepoCh
         {list === null ? (
           <p className="m-0 text-[12px] text-muted">This Flow can't read another branch yet. Update Flow.</p>
         ) : (
-          <ChatBranchPicker list={list} value={branch} onChange={setBranch} testid="chat-branch-pick" />
+          <ChatBranchPicker list={list} reading={reading} value={branch} onChange={setBranch} testid="chat-branch-pick" />
         )}
         {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button variant="default" disabled={busy || !list || !ref} loading={busy} onClick={() => void save()} kbd="⌘↵" data-testid="chat-branch-save">Read this branch</Button>
+          <Button variant="default" disabled={busy || list === null || !ref} loading={busy} onClick={() => void save()} kbd="⌘↵" data-testid="chat-branch-save">Read this branch</Button>
         </div>
       </div>
     </div>

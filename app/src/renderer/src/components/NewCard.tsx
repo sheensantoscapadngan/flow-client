@@ -2,10 +2,11 @@
 // cloned when the card starts), its base branch, a ticket from a connected tracker (optional; your open tickets are
 // listed), and a description in the chat composer (screenshots paste in). One line above Start says what will be
 // made. What was typed survives closing the dialog; Cancel throws it away.
-import { CloudDownload, FolderGit2, GitBranch, Pencil } from 'lucide-react'
+import { GitBranch, Pencil } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AttachedFile } from '../../../shared/attachments'
-import { branchFor, githubName, matches, okBranch, whereRepo, worktreeFor, type Branches, type MyTickets, type Repo, type RepoSearch } from '../../../shared/repos'
+import { firstRepo, refOf, reposOf } from '../../../shared/picks'
+import { branchFor, okBranch, worktreeFor, type MyTickets, type Repo } from '../../../shared/repos'
 import { maybeRef, type Connection, type Ticket, type TicketLookup } from '../../../shared/tickets'
 import type { CardRequest, StreamLine } from '../../../shared/types'
 import { flow } from '../api'
@@ -21,7 +22,8 @@ import { MediaViewer, type Zoomed } from './Media'
 import { Message, MessageContent } from '../ai-elements/message'
 import { ConnectKey } from './Connections'
 import { Picker, type PickerItem, type PickerSection } from './Picker'
-import { RepoList } from './RepoList'
+import { branchSections, RepoList, repoSections, RepoValue } from './RepoList'
+import { pickedNow, startingRepo, useBases, useBranches, useCurrent, useRepos } from '../picks'
 import { duplicateAt, multiSummary, repoFields, type RepoEntry } from '../../../shared/multi'
 import { TicketCard } from './TicketCard'
 import { SourceIcon } from './TicketChip'
@@ -32,7 +34,7 @@ import { followingLine, placementRepos, queuedLine } from '../../../shared/machi
 import { FromRecord } from './record/Earlier'
 import { useEscape } from '../ui/escape'
 import { cardTitle } from '../../../shared/display'
-import { mod, thisMachine } from '../os'
+import { mod } from '../os'
 
 type File_ = AttachedFile
 
@@ -49,6 +51,9 @@ interface Draft {
 
 // Kept while the app runs, so a stray Esc or click outside loses nothing; Cancel and Start clear it.
 let saved: Draft | null = null
+// What the last Start sent, put back when the change could not be made (a base that isn't there), so nothing is
+// written twice.
+let sent: Draft | null = null
 // No card yet: a file waits with flow for the card's first message.
 const uploadForNewCard: Upload = (file) => flow().upload('', file)
 
@@ -58,11 +63,10 @@ export function prefillNewCard(text: string) {
   saved = { repo: null, base: null, ticket: null, files: [], branch: null, others: [], ...saved, text }
 }
 
-const REPO_ROWS = 8
 const shortPath = (p: string, home: string) => (home && p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p)
 
 export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (req: CardRequest, title: string) => void }) {
-  const [repo, setRepo] = useState<Repo | null>(saved?.repo ?? null)
+  const [repo, setRepo] = useState<Repo | null>(() => saved?.repo ?? startingRepo())
   const [base, setBase] = useState<string | null>(saved?.base ?? null)
   const [ticket, setTicket] = useState<Ticket | null>(saved?.ticket ?? null)
   const [text, setText] = useState(saved?.text ?? '')
@@ -71,7 +75,6 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
   const [viewing, setViewing] = useState<Zoomed | null>(null)
   const [branch, setBranch] = useState<string | null>(saved?.branch ?? null)
   const [others, setOthers] = useState<RepoEntry[]>(saved?.others ?? [])
-  const [home, setHome] = useState('')
 
   useEffect(() => {
     saved = { repo, base, ticket, text, files, branch, others }
@@ -82,112 +85,32 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
     onClose()
   }
 
-  // ---- repositories
+  // ---- repositories and base branches: what Flow last knew at once, GitHub's answer behind (renderer/src/picks.ts)
   const [repoQuery, setRepoQuery] = useState('')
-  const [search, setSearch] = useState<RepoSearch | null>(null)
-  const [searching, setSearching] = useState(true)
-  const remembered = useRef<{ repo?: string; base?: string; repos?: string[] } | null>(null)
+  const { search, home, reading, last } = useRepos(repoQuery)
+  // Nothing was known as it opened (the first time ever): the repository used last, once there is a list.
+  const first = useMemo(() => firstRepo(repoQuery ? null : search, last), [repoQuery, search, last])
   useEffect(() => {
-    let live = true
-    setSearching(true)
-    const t = setTimeout(async () => {
-      const r = await flow().repos(repoQuery)
-      if (!live) return
-      setSearching(false)
-      if (!r.ok || !r.value) return setSearch((s) => s ?? null)
-      setHome(r.value.home)
-      setSearch(r.value)
-      // First open: the repository used last.
-      if (!repoQuery && !saved?.repo) {
-        const s: { repo?: string; base?: string; repos?: string[] } = remembered.current ?? (await flow().settings().then((x) => ({ ...x.newCard, repos: x.repos })))
-        remembered.current = s
-        const all = [...r.value.recent, ...r.value.local, ...r.value.remote]
-        const want = s.repo ?? s.repos?.[0]
-        const hit = all.find((x) => x.key === want || x.path === want) ?? r.value.recent[0] ?? r.value.local[0] ?? null
-        if (live) setRepo((cur) => cur ?? hit)
-      }
-    }, repoQuery ? 200 : 0)
-    return () => {
-      live = false
-      clearTimeout(t)
-    }
-  }, [repoQuery])
-
-  // Each list shows 8 until asked for all.
+    if (!repo && first) setRepo(first)
+  }, [repo, first])
+  useCurrent(repo, search, setRepo)
   const [allOf, setAllOf] = useState<Set<string>>(new Set())
-  const repoSections = useMemo<PickerSection[]>(() => {
-    if (!search) return []
-    const capped = (title: string, items: PickerItem[], note?: string): PickerSection => {
-      if (items.length <= REPO_ROWS || allOf.has(title)) return { title, items, note }
-      return {
-        title,
-        items: items.slice(0, REPO_ROWS),
-        note: (
-          <span className="flex flex-col gap-0.5">
-            {note}
-            <button type="button" className="cursor-pointer self-start text-[12px] text-muted hover:text-text" data-testid="repo-show-all"
-              onMouseDown={(e) => e.preventDefault()} onClick={() => setAllOf((s) => new Set([...s, title]))}>
-              Show all {items.length}
-            </button>
-          </span>
-        )
-      }
-    }
-    const row = (r: Repo): PickerItem => ({
-      key: r.key,
-      icon: r.path ? <FolderGit2 /> : <CloudDownload />,
-      label: r.name,
-      detail: whereRepo(r, home)
-    })
-    const q = repoQuery.trim()
-    const named = githubName(q)
-    const seen = new Set<string>()
-    const fresh = (list: Repo[]) => list.filter((r) => !seen.has(r.key) && (seen.add(r.key), true))
-    const sections: PickerSection[] = []
-    if (named && (search.resolved || search.resolveError)) {
-      sections.push({ title: 'From the link', items: search.resolved ? fresh([search.resolved]).map(row) : [], note: search.resolveError ?? undefined })
-    }
-    if (!q) sections.push(capped('Recent', fresh(search.recent).map(row)))
-    sections.push(capped(`On ${thisMachine}`, fresh(search.local.filter((r) => named || matches(r, q))).map(row)))
-    sections.push(capped('GitHub', fresh(search.remote).map(row), search.error ? `GitHub's list isn't available: ${search.error}` : undefined))
-    return sections
-  }, [search, repoQuery, home, allOf])
-
-  const allRepos = useMemo(() => (search ? [search.resolved, ...search.recent, ...search.local, ...search.remote].filter((r): r is Repo => Boolean(r)) : []), [search])
+  const ofRepos = useMemo(() => repoSections(search, repoQuery, home, { reading, few: { all: allOf, onAll: (t) => setAllOf((s) => new Set([...s, t])) } }),
+    [search, repoQuery, home, reading, allOf])
   const pickRepo = (key: string) => {
-    const r = allRepos.find((x) => x.key === key)
+    const r = reposOf(search).find((x) => x.key === key)
     if (r && r.key !== repo?.key) {
       setRepo(r)
       setBase(null)
     }
   }
-
-  // ---- base branch
-  const [branches, setBranches] = useState<Branches | null>(null)
   const [branchQuery, setBranchQuery] = useState('')
-  const repoRef = repo?.github ?? repo?.path ?? ''
-  useEffect(() => {
-    if (!repoRef) return
-    let live = true
-    setBranches(null)
-    flow().branches(repoRef).then((r) => {
-      if (!live) return
-      const b = r.ok && r.value ? r.value : { default: repo?.defaultBranch ?? null, branches: repo?.defaultBranch ? [repo.defaultBranch] : [] }
-      setBranches(b)
-      const keep = remembered.current?.repo === repo?.key ? remembered.current?.base : undefined
-      setBase((cur) => cur ?? (keep && b.branches.includes(keep) ? keep : b.default ?? repo?.defaultBranch ?? null))
-    })
-    return () => {
-      live = false
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repoRef])
-  const baseName = base ?? branches?.default ?? repo?.defaultBranch ?? null
-  const branchSections = useMemo<PickerSection[]>(() => {
-    const q = branchQuery.trim().toLowerCase()
-    const list = (branches?.branches ?? []).filter((b) => !q || b.toLowerCase().includes(q)).slice(0, 200)
-    return [{ title: 'Branches', items: list.map((b) => ({ key: b, icon: <GitBranch />, label: b, trail: b === branches?.default ? 'default' : undefined })) }]
-  }, [branches, branchQuery])
+  const branches = useBranches(refOf(repo))
+  const ofBase = useMemo(() => branchSections(branches.list, branchQuery, branches.reading), [branches.list, branchQuery, branches.reading])
+  // Each row's base as it shows: the one picked, else the one used last or the default, as far as they are known. One
+  // not known yet is left to Flow, which takes the repository's default branch.
+  const [own, ...theirs] = useBases([{ repo, base }, ...others])
+  const baseName = own.base
 
   // ---- tickets
   const [mine, setMine] = useState<MyTickets | null>(null)
@@ -259,8 +182,9 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
   const [editing, setEditing] = useState(false)
   // Three or more repositories: the summary folds to one line until asked.
   const [showRepos, setShowRepos] = useState(false)
-  const extra = others.filter((e) => e.repo)
-  const repoRows: RepoEntry[] = [{ repo, base: baseName }, ...others]
+  const based = others.map((e, i) => ({ ...e, base: theirs[i]?.base ?? null }))
+  const extra = based.filter((e) => e.repo)
+  const repoRows: RepoEntry[] = [{ repo, base: baseName }, ...based]
   const twice = duplicateAt(repoRows) >= 0
   // Where it runs (design.md section 13): Auto unless a machine is picked; only asked when there are others.
   const otherMachines = useHasOtherMachines()
@@ -279,7 +203,9 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
       ...(files.length ? { attachments: files.map((f) => f.id!).filter(Boolean) } : {}),
       ...(otherMachines ? { machine } : {})
     }
+    sent = { repo, base, ticket, text, files, branch, others }
     saved = null
+    pickedNow(repoRows)
     onStart(req, ticket?.title ?? ticket?.key ?? cardTitle(notes))
   }
 
@@ -309,14 +235,8 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
         <div className="flex min-w-0 gap-2">
           <Field label={others.length ? 'Repositories' : 'Repository'} className="min-w-0 flex-1">
             <Picker label="Repository" testid="repo" placeholder="Search repositories or paste a GitHub link"
-              value={repo && (
-                <>
-                  {repo.path ? <FolderGit2 className="size-3.5 flex-none text-muted" /> : <CloudDownload className="size-3.5 flex-none text-muted" />}
-                  <span className="truncate" data-testid="repo-value">{repo.name}</span>
-                  {!repo.path && <span className="flex-none text-[12px] text-muted">Clones when you start</span>}
-                </>
-              )}
-              query={repoQuery} onQuery={setRepoQuery} sections={repoSections} onPick={pickRepo} loading={searching}
+              value={repo && <RepoValue repo={repo} />}
+              query={repoQuery} onQuery={setRepoQuery} sections={ofRepos} onPick={pickRepo} loading={reading}
               empty="No repositories match"
               footer={search?.sso.length ? (
                 <div className="flex flex-col gap-0.5" data-testid="sso">
@@ -333,11 +253,12 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
           <Field label="Base branch" className="w-[180px] flex-none">
             <Picker label="Base branch" testid="base" placeholder="Search branches" disabled={!repo}
               value={baseName && <><GitBranch className="size-3.5 flex-none text-muted" /><span className="truncate" data-testid="base-value">{baseName}</span></>}
-              query={branchQuery} onQuery={setBranchQuery} sections={branchSections} onPick={setBase} loading={!branches && Boolean(repo)} empty="No branches match" />
+              query={branchQuery} onQuery={setBranchQuery} sections={ofBase} onPick={setBase} loading={branches.reading} empty="No branches match" />
           </Field>
           {/* With more rows under it, the first keeps their × slot empty so the pickers line up. */}
           {others.length > 0 && <span aria-hidden className="size-8 flex-none self-end" data-testid="remove-slot" />}
         </div>
+        {own.note && <p className="m-0 text-[12px] text-needs" data-testid="base-note">{own.note}</p>}
         <RepoList entries={others} onChange={setOthers} taken={repo ? [repo.key] : []} />
         </div>
 
@@ -487,9 +408,9 @@ function cloneState(lines: StreamLine[]): { repo: string; percent: number } | nu
  * machine's Flow update, with Cancel beside it; or why it wasn't made). Nothing is needed from the person until
  * Claude's first turn.
  */
-function pendingView(error: string | null, queued: Queued | undefined, says: string, cancelError: string | null): PendingView {
+function pendingView(error: string | null, queued: Queued | undefined, says: string, cancelError: string | null, back: boolean): PendingView {
   const none = { notes: [], primary: null, secondary: null, working: null }
-  if (error) return { ...none, state: 'stopped', says: couldnt('create the change', error) }
+  if (error) return { ...none, state: 'stopped', says: couldnt('create the change', error), notes: back ? [{ text: 'What you wrote is still in New change.' }] : [] }
   if (queued) return { ...none, state: 'running', says: queuedLine(queued.reason ?? null), notes: cancelError ? [{ text: cancelError, needs: true }] : [],
     primary: { kind: 'tab', label: 'Back to Build', tab: 'behaviour' }, secondary: { kind: 'cancel', label: 'Cancel' } }
   return { ...none, state: 'running', says }
@@ -547,7 +468,10 @@ export function NewCardProgress({ req, title, onReady, onBack, run, onMade }: {
         if (!here.current) return
         setLines(buf)
         if (r.ok && r.task) onReady(r.task)
-        else if (!(r.ok && buf.some((l) => l.type === 'flow' && l.event === 'queued'))) setError(r.error ?? 'Flow did not make it.')
+        else if (!(r.ok && buf.some((l) => l.type === 'flow' && l.event === 'queued'))) {
+          if (!run) saved ??= sent
+          setError(r.error ?? 'Flow did not make it.')
+        }
       })
   }, [req, onReady, run, onMade])
   const clone = cloneState(lines)
@@ -570,7 +494,7 @@ export function NewCardProgress({ req, title, onReady, onBack, run, onMade }: {
         <Stepper steps={steps(BUILD_STAGES, 'planning', false)} className="mt-1" />
       </header>
       <div data-testid={queued ? 'queued' : 'clone-progress'} data-done={!clone}>
-        <NextPanel view={pendingView(error, queued, detail, cancelError)} onAct={(a) => (a.kind === 'cancel' ? void cancel() : onBack())} onNote={() => {}}
+        <NextPanel view={pendingView(error, queued, detail, cancelError, !run)} onAct={(a) => (a.kind === 'cancel' ? void cancel() : onBack())} onNote={() => {}}
           busy={cancelling ? 'cancel' : null}
           extra={clone && !error ? <CloneBar percent={clone.percent} /> : null} />
       </div>
