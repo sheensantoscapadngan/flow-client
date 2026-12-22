@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { screenshot } from '../helpers/screenshot.mts'
+import { settle } from '../helpers/settle.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -58,7 +59,7 @@ async function openCard(board: 'build' | 'review', title: string) {
  * flight end: a row's chevron turning as it opens (rotate-90 over 150 ms) is a 12 px square whose box grows to 17 px
  * mid-turn, so a chevron flush with the view's edge pokes 2.5 px past it until it settles. */
 async function overflow(p: Page) {
-  await p.evaluate(() => Promise.all(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished.catch(() => null))))
+  await settle(p)
   return p.evaluate(() => {
     const bad: string[] = []
     const scrolls = (el: Element) => ['auto', 'scroll', 'hidden', 'clip'].includes(getComputedStyle(el).overflowX)

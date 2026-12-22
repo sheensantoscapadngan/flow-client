@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { screenshot } from '../helpers/screenshot.mts'
+import { settle } from '../helpers/settle.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -69,8 +70,8 @@ async function openPage() {
   await page.evaluate(() => document.querySelector('.content')?.scrollTo(0, 0))
 }
 
-/** Every picture in view loaded and every animation that ends ended, so a screenshot or a height is the settled one.
- * One that never ends (a running card's pulse in the sidebar) is left as it is. */
+/** Every picture in view loaded, and the page settled (helpers/settle.mts), so a screenshot or a height is the settled
+ * one. */
 async function settled() {
   await view().evaluate(async (el) => {
     for (const img of el.querySelectorAll('img')) {
@@ -78,13 +79,7 @@ async function settled() {
       if (!img.complete) await new Promise((r) => ((img.onload = r), (img.onerror = r)))
     }
   })
-  // Every frame in view has drawn: each mounts once it is near the part in view (ui/near.tsx).
-  await page.waitForFunction(() => [...document.querySelectorAll('[data-near="waiting"]')].every((el) => {
-    const r = el.getBoundingClientRect()
-    return r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth
-  }))
-  await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
-    .map((a) => a.finished.catch(() => null))))
+  await settle(page)
 }
 
 /** How tall the page is: the scrolling content's height, which a pane on the right must never change. */

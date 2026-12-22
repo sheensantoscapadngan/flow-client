@@ -153,6 +153,11 @@ Playwright's `.screenshot()` itself: the helper finishes every animation and tra
 it captures too, so no screenshot catches a control half faded in under the pointer. `tests/unit/screenshots.test.ts`
 fails on a spec that takes one itself.
 
+A spec that waits for the page to settle before it measures or looks (a height, an overflow, a screenshot of a
+loaded page) calls `settle(page)` from `tests/helpers/settle.mts`: every frame near the view drawn, every animation
+that ends ended, and one that never ends (a running card's pulse in the sidebar, a spinner) left alone, since waiting
+on it never returns. `tests/unit/settle.test.ts` fails on a spec that waits on `getAnimations()` itself.
+
 `packaged.spec.mts` opens the package in `release/` and never rebuilds it (it is often the copy someone is running).
 Its version check skips when the package was built before the app's latest committed changes; `npm run package`
 brings it up to date.

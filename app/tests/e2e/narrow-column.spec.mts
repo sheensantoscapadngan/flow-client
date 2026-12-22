@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { settle } from '../helpers/settle.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = process.env.FLOW_NARROW_SHOTS || join(root, 'test-results', 'shots', 'narrow-column')
@@ -79,7 +80,7 @@ const column = () => page.locator('.content .browser-left').or(page.locator('.co
 /** Elements that stick out of the card's column on the right, and the column scrolling sideways. Waits for transitions
  * in flight (a chevron turning) first. */
 async function overflow(): Promise<string[]> {
-  await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished.catch(() => null))))
+  await settle(page)
   return column().evaluate((col) => {
     const bad: string[] = []
     const r = col.getBoundingClientRect()
