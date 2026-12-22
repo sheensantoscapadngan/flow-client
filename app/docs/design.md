@@ -2858,7 +2858,7 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   Activity tab since 2026-12-18; section 19). Engine: `flow test --add "words" [--check-of T2] [--correct H1]`,
   `--keep`, `--remove`; `POST /api/tasks/<id>/scenarios/draft`, `…/<id>/keep|remove` (API level 6); status
   `test.scenarios[]` carries steps, checks, mocks, proves, decisions, `added_by` and `ran_at`, with `test.added` and
-  `test.running` (shapes in app/src/shared/tests.ts). Views: docs/ux/tests-*.png.
+  `test.running` (shapes in app/src/shared/tests.ts).
 - **Your step.** Do the step always shows something. A test the pass could not finish
   without the person (`needs-you`, the `test_needs_you` stop) is inside the Behaviour row it proves, opened (since
   2026-12-18; it was a panel at the top of Evidence), or in Not tied to a behaviour when its test proves no row
@@ -2945,7 +2945,7 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   login, it has the same Give Flow a … button as any step (the engine's unblock takes it too). The Behaviour row's proof reads "Needs you to try it: <why>", All N tests "Needs you to try it:
   <why>" instead of "Couldn't be tested", the Next panel "Flow needs you to try a test yourself." when the stop lists
   only such tests, and otherwise a short note "1 behaviour needs you to try it" that opens Behaviour at that row. Demo:
-  `FLOW_APP_DEMO_TRIED` (":older" leaves it out of the stop). Views: docs/ux/tried-step-{note,row,step}-*.png
+  `FLOW_APP_DEMO_TRIED` (":older" leaves it out of the stop). Views: docs/ux/tried-step-{note,step}-*.png
   (tried-step.spec.mts).
 - **Let Flow set it up** (2026-12-16, after a person whose test waited on infrastructure the stack doesn't run, a
   worker process or a Kubernetes cluster, could only give Flow exactly what it asked for or say it can't be proven).
@@ -3365,8 +3365,6 @@ The person can always ask for evidence that a behaviour works.
     in the app does."
   - Engine: flowrecord gives each behaviour `code` (up to five `path:line` refs from the walkthrough's `ref`/`refs`)
     and `screen` (a screen row's own id, else the item's `on`); walkthrough-doc now writes `ref` and `on` on copy rows.
-  - Views: docs/ux/evidence-code-row-*.png (the words marked), docs/ux/evidence-code-screen-*.png (with the screen's
-    screenshot).
 - **Shown working only when the person asks** (2026-12-19). Show it working on a row, or Gather evidence for all of
   them, runs `flow test --show <ids>`; Flow never starts it by itself (section 18: it used to, after the settle window,
   and a review and its follow-up card each started the same 36-row run nobody asked for). A card with no stack has
@@ -3438,8 +3436,6 @@ The person can always ask for evidence that a behaviour works.
   - A scenario that fits none goes under a quiet "Also tested".
   - What a test saw shows in plain words (its checks: "Didn't hold: … Held: …"). Raw URLs, markup and codes go
     behind Details.
-- Views: docs/ux/show-it-{evidence,testing,queued,gather}-*.png (the demo review "Search your notes",
-  FLOW_APP_DEMO_SEARCH=1), docs/ux/evidence-code-{row,screen}-*.png, docs/ux/evidence-{capturing,auto-captured}-*.png.
 
 ### Also shown by, and a failing test in plain words
 
@@ -3478,7 +3474,6 @@ as cryptic.
     marks), and a second copy beside them would be said twice.
 - **A state is named by where it is and what it shows.** "Results page: Heading, search box, empty list, Back link",
   never "Results page: the empty state" or "the other state" (record.ts `behaviourTitle`, on Behaviour too).
-- Views: docs/ux/evidence-also-shown-by-*.png, docs/ux/evidence-failed-row-*.png.
 
 ### A screen's words, states and waits are parts of its row (2026-12-15)
 
@@ -3555,8 +3550,7 @@ reruns any test whenever they like, on the code as it is, and is never told to w
 - Demo: `FLOW_APP_DEMO_RETEST=<card>` makes one test fail and the last full test old (main/fixtures-retest.ts);
   `FLOW_APP_DEMO_OWES=<card>[:<why>]` makes a card owe only its pass (main/fixtures-owes.ts, tests/e2e/run-tests.spec.mts).
 - Views: docs/ux/retest-next-*.png, docs/ux/retest-failed-*.png, docs/ux/retest-retesting-*.png,
-  docs/ux/retest-queued-*.png, docs/ux/retest-running-*.png, docs/ux/run-tests-row-*.png (Run the tests, the pass
-  owed).
+  docs/ux/retest-running-*.png, docs/ux/run-tests-row-*.png (Run the tests, the pass owed).
 
 ### The story of the change
 
