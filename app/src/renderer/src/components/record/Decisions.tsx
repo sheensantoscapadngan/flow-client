@@ -61,7 +61,7 @@ import { peekFocus, takeFocus, usePublished, watchFocus } from './store'
 import { useToDecide, type ToDecide } from '../behaviour/ToDecide'
 import { CodeSheet, CommentSheet } from '../behaviour/Side'
 import { useCodePlaces, type CodePlace } from '../CodePlaces'
-import { useReadMarks } from './ReadMark'
+import { openReadAround, useReadMarks } from './ReadMark'
 import { useCardEngine } from '../Machines'
 import type { TaskStatus } from '../../../../shared/types'
 
@@ -113,9 +113,10 @@ function WithChange(props: DecisionsProps & { change: NonNullable<DecisionsProps
 }
 
 /**
- * Scrolls to the entity the view was opened at, or is sent to while open, and marks it for a moment. What loads above
- * it a moment later (the walkthrough's choices on Decisions) would push it away, so it is kept in view while the view
- * settles, until the person moves.
+ * Scrolls to the entity the view was opened at, or is sent to while open, and marks it for a moment; a row folded as
+ * read that it is, or sits in, opens, still read (openReadAround). What loads above it a moment later (the
+ * walkthrough's choices on Decisions) would push it away, so it is kept in view while the view settles, until the
+ * person moves.
  */
 export function useFocus(task: string) {
   const root = useRef<HTMLDivElement>(null)
@@ -135,6 +136,7 @@ export function useFocus(task: string) {
       if (!el || !root.current) return
       takeFocus(task)
       release()
+      openReadAround(task, el)
       el.scrollIntoView({ block: 'center' })
       el.dataset.focused = 'true'
       setTimeout(() => delete el.dataset.focused, 1600)

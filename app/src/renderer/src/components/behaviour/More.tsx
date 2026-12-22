@@ -6,7 +6,7 @@ import { cn } from '../../ui/cn'
 
 /** One row standing for something long, "An export, from the click to the file · Show diagram"; it opens in place
  * and mounts its content only then (so a diagram draws when asked for). */
-export function ShowRow({ label, detail, verb = 'Show', right, below, children, testid, attrs, className, startOpen = false, fold, onToggle }: {
+export function ShowRow({ label, detail, verb = 'Show', right, below, children, testid, attrs, className, startOpen = false, fold, unfold, onToggle }: {
   label: ReactNode
   detail?: ReactNode
   /** What the row's end says it shows ("Show diagram"); null for a row whose chevron is enough (a test). */
@@ -23,12 +23,17 @@ export function ShowRow({ label, detail, verb = 'Show', right, below, children, 
   startOpen?: boolean
   /** Closes the row when it turns true (marked read: it folds to its line). */
   fold?: boolean
+  /** Opens the row when it turns true (read, and opened again: a click on it, a link or a search landing on it). */
+  unfold?: boolean
   onToggle?: (open: boolean) => void
 }) {
-  const [open, setOpen] = useState(startOpen)
+  const [open, setOpen] = useState(startOpen || Boolean(unfold))
   useEffect(() => {
     if (fold) setOpen(false)
   }, [fold])
+  useEffect(() => {
+    if (unfold) setOpen(true)
+  }, [unfold])
   const toggle = () => {
     setOpen(!open)
     onToggle?.(!open)

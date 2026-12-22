@@ -13,9 +13,9 @@ import {
   type Underneath,
   type UnderneathArea
 } from '../../../../shared/behaviour'
-import { alsoKey, DB_KEY, routeKey, UNDERNEATH_KEY } from '../../../../shared/builtread'
+import { alsoKey, DB_KEY, NO_ALSO, NO_ALSO_KEY, NO_ROUTES, NO_ROUTES_KEY, routeKey, UNDERNEATH_KEY } from '../../../../shared/builtread'
 import type { ReadRow } from '../record/ReadMark'
-import { builtRowAttrs, useBuiltRow } from './BuiltRead'
+import { builtRowAttrs, showRowRead, useBuiltRow } from './BuiltRead'
 import { Badge } from '../../ui/badge'
 import { Askable, rowAttrs } from './context'
 import { ShowRow, ShowRows } from './More'
@@ -155,8 +155,20 @@ function Database({ u, files }: { u: Underneath; files: string[] }) {
   )
 }
 
+/** An area with rows of its own (API routes, Also underneath): each row is read on its own; with none, the area's one
+ * line saying so is read as one, its mark beside the area's label, as the database's is. */
+function AreaPart({ label, testid, none, children }: { label: string; testid: string; none: typeof NO_ROUTES_KEY | typeof NO_ALSO_KEY; children: ReactNode }) {
+  const r = useBuiltRow(none)
+  return (
+    <Part label={label} testid={testid} right={r.mark} attrs={builtRowAttrs(r, 'part')}>
+      {r.changes}
+      {children}
+    </Part>
+  )
+}
+
 function Routes({ u, files }: { u: Underneath; files: string[] }) {
-  if (!u.routes.length) return <None testid="underneath-none-routes" files={files}>No API route changed</None>
+  if (!u.routes.length) return <None testid="underneath-none-routes" files={files}>{NO_ROUTES}</None>
   return (
     <ShowRows testid="underneath-routes">
       {u.routes.map((r, i) => <Route key={r.id ?? i} r={r} />)}
@@ -179,8 +191,7 @@ function Route({ r }: { r: RouteChange }) {
   return (
     <ShowRow label={label} detail={detail || undefined} verb={r.contract ? 'Show request and response' : 'Show'}
       right={<><Trailing b={b} />{read.mark}</>} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
-      fold={read.collapsed} onToggle={(open) => (open ? read.collapsed && read.expand() : read.state === 'read' && read.fold())}
-      attrs={{ 'data-testid': 'underneath-route', ...rowAttrs(b), ...(r.contract ? { 'data-entity': `touch:${r.contract.id ?? r.contract.title}` } : {}), ...builtRowAttrs(read, 'show') }}>
+      {...showRowRead(read, { 'data-testid': 'underneath-route', ...rowAttrs(b), ...(r.contract ? { 'data-entity': `touch:${r.contract.id ?? r.contract.title}` } : {}) })}>
       {r.contract ? <ContractView c={r.contract} /> : (
         <Askable about={b} quote={() => ({ text: `${title}: ${r.what}`, where: 'API routes' })} className="pr-[var(--ask-gutter,5rem)] text-[13px]">
           <Inline text={r.what} />
@@ -192,7 +203,7 @@ function Route({ r }: { r: RouteChange }) {
 }
 
 function Also({ u }: { u: Underneath }) {
-  if (!u.also.length) return <None testid="underneath-none-also">No config, permission, job, outside service or dependency change</None>
+  if (!u.also.length) return <None testid="underneath-none-also">{NO_ALSO}</None>
   return (
     <Rows testid="underneath-also">
       {u.also.map((x, i) => <AlsoRow key={x.id ?? i} x={x} />)}
@@ -238,8 +249,8 @@ export function UnderneathView({ u, files }: { u: Underneath | null; files: stri
   return (
     <div data-testid="underneath">
       <DatabasePart u={u} files={hint.database} />
-      <Part label="API routes" testid="underneath-api"><Routes u={u} files={hint.routes} /></Part>
-      <Part label="Also underneath" testid="underneath-also-part"><Also u={u} /></Part>
+      <AreaPart label="API routes" testid="underneath-api" none={NO_ROUTES_KEY}><Routes u={u} files={hint.routes} /></AreaPart>
+      <AreaPart label="Also underneath" testid="underneath-also-part" none={NO_ALSO_KEY}><Also u={u} /></AreaPart>
     </div>
   )
 }

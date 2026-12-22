@@ -336,14 +336,9 @@ input[type='email'], input[type='password'] { border: 1px solid var(--border-str
 [data-code-row]:is(:hover, :focus-visible, :has(:focus-visible)) .code-places-toggle, .code-places-toggle:focus-visible { opacity: 1; }
 [data-read-collapsed] .code-places-toggle { display: none; }
 
-/* A decision marked read (record/ReadMark.tsx, design.md section 28): its question and answer in one dimmed line, its
-   status and its mark still in view; a click opens it again. Behaviour rows fold themselves (behaviour/Layers.tsx). */
-[data-testid='decision'][data-read-collapsed] { cursor: pointer; padding-block: 8px; }
-[data-testid='decision'][data-read-collapsed] > :not(:first-child) { display: none; }
-[data-testid='decision'][data-read-collapsed] > :first-child > :first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
-[data-testid='decision'][data-read-collapsed] [data-testid='decision-chosen'] { display: inline; margin-left: 0.4em; color: var(--muted); }
 /* How it's built's rows marked read (behaviour/BuiltRead.tsx): each folds to its line, dimmed, its chips and its mark still
-   in view; a click opens it again. A part keeps its label, a row its first line, a choice what was chosen. */
+   in view; a click opens it again. A part keeps its label, a row its first line, a line (a choice, a change from the
+   plan, a place the repositories meet) what it says first: what was chosen, what the build did, what was compared. */
 [data-built-read][data-read-collapsed] { cursor: pointer; }
 [data-built-read='part'][data-read-collapsed] > :not(:first-child) { display: none; }
 [data-built-read='part'][data-read-collapsed] > :first-child { margin-bottom: 0; }
@@ -351,9 +346,9 @@ input[type='email'], input[type='password'] { border: 1px solid var(--border-str
 [data-built-read='row'][data-read-collapsed] > .basis-full { display: none; }
 [data-built-read='show'][data-read-collapsed] > :first-child [data-testid='show-row'],
 [data-built-read='show'][data-read-collapsed] > :first-child [data-testid='show-row'] .font-mono { color: var(--muted); }
-[data-built-read='choice'][data-read-collapsed] { padding-block: 8px; }
-[data-built-read='choice'][data-read-collapsed] > :not(:first-child) { display: none; }
-[data-built-read='choice'][data-read-collapsed] [data-testid='choice-made'] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 400; color: var(--muted); }
+[data-built-read='line'][data-read-collapsed] { padding-block: 8px; }
+[data-built-read='line'][data-read-collapsed] > :not(:first-child) { display: none; }
+[data-built-read='line'][data-read-collapsed] :is([data-testid='choice-made'], [data-testid='deviation-summary'], [data-testid='seam-what']) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 400; color: var(--muted); }
 /* Next unread's row, for a moment. */
 [data-read-key][data-focused='true'] { background: var(--hover); }
 
