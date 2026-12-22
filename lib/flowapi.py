@@ -2888,10 +2888,14 @@ class Api:
 
     def background(self, work, cleanup=()):
         """Runs work(put) in a thread and yields each line it puts, so the work goes on if the app goes away. An
-        exception ends the stream with an `exit` line the app can show; `cleanup` files are removed at the end."""
+        exception ends the stream with an `exit` line the app can show; `cleanup` files are removed at the end. The
+        commands it starts carry out the intent this was called for (intent_env, which is the calling thread's): without
+        it they would wait behind that intent's own reservation, for ever."""
         out = queue.Queue()
+        intent = getattr(self._local, "intent", None)
 
         def run():
+            self._local.intent = intent
             try:
                 work(out.put)
             except Exception as e:
