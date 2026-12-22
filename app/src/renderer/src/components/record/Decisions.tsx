@@ -109,7 +109,7 @@ function WithChange(props: DecisionsProps & { change: NonNullable<DecisionsProps
   const all = useToDecide({ task: props.task, kind, s, session: props.session === 'plan' ? 'plan' : 'discuss', record: props.record, onRecorded: props.onRecorded })
   // On a review the walkthrough's risks and points are Findings rows (record/Findings.tsx), under the finding each
   // restates: not choices here as well.
-  const extra = kind === 'review' ? { ...all, choices: null, count: 0 } : all
+  const extra = kind === 'review' ? { ...all, choices: null, count: 0, inPlace: [] } : all
   return <DecisionsView {...props} extra={extra} />
 }
 
@@ -163,17 +163,16 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   const faults = useMemo(() => faultsOf(s, kind), [s, kind])
   const answered = useMemo(() => faultsAnswered(s, kind), [s, kind])
   // The decisions made after the build, each with its one status (shared/change.ts): in sight, under their own label,
-  // never folded into the record's one line, until the card is done with. A fault's answer is its folded row's, so
-  // it is not in the record's line too: each shows once.
+  // never folded into the record's one line, until the card is done with. Every decision a row shows in place (these,
+  // a fault's answer, a choice answered on the page) is that row's alone: the record's line leaves it out.
+  const inPlace = extra?.inPlace
   const { v, changes } = useMemo(() => {
     const mine = kind === 'build' ? all.rest.filter((e) => changeStatus(e.d, s)) : []
-    const ids = new Set(mine.map((e) => e.d.id))
-    const faulted = new Set(answered.map((f) => f.key))
-    return { v: recordApart(all, record, (d) => ids.has(d.id) || (d.subject != null && faulted.has(d.subject))), changes: mine }
-  }, [all, s, kind, answered, record])
+    return { v: recordApart(all, record, { changes: mine.map((e) => e.d.id), faults: answered.map((f) => f.answer), choices: inPlace ?? [] }), changes: mine }
+  }, [all, s, kind, answered, record, inPlace])
   const root = useFocus(task)
   const faultFold = useDecideFold(task, [...faults.map((f) => ({ key: f.key, decided: null })), ...answered.map((f) => ({ key: f.key, decided: f.chosen }))], { root })
-  const faultOf = new Map<string, FaultItem & { chosen?: string }>([...faults, ...answered].map((f) => [f.key, f]))
+  const faultOf = new Map<string, FaultItem & { chosen?: string; answer?: string }>([...faults, ...answered].map((f) => [f.key, f]))
   // Ask about this on any decision: its own thread, from a click or `a` on the row in focus.
   const asking = useAskThread(task, session === 'plan' ? 'plan' : 'discuss', record)
   useRowKeys(root, (id, row) => {
@@ -222,7 +221,8 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   }
   const choices = extra?.count ?? 0
   // The walkthrough's choices on the page: those left, and those answered here, which stay in place saying what was
-  // recorded and what follows, also once none is left (the answer itself is on the record).
+  // recorded and what follows, also once none is left (the answer is on the record, whose line leaves it out while it
+  // shows here: extra.inPlace).
   const choosing = Boolean(extra?.choices)
   const line = recordLine(v)
   const sheets = (
@@ -238,7 +238,7 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   const needs = open.length + choices + v.conflicts.length + faults.length
   const faultRows = faultFold.order.map((k) => faultOf.get(k)).filter((f) => f !== undefined).map((f) => {
     const chosen = f.chosen ?? null
-    return <FaultRow key={f.key} task={task} f={f} chosen={chosen} open={!chosen || faultFold.isOpen(f.key)}
+    return <FaultRow key={f.key} task={task} f={f} chosen={chosen} answer={f.answer ?? null} open={!chosen || faultFold.isOpen(f.key)}
       onToggle={(to) => faultFold.toggle(f.key, to)} onCode={setCode} />
   })
   if (!needs && !answered.length && !v.look.length && !line && !deciding && !choosing && !changes.length)

@@ -2262,8 +2262,7 @@ screen. Where it conflicts with an earlier section, it wins.
          decideFold.ts), and the tab's count drops in the same frame; answered again, the newest answer counts. A
          failed save opens the row again with Try again. An answered fault is the engine's off-page fault with a
          current answer under its key (`record.attention.off_page`, shared/attention.ts `faultsAnswered`). Each fact
-         shows once: the answer is the folded row's, so the record's one line leaves it out (`recordApart`, as it
-         leaves out the changes since the build). While anything else needs an answer, an answered fault stays folded
+         shows once: the answer is the folded row's, so the record's one line leaves it out (item 3 below). While anything else needs an answer, an answered fault stays folded
          among those rows, as a decided finding stays under its list's count; once nothing does, the answered faults
          are under **Answered**, first as they were, and no heading says anything needs an answer.
        The tab's amber count is the open list's, and it equals the rows shown: a conflict counts once however many
@@ -2289,9 +2288,15 @@ screen. Where it conflicts with an earlier section, it wins.
        - A row keeps "Changed since you looked" (`d:<id>`, as page rows keep `p:<key>`): looking is opening its
          thread, its comment or where it applies; there is no Mark read and no counter.
     3. **One line for the rest**: "9 choices on record · 4 not seen running yet", so a choice nothing has shown never
-       counts as fine. A choice a Doesn't work row goes against is on that row only, never in this line. It opens in place to the record: a search box (every word, in what was asked, chosen, why, who
-       chose it, and what was folded into it; searchRecord's matching) and filters **All**, **Flow's**, **Yours**,
-       **Not seen yet**, **Notes**; compact rows, newest first, each with who chose it and its status.
+       counts as fine. A choice a Doesn't work row goes against is on that row only, never in this line. Nor is a
+       decision a row shows where it is, while it shows it: a change since the build (under its own label), a fault's
+       folded answer, a walkthrough choice answered on the page and kept in place until the tab is shown afresh. One
+       list names every such kind of row (shared/attention.ts `IN_PLACE`, through `recordApart`); a new kind is added
+       there, its type asks the view for its decisions, and the guard test covers each kind (tests/unit/attention.test.ts,
+       and tests/helpers/shown-once.mts in the specs that answer in place). It opens in place to the record: a search
+       box (every word, in what was asked, chosen, why, who chose it, and what was folded into it; searchRecord's
+       matching) and filters **All**, **Flow's**, **Yours**, **Not seen yet**, **Notes**; compact rows, newest first,
+       each with who chose it and its status.
     - **Not here at all**: a finding's own call (triage, the fix rounds, a follow-up, the plan's review: it is on its
       finding's row), a fault phrased as a choice (it is its finding or broken row), a decision the running app breaks
       (its Doesn't work row says "Goes against: …", W1's one place), and notes (about the work, or about Flow itself:

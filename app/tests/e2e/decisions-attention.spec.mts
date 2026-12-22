@@ -14,6 +14,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { expectShownOnce } from '../helpers/shown-once.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -321,6 +322,9 @@ test('a fault’s answer folds it at the click to what was answered, with its co
     .toEqual(['Raise it', 'Drop it', 'Raise it'])
   await expect(tabCount('decisions')).toHaveText('5')
   await expect(tabCount('decisions')).toHaveText(String(await needRows().count()))
+  // Its answer is the folded row's, never the record's line's as well.
+  await expect(fault('fault:R6')).toHaveAttribute('data-decision', /.+/)
+  await expectShownOnce(page)
 })
 
 test('the record line opens in place, with search and filters', async () => {
@@ -372,6 +376,7 @@ test('on a review, a fault is commented on or dropped, and a comment drafted on 
   await expect(answeredFaults().getByRole('heading')).toHaveText('Answered')
   await expect(answeredFaults().locator('[data-testid=fault-row][data-entity="fault:DC2"]')).toHaveCount(1)
   await expect(view().getByRole('heading', { name: 'Needs your answer', exact: true })).toHaveCount(0)
+  await expectShownOnce(page)
   await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __recorded: Record<string, unknown>[] }).__recorded.map((d) => d.subject)))
     .toContain('fault:DC2')
   await page.getByTestId('tab-read').click()

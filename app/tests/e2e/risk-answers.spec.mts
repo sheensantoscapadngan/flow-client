@@ -11,6 +11,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { expectShownOnce } from '../helpers/shown-once.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -183,5 +184,9 @@ test('a later pass keeps the answers that still mean the same, asks again what c
   await expect(point.getByTestId('choice-made')).toContainText('Recorded: Raise it')
   await expect(point.getByTestId('choice-changed')).toHaveText('This changes your earlier answer, Drop it.')
   await page.keyboard.press('Escape')
+  // Both answers stay on their cards while the list is up, and so are not in the record's line as well.
+  await expect(changed).toHaveAttribute('data-decision', /.+/)
+  await expect(point).toHaveAttribute('data-decision', /.+/)
+  await expectShownOnce(page)
   await expect(choices.filter({ has: page.getByTestId('choice-new') })).toHaveCount(1)
 })

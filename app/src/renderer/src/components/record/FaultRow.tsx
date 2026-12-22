@@ -22,11 +22,14 @@ const HINT: Record<string, string> = {
 }
 const dropHint = (ask: FaultItem['ask']) => (ask === 'finding' ? 'Records that you leave it out of your review.' : "Records that it isn't worth raising. Nothing changes.")
 
-export function FaultRow({ task, f, chosen = null, open = true, onToggle, onCode }: {
+export function FaultRow({ task, f, chosen = null, answer: decision = null, open = true, onToggle, onCode }: {
   task: string
   f: FaultItem
   /** Its answer, once it has one: the row folds to it. */
   chosen?: string | null
+  /** The record's decision that answer is: the row shows it, so the record's line does not (shared/attention.ts
+   * recordApart). */
+  answer?: string | null
   /** Open: what goes wrong, with the answers. An answered row is folded until Change opens it. */
   open?: boolean
   onToggle?: (to: boolean) => void
@@ -49,7 +52,7 @@ export function FaultRow({ task, f, chosen = null, open = true, onToggle, onCode
   const [act, drop] = FAULT_ANSWERS[f.ask]
   if (chosen && !open) return (
     <div className="flex min-w-0 items-center gap-2.5 rounded-[10px] border border-border bg-surface px-4 py-2.5 outline-none" data-testid="fault-row"
-      data-entity={f.key} data-answered={chosen} data-intent-region="">
+      data-entity={f.key} data-answered={chosen} data-decision={decision ?? undefined} data-intent-region="">
       <div className="min-w-0 flex-1 truncate text-[13px] text-muted" data-testid="fault-title">{displayText(f.title)}</div>
       <Badge tone="neutral" className="flex-none" data-testid="fault-answered">{FAULT_ANSWERED[chosen] ?? chosen}</Badge>
       <Button variant="ghost" size="sm" className="flex-none text-muted" onClick={() => onToggle?.(true)}
@@ -58,7 +61,7 @@ export function FaultRow({ task, f, chosen = null, open = true, onToggle, onCode
   )
   return (
     <div className="flex flex-col gap-1.5 rounded-[10px] border border-border bg-surface p-4 outline-none" data-testid="fault-row" data-entity={f.key}
-      data-answered={chosen ?? undefined} data-intent-region="" {...places.row}>
+      data-answered={chosen ?? undefined} data-decision={decision ?? undefined} data-intent-region="" {...places.row}>
       <div className="flex items-start gap-2.5">
         <span className="mt-[7px] size-1.5 flex-none rounded-full bg-needs" aria-hidden />
         <div className="min-w-0 flex-1 text-[13px]">

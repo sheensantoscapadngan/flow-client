@@ -261,10 +261,20 @@ export function recordLine(v: Pick<AttentionView, 'rest' | 'notes' | 'unseen'>):
   return v.unseen ? `${lead} · ${v.unseen} not seen running yet` : lead
 }
 
-/** The record's line without the decisions a row of their own shows (a decision made after the build, under its own
- * label; a fault's answer, on its folded row): each shows once, so none is in the line as well. */
-export function recordApart(v: AttentionView, record: Pick<CardRecord, 'evidence'>, apart: (d: RecDecision) => boolean): AttentionView {
-  const rest = v.rest.filter((e) => !apart(e.d))
+/** Every kind of row on Decisions that shows a decision where it is, apart from the record's one line: the decisions
+ * made after the build (under their own label), a fault's answer (its folded row, FaultRow.tsx) and the walkthrough's
+ * choices answered on the page (kept where they were while the list is up, behaviour/ToDecide.tsx). A new kind of row
+ * that shows an answer in place is added here, and the view must then say which decisions it shows: the type asks for
+ * every kind, and the guard test covers each (tests/unit/attention.test.ts). */
+export const IN_PLACE = ['changes', 'faults', 'choices'] as const
+/** The ids of the decisions each kind of row shows in place. */
+export type InPlace = Record<(typeof IN_PLACE)[number], readonly string[]>
+
+/** The record's line without the decisions shown in place (IN_PLACE): each shows once, so none is in the line as well
+ * while its row shows it. */
+export function recordApart(v: AttentionView, record: Pick<CardRecord, 'evidence'>, shown: InPlace): AttentionView {
+  const ids = new Set(IN_PLACE.flatMap((k) => shown[k]))
+  const rest = v.rest.filter((e) => !ids.has(e.d.id))
   return rest.length === v.rest.length ? v : { ...v, rest, unseen: rest.filter((e) => notSeen(record, e.d)).length }
 }
 
@@ -351,11 +361,12 @@ export function faultsOf(s: Partial<Pick<TaskStatus, 'open'>> & { record?: unkno
 /** The faults already answered, each with its answer (the record's current decision under its key): their rows stay
  * where they were, folded, saying it, with Change (renderer/src/decideFold.ts). The engine's off-page faults
  * (`record.attention.off_page`), as faultsOf reads them, less those that need an answer now. */
-export function faultsAnswered(s: Partial<Pick<TaskStatus, 'open'>> & { record?: unknown } | null | undefined, kind: 'build' | 'review'): (FaultItem & { chosen: string })[] {
-  const chosen = new Map(arr(obj(s?.record).decisions).map(obj).filter((d) => d.chosen != null && !d.superseded_by).map((d) => [str(d.subject), str(d.chosen)]))
+export function faultsAnswered(s: Partial<Pick<TaskStatus, 'open'>> & { record?: unknown } | null | undefined, kind: 'build' | 'review'): (FaultItem & { chosen: string; answer: string })[] {
+  const current = new Map(arr(obj(s?.record).decisions).map(obj).filter((d) => d.chosen != null && !d.superseded_by).map((d) => [str(d.subject), d]))
   const needs = new Set(faultsOf(s, kind).map((f) => f.key))
-  return [...offPage(s?.record)].filter(([k, p]) => p.of === null && chosen.has(k) && !needs.has(k))
-    .map(([key, p]) => ({ key, title: p.title, detail: p.detail, refs: p.refs, ask: kind === 'review' ? 'finding' : 'decision', chosen: chosen.get(key)! }))
+  return [...offPage(s?.record)].filter(([k, p]) => p.of === null && current.has(k) && !needs.has(k))
+    .map(([key, p]) => ({ key, title: p.title, detail: p.detail, refs: p.refs, ask: kind === 'review' ? 'finding' : 'decision', chosen: str(current.get(key)!.chosen),
+      answer: str(current.get(key)!.id) }))
 }
 
 /** What a fault's folded row says it was answered (FAULT_ANSWERS), as a finding's row says its decision. */
