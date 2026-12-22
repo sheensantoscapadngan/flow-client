@@ -28,7 +28,7 @@ import { SourceIcon } from './TicketChip'
 import { ExternalMark, openGithub } from './PrChip'
 import { RunsOn } from './RunsOn'
 import { useHasOtherMachines } from './Machines'
-import { followingLine, placementRepos, waitsFor } from '../../../shared/machines'
+import { followingLine, placementRepos, queuedLine } from '../../../shared/machines'
 import { FromRecord } from './record/Earlier'
 import { useEscape } from '../ui/escape'
 import { cardTitle } from '../../../shared/display'
@@ -489,7 +489,7 @@ function cloneState(lines: StreamLine[]): { repo: string; percent: number } | nu
 function pendingView(error: string | null, queued: { reason?: string } | undefined, says: string): NextView {
   const none = { notes: [], primary: null, secondary: null, working: null }
   if (error) return { ...none, state: 'stopped', says: couldnt('create the change', error) }
-  if (queued) return { ...none, state: 'running', says: `Waiting for room. It starts by itself when ${waitsFor(queued.reason ?? null)}.`,
+  if (queued) return { ...none, state: 'running', says: queuedLine(queued.reason ?? null),
     primary: { kind: 'tab', label: 'Back to Build', tab: 'behaviour' } }
   return { ...none, state: 'running', says }
 }

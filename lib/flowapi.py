@@ -529,6 +529,8 @@ class Api:
         self._apps = None
         self._queue_lock = threading.Lock()
         self._queue_watch = None
+        # The other machines' Flow kept on this one's (machine_updates), made on first use.
+        self._updates = None
         # Try it's terminal: the command running for each card (try_run), so Stop can end it.
         self._tries = {}
         # The walkthrough written again by itself (doc_later): one card at a time on this machine.
@@ -3598,10 +3600,12 @@ class Api:
                 if where == flowmachines.LOCAL:
                     self.inbox_start_here(owner, name, url, progress, related)
                 else:
-                    for _ in self.follow_to(where, {"github": "%s/%s" % (owner, name)}):
-                        pass
-                    r = self.call_with_body(where, "/api/reviews/inbox/%s/%s/%d/start" % (owner, name, number),
-                                            {"related": related} if related else None)
+                    # Made on the Flow there now: after an update running there, and before any of Flow's own.
+                    with self.machine_updates().card_start(where):
+                        for _ in self.follow_to(where, {"github": "%s/%s" % (owner, name)}):
+                            pass
+                        r = self.call_with_body(where, "/api/reviews/inbox/%s/%s/%d/start" % (owner, name, number),
+                                                {"related": related} if related else None)
                     if r.returncode != 0:
                         raise ApiError(502, "%s could not start it: %s" % (where, (r.stderr or r.stdout).strip()[-300:]))
                 progress.step(2)
@@ -4238,14 +4242,54 @@ class Api:
 
     def machines(self, fresh=False):
         """GET /api/machines: `flow machines --json` (lib/flowmachines.py), kept MACHINES_MAX_AGE seconds while Flow's
-        links here stay the same (install_stamp: This Mac's doctor answer goes with them)."""
+        links here stay the same (install_stamp: This Mac's doctor answer goes with them). Each other machine comes
+        with `update`, where its Flow stands against this one's, and every read updates the ones that are behind it
+        (flowmachines.Updates): the machines are checked anyway, so no loop of its own does it."""
         import flowmachines
         if fresh:
             with self._lock:
                 self._cache.pop("machines", None)
-        return self.cached("machines", install_stamp(), lambda: self.flow_json(
+        data = self.cached("machines", install_stamp(), lambda: self.flow_json(
             ["machines", "--json"], self.work if self.work.is_dir() else Path.home(),
             timeout=flowmachines.PROBE_TIMEOUT + flowmachines.REACH_TIMEOUT + 30), MACHINES_MAX_AGE)
+        return self.machine_updates().shown(data)
+
+    def check_machines(self):
+        """As the service starts (and so after the app updated): the machines read once, so one behind this Flow is
+        updated without anyone opening Machines."""
+        def run():
+            try:
+                self.machines(fresh=True)
+            except Exception as e:  # noqa: BLE001 - the next read of the machines tries again
+                print("flow home: the machines were not checked: %s" % e, file=sys.stderr, flush=True)
+        threading.Thread(target=run, daemon=True, name="flow-machines-check").start()
+
+    def machine_updates(self):
+        """The other machines' Flow kept on this one's (lib/flowmachines.py Updates): one update per machine at a time,
+        each `flow machine update` run by this service, its log in .app-logs."""
+        import flowmachines
+        with self._lock:
+            if self._updates is None:
+                self._updates = flowmachines.Updates(self.update_lines, self.machine_updated)
+            return self._updates
+
+    def update_lines(self, host, flags):
+        """`flow machine update <host> --json <flags>`, as its lines come."""
+        log = "machine-update-%s-%s.log" % (re.sub(r"[^A-Za-z0-9_.-]", "_", host), time.strftime("%Y%m%d-%H%M%S"))
+        return self.stream(["machine", "update", host, "--json"] + list(flags),
+                           self.work if self.work.is_dir() else Path.home(), None, self.work / ".app-logs" / log)
+
+    def machine_updated(self, host, end):
+        """After an update of a machine's Flow ended: the machines are read afresh (its new Flow), a failure goes to
+        this service's log (the person sees plain words: `update`), and the cards waiting for it start."""
+        import flowmachines
+        with self._lock:
+            self._cache.pop("machines", None)
+        if not end.get("ok") and not end.get("running"):
+            print("flow home: %s's Flow was not updated: %s" % (host, flowmachines.last_line(end.get("error"))),
+                  file=sys.stderr, flush=True)
+        if self.card_queue().waiting():
+            threading.Thread(target=self.queue_check, daemon=True).start()
 
     def add_machine(self, body):
         """POST /api/machines {host, with_ngrok?, sync?, data?}: `flow machine add <host> --json` as a stream."""
@@ -4267,21 +4311,15 @@ class Api:
         return then()
 
     def update_machine(self, host, body):
-        """POST /api/machines/<host>/update {force?}: `flow machine update <host> --json` as a stream; it ends with
-        machine_updated {ok, commit, error?, running?} (running: the cards that stopped it, without force)."""
+        """POST /api/machines/<host>/update {force?, auto?}: Update now (Update anyway with force; Try now with auto,
+        the update Flow makes by itself), `flow machine update <host> --json` as a stream that ends with
+        machine_updated {ok, commit?, error?, running?, ...} (running: the cards that stopped it, without force). One
+        update per machine at a time: asked while one runs there, it follows that one."""
         import flowmachines
         if host == flowmachines.LOCAL or not flowmachines.valid_host(host):
             raise ApiError(400, "name another machine's host")
-        args = ["machine", "update", host, "--json"] + (["--force"] if (body or {}).get("force") else [])
-        lines = self.stream(args, self.work if self.work.is_dir() else Path.home(), None,
-                            self.work / ".app-logs" / ("machine-update-%s.log" % time.strftime("%Y%m%d-%H%M%S")))
-
-        def then():
-            for line in lines:
-                yield line
-            with self._lock:
-                self._cache.pop("machines", None)
-        return then()
+        body = body or {}
+        return self.machine_updates().run(host, force=bool(body.get("force")), auto=bool(body.get("auto"))).follow()
 
     def forget_machine(self, host):
         """DELETE /api/machines/<host>: `flow machines forget <host> --json`."""
@@ -4323,7 +4361,8 @@ class Api:
         """POST /api/cards: `machine` picks where the card runs: this machine when it is left out or "local", a
         machine's host, or "auto", where flow chooses (lib/flowmachines.py place). A card placed elsewhere is made by
         that machine's service, reached over SSH, and its lines stream back here. "auto" with no room anywhere
-        answers 202 {queued, placement}: the card starts when a slot frees up."""
+        answers 202 {queued, placement}: the card starts when a slot frees up. A machine named while its Flow is being
+        updated answers 202 {queued, placement: null}: the card starts there once the update ends."""
         import flowmachines
         import flowmulti
         body = dict(body or {})
@@ -4352,6 +4391,15 @@ class Api:
             machine = placed["choice"]
         elif machine not in [m["id"] for m in self.machines()["machines"]]:
             raise ApiError(404, "no machine %s; add it first (POST /api/machines)" % machine)
+        else:
+            run = self.machine_updates().busy(machine)
+            if run is not None:
+                # Its Flow is being updated: the card waits for that in the queue, with Cancel, and starts there after.
+                repos, _, _ = flowmachines.card_repos(body, flowmulti.github_of)
+                entry = self.card_queue().add(body, [flowmachines.repo_name(r) for r in repos], "%s is updating its "
+                                              "Flow%s" % (machine, " to %s" % run.to if run.to else ""), on=machine)
+                self.watch_queue()
+                return 202, {"queued": dict(flowmachines.public(entry), position=entry["position"]), "placement": None}
         first = {"type": "flow", "event": "placed", "machine": machine, "auto": placed is not None,
                  "reason": placed["reason"] if placed else None}
         lines = self.create_card(body) if machine == flowmachines.LOCAL else self.remote_card(machine, body)
@@ -4395,19 +4443,21 @@ class Api:
         path = self.message_file(json.dumps(there))
 
         def tagged():
-            for line in self.follow_to(host, body):
-                yield line
-            lines = self.stream(["machine", "call", host, "POST", "/api/cards", "--body-file", path],
-                                self.work if self.work.is_dir() else Path.home(), None,
-                                self.work / ".app-logs" / ("remote-card-%s.log" % time.strftime("%Y%m%d-%H%M%S")),
-                                cleanup=[path])
-            held = None
-            for line in lines:
-                if held is not None:
-                    yield held
-                if line.get("event") in ("card_created", "card_ready"):
-                    line = dict(line, machine=host)
-                held = line
+            # Made on the Flow there now: after an update running there, and before any of Flow's own starts.
+            with self.machine_updates().card_start(host):
+                for line in self.follow_to(host, body):
+                    yield line
+                lines = self.stream(["machine", "call", host, "POST", "/api/cards", "--body-file", path],
+                                    self.work if self.work.is_dir() else Path.home(), None,
+                                    self.work / ".app-logs" / ("remote-card-%s.log" % time.strftime("%Y%m%d-%H%M%S")),
+                                    cleanup=[path])
+                held = None
+                for line in lines:
+                    if held is not None:
+                        yield held
+                    if line.get("event") in ("card_created", "card_ready"):
+                        line = dict(line, machine=host)
+                    held = line
             # The last line is the ssh call's own end: a success says nothing the card's lines did not, a failure
             # (ssh, or flow there) is kept with the machine named.
             if held is not None and not (held.get("event") == "exit" and held.get("code") == 0):
@@ -4462,16 +4512,23 @@ class Api:
         try:
             machines = self.machines(fresh=True)["machines"]
             for entry in q.waiting():
-                repos, local_only, here = flowmachines.card_repos(entry["body"], flowmulti.github_of)
-                placed = flowmachines.place(machines, repos, local_only, here)
-                if placed["choice"] is None:
-                    q.update(entry["id"], reason=placed["reason"])
-                    continue
+                if entry.get("on"):
+                    # The machine the person chose, once its Flow is no longer being updated.
+                    if self.machine_updates().busy(entry["on"]):
+                        continue
+                    choice, reason = entry["on"], entry.get("reason")
+                else:
+                    repos, local_only, here = flowmachines.card_repos(entry["body"], flowmulti.github_of)
+                    placed = flowmachines.place(machines, repos, local_only, here)
+                    if placed["choice"] is None:
+                        q.update(entry["id"], reason=placed["reason"])
+                        continue
+                    choice, reason = placed["choice"], placed["reason"]
                 if not q.claim(entry["id"]):
                     continue
-                q.update(entry["id"], machine=placed["choice"], reason=placed["reason"])
-                self.start_queued(entry, placed["choice"])
-                started.append({"id": entry["id"], "machine": placed["choice"]})
+                q.update(entry["id"], machine=choice, reason=reason)
+                self.start_queued(entry, choice)
+                started.append({"id": entry["id"], "machine": choice})
                 break
         finally:
             self._queue_lock.release()

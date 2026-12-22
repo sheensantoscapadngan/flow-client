@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -940,7 +941,270 @@ def record_test():
         flow("home", "stop", home=HOSTS / "box-r")
 
 
-SUITES = [place_test, registry_test, probe_test, remote_home_test, api_test, prepare_test, bundled_add_test, update_test, record_test]
+def plan_test():
+    print("== update_plan: whether flow home updates a machine's Flow now, and to what")
+    ours, older, newer = "c2" * 20, "c1" * 20, "c3" * 20
+    here = {"commit": ours, "bundled": True, "app_version": "0.5.8", "api": flowops.API_LEVEL}
+
+    def box(commit=older, app_version=None, reachable=True, running=(), problem=None, checked="2026-12-22T10:00:00Z"):
+        cap = {"running": [{"task": t, "stage": "build", "command": "run", "heavy": False} for t in running]}
+        return {"id": "build-box", "host": "build-box", "name": "build-box", "this": False, "reachable": reachable,
+                "flow": {"commit": commit, "bundled": bool(app_version), "app_version": app_version,
+                         "api": flowops.API_LEVEL} if reachable and problem is None else None,
+                "flow_problem": problem, "capacity": cap if reachable and problem is None else None, "checked": checked}
+    now = 1797933600 + 30  # 30 s after the entries above were read
+    plan = lambda m, last=None, at=now, mine=here: fm.update_plan(mine, m, last, at)  # noqa: E731
+    state = lambda m, last=None, at=now, mine=here: (plan(m, last, at, mine) or {}).get("state")  # noqa: E731
+    found = lambda **f: dict({"at": now - 5, "here": ours, "there": older}, **f)  # noqa: E731
+
+    check(plan(box(commit=ours)) == {"state": "current", "to": "0.5.8", "go": False}, "the same Flow is up to date")
+    check(plan(box(app_version="0.5.7")) == {"state": "due", "to": "0.5.8", "go": True},
+          "a copy from an older app is updated now, to this app's version")
+    check(state(box(commit=newer, app_version="0.5.10")) == "newer" and not plan(box(app_version="0.5.10"))["go"],
+          "one from a newer app (0.5.10 after 0.5.8, by number, not by text) is left as it is")
+    check(plan(box())["go"], "a clone at another commit is updated (its git says first whether it is older)")
+    check(state(box(), found(relation="ahead")) == "newer" and state(box(), found(relation="diverged")) == "other"
+          and state(box(), found(relation="unknown")) == "other" and not plan(box(), found(relation="ahead"))["go"],
+          "once its git said it is newer, or neither, it is left as it is: never taken back")
+    check(state(box(), found(relation="ahead", here="c9" * 20)) is not None and plan(box(), found(relation="ahead",
+          here="c9" * 20))["go"], "what was found against another Flow of this computer's is asked again")
+    check(plan(box(running=["card-a", "card-a", "card-b"]), found(relation="behind"))
+          == {"state": "waiting", "to": "0.5.8", "go": False, "cards": 2},
+          "an older one with cards running waits for them: never updated under a card")
+    check(plan(box(), found(relation="behind", running=["card-a"]))["go"],
+          "and is updated once its report says nothing runs there")
+    check(plan(box(running=["card-a"]))["go"], "cards running on a clone not known to be older: its git is asked "
+          "(the update then stops for the cards)")
+    check(state(box(reachable=False)) is None and state(box(reachable=False), found(relation="behind")) == "away"
+          and not plan(box(reachable=False), found(relation="behind"))["go"],
+          "one not reached: nothing to say, unless it was waiting for this Flow, which is tried again at the next check")
+    check(plan(box(problem="missing")) == {"state": "due", "to": "0.5.8", "go": True}
+          and state(box(problem="failed")) is None, "Flow put on one without it; one whose Flow fails is Set up's")
+    check(state(box(), found(error="ssh: connect", reason="unreachable", at=now - 10)) == "away"
+          and plan(box(), found(error="ssh: connect", reason="unreachable", at=now - 70))["go"],
+          "a try that could not reach it says so, and goes again at about the next check")
+    check(state(box(), found(error="could not put", at=now - 120)) == "failed"
+          and plan(box(), found(error="could not put", at=now - 700))["go"],
+          "a try that failed otherwise says so, and goes again a while later")
+    check(state(box(), found(relation="behind", updated=True)) == "current"
+          and plan(box(checked="2026-12-22T10:00:40Z"), found(relation="behind", updated=True, at=now - 5))["go"],
+          "what was read of it before its update ended is not taken for its Flow now; what was read after is")
+    checkout = {"commit": ours, "bundled": False, "api": flowops.API_LEVEL}
+    check(state(box(), mine=checkout) == "other" and state(box(commit=ours), mine=checkout) == "current"
+          and not plan(box(), mine=checkout)["go"] and plan(box(problem="missing"), mine=checkout)["go"],
+          "a checkout here changes no machine's Flow by itself (its machines follow their branch): Update now is the "
+          "person's; one with no Flow yet is still given it")
+    check(fm.update_plan(here, dict(box(), this=True)) is None, "this machine is not updated by itself")
+    check(fm.compare_versions("0.5.10", "0.5.8") == 1 and fm.compare_versions("0.5", "0.5.0") == 0
+          and fm.compare_versions("dev", "0.5.8") is None and fm.relation(here, {"commit": older, "ancestry": "behind"})
+          == "behind" and fm.relation(here, {"commit": older}) is None and fm.flow_label({"commit": ours}) == "c2c2c2c",
+          "versions compare by number, a clone by its history, and a Flow is named by its app version or commit")
+
+    print("== Updates: one update per machine at a time, followed by whoever asks, and a card waits for it")
+    go, calls, ended = threading.Event(), [], []
+
+    def start(host, flags):
+        calls.append((host, list(flags)))
+        go.wait(30)
+        yield {"type": "flow", "event": "machine_step", "step": 1, "id": "update", "host": host}
+        yield {"type": "flow", "event": "machine_updated", "host": host, "ok": True, "commit": ours,
+               "relation": "behind", "there": older}
+        yield {"type": "flow", "event": "exit", "code": 0}
+    u = fm.Updates(start, lambda h, end: ended.append((h, end.get("ok"))))
+    data = {"machines": [{"id": "local", "this": True, "flow": here}, box(checked=fm.now())]}
+    shown = u.shown(data)
+    check(shown["machines"][1]["update"] == {"state": "checking", "to": "0.5.8"} and calls == [("build-box", ["--auto"])]
+          and "update" not in data["machines"][1], "a read finds it due and starts its update, Flow's own (--auto)")
+    u.shown(data)
+    joined = u.run("build-box")
+    check(len(calls) == 1 and joined is u.busy("build-box"), "asked again while it runs, it is the same run")
+    made = []
+
+    def card():
+        with u.card_start("build-box"):
+            made.append(calls[:])
+    t = threading.Thread(target=card)
+    t.start()
+    time.sleep(0.3)
+    check(not made, "a card for that machine waits for its update")
+    go.set()
+    t.join(10)
+    lines = list(joined.follow())
+    check(made == [[("build-box", ["--auto"])]] and ended == [("build-box", True)]
+          and [l["event"] for l in lines] == ["machine_step", "machine_updated", "exit"],
+          "then it is made, and whoever followed the run saw it from its start to its end")
+    check(u.shown(data)["machines"][1]["update"]["state"] == "current" and len(calls) == 1,
+          "what was read before the update ended is taken as updated, not as due again")
+    with u.card_start("build-box"):
+        # Since put back on an older app's copy (another commit than the one just updated from).
+        again = u.shown({"machines": data["machines"][:1] + [box(commit="c0" * 20, checked=fm.now(),
+                                                                  app_version="0.5.1")]})
+    check(again["machines"][1]["update"] == {"state": "waiting", "to": "0.5.8", "cards": 1} and len(calls) == 1,
+          "while a card is being made there, Flow's own update waits for it as for a running card")
+
+
+def autoupdate_test():
+    print("== flow home keeps every machine on this computer's Flow")
+    origin_head = lambda: git("rev-parse", "HEAD", cwd=CHECKOUT)  # noqa: E731
+    git("push", "-q", "origin", "HEAD:main", cwd=CHECKOUT)
+    older = origin_head()
+
+    def commit(name):
+        write(CHECKOUT / "lib" / ("%s.txt" % name), "%s\n" % name)
+        git("add", "-A", cwd=CHECKOUT)
+        git("commit", "-q", "-m", name, cwd=CHECKOUT)
+        git("push", "-q", "origin", "HEAD:main", cwd=CHECKOUT)
+        return origin_head()
+    ours = commit("auto-ours")
+    app = engine_copy(TMP / "auto-app")
+    write(app / ".bundled", json.dumps({"commit": ours, "app_version": "0.3.1", "origin": str(ORIGIN)}))
+    newer = commit("auto-newer")
+    app_flow = [sys.executable, str(app / "bin" / "flow")]
+    # build-box runs Flow where Flow puts it: a clone of the repository in ~/flow, on the older commit.
+    box = HOSTS / "box-auto"
+    write(box / "bin" / "docker", DOCKER, 0o755)
+    write(box / ".config" / "flow" / "machine.json", json.dumps({"home_port": free_port()}))
+    git("clone", "-q", str(ORIGIN), str(box / "flow"), cwd=TMP)
+    git("checkout", "-q", "--detach", older, cwd=box / "flow")
+    os.symlink(str(box / "flow" / "bin" / "flow"), str(box / "bin" / "flow"))
+    release = TMP / "auto-release"
+    ready = write(TMP / "auto-card.ndjson", "".join(json.dumps(l) + "\n" for l in [
+        {"type": "flow", "event": "card_created", "branch": "export", "worktree": "/there/export"},
+        {"type": "flow", "event": "card_ready", "task": "export"}]))
+    card_call = {"match": "home call POST", "run": "git -C ~/flow rev-parse HEAD > ~/card-saw; cat %s" % ready}
+    # Its report: the Flow it really runs, and a load and doctor written here, with the cards running there.
+    canned = TMP / "auto-report.json"
+
+    def report(running=()):
+        rep = json.loads(capacity_stub("box-auto", in_use=0)["out"].split(fm.SEP)[1])
+        rep["running"] = [{"task": t, "stage": "build", "command": "run", "heavy": False} for t in running]
+        write(canned, json.dumps(rep))
+    report()
+    probe = {"match": "capacity --json", "run": "~/bin/flow version --json; echo '%s'; cat %s" % (fm.SEP, canned)}
+    stub("box-auto", [card_call, probe])
+    # vm-box runs this computer's own files (as a Mac's Linux VM sees them through its shared folder).
+    host("box-vm")
+    head = lambda: git("rev-parse", "HEAD", cwd=box / "flow")  # noqa: E731
+    state_dir = HOME / ".local" / "state" / "flow"
+    kept = {}
+    for f in (state_dir / "machines.json", CONFIG / ".sync" / "hosts.json", CONFIG / "machine.json"):
+        if f.exists():
+            kept[f] = f.read_text()
+            f.unlink()
+    port = free_port()
+    write(CONFIG / "machine.json", json.dumps({"home_port": port}))
+    write(state_dir / "machines.json", json.dumps({"hosts": ["box-auto", "box-vm", "gone"]}))
+    fetched = (CHECKOUT / ".git" / "FETCH_HEAD")
+    fetched_before = fetched.stat().st_mtime if fetched.exists() else None
+    try:
+        r = subprocess.run(app_flow + ["home", "start", "--json"], capture_output=True, text=True, cwd=str(HOME),
+                           timeout=120)
+        token = json.loads(r.stdout.strip().splitlines()[-1])["token"]
+        api = lambda path, method="GET", body=None: api_call("http://127.0.0.1:%d" % port, token, path, method, body)  # noqa: E731
+
+        def until(cond, seconds=120):
+            deadline = time.time() + seconds
+            while time.time() < deadline:
+                if cond():
+                    return True
+                time.sleep(0.5)
+            return False
+
+        def update_of(mid, fresh=False):
+            code, out = api("/api/machines%s" % ("?fresh=1" if fresh else ""))
+            return {m["id"]: m.get("update") for m in (out or {}).get("machines") or []}.get(mid, "missing")
+        check(until(lambda: head() == ours), "as flow home starts, a machine on an older Flow is put on this app's, "
+              "with no one asking (%s)" % head()[:7])
+        check(until(lambda: (update_of("box-auto", fresh=True) or {}).get("state") == "current", 60),
+              "and it then says it is up to date (%r)" % update_of("box-auto"))
+        check(update_of("gone") is None, "a machine that is not reached has nothing to say about its Flow")
+        check(until(lambda: (update_of("box-vm") or {}).get("state") == "other", 60)
+              and git("rev-parse", "HEAD", cwd=CHECKOUT) == newer and not (HOSTS / "box-vm" / "flow").exists()
+              and (fetched.stat().st_mtime if fetched.exists() else None) == fetched_before,
+              "one whose Flow is not where Flow put it (this computer's own files, as its VM sees them) is left as "
+              "it is, and never fetched into (%r)" % update_of("box-vm"))
+
+        sleeper = subprocess.Popen(["sleep", "120"])
+        try:
+            git("checkout", "-q", "--detach", older, cwd=box / "flow")
+            write(box / "work" / "card-a" / "state.json", "{}")
+            write(box / "work" / "card-a" / ".lock", "%d build\n" % sleeper.pid)
+            report(running=["card-a"])
+            time.sleep(1.1)
+            check(until(lambda: update_of("box-auto", fresh=True) == {"state": "waiting", "to": "0.3.1", "cards": 1}, 60)
+                  and head() == older, "with a card running there, it waits for the card and says so (%r)"
+                  % update_of("box-auto"))
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+            report()
+        check(until(lambda: update_of("box-auto", fresh=True) is not None and head() == ours),
+              "once the card is done, the next check updates it (%s)" % head()[:7])
+
+        git("checkout", "-q", "--detach", newer, cwd=box / "flow")
+        time.sleep(1.1)
+        check(until(lambda: (update_of("box-auto", fresh=True) or {}).get("state") == "newer", 60) and head() == newer,
+              "a machine another computer put on a newer Flow is left on it, never taken back (%r)"
+              % update_of("box-auto"))
+        asked = len([c for c in ssh_log() if c["host"] == "box-auto" and "merge-base" in c["cmd"]])
+        update_of("box-auto", fresh=True)
+        check(len([c for c in ssh_log() if c["host"] == "box-auto" and "merge-base" in c["cmd"]]) == asked,
+              "and is not asked again while it stays on that Flow")
+
+        print("== a card for a machine being updated waits for it, with Cancel, and runs on the new Flow")
+        git("checkout", "-q", "--detach", older, cwd=box / "flow")
+        calls_before = len(ssh_log())
+        stub("box-auto", [card_call, probe, {"match": "git checkout -q --detach", "run": (
+            "while [ ! -e %s ]; do sleep 0.2; done; cd ~/flow && git checkout -q --detach %s && ./install.sh | tail -1"
+            % (release, ours))}])
+        time.sleep(1.1)
+        check(until(lambda: (update_of("box-auto", fresh=True) or {}).get("state") == "updating", 60),
+              "the update is under way (%r)" % update_of("box-auto"))
+        code, out = api("/api/cards", "POST", {"machine": "box-auto", "github": "acme/app", "notes": "Export invoices"})
+        q = (out or {}).get("queued") or {}
+        check(code == 202 and q.get("state") == "queued" and q.get("on") == "box-auto"
+              and q.get("reason") == "box-auto is updating its Flow to 0.3.1",
+              "a card started there meanwhile waits in the queue, saying why (%r)" % (out,))
+        code, out = api("/api/cards", "POST", {"machine": "box-auto", "github": "acme/app", "notes": "Second one"})
+        second = ((out or {}).get("queued") or {}).get("id")
+        check(api("/api/queue/%s" % second, "DELETE")[1].get("state") == "cancelled", "and can be cancelled")
+        placed = api("/api/placement?repos=acme/app")[1]
+        there = {m["id"]: m for m in placed["machines"]}.get("box-auto") or {}
+        check(there.get("updating") and not there.get("room") and there.get("reason") == "updating its Flow to 0.3.1",
+              "placement gives a machine being updated no room until it ends")
+        joined = {}
+
+        def update_now():
+            joined["code"], joined["lines"] = api("/api/machines/box-auto/update", "POST", {})
+        t = threading.Thread(target=update_now)
+        t.start()
+        time.sleep(1)
+        write(release, "")
+        t.join(120)
+        check(until(lambda: head() == ours), "the update ends (%s)" % head()[:7])
+        check(until(lambda: {c["id"]: c for c in api("/api/queue")[1]["cards"]}.get(q.get("id"), {}).get("state")
+                    == "started", 120) and (box / "card-saw").read_text().strip() == ours,
+              "the card waiting for it then starts there, on the new Flow")
+        cards = {c["id"]: c for c in api("/api/queue")[1]["cards"]}
+        check(second not in cards and cards[q["id"]]["machine"] == "box-auto", "the cancelled one never starts")
+        done = events(joined.get("lines") or [], "machine_updated")
+        checkouts = [c for c in ssh_log()[calls_before:] if c["host"] == "box-auto"
+                     and "git checkout -q --detach" in c["cmd"]]
+        check(joined.get("code") == 200 and done and done[0]["ok"] and len(checkouts) == 1,
+              "Update now while Flow's own update ran followed that one: one update of a machine at a time (%r)"
+              % (done or joined))
+    finally:
+        write(release, "")
+        subprocess.run(app_flow + ["home", "stop"], capture_output=True, cwd=str(HOME), timeout=60)
+        for f in (state_dir / "machines.json", CONFIG / "machine.json"):
+            if f.exists():
+                f.unlink()
+        for f, text in kept.items():
+            write(f, text)
+
+
+SUITES = [place_test, registry_test, probe_test, remote_home_test, api_test, prepare_test, bundled_add_test, update_test,
+          plan_test, autoupdate_test, record_test]
 try:
     for suite in SUITES:
         if len(sys.argv) < 2 or suite.__name__ in sys.argv[1:]:

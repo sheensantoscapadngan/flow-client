@@ -29757,7 +29757,7 @@ def autoupdate_launchd(action, every):
 
 
 MACHINE_USAGE = """Usage: flow machine add <host> [--with-ngrok] [--no-data] [--no-sync]
-       flow machine update <host> [--force] [--json]
+       flow machine update <host> [--force | --auto] [--json]
        flow machine setup [--dry-run] [--with-ngrok]
 
 add    Makes another machine ready for flow, over SSH: installs what flow needs (OrbStack on a Mac, Docker
@@ -29773,6 +29773,8 @@ setup  Installs the same tools on this machine (scripts/setup-machine.sh); --dry
 update Puts <host> on the flow this copy runs (its commit; the app's copy is sent when the repository does not
        have it), keeping its settings and cards, and restarts `flow home` there. It refuses while cards are running
        there; --force updates anyway. A machine without flow gets it, and joins `flow machines` (the app's Set up).
+       --auto (what flow home runs by itself): only when the machine's Flow is older than this one, or it has none;
+       one on the same, a newer or an unrelated Flow is left as it is. One update of a machine at a time.
 home   Starts `flow home` on <host> when it is not running and prints its port and token, read over SSH, for
        forwarding it here (--json for the app).
 prepare <host> [--data NAME,...] [--json]
@@ -29910,8 +29912,9 @@ def cmd_machine(argv):
         return subprocess.run(["sh", str(script)] + flags).returncode
     if action == "home" and len(pos) == 1 and set(flags) <= {"--json"}:
         return machine_home(pos[0], "--json" in flags)
-    if action == "update" and len(pos) == 1 and set(flags) <= {"--json", "--force"}:
-        return machine_update(pos[0], "--json" in flags, "--force" in flags)
+    if action == "update" and len(pos) == 1 and set(flags) <= {"--json", "--force", "--auto"} \
+            and not {"--force", "--auto"} <= set(flags):
+        return machine_update(pos[0], "--json" in flags, "--force" in flags, "--auto" in flags)
     if action == "call" and len(pos) == 3 and not flags:
         return machine_call(pos[0], pos[1], pos[2], None)
     if action == "call" and len(pos) == 4 and flags == ["--body-file"] and argv.index("--body-file") == len(argv) - 2:
@@ -30079,10 +30082,16 @@ def put_flow(host, steps, url, commit):
     return None
 
 
-# Cards running on a machine: a task folder whose lock a live process holds (flowops.running_tasks), in the work folder
-# its settings name. Plain Python, so a machine on any version of flow answers.
-RUNNING_THERE = r"""
-import json, os
+# What a machine says before `flow machine update` changes its Flow, as JSON: `running`, the cards running there (a
+# task folder whose lock a live process holds, flowops.running_tasks, in the work folder its settings name), and `flow`,
+# the Flow its terminal runs ({commit, app_version, put, ancestry}; null when there is none): the commit, and the app
+# version a copy from the Flow app came with (.bundled). `put` says it is the one in ~/flow, where Flow puts it; only in
+# that clone is the commit to put there (argv[1]) looked up, fetched from its origin when the clone doesn't have it,
+# for `ancestry`: behind (its commit came before ours), ahead (ours came before its) or diverged. A Flow anywhere else
+# (a checkout the person keeps there, or this Mac's own files as its Linux VM sees them) is never fetched into.
+# Plain Python, so a machine on any version of flow answers.
+FLOW_THERE = r"""
+import json, os, shutil, subprocess, sys
 c = {}
 for p in ("~/.config/flow/config.json", "~/.config/flow/machine.json"):
     try:
@@ -30118,7 +30127,6 @@ for t in sorted(os.listdir(work)) if os.path.isdir(work) else []:
             continue
         try:
             # lib/flowpid.py's rule, written out for any version of flow: a zombie (exited, not reaped) is gone.
-            import subprocess
             if subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
                               text=True).stdout.strip().startswith("Z"):
                 continue
@@ -30126,46 +30134,127 @@ for t in sorted(os.listdir(work)) if os.path.isdir(work) else []:
             pass
         if t not in found:
             found.append(t)
-print(json.dumps(found))
+flow = None
+exe = shutil.which("flow")
+if exe:
+    root = os.path.dirname(os.path.dirname(os.path.realpath(exe)))
+    flow = {"put": root == os.path.realpath(os.path.expanduser("~/flow")), "commit": None, "app_version": None,
+            "ancestry": None}
+    ours = sys.argv[1] if len(sys.argv) > 1 else ""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+
+    def git(*args):
+        try:
+            return subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True, env=env, timeout=120)
+        except Exception:
+            return subprocess.CompletedProcess(args, 1, "", "")
+    try:
+        b = json.load(open(os.path.join(root, ".bundled")))
+        flow.update(commit=b.get("commit") or None, app_version=b.get("app_version") or None)
+    except Exception:
+        if os.path.exists(os.path.join(root, ".git")):
+            head = git("rev-parse", "HEAD")
+            flow["commit"] = head.stdout.strip() if head.returncode == 0 else None
+    theirs = flow["commit"]
+    if flow["put"] and theirs and ours and ours != theirs and os.path.exists(os.path.join(root, ".git")):
+        if git("cat-file", "-e", ours + "^{commit}").returncode:
+            git("fetch", "-q", "origin")
+        if git("cat-file", "-e", ours + "^{commit}").returncode == 0:
+            if git("merge-base", "--is-ancestor", theirs, ours).returncode == 0:
+                flow["ancestry"] = "behind"
+            elif git("merge-base", "--is-ancestor", ours, theirs).returncode == 0:
+                flow["ancestry"] = "ahead"
+            else:
+                flow["ancestry"] = "diverged"
+print(json.dumps({"running": found, "flow": flow}))
 """
 
+# What `flow machine update --auto` says of a machine it leaves as it is, by where its Flow stands (flowmachines.relation).
+LEFT_AS_IT_IS = {"same": "is on this Flow already", "ahead": "runs a newer Flow than this one",
+                 "diverged": "runs a Flow neither older nor newer than this one"}
 
-def machine_update(host, as_json, force):
-    """`flow machine update <host> [--force] [--json]`: the machine onto the flow this copy runs, as `machine add` puts
-    it there, then its `flow home` restarted on the new code. JSON: machine_step and output lines, then
-    machine_updated {ok, commit, error?, running?} (running: the cards that stopped it, without --force)."""
+
+def machine_update(host, as_json, force, auto=False):
+    """`flow machine update <host> [--force | --auto] [--json]`: the machine onto the flow this copy runs, as `machine
+    add` puts it there, then its `flow home` restarted on the new code. Without --force it first reads what runs there
+    and which Flow (FLOW_THERE), and stops while cards are running. --auto is flow home's own update (design.md section
+    13): only onto a machine whose Flow is older than this one, or that has none, never forced; one on the same Flow, a
+    newer one or one not known to be older is left as it is, and says so. One update of a machine at a time from this
+    computer (update_lock). JSON: machine_step and output lines, then machine_updated {ok, commit?, error?, running?,
+    reason?, relation?, there?, skipped?}: `running`, the cards that stopped it; `reason` "unreachable" when ssh could
+    not reach it; `relation` and `there`, where its Flow (the commit `there`) stood against this one
+    (flowmachines.relation, or "missing"); `skipped`, it was left as it is."""
     steps = MachineSteps(host, as_json, of=1, done="machine_updated")
     if not machines_lib().valid_host(host):
         return steps.fail("%r is not a host name ssh takes" % host)
     source = flow_source()
-    url, commit = source["url"], source["commit"] or ops().version(ROOT).get("commit") or None
+    here = ops().version(ROOT)
+    url, commit = source["url"], source["commit"] or here.get("commit") or None
     if not url and not BUNDLED:
         return steps.fail("this checkout has no origin remote to update flow from; add one, or set \"flow_origin\" "
                           "in machine.json")
-    if not force:
-        r = remote(host, "python3 -c %s" % shlex_quote(RUNNING_THERE))
-        if r.returncode:
-            return steps.fail("could not reach %s: %s" % (host, machines_lib().last_line(r.stderr or r.stdout)))
+    with update_lock(host, steps):
+        return update_there(host, steps, url, commit, here, force, auto)
+
+
+@contextlib.contextmanager
+def update_lock(host, steps):
+    """One `flow machine update` of `host` at a time on this computer (flow home's own, Update now, Set up's Flow step,
+    a terminal): another one waits here for it to end, then goes, and finds what it left."""
+    path = stack_dirs()[0].parent / "machine-updates" / ("%s.lock" % re.sub(r"[^A-Za-z0-9_.-]", "_", host))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path), "a") as f:
         try:
-            running = json.loads(r.stdout.strip().splitlines()[-1])
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            steps.line("waiting for the update of %s that is already running" % host)
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+def update_there(host, steps, url, commit, here, force, auto):
+    """machine_update's work, under its lock."""
+    fm = machines_lib()
+    found = {}
+    if not force:
+        r = remote(host, "python3 -c %s %s" % (shlex_quote(FLOW_THERE), shlex_quote(commit or "")))
+        if r.returncode:
+            return steps.fail("could not reach %s: %s" % (host, fm.last_line(r.stderr or r.stdout)),
+                              **({"reason": "unreachable"} if r.returncode == 255 else {}))
+        try:
+            facts = json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
-            running = []
+            facts = {}
+        facts = facts if isinstance(facts, dict) else {}
+        there = facts.get("flow") if isinstance(facts.get("flow"), dict) else None
+        found = {"relation": fm.relation(here, there) if there else "missing", "there": (there or {}).get("commit")}
+        if auto and found["relation"] not in ("behind", "missing"):
+            if steps.json:
+                steps.emit("machine_updated", ok=True, skipped=True, **found)
+            else:
+                print("%s %s; left as it is." % (host, LEFT_AS_IT_IS.get(found["relation"])
+                                                 or "runs a Flow not known to be older than this one"))
+            return 0
+        running = [t for t in facts.get("running") or [] if isinstance(t, str)]
         if running:
             return steps.fail("cards are running on %s: %s; update when they finish, or with --force"
-                              % (host, ", ".join(running)), running=running)
+                              % (host, ", ".join(running)), running=running, **found)
     steps.start(1, "update", "Updating flow on %s to %s" % (host, (commit or "?")[:12]))
     failed = put_flow(host, steps, url, commit)
     if failed:
-        return steps.fail(failed)
+        return steps.fail(failed, **found)
     # The app's Set up puts Flow on a new machine this way: it joins the list, and Linux gets machine.json's default
     # browser as `machine add` gives it.
-    machines_lib().remember(stack_dirs()[0].parent, host)
+    fm.remember(stack_dirs()[0].parent, host)
     linux_browser(host, steps)
     # Its flow home still runs the old code: stop it, and the next call (`flow machine home`) starts the new one.
     remote(host, "FLOW_NO_UPDATE_NOTICE=1 ~/flow/bin/flow home stop >/dev/null 2>&1; true")
     steps.end()
-    if as_json:
-        steps.emit("machine_updated", ok=True, commit=commit)
+    if steps.json:
+        steps.emit("machine_updated", ok=True, commit=commit, **found)
     else:
         print("%s is on flow %s." % (host, (commit or "?")[:12]))
     return 0
@@ -31016,6 +31105,11 @@ def home_api(port):
                       config_dir=CONFIG_DIR, engine=EngineReads())
     # Every card's status is built once as the service starts, so the first look at each answers at once.
     api.prewarm()
+    # The other machines are checked once too, when this Flow keeps them on itself (the app's copy; a new one starts
+    # this service after the app updated): one behind it is updated without anyone opening Machines.
+    fm = machines_lib()
+    if fm.keeps_current(ops().version(ROOT)) and fm.hosts(ops().sync_hosts(CONFIG_DIR), stack_dirs()[0].parent, CONFIG):
+        api.check_machines()
     return api
 
 

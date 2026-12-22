@@ -194,16 +194,17 @@ test('Add and Update a machine in the packaged app: the copy of Flow it carries 
     await dialog.getByTestId('machine-setup-close').click()
     const row = page.locator('[data-testid="machine-row"][data-machine="gpu-1"]')
     await expect(row).toBeVisible({ timeout: 30_000 })
-    await expect(row.getByTestId('machine-older')).toHaveCount(0)
+    await expect(row.getByTestId('machine-flow-line')).toHaveText('Flow · Up to date', { timeout: 30_000 })
 
-    // Later it runs an older Flow: its row says so, and Update puts this app's back, asking first while a card runs.
+    // Later it runs another Flow of the same app version, which flow home can't tell is older: it is left as it is, its
+    // page says so, and Update now puts this app's back, asking first while a card runs.
     writeFileSync(join(box, 'flow', '.bundled'), JSON.stringify({ ...sent, commit: '1'.repeat(40) }))
     await page.getByTestId('page-header').getByTestId('more').click()
     await page.getByTestId('machines-check').click()
     // The note and Update are on the machine's own page (design.md section 13).
     await row.getByTestId('machine-name').click()
     const detail = page.getByTestId('machine-detail')
-    await expect(detail.getByTestId('machine-older')).toHaveText(`Flow · Not the same version as on ${thisMachine}.`, { timeout: 60_000 })
+    await expect(detail.getByTestId('machine-flow-update')).toHaveText(`Flow · Not the same version as on ${thisMachine}`, { timeout: 60_000 })
     const sleeper = spawn('sleep', ['120'])
     try {
       mkdirSync(join(box, 'work', 'card-a'), { recursive: true })
@@ -211,7 +212,7 @@ test('Add and Update a machine in the packaged app: the copy of Flow it carries 
       await detail.getByTestId('machine-update').click()
       await expect(page.getByTestId('update-confirm')).toContainText('card-a is running there.', { timeout: 60_000 })
       await page.getByTestId('update-confirm-ok').click()
-      await expect(detail.getByTestId('machine-older')).toHaveCount(0, { timeout: 120_000 })
+      await expect(detail.getByTestId('machine-flow-update')).toHaveText('Flow · Up to date', { timeout: 120_000 })
       await expect(detail.getByTestId('machine-update-error')).toHaveCount(0)
     } finally {
       sleeper.kill()

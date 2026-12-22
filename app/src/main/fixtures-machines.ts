@@ -4,7 +4,7 @@
 // slot that long after a card is queued, and the card starts by itself. FLOW_APP_DEMO_STEP_MS: how long each step of
 // Add a machine takes.
 import type { MachinesApi } from './machines'
-import type { MachineEntry, Placement, PlacedMachine, QueuedCard } from '../shared/machines'
+import type { FlowUpdate, MachineEntry, Placement, PlacedMachine, QueuedCard } from '../shared/machines'
 import type { CardRequest, StreamLine } from '../shared/types'
 import { placementRepos } from '../shared/machines'
 import { thisMachine } from '../shared/platform'
@@ -13,9 +13,9 @@ const GB = 2 ** 30
 /** The Flow this demo app carries, at this release's level of routes (lib/flowops.py API_LEVEL: Keep it and Fine as is
  * on a choice worth a second look), and the older one inference-2 runs until it is updated: its level (`api`) is below
  * what Change what’s built, Keep both and Fix it with Flow need (shared/fleet.ts NEEDS_API), so a card there is not
- * offered them. */
-const APP_FLOW = { commit: 'a3f9c2e17b5d4c08e6f1a2b3c4d5e6f708192a3b', bundled: true, api: 27 }
-const OLD_FLOW = { commit: '5b21d0e4c3a2f1908e7d6c5b4a39281706f5e4d3', bundled: true, api: 16 }
+ * offered them. flow home updates it by itself once the cards running there finish (`update`, design.md section 13). */
+const APP_FLOW = { commit: 'a3f9c2e17b5d4c08e6f1a2b3c4d5e6f708192a3b', bundled: true, app_version: '0.5.8', api: 27 }
+const OLD_FLOW = { commit: '5b21d0e4c3a2f1908e7d6c5b4a39281706f5e4d3', bundled: true, app_version: '0.5.2', api: 16 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 type Mode = 'one' | 'many' | 'full'
@@ -35,6 +35,8 @@ function entry(id: string, name: string, over: Partial<MachineEntry>, slots: [nu
 export class DemoMachines implements MachinesApi {
   private machines: MachineEntry[]
   private queued: (QueuedCard & { req: CardRequest; at: number })[] = []
+  /** The machines whose Flow is being updated now. */
+  private updating = new Set<string>()
   /** Which demo card runs where: cards the demo placed elsewhere, and a few of the board's own. */
   readonly where = new Map<string, string>()
   private n = 0
@@ -76,7 +78,21 @@ export class DemoMachines implements MachinesApi {
 
   async list(_fresh: boolean) {
     // Only this Mac: the Machines page lists it alone, and nothing asks where a change runs.
-    return this.machines.map((m) => ({ ...m }))
+    return this.machines.map((m) => (m.this ? { ...m } : { ...m, update: this.updateOf(m) }))
+  }
+
+  /** Where a machine's Flow stands, as flow home says it: build-box couldn't be reached on its last try, inference-2
+   * waits for the cards running there (its app copies in use, the demo's own cards on it), and one with nothing running
+   * is updated now, as flow home does. */
+  private updateOf(m: MachineEntry): FlowUpdate | null {
+    const to = APP_FLOW.app_version
+    if (this.updating.has(m.id)) return { state: 'updating', to }
+    if (!m.reachable) return m.id === 'build-box' ? { state: 'away', to } : null
+    if (m.flow?.commit === APP_FLOW.commit) return { state: 'current', to }
+    const cards = Math.max([...this.where.values()].filter((h) => h === m.id).length, m.capacity?.slots?.[0]?.in_use ?? 0)
+    if (cards) return { state: 'waiting', to, cards }
+    void this.update(m.id, false, () => {}, true)
+    return { state: 'updating', to }
   }
 
   async add(host: string, onLine: (l: StreamLine) => void) {
@@ -115,20 +131,32 @@ export class DemoMachines implements MachinesApi {
     if (this.mode !== 'one' && !this.machines.some((m) => m.id === host)) this.machines.push(entry(host, host, {}, [0, 4], [28, 32], [0.2, 3]))
   }
 
-  /** Update: inference-2 moves onto the app's Flow; one with demo cards on it asks first (`running`). */
-  async update(host: string, force: boolean, onLine: (l: StreamLine) => void) {
+  /** Update now: inference-2 moves onto the app's Flow; one with demo cards on it asks first (`running`). Try now on
+   * build-box: still not reached. */
+  async update(host: string, force: boolean, onLine: (l: StreamLine) => void, _auto = false) {
     const say = (l: Record<string, unknown>) => onLine({ type: 'flow', host, ...l } as StreamLine)
+    const m = this.machines.find((x) => x.id === host)
+    if (m && !m.reachable) {
+      const error = `could not reach ${host} over SSH: ${m.error?.replace(/^ssh: /, '') ?? 'it did not answer'}`
+      say({ event: 'machine_updated', ok: false, error, reason: 'unreachable' })
+      throw new Error(error)
+    }
     const running = [...this.where].filter(([, h]) => h === host).map(([name]) => name)
     if (running.length && !force) {
       say({ event: 'machine_updated', ok: false, running, error: `cards are running on ${host}: ${running.join(', ')}` })
       return { running }
     }
-    say({ event: 'machine_step', step: 1, of: 1, id: 'update', title: `Updating flow on ${host}` })
-    await sleep(Number(process.env.FLOW_APP_DEMO_STEP_MS) || 350 / this.speed)
-    say({ event: 'output', step: 1, text: `on flow ${APP_FLOW.commit.slice(0, 12)}` })
-    say({ event: 'machine_step_end', step: 1, id: 'update', ok: true })
-    this.machines = this.machines.map((m) => (m.id === host ? { ...m, flow: { ...APP_FLOW } } : m))
-    say({ event: 'machine_updated', ok: true, commit: APP_FLOW.commit })
+    this.updating.add(host)
+    try {
+      say({ event: 'machine_step', step: 1, of: 1, id: 'update', title: `Updating flow on ${host}` })
+      await sleep(Number(process.env.FLOW_APP_DEMO_STEP_MS) || 350 / this.speed)
+      say({ event: 'output', step: 1, text: `on flow ${APP_FLOW.commit.slice(0, 12)}` })
+      say({ event: 'machine_step_end', step: 1, id: 'update', ok: true })
+      this.machines = this.machines.map((x) => (x.id === host ? { ...x, flow: { ...APP_FLOW } } : x))
+      say({ event: 'machine_updated', ok: true, commit: APP_FLOW.commit })
+    } finally {
+      this.updating.delete(host)
+    }
     return {}
   }
 
@@ -140,6 +168,7 @@ export class DemoMachines implements MachinesApi {
     const name = m.this ? thisMachine : m.name
     if (!m.reachable || !m.capacity) return { id: m.id, name: m.name, this: m.this, eligible: false, room: false, reason: null, why_not: `not reachable: ${m.error}` }
     if (m.doctor && !m.doctor.ok) return { id: m.id, name: m.name, this: m.this, eligible: false, room: false, reason: null, why_not: `flow doctor fails on ${name}: ${m.doctor.failing.join(', ')}` }
+    if (this.updating.has(m.id)) return { id: m.id, name: m.name, this: m.this, eligible: true, room: false, updating: true, reason: `updating its Flow to ${APP_FLOW.app_version}`, why_not: null }
     const s = m.capacity.slots![0]
     const room = (s.in_use ?? 0) < s.total
     return { id: m.id, name: m.name, this: m.this, eligible: true, room, reason: room ? `${s.in_use} of ${s.total} slots in use` : `all ${s.total} app slots in use`, why_not: null }
