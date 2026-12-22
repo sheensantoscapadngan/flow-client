@@ -32214,8 +32214,8 @@ def home_version():
     """Which code the running service has: a `flow home start` from different code replaces it."""
     return short_hash(b"".join((ROOT / f).read_bytes() for f in (
         "bin/flow", "lib/flowhome.py", "lib/flowstack.py", "lib/flowmocks.py", "lib/flowapi.py", "lib/flowattach.py",
-        "lib/flowrepos.py", "lib/flowtickets.py", "lib/flowtickets_linear.py", "lib/flowupdate.py", "lib/flowplay.py",
-        "lib/flowreplay.py") if (ROOT / f).exists()))
+        "lib/flowrepos.py", "lib/flowkept.py", "lib/flowtickets.py", "lib/flowtickets_linear.py", "lib/flowupdate.py",
+        "lib/flowplay.py", "lib/flowreplay.py") if (ROOT / f).exists()))
 
 
 def home_token_file():

@@ -29,12 +29,14 @@ import json  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import threading  # noqa: E402
+import time  # noqa: E402
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = Path(HERE).parent
 sys.path.insert(0, str(ROOT / "lib"))
+import flowkept  # noqa: E402
 import flowrepos  # noqa: E402
 import flowtickets  # noqa: E402
 
@@ -92,10 +94,16 @@ BIN = TMP / "bin"
 BIN.mkdir()
 GH_DATA = TMP / "gh.json"
 GH_LOG = TMP / "gh-calls.log"
+GH_SLOW = TMP / "gh-slow"
 (BIN / "gh").write_text('''#!/usr/bin/python3
-import json, os, re, sys
+import json, os, re, subprocess, sys, time
 args = sys.argv[1:]
 open(%(log)r, "a").write(json.dumps(args) + "\\n")
+if os.path.exists(%(slow)r):
+    # GitHub is slow: this call answers once the test says so (the file goes), or after what the file says.
+    until = time.time() + float(open(%(slow)r).read() or 20)
+    while os.path.exists(%(slow)r) and time.time() < until:
+        time.sleep(0.02)
 if os.environ.get("FAKE_GH_DOWN"):
     print("To get started with GitHub CLI, please run:  gh auth login", file=sys.stderr)
     sys.exit(4)
@@ -128,6 +136,14 @@ if args[:2] == ["api", "-i"]:
 if args[:2] == ["api", "graphql"]:
     fields = dict(a.split("=", 1) for a in args[2:] if not a.startswith("-"))
     full = "%%s/%%s" %% (fields["owner"], fields["name"])
+    oids = re.findall(r'c(\\d+): object\\(oid: "([0-9a-f]+)"', fields["query"])
+    if oids:
+        found = {}
+        for i, oid in oids:
+            r = subprocess.run(["git", "log", "-1", "--format=%%cd", "--date=format:%%Y-%%m-%%dT%%H:%%M:%%SZ", oid],
+                               cwd=os.path.join(%(github)r, full + ".git"), capture_output=True, text=True)
+            found["c" + i] = {"oid": oid, "committedDate": r.stdout.strip()} if r.returncode == 0 else None
+        out({"data": {"repository": found}})
     heads = data["branches"].get(full)
     if heads is None:
         out({"data": {"repository": None}, "errors": [{"message": "Could not resolve to a Repository"}]})
@@ -145,7 +161,7 @@ if args[:1] == ["api"] and args[1].startswith("repos/"):
              html_url="https://github.com/%%s/%%s" %% (owner, name)))
 print("stand-in gh: unexpected %%r" %% args, file=sys.stderr)
 sys.exit(2)
-''' % {"log": str(GH_LOG), "data": str(GH_DATA)})
+''' % {"log": str(GH_LOG), "data": str(GH_DATA), "slow": str(GH_SLOW), "github": str(GITHUB)})
 os.chmod(str(BIN / "gh"), 0o755)
 os.environ["PATH"] = "%s:%s" % (BIN, os.environ["PATH"])
 
@@ -179,10 +195,12 @@ def gh_data(**over):
         "repos": {"acme/app": {"default_branch": "main", "private": True},
                   "acme/api": {"default_branch": "main", "private": True},
                   "other/app": {"default_branch": "main", "private": False},
-                  "acme/lib": {"default_branch": "trunk", "private": False}},
-        "branches": {"acme/app": [["feature-old", "2026-03-01T00:00:00Z"], ["main", "2026-01-01T00:00:00Z"],
-                                  ["release/1.0", "2026-06-01T00:00:00Z"], ["feature-new", "2026-11-01T00:00:00Z"],
-                                  ["Fix-login", "2026-09-01T00:00:00Z"]]},
+                  "acme/lib": {"default_branch": "trunk", "private": False},
+                  "acme/vault": {"default_branch": "main", "private": True}},
+        # A repository gh can see and git cannot reach (acme/vault has no bare repository here).
+        "branches": {"acme/vault": [["feature-old", "2026-03-01T00:00:00Z"], ["main", "2026-01-01T00:00:00Z"],
+                                    ["release/1.0", "2026-06-01T00:00:00Z"], ["feature-new", "2026-11-01T00:00:00Z"],
+                                    ["Fix-login", "2026-09-01T00:00:00Z"]]},
     }
     data.update(over)
     GH_DATA.write_text(json.dumps(data))
@@ -191,7 +209,7 @@ def gh_data(**over):
 # ---------------------------------------------------------------------------------------------------- the world
 
 remote_repo("acme", "app", heads=[("feature-old", "2026-03-01T00:00:00"), ("release/1.0", "2026-06-01T00:00:00"),
-                                  ("feature-new", "2026-11-01T00:00:00")])
+                                  ("feature-new", "2026-11-01T00:00:00"), ("Fix-login", "2026-09-01T00:00:00")])
 remote_repo("acme", "api")
 remote_repo("other", "app")
 remote_repo("acme", "lib", default="trunk")
@@ -396,25 +414,39 @@ def resolve_test():
         check(e.reason == "not_found" and "(" not in str(e), "a repository gh does not know is not found")
 
 
+def names(out):
+    return [b["name"] for b in out["branches"]]
+
+
+def forget_kept():
+    """As after a restart: nothing kept in the process, only what is on disk."""
+    with flowkept.CHANGED:
+        flowkept._ALL.clear()
+
+
 def branches_test():
     print("== branches: default first, then most recently committed")
+    ORDER = ["main", "feature-new", "Fix-login", "release/1.0", "feature-old"]
     out = flowrepos.branches("acme/app")
-    check([b["name"] for b in out["branches"]] == ["main", "feature-new", "Fix-login", "release/1.0", "feature-old"]
-          and out["default_branch"] == "main" and out["branches"][0]["default"] and out["via"] == "gh"
-          and out["branches"][1]["committed_at"] == "2026-11-01T00:00:00Z", "every page, in the order the picker shows")
-    check([b["name"] for b in flowrepos.branches("https://github.com/acme/app", "FEAT")["branches"]]
-          == ["feature-new", "feature-old"], "a query filters, any case")
-    check([b["name"] for b in flowrepos.branches(str(CODE / "app"), "fix")["branches"]] == ["Fix-login"],
+    check(names(out) == ORDER and out["default_branch"] == "main" and out["branches"][0]["default"] and out["via"] == "git"
+          and out["branches"][1]["committed_at"] == "2026-11-01T00:00:00Z" and out["total"] == 5,
+          "every branch, in the order the picker shows")
+    out = flowrepos.branches("acme/vault")
+    check(names(out) == ORDER and out["via"] == "gh" and out["branches"][1]["committed_at"] == "2026-11-01T00:00:00Z",
+          "a repository git cannot reach is listed by gh, every page")
+    check(names(flowrepos.branches("https://github.com/acme/app", "FEAT")) == ["feature-new", "feature-old"],
+          "a query filters, any case")
+    check(names(flowrepos.branches(str(CODE / "app"), "fix")) == ["Fix-login"],
           "a local checkout's branches come from its GitHub repository")
     gh_down()
+    shutil.rmtree(str(HOME / ".cache" / "flow" / "branches"))
+    forget_kept()
     try:
         out = flowrepos.branches(str(CODE / "app"))
-        check(out["via"] == "git" and [b["name"] for b in out["branches"]] == ["main", "feature-new", "release/1.0",
-                                                                               "feature-old"]
-              and out["branches"][1]["committed_at"] == "2026-11-01T00:00:00Z",
+        check(out["via"] == "git" and names(out) == ORDER and out["branches"][1]["committed_at"] == "2026-11-01T00:00:00Z",
               "without gh, git lists the heads, ordered by the checkout's own dates")
         out = flowrepos.branches("public/widget")
-        check(out["default_branch"] == "develop" and [b["name"] for b in out["branches"]] == ["develop", "v2"],
+        check(out["default_branch"] == "develop" and names(out) == ["develop", "v2"],
               "a public repository's branches without gh or a checkout")
         try:
             flowrepos.branches("acme/nothing")
@@ -428,6 +460,141 @@ def branches_test():
         check(False, "a folder that is not a checkout")
     except flowrepos.RepoError as e:
         check(e.reason == "bad_repo", "a folder that is not a checkout is refused")
+    alone = CODE / "plain"
+    commit(alone, "start", "2026-01-01T00:00:00")
+    git("branch", "spike", cwd=alone)
+    check(sorted(names(flowrepos.branches(str(alone)))) == ["main", "spike"],
+          "a checkout with no origin lists its own branches")
+
+
+class SlowGithub:
+    """GitHub answers nothing while this holds: gh waits, and git's questions to it do too."""
+
+    def __enter__(self):
+        GH_SLOW.write_text("20")
+        self.real = flowrepos.remote_heads
+
+        def heads(url, cwd=None):
+            while GH_SLOW.exists():
+                time.sleep(0.02)
+            return self.real(url, cwd)
+        flowrepos.remote_heads = heads
+        return self
+
+    def answers(self):
+        if GH_SLOW.exists():
+            GH_SLOW.unlink()
+
+    def __exit__(self, *a):
+        self.answers()
+        until = time.time() + 20
+        while any(k.busy for k in list(flowkept._ALL.values())) and time.time() < until:
+            time.sleep(0.02)
+        flowrepos.remote_heads = self.real
+
+
+def quickly(ask, most=2.0):
+    """(the answer, whether it came without waiting for GitHub, which holds its answers for 20 seconds)."""
+    at = time.time()
+    out = ask()
+    return out, time.time() - at < most
+
+
+def slow_github_test():
+    print("== a slow GitHub never delays what is known")
+    cache = HOME / ".cache" / "flow"
+    ask = lambda q="", **kw: flowrepos.search(q, WORK, CONFIG, CONFIG_DIR, **kw)  # noqa: E731
+    heads = lambda repo, **kw: flowrepos.branches(repo, None, None, WORK, CONFIG, CONFIG_DIR, **kw)  # noqa: E731
+    flowrepos.remote(config=CONFIG, refresh=True)
+    heads("acme/app")
+
+    def aged():
+        for f in [cache / "github-repos.json"] + list((cache / "branches").glob("*.json")):
+            data = json.loads(f.read_text())
+            data["at"] -= 3600
+            f.write_text(json.dumps(data))
+    aged()
+    forget_kept()  # a restart
+    with SlowGithub() as github:
+        out, quick = quickly(lambda: ask(mode="first"))
+        check(quick and out["local"] and len(out["remote"]) == 50 and out["refreshing"],
+              "the repositories kept an hour ago, and the ones here, answer at once, GitHub asked behind")
+        _, quick = quickly(lambda: ask("lib", mode="now"))
+        check(quick, "and so does each letter typed")
+        out, quick = quickly(lambda: heads("acme/app", mode="first"))
+        check(quick and names(out)[:2] == ["main", "feature-new"] and out["refreshing"] and out["at"],
+              "a branch list kept an hour ago answers at once")
+        seed = TMP / "seed" / "acme" / "app"
+        git("checkout", "-q", "-b", "just-pushed", "main", cwd=seed)
+        commit(seed, "new", "2026-12-20T00:00:00")
+        bare = str(GITHUB / "acme" / "app.git")
+        git("push", "-q", bare, "just-pushed", cwd=seed)
+        git("push", "-q", bare, "--delete", "feature-old", cwd=seed)
+        rev = out["rev"]
+        github.answers()
+        while out["refreshing"]:
+            out = heads("acme/app", mode="now", after=out["rev"])
+        check(out["rev"] > rev and names(out)[:2] == ["main", "just-pushed"]
+              and "feature-old" not in names(out), "asked for something newer, the answer comes once GitHub's does: a "
+              "branch pushed since is there, one deleted is gone")
+    # Never listed: what the checkout holds, or the default branch a listing gave.
+    shutil.rmtree(str(cache / "branches"))
+    forget_kept()
+    with SlowGithub():
+        out, quick = quickly(lambda: heads(str(CODE / "app"), mode="now"))
+        check(quick and set(names(out)) >= {"main", "feature-new"} and names(out)[0] == "main" and out["refreshing"]
+              and out["at"] is None, "a checkout's branches show before GitHub was ever asked")
+        out, quick = quickly(lambda: heads("acme/svc-007", mode="now"))
+        check(quick and names(out) == ["main"] and out["default_branch"] == "main" and out["refreshing"],
+              "a repository never opened shows its default branch, as the listing gave it")
+        out, quick = quickly(lambda: heads("public/widget", mode="now"))
+        check(quick and out["branches"] == [] and out["refreshing"], "one nothing is known of says it is being asked")
+        out, quick = quickly(lambda: ask("someone/else", mode="now"))
+        check(quick and out["resolved"] is None and out["resolve_error"] is None and out["refreshing"],
+              "a pasted link nobody lists is looked up behind")
+    # An app that asks once still gets a list where nothing is kept.
+    (cache / "github-repos.json").unlink()
+    forget_kept()
+    check(len(ask(mode="first")["remote"]) == 50, "with nothing kept, an app that asks once waits for the list")
+    out = ask("public/widget", mode="first")
+    check(out["resolved"] and out["resolved"]["default_branch"] == "develop", "and for a pasted link")
+    forget_kept()
+    with SlowGithub():
+        out, quick = quickly(lambda: ask("public/widget", mode="now"))
+        check(quick and out["resolved"]["full_name"] == "public/widget", "looked up once, it is known the next time")
+    # Offline: the last list stays, with why, and is not asked for on every letter.
+    aged()
+    forget_kept()
+    gh_down()
+    try:
+        ask(mode="now")
+        out = ask(mode="now")
+        while out["refreshing"]:
+            out = ask(mode="now", after=out["rev"])
+        check(len(out["remote"]) == 50 and "gh auth login" in out["error"], "offline, the last list stays and says why")
+        asked = len(gh_calls())
+        ask("a", mode="now")
+        ask("ap", mode="now")
+        check(len(gh_calls()) == asked, "and GitHub is not asked again on every letter")
+    finally:
+        gh_down(False)
+
+
+def many_branches_test():
+    print("== thousands of branches")
+    bare = remote_repo("acme", "big")
+    sha = git("rev-parse", "main", cwd=bare)
+    subprocess.run(["git", "update-ref", "--stdin"], cwd=str(bare), check=True, text=True,
+                   input="".join("create refs/heads/team/work-%04d %s\n" % (i, sha) for i in range(3000)))
+    gh_data()
+    before = len(gh_calls())
+    out = flowrepos.branches("acme/big", limit=None)
+    calls = gh_calls()[before:]
+    check(len(out["branches"]) == 3001 and out["branches"][-1]["committed_at"], "every one is listed, with its date")
+    check(len([c for c in calls if c[:2] == ["api", "graphql"]]) == 1,
+          "in one question for the names and one for the dates, however many: %d" % len(calls))
+    check(len(flowrepos.branches("acme/big")["branches"]) == 200 and flowrepos.branches("acme/big")["total"] == 3001,
+          "an older app gets the first 200, as before")
 
 
 def clone_test():
@@ -654,7 +821,7 @@ def mine_test():
     linear.server.shutdown()
 
 
-for test in (known_test, known_cost_test, remote_test, resolve_test, branches_test, clone_test, search_test, mine_test):
+for test in (known_test, known_cost_test, remote_test, resolve_test, branches_test, clone_test, slow_github_test, many_branches_test, search_test, mine_test):
     try:
         test()
     except Exception as e:  # a crash fails that test and the rest still run

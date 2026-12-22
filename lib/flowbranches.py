@@ -6,8 +6,9 @@ worktrees never change. This module lists the branches a person can pick, finds 
 and keeps that worktree.
 
   listing(repo, query, ...)   the checkout's own branches and origin's, the default first, then the most recently
-                              committed; origin is fetched first when the checkout last fetched over FETCH_AGE ago. A
-                              GitHub repository with no checkout here lists GitHub's (lib/flowrepos.py branches).
+                              committed; origin's come from the one kept list New change's base picker reads too
+                              (lib/flowrepos.py branches), so nothing is fetched to show them. A GitHub repository
+                              with no checkout here lists GitHub's.
   resolve(path, branch)       (ref, commit) for a branch: origin's, fetched first, or the local branch when it holds
                               origin's commit (it is ahead) or origin has none; None when neither has it
   on_remote(github, branch)   whether GitHub has the branch (True, False, or None when it cannot tell)
@@ -18,13 +19,10 @@ the worktree's own entry; nothing here checks out, resets or cleans anything but
 """
 import os
 import shutil
-import time
 from pathlib import Path
 
 import flowrepos
 
-# How long a checkout's last fetch counts as fresh for the branch list, in seconds.
-FETCH_AGE = 600
 FETCH_TIMEOUT = 60
 CHECKOUT_TIMEOUT = 600
 LIMIT = 300
@@ -57,55 +55,6 @@ def default_branch(path):
     return flowrepos.describe(path).get("default_branch")
 
 
-def fetched_at(path):
-    """When the checkout last fetched (its FETCH_HEAD's time), or None."""
-    common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path).stdout.strip()
-    try:
-        return os.path.getmtime(os.path.join(common, "FETCH_HEAD")) if common else None
-    except OSError:
-        return None
-
-
-def fetch_if_stale(path, age=FETCH_AGE):
-    """Fetches origin when the checkout last fetched over `age` seconds ago. Returns why it could not, or None."""
-    if not has_origin(path):
-        return None
-    at = fetched_at(path)
-    if at is not None and time.time() - at < age:
-        return None
-    r = git(["fetch", "--quiet", "origin"], path, timeout=FETCH_TIMEOUT)
-    return None if r.returncode == 0 else "could not fetch: %s" % flowrepos.last_line(r.stderr or r.stdout)
-
-
-def stamp(unix):
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(unix)))
-
-
-def checkout_branches(path, age=FETCH_AGE):
-    """(default, [{name, committed_at, local, remote}], error) for a checkout: its own branches and origin's."""
-    error = fetch_if_stale(path, age)
-    r = git(["for-each-ref", "--format=%(refname)%09%(committerdate:unix)", "refs/heads", "refs/remotes/origin"], path)
-    found, when = {}, {}
-    for line in r.stdout.splitlines():
-        ref, _, unix = line.partition("\t")
-        if ref.startswith("refs/heads/"):
-            name, where = ref[len("refs/heads/"):], "local"
-        elif ref.startswith("refs/remotes/origin/"):
-            name, where = ref[len("refs/remotes/origin/"):], "remote"
-        else:
-            continue
-        if name == "HEAD":
-            continue
-        entry = found.setdefault(name, {"name": name, "committed_at": None, "local": False, "remote": False})
-        entry[where] = True
-        if unix.strip().isdigit() and int(unix) > when.get(name, -1):
-            when[name] = int(unix)
-            entry["committed_at"] = stamp(unix)
-    out = sorted(found.values(), key=lambda e: e["name"].lower())
-    out.sort(key=lambda e: when.get(e["name"], -1), reverse=True)  # stable: newest first, undated last
-    return default_branch(path), out, error
-
-
 def checkout_of(repo, work_dir=None, config=None, config_dir=None):
     """(main checkout or None, owner/name or None) for a checkout's path, owner/name or a GitHub URL."""
     if isinstance(repo, str) and os.path.isabs(os.path.expanduser(repo)):
@@ -121,30 +70,34 @@ def checkout_of(repo, work_dir=None, config=None, config_dir=None):
     return flowrepos.local_path(found[0], found[1], flowrepos.known(work_dir, config, config_dir)), full
 
 
-def listing(repo, query=None, work_dir=None, config=None, config_dir=None, age=FETCH_AGE):
+def listing(repo, query=None, work_dir=None, config=None, config_dir=None, mode="current", after=None, limit=LIMIT):
     """GET /api/chats/branches: {repo, default_branch, checked_out, branches: [{name, committed_at, default, local,
-    remote}], via, error}. `checked_out` is the branch the checkout here is on now (what a chat with no branch picked
-    reads), null when there is none here or it is detached. `via` is git (a checkout here) or gh / git (GitHub's
-    list, for a repository not on this machine)."""
+    remote}], via, at, refreshing, rev, error}. `checked_out` is the branch the checkout here is on now (what a chat
+    with no branch picked reads), null when there is none here or it is detached. origin's branches, `via`, `at`,
+    `refreshing`, `rev`, `error`, `mode` and `after` are lib/flowrepos.py branches'."""
     path, github = checkout_of(repo, work_dir, config, config_dir)
-    current = None
-    if path:
-        default, heads, error = checkout_branches(path, age)
-        via = "git"
-        current = git(["symbolic-ref", "--quiet", "--short", "HEAD"], path).stdout.strip() or None
-    else:
-        try:
-            got = flowrepos.branches(github, None, limit=LIMIT, work_dir=work_dir, config=config, config_dir=config_dir)
-        except flowrepos.RepoError as e:
+    try:
+        got = flowrepos.branches(path or github, None, None, work_dir, config, config_dir, mode, after)
+    except flowrepos.RepoError as e:
+        if not path:
             raise BranchError(e.reason, str(e))
-        default, via, error = got["default_branch"], got["via"], None
-        heads = [{"name": b["name"], "committed_at": b["committed_at"], "local": False, "remote": True}
-                 for b in got["branches"]]
-    heads = sorted(heads, key=lambda h: h["name"] != default)  # stable: the default first
+        got = {"default_branch": default_branch(path), "branches": [], "via": "git", "at": None, "refreshing": False,
+               "rev": 0, "error": str(e)}
+    default, current = got["default_branch"], None
+    theirs = not path or has_origin(path)
+    found = {b["name"]: {"name": b["name"], "committed_at": b["committed_at"], "local": False, "remote": theirs}
+             for b in got["branches"]}
+    if path:
+        current = git(["symbolic-ref", "--quiet", "--short", "HEAD"], path).stdout.strip() or None
+        for name, _, at in flowrepos.tracked(path, "refs/heads"):
+            entry = found.setdefault(name, {"name": name, "committed_at": None, "local": False, "remote": False})
+            entry.update(local=True, committed_at=max(entry["committed_at"] or "", at or "") or None)
     q = (query or "").strip().lower()
-    out = [dict(h, default=h["name"] == default) for h in heads if not q or q in h["name"].lower()]
-    return {"repo": github or path, "default_branch": default, "checked_out": current, "branches": out[:LIMIT],
-            "via": via, "error": error}
+    names = flowrepos.in_order([(e["name"], e["committed_at"]) for e in found.values()], default)
+    out = [dict(found[n], default=n == default) for n, _ in names if not q or q in n.lower()]
+    return {"repo": github or path, "default_branch": default, "checked_out": current,
+            "branches": out[:limit] if limit else out, "via": got["via"], "at": got["at"],
+            "refreshing": got["refreshing"], "rev": got["rev"], "error": got["error"]}
 
 
 def resolve(path, branch, fetch=True):

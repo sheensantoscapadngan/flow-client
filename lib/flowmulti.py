@@ -69,6 +69,12 @@ def github_of(path):
     return "%s/%s" % found if found else None
 
 
+def no_base(main, base):
+    """What a new change says of a base branch neither GitHub nor the checkout `main` has."""
+    return "%s has no branch called %s, on GitHub or here; pick another base branch" % (
+        github_of(str(main)) or os.path.basename(str(main)), base)
+
+
 def short_name(path, github=None):
     """A repository's name in a card: its GitHub name, else its main checkout's folder, lower case (as `flow link`
     names a linked worktree)."""
@@ -213,7 +219,7 @@ class Card:
             main = item["main"]
             start = self.api.card_base(main, item["base"])
             if not start:
-                return fail("%s has no branch %s" % (main, item["base"]), "no_base")
+                return fail(no_base(main, item["base"]), "no_base")
             where = self.folder(main, branch)
             if where.exists() or self.api.git(["rev-parse", "--verify", "--quiet", "refs/heads/%s" % branch],
                                              main).returncode == 0:
