@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { screenshot } from '../helpers/screenshot.mts'
 import { settle } from '../helpers/settle.mts'
+import { expectShownOnce } from '../helpers/shown-once.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -351,12 +352,8 @@ test('a point worth raising and a disputed claim each have their own thread', as
   // Raised, it is recorded, and says so in place.
   await expect(choice).toHaveAttribute('data-chosen', 'Raise it')
   await expect(choice.getByTestId('choice-made')).toHaveText('Recorded: Raise it')
-  // Decided, it is on the record, as the point itself, with nothing to see running.
-  await page.getByTestId('decisions-record-line').click()
-  const raised = page.getByTestId('decision').filter({ has: page.getByTestId('decision-chosen').getByText('Raise it', { exact: true }) })
-  await expect(raised).toBeVisible()
-  await expect(raised).not.toContainText('Raise:')
-  await expect(raised).not.toHaveAttribute('data-followed', /./)
+  // Decided, it shows where it was answered, and so not in the record's line as well while it does (each shows once).
+  await expectShownOnce(page)
   await page.getByTestId('tab-built').click()
   const view = page.getByTestId('how-built')
   await openAll(view)
