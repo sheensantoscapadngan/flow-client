@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { answerMessage } from '../../src/shared/display'
 import { tabCount, type OpenView } from '../../src/shared/open'
-import { answerTurn, answerTurnOf, planAnswerRequest, planAnswers, queuedText, takingInLine, withPlanAnswer, withPlanAnswerTakenBack } from '../../src/shared/planquestions'
+import { answerTurn, answerTurnOf, planAnswerRequest, planAnswers, queuedText, takingInLine, threadAnswer, withPlanAnswer, withPlanAnswerTakenBack } from '../../src/shared/planquestions'
 import { toRecord } from '../../src/shared/record'
 import type { OpenDecision, TaskStatus } from '../../src/shared/types'
 import { ANSWER_QUEUED } from '../../src/shared/waiting'
@@ -110,6 +110,18 @@ describe('a plan question settled in a conversation', () => {
 
   it('a question another choice made moot says which choice settled it, and where that choice’s row is', () => {
     expect(planAnswers(settled())[1]).toMatchObject({ key: 'plan:Q2', chosen: 'Not needed: the page is never empty', settledBy: { key: 'plan:Q1', chosen: 'Round down' } })
+  })
+
+  it('goes to the plan’s conversation as a click’s answer does, while the plan is open (guard)', () => {
+    const line = { type: 'flow', event: 'recorded', decision: 'rec:1', chosen: 'Round down', why: 'totals never round up', question: ROUND.question, entity: 'plan:Q1', to_plan: true }
+    const a = threadAnswer(line)!
+    // The same turn a click on the row sends (views/Card.tsx answer), so its row reads the same states.
+    expect(answerTurn(a.id, a.said, a.question)).toBe(answerTurn('Q1', 'Round down, totals never round up', ROUND.question))
+    expect(threadAnswer({ ...line, why: '' })).toEqual({ id: 'Q1', said: 'Round down', question: ROUND.question })
+    // Not a plan question's, or the plan is approved: nothing goes to the plan.
+    expect(threadAnswer({ ...line, entity: 'rec:4' })).toBeNull()
+    expect(threadAnswer({ ...line, to_plan: false })).toBeNull()
+    expect(threadAnswer({ ...line, event: 'result' })).toBeNull()
   })
 
   it('an answer given on its row is not from a conversation', () => {

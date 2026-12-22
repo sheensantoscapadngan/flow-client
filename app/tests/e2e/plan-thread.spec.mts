@@ -1,8 +1,8 @@
 // A plan question settled in its own thread shows as answered at once (design.md "Plan questions"): the thread's agent
 // records the person's choice through its tool once they have chosen, never while they are still weighing it; the chat
 // says "Recorded: … · Change" under that reply, and the card's row folds to the answer, saying it was decided in
-// conversation, with a link back to it. Change from the chat opens the row to answer again. Demo data: the stand-in
-// agent of fixtures-answers.ts (threadChoice). No screenshot.
+// conversation, with a link back to it, and goes to the plan's conversation as a clicked answer does. Change from the
+// chat opens the row to answer again. Demo data: the stand-in agent of fixtures-answers.ts (threadChoice). No screenshot.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -68,6 +68,12 @@ test('a plan question settled in its own thread is recorded and folds on the car
   await expect(answered(BUTTON).getByTestId('plan-answer-chosen')).toHaveText('Your answer: Import invoices from a file')
   await expect(answered(BUTTON).getByTestId('plan-answer-conversation')).toHaveText('Decided in conversation')
   await expect(asked(BUTTON)).toHaveCount(0)
+
+  // It goes to the plan's conversation as a clicked answer does: the row says so while the plan takes it in, and the
+  // line goes once the plan says it.
+  await expect(answered(BUTTON)).toHaveAttribute('data-turn', 'running')
+  await expect(answered(BUTTON).getByTestId('plan-answer-line')).toHaveText('Flow is updating the plan with it…')
+  await expect(answered(BUTTON).getByTestId('plan-answer-line')).toHaveCount(0, { timeout: 15000 })
 
   // Change, from the chat, opens the row to answer again; Cancel (the thread put away) leaves the answer as it was.
   await note.getByTestId('chat-recorded-change').click()

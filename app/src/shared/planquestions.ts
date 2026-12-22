@@ -32,6 +32,17 @@ export function queuedText(text: string): string {
   return a.question ? `Your answer to “${a.question}”: ${a.answer}` : `Your answer: ${a.answer}`
 }
 
+/** A plan question's answer recorded in its own thread (the turn's `recorded` line, bin/flow thread_decided), as the plan's
+ * conversation is sent it: the same answer turn a click sends, while the plan is still open to take it in. Null for
+ * any other recorded choice. */
+export function threadAnswer(line: Record<string, unknown>): { id: string; said: string; question: string | null } | null {
+  const id = /^plan:(Q\d+)$/.exec(String(line.entity ?? ''))?.[1]
+  const chosen = typeof line.chosen === 'string' ? line.chosen.trim() : ''
+  if (line.type !== 'flow' || line.event !== 'recorded' || !id || !chosen || line.to_plan !== true) return null
+  const why = typeof line.why === 'string' ? line.why.trim() : ''
+  return { id, said: why ? `${chosen}, ${why}` : chosen, question: typeof line.question === 'string' && line.question.trim() ? line.question.trim() : null }
+}
+
 /** What answering a plan question records (POST /api/decisions, intent `record.decision`): the person's decision under
  * the question's key, from the plan's conversation, which it goes to. */
 export function planAnswerRequest(task: string, q: Pick<OpenDecision, 'id' | 'question' | 'options' | 'recommended'>, chosen: string, why = ''): DecisionRequest | { error: string } {

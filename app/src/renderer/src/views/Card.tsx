@@ -17,7 +17,8 @@ import { useResource } from '../resource'
 import { STATUS_MS, taskStatus } from '../resources'
 import { Banner } from '../ui/feedback'
 import { Chat, sendTurn, useChatSession, type Pending } from '../components/Chat'
-import { answerTurn, planAnswerRequest, planKey, withPlanAnswer, withPlanAnswerTakenBack } from '../../../shared/planquestions'
+import { answerTurn, planAnswerRequest, planKey, withPlanAnswer } from '../../../shared/planquestions'
+import { savingAnswer, sendPlanAnswer } from '../planAnswer'
 import { ChatStrip, useCardChats } from '../components/CardChats'
 import { cardChatEmpty, DRAFT_CHAT, DRAFT_EMPTY, DRAFT_SESSION, EARLIER_CHAT, flowRoundLine, flowsOwnTurn, personsTurn, PLAN_CHAT, type StripChat } from '../../../shared/chats'
 import { toChat } from '../../../shared/chat'
@@ -62,7 +63,7 @@ import { DecidedBeforeHint, FromRecord, recordQuery, recordRepos } from '../comp
 import { offerShot, setFocus as focusEntity, useCardRecord, type OpenView, type RecordView } from '../components/record/store'
 import { actOnRow, fixMessage } from '../components/record/Followed'
 import { recordOnlyNeeds } from '../../../shared/attention'
-import { behaviourCount, behaviourTitle, countsAsBehaviour, decisionRequest, followedOf, proveError, scenariosFor, type DecisionRequest, type FollowedView, type RecBehaviour, type RecDecision } from '../../../shared/record'
+import { behaviourCount, behaviourTitle, countsAsBehaviour, decisionRequest, followedOf, proveError, scenariosFor, type FollowedView, type RecBehaviour, type RecDecision } from '../../../shared/record'
 import type { FixOptions } from '../../../shared/address'
 import { decidedHere, decideOutcome, fixNowOnList, startFixesAfter } from '../../../shared/deciding'
 import { startKind } from '../../../shared/intent'
@@ -200,8 +201,6 @@ const FLOW_LOG = 'What Flow did'
 
 let nonce = 1
 
-// Each plan question's answer being saved, by card and question: a take-back waits for it (Card's sendAnswer).
-const recording = new Map<string, Promise<void>>()
 
 export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   nav: CardNav
@@ -465,19 +464,11 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     if (!q) return void sendTurn(name, 'plan', answerTurn(id, chosen, null))
     const req = planAnswerRequest(name, q, chosen, why)
     if ('error' in req) return toast(req.error)
-    const saved = new Promise<void>((done) => intents.run('record.decision', { ...req }, { target: planKey(id), line: true, status: (v) => withPlanAnswer(v, id, chosen), onAnswer: () => done() }))
-    recording.set(`${name}\u0000${id}`, saved)
+    savingAnswer(name, id, new Promise<void>((done) => intents.run('record.decision', { ...req }, { target: planKey(id), line: true, status: (v) => withPlanAnswer(v, id, chosen), onAnswer: () => done() })))
     sendAnswer(id, why ? `${chosen}, ${why}` : chosen, q.question)
   }
-  // Taken back (Cancel while it waits for Flow's reply, or the queue's ✕), at once on the row; the engine is asked once
-  // it has the answer it takes back, so the two never cross.
-  const sendAnswer = (id: string, said: string, question: string) => void sendTurn(name, 'plan', answerTurn(id, said, question), [], {
-    answers: planKey(id),
-    onUnqueue: () => intents.run('record.decision', { task: name, take_back: planKey(id) }, {
-      target: planKey(id), line: true, status: (v) => withPlanAnswerTakenBack(v, id),
-      via: async () => (await recording.get(`${name}\u0000${id}`), flow().recordDecision({ task: name, take_back: planKey(id) } as DecisionRequest))
-    })
-  })
+  // Taken back (Cancel while it waits for Flow's reply, or the queue's ✕), at once on the row (planAnswer.ts).
+  const sendAnswer = (id: string, said: string, question: string) => void sendPlanAnswer(name, id, said, question, toast)
 
   // An open decision answered in Decisions: the plan's go to its conversation; any other is recorded as chosen.
   const choose = (d: RecDecision, option: string) => void answerOpen(d, option, '').then((error) => error && toast(error))

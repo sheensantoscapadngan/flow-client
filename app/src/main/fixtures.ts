@@ -1112,7 +1112,8 @@ export class FixtureSource implements DataSource {
       if (settled) {
         const { entity, ...d } = settled
         const r = await this.recordDecision(d)
-        push({ type: 'flow', event: 'recorded', decision: String((r.decision as { id?: unknown }).id ?? ''), chosen: d.chosen, entity, at: new Date().toISOString() })
+        push({ type: 'flow', event: 'recorded', decision: String((r.decision as { id?: unknown }).id ?? ''), chosen: d.chosen, why: d.why, question: d.question,
+          entity, to_plan: !this.status(c).plan?.approved, at: new Date().toISOString() })
       }
       return
     }

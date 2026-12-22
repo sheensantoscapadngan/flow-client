@@ -137,6 +137,14 @@ function emit(s: Session) {
   for (const l of s.listeners) l()
 }
 
+/** What follows from a turn's lines as they arrive, beyond its chat (a choice recorded in a thread goes to the plan's
+ * conversation, planAnswer.ts): each hook sees every live line once, never a transcript read back. */
+const lineHooks = new Set<(task: string, session: string, l: StreamLine) => void>()
+export function onTurnLine(hook: (task: string, session: string, l: StreamLine) => void): () => void {
+  lineHooks.add(hook)
+  return () => void lineHooks.delete(hook)
+}
+
 /** Runs one streamed call, drawing at most every 30 ms (a timer, so a hidden window still catches up). */
 async function stream(s: Session, call: (onLine: (l: StreamLine) => void) => Promise<{ ok: boolean; error?: string }>) {
   s.running = true
@@ -146,6 +154,7 @@ async function stream(s: Session, call: (onLine: (l: StreamLine) => void) => Pro
   let pending = false
   const onLine = (l: StreamLine) => {
     s.lines = [...s.lines, l]
+    for (const hook of lineHooks) hook(s.task, s.session, l)
     // Drawn at once: the box frees the moment the answer is whole.
     if (l.type === 'flow' && l.event === 'answered') {
       s.answered = true

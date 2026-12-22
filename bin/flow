@@ -14065,8 +14065,11 @@ def thread_decided(t, e, info, spec, stream):
 
     def said(d):
         # Said as soon as it is recorded, before its check: the card shows it at once (a plan question's under its key).
-        stream.flow("recorded", decision=d["id"], chosen=d["chosen"],
-                    entity=d["subject"] if fr.PLAN_SUBJECT.match(str(d.get("subject") or "")) else d["id"])
+        # A plan question's answer, while the plan is open, then goes to the plan's conversation as a click's does
+        # (`to_plan`: the app sends it there, app/src/renderer/src/planAnswer.ts).
+        plan = bool(fr.PLAN_SUBJECT.match(str(d.get("subject") or "")))
+        stream.flow("recorded", decision=d["id"], chosen=d["chosen"], why=d["why"], question=d["question"],
+                    entity=d["subject"] if plan else d["id"], to_plan=plan and not approved(t))
     try:
         with contextlib.redirect_stdout(sys.stderr):
             return decision_recorded(t, fr, body, said=said)

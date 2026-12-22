@@ -2374,7 +2374,11 @@ screen. Where it conflicts with an earlier section, it wins.
       said again nothing), and the chat says it under that reply, quietly: "Recorded: … · **Change**", Change opening
       its row on Decisions to answer again. The card shows it at once: the row folds to the answer and says **Decided
       in conversation**, which opens that conversation again; an open thread stays beside its row as the row is drawn
-      again (folded, or opened to change), found again by its entity.
+      again (folded, or opened to change), found again by its entity. Choosing there is enough: while the plan is open,
+      a plan question's answer goes to the plan's conversation exactly as a clicked one does (the turn's `recorded`
+      line says `to_plan`; renderer/src/planAnswer.ts sends both), so its row says the same things: "Flow is updating
+      the plan with it…", Cancel while it waits, Try again, and Update the plan only once that turn ended and the plan
+      still does not say it.
     - **What a choice settles for others.** A recorded choice's check (check-decision) is given the plan's questions
       still open and says which it answers or makes moot (`closes`): each is answered as the choice settles it ("Not
       needed: the export is never emailed"), under its key, saying which choice settled it (`settled_by`); its row folds

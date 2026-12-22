@@ -5498,6 +5498,10 @@ def thread_record_test():
     check(r.returncode == 0 and len(said) == 1 and said[0]["chosen"] == "A download link" and said[0]["entity"] == "plan:Q1"
           and flow_events(lines, "result")[-1]["recorded"] == said[0]["decision"],
           "the agent's call records it: the turn says what was recorded, in the option's own words (%s)" % said)
+    check(said[0].get("to_plan") is True and said[0].get("question") == "How does the export reach the person?"
+          and said[0].get("why") == "emails get lost",
+          "a plan question's answer says it goes to the plan's conversation, with the question and the reason, as a "
+          "click's answer does")
     check(len(current) == 1 and current[0]["id"] == said[0]["decision"] and current[0]["who"] == "user"
           and current[0]["why"] == "emails get lost"
           and (current[0].get("from") or {}).get("conversation") == "thread-%s" % info["session_id"]
@@ -5532,7 +5536,7 @@ def thread_record_test():
                     FAKE_CHECK_VERDICT=json.dumps({"replaces": [{"id": other["id"], "why": "made up for the test"}]}))
     rec = {x["id"]: x for x in json.loads(e.flow("status", "--json"))["record"]["decisions"]}
     new = flow_events(lines, "recorded")
-    check(r.returncode == 0 and len(new) == 1 and new[0]["entity"] == new[0]["decision"]
+    check(r.returncode == 0 and len(new) == 1 and new[0]["entity"] == new[0]["decision"] and new[0]["to_plan"] is False
           and rec[new[0]["decision"]]["chosen"] == "90 days" and rec[kept["id"]]["status"] == "superseded"
           and rec[kept["id"]]["superseded_by"] == new[0]["decision"],
           "a choice changed in its thread changes the decision: the earlier one is kept, marked changed by it")
