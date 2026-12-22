@@ -117,7 +117,7 @@ def remove_named(name_prefix, run=None, timeout=30):
         if not name.startswith(name_prefix + "-"):
             continue
         try:
-            if run(["docker", "rm", "-f", name]).returncode == 0:
+            if run(["docker", "rm", "-f", "-v", name]).returncode == 0:
                 gone.append(name)
         except (OSError, subprocess.SubprocessError):
             pass
@@ -233,7 +233,7 @@ def cleanup(task_name, run=None, which=shutil.which):
         return r.stdout if r.returncode == 0 else None
     names = out(["docker", "ps", "-a", "--filter", "label=%s=%s" % (LABEL, task_name), "--format", "{{.Names}}"])
     for name in (names or "").split():
-        if out(["docker", "rm", "-f", name]) is not None:
+        if out(["docker", "rm", "-f", "-v", name]) is not None:
             gone["containers"].append(name)
     mine = prefix(task_name)
     for tool, listing, delete in (("kind", ["kind", "get", "clusters"], lambda n: ["kind", "delete", "cluster", "--name", n]),
@@ -354,17 +354,17 @@ def board_stops(status):
                     and set(n.get("scenarios") or []) <= busy)]
 
 
-def set_setting(config_dir, on):
-    """Turns Flow setting blocked tests up by itself on or off for this machine (machine.json `auto_setup`), keeping
-    the file's other settings. Returns the setting."""
+def set_setting(config_dir, on, key="auto_setup"):
+    """Turns Flow setting blocked tests up by itself on or off for this machine (machine.json `auto_setup`), or another
+    on-or-off setting of its (`key`), keeping the file's other settings. Returns the setting."""
     path = Path(config_dir) / "machine.json"
     data = read_json(path) if path.exists() else {}
     if data is None:
         raise UnblockError("%s is not a JSON object; fix it first (flow fix)" % path)
-    data["auto_setup"] = bool(on)
+    data[key] = bool(on)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.%d.tmp" % os.getpid())
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     os.chmod(str(tmp), 0o600)
     os.replace(str(tmp), str(path))
-    return {"auto_setup": bool(on)}
+    return {key: bool(on)}

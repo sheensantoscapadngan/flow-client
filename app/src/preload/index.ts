@@ -1,6 +1,7 @@
 // The renderer's only door to the app: named calls over IPC. No Node, no token, no file system.
 import type { MarkSet, MeaningAnswer, MeaningAsk, ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
+import type { MachineStorage } from '../shared/storage'
 import type { TestingSettings } from '../shared/unblock'
 import type { UpdateView } from '../shared/update'
 import type { LiveProgress } from '../main/datasource'
@@ -32,6 +33,7 @@ import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '..
 import type { SavedLogin, SavedLogins } from '../shared/test-logins'
 import type { SupportSaved } from '../shared/support'
 import type { CardPush, FeedState } from '../shared/feed'
+import type { InFront, NoticePlace, NoticeSettings, NoticeView } from '../shared/notice'
 import type { IntentAnswer, IntentBody } from '../shared/intent'
 import type { TermInfo, TermWhere } from '../shared/terminal'
 import type { ActionName, ActionOptions, BatchDecision, CardRequest, DecisionChoice, ReviewRequest, WaitingPr, FlowEvent, LiveFrame, LiveInput, LiveStatus, MachineInfo, PrAddition, OwnFinding, StreamLine, TaskStatus, TaskSummary } from '../shared/types'
@@ -144,6 +146,9 @@ const api = {
   /** How Flow tests on a machine: whether it sets up a blocked test by itself (null value: a Flow without it). */
   testing: (machine: string | null): Promise<Result & { value?: TestingSettings | null }> => ipcRenderer.invoke('testing', machine),
   setTesting: (machine: string | null, patch: TestingSettings): Promise<Result & { value?: TestingSettings | null }> => ipcRenderer.invoke('set-testing', machine, patch),
+  /** Docker's storage on a machine: what its clean-up last did (null value: nothing to say, or a Flow without it). */
+  storage: (machine: string | null): Promise<Result & { value?: MachineStorage | null }> => ipcRenderer.invoke('storage', machine),
+  setStorage: (machine: string | null, trim: boolean): Promise<Result & { value?: MachineStorage | null }> => ipcRenderer.invoke('set-storage', machine, trim),
   action: (name: string, action: ActionName, opts?: ActionOptions): Promise<Result> => ipcRenderer.invoke('action', name, action, opts),
   /** One click as an intent (main/intents.ts): answered done, started, saved, not needed or failed; never throws. */
   intent: (name: string, body: IntentBody): Promise<IntentAnswer> => ipcRenderer.invoke('intent', name, body),
@@ -311,6 +316,19 @@ const api = {
   openExternal: (url: string) => ipcRenderer.invoke('open-external', url),
   /** The Dock's progress bar: how far along the most advanced running command is (0..1), or null for none. */
   dockProgress: (fraction: number | null) => ipcRenderer.send('dock-progress', fraction),
+  /** Notifications (design.md "Notifications"): this computer's switches, a test, the system's own page for them, what
+   * this window shows (so what is in front of the person is not told), and where a click on one leads. */
+  notices: {
+    state: (): Promise<NoticeView> => ipcRenderer.invoke('notices'),
+    set: (patch: Partial<NoticeSettings>): Promise<NoticeView> => ipcRenderer.invoke('set-notices', patch),
+    on: (cb: (v: NoticeView) => void) => listen('notices-changed', cb),
+    test: (): Promise<NoticeView> => ipcRenderer.invoke('notices-test'),
+    systemSettings: (): Promise<void> => ipcRenderer.invoke('notices-system'),
+    inFront: (at: InFront) => ipcRenderer.send('in-front', at),
+    /** The place a click asked for, once; null when none waits. */
+    place: (): Promise<NoticePlace | null> => ipcRenderer.invoke('open-place'),
+    onPlace: (cb: () => void) => listen('open-place', cb)
+  },
   /** Puts text on the clipboard (the window need not have focus, as navigator.clipboard does). */
   copy: (text: string): Promise<void> => ipcRenderer.invoke('copy-text', text),
   /** Settings' Troubleshooting: Flow's own logs saved as a zip for its developer (null: the person closed the save

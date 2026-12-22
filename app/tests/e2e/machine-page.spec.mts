@@ -213,3 +213,54 @@ test('things to fix: each its own row, to fix first, Repair in the top bar', asy
     rmSync(userData, { recursive: true, force: true })
   }
 })
+
+test('Docker storage: one quiet line with what was cleaned up, its details and setting behind it, and a nearly full disk said plainly', async () => {
+  const { app, page, userData } = await launch({ FLOW_APP_DEMO_DOCTOR: 'fine', FLOW_APP_DEMO_MACHINES: '1' })
+  try {
+    await openThisMac(page)
+    const storage = page.getByTestId('storage')
+    const line = storage.getByTestId('storage-line')
+    await expect(line).toHaveText(/^Docker storage · Freed 32 GB (yesterday|on \w{3} \d+)Show$/)
+    // Room to spare: nothing warns, and what is behind the line waits to be asked for.
+    await expect(storage.getByTestId('disk-low')).toHaveCount(0)
+    await expect(storage.getByTestId('storage-details')).toHaveCount(0)
+    await line.click()
+    await expect(storage.getByTestId('storage-removed').getByTestId('storage-row')).toHaveText([
+      '14 app images · no work uses them any more22 GB', '3 data volumes · of app copies that are gone1.8 GB', 'Build cache · not used for a week7.4 GB'])
+    await expect(storage.getByTestId('storage-using').getByTestId('storage-row')).toHaveText([
+      'Build cache19 GB', 'Images18 GB', 'Data of app copies2.6 GB', 'Saved starting data1.3 GB',
+      '41 unused volumes with no name · Flow can’t tell whose, so it leaves them3.2 GB'])
+    // The setting shows the click at once and keeps it when the page is opened again.
+    const trim = storage.getByTestId('storage-trim-toggle')
+    await expect(trim).toBeChecked()
+    await trim.click()
+    await expect(trim).not.toBeChecked()
+    expect(await clipped(page)).toEqual([])
+    await storage.scrollIntoViewIfNeeded()
+    await shot(app, page, 'storage')
+    await page.getByTestId('back').click()
+    await page.locator('[data-testid=machine-row][data-machine=local]').getByTestId('machine-name').click()
+    await line.click()
+    await expect(trim).not.toBeChecked()
+    await expect(storage.getByTestId('storage-error')).toHaveCount(0)
+
+    // mini's disk is nearly full: said with what is left and what uses it.
+    await page.getByTestId('back').click()
+    await page.locator('[data-testid=machine-row][data-machine=mini]').getByTestId('machine-name').click()
+    const mini = page.getByTestId('machine-detail')
+    await expect(mini.getByTestId('disk-low')).toContainText('The disk is nearly full · 8.7 GB of 245 GB free')
+    await expect(mini.getByTestId('disk-low-uses')).toHaveText('Docker has build cache 16 GB, images 12 GB and saved starting data 1.3 GB.')
+    await expect(mini.getByTestId('storage-line')).toHaveText('Docker storage · Nothing to clean up so farShow')
+    expect(await clipped(page)).toEqual([])
+    await shot(app, page, 'storage-low')
+
+    // A machine whose Flow is older than this says nothing of it.
+    await page.getByTestId('back').click()
+    await page.locator('[data-testid=machine-row][data-machine=inference-2]').getByTestId('machine-name').click()
+    await expect(page.getByTestId('machine-detail').getByTestId('running-here')).toBeVisible()
+    await expect(page.getByTestId('storage')).toHaveCount(0)
+  } finally {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  }
+})

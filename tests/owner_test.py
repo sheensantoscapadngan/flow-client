@@ -20,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = os.path.join(os.path.dirname(HERE), "lib")
 TMP = Path(tempfile.mkdtemp(prefix="flow-owner-"))
 sys.path.insert(0, LIB)
+import flowapi  # noqa: E402
 import flowintent  # noqa: E402
 import flowowner  # noqa: E402
 import flowres  # noqa: E402
@@ -300,7 +301,6 @@ def order_test():
 
 def moot_reasons_test():
     """Why a saved request is no longer needed, read from the card's files by the service's own checks (flowapi)."""
-    import flowapi
     d, folder = card("shop-moot"), card("address-shop-moot")
 
     class Files:
@@ -649,6 +649,43 @@ def due_fixes_test():
     owner.close()
 
 
+class StreamApi(FakeApi):
+    """A route that answers a stream and does its work on a thread of its own (flowapi.Api.background), as Fix it does:
+    its command takes what the request reserved."""
+    intent_env = flowapi.Api.intent_env
+    background = flowapi.Api.background
+
+    def route(self, method, path, query, body):
+        def work(put):
+            env = dict(os.environ, **(getattr(self._local, "intent", None) or {}))
+            wants = {"code": "write", "conversation:discuss": "turn"}
+            p = subprocess.Popen([sys.executable, "-c", COMMAND, str(self.task_dir("shop-stream")), json.dumps(wants),
+                                  str(self.work / "shop-stream" / "ran.log"), "0"], env=env)
+            self.procs[p.pid] = p
+            put({"type": "flow", "event": "exit", "code": p.wait()})
+        return 200, self.background(work)
+
+
+def stream_intent_test():
+    """A command started from a route's own thread takes over its request's reservation, and never waits behind it: Fix
+    it waited for itself for ever."""
+    d = card("shop-stream")
+    api = StreamApi(TMP / "work")
+    owner = flowowner.Owner(api)
+    try:
+        owner.intent("shop-stream", {"id": "c-stream", "kind": "fix.make", "args": {}})
+        check(wait_for(lambda: owner.card("shop-stream").find("c-stream")["state"] == "done", 8),
+              "Fix it's command runs, and its request ends (%s)" % {k: owner.card("shop-stream").find("c-stream").get(k)
+                                                                    for k in ("state", "reason")})
+        ran = (d / "ran.log").read_text().split() if (d / "ran.log").exists() else []
+        check(ran == ["c-stream"], "it carries the request it was started for (%s)" % ran)
+    finally:
+        for p in list(api.procs.values()):
+            if p.poll() is None:
+                p.kill()
+        owner.close()
+
+
 def due_together_test():
     """Comment on all clear defects: saved at the click in the engine (it survives a restart), and posted as one review
     once every comment is drafted."""
@@ -743,7 +780,8 @@ def due_upkeep_test():
 try:
     for suite in (serial_test, start_test, saved_test, cancel_moot_test, restart_test, order_test, moot_reasons_test,
                   failed_reason_test, cancel_running_test, post_held_test, kinds_test, due_draft_test,
-                  due_failed_test, due_unheld_test, due_fixes_test, due_together_test, due_upkeep_test, cross_card_test):
+                  due_failed_test, due_unheld_test, due_fixes_test, stream_intent_test,
+                  due_together_test, due_upkeep_test, cross_card_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

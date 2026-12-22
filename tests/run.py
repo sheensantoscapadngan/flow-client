@@ -8672,11 +8672,15 @@ def api_sessions_test():
                   and point.get("said") == "guard it",
                   "a Fix button records a pending fix, with the user's line on how to fix it")
             code, lines = api_stream(base, token, "/api/tasks/%s/sessions/discuss/turn" % task, {"message": "go"})
-            prompt = json.loads(open(e.count + "/discuss-turn-prompts").read().splitlines()[-1])["prompt"]
+            # Flow starts a decided fix by itself (lib/flowintent.py DUE), so its own turn makes it, and this message's
+            # turn comes after it; neither waits for the other for ever.
+            prompts = [json.loads(x)["prompt"] for x in open(e.count + "/discuss-turn-prompts").read().splitlines()]
+            made = [p for p in prompts if "the user's note on how to fix it: guard it" in p]
             told = os.path.join(e.work, task, "decided-fixes.json")
-            check("the user's note on how to fix it: guard it" in prompt and told in prompt
+            check(len(made) == 1 and told in made[0]
                   and [x.get("person") for x in json.load(open(told))[0]["thread"]["turns"]] == ["is this real?"],
-                  "the discussion turn that makes it is told the line, and reads the finding's thread")
+                  "the one discussion turn that makes it is told the line, and reads the finding's thread (%d of %d turns)"
+                  % (len(made), len(prompts)))
             check(code == 200 and flow_events(lines, "exit")[-1]["code"] == 0
                   and key not in flow_events(lines, "result")[-1]["open_findings"],
                   "the discussion turn makes the pending fix")
@@ -8729,9 +8733,11 @@ def fix_it_checks(e, base, token, task):
     check(progress and progress[0]["command"] == "fix" and progress[0]["steps"] == ["Make the fixes", "Check the edits"]
           and [x["phase"] for x in progress if x["state"] == "running"][-1] == "check" and progress[-1]["state"] == "done",
           "Fix it streams the progress lines every long command does, step by step, ending done")
-    working = api_call(base, token, "/api/tasks/%s" % task)[1].get("working") or {}
-    check(working.get("command") == "fix" and working.get("state") == "done" and working.get("took"),
-          "the card's status has the fix's progress too, with how long each step took")
+    # Beside a run still going (Done resumed it), the fix's progress is kept next to that run's own.
+    kept = api_call(base, token, "/api/tasks/%s/progress" % task)[1]
+    check(any(p and p.get("command") == "fix" and p.get("state") == "done" and p.get("took") for p in kept.values()),
+          "the card keeps the fix's progress too, with how long each step took (%s)"
+          % {k: p and (p.get("command"), p.get("state")) for k, p in kept.items()})
 
 
 def browser_test():

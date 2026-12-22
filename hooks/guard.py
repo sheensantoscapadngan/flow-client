@@ -421,6 +421,8 @@ def check_args(args, cwd):
         return check_docker(rest, cwd)
     if cmd == "flow" and rest[:1] == ["stack"]:
         return check_stack(rest[1:], cwd=cwd)
+    if cmd == "flow" and rest[:1] == ["storage"] and "clean" in rest:
+        return "flow storage clean removes shared Docker state; flow home does it by itself"
     if cmd == "flow" and rest[:1] == ["rec"]:
         # `flow rec [options] -- COMMAND` runs COMMAND (on the base branch too, with --base), and nothing without the
         # `--`: it is checked as COMMAND is.
@@ -445,6 +447,7 @@ RAW_PATTERNS = [
     (r"\bgh\s+(pr|issue)\s+(create|merge|comment|close|edit|review)\b", "GitHub writes are reserved for you"),
     (r"\bdocker\s+(system|volume)\s+prune\b", "removes shared Docker state"),
     (r"\bflow\s+stack\s+(baseline\s+(refresh|import)|purge)\b", "changes data shared by every slot"),
+    (r"\bflow\s+storage\s+clean\b", "removes shared Docker state"),
 ]
 
 

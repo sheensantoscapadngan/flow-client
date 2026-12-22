@@ -19,6 +19,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -28,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowmocks  # noqa: E402
 import flowpid  # noqa: E402
+import flowres  # noqa: E402
 
 LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
@@ -68,6 +70,38 @@ def write_private(path, text):
 def slugify(text):
     s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40]
     return s.rstrip("-")
+
+
+# --------------------------------------------------------------------------------------- Docker storage, held
+
+# The machine's Docker storage as a resource (lib/flowres.py `docker`): held in `use` by whatever builds an image or
+# makes a slot from one, side by side, and in `clean` by the clean-up (lib/flowstorage.py), alone. Its claims, and what
+# the clean-up last did, are kept here in the stacks' state folder; no stack's name starts with a dot (slugify).
+STORAGE = ".docker"
+# The clean-up gives way at once (it stops what it runs); one that could not (a machine under load) never holds a
+# build up for longer than this.
+GIVE_WAY_S = 15
+
+
+@contextlib.contextmanager
+def storage_in_use(state_root):
+    """Holds the machine's Docker storage for the block, so no clean-up starts meanwhile; one that runs gives way."""
+    late = threading.Event()
+    timer = threading.Timer(GIVE_WAY_S, late.set)
+    timer.daemon = True
+    timer.start()
+    claim = None
+    try:
+        claim = flowres.acquire(Path(state_root) / STORAGE, {"docker": "use"}, "running.other", cancel=late)
+    except (flowres.Cancelled, OSError):
+        pass  # never a reason to hold up or fail a build
+    finally:
+        timer.cancel()
+    try:
+        yield
+    finally:
+        if claim is not None:
+            claim.release()
 
 
 # --------------------------------------------------------------------------------------- profile
@@ -427,7 +461,7 @@ class Store:
 
     def temp(self, stack, volume):
         name = self.build_name
-        run(["docker", "rm", "-f", name], check=False)
+        remove_container(name)
         run(["docker", "run", "-d", "--name", name, "-v", "%s:%s" % (volume, self.path)] + self.temp_env()
             + [self.image] + self.temp_command())
         self.wait(stack, name)
@@ -461,7 +495,7 @@ class Store:
             tmp = self.temp(stack, self.baseline_volume)
             with open(str(path), "rb") as fh:
                 self.load(stack, tmp, fh)
-            run(["docker", "stop", tmp]); run(["docker", "rm", tmp])
+            stop_container(tmp)
         else:
             untar(self.baseline_volume, path)
 
@@ -472,7 +506,7 @@ class Store:
                 with open(str(path), "wb") as fh:
                     self.dump(stack, tmp, fh)
             finally:
-                run(["docker", "stop", tmp], check=False); run(["docker", "rm", tmp], check=False)
+                stop_container(tmp, check=False)
         else:
             tar(self.baseline_volume, path)
 
@@ -495,6 +529,20 @@ class Store:
 
     def apply_seed(self, stack, container, f):
         raise NotImplementedError
+
+
+def remove_container(name):
+    """Removes a container Flow made, running or not, with the unnamed volumes Docker made for it: an image that
+    declares a volume no mount covers (a database's second folder) gets one per container, and without `-v` it stays
+    behind with nothing left that says whose it was. A named volume is never removed this way."""
+    run(["docker", "rm", "-f", "-v", name], check=False)
+
+
+def stop_container(name, check=True):
+    """Stops one of Flow's own containers cleanly (a database writing its files), then removes it, with its unnamed
+    volumes (remove_container)."""
+    run(["docker", "stop", name], check=check)
+    run(["docker", "rm", "-v", name], check=check)
 
 
 def tar(volume, path):
@@ -862,6 +910,44 @@ class Volume(Store):
 # --------------------------------------------------------------------------------------- slots
 
 
+# How many of each shared app image (`flow-<stack>-<image>:deps-<key>`) are kept, whatever their age.
+KEEP_IMAGES = 2
+# `docker` arguments that list the images Flow built, with what older_images reads of each.
+SHARED_IMAGES = ["image", "ls", "--filter", "label=flow.build-key", "--format",
+                 "{{.Repository}}:{{.Tag}}\t{{.CreatedAt}}\t{{.Size}}"]
+
+
+def builds_images(profile):
+    return any(spec.get("dockerfile") for spec in profile.raw["images"].values())
+
+
+def shared_images(profile, listing):
+    """The stack's shared app images in a SHARED_IMAGES listing: {repository: [{image, size, created}]}."""
+    repos = {"flow-%s-%s" % (profile.name, slugify(name)) for name in profile.raw["images"]}
+    found = {}
+    for line in listing.splitlines():
+        parts = line.split("\t")
+        repo, _, tag = parts[0].rpartition(":")
+        if len(parts) >= 3 and repo in repos and tag.startswith("deps-"):
+            found.setdefault(repo, []).append({"image": parts[0], "size": parts[2], "created": parts[1][:19]})
+    return found
+
+
+def older_images(profile, listing, used):
+    """The shared app images beyond the newest KEEP_IMAGES of each, but any in `used`, newest first."""
+    extra = []
+    for rows in shared_images(profile, listing).values():
+        rows.sort(key=lambda r: r["created"], reverse=True)
+        extra += [r for r in rows[KEEP_IMAGES:] if r["image"] not in used]
+    return extra
+
+
+def slot_volume(name, project):
+    """Whether a volume's name is the slot's own (`flow-<stack>-slot<N>` and more after it). One a compose file names
+    itself (a cache every slot shares) carries the label of the slot that happened to make it, and is not."""
+    return bool(re.match(re.escape(project) + r"(?!\d).", name))
+
+
 class Stack:
     def __init__(self, profile, root=None, state_root=None):
         self.p = profile
@@ -1147,6 +1233,14 @@ class Stack:
         return run(["docker", "compose", "-p", self.project()] + files + list(args), check=check, capture=capture,
                    env=self.compose_env(images))
 
+    def compose_down(self, images=None, capture=True):
+        """Removes the slot's containers and network, keeping its named volumes. `down` alone leaves each container's
+        unnamed volumes behind (a folder a compose file mounts with no name, one the image declares), a new set
+        every time the slot is reset or stopped; `rm --volumes` takes exactly those, and `down -v` would take the
+        named ones too."""
+        self.compose("rm", "--stop", "--force", "--volumes", images=images, check=False, capture=capture)
+        self.compose("down", "--remove-orphans", images=images, check=False, capture=capture)
+
     def check_ports(self, images=None):
         """Refuses a stack that would listen beyond this machine: Docker's published ports bypass host firewalls
         such as ufw, so a port on 0.0.0.0 is open to anyone who can reach the machine."""
@@ -1188,7 +1282,7 @@ class Stack:
                 has(own) or has(spec["image"])   # the checks flow has always made, in order (tests/stack_test.py)
                 images[name] = own if has(own) else spec["image"]
             elif build:
-                self.build_image(name, spec, own, self.build_key(spec))
+                self.build_image(name, spec, own, self.build_key(spec), own=True)
                 images[name] = own
             else:
                 key = self.build_key(spec)
@@ -1250,30 +1344,17 @@ class Stack:
         common = Path(common) if Path(common).is_absolute() else Path(self.root) / common
         return common.parent if common.name == ".git" else None
 
-    KEEP_IMAGES = 2
-
     def prunable_images(self, keep=()):
         """The app images flow built for this stack (`flow-<stack>-<image>:deps-<key>`, labelled flow.build-key)
         beyond the newest two of each image, leaving any image a container uses and `keep`: [{image, size,
         created}], newest first. Nothing else is ever listed: not another stack's, not an image flow did not label."""
-        if not any(spec.get("dockerfile") for spec in self.p.raw["images"].values()):
+        if not builds_images(self.p):
             return []
-        repos = {"flow-%s-%s" % (self.p.name, slugify(name)) for name in self.p.raw["images"]}
-        found = {}
-        for line in out(["docker", "image", "ls", "--filter", "label=flow.build-key", "--format",
-                         "{{.Repository}}:{{.Tag}}\t{{.CreatedAt}}\t{{.Size}}"]).splitlines():
-            parts = line.split("\t")
-            repo, _, tag = parts[0].rpartition(":")
-            if len(parts) >= 3 and repo in repos and tag.startswith("deps-"):
-                found.setdefault(repo, []).append({"image": parts[0], "size": parts[2], "created": parts[1][:19]})
-        if not found:
+        listing = out(["docker"] + SHARED_IMAGES)
+        if not shared_images(self.p, listing):
             return []
         used = set(out(["docker", "ps", "-a", "--format", "{{.Image}}"]).split()) | set(keep)
-        extra = []
-        for rows in found.values():
-            rows.sort(key=lambda r: r["created"], reverse=True)
-            extra += [r for r in rows[self.KEEP_IMAGES:] if r["image"] not in used]
-        return extra
+        return older_images(self.p, listing, used)
 
     def prune_images(self, keep=()):
         """Removes the images prunable_images lists, by tag and never forced: Docker refuses one a container
@@ -1314,7 +1395,18 @@ class Stack:
             h.update(f.read_bytes())
         return h.hexdigest()[:12]
 
-    def build_image(self, name, spec, target, key=None):
+    def image_labels(self, key, own):
+        """What an image Flow builds says about itself, so what may remove it never has to guess from its name
+        (lib/flowstorage.py): the dependencies it was built for, its stack and, on a worktree's own (`own`), the
+        worktree and the repository it belongs to."""
+        labels = {"flow.build-key": key, "flow.stack": self.p.name}
+        if own:
+            labels["flow.worktree"] = str(self.root)
+            labels["flow.repository"] = out(["git", "-C", str(self.root), "rev-parse", "--path-format=absolute",
+                                             "--git-common-dir"])
+        return {k: v for k, v in labels.items() if v}
+
+    def build_image(self, name, spec, target, key=None, own=False):
         """Builds an image, saying how long it should take from the last build of it on this machine (in the
         app too, as a step of the setup when one is running), and remembers how long this one took."""
         times_file = self.p.state / "build-times.json"
@@ -1329,15 +1421,16 @@ class Stack:
         info("%s: %s from %s" % (step, target, self.root))
         report_step(step)
         args = ["docker", "build", "-t", target, "-f", self.build_path(spec["dockerfile"])]
-        if key:
-            args += ["--label", "flow.build-key=%s" % key]
+        for k, v in self.image_labels(key, own).items():
+            args += ["--label", "%s=%s" % (k, v)]
         if spec.get("target"):
             # A multi-stage Dockerfile's development stage, when its last stage is the production one.
             args += ["--target", spec["target"]]
         for k, v in (spec.get("build_args") or {}).items():
             args += ["--build-arg", "%s=%s" % (k, v)]
-        started = time.time()
-        run(args + [self.build_path(spec.get("context", "."))], capture=False)
+        with storage_in_use(self.machine_state):
+            started = time.time()
+            run(args + [self.build_path(spec.get("context", "."))], capture=False)
         times[name] = round(time.time() - started)
         self.p.state.mkdir(parents=True, exist_ok=True)
         times_file.write_text(json.dumps(times, indent=1) + "\n")
@@ -1526,7 +1619,7 @@ class Stack:
                 store.label(), src_vol, {"postgres": "pg_dump", "mysql": "mysqldump"}.get(store.kind, "mongodump")))
             tmp = store.temp(self, store.baseline_volume)
             store.snapshot_running(self, src, tmp)
-            run(["docker", "stop", tmp]); run(["docker", "rm", tmp])
+            stop_container(tmp)
         else:
             info("baseline: copying the %s main %s volume (%s)" % ("stopped" if store.logical else "", store.label(),
                                                                     src_vol) if store.logical else
@@ -1652,7 +1745,7 @@ class Stack:
             if db:
                 st.wait(self, db)
                 st.save_kept(self, db)
-        self.compose("down", "--remove-orphans", images=images, check=False)
+        self.compose_down(images)
         # Environment overrides and the files folder are part of the slot's state, so a reset clears them.
         if self.env_file.read_text().strip() or any(self.files.iterdir()):
             info("slot %d: clearing its environment overrides and files" % self.slot)
@@ -1696,7 +1789,8 @@ class Stack:
 
     def create_volume(self, name, short):
         run(["docker", "volume", "create", "--label", "com.docker.compose.project=%s" % self.project(),
-             "--label", "com.docker.compose.volume=%s" % short, name])
+             "--label", "com.docker.compose.volume=%s" % short, "--label", "flow.stack=%s" % self.p.name,
+             "--label", "flow.slot=%d" % self.slot, name])
 
     # ---------------------------------------------------------------- app
 
@@ -1876,7 +1970,7 @@ def ensure_mail(profile):
         return
     smtp, inbox = ports
     gateway = out(["docker", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"])
-    run(["docker", "rm", "-f", MAIL_CONTAINER], check=False)
+    remove_container(MAIL_CONTAINER)
     publish = ["-p", "127.0.0.1:%d:1025" % smtp, "-p", "127.0.0.1:%d:8025" % inbox]
     if re.match(r"^\d+\.\d+\.\d+\.\d+$", gateway):
         publish += ["-p", "%s:%d:1025" % (gateway, smtp)]
@@ -2102,24 +2196,26 @@ def start_slot(stack, reset, build, no_overlays, wait):
     if already and holder and holder != stack.root:
         info("slot %d: taking over from %s" % (stack.slot, holder))
     stack.check_variables()
-    images = stack.pick_images(build)
-    mounts = stack.prepare_overlays(no_overlays)
-    stack.override_file(mounts)
-    stack.write_wiring()
-    stack.check_ports(images)
-    primary = stack.primary()
-    # The worktree holds the slot before its data is reset, so a reset that fails (a store that never became ready)
-    # leaves the slot this worktree's: the next `up` retries it and `down` stops it, rather than an unowned slot
-    # left running that the next `up` steps over.
-    stack.set_holder(stack.slot, stack.root)
-    if reset or primary and not ok(["docker", "volume", "inspect", stack.volume_name(primary.volume)]):
-        if primary:
-            info("slot %d: restoring data from the baseline" % stack.slot)
-        stack.ensure_baseline()
-        stack.reset_data(images, mounts)
-    info("slot %d: starting the app" % stack.slot)
-    # A different worktree changes the bind mounts, which makes compose recreate those containers.
-    stack.compose("up", "-d", "--remove-orphans", images=images, capture=False)
+    # From picking its images until its containers run from them, nothing is cleaned up in Docker.
+    with storage_in_use(stack.machine_state):
+        images = stack.pick_images(build)
+        mounts = stack.prepare_overlays(no_overlays)
+        stack.override_file(mounts)
+        stack.write_wiring()
+        stack.check_ports(images)
+        primary = stack.primary()
+        # The worktree holds the slot before its data is reset, so a reset that fails (a store that never became ready)
+        # leaves the slot this worktree's: the next `up` retries it and `down` stops it, rather than an unowned slot
+        # left running that the next `up` steps over.
+        stack.set_holder(stack.slot, stack.root)
+        if reset or primary and not ok(["docker", "volume", "inspect", stack.volume_name(primary.volume)]):
+            if primary:
+                info("slot %d: restoring data from the baseline" % stack.slot)
+            stack.ensure_baseline()
+            stack.reset_data(images, mounts)
+        info("slot %d: starting the app" % stack.slot)
+        # A different worktree changes the bind mounts, which makes compose recreate those containers.
+        stack.compose("up", "-d", "--remove-orphans", images=images, capture=False)
     if wait:
         # `up` leaves a running container alone, so a slot whose app died inside it (a dev server that crashed on
         # boot, its watcher still up) would never answer again: restart it once before waiting.
@@ -2134,8 +2230,9 @@ def start_slot(stack, reset, build, no_overlays, wait):
             # worktree, as `flow stack up --keep-data --build` would, and wait once more. Once only.
             info("slot %d: %s stopped on a missing dependency (%s); building its image from this worktree and "
                  "starting it again, keeping the data" % (stack.slot, missing["service"], missing["line"]))
-            images = stack.pick_images(True)
-            stack.compose("up", "-d", "--remove-orphans", images=images, capture=False)
+            with storage_in_use(stack.machine_state):
+                images = stack.pick_images(True)
+                stack.compose("up", "-d", "--remove-orphans", images=images, capture=False)
             rebuilt = True
             ready = stack.wait_for_app()
             missing = None if ready else stack.missing_dependency()
@@ -2324,7 +2421,7 @@ def cmd_restart(stack, path, opt_slot, args):
 
 def cmd_down(stack, path, opt_slot, args):
     resolve_existing(stack, path, opt_slot)
-    stack.compose("down", "--remove-orphans", check=False, capture=False)
+    stack.compose_down(capture=False)
     stack.release_https()
 
 
@@ -2687,7 +2784,8 @@ class Teardown:
     def step_volumes(self, n):
         named = [self.s.volume_name(st.volume) for st in self.s.p.stores if getattr(st, "volume", None)] + \
             [self.s.volume_name(v["volume"]) for v in self.s.p.raw.get("volumes") or [] if v.get("volume")]
-        named += lines_of(["docker", "volume", "ls", "--filter", self.project_label(), "--format", "{{.Name}}"])
+        named += [v for v in lines_of(["docker", "volume", "ls", "--filter", self.project_label(), "--format", "{{.Name}}"])
+                  if slot_volume(v, self.rec["project"])]
         names = [v for v in dict.fromkeys(named) if ok(["docker", "volume", "inspect", v])]
         sizes = self.volume_sizes() if names else {}
         for i, name in enumerate(names):
