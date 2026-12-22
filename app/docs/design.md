@@ -2372,7 +2372,8 @@ screen. Where it conflicts with an earlier section, it wins.
       recommendation they did not agree to. The engine records it as any decision is saved (bin/flow
       `thread_decided`: a plan question's under its key, a choice already made changed by the new one, the same choice
       said again nothing), and the chat says it under that reply, quietly: "Recorded: … · **Change**", Change opening
-      its row on Decisions to answer again. The card shows it at once: the row folds to the answer and says **Decided
+      its row on Decisions to answer again (a thread open over the page goes to the dock then, as on leaving the page,
+      so it never covers the row: any row opened to answer again does that). The card shows it at once: the row folds to the answer and says **Decided
       in conversation**, which opens that conversation again; an open thread stays beside its row as the row is drawn
       again (folded, or opened to change), found again by its entity. Choosing there is enough: while the plan is open,
       a plan question's answer goes to the plan's conversation exactly as a clicked one does (the turn's `recorded`
