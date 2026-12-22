@@ -525,6 +525,7 @@ READERS = {
     "flowscenarios.retest_progress": lambda m, s: m.retest_progress(as_file("- Rerunning: T1, T3\n" + s), [("T1", s)]),
     "flowscenarios.report_scenarios": lambda m, s: m.report_scenarios(as_file(s)),
     "flowscenarios.diff_parts": lambda m, s: m.diff_parts(s),
+    "flowscenarios.video": lambda m, s: m.video(TMP, s),
     "flowactivity.is_plain": lambda m, s: m.is_plain(s),
     "flowactivity.plain": lambda m, s: m.plain(s),
     "flowactivity.unnamed": lambda m, s: m.unnamed(s),
