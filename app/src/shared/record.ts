@@ -1986,6 +1986,8 @@ export interface HistoryEvidence {
   result: EvidenceResult
   fresh: boolean
   media: Media[]
+  /** When it was seen, for its media's addresses (api.ts mediaUrl). */
+  at: string | null
 }
 
 /** One card's version of a behaviour, and how it came from the one before. */
@@ -2039,7 +2041,7 @@ export function toHistory(raw: unknown): HistoryStep[] {
         }
       }),
       evidence: arr(t.evidence).map((e) => toEvidence(e)).filter((e): e is RecEvidence => e !== null).map((e) => ({
-        uid: e.id, kind: e.kind, title: e.kind === 'observation' && e.observed ? e.observed : e.title, result: e.result, fresh: e.fresh, media: e.media
+        uid: e.id, kind: e.kind, title: e.kind === 'observation' && e.observed ? e.observed : e.title, result: e.result, fresh: e.fresh, media: e.media, at: e.at
       }))
     }
   })

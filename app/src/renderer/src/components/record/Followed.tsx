@@ -56,7 +56,7 @@ function Shown({ task, e, onZoom, onBehaviour, result }: { task: string; e: RecE
   if (result && (shot || video) && !code)
     return <><Shown task={task} e={{ ...e, media: [] }} onZoom={onZoom} onBehaviour={onBehaviour} result /><Shown task={task} e={e} onZoom={onZoom} /></>
   if (shot && !code) {
-    const src = fileUrl(e.card?.task ?? task, shot.path)
+    const src = fileUrl(e.card?.task ?? task, shot.path, e.at)
     return (
       <span className="inline-flex flex-none" title={`${KIND_LABEL[e.kind]}: ${name}`} data-testid="expect-shot">
         <Shot src={src} alt={name} onOpen={() => onZoom({ src, video: false })} className="block h-10 w-auto max-w-[96px] object-cover" />
@@ -64,7 +64,7 @@ function Shown({ task, e, onZoom, onBehaviour, result }: { task: string; e: RecE
     )
   }
   if (video && !code) {
-    const src = fileUrl(e.card?.task ?? task, video.path)
+    const src = fileUrl(e.card?.task ?? task, video.path, e.at)
     return <span className="inline-flex flex-none" title={`${KIND_LABEL[e.kind]}: ${name}`}><VideoTile src={src} onOpen={() => onZoom({ src, video: true })} /></span>
   }
   // Opens it on Behaviour, in the row of the behaviour it proves; a CI check that proves none, at its page.

@@ -1,12 +1,16 @@
-// A rerun writes its files again under the same names (test-shots/T1-1.png, test-videos/T1.mp4), so every file the
-// Behaviour page shows is addressed with when the check that shows it was seen (shared/page.ts PageFrame `seen`, the
+// A rerun writes its files again under the same names (test-shots/T1-1.png, test-videos/T1.mp4), so every file of a
+// test the app shows is addressed with when the result that shows it was seen (shared/page.ts PageFrame `seen`, the
 // result's own time; api.ts fileUrl): a new result is read again, never shown from what the window kept of the old one,
-// whatever the file's kind. Invented demo data only.
+// whatever the file's kind and wherever it shows. Every address says its stamp, or why its file needs none
+// (WRITTEN_ONCE, READ_EACH_TIME). Invented demo data only.
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { fileUrl } from '../../src/renderer/src/api'
+import { fileUrl, mediaUrl } from '../../src/renderer/src/api'
 import { rowMedia, toPage, type Page, type PageFrame } from '../../src/shared/page'
+import { yourSteps } from '../../src/shared/step'
+import { testsSeen } from '../../src/shared/tests'
+import type { TaskStatus } from '../../src/shared/types'
 
 const FIRST = '2026-12-10T11:00:00'
 const RERUN = '2026-12-10T12:30:00'
@@ -70,11 +74,59 @@ describe('the address of a file the page shows', () => {
     }
   })
 
-  it('is built with its stamp wherever the Behaviour page shows a file', () => {
-    const dir = join(import.meta.dirname, '..', '..', 'src', 'renderer', 'src', 'components', 'behaviour', 'page')
-    const calls = readdirSync(dir).filter((f) => f.endsWith('.tsx'))
-      .flatMap((f) => [...readFileSync(join(dir, f), 'utf8').matchAll(/fileUrl\(([^()]*(?:\([^()]*\))?[^()]*)\)/g)].map((m) => `${f}: ${m[1]}`))
-    expect(calls.length).toBeGreaterThan(4)
-    expect(calls.filter((c) => c.split(',').length < 3)).toEqual([])
+})
+
+describe('a test\'s files shown off the Behaviour page', () => {
+  const status = (ranAt: string) => ({ test: { status: 'done', scenarios: [
+    { id: 'T1', name: 'Exports orders', result: 'pass', ran_at: FIRST, screenshots: ['test-shots/T1-1-list.png'] },
+    { id: 'T2', name: 'Refunds an order', result: 'needs-you', note: 'Sign in as a shop owner and refund /orders/42', ran_at: ranAt,
+      screenshots: ['test-shots/T2-1-orders.png'], video: 'test-videos/T2.mp4' }] } }) as unknown as TaskStatus
+
+  it('a step waiting on you, and the pictures the walkthrough\'s words name, carry when the result was seen', () => {
+    const step = (s: TaskStatus) => yourSteps(s.test).find((x) => x.id === 'T2')!
+    expect(step(status(RERUN)).seen).toBe(RERUN)
+    expect(fileUrl('shop-export', step(status(RERUN)).video!, step(status(RERUN)).seen)).not.toBe(fileUrl('shop-export', step(status(FIRST)).video!, step(status(FIRST)).seen))
+    expect(testsSeen(status(RERUN))).toBe(RERUN)
+    expect(testsSeen(status(FIRST))).toBe(FIRST)
+  })
+
+  it('evidence another card shows has a new address once it is seen again, live or from the record\'s store', () => {
+    const live = { task: 'shop-export', title: 'Export orders', pr: null, finished: false }
+    const kept = { ...live, finished: true, repo: 'acme/shop', media: ['test-shots/T1-1-list.png'] }
+    for (const card of [live, kept]) {
+      const was = mediaUrl(card, 'test-shots/T1-1-list.png', FIRST)!
+      const now = mediaUrl(card, 'test-shots/T1-1-list.png', RERUN)!
+      expect(now).not.toBe(was)
+      expect(now.replace(/[?&]seen=[^&]*/, '')).toBe(was.replace(/[?&]seen=[^&]*/, ''))
+    }
+  })
+})
+
+/** The arguments of a call, split at its own commas (not those inside brackets, strings or templates). */
+function args(src: string, open: number): string[] {
+  const out: string[] = []
+  let depth = 0, quote = '', start = open + 1
+  for (let i = open; i < src.length; i++) {
+    const ch = src[i]
+    if (quote) { if (ch === '\\') i++; else if (ch === quote) quote = ''; continue }
+    if (ch === "'" || ch === '"' || ch === '`') quote = ch
+    else if ('([{'.includes(ch)) depth++
+    else if (')]}'.includes(ch) && --depth === 0) return [...out, src.slice(start, i).trim()]
+    else if (ch === ',' && depth === 1) out.push(src.slice(start, i).trim()), start = i + 1
+  }
+  return out
+}
+
+describe('every address of a task file in the app', () => {
+  const root = join(import.meta.dirname, '..', '..', 'src', 'renderer', 'src')
+  const files = (readdirSync(root, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && f !== 'api.ts')
+    .map((f) => ({ f, src: readFileSync(join(root, f), 'utf8') }))
+    // Task files through the main process (api.ts); a chat's own files have their own address (shared/pane-tabs.ts).
+    .filter(({ src }) => /import \{[^}]*\bfileUrl\b[^}]*\} from '(?:\.\.?\/)+api'/.test(src))
+  const calls = files.flatMap(({ f, src }) => [...src.matchAll(/\bfileUrl\(/g)].map((m) => ({ at: f, args: args(src, m.index! + 'fileUrl'.length) })))
+
+  it('says when its file was seen, or why it needs no stamp, and never leaves it out', () => {
+    expect(calls.length).toBeGreaterThan(15)
+    expect(calls.filter((c) => c.args.length !== 3 || /^(null|undefined|''|"")$/.test(c.args[2])).map((c) => `${c.at}: fileUrl(${c.args.join(', ')})`)).toEqual([])
   })
 })

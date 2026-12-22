@@ -63,6 +63,8 @@ export interface YourStep {
   done: { what: string; result: 'pass' | 'fail' }[]
   shots: string[]
   video: string | null
+  /** When its result was seen (its `ran_at`), for its media's addresses (api.ts fileUrl). */
+  seen: string | null
   /** Flow's own words for the step, unedited (for the chat, which can explain them). */
   note: string | null
   /** Flow setting it up by itself after its pass, while it does and after; null when it hasn't (shared/unblock.ts). */
@@ -142,6 +144,7 @@ function toStep(r: TestRow, sc: Scenario | undefined): YourStep {
     done,
     shots: r.shots,
     video: r.video,
+    seen: r.ranAt,
     note,
     selfSetup: sc?.self_setup ?? null
   }

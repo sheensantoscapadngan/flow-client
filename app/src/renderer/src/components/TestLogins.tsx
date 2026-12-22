@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { couldnt } from '../../../shared/errors'
 import { hasTestAccess, madeByWords, testAccess, usedInWords, type SavedLogin, type SavedLogins, type TestAccess, type TestLogin, type TestValue } from '../../../shared/test-logins'
 import type { Scenario, TaskStatus } from '../../../shared/types'
-import { fileUrl, flow } from '../api'
+import { fileUrl, flow, READ_EACH_TIME } from '../api'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
@@ -21,7 +21,7 @@ export function useTestAccess(task: string, status: TaskStatus | null): TestAcce
     if (!pass) return setAccess(null)
     let alive = true
     // The card's record of proof holds what every pass used; a card from before it has only its last report.
-    const read = (name: string) => fetch(fileUrl(task, name)).then((r) => (r.ok ? r.text() : null), () => null)
+    const read = (name: string) => fetch(fileUrl(task, name, READ_EACH_TIME)).then((r) => (r.ok ? r.text() : null), () => null)
     read('test-record.json')
       .then((t) => t ?? read('test-report.md'))
       .then((t) => alive && setAccess(testAccess(t)), () => alive && setAccess(null))

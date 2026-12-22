@@ -23,6 +23,7 @@ import { reviewReading } from '../../../../shared/stages'
 import { behaviourShows, pageOf } from '../../../../shared/page'
 import { docWriting } from '../../../../shared/built'
 import { cardRecord, passageKey, passagePreface, type CardRecord } from '../../../../shared/record'
+import { testsSeen } from '../../../../shared/tests'
 import { AUTHOR_OPEN_KEY, authorWords, readAuthorOpen, storeAuthorOpen, toPrDetails } from '../../../../shared/github'
 import type { TaskStatus } from '../../../../shared/types'
 import { flow } from '../../api'
@@ -94,7 +95,7 @@ export function Behaviour({ task, kind, s, session, proof = null }: BehaviourPro
   const page = useMemo(() => pageOf(s), [s])
   const first = behaviourShows(s, { walkthrough: false, proven: false, kind })
   const withProof = (n: ReactNode) => (proof ? <ProofProvider task={task} setup={proof}>{n}</ProofProvider> : n)
-  const shell = (n: ReactNode) => <Shell task={task} kind={kind} session={session} w={null} ended={cardEnded(s)} record={record}>{n}</Shell>
+  const shell = (n: ReactNode) => <Shell task={task} kind={kind} session={session} w={null} seen={testsSeen(s)} ended={cardEnded(s)} record={record}>{n}</Shell>
   if (page) return withProof(shell(<EvidencePage task={task} page={page} record={record} ended={Boolean(cardEnded(s))} pr={kind === 'review' || Boolean(s.pr)} />))
   if (first === 'newer') return shell(<NoPage newer />)
   if (error && !read) return <Banner className="mt-2" testid="behaviour-error">{error}</Banner>
@@ -132,11 +133,13 @@ function NoPage({ newer = false }: { newer?: boolean }) {
  * What every part can reach: the slide-overs, the media viewer, chapters, and asking about a selection. Exported for
  * the walkthrough's parts on the Decisions tab (`testid` names that frame).
  */
-export function Shell({ task, kind, session, w, openChapter, ended = false, testid = 'behaviour', record = null, children }: {
+export function Shell({ task, kind, session, w, seen, openChapter, ended = false, testid = 'behaviour', record = null, children }: {
   task: string
   kind: 'build' | 'review'
   session: 'plan' | 'discuss'
   w: Walkthrough | null
+  /** When the card's newest test result was seen (shared/tests.ts testsSeen), for the pictures its words name. */
+  seen: string | null
   /** The card's record: the code opened beside the view says why it is like this, from its choices. */
   record?: CardRecord | null
   openChapter?: (id: string) => void
@@ -166,14 +169,14 @@ export function Shell({ task, kind, session, w, openChapter, ended = false, test
   // "Details by area" is How it's built's: a link to a chapter opens it there (DetailsByArea.tsx).
   const toChapter = useCallback((id: string) => (askChapter(task, id), open?.('built')), [task, open])
   const ctx: BehaviourCtx = useMemo(() => ({
-    task, kind, w,
+    task, kind, w, seen,
     openRef: (r) => (setAsking(null), setCode(r)),
     ask,
     zoom: (src, caption, items) => setZoomed({ ...(items?.find((m) => m.src === src) ?? { src, caption }), items }),
     openChapter: openChapter ?? toChapter,
     keys,
     ended
-  }), [task, kind, w, ask, openChapter, toChapter, keys, ended])
+  }), [task, kind, w, seen, ask, openChapter, toChapter, keys, ended])
 
   return (
     <BehaviourProvider value={ctx}>
@@ -343,7 +346,7 @@ export function AuthorSays({ s, onChanges }: { s: TaskStatus; onChanges?: () => 
   const size = d && d.additions != null && d.deletions != null
     ? `+${d.additions} −${d.deletions}${d.changedFiles != null ? ` in ${d.changedFiles} ${d.changedFiles === 1 ? 'file' : 'files'}` : ''}` : null
   return (
-    <Shell task={s.task?.name ?? ''} kind="review" session="discuss" w={null} ended={cardEnded(s)} testid="author-says">
+    <Shell task={s.task?.name ?? ''} kind="review" session="discuss" w={null} seen={testsSeen(s)} ended={cardEnded(s)} testid="author-says">
       <section className="mb-5" data-folded={folds ? String(words.kind === 'preview') : undefined}>
         <div className="mb-2 text-[12px] font-medium text-muted">The author says</div>
         {!d ? (

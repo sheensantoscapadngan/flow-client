@@ -14,7 +14,7 @@ import { LEDGER_FOLD, ledgerSummary, ledgerTotals, reviewsLabelFor, screenedLine
 import { buildFindings } from '../../../shared/rungate'
 import { checkMark, EXPLAINED_LINE } from '../../../shared/verified'
 import { ASKED_AGAIN, decidedBeforeFold, decidedBeforeLabel, earlierLine, earlierWhyLine, EARLY_MARK, EARLY_TITLE } from '../../../shared/earlier'
-import { fileUrl } from '../api'
+import { fileUrl, READ_EACH_TIME } from '../api'
 import { useIntent } from '../intent'
 import { Badge, type Tone } from '../ui/badge'
 import { Button } from '../ui/button'
@@ -31,7 +31,7 @@ export function useText(task: string, path: string | null, enabled = true): stri
   useEffect(() => {
     if (!path || !enabled) return
     let alive = true
-    fetch(fileUrl(task, path))
+    fetch(fileUrl(task, path, READ_EACH_TIME))
       .then((r) => (r.ok ? r.text() : null))
       .then((t) => alive && setText(t), () => alive && setText(null))
     return () => {

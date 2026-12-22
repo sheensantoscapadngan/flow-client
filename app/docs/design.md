@@ -3491,7 +3491,11 @@ version and takes its place only when it is complete.
   the Behaviour page shows (a screenshot, its Before, a poster, a video, a command's recording) carries when the result
   that shows it was seen (the observation's `at`: when its pass landed it, which finish's verify pass and a step
   finished with the person move too; `shared/page.ts` stamps each, `api.ts` `fileUrl` puts it in the address): an
-  open card reads a new result's files again, never the window's copy of the old ones. Tests: tests/unit_test.py
+  open card reads a new result's files again, never the window's copy of the old ones. So does every other place a
+  test's file shows: a step waiting on you (its `ran_at`), the evidence on Decisions and in a behaviour's history (its
+  `at`, `api.ts` `mediaUrl`), and a picture the walkthrough's words name (the card's newest result, `testsSeen`). Every
+  address of a task file says its stamp, or why its file needs none (`WRITTEN_ONCE`: an attachment, kept by its id;
+  `READ_EACH_TIME`: a log or a report's text, read with fetch each time). Tests: tests/unit_test.py
   `land_media_test`, tests/run.py `results_kept_test`, `rec_test`, `http_cmd_test`, tests/play_test.py `view_test`,
   tests/page_test.py `stamp_test`, app `tests/unit/media-address.test.ts`.
 - **One result per scenario, as old as its own pass.** A scenario's result is replaced only by a pass that has a

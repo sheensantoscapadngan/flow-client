@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FlowApi } from '../../preload'
 import { startPoll, windowShown } from '../../shared/poll'
+import { mediaSource, type CardLink } from '../../shared/record'
 
 declare global {
   interface Window {
@@ -18,11 +19,26 @@ export function faviconUrl(webContentsId: number, url: string): string {
 
 /** A task file (screenshot, video, report) through the main process, which adds the token when there is one. `seen`:
  * when the result that shows it was seen (shared/page.ts PageFrame `seen`), so a rerun that writes the same file again
- * is a new address; the main process reads only the path. */
-export function fileUrl(task: string, path: string, seen?: string | null): string {
+ * is a new address; the main process reads only the path. Every caller says it, or why its file needs none
+ * (WRITTEN_ONCE, READ_EACH_TIME). */
+export function fileUrl(task: string, path: string, seen: string | null | undefined): string {
   const url = `flow-file://task/${encodeURIComponent(task)}/${path.split('/').map(encodeURIComponent).join('/')}`
   return seen ? `${url}?seen=${encodeURIComponent(seen)}` : url
 }
+
+/** Where a piece of evidence's file loads from (a behaviour's history across cards): the record's store once its card
+ * is finished, its folder while live; either way with when the evidence was seen (`seen`, as fileUrl). */
+export function mediaUrl(card: CardLink | null, path: string, seen: string | null): string | null {
+  const at = mediaSource(card, path)
+  if (!at) return null
+  if ('task' in at) return fileUrl(at.task, path, seen)
+  return `flow-file://record/${encodeURIComponent(at.store.card)}/${path.split('/').map(encodeURIComponent).join('/')}?${new URLSearchParams({ repo: at.store.repo, ...(seen ? { seen } : {}) })}`
+}
+
+/** fileUrl's `seen` for a file never written again under its name: an attachment, kept by its id. */
+export const WRITTEN_ONCE = null
+/** fileUrl's `seen` for a file read with fetch each time it is wanted (a log, a report's text), which nothing keeps. */
+export const READ_EACH_TIME = null
 
 /** Calls `load` now and again `ms` after each answer while mounted (shared/poll.ts: never two at once, slower while
  * calls fail or are slow, paused while the window is hidden); returns the latest value, a way to refresh at once (the

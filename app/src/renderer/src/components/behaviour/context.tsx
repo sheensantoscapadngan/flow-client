@@ -29,6 +29,8 @@ export interface BehaviourCtx {
   inChapter?: boolean
   openRef: (ref: CodeRef) => void
   ask: (q: Quote, kind?: AskKind) => void
+  /** When the card's newest test result was seen (shared/tests.ts testsSeen): the pictures its words name carry it. */
+  seen: string | null
   /** Opens the media viewer on one screenshot or recording; `items`, the media ←/→ move through (its own group). */
   zoom: (src: string, caption: string, items?: Media[]) => void
   openChapter: (id: string) => void

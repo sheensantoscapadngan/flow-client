@@ -163,7 +163,7 @@ function textOf(n: PhrasingContent | RootContent): string {
 /** A screenshot from the task folder, full width, opening full size. */
 function Figure({ src, caption, className }: { src: string; caption: string; className?: string }) {
   const c = useBehaviour()
-  const url = /^https?:/.test(src) ? src : fileUrl(c.task, decodeURI(src))
+  const url = /^https?:/.test(src) ? src : fileUrl(c.task, decodeURI(src), c.seen)
   return (
     <figure className={cn('my-3', className)}>
       <button type="button" className="block w-full cursor-zoom-in overflow-hidden rounded-[10px] border border-border bg-surface-2 p-0" onClick={() => c.zoom(url, caption)} aria-label={caption || 'Screenshot'}>

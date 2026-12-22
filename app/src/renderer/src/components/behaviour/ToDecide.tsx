@@ -10,6 +10,7 @@ import { couldnt } from '../../../../shared/errors'
 import { CANT_RECORD, choiceDoneLine, choiceHint, opensConversation, riskFixOf, type RiskFix } from '../../../../shared/choicewords'
 import { ASKED_AGAIN } from '../../../../shared/earlier'
 import { decisionRequest, type CardRecord } from '../../../../shared/record'
+import { testsSeen } from '../../../../shared/tests'
 import type { TaskStatus } from '../../../../shared/types'
 import { ask } from '../../ask'
 import { Badge } from '../../ui/badge'
@@ -134,7 +135,7 @@ export function useToDecide({ task, kind, s, session, record, onRecorded }: {
   const checked = (m?.risks?.decide ?? []).filter((r, i) => !asked.has(riskChoiceId(r, i)))
   const top = slots.toDecide?.({ task, kind, s }) ?? null
   const frame = (testid: string, children: ReactNode) => (
-    <Shell task={task} kind={kind} session={session} w={w} ended={ended} testid={testid}>{children}</Shell>
+    <Shell task={task} kind={kind} session={session} w={w} seen={testsSeen(s)} ended={ended} testid={testid}>{children}</Shell>
   )
   return {
     top,

@@ -29,7 +29,7 @@ import { Reasoning } from '../ai-elements/reasoning'
 import { Shimmer } from '../ai-elements/shimmer'
 import { Tool } from '../ai-elements/tool'
 import { plainError } from '../../../shared/errors'
-import { fileUrl, flow, timeAgo } from '../api'
+import { fileUrl, flow, timeAgo, WRITTEN_ONCE } from '../api'
 import { drivesBrowser, paneAddress, watchTurn } from '../chat-browser'
 import { fileKey, useAttachments, type Upload } from '../attach'
 import { blocked, sentOf, type AttachedFile } from '../../../shared/attachments'
@@ -909,7 +909,7 @@ function UserMessage({ text, files, at, task, onView }: { text: string; files: A
       {files.length > 0 && (
         <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5">
           {files.map((f) => {
-            const src = f.preview ?? (task && f.kind === 'image' ? fileUrl(task, `attachments/${f.id}`) : '')
+            const src = f.preview ?? (task && f.kind === 'image' ? fileUrl(task, `attachments/${f.id}`, WRITTEN_ONCE) : '')
             return f.kind === 'image' && src ? (
               <button key={f.id} type="button" className="size-20 cursor-zoom-in overflow-hidden rounded-lg border border-border bg-surface-2"
                 onClick={() => onView({ src, name: f.name })} title={f.name} data-testid="sent-image">
