@@ -16,6 +16,7 @@
 // A step Flow can do itself (a slot reset) is the person's to hand over (Let Flow do it): Flow never reruns a test by
 // itself (design.md section 18).
 import { plainReason } from './display'
+import { cardSteps, openOf } from './open'
 import { thisMachine } from './platform'
 import { testRows, type TestRow } from './tests'
 import type { Scenario, SelfSetup, StepAsks, StepGroupView, TaskStatus } from './types'
@@ -407,4 +408,20 @@ export function stepMessage(step: YourStep): string {
   if (step.open.length) parts.push(`Then I check: ${step.open.join('; ')}.`)
   parts.push('Tell me what to do one step at a time, and what to look for.')
   return parts.join(' ')
+}
+
+/**
+ * The tests waiting on the person's step now: the engine's one list says which (shared/open.ts cardNeeds), the same the
+ * Next panel's sentence and the tab counts read, so Your step never disagrees with them (#84), then every test Flow
+ * couldn't run that is theirs to try. An older engine's: its stop, less the tests a run going on tests again.
+ */
+export function stepsOf(s: Pick<TaskStatus, 'open' | 'needs_you' | 'test'> | null | undefined): YourStep[] {
+  if (!s) return []
+  const open = openOf(s)
+  const stop = s.needs_you?.find((n) => n.code === 'test_needs_you')
+  const run = s.test?.running ?? null
+  const ids = open ? cardSteps(open) : null
+  const listed = ids ? (ids.length ? yourSteps(s.test, ids) : []) : stop ? yourSteps(s.test, stop.scenarios) : []
+  const tried = yourSteps(s.test, null).filter((x) => x.tried && !listed.some((l) => l.id === x.id))
+  return [...listed, ...tried].filter((x) => open || !run || (run.only !== null && !run.only.includes(x.id)))
 }

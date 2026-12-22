@@ -903,6 +903,14 @@ export class FixtureSource implements DataSource {
     return { ...this.demoTesting }
   }
 
+  async storage(machine: string | null) {
+    return this.machinesDemo.storage(machine)
+  }
+
+  async setStorage(machine: string | null, patch: { trim: boolean }) {
+    return this.machinesDemo.storage(machine, patch.trim)
+  }
+
   private demoLanes: DemoLanes | null = null
   async lanes(_machine: string | null, repos: string[]) {
     return (this.demoLanes ??= new DemoLanes(this.dir)).view(repos)

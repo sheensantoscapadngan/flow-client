@@ -2,6 +2,7 @@
 // carries the token. The endpoints follow app/docs/design.md section 3. The token stays in the main process.
 import { toMarkSet, toMeaningAnswer, type MeaningAsk, type ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
+import type { MachineStorage } from '../shared/storage'
 import type { TestingSettings } from '../shared/unblock'
 import type { ModelCheck, ModelsPatch, ModelsView, ToolId } from '../shared/models'
 import { runs, settleStops, summarize } from '../shared/logic'
@@ -498,6 +499,15 @@ export class ServiceSource implements DataSource {
   async setTesting(_machine: string | null, patch: TestingSettings) {
     // A Flow without the route has nothing to change: null, so giving every machine the setting skips it.
     return this.maybe<TestingSettings>('/api/machine/testing', { method: 'POST', body: JSON.stringify(patch) })
+  }
+
+  /** Docker's storage here: what its clean-up last did; null from a Flow without the route. */
+  async storage(_machine: string | null) {
+    return this.maybe<MachineStorage | null>('/api/machine/storage')
+  }
+
+  async setStorage(_machine: string | null, patch: { trim: boolean }) {
+    return this.maybe<MachineStorage | null>('/api/machine/storage', { method: 'POST', body: JSON.stringify(patch) })
   }
 
   async setLanes(_machine: string | null, patch: LanesPatch, repos: string[]) {

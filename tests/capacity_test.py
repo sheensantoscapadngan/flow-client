@@ -247,7 +247,7 @@ def cli_test():
     except ValueError:
         data = {}
         print(r.stdout + r.stderr)
-    check(r.returncode == 0 and set(data) == {"host", "os", "cpus", "load", "memory", "disk_free", "cpu_percent", "containers", "slots",
+    check(r.returncode == 0 and set(data) == {"host", "os", "cpus", "load", "memory", "disk_free", "disk", "storage", "cpu_percent", "containers", "slots",
                                               "running", "repos", "doctor", "headroom", "reason", "headroom_parts"},
           "flow capacity --json gives every part of the report")
     check(data.get("containers") == {"runtime": "Docker Engine", "running": True, "memory_total": 8 * GiB}

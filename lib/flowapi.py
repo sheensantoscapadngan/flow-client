@@ -550,6 +550,8 @@ class Api:
         self._machines_watch = None
         # The other machines' Flow kept on this one's (machine_updates), made on first use.
         self._updates = None
+        # When this machine's Docker storage is due a clean-up (machine_upkeep), made on first use.
+        self._storage = None
         # Try it's terminal: the command running for each card (try_run), so Stop can end it.
         self._tries = {}
         # The walkthrough written again by itself (doc_later): one card at a time on this machine.
@@ -985,6 +987,44 @@ class Api:
             except (flowunblock.UnblockError, OSError) as e:
                 raise ApiError(500, str(e))
         return {"auto_setup": (self.settings() or {}).get("auto_setup", True) is not False}
+
+    def stack_state(self):
+        """The stacks' state folder on this machine (bin/flow stack_dirs)."""
+        return Path(os.path.expanduser((self.settings() or {}).get("stack_state_dir", "~/.local/state/flow/stack")))
+
+    def storage(self, patch=None):
+        """GET /api/machine/storage: what the clean-up of Docker's storage here last did and what uses it, with whether
+        it trims the build cache (lib/flowstorage.py view, machine.json `trim_build_cache`; the same as `flow
+        capacity`'s `storage`), null where no stack was ever set up. POST {trim: bool} changes that for this machine,
+        and answers the view."""
+        import flowstorage
+        config = self.settings() or {}
+        if patch is not None:
+            if not isinstance(patch, dict) or not isinstance(patch.get("trim"), bool):
+                raise ApiError(400, "send {\"trim\": true or false}")
+            if not self.config_dir:
+                raise ApiError(500, "this Flow has no settings folder to keep it in")
+            import flowunblock
+            try:
+                config = dict(config, **flowunblock.set_setting(self.config_dir, patch["trim"], flowstorage.SETTING))
+            except (flowunblock.UnblockError, OSError) as e:
+                raise ApiError(500, str(e))
+            with self._lock:
+                self._cache.pop("machines", None)
+                self._cache.pop("capacity", None)
+        return flowstorage.view(self.stack_state(), config)
+
+    def machine_upkeep(self):
+        """What the service does by itself for the machine rather than for a card, on the owner's schedule (lib/flowowner.py
+        _upkeep_tick): `flow storage clean`, once a day and once a card's worktree went (lib/flowstorage.py Keeper)."""
+        import flowstorage
+        if self._storage is None:
+            def start():
+                log = self.work / ".app-logs" / ("storage-%s.log" % time.strftime("%Y%m%d-%H%M%S"))
+                return self.start_command("storage", ["storage", "clean", "--json"],
+                                          self.work if self.work.is_dir() else Path.home(), "upkeep", log=log)
+            self._storage = flowstorage.Keeper(self.stack_state(), self.work, start)
+        return self._storage.tick()
 
     # ---------------------------------------------------------------------------------------- repair with Claude
 
@@ -2955,10 +2995,14 @@ class Api:
 
     def background(self, work, cleanup=()):
         """Runs work(put) in a thread and yields each line it puts, so the work goes on if the app goes away. An
-        exception ends the stream with an `exit` line the app can show; `cleanup` files are removed at the end."""
+        exception ends the stream with an `exit` line the app can show; `cleanup` files are removed at the end. The
+        commands it starts carry out the intent this was called for (intent_env, which is the calling thread's): without
+        it they would wait behind that intent's own reservation, for ever."""
         out = queue.Queue()
+        intent = getattr(self._local, "intent", None)
 
         def run():
+            self._local.intent = intent
             try:
                 work(out.put)
             except Exception as e:
@@ -5626,6 +5670,8 @@ class Api:
             return 200, self.model_check(body)
         if parts == ["machine", "testing"] and method in ("GET", "POST"):
             return 200, self.testing(body if method == "POST" else None)
+        if parts == ["machine", "storage"] and method in ("GET", "POST"):
+            return 200, self.storage(body if method == "POST" else None)
         if method == "GET" and parts == ["tasks"]:
             return 200, {"tasks": self.tasks()}
         if method == "GET" and parts == ["search"]:

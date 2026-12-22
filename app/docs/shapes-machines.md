@@ -30,6 +30,11 @@ there that end soon or have ended, `{claude?: {state: ends_soon|expired, from, e
 (lib/flowsignin.py). `doctor.terminal` (with `install.link` failing): the program a terminal there runs as `flow`, or
 null when it finds none. `doctor.warnings` (when there are any): the warnings the machine's page shows too, by id
 (lib/flowcapacity.py REMOTE_WARNINGS: `security.root`, Flow runs as root there); they never make `ok` false.
+`capacity.disk` is the fullest disk Flow uses there, `{free, total, low}` in bytes. `capacity.storage` is what the
+clean-up of Docker's storage last did there, null where no stack was ever set up (also `GET /api/machine/storage`; POST
+`{trim: bool}` turns trimming the build cache on or off and answers the same): `{trim, limit, checked, cleaned: {at,
+freed, images: {count, bytes}, volumes: {count, bytes}, cache: {bytes}}|null, using: {images?, cache?, data?,
+baselines?, unnamed?: {count, bytes}}|null}`, each part of `using` only when Docker said.
 `capacity.running` lists what Flow runs there now, one `{task, stage, command, heavy}` per running stage, `[]` when
 nothing runs: flow home waits for it to be empty before it updates the machine's Flow (`update`). `flow_problem` is set when the machine answers but gives no report: `missing` (no `flow` on
 its PATH, which includes `~/flow/bin`, where Set up and `machine update` put it) or `failed` (flow there didn't

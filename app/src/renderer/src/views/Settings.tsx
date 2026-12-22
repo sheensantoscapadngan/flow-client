@@ -1,6 +1,7 @@
 // Settings (design.md section 34): one setup for every machine. Models (which AI runs each step) and Review lanes
 // (which reviews run on a change, for every repository or one, and lanes of one's own); Testing (whether Flow sets up a
-// blocked test by itself, design.md section 19); then Troubleshooting (Flow's own
+// blocked test by itself, design.md section 19); then Notifications (this computer's own,
+// components/Notifications.tsx); then Troubleshooting (Flow's own
 // logs for its developer, components/Troubleshooting.tsx); last, About Flow (this app's version and its update, section 35). Each change saves on This Mac
 // at once and goes to every other machine that answers, so a card runs the same wherever it runs; a machine that
 // didn't take it says so here, with Try again. A machine's own page keeps only what is about that machine: its checks,
@@ -18,6 +19,7 @@ import { lanes as lanesRead, models, reposKey, testing as testingRead, THIS_MAC 
 import { useMachines, useOpenMachine } from '../components/Machines'
 import { DisclosureRow, PANEL, Section } from '../components/MachinePage'
 import { ModelsSection } from '../components/Models'
+import { Notifications } from '../components/Notifications'
 import { Troubleshooting } from '../components/Troubleshooting'
 import { AboutFlow } from '../components/Update'
 import { Button } from '../ui/button'
@@ -130,6 +132,7 @@ export function Settings({ tasks }: { tasks: TaskSummary[] | undefined }) {
       <ModelsSection machine={null} where={THIS_MACHINE} onSaved={(models) => void give({ models })} onSetUp={setUpHere} />
       <LanesSection tasks={tasks} onSaved={(lanes) => void give({ lanes })} />
       <TestingSection onSaved={(testing) => void give({ testing })} />
+      <Notifications />
       <Troubleshooting />
       <AboutFlow />
     </Page>
