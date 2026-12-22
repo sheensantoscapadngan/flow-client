@@ -5,7 +5,7 @@
 // the person's own pull request). The risks with nothing to decide are one quiet line, with the list a click away.
 import { MessageSquare } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { behaviourModel, changeChoices, choiceAnswerIds, choiceChecking, matchChoices, orphanLine, plain, riskChoiceId, withMeaning, type ChangeChoice, type ChoiceAnswer, type ChoiceMatches, type ChoiceStanding } from '../../../../shared/behaviour'
+import { behaviourModel, changeChoices, choiceAnswered, choiceAnswerIds, choiceChecking, choicePlaced, matchChoices, needsAnswer, orphanLine, plain, riskChoiceId, withMeaning, type ChangeChoice, type ChoiceAnswer, type ChoiceMatches, type ChoiceStanding } from '../../../../shared/behaviour'
 import { restatedBy } from '../../../../shared/also'
 import { couldnt } from '../../../../shared/errors'
 import { CANT_RECORD, choiceDoneLine, choiceHint, opensConversation, riskFixOf, type RiskFix } from '../../../../shared/choicewords'
@@ -40,15 +40,6 @@ export interface ToDecide {
   /** "Risks checked", in a line, below what was decided. */
   quiet: ReactNode
 }
-
-/** Whether the record already answers it: under its risk's key, or in its words. One answered before in other words
- * waits for the person to keep that answer in a click (shared/behaviour.ts matchChoices). */
-const answered = (m: ChoiceMatches, c: ChangeChoice) => m.of.get(c.id)?.state === 'answered'
-/** Whether it restates a finding (decided with that finding, on its row) or a risk (shown on the risk's card): the
- * engine placed it there (bin/flow fold_choices), so it is not asked on its own. */
-const placed = (m: ChoiceMatches, c: ChangeChoice) => Boolean(m.under?.get(c.id))
-/** Whether it still needs the person: not answered, not placed elsewhere, not waiting on the meaning check. */
-const needsAnswer = (m: ChoiceMatches, c: ChangeChoice) => !answered(m, c) && !placed(m, c) && !choiceChecking(m.of.get(c.id))
 
 /**
  * Each choice's standing against the earlier answers (matchChoices), with the meaning check's verdicts the card's read
@@ -132,7 +123,7 @@ export function useToDecide({ task, kind, s, session, record, onRecorded }: {
   const matches = useChoiceMatches(task, all, record)
   const orphans = m && !ended ? matches.orphans : []
   const left = all.filter((c) => needsAnswer(matches, c))
-  const shown = all.filter((c) => made[c.id] || choosing[c.id] || (!answered(matches, c) && !placed(matches, c)))
+  const shown = all.filter((c) => made[c.id] || choosing[c.id] || (!choiceAnswered(matches, c) && !choicePlaced(matches, c)))
   // A point worth raising that restates a risk shows on the risk's card, once.
   const alsoRaised = (c: ChangeChoice) => all.filter((x) => matches.under?.get(x.id)?.choice === c.id)
   // Risks checked lists what the page checked, never again a risk the choices above already ask (riskChoiceId).
