@@ -59,7 +59,7 @@ describe('a request on its way', () => {
       expect(nextView(s)).toMatchObject({ state: 'needs_you', says: before.says, primary: before.primary })
     }
     // Once a command holds the card, an older engine's stops wait for it to end.
-    expect(nextView({ ...saved, running: [{ command: 'test', pid: 1, started: '2026-12-18T10:00:00' }] } as TaskStatus).state).toBe('running')
+    expect(nextView({ ...saved, running: [{ lock: 'build', command: 'test', pid: 1 }] } as TaskStatus).state).toBe('running')
   })
 
   it('moves a review’s round to Reviewing from the moment the work is asked for', () => {
