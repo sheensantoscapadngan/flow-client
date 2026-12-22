@@ -95,9 +95,11 @@ test('found again: decided before lists apart, a changed one asks again with the
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   await screenshot(page, join(shots, 'findings-carried-narrow.png'))
   await page.setViewportSize({ width: 1360, height: 880 })
-  // Keep that decision records it again, and the row leaves the list.
+  // Keep that decision records it again: the row folds to its line, which says so, and asks nothing again.
   await again.getByTestId('finding-keep-earlier').click()
-  await expect(section.getByTestId('finding').filter({ hasText: "The monthly report's average no longer matches" })).toHaveCount(0)
+  await expect(again.getByTestId('finding-decided')).toHaveText('Won’t fix')
+  await expect(again.getByRole('button', { expanded: false }).first()).toBeVisible()
+  await expect(again.getByTestId('finding-asked-again')).toHaveCount(0)
 })
 
 test('while the reviews still run, what shows is early: no Needs you, no count, no stop', async () => {

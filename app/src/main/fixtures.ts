@@ -350,6 +350,12 @@ function demoPrDetails(number: number, author: string, review: boolean) {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+/** A decision's save that fails, on a build or a review (an e2e test sets `globalThis.__flowDemoDecideFails`): its row
+ * opens again, saying why, with what was typed. */
+function decideFails() {
+  if ((globalThis as { __flowDemoDecideFails?: boolean }).__flowDemoDecideFails) throw new Error('Flow could not reach the change to save it.')
+}
+
 declare global {
   /* eslint-disable no-var */
   /** The comments posted one at a time on demo data, each post the drafts it sent (their ids). */
@@ -1563,6 +1569,7 @@ export class FixtureSource implements DataSource {
 
   async decideBatch(name: string, items: BatchDecision[]) {
     const c = this.card(name)
+    decideFails()
     const rest = items.filter((i) => !this.laterDecide(c, i.key, i.decision, i.note, i.said))
     if (rest.length) this.triage(c, rest)
   }
@@ -1864,6 +1871,7 @@ export class FixtureSource implements DataSource {
     // Held while an e2e test sets `globalThis.__flowDemoDecideHold`, so it can see what a click shows before the engine
     // answers.
     while ((globalThis as { __flowDemoDecideHold?: boolean }).__flowDemoDecideHold) await sleep(50)
+    decideFails()
     if (c.kind === 'review') {
       if (this.laterDecide(c, subject, choice, reason)) return
       return this.triage(c, [{ key: subject, decision: choice as TriageChoice, note: reason }])
@@ -2129,10 +2137,12 @@ export class FixtureSource implements DataSource {
     const { task: _task, ...rest } = d
     await new Promise((r) => setTimeout(r, 800))
     const at = new Date().toISOString()
+    // The one it replaces is superseded, as the engine's newest-wins marks it (lib/flowrecord.py build_decisions): the
+    // one it names, else the current one on its subject (a fault or a risk answered again).
+    const earlier = c.recorded.decisions.find((e) => (d.supersedes ? e.id === d.supersedes : d.subject != null && e.subject === d.subject && !e.superseded_by))
     const decision = { ...rest, id: `rec:${c.recorded.decisions.length + 1}`, uid: `${c.name}/rec:${c.recorded.decisions.length + 1}`, subject: d.subject ?? null, source: 'recorded',
-      status: 'current', at, supersedes: d.supersedes ?? null, superseded_by: null, conflicts: [], conflict_details: [], check: { at, verdict: 'clear' }, pending: false }
-    // The one it replaces is superseded, as the engine's newest-wins marks it (lib/flowrecord.py build_decisions).
-    for (const e of c.recorded.decisions) if (d.supersedes && e.id === d.supersedes) Object.assign(e, { superseded_by: decision.id, status: 'superseded' })
+      status: 'current', at, supersedes: earlier?.id ?? d.supersedes ?? null, superseded_by: null, conflicts: [], conflict_details: [], check: { at, verdict: 'clear' }, pending: false }
+    if (earlier) Object.assign(earlier, { superseded_by: decision.id, status: 'superseded' })
     c.recorded.decisions.push(decision)
     // A risk answered Fix it first, or a fault Raise it, is a fix to make, and answered otherwise is not (bin/flow
     // sync_risk_fixes, FIX_ANSWERS).

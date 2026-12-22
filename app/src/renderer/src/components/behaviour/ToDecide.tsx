@@ -5,7 +5,7 @@
 // the person's own pull request). The risks with nothing to decide are one quiet line, with the list a click away.
 import { MessageSquare } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { behaviourModel, changeChoices, choiceChecking, matchChoices, orphanLine, plain, riskChoiceId, withMeaning, type ChangeChoice, type ChoiceAnswer, type ChoiceMatches, type ChoiceStanding } from '../../../../shared/behaviour'
+import { behaviourModel, changeChoices, choiceAnswerIds, choiceChecking, matchChoices, orphanLine, plain, riskChoiceId, withMeaning, type ChangeChoice, type ChoiceAnswer, type ChoiceMatches, type ChoiceStanding } from '../../../../shared/behaviour'
 import { couldnt } from '../../../../shared/errors'
 import { CANT_RECORD, choiceDoneLine, choiceHint, opensConversation, riskFixOf, type RiskFix } from '../../../../shared/choicewords'
 import { ASKED_AGAIN } from '../../../../shared/earlier'
@@ -33,6 +33,9 @@ export interface ToDecide {
   choices: ReactNode
   /** How many choices are left. */
   count: number
+  /** The record's decisions the choices answered here show where they are: the record's line leaves them out while they
+   * do (shared/attention.ts recordApart). */
+  inPlace: readonly string[]
   /** "Risks checked", in a line, below what was decided. */
   quiet: ReactNode
 }
@@ -137,9 +140,13 @@ export function useToDecide({ task, kind, s, session, record, onRecorded }: {
   const frame = (testid: string, children: ReactNode) => (
     <Shell task={task} kind={kind} session={session} w={w} seen={testsSeen(s)} ended={ended} testid={testid}>{children}</Shell>
   )
+  // The answers it shows where they were: the record's line leaves them out meanwhile. Kept as one list while the same.
+  const inPlaceKey = choiceAnswerIds(shown, matches).join('\n')
+  const inPlace = useMemo(() => (inPlaceKey ? inPlaceKey.split('\n') : []), [inPlaceKey])
   return {
     top,
     count: left.length,
+    inPlace,
     choices: shown.length > 0 ? frame('change-choices', (
       <div className="flex flex-col gap-2">
         {shown.map((c) => <Choice key={c.id} c={c} standing={matches.of.get(c.id)} also={alsoRaised(c)} task={task} session={session} chosen={made[c.id] ?? null}
@@ -239,7 +246,8 @@ function Choice({ c, standing, also = [], task, session, chosen, onChoosing, onR
   }
   return (
     <div className="flex flex-col gap-1.5 rounded-[10px] border border-border bg-surface p-4 outline-none" data-intent-region="" data-testid="change-choice" data-kind={c.kind} data-entity={c.id}
-      ref={box} tabIndex={-1} data-chosen={chosen ?? undefined} data-needs={c.stake && !chosen ? '' : undefined}>
+      ref={box} tabIndex={-1} data-chosen={chosen ?? undefined} data-needs={c.stake && !chosen ? '' : undefined}
+      data-decision={standing?.state === 'answered' ? standing.earlier.id : undefined}>
       <div className="flex items-start gap-2.5">
         <span className={cn('mt-[7px] size-1.5 flex-none rounded-full', c.stake ? 'bg-needs' : 'bg-faint')} aria-hidden />
         <div className="min-w-0 flex-1 text-[13px]">

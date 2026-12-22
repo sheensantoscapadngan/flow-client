@@ -2,7 +2,7 @@
 // section 19): what the Decisions tab's Reviews section says of them.
 import { describe, expect, it } from 'vitest'
 import { buildFindings, EARLY_LINE, REVIEWING_LINE } from '../../src/shared/rungate'
-import { reviewsLabel } from '../../src/shared/ledger'
+import { reviewsLabelFor } from '../../src/shared/ledger'
 import { ASKED_AGAIN, decidedBeforeFold, decidedBeforeLabel, EARLIER_CHANGED, earlierChoice, earlierLine, earlierReadLine, earlierWhyLine } from '../../src/shared/earlier'
 import type { TaskStatus } from '../../src/shared/types'
 
@@ -25,8 +25,8 @@ describe('early findings: shown and decidable while the reviews run, needing nob
 
   it('counts none of them in the label, and says the reviews still run', () => {
     const b = buildFindings(build())
-    expect(reviewsLabel(b.open, new Set(), Boolean(b.line), b.early)).toBe('Reviews · still running')
-    expect(reviewsLabel(b.open, new Set(), Boolean(b.line), b.early)).not.toMatch(/need|look at/)
+    expect(reviewsLabelFor(build(), b.open, new Set(), 0, Boolean(b.line), b.early)).toBe('Reviews · still running')
+    expect(reviewsLabelFor(build(), b.open, new Set(), 0, Boolean(b.line), b.early)).not.toMatch(/need|look at/)
   })
 
   it('is not early once the run ended, whatever an old status said', () => {

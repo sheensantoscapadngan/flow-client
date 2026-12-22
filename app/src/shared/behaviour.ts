@@ -1158,6 +1158,15 @@ export function engineChoices(given: unknown, choices: Pick<ChangeChoice, 'id'>[
  * the same words, then by the closest earlier answer in other words; a choice never takes an answer another one took.
  * Pure and deterministic: it runs on every read and asks no model.
  */
+/** The record's decisions that answer the given choices now (each one's current answer): what a choice kept in place
+ * on the page shows, so the record's line leaves it out while it does (shared/attention.ts recordApart). */
+export function choiceAnswerIds(choices: readonly Pick<ChangeChoice, 'id'>[], m: ChoiceMatches): string[] {
+  return choices.flatMap((c) => {
+    const st = m.of.get(c.id)
+    return st?.state === 'answered' ? [st.earlier.id] : []
+  })
+}
+
 export function matchChoices(choices: (Pick<ChangeChoice, 'id' | 'kind' | 'title' | 'subject' | 'since'> & { detail?: string | null })[], decisions: AnswerDecision[], given?: unknown): ChoiceMatches {
   const engine = given === undefined ? null : engineChoices(given, choices)
   if (engine) return engine

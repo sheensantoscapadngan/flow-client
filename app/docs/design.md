@@ -222,9 +222,32 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   ends with the fixes due, the app starts them (Card.tsx `waitingToFix`: only after a decision this window made, or a
   fix it asked for while the card was busy, and once).
   Fixes saved while Fix it's own stream ran come out of its check's `done` line as `fixes_due`, and the stream makes
-  them in one more turn and check before `flow next` (once). A save that fails keeps the row's field open with what
-  was typed (shared/deciding.ts `rowDraft`, which also keeps it across a refresh). An engine older than this answers
-  without `fixes_due`; there Fix it starts the stream at once, as before.
+  them in one more turn and check before `flow next` (once). A save that fails opens the row again on its field with
+  what was typed (shared/deciding.ts `rowDraft`, which also keeps it across a refresh). An engine older than this
+  answers without `fixes_due`; there Fix it starts the stream at once, as before.
+- **Deciding folds the row (0.5.9).** Deciding a finding had nothing to show for it on an open row: the row stayed
+  open as it was, or, decided other than with a fix, it was gone. Now a decision folds its row in the frame of the
+  click (the request's overlay, intent.ts, and the fold in the same render), where it is, to its one line, which says
+  what was decided: **Fix pending**, **Won’t fix**, **Noted, no change** or **Left for later** on a build, **Your
+  comment** or **Dropped** on a review, the answer on a plan review's row. The way to change it stays one click away:
+  **Change** beside a build row's line opens its choices again (Cancel leaves it as it was; the newest decision is the
+  one that counts), Undo on a review's, Change and Undo on a plan review's. Opened, a build row decided other than
+  with a fix shows **Your reason**. For that, the status lists those findings apart: `findings.decided[]`, each as an
+  open finding is shown with `decided: {choice: drop|note|defer, reason}` from the newest point on its key (bin/flow
+  `decided_views`); a fix waiting stays in `findings.open` with `pending_fix`, and a fix made is listed there too,
+  `{choice: fix, made: true}`, for the failure that showed it (section 47); Decisions leaves it to the record. The
+  same holds in every place a finding is decided: Decisions, a review's Findings, the plan review's rows, and the
+  findings a Behaviour row's detail shows (a build's or a review's). Where the list is gone through one by one, the
+  next one still to decide opens and takes the keyboard (only from inside the list, never from a field the person is
+  typing in). A row keeps its place while the list is up: Decisions sorts by what needs you as it first shows, and a
+  decided row stays where it was until the tab is shown afresh (a review's Findings tab moves it to its part, as
+  designed, section 32). Only a decision made in this window moves a row (a request of its own on the row's key); one
+  that arrives from elsewhere leaves the rows as the person has them. A save that fails opens the row again (one made
+  with Change too, the decision before it back: the row's newest request says which), saying why on the row in
+  plain words with **Try again** (the request's `line`, components/IntentLine.tsx), the choice and what was typed
+  still there; nothing goes to a toast, and a thread's suggested choice that sent it says it there only while its
+  line is the one that sent it, so it is never said twice. One mechanism for all of them:
+  shared/fold.ts (the fold, pure, tests/unit/fold.test.ts) through renderer/src/decideFold.ts `useDecideFold`.
 - **How it will be fixed, before the fixes start.** Each open finding gives `fix_how: {text, from: you|thread}`
   (bin/flow `open_finding_view`, local files only): the person's Say how line, or the way the finding's thread
   settled (the thread file's `agreed_fix`, below), the newer of the two. A fix that waits shows it under **How you want
@@ -2288,8 +2311,14 @@ screen. Where it conflicts with an earlier section, it wins.
          control (each opens beside the view).
          **Raise it / Drop it** on a build, **Comment on it / Drop it** on a review, recorded as a decision
          (`record.decision`, question "Fault: <title>", subject `fault:<id>`): Raise it makes a pending fix, Comment
-         on it a draft comment. The row leaves at the click (the shared click mechanism), and a failure puts it back
-         with Try again.
+         on it a draft comment. At the click the row folds where it is to one line saying the answer (**Raised**,
+         **Your comment**, **Dropped**) with **Change**, as a decided finding's does (shared/fold.ts through
+         decideFold.ts), and the tab's count drops in the same frame; answered again, the newest answer counts. A
+         failed save opens the row again with Try again. An answered fault is the engine's off-page fault with a
+         current answer under its key (`record.attention.off_page`, shared/attention.ts `faultsAnswered`). Each fact
+         shows once: the answer is the folded row's, so the record's one line leaves it out (item 3 below). While anything else needs an answer, an answered fault stays folded
+         among those rows, as a decided finding stays under its list's count; once nothing does, the answered faults
+         are under **Answered**, first as they were, and no heading says anything needs an answer.
        The tab's amber count is the open list's, and it equals the rows shown: a conflict counts once however many
        decisions it holds; with no open list (the demo) the count adds the record's faults and conflicts.
     2. **Worth a second look · N**: a made choice, shown again for exactly one reason, said on its one chip:
@@ -2313,9 +2342,15 @@ screen. Where it conflicts with an earlier section, it wins.
        - A row keeps "Changed since you looked" (`d:<id>`, as page rows keep `p:<key>`): looking is opening its
          thread, its comment or where it applies; there is no Mark read and no counter.
     3. **One line for the rest**: "9 choices on record · 4 not seen running yet", so a choice nothing has shown never
-       counts as fine. A choice a Doesn't work row goes against is on that row only, never in this line. It opens in place to the record: a search box (every word, in what was asked, chosen, why, who
-       chose it, and what was folded into it; searchRecord's matching) and filters **All**, **Flow's**, **Yours**,
-       **Not seen yet**, **Notes**; compact rows, newest first, each with who chose it and its status.
+       counts as fine. A choice a Doesn't work row goes against is on that row only, never in this line. Nor is a
+       decision a row shows where it is, while it shows it: a change since the build (under its own label), a fault's
+       folded answer, a walkthrough choice answered on the page and kept in place until the tab is shown afresh. One
+       list names every such kind of row (shared/attention.ts `IN_PLACE`, through `recordApart`); a new kind is added
+       there, its type asks the view for its decisions, and the guard test covers each kind (tests/unit/attention.test.ts,
+       and tests/helpers/shown-once.mts in the specs that answer in place). It opens in place to the record: a search
+       box (every word, in what was asked, chosen, why, who chose it, and what was folded into it; searchRecord's
+       matching) and filters **All**, **Flow's**, **Yours**, **Not seen yet**, **Notes**; compact rows, newest first,
+       each with who chose it and its status.
     - **Not here at all**: a finding's own call (triage, the fix rounds, a follow-up, the plan's review: it is on its
       finding's row), a fault phrased as a choice (it is its finding or broken row), a decision the running app breaks
       (its Doesn't work row says "Goes against: …", W1's one place), and notes (about the work, or about Flow itself:
@@ -2524,7 +2559,12 @@ minimised and opened again.
   undecided rows), "Reviews · 1 needs you", "Reviews · 2 to look at", or "Reviews · nothing needs you". A row whose
   fix waits or whose decision is saved needs nothing. While the reviews still run, or their findings wait for the
   check, it says only "Reviews" rather than "nothing needs you" too soon. Totals ("72 found, 13 fixed") weighed on
-  the person and are gone from the label (shared/ledger.ts `reviewsLabel`).
+  the person and are gone from the label (shared/ledger.ts `reviewsLabelFor`). Its "N need you" and the Decisions
+  tab's count of the findings are one number from one function (0.5.9): what is left to decide there
+  (shared/findings.ts `buildLeft`, `findings`: a fix waiting and a finding decided on Behaviour are not in it), which
+  the badge reads through `buildDecisionsCount`. Before, the badge took `findings.blocking` as it came and the label
+  the rows' or the open list's own split, so a fix chosen while it was still listed serious, or a finding counted on
+  Behaviour, made the two disagree ("Decisions 3", "Reviews · 2 need you").
 - **What Flow's own rounds did, counted once, inside the fold.** Under the rows, **What happened to the rest**
   (no number) opens to the totals in one muted line, "12 found by the reviews in all, 3 fixed by Flow.", then a row
   per finding with what happened to it. The engine's ledger (`run.loop.ledger`) has an entry per finding per round
@@ -4182,9 +4222,9 @@ of the plan as it is still stands): **Change the plan** (as the review suggests)
 with a line on how, starting from what the finding's thread settled, its "Say how:" line), **Keep the plan**
 (with a short reason, needed: the next round reads it), and **Ask** (a thread about that one finding,
 `thread:plan-review:<id>`, which names only these buttons and no terminal command). An answered row says the
-answer and its line, with Change and Undo; a toast says it took, or why it was refused (Keep without a reason,
-Flow revising the plan right now), and the row keeps what was typed. The next one still to answer opens in its
-place. Once every serious finding has an answer the API starts **`flow revise-plan`** by itself (as the build's
+answer and its line, with Change and Undo. Refused (Keep without a reason, Flow revising the plan right now), the
+row opens again, saying why with Try again, and keeps what was typed. Answered, the row folds to that line and the
+next one still to answer opens (section 19, "Deciding folds the row"). Once every serious finding has an answer the API starts **`flow revise-plan`** by itself (as the build's
 fixes start once every serious finding is decided): the planning conversation revises plan.md in one pass for the
 ones answered Change, asking nothing (an answer only the person can give becomes an open decision), every answer
 is written under `## Plan review responses` and in `plan_review_responses` with its round (flow adds any the pass
@@ -5326,9 +5366,10 @@ as `said` when the person gives one, and keeps it when it carries a decision ove
 to go through, so the tab is in parts (shared/findings.ts `findingSections`): **Needs you · N**, the rows not decided
 yet in their order, always open and first; then **Your comments · N**, **Dropped · N** and **Tidy-ups · N · M to go**,
 each a fold, closed when the tab opens. A decided row is one line there (Undo beside it, "Posted" once it is up);
-opened, it shows the comment that goes up, with Edit. Deciding a row moves it to its fold at once, and the next one
-not decided opens in its place and takes the keyboard (`nextOpen`), so the page stays where it is; Undo puts it back
-in Needs you, opened and marked. A link to a row opens the fold it is in; adding a finding of your own opens Your
+opened, it shows the comment that goes up, with Edit. Deciding a row moves it to its fold at once, folded to its line, and the next
+one not decided opens in its place and takes the keyboard (renderer/src/decideFold.ts, section 19 "Deciding folds the
+row"), so the page stays where it is; Undo puts it back in Needs you, opened and marked, and so does a save that
+fails, saying why on the row with Try again. A link to a row opens the fold it is in; adding a finding of your own opens Your
 comments, where it lands. With nothing left, Needs you is one quiet line: "All decided. 4 comments still to post, each
 from the Comments tab" ("Your comments are up; their threads are on the Comments tab" once all are posted), the link
 opening that tab once the card has it (or "Only the tidy-ups below are left."). A finding a failing test shows is
@@ -7398,7 +7439,12 @@ Never seen running is never a fault or a finding: what was only read in the code
 - **A seen failure is decided on its row.** A finding a broken row shows (`claimed_findings`, and each broken row's own
   `finding`) is decided in that row's detail with Comment on it, Drop it and Ask, by the Findings tab's own code
   (`FindingChoices`); the Findings tab (reviews) and Decisions (builds, `shared/rungate.ts` `buildFindings`) leave it
-  out, so it is listed in one place and counted once. A failure claims only the findings linked to its test (its own,
+  out, so it is listed in one place and counted once. Once its fix is made the finding stays there, folded, saying
+  **Changed in the code** with nothing left to choose (opened, the finding as it was), so the failure says what became
+  of what it showed until the tests run again: the status lists a fix made in `findings.decided` with `made: true`
+  (bin/flow `decided_views`), which Decisions leaves out (the record lists it among the changes). **The finding it
+  shows** is drawn only over a finding that shows (ProofSetup.finding takes it as `heading`): one the card no longer
+  has, a newer review having replaced it, draws neither. A failure claims only the findings linked to its test (its own,
   and those that name it) and those within 15 lines of its cause in the same file (`lib/flowpage.py` `same_place`). A
   changed hunk is no measure of closeness: a new file is one hunk from its first line to its last, and when it was one
   place, one failing test claimed every finding in the file. The same nearness places a walkthrough fault on a row and

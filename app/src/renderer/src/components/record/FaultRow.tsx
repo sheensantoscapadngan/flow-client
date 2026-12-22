@@ -3,15 +3,16 @@
 // saying what goes wrong, with its two answers, and where it is in the code behind its `</>` control. On a build Raise
 // it makes it a fix Flow makes with the others; on a review Comment on it drafts a comment for the author; Drop it
 // leaves it. The answer is recorded as a decision under the fault's key ("Fault: …", intent record.decision), and the
-// row leaves the list at the click: the shared click mechanism lays the answer over the card's status
-// (renderer/src/intent.ts), so the tab's count drops in the same frame and Flow records it in the background. A failure
-// puts the row back, saying why, with Try again.
-import { FAULT_ANSWERS, faultRequest, withFaultAnswered, type FaultItem } from '../../../../shared/attention'
+// row folds at the click to one line saying the answer, with Change, as a finding's does (renderer/src/decideFold.ts):
+// the shared click mechanism lays the answer over the card's status (renderer/src/intent.ts), so the tab's count drops
+// in the same frame and Flow records it in the background. A failure opens the row again, saying why, with Try again.
+import { FAULT_ANSWERED, FAULT_ANSWERS, faultRequest, withFaultAnswered, type FaultItem } from '../../../../shared/attention'
 import { parseRef } from '../../../../shared/codeproof'
 import type { CodeRef } from '../../../../shared/behaviour'
 import { displayText } from '../../../../shared/display'
 import { useIntent } from '../../intent'
 import { useCodePlaces, type CodePlace } from '../CodePlaces'
+import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 
 /** What each answer does, in a line (bin/flow sync_risk_fixes and sync_fault_comments). */
@@ -21,12 +22,25 @@ const HINT: Record<string, string> = {
 }
 const dropHint = (ask: FaultItem['ask']) => (ask === 'finding' ? 'Records that you leave it out of your review.' : "Records that it isn't worth raising. Nothing changes.")
 
-export function FaultRow({ task, f, onCode }: { task: string; f: FaultItem; onCode?: (at: CodeRef) => void }) {
+export function FaultRow({ task, f, chosen = null, answer: decision = null, open = true, onToggle, onCode }: {
+  task: string
+  f: FaultItem
+  /** Its answer, once it has one: the row folds to it. */
+  chosen?: string | null
+  /** The record's decision that answer is: the row shows it, so the record's line does not (shared/attention.ts
+   * recordApart). */
+  answer?: string | null
+  /** Open: what goes wrong, with the answers. An answered row is folded until Change opens it. */
+  open?: boolean
+  onToggle?: (to: boolean) => void
+  onCode?: (at: CodeRef) => void
+}) {
   const intents = useIntent(task)
-  const target = `fault:${f.key}`
+  // Its requests are on its key, so the fold knows a decision made here (decideFold.ts).
+  const target = f.key
   const failed = intents.forTarget(target).find((i) => i.phase === 'failed') ?? null
-  const answer = (chosen: string) => intents.run('record.decision', faultRequest(task, f, chosen), {
-    target, line: true, status: (s) => withFaultAnswered(s, f.key, chosen, f.title)
+  const answer = (to: string) => intents.run('record.decision', faultRequest(task, f, to), {
+    target, line: true, status: (s) => withFaultAnswered(s, f.key, to, f.title)
   })
   // Where it is in the code, behind the row's `</>` control (CodePlaces.tsx), each opening beside the view.
   const places = useCodePlaces([{
@@ -36,9 +50,18 @@ export function FaultRow({ task, f, onCode }: { task: string; f: FaultItem; onCo
     })
   }], 'pl-4')
   const [act, drop] = FAULT_ANSWERS[f.ask]
+  if (chosen && !open) return (
+    <div className="flex min-w-0 items-center gap-2.5 rounded-[10px] border border-border bg-surface px-4 py-2.5 outline-none" data-testid="fault-row"
+      data-entity={f.key} data-answered={chosen} data-decision={decision ?? undefined} data-intent-region="">
+      <div className="min-w-0 flex-1 truncate text-[13px] text-muted" data-testid="fault-title">{displayText(f.title)}</div>
+      <Badge tone="neutral" className="flex-none" data-testid="fault-answered">{FAULT_ANSWERED[chosen] ?? chosen}</Badge>
+      <Button variant="ghost" size="sm" className="flex-none text-muted" onClick={() => onToggle?.(true)}
+        title="Answer it again: the newest answer is the one that counts" data-testid="fault-change">Change</Button>
+    </div>
+  )
   return (
     <div className="flex flex-col gap-1.5 rounded-[10px] border border-border bg-surface p-4 outline-none" data-testid="fault-row" data-entity={f.key}
-      data-intent-region="" {...places.row}>
+      data-answered={chosen ?? undefined} data-decision={decision ?? undefined} data-intent-region="" {...places.row}>
       <div className="flex items-start gap-2.5">
         <span className="mt-[7px] size-1.5 flex-none rounded-full bg-needs" aria-hidden />
         <div className="min-w-0 flex-1 text-[13px]">
@@ -56,6 +79,8 @@ export function FaultRow({ task, f, onCode }: { task: string; f: FaultItem; onCo
           data-testid="fault-act" data-intent="record.decision">{act}</Button>
         <Button size="sm" variant="ghost" title={dropHint(f.ask)} onClick={() => answer(drop)}
           data-testid="fault-drop" data-intent="record.decision">{drop}</Button>
+        {/* Changing an answer: Cancel leaves it as it was. */}
+        {chosen && <Button size="sm" variant="ghost" onClick={() => onToggle?.(false)} data-testid="fault-cancel">Cancel</Button>}
         {failed && (
           <span className="flex flex-wrap items-center gap-2 text-[12px] text-failed" role="alert" data-testid="fault-failed">
             {failed.line}

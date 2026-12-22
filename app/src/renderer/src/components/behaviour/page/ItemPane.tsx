@@ -180,12 +180,8 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
           <Replay key={id} task={task} scenario={id} className="self-auto" label="Replay it" named={scenarios.length > 1} testAgainBeside={Boolean(retest)} />
         ))}
       </div>
-      {row.findings.length > 0 && proof?.setup.finding && !ended && (
-        <>
-          <Label>The finding it shows</Label>
-          <div className="flex flex-col gap-2">{row.findings.map((k) => <div key={k}>{proof.setup.finding!(k)}</div>)}</div>
-        </>
-      )}
+      {/* Its heading only over what shows under it: a finding the card no longer has shows nothing. */}
+      {row.findings.length > 0 && proof?.setup.finding && !ended && proof.setup.finding(row.findings, <Label>The finding it shows</Label>)}
       {/* Commands and calls only: each test one line, opening to its terminal or its call (Checklist.tsx); anything
           looked at (a screen, a video) keeps its frames above the checks. */}
       {isChecklist(media.frames, media.videos.length) ? (

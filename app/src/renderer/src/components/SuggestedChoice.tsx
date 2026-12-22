@@ -180,9 +180,10 @@ function SuggestedChoice({ s, host }: { s: Suggested; host: ChooseHost }) {
     setSent(reason)
     host.record(s.target, s.choice, reason)
   }
-  // Not saved (said here, whichever click sent it; the line may have been shown again since): the button comes back
-  // with why and Try again.
-  const failed = req?.phase === 'failed' ? req : null
+  // Not saved: the button comes back, with why and Try again when this line sent it. Sent from elsewhere, or from here
+  // before the line was shown again (a decided finding's row folds, and opens again when its save fails), it is said
+  // where it was sent: on the item's row (decideFold.ts), else in a toast; never twice.
+  const failed = req?.phase === 'failed' && sent !== null ? req : null
   if ((sent !== null && !failed) || (sent === null && s.target.decided !== null)) {
     const answer = sent !== null ? s.choice : s.target.decided!
     return (

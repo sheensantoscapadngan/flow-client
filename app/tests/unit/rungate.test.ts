@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildFindings, REVIEWING_LINE, runGate, UNCHECKED_LINE, unconfirmed, type GateTab } from '../../src/shared/rungate'
 import type { TaskStatus } from '../../src/shared/types'
+import { findingDecided } from '../../src/shared/decided'
 
 const working = (command: string, phase: string, step: number, state = 'running') => ({
   command, phase, step, of: 3, label: phase, steps: [], count: null, started: null, command_started: null,
@@ -88,7 +89,7 @@ describe('a build lists only the findings checked against the code', () => {
   it('with something checked to show, lists only that, and one line for the candidates still being checked', () => {
     const s = build({ working: working('run', 'autofix', 4), findings: { open: [finding('BUG-1@a', 'unconfirmed'), finding('CDX-2@b', 'valid'), finding('SEC-3@c', 'unconfirmed')] } })
     expect(runGate(s, 'build', 'findings').state).toBe('open')
-    expect(buildFindings(s)).toEqual({ open: [finding('CDX-2@b', 'valid')], unchecked: 2, line: REVIEWING_LINE, early: false, carried: [] })
+    expect(buildFindings(s)).toEqual({ open: [finding('CDX-2@b', 'valid')], unchecked: 2, line: REVIEWING_LINE, early: false, carried: [], decided: [] })
     // Only what an earlier round did, from its checked findings: shown, with the line.
     const earlier = build({ working: working('run', 'reviews', 3), findings: { open: [finding('BUG-1@a', 'unconfirmed')] }, run: ledger('applied') })
     expect(runGate(earlier, 'build', 'findings').state).toBe('open')
@@ -99,15 +100,24 @@ describe('a build lists only the findings checked against the code', () => {
 
   it('says the review is running while its reviews write, before any candidate is in', () => {
     const s = build({ running: [{ lock: 'run', command: 'next', pid: 1 }], stages: [{ name: 'review-security', status: 'running' }], findings: { open: [finding('CDX-2@b', 'valid')] } })
-    expect(buildFindings(s)).toEqual({ open: [finding('CDX-2@b', 'valid')], unchecked: 0, line: REVIEWING_LINE, early: false, carried: [] })
+    expect(buildFindings(s)).toEqual({ open: [finding('CDX-2@b', 'valid')], unchecked: 0, line: REVIEWING_LINE, early: false, carried: [], decided: [] })
     expect(buildFindings(build({ working: working('run', 'test', 5), findings: { open: [finding('CDX-2@b', 'valid')] } })).line).toBeNull()
   })
 
   it('with no run, keeps unchecked candidates out and says so; a merge check\'s findings, never confirmed, are listed', () => {
     const merge = { key: 'merge:MRG-1@d', id: 'MRG-1', severity: 'medium', title: 'The merge drops a guard' }
     const s = build({ running: [], findings: { open: [finding('BUG-1@a', 'unconfirmed'), merge] } })
-    expect(buildFindings(s)).toEqual({ open: [merge], unchecked: 1, line: UNCHECKED_LINE, early: false, carried: [] })
+    expect(buildFindings(s)).toEqual({ open: [merge], unchecked: 1, line: UNCHECKED_LINE, early: false, carried: [], decided: [] })
     expect(buildFindings(build({ running: [], findings: { open: [merge] } })).line).toBeNull()
     expect(UNCHECKED_LINE + REVIEWING_LINE).not.toMatch(/unconfirmed|candidate|confirm-findings/i)
+  })
+
+  it('lists the decided ones apart, a fix made never: the record has it, and a failing test that showed it', () => {
+    const dropped = { ...finding('BUG-2@b', 'valid'), decided: { choice: 'drop', reason: null } }
+    const made = { ...finding('BUG-3@c', 'valid'), decided: { choice: 'fix', reason: null, made: true } }
+    const s = build({ running: [], findings: { open: [], decided: [dropped, made] } })
+    expect(buildFindings(s).decided).toEqual([dropped])
+    expect(findingDecided(made.decided as never)).toBe('Changed in the code')
+    expect(findingDecided(dropped.decided as never)).toBe('Won’t fix')
   })
 })

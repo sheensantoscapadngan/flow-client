@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { reviewsLabel, reviewsLabelFor } from '@shared/ledger'
+import { reviewsLabelFor } from '@shared/ledger'
+import { buildDecisionsCount, buildLeft } from '@shared/findings'
 import { conflictsOpen, decisionsOpen, findingSplit, openOf, planFindingsOpen, questionsOpen, tabCount, type OpenItem, type OpenView } from '@shared/open'
 import { nextView } from '@shared/stages'
 import type { Finding, NeedsYou, TaskStatus } from '@shared/types'
@@ -74,11 +75,36 @@ describe('one list of what needs you', () => {
 
   it('says the Reviews label from it, whatever the rows would have counted', () => {
     const s = { open: OPEN }
+    const need = buildLeft(s, null).findings
     expect(findingSplit(OPEN)).toEqual({ need: 1, more: 2 })
-    expect(reviewsLabelFor(s, ROWS, BLOCKING, false)).toBe('Reviews · 1 needs you, 2 more to look at')
-    // An older engine: the rows, as before.
-    expect(reviewsLabelFor({}, ROWS, BLOCKING, false)).toBe(reviewsLabel(ROWS, BLOCKING, false))
-    expect(reviewsLabelFor(s, ROWS, BLOCKING, false, true)).toBe('Reviews · still running')
+    expect(reviewsLabelFor(s, ROWS, BLOCKING, need, false)).toBe('Reviews · 1 needs you, 2 more to look at')
+    // An older engine: the rows' undecided ones that are not serious are the rest to look at.
+    expect(reviewsLabelFor({}, ROWS, BLOCKING, 3, false)).toBe('Reviews · 3 need you, 2 more to look at')
+    expect(reviewsLabelFor(s, ROWS, BLOCKING, need, false, true)).toBe('Reviews · still running')
+  })
+
+  it('the Decisions badge and the Reviews label say one count of the serious findings left there', () => {
+    // The number in "Reviews · N need you" / "nothing needs you".
+    const said = (label: string) => Number(/(\d+) needs? you/.exec(label)?.[1] ?? (/nothing needs you/.test(label) ? 0 : NaN))
+    const label = (x: TaskStatus, claimed: string[] = []) => {
+      const page = { broken: [], claimed }
+      return said(reviewsLabelFor(x, x.findings?.open ?? [], new Set(x.findings?.blocking ?? []), buildLeft(x, page).findings, false))
+    }
+    // The tab's badge (Card.tsx), with nothing else on the tab.
+    const badge = (x: TaskStatus, claimed: string[] = []) => buildDecisionsCount(x, buildLeft(x, { broken: [], claimed }), true, 0)
+    const f = (key: string, pending_fix = false) => ({ key, title: key, severity: 'high', pending_fix }) as unknown as Finding
+    // No open list, a fix chosen on one of three that still sits among the serious ones (as the demo had it): two.
+    const pending = { findings: { open: [f('A@1', true), f('B@2'), f('C@3')], blocking: ['A@1', 'B@2', 'C@3'] } } as unknown as TaskStatus
+    expect(label(pending)).toBe(2)
+    expect(badge(pending)).toBe(2)
+    // One a seen failure shows is decided, and counted, on Behaviour.
+    expect(label(pending, ['C@3'])).toBe(1)
+    expect(badge(pending, ['C@3'])).toBe(1)
+    // The open list: a fix waiting, one to decide here, one on Behaviour (its tab, bin/flow open_items).
+    const items = [item('fix', 'A@1', false), item('finding', 'B@2', true, { severity: 'high' }), item('finding', 'C@3', true, { severity: 'high', tab: 'evidence' })]
+    const listed = { open: { items, counts: counts(items), early: [], choices_listed: true } } as unknown as TaskStatus
+    expect(badge(listed, ['C@3'])).toBe(1)
+    expect(label(listed, ['C@3'])).toBe(1)
   })
 
   it('agrees with the tab and the Next panel: the same numbers in each place', () => {

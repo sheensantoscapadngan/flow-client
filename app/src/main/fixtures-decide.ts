@@ -35,8 +35,6 @@ const latest = (c: DecideCard) => new Map(c.decided.map((d) => [d.subject, d]))
 
 /** Records one decision as `flow decide` would, busy or not; says whether the fixes are due. */
 export function demoDecide(c: DecideCard, s: TaskStatus | null, subject: string, choice: DecisionChoice, reason: string, extra: boolean) {
-  // A save that fails (an e2e test sets `globalThis.__flowDemoDecideFails`): the row keeps what was typed.
-  if ((globalThis as { __flowDemoDecideFails?: boolean }).__flowDemoDecideFails) throw new Error('Flow could not reach the change to save it.')
   c.decided.push({ subject, choice, reason })
   return { finding: subject, choice, fixes_due: s ? Boolean(decideStatus(c, s, extra).findings?.fixes_due) : false }
 }
@@ -54,7 +52,15 @@ export function decideStatus(c: DecideCard, s: TaskStatus, extra: boolean): Task
   const made = c.made ?? new Set<string>()
   const pending = (k: string) => last.get(k)?.choice === 'fix' && !made.has(k)
   const settled = (k: string) => last.has(k) && !pending(k)
-  const open = [...s.findings.open, ...(extra ? MORE_FINDINGS : [])].filter((f) => !settled(f.key)).map((f) => {
+  const all = [...s.findings.open, ...(extra ? MORE_FINDINGS : [])]
+  // Decided other than with a fix, or a fix made: listed apart, with what was chosen (bin/flow decided_views).
+  const decided = all.flatMap((f) => {
+    const d = last.get(f.key)
+    const isMade = d?.choice === 'fix' && made.has(f.key)
+    return d && (d.choice === 'drop' || d.choice === 'note' || d.choice === 'defer' || isMade)
+      ? [{ ...f, pending_fix: false, decided: { choice: d.choice as 'drop' | 'note' | 'defer' | 'fix', reason: d.reason.trim() || null, ...(isMade ? { made: true } : {}) } }] : []
+  })
+  const open = all.filter((f) => !settled(f.key)).map((f) => {
     const note = pending(f.key) ? last.get(f.key)!.reason.trim() : ''
     const how = note ? { text: note, from: 'you' as const } : f.agreed_fix ? { text: f.agreed_fix, from: 'thread' as const } : undefined
     return { ...f, pending_fix: pending(f.key), ...(note ? { fix_note: note } : {}), ...(how ? { fix_how: how } : {}) }
@@ -65,5 +71,5 @@ export function decideStatus(c: DecideCard, s: TaskStatus, extra: boolean): Task
   if (blocking.length) stops.unshift({ code: 'high_findings', title: 'High-severity findings need a decision', detail: blocking.join(', '), keys: blocking, action: 'discuss' })
   if (waiting.length) stops.push({ code: 'fixes_pending', title: 'Fixes you decided are not made yet', detail: waiting.map((f) => f.key).join(', '), action: 'discuss' })
   return settleStops({ ...s, running, needs_you: stops,
-    findings: { ...s.findings, open, blocking, fixes_due: waiting.length > 0 && blocking.every(pending) } })
+    findings: { ...s.findings, open, decided, blocking, fixes_due: waiting.length > 0 && blocking.every(pending) } })
 }

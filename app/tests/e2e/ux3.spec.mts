@@ -117,8 +117,8 @@ test('a built change counts the risks and points to raise that need you, the sam
   await expect(open.getByTestId('decision-open')).toHaveCount(1)
   const needing = open.getByTestId('change-choice').filter({ has: page.locator('.bg-needs') })
   await expect.poll(() => needing.count()).toBeGreaterThan(0)
-  // And a fault no test showed, to raise or drop: a decision too.
-  const n = 1 + (await needing.count()) + (await open.getByTestId('fault-row').count())
+  // And a fault no test showed, to raise or drop: a decision too (answered, it stays folded and needs nothing).
+  const n = 1 + (await needing.count()) + (await open.locator('[data-testid=fault-row]:not([data-answered])').count())
   // A conflict is a row of its own, which the Next panel says on its own line.
   const conflicts = await open.getByTestId('decisions-conflicts').getByTestId('decision').count()
   await expect(page.getByTestId('tab-decisions').locator('.badge')).toHaveText(String(n + conflicts))

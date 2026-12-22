@@ -35,7 +35,7 @@ import {
   type RecBehaviour,
   type RecDecision
 } from '../../../../shared/record'
-import { answerable, attentionContext, attentionOf, faultsOf, reasonLabel, RECORD_FILTERS, recordEntries, recordLine, withKept, type LookEntry, type RecordFilter } from '../../../../shared/attention'
+import { answerable, attentionContext, attentionOf, faultsAnswered, faultsOf, reasonLabel, RECORD_FILTERS, recordApart, recordEntries, recordLine, withKept, type FaultItem, type LookEntry, type RecordFilter } from '../../../../shared/attention'
 import { parseRef } from '../../../../shared/codeproof'
 import type { CodeRef } from '../../../../shared/behaviour'
 import { outcomeOf, outcomeTitle, rowReason } from '../../../../shared/decided'
@@ -52,6 +52,7 @@ import { cn } from '../../ui/cn'
 import { EmptyState } from '../../ui/feedback'
 import { DecisionContext } from './DecisionContext'
 import { FaultRow } from './FaultRow'
+import { useDecideFold } from '../../decideFold'
 import { RecordDecision } from './RecordDecision'
 import { AskButton, Replies, useAskThread, useRowKeys } from './Ask'
 import { FollowedChip, FollowedDetail, ShowIt, followedSays } from './Followed'
@@ -108,7 +109,7 @@ function WithChange(props: DecisionsProps & { change: NonNullable<DecisionsProps
   const all = useToDecide({ task: props.task, kind, s, session: props.session === 'plan' ? 'plan' : 'discuss', record: props.record, onRecorded: props.onRecorded })
   // On a review the walkthrough's risks and points are Findings rows (record/Findings.tsx), under the finding each
   // restates: not choices here as well.
-  const extra = kind === 'review' ? { ...all, choices: null, count: 0 } : all
+  const extra = kind === 'review' ? { ...all, choices: null, count: 0, inPlace: [] } : all
   return <DecisionsView {...props} extra={extra} />
 }
 
@@ -159,16 +160,21 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   const kind = change?.kind ?? 'build'
   const s = change?.s
   const all = useMemo(() => attentionOf(record, attentionContext(s), kind), [record, s, kind])
+  // The faults no failure showed and no point is at: answered here, as the tab counts them (the open list's `fault`).
+  // Answered, each stays where it was, folded to its answer with Change (decideFold.ts); only those to answer count.
+  const faults = useMemo(() => faultsOf(s, kind), [s, kind])
+  const answered = useMemo(() => faultsAnswered(s, kind), [s, kind])
   // The decisions made after the build, each with its one status (shared/change.ts): in sight, under their own label,
-  // never folded into the record's one line, until the card is done with.
+  // never folded into the record's one line, until the card is done with. Every decision a row shows in place (these,
+  // a fault's answer, a choice answered on the page) is that row's alone: the record's line leaves it out.
+  const inPlace = extra?.inPlace
   const { v, changes } = useMemo(() => {
     const mine = kind === 'build' ? all.rest.filter((e) => changeStatus(e.d, s)) : []
-    const ids = new Set(mine.map((e) => e.d.id))
-    return { v: mine.length ? { ...all, rest: all.rest.filter((e) => !ids.has(e.d.id)) } : all, changes: mine }
-  }, [all, s, kind])
-  // The faults no failure showed and no point is at: answered here, as the tab counts them (the open list's `fault`).
-  const faults = useMemo(() => faultsOf(s, kind), [s, kind])
+    return { v: recordApart(all, record, { changes: mine.map((e) => e.d.id), faults: answered.map((f) => f.answer), choices: inPlace ?? [] }), changes: mine }
+  }, [all, s, kind, answered, record, inPlace])
   const root = useFocus(task)
+  const faultFold = useDecideFold(task, [...faults.map((f) => ({ key: f.key, decided: null })), ...answered.map((f) => ({ key: f.key, decided: f.chosen }))], { root })
+  const faultOf = new Map<string, FaultItem & { chosen?: string; answer?: string }>([...faults, ...answered].map((f) => [f.key, f]))
   // Ask about this on any decision: its own thread, from a click or `a` on the row in focus.
   const asking = useAskThread(task, session === 'plan' ? 'plan' : 'discuss', record)
   useRowKeys(root, (id, row) => {
@@ -217,7 +223,8 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   }
   const choices = extra?.count ?? 0
   // The walkthrough's choices on the page: those left, and those answered here, which stay in place saying what was
-  // recorded and what follows, also once none is left (the answer itself is on the record).
+  // recorded and what follows, also once none is left (the answer is on the record, whose line leaves it out while it
+  // shows here: extra.inPlace).
   const choosing = Boolean(extra?.choices)
   const line = recordLine(v)
   const sheets = (
@@ -231,7 +238,12 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
     </>
   )
   const needs = open.length + choices + v.conflicts.length + faults.length
-  if (!needs && !v.look.length && !line && !deciding && !choosing && !changes.length)
+  const faultRows = faultFold.order.map((k) => faultOf.get(k)).filter((f) => f !== undefined).map((f) => {
+    const chosen = f.chosen ?? null
+    return <FaultRow key={f.key} task={task} f={f} chosen={chosen} answer={f.answer ?? null} open={!chosen || faultFold.isOpen(f.key)}
+      onToggle={(to) => faultFold.toggle(f.key, to)} onCode={setCode} />
+  })
+  if (!needs && !answered.length && !v.look.length && !line && !deciding && !choosing && !changes.length)
     return (
       // The comments on the pull request are something to decide: with them, "No decisions yet" would be wrong.
       <div ref={root} className="flex flex-col gap-6 [&:has([data-testid=reviewers-section])_[data-testid=decisions-empty]]:hidden" data-testid="decisions-view">
@@ -245,6 +257,14 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   return (
     <div ref={root} className="flex flex-col gap-6" data-testid="decisions-view">
       {extra?.top}
+      {/* Once nothing needs an answer, the answered faults are under a heading that says so, apart from what follows;
+          they were first in the list, so none moves. */}
+      {needs === 0 && answered.length > 0 && (
+        <section className="flex flex-col gap-2" data-testid="decisions-answered">
+          <Label>Answered</Label>
+          {faultRows}
+        </section>
+      )}
       {(needs > 0 || deciding || choosing) && (
         <section className="flex flex-col gap-2" data-testid="decisions-open">
           {/* On a review the findings list (deciding) needs no label. The tab counts what needs the person. */}
@@ -252,7 +272,8 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
           {open.map((e) => <OpenDecision key={e.d.id} e={e} about={aboutOf(e.d)} onChoose={onChoose} onBehaviour={onBehaviour} answerOpen={answerOpen} ask={askOf(e.d)} />)}
           {/* A conflict waits on the person's answer (settle it, or a newer decision): here, and only here. */}
           {v.conflicts.length > 0 && <div className={cn(panel, 'divide-y divide-border')} data-testid="decisions-conflicts">{v.conflicts.map((l) => row(l.e, l))}</div>}
-          {faults.map((f) => <FaultRow key={f.key} task={task} f={f} onCode={setCode} />)}
+          {/* Answered while others need an answer: folded where it was, as a decided finding is under its list's count. */}
+          {needs > 0 && faultRows}
           {extra?.choices}
           {deciding}
         </section>

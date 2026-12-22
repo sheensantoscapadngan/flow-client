@@ -104,7 +104,7 @@ test('while two things run, what needs the app is saved with what it waits for a
   await row.getByTestId('decide-defer').click()
   await row.getByLabel('Reason').fill('A separate change covers it')
   await row.getByTestId('decide-save').click()
-  await expect(row).toHaveCount(0)
+  await expect(row.getByTestId('finding-decided')).toHaveText('Left for later')
 
   // Stop on one entry ends that one only, shown stopping from the click.
   const stop = page.getByTestId('work-entry').filter({ hasText: 'writing up the review' }).getByTestId('work-stop')

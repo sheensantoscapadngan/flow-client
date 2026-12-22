@@ -261,6 +261,23 @@ export function recordLine(v: Pick<AttentionView, 'rest' | 'notes' | 'unseen'>):
   return v.unseen ? `${lead} · ${v.unseen} not seen running yet` : lead
 }
 
+/** Every kind of row on Decisions that shows a decision where it is, apart from the record's one line: the decisions
+ * made after the build (under their own label), a fault's answer (its folded row, FaultRow.tsx) and the walkthrough's
+ * choices answered on the page (kept where they were while the list is up, behaviour/ToDecide.tsx). A new kind of row
+ * that shows an answer in place is added here, and the view must then say which decisions it shows: the type asks for
+ * every kind, and the guard test covers each (tests/unit/attention.test.ts). */
+export const IN_PLACE = ['changes', 'faults', 'choices'] as const
+/** The ids of the decisions each kind of row shows in place. */
+export type InPlace = Record<(typeof IN_PLACE)[number], readonly string[]>
+
+/** The record's line without the decisions shown in place (IN_PLACE): each shows once, so none is in the line as well
+ * while its row shows it. */
+export function recordApart(v: AttentionView, record: Pick<CardRecord, 'evidence'>, shown: InPlace): AttentionView {
+  const ids = new Set(IN_PLACE.flatMap((k) => shown[k]))
+  const rest = v.rest.filter((e) => !ids.has(e.d.id))
+  return rest.length === v.rest.length ? v : { ...v, rest, unseen: rest.filter((e) => notSeen(record, e.d)).length }
+}
+
 /** The record's filters, as its buttons say them. */
 export type RecordFilter = 'all' | 'flow' | 'yours' | 'unseen' | 'notes'
 export const RECORD_FILTERS: { id: RecordFilter; label: string }[] = [
@@ -341,6 +358,20 @@ export function faultsOf(s: Partial<Pick<TaskStatus, 'open'>> & { record?: unkno
     .map(([key, p]) => ({ key, title: p.title, detail: p.detail, refs: p.refs, ask: kind === 'review' ? 'finding' : 'decision' }))
 }
 
+/** The faults already answered, each with its answer (the record's current decision under its key): their rows stay
+ * where they were, folded, saying it, with Change (renderer/src/decideFold.ts). The engine's off-page faults
+ * (`record.attention.off_page`), as faultsOf reads them, less those that need an answer now. */
+export function faultsAnswered(s: Partial<Pick<TaskStatus, 'open'>> & { record?: unknown } | null | undefined, kind: 'build' | 'review'): (FaultItem & { chosen: string; answer: string })[] {
+  const current = new Map(arr(obj(s?.record).decisions).map(obj).filter((d) => d.chosen != null && !d.superseded_by).map((d) => [str(d.subject), d]))
+  const needs = new Set(faultsOf(s, kind).map((f) => f.key))
+  return [...offPage(s?.record)].filter(([k, p]) => p.of === null && current.has(k) && !needs.has(k))
+    .map(([key, p]) => ({ key, title: p.title, detail: p.detail, refs: p.refs, ask: kind === 'review' ? 'finding' : 'decision', chosen: str(current.get(key)!.chosen),
+      answer: str(current.get(key)!.id) }))
+}
+
+/** What a fault's folded row says it was answered (FAULT_ANSWERS), as a finding's row says its decision. */
+export const FAULT_ANSWERED: Record<string, string> = { 'Raise it': 'Raised', 'Comment on it': 'Your comment', 'Drop it': 'Dropped' }
+
 /** What needs the person on Decisions that only the record says, for a status with no open list (the open list counts
  * them itself): the faults to answer and the decisions in a conflict, each one row. */
 export function recordOnlyNeeds(record: CardRecord | null | undefined, s: Partial<Pick<TaskStatus, 'findings' | 'run' | 'triage' | 'open'>> & { record?: unknown } | null | undefined,
@@ -354,8 +385,9 @@ export function faultRequest(task: string, f: FaultItem, chosen: string): { task
   return { task, question: `Fault: ${f.title}`, options: [...FAULT_ANSWERS[f.ask]], chosen, subject: f.key }
 }
 
-/** The card's status with a fault answered, as the engine will show it: laid over at the click, so the row leaves
- * Needs your answer in the same frame and the tab's count drops with it. Unchanged once the engine shows it. */
+/** The card's status with a fault answered, as the engine will show it: laid over at the click, so the row folds to
+ * its answer in the same frame and the tab's count drops with it; answered again (Change), the new answer takes the
+ * place of the one before. Unchanged once the engine shows it. */
 export function withFaultAnswered(s: TaskStatus, key: string, chosen: string, title: string, at = new Date().toISOString()): TaskStatus {
   let out = s
   const o = openOf(s)
@@ -371,11 +403,14 @@ export function withFaultAnswered(s: TaskStatus, key: string, chosen: string, ti
   }
   const rec = obj((out as { record?: unknown }).record)
   const ds = arr(rec.decisions)
-  if (Object.keys(rec).length && !ds.some((d) => obj(d).subject === key && obj(d).chosen != null && !obj(d).superseded_by)) {
-    // On the record at once: the answer the engine is recording, so the view that derives its faults drops it too.
-    const d = { id: `fault-answer:${key}`, subject: key, question: `Fault: ${title}`, chosen, options: [], who: 'user', at, source: 'recorded', role: 'answer', kind: 'process',
-      about: [], conflicts: [], status: 'current' }
-    out = { ...out, record: { ...rec, decisions: [...ds, d] } } as TaskStatus
+  const was = ds.map(obj).find((d) => d.subject === key && d.chosen != null && !d.superseded_by)
+  if (Object.keys(rec).length && was?.chosen !== chosen) {
+    // On the record at once: the answer the engine is recording, so the view that derives its faults has it too.
+    const id = was ? `fault-answer:${key}@${at}` : `fault-answer:${key}`
+    const d = { id, subject: key, question: `Fault: ${title}`, chosen, options: [], who: 'user', at, source: 'recorded', role: 'answer', kind: 'process',
+      about: [], conflicts: [], status: 'current', ...(was ? { supersedes: was.id } : {}) }
+    const kept = ds.map((x) => (obj(x) === was ? { ...was, superseded_by: id } : x))
+    out = { ...out, record: { ...rec, decisions: [...kept, d] } } as TaskStatus
   }
   return out
 }

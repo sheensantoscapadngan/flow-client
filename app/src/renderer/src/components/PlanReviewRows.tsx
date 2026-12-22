@@ -15,12 +15,14 @@ import { EXPLAIN_SIMPLY, repliesLine } from '../../../shared/record'
 import { runs } from '../../../shared/running'
 import type { TaskStatus } from '../../../shared/types'
 import { checkMark } from '../../../shared/verified'
+import { useDecideFold } from '../decideFold'
 import { useIntent } from '../intent'
 import type { Toast } from '../intent'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { Chat } from './Chat'
+import { IntentLine } from './IntentLine'
 import { NotChecked } from './NotChecked'
 import { Fold, Section, Severity } from './panels'
 import { useFocus } from './record/Decisions'
@@ -59,25 +61,29 @@ export function PlanReviewRows({ s, toast, onChanged, className }: {
   const revising = runs(s).some((r) => r.command === 'revise-plan')
   const section = planReviewSection(s.plan, revising)
   const firstOpen = section?.rows.find((r) => r.serious && r.state === 'open')?.key ?? section?.rows.find((r) => r.state === 'open')?.key ?? null
+  const rows = [...section?.rows ?? []].sort((a, b) => Number(b.serious) - Number(a.serious))
+  const root = useFocus(task)
   // The row open now: the one a link went to, else the first one still to answer, until the person opens another.
-  const [open, setOpen] = useState<string | null>(() => {
-    const f = peekFocus(task)
-    return f?.startsWith('plan-review:') ? f : firstOpen
-  })
+  // Answered, it folds to its one line, and the next one still to answer opens in its place (decideFold.ts).
+  const fold = useDecideFold(task, rows.map((r) => ({ key: r.key, decided: r.state === 'open' ? null : r.state })), { single: true, next: true, root,
+    initial: () => {
+      const f = peekFocus(task)
+      const at = f?.startsWith('plan-review:') ? f : firstOpen
+      return at ? [at] : []
+    } })
+  const openRow = fold.toggle
   useEffect(() => watchFocus((t) => {
     const f = t === task ? peekFocus(task) : null
-    if (f?.startsWith('plan-review:')) setOpen(f)
-  }), [task])
-  const root = useFocus(task)
+    if (f?.startsWith('plan-review:')) openRow(f, true)
+  }), [task, openRow])
   const { run } = useIntent(task, toast)
   if (!section) return null
-  const rows = [...section.rows].sort((a, b) => Number(b.serious) - Number(a.serious))
 
-  // The answer shows on its row the moment it is clicked (laid over the card's status, intent.ts), and the next one
-  // still to answer opens in its place; a failure puts the row back, with why and Try again.
+  // The answer shows on its row the moment it is clicked (laid over the card's status, intent.ts); a failure opens the
+  // row again, saying why with Try again.
   const answer = (r: PlanReviewRow, a: Answer | 'undo', text: string) => {
     run('plan.answer', { id: r.f.id, answer: a, text }, {
-      target: r.key, status: (x) => planAnswered(x, r.f.id, a, text),
+      target: r.key, line: true, status: (x) => planAnswered(x, r.f.id, a, text),
       onAnswer: (res) => {
         if (res.state !== 'done') return
         const v = res.result as { due?: boolean; revise?: { started?: boolean } } | null | undefined
@@ -86,10 +92,6 @@ export function PlanReviewRows({ s, toast, onChanged, className }: {
         onChanged()
       }
     })
-    if (a !== 'undo') {
-      const next = rows.find((x) => x.key !== r.key && x.state === 'open' && (x.serious || !rows.some((y) => y.key !== r.key && y.serious && y.state === 'open')))
-      setOpen(next?.key ?? null)
-    }
   }
 
   return (
@@ -103,8 +105,8 @@ export function PlanReviewRows({ s, toast, onChanged, className }: {
       {rows.length > 0 && (
         <div ref={root} className="divide-y divide-border rounded-lg border border-border bg-surface">
           {rows.map((r) => (
-            <Row key={r.key} task={task} r={r} open={open === r.key} editable={section.editable} replies={s.threads?.[r.key]}
-              onToggle={() => setOpen((o) => (o === r.key ? null : r.key))} onAnswer={(a, text) => answer(r, a, text)} />
+            <Row key={r.key} task={task} r={r} open={fold.isOpen(r.key)} editable={section.editable} replies={s.threads?.[r.key]}
+              onToggle={() => openRow(r.key)} onAnswer={(a, text) => answer(r, a, text)} />
           ))}
         </div>
       )}
@@ -199,6 +201,8 @@ function Row({ task, r, open, editable, replies, onToggle, onAnswer }: {
   const save = () => typing === 'change' ? run('change', text.trim()) : typing === 'keep' && text.trim() && run('keep', text.trim())
   const answered = r.state !== 'open'
   const buttons = editable && (!answered || changing)
+  // An answer Flow did not save: why, with Try again.
+  const mine = useIntent(task).forTarget(r.key)
   const what = r.f.consequence || r.f.problem
   return (
     <div className="min-w-0 outline-none data-[focused=true]:bg-hover" data-testid="plan-review-row" data-intent-region="" data-entity={r.key} data-id={r.f.id}
@@ -282,6 +286,7 @@ function Row({ task, r, open, editable, replies, onToggle, onAnswer }: {
               </div>
             </div>
           )}
+          <IntentLine views={mine} testid="plan-review-row-line" />
           {buttons && (typing ? (
             <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="plan-review-row-field" data-answer={typing}>
               <label className="text-[12px] font-medium text-muted" htmlFor={`plan-answer-${r.f.id}`}>{typing === 'keep' ? 'Why it stays' : 'How to change it'}</label>

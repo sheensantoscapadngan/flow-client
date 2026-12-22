@@ -21,6 +21,11 @@ export function decideOutcome(value: unknown): DecideOutcome {
 export const startFixesAfter = (o: DecideOutcome, choice: DecisionChoice): boolean =>
   o.fixesDue || (o.older && choice === 'fix')
 
+/** What was decided on a build card's finding, as its row says it: a fix waiting to be made or made, or what was
+ * chosen otherwise (`decided`); null while it is still to decide. */
+export const findingChoice = (f: Pick<Finding, 'pending_fix' | 'decided'>): 'fix' | 'drop' | 'note' | 'defer' | null =>
+  f.pending_fix ? 'fix' : f.decided?.choice ?? null
+
 /** The fixes decided and not made yet. */
 export const fixesWaiting = (s: Pick<TaskStatus, 'findings'>): number =>
   (s.findings?.open ?? []).filter((f) => f.pending_fix).length
@@ -33,15 +38,28 @@ type Offer = { kind: string } | null
 export const fixNowOnList = (notice: { primary: Offer; secondary: Offer } | null): boolean =>
   !notice || ![notice.primary, notice.secondary].some((a) => a?.kind === 'fix')
 
-/** A build card's finding decided, as its row shows once Flow has it: a fix waiting to be made, or gone from the open
- * list (dropped, noted, later), its count down. The overlay a decision lays on the card's status at the click. */
+/** A build card's finding decided, as its row shows once Flow has it: a fix waiting to be made (still open, Fix
+ * pending), or decided apart (`decided`: dropped, a note, later) with what was chosen and why; its count down either
+ * way, and decided again, the newest choice. The overlay a decision lays on the card's status at the click; on a status
+ * that already shows it, it changes nothing. */
 export function decidedHere(s: TaskStatus, key: string, choice: DecisionChoice, note: string): TaskStatus {
   const f = s.findings
-  if (!f) return s
-  const open = choice === 'fix'
-    ? f.open.map((x) => (x.key === key ? { ...x, pending_fix: true, ...(note ? { fix_note: note } : {}) } : x))
-    : f.open.filter((x) => x.key !== key)
-  return { ...s, findings: { ...f, open, blocking: (f.blocking ?? []).filter((k) => k !== key) } }
+  const was = f && [...f.open, ...(f.decided ?? [])].find((x) => x.key === key)
+  if (!f || !was || !(choice === 'fix' || choice === 'drop' || choice === 'note' || choice === 'defer')) return s
+  const { decided: _, ...row } = was
+  const blocking = (f.blocking ?? []).filter((k) => k !== key)
+  if (choice === 'fix') {
+    if (was.pending_fix && !was.decided && (!note || was.fix_note === note) && blocking.length === (f.blocking ?? []).length) return s
+    const fix = { ...row, pending_fix: true, ...(note ? { fix_note: note } : {}) }
+    return { ...s, findings: { ...f, blocking, decided: f.decided?.filter((x) => x.key !== key),
+      open: f.open.some((x) => x.key === key) ? f.open.map((x) => (x.key === key ? fix : x)) : [...f.open, fix] } }
+  }
+  const decided = { choice, reason: note || null }
+  if (was.decided?.choice === choice && (was.decided.reason ?? null) === decided.reason && !f.open.some((x) => x.key === key)) return s
+  const now = { ...row, pending_fix: false, decided }
+  const apart = f.decided ?? []
+  return { ...s, findings: { ...f, blocking, open: f.open.filter((x) => x.key !== key),
+    decided: apart.some((x) => x.key === key) ? apart.map((x) => (x.key === key ? now : x)) : [...apart, now] } }
 }
 
 /** A review card's findings decided (comment, drop, or undecided again), with the person's note: as the Findings tab

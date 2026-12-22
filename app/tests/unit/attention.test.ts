@@ -7,9 +7,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  attentionContext, attentionOf, byAuthor, codeChoices, FAULT_ANSWERS, faultRequest, faultsOf, isAccepted, reasonLabel, recordEntries, recordLine, roleOf, rowChoices, shownIds,
-  toAttention, withFaultAnswered, withKept, type AttentionContext
+  attentionContext, attentionOf, byAuthor, codeChoices, FAULT_ANSWERED, FAULT_ANSWERS, faultRequest, faultsAnswered, faultsOf, IN_PLACE, isAccepted, recordApart, reasonLabel, recordEntries, recordLine, roleOf, rowChoices, shownIds,
+  toAttention, withFaultAnswered, withKept, type AttentionContext, type InPlace
 } from '../../src/shared/attention'
+import { choiceAnswerIds, matchChoices } from '../../src/shared/behaviour'
 import { displayText, engineWords } from '../../src/shared/display'
 import { tabCount, type OpenView } from '../../src/shared/open'
 import { toRecord, type CardRecord, type RecDecision } from '../../src/shared/record'
@@ -342,6 +343,73 @@ describe('what needs the person’s answer, in one place', () => {
     const v = attentionOf(toRecord((after as unknown as { record: unknown }).record)!, attentionContext(after), 'review')
     expect(v.rest.map((e) => e.d.subject)).toContain('fault:DC2')
     expect(v.look.map((l) => l.e.d.subject)).not.toContain('fault:DC2')
+  })
+
+  it('keeps an answered fault, with its answer, for its row to fold to; answered again, the newest answer counts', () => {
+    const s = status('review')
+    expect(faultsAnswered(s, 'review')).toEqual([])
+    const once = withFaultAnswered(s, 'fault:DC2', 'Comment on it', 'Clear the search when Older is pressed', '2026-12-19T10:00:00Z')
+    expect(faultsAnswered(once, 'review')).toEqual([{ key: 'fault:DC2', title: 'Clear the search when Older is pressed',
+      detail: 'The code does this instead of keeping the search across pages.', refs: ['src/orders/OrdersPage.jsx:70'], ask: 'finding', chosen: 'Comment on it',
+      answer: 'fault-answer:fault:DC2' }])
+    // Change: the new answer supersedes the one before, on the record at the click, and the count does not move.
+    const twice = withFaultAnswered(once, 'fault:DC2', 'Drop it', 'Clear the search when Older is pressed', '2026-12-19T10:05:00Z')
+    expect(faultsAnswered(twice, 'review').map((f) => f.chosen)).toEqual(['Drop it'])
+    expect(faultsOf(twice, 'review')).toEqual([])
+    expect(tabCount(twice.open!, 'decisions')).toBe(tabCount(once.open!, 'decisions'))
+    const ds = ((twice as unknown as { record: { decisions: { id: string; subject: string; superseded_by?: string; supersedes?: string }[] } }).record.decisions)
+      .filter((d) => d.subject === 'fault:DC2')
+    expect(ds.map((d) => [d.id, d.superseded_by ?? null, d.supersedes ?? null])).toEqual([
+      ['fault-answer:fault:DC2', 'fault-answer:fault:DC2@2026-12-19T10:05:00Z', null],
+      ['fault-answer:fault:DC2@2026-12-19T10:05:00Z', null, 'fault-answer:fault:DC2']])
+    // The same answer again changes nothing.
+    expect(withFaultAnswered(twice, 'fault:DC2', 'Drop it', 'x')).toBe(twice)
+    // Without an open list, from the record alone, as the demo shows it; each answer says itself on the folded row.
+    const rec = { record: (twice as unknown as { record: unknown }).record } as unknown as TaskStatus
+    expect(faultsOf(rec, 'review')).toEqual([])
+    expect(faultsAnswered(rec, 'review').map((f) => [f.key, FAULT_ANSWERED[f.chosen]])).toEqual([['fault:DC2', 'Dropped']])
+    expect(Object.keys(FAULT_ANSWERED).sort()).toEqual([...new Set(Object.values(FAULT_ANSWERS).flat())].sort())
+  })
+
+  it('shows a fault’s answer once, laid over at the click too: on its folded row, never in the record’s line as well', () => {
+    const s = withFaultAnswered(status('review'), 'fault:DC2', 'Drop it', 'Clear the search when Older is pressed', '2026-12-19T10:00:00Z')
+    const rec = toRecord((s as unknown as { record: unknown }).record)!
+    const v = attentionOf(rec, attentionContext(s), 'review')
+    expect(v.rest.map((e) => e.d.subject)).toContain('fault:DC2')
+    const line = recordApart(v, rec, { changes: [], faults: faultsAnswered(s, 'review').map((f) => f.answer), choices: [] })
+    expect(line.rest.map((e) => e.d.subject)).not.toContain('fault:DC2')
+    expect(line.rest).toHaveLength(v.rest.length - 1)
+  })
+
+  it('shows every decision a row shows in place once, whatever kind of row: never in the record’s line as well', () => {
+    const fault = decision({ id: 'fault-answer:fault:R6', subject: 'fault:R6', title: 'Fault: A team with no members gets a file with no header row', chosen: 'Raise it' })
+    const risk = decision({ id: 'rec:3', subject: 'risk:RK2', title: 'Risk: A member list leaves the product', chosen: 'Fix it first' })
+    const change = decision({ id: 'discuss:D7', title: 'Send the link by email too' })
+    const other = decision({ id: 'plan:Q4', title: 'Which button starts the export?' })
+    const attention = { off_page: [{ key: 'fault:R6', title: 'A team with no members gets a file with no header row', fault_of: null }], needs: [] }
+    const rec = record([fault, risk, change, other])
+    const v = attentionOf(rec, NONE, 'build')
+    expect(ids(v.rest).sort()).toEqual(['discuss:D7', 'fault-answer:fault:R6', 'plan:Q4', 'rec:3'])
+    // What each kind of row shows in place, found as the view finds it. The type asks for every kind (IN_PLACE), so a
+    // new kind of row that shows an answer where it is has to be given here, and is held to the same rule.
+    const choice = { id: 'risk-RK2', kind: 'risk' as const, title: 'A member list leaves the product', subject: 'risk:RK2', since: null }
+    const shown: InPlace = {
+      changes: [String(change.id)],
+      faults: faultsAnswered({ record: { decisions: [fault, risk, change, other], attention } } as unknown as TaskStatus, 'build').map((f) => f.answer),
+      choices: choiceAnswerIds([choice], matchChoices([choice], rec.decisions))
+    }
+    expect(shown).toEqual({ changes: ['discuss:D7'], faults: ['fault-answer:fault:R6'], choices: ['rec:3'] })
+    for (const k of IN_PLACE) {
+      const line = recordApart(v, rec, { changes: [], faults: [], choices: [], [k]: shown[k] } as InPlace)
+      expect(ids(line.rest)).toEqual(ids(v.rest).filter((id) => !shown[k].includes(id)))
+      expect(line.rest).toHaveLength(v.rest.length - 1)
+    }
+    // All at once: only what no row shows is on the line, and the line counts only that.
+    const line = recordApart(v, rec, shown)
+    expect(ids(line.rest)).toEqual(['plan:Q4'])
+    expect(recordLine(line)).toBe('1 choice on record')
+    // Nothing shown in place: the view as it was.
+    expect(recordApart(v, rec, { changes: [], faults: [], choices: [] })).toBe(v)
   })
 
   it('counts on the tab exactly the rows it shows: findings, faults, points and conflicts, one row per decision', () => {
