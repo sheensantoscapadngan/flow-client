@@ -18,6 +18,7 @@ import {
   nextNumber, paneOfWhere, SCROLLBACK_BYTES, tildePath, toWhere, type TermInfo, type TermWhere
 } from '../shared/terminal'
 import { keptName, needsUpdate } from '../shared/termfiles'
+import { KeyModes } from '../shared/termkeys'
 import type { Repo } from '../shared/repos'
 import type { TaskStatus } from '../shared/types'
 import type { Upload } from './datasource'
@@ -210,9 +211,17 @@ interface Term {
   back: Scrollback
   asks: ((v: { busy: boolean; name: string | null }) => void)[]
   stderr: string
+  /** What was typed before the shell started: its input once it has, so a command typed for the person, or by them the
+   * moment the terminal shows, is never lost. */
+  early: Buffer[]
+  /** What its programs asked its keys to be: kept here, so it holds while no window shows the terminal. */
+  keys: KeyModes
   /** Counts starts, so a late answer from an earlier one is ignored. */
   run: number
 }
+
+/** The most input taken at once, and held for a shell that is still starting. */
+const INPUT_MAX = 4 * 1024 * 1024
 
 const clamp = (n: unknown, lo: number, hi: number, dflt: number) => {
   const v = Math.floor(Number(n))
@@ -236,9 +245,9 @@ export class Terminals {
     const id = `term-${++this.ids}-${Date.now().toString(36)}`
     const t: Term = {
       info: { id, pane, n, folder: '', machine: where.kind === 'card' ? parseKey(where.card).machine : null,
-        repo: where.kind === 'repo' ? where.repo : null, missing: null, state: 'starting', code: null, error: null, details: null },
+        repo: where.kind === 'repo' ? where.repo : null, missing: null, state: 'starting', code: null, error: null, details: null, keys: 0 },
       where, size: { cols: clamp(size?.cols, 2, 1000, 80), rows: clamp(size?.rows, 1, 1000, 24) },
-      proc: null, back: new Scrollback(this.opts.scrollback), asks: [], stderr: '', run: 0
+      proc: null, back: new Scrollback(this.opts.scrollback), asks: [], stderr: '', early: [], keys: new KeyModes(), run: 0
     }
     this.terms.set(id, t)
     void this.start(t)
@@ -252,6 +261,7 @@ export class Terminals {
 
   private async start(t: Term) {
     const run = ++t.run
+    t.early = []
     const live = () => this.terms.get(t.info.id) === t && t.run === run
     let launch: Launch
     let proc: ChildProcess
@@ -299,8 +309,13 @@ export class Terminals {
     if (kind === 'o') {
       t.back.push(payload)
       if (this.terms.get(t.info.id) === t) this.opts.emit('term-data', { id: t.info.id, at: t.back.end - payload.length, data: new Uint8Array(payload) })
-    } else if (kind === 's') this.set(t, { state: 'running' })
-    else if (kind === 'b') {
+      const answer = t.keys.read(payload)
+      if (answer) t.proc?.stdin?.write(encodeFrame('i', answer))
+      if (t.keys.flags !== t.info.keys) this.set(t, { keys: t.keys.flags })
+    } else if (kind === 's') {
+      this.set(t, { state: 'running' })
+      for (const b of t.early.splice(0)) t.proc?.stdin?.write(encodeFrame('i', b))
+    } else if (kind === 'b') {
       const v = json<{ busy?: boolean; name?: string | null }>(payload)
       t.asks.shift()?.({ busy: Boolean(v?.busy), name: typeof v?.name === 'string' ? v.name : null })
     } else if (kind === 'x') {
@@ -323,10 +338,12 @@ export class Terminals {
   /** What the person typed or pasted. */
   input(id: string, data: unknown) {
     const t = this.terms.get(id)
-    if (!t?.proc?.stdin || t.info.state !== 'running') return
+    if (!t) return
     const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data instanceof Uint8Array ? Buffer.from(data) : null
-    if (!bytes?.length || bytes.length > 4 * 1024 * 1024) return
-    t.proc.stdin.write(encodeFrame('i', bytes))
+    if (!bytes?.length || bytes.length > INPUT_MAX) return
+    if (t.info.state === 'starting') {
+      if (t.early.reduce((n, b) => n + b.length, bytes.length) <= INPUT_MAX) t.early.push(bytes)
+    } else if (t.info.state === 'running') t.proc?.stdin?.write(encodeFrame('i', bytes))
   }
 
   resize(id: string, cols: unknown, rows: unknown) {
@@ -374,7 +391,8 @@ export class Terminals {
     const t = this.terms.get(id)
     if (!t) return null
     this.stop(t)
-    this.set(t, { state: 'starting', code: null, error: null, details: null })
+    t.keys.reset()
+    this.set(t, { state: 'starting', code: null, error: null, details: null, keys: 0 })
     void this.start(t)
     return { ...t.info }
   }
@@ -396,6 +414,7 @@ export class Terminals {
 
   private stop(t: Term) {
     t.run++
+    t.early = []
     const proc = t.proc
     t.proc = null
     for (const ask of t.asks.splice(0)) ask({ busy: false, name: null })

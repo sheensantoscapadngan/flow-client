@@ -36,8 +36,10 @@ export function machineIdOf(t: Card, list: readonly Named[]): string {
  * gets it ready (POST .../warm), and a message held behind a terminal session offers to take it over.
  * `keepChoice`: Keep it and Fine as is on a choice worth a second look (POST /api/decisions/keep, 0.5.1): an older Flow
  * has no route for it, so its rows offer only Change it or Comment on it.
+ * `signedInStep`: I'm signed in on Your step (a test's unblock of kind `sign-in`): an older Flow refuses it, so its step
+ * takes only a key or login pasted in.
  */
-export const NEEDS_API = { changeWhatItDoes: 19, settleConflict: 19, fixWithFlow: 19, searchCards: 21, feed: 22, liveSessions: 23, keepChoice: 25 } as const
+export const NEEDS_API = { changeWhatItDoes: 19, settleConflict: 19, fixWithFlow: 19, searchCards: 21, feed: 22, liveSessions: 23, keepChoice: 25, signedInStep: 30 } as const
 export type ApiFeature = keyof typeof NEEDS_API
 
 /** What the Flow a card runs on can do, and that machine's name, for "Update Flow on <machine> to use this." */

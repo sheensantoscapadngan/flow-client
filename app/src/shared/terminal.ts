@@ -35,6 +35,8 @@ export interface TermInfo {
   error: string | null
   /** What ssh said, for a Details disclosure. */
   details: string | null
+  /** What its program asked its keys to be (termkeys.ts): 0 until one asks. */
+  keys: number
 }
 
 /** The pane of the terminals opened outside any card (the bottom panel). */

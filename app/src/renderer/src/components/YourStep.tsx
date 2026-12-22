@@ -34,9 +34,9 @@ import { useAskSource, useInlineAsk } from './InlineAsk'
 import { IntentLine } from './IntentLine'
 import { CopyValue } from './TestLogins'
 import { MediaViewer, Recording, type Media, type Zoomed } from './Media'
-import { runsOn } from './Machines'
+import { runsOn, useCardEngine } from './Machines'
 import { Replay } from './Replay'
-import { openTerminal, togglePanel, usePanelShown } from './Terminal'
+import { openTerminal, showTerminal } from './Terminal'
 
 interface Pane {
   layout: string
@@ -410,7 +410,6 @@ function AccessForm({ task, asks, onGive, onLeave }: { task: string; asks: StepA
   const [secret, setSecret] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [missing, setMissing] = useState(false)
-  const shown = usePanelShown(task)
   const self = useRef<HTMLFormElement>(null)
   useEffect(() => {
     self.current?.querySelector<HTMLElement>('input, button')?.focus()
@@ -420,7 +419,7 @@ function AccessForm({ task, asks, onGive, onLeave }: { task: string; asks: StepA
     setError(null)
     const { info, error: why } = await openTerminal({ kind: 'card', card: task })
     if (!info) return setError(why)
-    if (!shown) togglePanel(task)
+    showTerminal(task, info.id)
     // Typed, never run: signing in is the person's own.
     flow().terminal.input(info.id, asks.sign_in!)
   }
@@ -483,6 +482,7 @@ function UnblockRow({ task, u, onGo, onWalk, setUp }: { task: string; u: Unblock
   const [asking, setAsking] = useState(false)
   const [signedIn, setSignedIn] = useState(false)
   const [value, setValue] = useState('')
+  const engine = useCardEngine(task)
   const field = useRef<HTMLInputElement>(null)
   useEffect(() => {
     if (asking) field.current?.focus()
@@ -512,10 +512,12 @@ function UnblockRow({ task, u, onGo, onWalk, setUp }: { task: string; u: Unblock
             <Button variant="default" size="sm" disabled={!value.trim()} title={value.trim() ? undefined : 'Paste the key or login first'} onClick={give} data-testid="your-step-login-give" data-intent="step.unblock">
               Give it to Flow
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => setSignedIn(true)} data-testid="your-step-signed-in"
-              title="Flow uses the sign-in you did in the service’s own tool, for this test only">
-              I’m signed in on {signInWhere(runsOn(task))}
-            </Button>
+            {engine.has('signedInStep') && (
+              <Button variant="ghost" size="sm" onClick={() => setSignedIn(true)} data-testid="your-step-signed-in"
+                title="Flow uses the sign-in you did in the service’s own tool, for this test only">
+                I’m signed in on {signInWhere(runsOn(task))}
+              </Button>
+            )}
           </>
         )}
         {setUp}

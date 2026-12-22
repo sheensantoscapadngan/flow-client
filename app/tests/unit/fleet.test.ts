@@ -137,6 +137,9 @@ describe('what the Flow a card runs on can do', () => {
       expect(cardEngine(null, [now, old]).has(f)).toBe(true)
     }
     expect(updateToUse(there.machine)).toBe('Update Flow on inference-2 to use this.')
+    // A sign-in done for a test's step: an older Flow refuses it, so its step takes only a pasted key.
+    expect(cardEngine(null, [{ ...here, flow: { commit: 'def', api: 29 } }]).has('signedInStep')).toBe(false)
+    expect(cardEngine(null, [{ ...here, flow: { commit: 'def', api: 30 } }]).has('signedInStep')).toBe(true)
     expect(cardEngine(null, [now]).machine).toBe('this Mac')
   })
 

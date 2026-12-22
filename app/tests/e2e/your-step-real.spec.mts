@@ -77,6 +77,20 @@ test('from its row to what it needs, to that one test run again', async () => {
   await expect(pane.getByTestId('your-step-access-missing')).toHaveCount(0)
   await shot('access')
 
+  // Its command is typed in a terminal of this change that comes to the front, even with another one already up there;
+  // never run: the prompt still holds it.
+  await page.getByTestId('card-terminal-button').click()
+  const panel = page.getByTestId('card-terminal-panel')
+  const inFront = panel.locator('[data-testid=terminal][data-visible] .xterm-rows')
+  await expect(panel.locator('.xterm-rows')).toHaveCount(1)
+  await pane.getByTestId('your-step-signin-terminal').click()
+  await expect(panel.locator('.xterm-rows')).toHaveCount(2)
+  await expect(inFront).toHaveCount(1)
+  await expect(inFront).toContainText('acme auth login')
+  await expect(inFront).not.toContainText('not found')
+  await page.getByTestId('card-terminal-button').click()
+  await expect(panel).toHaveCount(0)
+
   // The one test runs again; once the real check ran, its row is an ordinary one.
   await pane.getByTestId('your-step-access-give').click()
   await expect(page.getByTestId('your-step')).toHaveCount(0, { timeout: 15_000 })

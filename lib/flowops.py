@@ -836,7 +836,10 @@ def bundled(root):
 # an upload with X-Flow-Any-Kind: 1 (a file pasted into a card's terminal) is kept whatever its kind. The app reads
 # `path` where it is there; from an older Flow, which gives none, a paste into that card's terminal says the
 # machine's Flow needs an update.
-API_LEVEL = 29
+# 30: a test waiting on a real service takes a sign-in done on this computer, or the names it asked for (POST
+# .../scenarios/<id>/unblock, kinds `sign-in` and `details`), and a step's `asks` say which. An older Flow refuses the
+# two kinds and sends no `asks`, so there the app offers only a key or login to paste.
+API_LEVEL = 30
 
 
 def version(root):

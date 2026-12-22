@@ -6579,6 +6579,21 @@ on a Mac, Ctrl+Shift+C and Ctrl+Shift+V on Linux; on Linux Ctrl+V pastes a pictu
 the clipboard holds none. On a Mac, Ctrl+V does the same in a terminal on another machine (Claude Code's own picture
 key, which there could only read that machine's empty clipboard); in a terminal on this Mac it stays the program's.
 
+**Keys a program asks for (0.5.12).** A terminal sends the same byte for Enter and Shift+Enter, so Claude Code run in
+one could not start a new line with Shift+Enter, as it can in iTerm2 or Ghostty. Those support the kitty keyboard
+protocol, and so do these terminals now, at its first level ("disambiguate escape codes", `shared/termkeys.ts`;
+xterm.js 6 has none of it): a program asks whether the terminal can, turns it on, and from then gets Shift+Enter, Esc,
+and Enter, Tab, Backspace and characters with Ctrl or Alt each as itself. Nothing is sent that wasn't asked for, so a
+plain shell gets every key as before; it works the same over ssh and for any program that uses the protocol. The main
+process reads what is asked from the output and answers it (`KeyModes`, one per terminal, `TermInfo.keys`), so it holds
+while no window shows the terminal; the window encodes the keys (`encodeKey`).
+
+**Typed before it is ready, and never answered twice (0.5.12).** What is typed while a shell starts (by a person quick
+to begin, or a command Flow types for them: "Open in a terminal" of a step that is theirs) waits in the main process
+and is the shell's input once it has started; a start that fails or is started over takes it with it. And a page that
+comes back draws the terminal's earlier output again without answering what a program asked in it (`drawnTo`,
+`isAnswer`): each such answer was typed into the shell, as if by the person.
+
 **Pictures and files.** A picture, or any file, pasted (⌘V on a Mac, and Ctrl+V there for a shell on another machine;
 Ctrl+Shift+V or Ctrl+V on Linux; the paste event) or dropped onto a terminal goes to the machine where that terminal's shell runs, and Flow types its path there
 at the prompt, followed by a space, never Enter. Claude Code reads a pasted image path as the image, and any program

@@ -14,6 +14,7 @@ import {
   anotherLabel, cardLabel, closeQuestion, endedLine, HOME_PANE, keepOpened, onCard, outsideLabel, termTheme, termTitle, termToShow, toTermInfos,
   type TermHere, type TermInfo, type TermWhere
 } from '../../../shared/terminal'
+import { encodeKey, isAnswer } from '../../../shared/termkeys'
 import type { Repo } from '../../../shared/repos'
 import { flow } from '../api'
 import { OS } from '../os'
@@ -42,8 +43,10 @@ function listen() {
   if (listening) return
   listening = true
   flow().terminal.onState((s) => {
-    if ('closed' in s) infos.delete(s.id)
-    else infos.set(s.id, s)
+    if ('closed' in s) {
+      infos.delete(s.id)
+      drawnTo.delete(s.id)
+    } else infos.set(s.id, s)
     bump()
   })
 }
@@ -158,6 +161,12 @@ export function newTerminalIn(pane: string) {
   showPanel(pane, 'new')
 }
 
+/** Shows a pane's panel with this terminal in front, whichever was (a command typed for the person to run). */
+export function showTerminal(pane: string, id: string) {
+  upIn.set(pane, id)
+  showPanel(pane, 'here')
+}
+
 /** Whether a pane's panel shows, kept up to date. */
 export function usePanelShown(pane: string): boolean {
   useSyncExternalStore(subscribe, () => version)
@@ -174,6 +183,10 @@ export function useOutsidePanel(here: TermHere): { shown: boolean; label: string
   const shown = usePanelShown(HOME_PANE)
   return { shown, label: outsideLabel(shown, nextIn(HOME_PANE, list, here), here) }
 }
+
+/** How far each terminal's output has been drawn in this window, over every time it was shown: what a program asked in
+ * it has been answered. Drawn again when its page comes back, it is not answered again: that would type into the shell. */
+const drawnTo = new Map<string, number>()
 
 // The size of the last terminal shown, so a new one starts at about its size before it is fitted.
 let lastSize = { cols: 100, rows: 30 }
@@ -259,6 +272,9 @@ export function TerminalView({ id, visible, keyboard }: {
   const { attach: filesUp, paste: pasteKeys, remote: onAnotherMachine, note: filesNote } = useTermFiles(id, info?.machine ?? null, info?.state === 'running')
   const shown = useRef(visible)
   shown.current = visible
+  // What its program asked its keys to be, so Shift+Enter is not Enter in one that tells them apart (termkeys.ts).
+  const keys = useRef(0)
+  keys.current = info?.keys ?? 0
   // Attached: its size is the shell's to know from then on.
   const ready = useRef(false)
 
@@ -305,9 +321,16 @@ export function TerminalView({ id, visible, keyboard }: {
       if (OS !== 'mac' && e.ctrlKey && !e.shiftKey && !e.altKey && /^(Digit\d|Comma)$/.test(e.code)) return false
       // Everything else is the shell's: the app's own keys (J, K, A, Esc, Ctrl+K on Linux) must not act on it too.
       e.stopPropagation()
-      return true
+      const asked = encodeKey(e, keys.current, OS === 'mac')
+      if (asked === null) return true
+      e.preventDefault()
+      term.input(asked)
+      return false
     })
-    term.onData((d) => flow().terminal.input(id, d))
+    let again = false
+    term.onData((d) => {
+      if (!again || !isAnswer(d)) flow().terminal.input(id, d)
+    })
     term.onBinary((d) => flow().terminal.input(id, Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff)))
     term.onResize(({ cols, rows }) => {
       lastSize = { cols, rows }
@@ -322,6 +345,7 @@ export function TerminalView({ id, visible, keyboard }: {
       if (skip >= d.data.length) return
       term.write(skip > 0 ? d.data.subarray(skip) : d.data)
       end = d.at + d.data.length
+      drawnTo.set(id, end)
     }
     const off = flow().terminal.onData((d) => {
       if (d.id !== id) return
@@ -337,8 +361,14 @@ export function TerminalView({ id, visible, keyboard }: {
       const a = await flow().terminal.attach(id)
       if (!alive) return
       if (a) {
-        if (a.data.length) term.write(a.data)
+        const seen = Math.max(0, Math.min(a.data.length, (drawnTo.get(id) ?? 0) - (a.end - a.data.length)))
+        if (seen) {
+          again = true
+          term.write(a.data.subarray(0, seen), () => (again = false))
+        }
+        if (seen < a.data.length) term.write(a.data.subarray(seen))
         end = a.end
+        drawnTo.set(id, end)
       }
       attached = true
       ready.current = true
