@@ -414,7 +414,9 @@ open: {items: [{kind, key, title, tab, source, needs, blocks, severity?, verifie
 - Never in it: a finding decided, carried, folded under another (its repeats, a failing test under the finding it
   shows), a candidate not checked yet, a failure accepted, a question answered another way, a choice answered or
   placed under a finding or a risk. While the reviews still run the findings are only in `early`.
-- `skipped`: the person chose Open the PR now; nothing blocks or needs them then.
+- `skipped`: the person chose Open the PR now: nothing blocks then, and what it passed over is listed with
+  `needs: false`. What came from work the person asked for after that (a test run again, another review) needs them as
+  usual, still blocking nothing; a fix like that carries `since_pr: true`.
 - `choices_listed`: false when the walkthrough's choices could not be listed (a page from before their keys): the
   app then counts those itself.
 - The `high_findings`, `fixes_pending`, `open_decisions`, `plan_revise` (`items`, `needed`) and `test_needs_you`

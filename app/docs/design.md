@@ -46,7 +46,8 @@ Every task folder gets `events.jsonl`, append-only, one JSON object per line:
   print without notifying. Codes as built (E1):
   - `needs_you`: `open_decisions` (`decisions`), `plan_revise`, `implement_blocked`, `high_findings`
     (`keys`; from the run's end and from `flow finish`/`flow pr` refusing), `rework_alarm`,
-    `fix_check_findings` (`count`), `verify_failed`, `test_needs_you` (`scenarios`), `merge_check` (`count`).
+    `fix_check_findings` (`count`), `verify_failed`, `test_needs_you` (`scenarios`; from each test's own latest result,
+    after a full pass or one test run again), `merge_check` (`count`).
   - `ready`: `plan_ready`, `ready_to_test`, `ready_to_commit` (autopilot off), `review_done`.
   - `done`: `pr_opened` (`url`), `pr_pushed` (`url`).
   - `notice`: `fix_check_clean`, `fix_check_findings`, `test_handoff`, `merge_check_clean`, `merge_check_failed`.
@@ -2986,6 +2987,27 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   only such tests, and otherwise a short note "1 behaviour needs you to try it" that opens Behaviour at that row. Demo:
   `FLOW_APP_DEMO_TRIED` (":older" leaves it out of the stop). Views: docs/ux/tried-step-{note,step}-*.png
   (tried-step.spec.mts).
+- **Whether a test needs you belongs to that test's own latest result** (0.5.12), never to the pass around it. A test
+  run again on its own that comes back needing the person has its step at once, though the last full pass is out of
+  date, before or after the PR is open, on a change and on a review (bin/flow `current_results`, `waiting_on_you`:
+  each test's result counts while the code it went through is as it was). A test running again right now, taken out, or
+  whose code changed since does not ask.
+- **Passed with a stand-in is not proven** (0.5.12). A test that passed only against something standing in for the real
+  service says both things on its one row: "Passed with the Acme Cloud stand-in; the real check waits for setup". It is
+  never among Seen working: its line is under never seen running (open by itself while such a line is in it), and its
+  detail has Your step and **What held with the Acme Cloud stand-in**. The pass writes it as `needs-you` with
+  `stand_in` (what stood in) and `asks` (what the real check needs: `service`, `sign_in`, the service's own command to
+  sign in on that computer, `details`, the names only the person knows, such as a project or a storage bucket, and `secret`,
+  what a key is called); written as a pass, it still reads as waiting (lib/flowscenarios.py `settled`). When only part
+  of a row's proof is such a test, the row stays in Seen working and says which part waits.
+- **Give Flow access to …** (0.5.12) is the step's unblock when the test says what it needs: the sign-in command, to
+  copy or typed ready in the card's terminal (the person presses Enter; Flow never signs in for them), saying which
+  computer it is for; a field for each name; a password field for a secret. **I'm signed in, test it again** runs only
+  that test (and the ones the same blocker holds up), told to use that sign-in and those names for real and to touch
+  nothing else there. The unblock route takes `kind: sign-in | details` with `details` ({id: value}); a secret goes
+  where a login goes (`given/<id>`), never into the record, the report, a log or the PR, and Done forgets all of it. An
+  older report that only asked for a login in words also offers **I'm signed in on this Mac**, with one line for what
+  to use there. Demo: `FLOW_APP_DEMO_STANDIN`. Views: docs/ux/your-step-real-{row,access}-*.png.
 - **Let Flow set it up** (2026-12-16, after a person whose test waited on infrastructure the stack doesn't run, a
   worker process or a Kubernetes cluster, could only give Flow exactly what it asked for or say it can't be proven).
   Every step but a judgement has **Let Flow set it up** beside Give Flow a … and Walk me through it (alone, primary,
@@ -3349,7 +3371,8 @@ your answers", with Try again. `findings.blocking` and bin/flow `blocking_findin
 finish's accepted list, the ready event) are its findings that hold the PR, and every message that counts findings
 reads it (`finding_items`): the run's ready message and its summary ("2 need your decision"), the note when checks
 end after Open the PR now, the ready notes and the end of a discussion. Tests blocked by one thing are one step item (its `scenarios` listed), as
-Your step asks once per blocker. Once the person chose Open the PR now, nothing it passed over blocks or needs them. An engine without `open` leaves
+Your step asks once per blocker. Once the person chose Open the PR now, nothing it passed over blocks or needs them (a step it passed over stays listed,
+`needs: false`, so its test still has it); what they asked for since does need them, and blocks nothing. An engine without `open` leaves
 the app its own counts. `docs/ux/open-list-*.png`.
 
 ### Show it working, and how each behaviour is known
@@ -4328,6 +4351,15 @@ the check of fixes only report. Decided fixes not made yet don't hold the PR; th
 person makes them (Make the fixes, Fix it, a chat), the check of fixes commits them ("Make the fixes decided in
 review") and pushes them to the PR. Committing only touches git's index and the branch, so it runs beside reviews
 and tests that only read; it holds its own conversation (`conversation:pr`), never the build's.
+
+Passed over means what was there, or already on its way, when the person chose it; it is not a mute on the card (0.5.12).
+Each stage and each test keeps when the person last asked for it (`asked`, `scenario_asked`; what Flow starts by itself
+counts for neither), and what comes of work asked for after Open the PR now is new: a test run again that needs the
+person's step, one that fails, a review started again that finds something serious or stops, and final checks run
+again show as usual, with their stop, notification and count. They never hold the PR (`blocks: false`) or move the
+stage bar back. A finding on the card when the PR was opened stays passed over when a later review finds it again. The
+steps passed over stay on their tests, there to act on, and ask for nothing (bin/flow `passed_over`,
+`finding_passed_over`).
 
 What keeps it from racing the code: it takes the code for reading (section 43), so it waits for whatever changes
 the code (a round of fixes, the build, a chat turn) once before it writes the PR text and again right before it

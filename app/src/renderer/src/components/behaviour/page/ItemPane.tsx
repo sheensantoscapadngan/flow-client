@@ -12,7 +12,7 @@ import { ArrowLeft, MessageSquare } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
-import { framesBeside, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowMedia, rowObservations, rowSeenOn, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
+import { framesBeside, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowMedia, rowObservations, rowSeenOn, stepItem, partWaits, unseenTag, unseenWhy, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
 import type { CardRecord, RecDecision } from '../../../../../shared/record'
 import { rowChoices } from '../../../../../shared/attention'
 import { ChoiceWhy } from '../../record/ChoiceWhy'
@@ -166,6 +166,12 @@ function RowBody({ task, view, page, row, record, watch, ended }: { task: string
         </div>
       )}
       {rowSeenOn(row) && <p className="m-0 mb-2 text-[12px] text-needs" data-testid="pane-older">{rowSeenOn(row)}</p>}
+      {partWaits(row) && (
+        <div className="mb-3 flex flex-col gap-2">
+          <p className="m-0 text-[12px] text-needs" data-testid="pane-part-waits">{displayText(partWaits(row)!)}</p>
+          <StepOf task={task} scenario={row.waits} />
+        </div>
+      )}
       {/* Video first: each recording that shows the row, ready to play; the first plays when "Watch the recording"
           opened it. With more than one, each says which test it is. */}
       {media.videos.length > 0 && (
@@ -322,16 +328,24 @@ function useRefPlaces(refs: string[]) {
   return useCodePlaces([{ places }], '')
 }
 
+/** Your step for one test, wherever the test is on the page; nothing when it asks for none. */
+function StepOf({ task, scenario }: { task: string; scenario: string | null }) {
+  const all = useProof()?.setup.steps
+  const steps = all && scenario ? all.steps.filter((st) => st.id === scenario) : []
+  if (!all || !steps.length) return null
+  return <YourStepPanel task={task} steps={steps} at={all.at} onMarked={all.onMarked} onWalk={all.onWalk} onRerun={all.onRerun} />
+}
+
 function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: PageUnseen; ended: boolean }) {
   const proof = useProof()
   const places = useRefPlaces(u.refs)
-  const steps = proof?.setup.steps && u.scenario ? proof.setup.steps.steps.filter((st) => st.id === u.scenario) : []
+  const held = rowObservations(page, u)
   const retest = !ended ? proof?.setup.retest ?? null : null
   const showable = !ended && proof?.setup.built !== false && u.action === 'show' && u.items[0] && proof?.show
   return (
     <div className="flex flex-col gap-2" data-testid="pane-unseen" data-why={u.why} {...places.row}>
       <div><Badge tone={u.why === 'waits_on_you' ? 'needs' : 'neutral'}>{unseenTag(u)}</Badge></div>
-      <p className={cn('m-0 text-[13px] text-muted', READ)}>{UNSEEN_WHY[u.why]}</p>
+      <p className={cn('m-0 text-[13px] text-muted', READ)}>{unseenWhy(u)}</p>
       {/* Changed parts Flow has not named yet: each one's place in the code, never its file as a name. */}
       {u.key.startsWith('parts:') && <p className="m-0 text-[13px] text-muted" data-testid="pane-unnamed-parts">Flow names each part once it has read the change. Until then, each one is its place in the code.</p>}
       <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions">
@@ -340,9 +354,12 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
         {places.toggle}
       </div>
       {places.list}
-      {steps.length > 0 && proof?.setup.steps && (
-        <YourStepPanel task={task} steps={steps} at={proof.setup.steps.at} onMarked={proof.setup.steps.onMarked}
-          onWalk={proof.setup.steps.onWalk} onRerun={proof.setup.steps.onRerun} />
+      <StepOf task={task} scenario={u.scenario} />
+      {held.length > 0 && (
+        <div data-testid="pane-held">
+          <Label>{u.standIn ? `What held with the ${u.standIn} stand-in` : 'What held so far'}</Label>
+          <ObservationList task={task} obs={held} />
+        </div>
       )}
       <Detail ids={u.items} page={page} />
     </div>

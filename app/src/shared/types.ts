@@ -505,6 +505,22 @@ export interface Scenario {
   buildable?: boolean
   /** Flow setting this waiting test up by itself after its pass (shared/unblock.ts, lib/flowunblock.py auto_view). */
   self_setup?: SelfSetup
+  /** What stood in for the real thing in a test that passed with it while its real check waits ("Acme Cloud"). */
+  stand_in?: string
+  /** What its real check asks of the person (lib/flowscenarios.py asks). */
+  asks?: StepAsks
+}
+
+/** What a waiting test's real check needs, as the pass said it and the engine cleaned it: each part only when asked. */
+export interface StepAsks {
+  /** The service, as people know it. */
+  service?: string
+  /** The one command that signs the person in to it on this computer. */
+  sign_in?: string
+  /** What the secret it needs is ("A test API key"); its value goes only where given keys go. */
+  secret?: string
+  /** The names only the person knows (a project, a bucket), each with what they gave last time. */
+  details: { id: string; label: string; value?: string }[]
 }
 
 /** One blocker and the scenarios it holds up, as status gives it (`test.steps`, lib/flowcarry.py step_groups). */

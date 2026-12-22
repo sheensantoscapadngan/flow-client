@@ -22,7 +22,7 @@
 // its detail, its line unfolded for the way back when it is in a folded group, and the words are marked where they show.
 import { ChevronRight, Play } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import { changedSinceLook, goneKey, goneLine, isPicture, lookHash, lookKey, pageEntity, pageItems, rowSeenOn, shiftMark, shiftNumber, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
+import { changedSinceLook, goneKey, goneLine, isPicture, lookHash, lookKey, pageEntity, pageItems, partWaits, rowSeenOn, shiftMark, shiftNumber, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
 import { displayText } from '../../../../../shared/display'
 import { rowLeft, rowLeftLine } from '../../../../../shared/findings'
 import type { CardRecord } from '../../../../../shared/record'
@@ -57,7 +57,9 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
     if (marks[lookKey(row)] !== hash) void look.current({ key: lookKey(row), hash }, true)
   }, [detail, rows, marks, page])
   // The page's own state, kept while an item is open: which folded groups are open (and the shift shown, below).
-  const [unfolded, setUnfolded] = useKept<{ unseen: boolean; unchanged: boolean; gone: boolean }>(view, 'unfolded', { unseen: false, unchanged: false, gone: false })
+  const [unfolded, setUnfolded] = useKept<{ unseen: boolean | null; unchanged: boolean; gone: boolean }>(view, 'unfolded', { unseen: null, unchanged: false, gone: false })
+  // A test that passed only with a stand-in is in sight until the person folds the group: it passed, and is not proven.
+  const unseenShown = unfolded.unseen ?? page.unseen.some((u) => u.standIn)
   const unfold = useCallback((group: 'unseen' | 'unchanged' | 'gone', on = true) => setUnfolded((u) => (u[group] === on ? u : { ...u, [group]: on })), [])
   // Where the page was scrolled when an item opened, for the way back (the detail scrolls the same column).
   const self = useRef<HTMLDivElement>(null)
@@ -237,7 +239,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
           </div>
         </section>
       )}
-      {page.unseen.length > 0 && <NeverSeen page={page} open={at?.key ?? null} onOpen={openItem} shown={unfolded.unseen} onToggle={() => unfold('unseen', !unfolded.unseen)} />}
+      {page.unseen.length > 0 && <NeverSeen page={page} open={at?.key ?? null} onOpen={openItem} shown={unseenShown} onToggle={() => unfold('unseen', !unseenShown)} />}
       {page.unchanged.items.length > 0 && <Unchanged page={page} open={at?.key ?? null} onOpen={openItem} shown={unfolded.unchanged} onToggle={() => unfold('unchanged', !unfolded.unchanged)} />}
       {page.gone.length > 0 && <Gone page={page} pr={pr} open={at?.key ?? null} onOpen={openItem} shown={unfolded.gone} onToggle={() => unfold('gone', !unfolded.gone)} />}
       </div>
@@ -259,11 +261,13 @@ function Cover({ task, f }: { task: string; f: PageFrame | null }) {
  * changed since the person looked. */
 function Marks({ row, changed, shows }: { row: PageRow; changed: boolean; shows: string | null }) {
   const seenOn = rowSeenOn(row)
-  if (!seenOn && !changed && !shows) return null
+  const part = partWaits(row)
+  if (!seenOn && !changed && !shows && !part) return null
   return (
     <span className="flex flex-wrap gap-x-2 text-[11px]">
       {shows && <span className="text-muted" data-testid="item-shift">{shows}</span>}
       {changed && <span className="font-medium text-needs" data-testid="changed-since-look">Changed since you looked</span>}
+      {part && <span className="font-medium text-needs" data-testid="item-part-waits">{displayText(part)}</span>}
       {seenOn && <span className="text-needs" data-testid="item-older">{seenOn}</span>}
     </span>
   )

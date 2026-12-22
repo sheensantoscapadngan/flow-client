@@ -162,8 +162,8 @@ interface Card {
  */
 function pageWaiting(s: TaskStatus): TaskStatus {
   type Row = { key: string; title?: string; items?: string[] }
-  type Unseen = { key: string; title: string; why: string; scenario: string | null; items: string[]; refs: unknown[]; parts: unknown[]; action: string | null }
-  type P = { counts: Record<string, number>; working: Row[]; unseen: { count: number; items: Unseen[] } }
+  type Unseen = { key: string; title: string; why: string; scenario: string | null; items: string[]; refs: unknown[]; parts: unknown[]; action: string | null; stand_in?: string; obs?: string[] }
+  type P = { counts: Record<string, number>; working: Row[]; unseen: { count: number; items: Unseen[] }; observations?: Record<string, unknown> }
   const rec = (s as { record?: { page?: P } }).record
   const page = rec?.page
   const scenarios = s.test?.scenarios ?? []
@@ -171,12 +171,16 @@ function pageWaiting(s: TaskStatus): TaskStatus {
   const waiting = scenarios.filter((x) => why(x.result) && !page?.unseen?.items.some((u) => u.key === `scenario:${x.id}`))
   if (!page?.working || !page.unseen || !waiting.length) return s
   const keys = new Set(waiting.map((x) => `scenario:${x.id}`))
+  // What held of a test that passed only with a stand-in, as its checks say it.
+  const held = waiting.filter((x) => x.stand_in).flatMap((x) => (x.checks ?? []).map((c, i) => ({ id: `${x.id}/s${i + 1}`, scenario: x.id, c }))
+    .filter(({ c }) => c.result === 'pass')).map(({ id, scenario, c }) => ({ id, scenario, source: 'test', kind: 'change', result: 'works', what: c.what, caption: c.what }))
   const added: Unseen[] = waiting.map((x) => ({ key: `scenario:${x.id}`, title: x.name ?? String(x.id), why: why(x.result)!, scenario: String(x.id),
-    items: page.working.find((r) => r.key === `scenario:${x.id}`)?.items ?? [], refs: [], parts: [], action: x.result === 'needs-you' ? 'step' : 'retest' }))
+    items: page.working.find((r) => r.key === `scenario:${x.id}`)?.items ?? [], refs: [], parts: [], action: x.result === 'needs-you' ? 'step' : 'retest', ...(x.stand_in ? { stand_in: x.stand_in, obs: held.filter((o) => o.scenario === x.id).map((o) => o.id) } : {}) }))
   added.sort((a, b) => (a.why === b.why ? 0 : a.why === 'waits_on_you' ? -1 : 1))
   const working = page.working.filter((r) => !keys.has(r.key))
   const items = [...added, ...page.unseen.items]
   return { ...s, record: { ...rec, page: { ...page, working, unseen: { ...page.unseen, count: items.length, items },
+    ...(held.length ? { observations: { ...page.observations, ...Object.fromEntries(held.map((o) => [o.id, o])) } } : {}),
     counts: { ...page.counts, working: working.length, unseen: items.length } } } } as TaskStatus
 }
 

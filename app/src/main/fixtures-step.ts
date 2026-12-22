@@ -111,6 +111,30 @@ const SETUPS: Record<string, Record<string, { plan: string; feasible: 'yes' | 'p
   }
 }
 
+// FLOW_APP_DEMO_STANDIN names cards where a test passed only with a stand-in for an outside service, its real check still
+// open: on "Export members as CSV", T3, whose real check asks for a sign-in on this computer and what to use there. It
+// is how a rerun of one test leaves it, so nothing else on the card waits. Given, T3 alone runs again and passes.
+const STOOD_IN: Record<string, Record<string, Partial<Scenario>>> = {
+  'members-csv': {
+    T3: {
+      result: 'needs-you',
+      name: 'The export is copied to the team’s own storage',
+      expected: 'The file is in the team’s storage a moment after the export, readable by the team only.',
+      actual: 'The stand-in took the file.',
+      note: 'Flow isn’t signed in to Acme Cloud, so the copy went to a stand-in. Export from /members as Ada, then open the team’s storage in Acme Cloud and check the file is there.',
+      start: '/members',
+      stand_in: 'Acme Cloud',
+      asks: { service: 'Acme Cloud', sign_in: 'acme auth login',
+        details: [{ id: 'project', label: 'Project' }, { id: 'bucket', label: 'Storage bucket to copy to' }] },
+      checks: [
+        { what: 'The file is sent once, whole', result: 'pass' },
+        { what: 'A refused copy is tried again', result: 'pass' },
+        { what: 'Acme Cloud itself takes the file' }
+      ]
+    }
+  }
+}
+
 type Rec = { behaviours?: { id: string; evidence?: string[] }[]; evidence?: Record<string, unknown>[]; summary?: unknown }
 
 export class DemoSteps {
@@ -119,6 +143,7 @@ export class DemoSteps {
   /** FLOW_APP_DEMO_TRIED's cards, each with whether its stop leaves the test out (an older engine). */
   private tried = new Map((process.env.FLOW_APP_DEMO_TRIED ?? '').split(',').map((s) => s.trim()).filter(Boolean)
     .map((s) => [s.replace(/:older$/, ''), s.endsWith(':older')] as const))
+  private stoodIn = new Set((process.env.FLOW_APP_DEMO_STANDIN ?? '').split(',').map((s) => s.trim()).filter(Boolean))
   private marks = new Map<string, StepMark>()
   private unblocked = new Map<string, StepUnblock>()
   /** FLOW_APP_DEMO_AUTOSETUP's cards, and where Flow setting each step up by itself stands (status `self_setup`). */
@@ -142,13 +167,16 @@ export class DemoSteps {
    */
   over(name: string, s: TaskStatus, ran: (id: string) => boolean, autoStart?: (id: string) => void): TaskStatus {
     const grouped = this.cards.has(name) && this.grouped.has(name) ? GROUPED[name] : undefined
-    const steps = { ...(this.cards.has(name) ? STEPS[name] : {}), ...(grouped?.steps ?? {}), ...(this.tried.has(name) ? TRIED[name] : {}) }
+    const steps = { ...(this.cards.has(name) ? STEPS[name] : {}), ...(grouped?.steps ?? {}), ...(this.tried.has(name) ? TRIED[name] : {}),
+      ...(this.stoodIn.has(name) ? STOOD_IN[name] : {}) }
     if (!Object.keys(steps).length || !s.test?.scenarios?.length) return s
     const older = this.tried.get(name) === true
     const waiting: Scenario[] = []
     const scenarios = s.test.scenarios.map((sc) => {
       const step = steps[sc.id]
-      if (!step || ran(sc.id)) return sc
+      if (!step) return sc
+      // Run again for real: it keeps its own name, and nothing stood in.
+      if (ran(sc.id)) return step.stand_in ? { ...sc, name: step.name } : sc
       const mark = this.marks.get(`${name}/${sc.id}`)
       if (!mark) {
         const self = this.selfSetups.get(`${name}/${sc.id}`)
@@ -216,7 +244,7 @@ export class DemoSteps {
   unblock(name: string, s: TaskStatus, id: string, u: StepUnblock, start: (only: string[]) => void) {
     const ids = [...new Set([id, ...(u.scenarios ?? [])])]
     for (const x of ids) this.waiting(s, x)
-    if (u.kind !== 'stand-in' && u.kind !== 'login') throw new Error('kind is one of stand-in, login')
+    if (!['stand-in', 'login', 'sign-in', 'details'].includes(u.kind)) throw new Error('kind is one of stand-in, login, sign-in, details')
     if (u.kind === 'login' && !u.value?.trim()) throw new Error('give the key or login Flow should use')
     for (const x of ids) this.unblocked.set(`${name}/${x}`, u)
     // While a run holds the card, the test waits its turn and runs once the card is free, as the engine saves it.
