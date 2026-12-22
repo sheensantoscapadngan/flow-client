@@ -597,7 +597,7 @@ is made until the person starts work on one.
   title, who opened it and why it is yours ("asked you", "asked Frontend", "assigned to you"), its size, its
   checks, how long it has waited, and "Re-requested" when you reviewed it before the author's last push and were
   asked again. The sidebar's Review count is the reviews whose tiles say Needs you (the Your turn column, less one
-  with work under way on it; shared/stages.ts `waitsOnYou`) plus these. A new PR shows without the board
+  with work under way on it; shared/stages.ts `waitsOnYou`) plus these (`whatNeedsYou`, section 48). A new PR shows without the board
   polling GitHub: the app's request waits on flow home (`?after=<seq>&wait=50`), which answers when one arrives.
 - **The preview.** A tile opens a light preview in the card frame, read from GitHub only. Nothing is read with AI
   until the person asks, so no tokens are spent on a PR they may not take on: the
@@ -1162,7 +1162,8 @@ list, and the Dock's bar. `underWay`: work is under way on the card, as the card
 for is starting or saved behind other work (the engine's `next.state` once the card's owner holds the request, the
 card's own click before that; section 43). It is behind the card's state on the boards: its tile's Running, a
 review's column, the sidebar's mark on Build and Review, and what the sidebar and the tiles count as needing the
-person (`shared/stages.ts` `waitsOnYou`: a stop, or a review in Your turn, while nothing is under way on it). So the
+person (`shared/stages.ts` `waitsOnYou`: a stop, a run that stopped, a plan ready to approve, or a review in Your turn,
+while nothing is under way on it; the whole of what needs the person is `whatNeedsYou`, section 48). So the
 sidebar's mark counts the tiles that say Running, and a machine counts the cards that hold a place there; a request
 not started yet is under way on its card and running on no machine. A card whose machine isn't answering, or whose
 status can't be read for a while, shows neither (`withNothingRunning`). `runsNow` comes from what holds the card: a
@@ -4243,7 +4244,9 @@ Next panel. There is no count line and no "Can I approve it" (the tabs say the d
 
 A tile says **Needs you** whenever its page does: a stop that holds it, or what its record waits on (open decisions,
 decisions that conflict with earlier ones or are not followed: the engine's `record_needs` on GET /api/tasks), and on
-the Review board every tile in Your turn. Not while Flow is running something on it (QA fresh P3).
+the Review board every tile in Your turn. A run that stopped and a plan ready to approve count too: the engine lists no
+stop for them, and their Next panel asks all the same (0.5.12; their tiles and the sidebar said nothing before). Not
+while Flow is running something on it (QA fresh P3).
 
 **Needs you and running are told apart (0.4.3).** On the card's page, what needs the person is the Next panel's
 sentence even while work runs, with what runs listed under it; "Nothing needed from you" only when the engine's one
@@ -5895,7 +5898,8 @@ review is tunable, and since it is the same configuration everywhere, it lives i
 **Settings** is a page of its own at the foot of the sidebar, under Machines (⌘, opens it, as in any Mac app; ⌘K
 lists it). It holds what is the same on every machine: Models (section 33), Review lanes and Testing (whether Flow sets
 up a blocked test by itself, section 19; given to a newly answering machine only when turned off, and skipped by a
-Flow too old to have it). Its line says so: "The
+Flow too old to have it). Notifications alone are this computer's own (section 48), and that section's head says so. The
+page's line says the rest is everywhere: "The
 same on every machine. Changes save at once and apply to This Mac and mini." Each change saves on This Mac and then
 goes to each other linked machine that answers (Models as the whole setting, `wholeModels`; lanes as `{"replace":
 stored}`); a machine that didn't take it is one line with Try again. A machine that answers for the first time in a
@@ -7918,3 +7922,81 @@ and after wrapped and marked; ⌘F on the page's and the detail's words; Ask in 
 its context; a waiting test's step in the detail). `tests/page_test.py`
 `nothing_raw` checks every demo page. Screenshots: `docs/ux/evidence-page-{light,dark}.png`,
 `docs/ux/evidence-page-pane-{light,dark}.png`.
+
+## 48. Notifications (0.5.12)
+
+The moment something is expected of the person they are told, with Flow's window hidden, closed or behind other apps.
+The engine still posts nothing (section 1: `notify()` logs an event); the app does, from its main process, since a
+hidden window stops asking and on a Mac the app runs with no window at all.
+
+**One rule for what needs the person.** `shared/needsyou.ts` `whatNeedsYou(tasks, inbox)`: the cards whose tiles say
+Needs you (`waitsOnYou`), those with reviewers' comments waiting on their pull request, and the pull requests waiting
+for the person's review. The sidebar's counts, the number on the app's icon and the notifications all read it.
+
+**What is told.**
+- *Cards that need you*: findings to go through, a plan to approve or a question in it, a decision, a test step only
+  they can do, drafted comments, a round of the author's changes that is read, reviewers' comments on their own pull
+  request, a run that stopped. Also a change **built and tested, ready for them to look at**: that is told, and not
+  counted, as the sidebar never counted it (it waits for nobody; it is theirs to pick up).
+- *Pull requests waiting for you*: a new one, one asked again, one pushed to since their review.
+- *Chat replies*: Flow's answer to something they sent in a chat, only while no window of Flow's has the keyboard. A
+  reply that leaves the card needing them is told as the card's need, once. One they stopped is not told.
+- Never progress, nor anything that ends and asks nothing of them. Not told: a pull request that can be merged now
+  (the card's page asks GitHub that, and only while it is open), and a repair's own chat on a machine's page.
+
+**The words are the card's own.** The title is the card's name; the body is its Next panel's sentence. Both the page and
+the notification build it from the same place (`shared/nextcontext.ts`, given to `nextView` and `reviewNextView`), so
+they can't disagree; a change that is ready with something beside it that needs them says that line instead. The status
+is read once each time the card comes to rest, never polled.
+
+**Once per need** (`main/notices.ts`, `shared/notice.ts` `cardAsk`). Each thing asked has a key that holds while its
+words change: the engine's own for a finding, question, decision, comment or step (a step again once its test ran
+again), the drafts, the round, each attempt that stopped, else the stop or the step the card is at. A card is told when
+a key is there that was not before. A finding a later review worded anew has a new key, so one that went and one that
+came saying the same (`choiceLikeness` 0.6 or more) are one. A need that is over and comes back is new. Work the person
+starts on a card here is news when it ends, whatever it asked before.
+- *At rest first.* A card is read once its tile has stood still for 5 seconds (20 at most when it never does), so what
+  Flow goes on with by itself is never told. A card whose page says Flow is on it is looked at again.
+- *Not what they are looking at.* Nothing for the card shown in a window with the keyboard, for what changes within 10
+  seconds of their own click on it, or for a run they stopped. Another card is told. Opening a card takes its
+  notification away, and one that said Flow replied in its chat.
+- *Not a storm.* What waits when a machine first lists its cards since Flow opened is taken as known: the icon's number
+  shows it. So a restart or an update tells nothing twice, with nothing kept on disk. What comes within 3 seconds is
+  one notification ("3 cards need you", with their names) that opens the board; after a sleep everything that arrived
+  waits 20 seconds, as the machines answer one by one, to be one. A machine that was away says what is new once it is
+  back, as one.
+- *Gone when settled.* A notification whose need is gone is taken away; one for several goes with the last of them.
+
+**A click** brings Flow forward, making a window when there is none, on the card, and goes where the Next panel's button
+goes when that is a place (a tab at its row, Your step, the decision not followed: `placeOfNext`). It never presses a
+button that does something: for Approve or Try again the card opens with the panel at its top. Settled meanwhile, the
+card just opens. A pull request opens its preview, a reply its chat.
+
+**The number on the icon** is the sidebar's two counts together, and clears at none. On Linux it shows where the desktop
+supports it (Unity's launcher entries).
+
+**Settings, Notifications**, only this computer's: Tell me when something needs me (on), Play a sound (on), What to tell
+me about behind a row (the three kinds), Send a test. Off is off at once: what is shown goes, the icon clears and
+nothing is watched; on again, what waits by then is taken as known. Do Not Disturb and Focus are the system's.
+
+**Permission** (Electron 45.7, read from its source). macOS asks the person the first time an app touches its
+notifications at all, so Flow touches none until there is a card or a waiting pull request to tell of, and then
+prepares one without showing it, so the first real one is not lost behind the question. There is no way to read the
+answer. What is known is what became of the last one: the system took it (a Focus may still keep it quiet) or refused
+it (notifications off for Flow, or an unsigned build). The section says only that, with Open System Settings when one
+was refused. Linux asks nobody and never says one was refused; a desktop with nothing to show them says so.
+
+**What it costs** (`main/noticewatch.ts`). The boards are watched on the push stream the windows use (section 46): with
+someone watching, a machine's Flow looks over its cards' folders each second, as it does for an open board, and starts
+nothing for it. A line lists the cards once, unless a window listed them already; with a machine's stream down the
+cards are listed every 30 seconds, else every 5 minutes for safety. The review inbox is the one long request a window
+holds, taken over while no window asks, so GitHub is asked every 3 minutes with Flow in the background too.
+
+**Quitting Flow means no notifications**, and on Linux closing the last window quits. There is no background helper.
+
+Everything goes through one small interface, `main/notifier.ts` `Notifier`: the system's, and one that only records,
+used for the demo data and in every test run (`FLOW_APP_DATA=fixtures`, `FLOW_APP_USER_DATA`, `FLOW_APP_HIDDEN`), which
+a test reads as `__flowNotified`. `FLOW_APP_NOTICES=quick` watches the demo's boards in a test, with short waits. Tests:
+`tests/unit/notices.test.ts` (when, on a fake clock), `tests/unit/notice.test.ts` (the words, the places, and that
+nothing but the notifier makes a Notification), `tests/unit/noticewatch.test.ts` (the cost),
+`tests/e2e/notifications.spec.mts`. Screenshots: `docs/ux/notifications-{closed,kinds,refused}-{light,dark}.png`.

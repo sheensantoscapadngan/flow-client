@@ -15,11 +15,10 @@
 // says what Flow is doing or built, with Stop, and its chat opens from Open its chat; checking it by hand stays. Once
 // set up it stops there (2026-12-19): the step says so and offers Test again, the person's click.
 import{ ArrowUpRight, Check, ChevronRight, CircleDashed, CircleX, Hand, Loader2, MessageSquare, Play, Sparkles, Square } from 'lucide-react'
-import { cardNeeds, openOf } from '../../../shared/open'
 import { pageEntity, pageOf, stepPageKey } from '../../../shared/page'
 import { setFocus } from './record/store'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { pathEnds, stepGroups, yourSteps, type Unblock, type YourStep } from '../../../shared/step'
+import { cardSteps, pathEnds, stepGroups, type Unblock, type YourStep } from '../../../shared/step'
 import type { TaskStatus } from '../../../shared/types'
 import { canGoAhead, canSetUp, GO_AHEAD, selfSetupLine, selfSetupWorking, SETUP_FIRST, SETUP_LABEL, setupLine, setupSession, setupState } from '../../../shared/unblock'
 import { fileUrl } from '../api'
@@ -49,19 +48,7 @@ interface Pane {
  * a test run is on now (Flow took it over) waits for that run. */
 export function useYourStep(task: string, s: TaskStatus | null | undefined, pane: Pane) {
   const [at, setAt] = useState(0)
-  const stop = s?.needs_you?.find((n) => n.code === 'test_needs_you')
-  const run = s?.test?.running ?? null
-  const steps = useMemo(() => {
-    if (!s) return []
-    // Which tests wait on the person: the engine's one list (shared/open.ts cardNeeds), the same the Next panel's
-    // sentence and the tab counts read, so Your step never disagrees with them (#84). An older engine's: its stop,
-    // less the tests a run going on tests again.
-    const open = openOf(s)
-    const ids = open ? cardNeeds(s).steps : null
-    const listed = ids ? (ids.length ? yourSteps(s.test, ids) : []) : stop ? yourSteps(s.test, stop.scenarios) : []
-    const tried = yourSteps(s.test, null).filter((x) => x.tried && !listed.some((l) => l.id === x.id))
-    return [...listed, ...tried].filter((x) => open || !run || (run.only !== null && !run.only.includes(x.id)))
-  }, [s, stop, run])
+  const steps = useMemo(() => cardSteps(s), [s])
   // One ask per blocker: the steps the same login or inbox holds up, together (status `test.steps`).
   const groups = useMemo(() => stepGroups(steps, s?.test?.steps), [steps, s])
   const show = () => {

@@ -25,11 +25,12 @@ import { appCursorStore, Homes, machineSource, mergedSource } from './homes'
 import { thisMachine } from '../shared/platform'
 import { CatchUp } from './catchup'
 import { Feed, FeedHolds } from './feed'
+import { wireNotices, type WiredNotices } from './noticewire'
 import { IMAGE_TYPES, MAX_IMAGE, offlineSource, type ChatOp, type DataSource, type SessionKind, type Upload } from './datasource'
 import { FixtureSource } from './fixtures'
 import { withNet } from './fixtures-net'
 import { sendIntent } from './intents'
-import type { IntentBody } from '../shared/intent'
+import { startsWork, type IntentBody, type IntentKind } from '../shared/intent'
 import { flowRun, loginEnv, type RunResult } from './flow'
 import { cachedFlight, checkEnv, DOCTOR_MAX_AGE, forgetDoctor, localDoctor } from './doctor'
 import { resolveEngine, shouldLink, terminalCheckout, type Engine } from './engine'
@@ -79,6 +80,8 @@ interface Settings {
   repos?: string[]
   /** New card's last repository (its key: owner/name or path) and base branch. */
   newCard?: { repo?: string; base?: string }
+  /** Notifications (shared/notice.ts NoticeSettings): this computer's own. */
+  notices?: unknown
 }
 
 const windowColor = () => (nativeTheme.shouldUseDarkColors ? '#0a0a0a' : '#ffffff')
@@ -172,6 +175,9 @@ let connecting: Promise<DataSource> | null = null
 async function own(): Promise<DataSource> {
   return source ?? (connecting ??= connect().finally(() => (connecting = null)))
 }
+
+/** Notifications, once the app is ready (noticewire.ts). */
+let notices: WiredNotices | null = null
 
 // Every machine's cards as one (design.md section 13): set up once the app is ready (homes.ts, mergedSource).
 let merge: ((base: DataSource) => DataSource) | null = null
@@ -459,7 +465,13 @@ app.whenReady().then(() => {
         return { ok: false, error: String((err as Error)?.message ?? err) }
       }
     })
-  polled('tasks', async () => (await ds()).tasks())
+  polled('tasks', async () => {
+    const d = await ds()
+    const asked = Date.now()
+    const tasks = await d.tasks()
+    if (d.kind !== 'none') notices?.windowListed(tasks, asked)
+    return tasks
+  })
   polled('task', async (name: string) => (await ds()).task(name))
   // A card's progress alone, every second while it runs; null when its Flow has no such route (an older engine).
   polled('task-progress', async (name: string) => {
@@ -470,7 +482,15 @@ app.whenReady().then(() => {
   ipcMain.handle('turn', (e, id: string, name: string, session: string, message: string, attachments: unknown, at?: unknown) =>
     streamed(e.sender, id, async (onLine) => {
       const ids = Array.isArray(attachments) ? attachments.filter((a): a is string => typeof a === 'string') : []
-      await (await ds()).turn(name, session as SessionKind, message, ids, onLine, typeof at === 'string' && at ? { at } : undefined)
+      const reply = notices?.turn(name, session)
+      const heard = (l: StreamLine) => (reply?.line(l), onLine(l))
+      try {
+        await (await ds()).turn(name, session as SessionKind, message, ids, heard, typeof at === 'string' && at ? { at } : undefined)
+      } catch (err) {
+        void reply?.end(false)
+        throw err
+      }
+      void reply?.end(true)
       return {}
     }))
   ipcMain.handle('copy-text', (_e, text: unknown) => clipboard.writeText(String(text ?? '')))
@@ -616,10 +636,13 @@ app.whenReady().then(() => {
     }))
   ipcMain.handle('repo-chat-set', (_e, id: string, op: unknown, title?: unknown) => result(async () =>
     (await repoChats()).repoChatSet(String(id), op === 'delete' ? 'delete' : chatOp(op), chatTitle(title))))
-  ipcMain.handle('fix', (e, id: string, name: string, key: string | null, opts?: FixOptions) =>
-    streamed(e.sender, id, async (onLine) => ((await (await ds()).fix(name, key, onLine, opts)), {})))
+  ipcMain.handle('fix', (e, id: string, name: string, key: string | null, opts?: FixOptions) => {
+    notices?.clicked(name, 'starts')
+    return streamed(e.sender, id, async (onLine) => ((await (await ds()).fix(name, key, onLine, opts)), {}))
+  })
   ipcMain.handle('done', (e, id: string, name: string, session: SessionKind) =>
     streamed(e.sender, id, async (onLine) => {
+      notices?.clicked(name, 'starts')
       await (await ds()).done(name, session, (l) => {
         // The stand-in app (demo data, an older flow) learns the repo can run now, as the engine's /app route does.
         if (session === 'stack-init' && l.type === 'flow' && l.event === 'done' && l.outcome === 'ready') previews.demo.setUp(name)
@@ -639,21 +662,27 @@ app.whenReady().then(() => {
   }
   // Every click as an intent (main/intents.ts): sent to the card's owner, or by its older call; kept and sent again
   // while Flow can't be reached. Never throws: a failure is an answer, with its reason.
-  ipcMain.handle('intent', async (_e, name: string, body: IntentBody) =>
-    sendIntent(await ds(), name, body, outboxWindow()))
+  ipcMain.handle('intent', async (_e, name: string, body: IntentBody) => {
+    notices?.clicked(name, startsWork(body.kind as IntentKind) ? 'starts' : 'other')
+    return sendIntent(await ds(), name, body, outboxWindow())
+  })
   ipcMain.handle('cancel-intent', async (_e, name: string, id: string) => result(async () => {
     const d = await ds()
     if (!d.cancelIntent) throw new Error('This copy of Flow is too old for that. Update Flow, then try again.')
     return d.cancelIntent(name, id)
   }))
   ipcMain.handle('stop-entry', async (_e, name: string, entry: string, confirm: boolean) => result(async () => {
+    notices?.clicked(name, 'stops')
     const d = await ds()
     // A Flow without an owner stops everything on the card, as its Stop always did.
     if (!d.stopEntry) return d.action(name, 'stop')
     return d.stopEntry(name, entry, Boolean(confirm))
   }))
   ipcMain.handle('action', async (_e, name: string, action: ActionName, opts?: ActionOptions) =>
-    result(async () => (await ds()).action(name, action, opts)))
+    result(async () => {
+      notices?.clicked(name, action === 'stop' ? 'stops' : 'starts')
+      return (await ds()).action(name, action, opts)
+    }))
   ipcMain.handle('decide', async (_e, name: string, subject: string, choice: DecisionChoice, reason: string) =>
     result(async () => (await ds()).decide(name, subject, choice, reason)))
   ipcMain.handle('decide-batch', async (_e, name: string, items: BatchDecision[]) =>
@@ -764,8 +793,12 @@ app.whenReady().then(() => {
       }
     }
     try {
-      return await result(async () => (await inboxOf()).inbox!({ fresh: opts?.fresh === true,
-        after: typeof opts?.after === 'number' ? opts.after : undefined, wait, signal: ctl?.signal }))
+      return await result(async () => {
+        const inbox = await (await inboxOf()).inbox!({ fresh: opts?.fresh === true,
+          after: typeof opts?.after === 'number' ? opts.after : undefined, wait, signal: ctl?.signal })
+        notices?.windowInbox(inbox)
+        return inbox
+      })
     } finally {
       if (ctl && waiting.get(id) === ctl) waiting.delete(id)
     }
@@ -1108,7 +1141,10 @@ app.whenReady().then(() => {
   }, (on) => {
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('catching-up', on)
   })
-  powerMonitor.on('resume', () => void catchUp.resume())
+  powerMonitor.on('resume', () => {
+    notices?.woke()
+    void catchUp.resume()
+  })
   // Push (shared/feed.ts, feed.ts): one stream per machine for the cards the windows watch and, while a board is open,
   // the boards. Each window's watches are its own, let go when it reloads or closes.
   const feed = new Feed({ source: (m) => homes.sourceOf(m), machines: () => homes.machines() })
@@ -1119,6 +1155,15 @@ app.whenReady().then(() => {
   }
   feed.onPush((p) => toWindows('card-push', p))
   feed.onState((st) => toWindows('feed-state', st))
+  // Notifications and the number on the icon (design.md "Notifications"). The demo data and every test run record what
+  // they would show. A test asks for the boards to be watched, with waits it need not sit through.
+  const testRun = process.env.FLOW_APP_DATA === 'fixtures' || Boolean(process.env.FLOW_APP_USER_DATA) || process.env.FLOW_APP_HIDDEN === '1'
+  const quick = process.env.FLOW_APP_NOTICES === 'quick'
+  notices = wireNotices({
+    record: demo() || testRun, watch: !testRun || quick, times: quick ? { settle: 400, burst: 300, wake: 300, soon: 50 } : undefined,
+    ds, feed, machines: () => homes.machines(), openWindow: createWindow,
+    settings: { read: () => readSettings().notices, write: (n) => writeSettings({ ...readSettings(), notices: n }) }
+  })
   const holders = new Set<number>()
   ipcMain.handle('feed-watch', (e, key: unknown) => {
     if (typeof key !== 'string' || !key) throw new Error('No card to watch.')

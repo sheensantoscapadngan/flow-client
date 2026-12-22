@@ -1028,6 +1028,15 @@ export type ChoiceStanding =
 
 /** Whether a choice waits on the meaning check: shown quietly, and not counted as needing the person. */
 export const choiceChecking = (s: ChoiceStanding | undefined): boolean => s?.state === 'earlier' && Boolean(s.meaning)
+/** Whether the record already answers a choice: under its risk's key, or in its words. One answered before in other
+ * words waits for the person to keep that answer in a click (matchChoices). */
+export const choiceAnswered = (m: ChoiceMatches, c: Pick<ChangeChoice, 'id'>): boolean => m.of.get(c.id)?.state === 'answered'
+/** Whether it restates a finding (decided with that finding, on its row) or a risk (shown on the risk's card): the
+ * engine placed it there (bin/flow fold_choices), so it is not asked on its own. */
+export const choicePlaced = (m: ChoiceMatches, c: Pick<ChangeChoice, 'id'>): boolean => Boolean(m.under?.get(c.id))
+/** Whether it still needs the person: not answered, not placed elsewhere, not waiting on the meaning check. */
+export const needsAnswer = (m: ChoiceMatches, c: Pick<ChangeChoice, 'id'>): boolean =>
+  !choiceAnswered(m, c) && !choicePlaced(m, c) && !choiceChecking(m.of.get(c.id))
 
 /** Where a choice that restates something already asked goes (the engine's `under`, bin/flow fold_choices): under a
  * finding (its key), which the person decides once, or a point worth raising under the risk it restates (its id). */

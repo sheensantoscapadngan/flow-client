@@ -1,0 +1,529 @@
+// When a notification comes (main/notices.ts, design.md "Notifications"), on a fake clock with made-up cards: each kind
+// once per need, across a restart, a flicker and other words; after the card has stood still; never for the card in
+// front, or what was there before; several at once as one; and gone when settled. The number on the icon is the
+// sidebar's on the same data.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BURST_MS, CLICK_MS, Notices, SETTLE_MS, WAKE_MS } from '../../src/main/notices'
+import type { Notifier } from '../../src/main/notifier'
+import type { Inbox, InboxPr } from '@shared/inbox'
+import { whatNeedsYou } from '@shared/needsyou'
+import { NOTICE_DEFAULTS, type CardAsk, type InFront, type NoticePlace, type NoticeSettings, type Words } from '@shared/notice'
+import type { TaskSummary } from '@shared/types'
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => vi.useRealTimers())
+
+const card = (name: string, over: Partial<TaskSummary> = {}): TaskSummary => ({
+  name, kind: 'build', pr: null, title: `About ${name}`, branch: name, worktree: '', phase: 'building', needsYou: 0, running: false, progress: 0, ...over
+})
+const working = (name: string, over: Partial<TaskSummary> = {}) => card(name, { running: true, ...over })
+const waits = (name: string, needsYou = 1, over: Partial<TaskSummary> = {}) => card(name, { needsYou, phase: 'needs_you', next: { action: 'needs-you', why: '', state: 'needs_you' }, ...over })
+const ready = (name: string) => card(name, { phase: 'ready_to_test', reached: { stage: 'discussion' }, next: { action: 'finish', why: '', state: 'ready' } })
+const pr = (n: number, over: Partial<InboxPr> = {}) => ({ key: `acme/shop#${n}`, repo: 'acme/shop', number: n, title: `Change ${n}`, url: `https://github.com/acme/shop/pull/${n}`,
+  author: 'robin', turn: 'yours', card: null, newCommits: 0, reRequested: false, starting: false, ...over }) as InboxPr
+const inbox = (over: Partial<Inbox> = {}) => ({ signedIn: true, error: null, stale: false, prs: [], mine: [], seq: 1, ...over }) as unknown as Inbox
+
+/** The app around it: the cards as last listed, what each asks, and what was shown. */
+function world(settings: Partial<NoticeSettings> = {}) {
+  const w = {
+    settings: { ...NOTICE_DEFAULTS, ...settings } as NoticeSettings,
+    front: null as InFront | null,
+    asks: new Map<string, CardAsk | null>(),
+    reads: [] as string[],
+    shown: [] as (Words & { id: string; sound: boolean })[],
+    there: new Map<string, () => void>(),
+    badge: null as number | null,
+    prepared: 0,
+    opened: [] as (NoticePlace | null)[],
+    notices: null as unknown as Notices
+  }
+  const notifier: Notifier = {
+    prepare: () => void w.prepared++,
+    show: (id, words, { sound, click }) => (w.shown.push({ id, ...words, sound }), void w.there.set(id, click)),
+    remove: (id) => void w.there.delete(id),
+    badge: (n) => void (w.badge = n),
+    health: () => 'unknown'
+  }
+  const start = () => new Notices({
+    read: async (t) => (w.reads.push(t.name), w.asks.get(t.name) ?? null),
+    notifier, settings: () => w.settings, front: () => w.front, open: (p) => void w.opened.push(p)
+  })
+  w.notices = start()
+  return Object.assign(w, {
+    restart: () => (w.notices.dispose(), (w.notices = start())),
+    asksFor: (name: string, says: string, ...keys: (string | [string, string])[]) => w.asks.set(name, { state: 'needs_you', says,
+      asks: keys.map((k) => (typeof k === 'string' ? { key: k } : { key: k[0], words: k[1] })) }),
+    pass: (ms = SETTLE_MS + BURST_MS + 100) => vi.advanceTimersByTimeAsync(ms),
+    click: (id = [...w.there.keys()].at(-1)!) => w.there.get(id)!()
+  })
+}
+
+/** A world past its first listing, with these cards at work. */
+async function going(names: string[], settings: Partial<NoticeSettings> = {}) {
+  const w = world(settings)
+  w.notices.listed(names.map((n) => working(n)))
+  await w.pass()
+  return w
+}
+
+describe('a card that comes to need the person', () => {
+  it('is told once, in its Next panel’s words, after it has stood still', async () => {
+    const w = await going(['cart'])
+    w.asksFor('cart', '3 findings need your decision.', 'finding:F1', 'finding:F2', 'finding:F3')
+    w.notices.listed([waits('cart', 3)])
+    await w.pass(SETTLE_MS - 100)
+    expect(w.shown).toEqual([])
+    await w.pass(200 + BURST_MS)
+    expect(w.shown).toEqual([{ id: 'card:cart', title: 'About cart', body: '3 findings need your decision.', sound: true }])
+    // Listed again and again as it is: nothing more, and it isn't read again.
+    for (let i = 0; i < 5; i++) (w.notices.listed([waits('cart', 3)]), await w.pass())
+    expect(w.shown).toHaveLength(1)
+    expect(w.reads).toEqual(['cart'])
+  })
+
+  it('is told for each kind of need: a stopped run, a plan to approve, a review in your turn, a change ready to look at', async () => {
+    const states: Record<string, TaskSummary> = {
+      stopped: card('stopped', { next: { action: 'run', why: '', state: 'stopped' } }),
+      plan: card('plan', { phase: 'planning', next: { action: 'approve', why: '', state: 'needs_you' } }),
+      review: card('review', { kind: 'review', phase: 'ready_to_read' as TaskSummary['phase'] }),
+      built: ready('built')
+    }
+    for (const [name, t] of Object.entries(states)) {
+      const w = await going([name])
+      w.asksFor(name, `Words of ${name}.`, `turn:${name}`)
+      w.notices.listed([t])
+      await w.pass()
+      expect(w.shown.map((s) => s.body), name).toEqual([`Words of ${name}.`])
+    }
+  })
+
+  it('is not told for progress, for what asks nothing, or for what Flow is about to do by itself', async () => {
+    const w = await going(['a', 'b', 'c'])
+    // Its pull request is open and waits on others; its page says Flow is on it (asks null); it goes on within seconds.
+    w.notices.listed([card('a', { phase: 'finished', next: { action: 'done', why: '', state: 'ready' } }), waits('b'), waits('c')])
+    w.asksFor('c', 'Fixes you decided on are waiting to be made.', 'stop:x')
+    await w.pass(SETTLE_MS / 2)
+    w.notices.listed([card('a', { phase: 'finished', next: { action: 'done', why: '', state: 'ready' } }), waits('b'), working('c')])
+    await w.pass(60_000)
+    expect(w.shown).toEqual([])
+    expect(w.reads).not.toContain('a')
+    expect(w.reads).not.toContain('c')
+  })
+
+  it('that waits only a moment between two runs is told when it stays, not once for each', async () => {
+    const w = await going(['cart'])
+    w.asksFor('cart', '1 finding needs your decision.', 'finding:F1')
+    for (let i = 0; i < 4; i++) {
+      w.notices.listed([waits('cart')])
+      await w.pass(1000)
+      w.notices.listed([working('cart')])
+      await w.pass(1000)
+    }
+    expect(w.shown).toEqual([])
+    w.notices.listed([waits('cart')])
+    await w.pass()
+    expect(w.shown).toHaveLength(1)
+    // The status flickers after: not again.
+    w.notices.listed([working('cart')])
+    await w.pass(30_000)
+    w.notices.listed([waits('cart')])
+    await w.pass()
+    expect(w.shown).toHaveLength(1)
+  })
+
+  it('that never stands still is told all the same, after a while', async () => {
+    const w = await going(['cart'])
+    w.asksFor('cart', 'Findings to go through.', 'finding:F1')
+    for (let i = 1; i < 12; i++) {
+      w.notices.listed([waits('cart', i)])
+      await w.pass(3000)
+    }
+    expect(w.shown).toHaveLength(1)
+  })
+})
+
+describe('once per need', () => {
+  it('a new need on the same card is told; the same one in other words is not', async () => {
+    const w = await going(['cart'])
+    w.asksFor('cart', '1 finding needs your decision.', ['finding:BUG-1@aa', 'The cart total is wrong with an empty coupon'])
+    w.notices.listed([waits('cart')])
+    await w.pass()
+    // A later review words it anew, so its key moved.
+    w.asksFor('cart', '1 finding needs your decision.', ['finding:BUG-2@bb', 'The total of the cart is wrong when the coupon is empty'])
+    w.notices.listed([waits('cart', 1, { next: { action: 'needs-you', why: 'again', state: 'needs_you' } })])
+    await w.pass()
+    expect(w.shown).toHaveLength(1)
+    w.asksFor('cart', '2 findings need your decision.', ['finding:BUG-2@bb', 'The total of the cart is wrong when the coupon is empty'], ['finding:BUG-3@cc', 'Orders export without a header row'])
+    w.notices.listed([waits('cart', 2)])
+    await w.pass()
+    expect(w.shown.map((s) => s.body)).toEqual(['1 finding needs your decision.', '2 findings need your decision.'])
+  })
+
+  it('answered one by one, what is left is not told again', async () => {
+    const w = await going(['cart'])
+    w.asksFor('cart', '2 findings need your decision.', 'finding:F1', 'finding:F2')
+    w.notices.listed([waits('cart', 2)])
+    await w.pass()
+    w.asksFor('cart', '1 finding needs your decision.', 'finding:F2')
+    w.notices.listed([waits('cart', 1)])
+    await w.pass()
+    expect(w.shown).toHaveLength(1)
+  })
+
+  it('settled and asked again later is a new need', async () => {
+    const w = await going(['cart'])
+    w.asksFor('cart', "The app didn't start for the tests.", 'stop:app')
+    w.notices.listed([waits('cart')])
+    await w.pass()
+    w.notices.listed([card('cart', { phase: 'finished', next: { action: 'done', why: '', state: 'ready' } })])
+    await w.pass()
+    w.notices.listed([waits('cart')])
+    await w.pass()
+    expect(w.shown).toHaveLength(2)
+  })
+
+  it('work the person started here is told when it ends, whatever waited before', async () => {
+    const w = await going(['cart'])
+    w.asksFor('cart', '1 finding needs your decision.', 'finding:F1')
+    w.notices.listed([waits('cart')])
+    await w.pass()
+    w.notices.clicked('cart', 'starts')
+    w.notices.listed([working('cart')])
+    await w.pass(60_000)
+    w.notices.listed([waits('cart')])
+    await w.pass()
+    expect(w.shown).toHaveLength(2)
+  })
+
+  it('a restart tells nothing of what was told, or of what came while the app was closed', async () => {
+    const w = await going(['cart', 'export'])
+    w.asksFor('cart', '1 finding needs your decision.', 'finding:F1')
+    w.asksFor('export', 'The plan is ready.', 'turn:planning')
+    w.notices.listed([waits('cart'), working('export')])
+    await w.pass()
+    w.restart()
+    w.notices.listed([waits('cart'), waits('export')])
+    await w.pass(60_000)
+    expect(w.shown).toHaveLength(1)
+    expect(w.badge).toBe(2)
+    // What comes after the restart is told, on the same card too.
+    w.asksFor('cart', '2 findings need your decision.', 'finding:F1', 'finding:F2')
+    w.notices.listed([waits('cart', 2), waits('export')])
+    await w.pass()
+    expect(w.shown.at(-1)?.body).toBe('2 findings need your decision.')
+  })
+})
+
+describe('what the person is looking at', () => {
+  it('nothing for the card in front of them; another card is told', async () => {
+    const w = await going(['cart', 'export'])
+    w.front = { at: 'card', name: 'cart' }
+    w.asksFor('cart', 'A.', 'finding:F1')
+    w.asksFor('export', 'B.', 'finding:F1')
+    w.notices.listed([waits('cart'), waits('export')])
+    await w.pass()
+    expect(w.shown.map((s) => s.id)).toEqual(['card:export'])
+    // Seen there, so not told once they leave.
+    w.front = null
+    w.notices.listed([waits('cart'), waits('export')])
+    await w.pass()
+    expect(w.shown).toHaveLength(1)
+  })
+
+  it('nothing for what their own click just did, though they went to the board since', async () => {
+    const w = await going(['cart'])
+    w.asksFor('cart', '1 finding needs your decision.', 'finding:F1')
+    w.notices.listed([waits('cart')])
+    await w.pass()
+    w.front = { at: 'card', name: 'cart' }
+    w.notices.clicked('cart', 'other')
+    w.front = { at: 'board', kind: 'build' }
+    w.asksFor('cart', 'Built and tested.', 'ready')
+    await w.pass(1000)
+    w.notices.listed([ready('cart')])
+    await w.pass(CLICK_MS + SETTLE_MS)
+    expect(w.shown).toHaveLength(1)
+  })
+
+  it('nothing for a run they stopped themselves', async () => {
+    const w = await going(['cart'])
+    w.asksFor('cart', "Flow's review isn't finished yet.", 'turn:reviewing')
+    w.notices.clicked('cart', 'stops')
+    w.notices.listed([working('cart')])
+    w.notices.listed([waits('cart')])
+    await w.pass()
+    expect(w.shown).toEqual([])
+  })
+
+  it('opening a card takes its notification away', async () => {
+    const w = await going(['cart'])
+    w.asksFor('cart', 'A.', 'finding:F1')
+    w.notices.listed([waits('cart')])
+    await w.pass()
+    expect(w.there.size).toBe(1)
+    w.front = { at: 'card', name: 'cart' }
+    w.notices.fronted()
+    expect(w.there.size).toBe(0)
+  })
+})
+
+describe('never a storm', () => {
+  it('what already waited when Flow opens is not told, and the icon says how many', async () => {
+    const w = world()
+    for (const n of ['a', 'b', 'c']) w.asksFor(n, 'A.', 'finding:F1')
+    w.notices.listed([waits('a'), waits('b'), waits('c')])
+    w.notices.inboxRead(inbox({ prs: [pr(1), pr(2)] }))
+    await w.pass(60_000)
+    expect(w.shown).toEqual([])
+    expect(w.badge).toBe(5)
+  })
+
+  it('a card at work when Flow opens is told when it comes to need them', async () => {
+    const w = world()
+    w.asksFor('a', 'A.', 'finding:F1')
+    w.notices.listed([working('a')])
+    w.notices.listed([waits('a')])
+    await w.pass()
+    expect(w.shown).toHaveLength(1)
+  })
+
+  it('several at nearly the same time are one, which opens the board', async () => {
+    const w = await going(['cart', 'export', 'login', 'search'])
+    for (const n of ['cart', 'export', 'login', 'search']) w.asksFor(n, `Of ${n}.`, 'finding:F1')
+    w.notices.listed([waits('cart'), working('export'), working('login'), working('search')])
+    await w.pass(1000)
+    w.notices.listed([waits('cart'), waits('export'), waits('login'), waits('search')])
+    await w.pass()
+    expect(w.shown).toHaveLength(1)
+    expect(w.shown[0]).toMatchObject({ title: '4 cards need you', body: 'About cart, About export, About login and 1 more' })
+    w.click()
+    expect(w.opened).toEqual([{ at: 'board', kind: 'build' }])
+  })
+
+  it('after a sleep, what arrived meanwhile is one, as the machines answer one by one', async () => {
+    const w = await going(['cart'])
+    w.notices.listed([working('cart'), working('inference-2:export', { machine: 'inference-2' })])
+    await w.pass()
+    w.asksFor('cart', 'A.', 'finding:F1')
+    w.asksFor('inference-2:export', 'B.', 'finding:F1')
+    w.notices.woke()
+    w.notices.listed([waits('cart'), working('inference-2:export', { machine: 'inference-2', offline: true, running: false })])
+    await w.pass(SETTLE_MS + BURST_MS + 1000)
+    expect(w.shown).toEqual([])
+    w.notices.listed([waits('cart'), waits('inference-2:export', 1, { machine: 'inference-2' })])
+    await w.pass(WAKE_MS)
+    expect(w.shown.map((s) => s.title)).toEqual(['2 cards need you'])
+  })
+})
+
+describe('two machines', () => {
+  const there = (over: Partial<TaskSummary> = {}) => ({ ...waits('inference-2:export', 1, { machine: 'inference-2' }), ...over })
+
+  it('a machine that answers for the first time brings nothing to tell; what comes after is told', async () => {
+    const w = await going(['cart'])
+    w.asksFor('inference-2:export', 'The plan is ready.', 'turn:planning')
+    w.notices.listed([working('cart'), there()])
+    await w.pass()
+    expect(w.shown).toEqual([])
+    w.asksFor('inference-2:export', '1 finding needs your decision.', 'finding:F1')
+    w.notices.listed([working('cart'), there({ needsYou: 2 })])
+    await w.pass()
+    expect(w.shown.map((s) => s.id)).toEqual(['card:inference-2:export'])
+  })
+
+  it('one that went away says nothing new by going, and what came meanwhile is told once it is back', async () => {
+    const w = await going(['cart'])
+    w.asksFor('inference-2:export', 'A.', 'finding:F1')
+    w.notices.listed([working('cart'), working('inference-2:export', { machine: 'inference-2' })])
+    await w.pass()
+    w.notices.listed([working('cart'), working('inference-2:export', { machine: 'inference-2', running: false, offline: true })])
+    await w.pass(60_000)
+    expect(w.shown).toEqual([])
+    w.notices.listed([working('cart'), there()])
+    await w.pass()
+    expect(w.shown).toHaveLength(1)
+    // Away and back as it was: not again.
+    w.notices.listed([working('cart'), there({ offline: true })])
+    await w.pass(60_000)
+    w.notices.listed([working('cart'), there()])
+    await w.pass()
+    expect(w.shown).toHaveLength(1)
+  })
+})
+
+describe('pull requests', () => {
+  it('a new one waiting for their review is told once, opens its preview, and goes when it no longer waits', async () => {
+    const w = await going([])
+    w.notices.inboxRead(inbox({ prs: [pr(1)] }))
+    await w.pass()
+    w.notices.inboxRead(inbox({ prs: [pr(1), pr(2)], seq: 2 }))
+    await w.pass()
+    w.notices.inboxRead(inbox({ prs: [pr(1), pr(2)], seq: 2 }))
+    await w.pass()
+    expect(w.shown).toEqual([{ id: 'pr:acme/shop#2', title: 'Change 2', body: "robin's pull request waits for your review.", sound: true }])
+    // GitHub not answering says nothing of what is there.
+    w.notices.inboxRead(inbox({ prs: [], stale: true, error: 'offline' }))
+    expect(w.there.size).toBe(1)
+    w.notices.inboxRead(inbox({ prs: [pr(1), pr(2, { turn: 'author' })] }))
+    expect(w.there.size).toBe(0)
+    // Pushed to since the review: asked again.
+    w.notices.inboxRead(inbox({ prs: [pr(1), pr(2, { newCommits: 2 })] }))
+    await w.pass()
+    expect(w.shown.at(-1)?.body).toBe('2 new commits since your review.')
+    w.click()
+    expect(w.opened).toEqual([{ at: 'pr', key: 'acme/shop#2' }])
+  })
+
+  it("reviewers' comments on their own pull request are the card's need, and those there first are not told", async () => {
+    const mine = (waiting: number) => inbox({ mine: [{ url: 'https://github.com/acme/shop/pull/7', waiting, changesRequested: false }] })
+    const own = card('cart', { phase: 'finished', next: { action: 'done', why: '', state: 'ready' }, pr: { url: 'https://github.com/acme/shop/pull/7' } as TaskSummary['pr'] })
+    const w = world()
+    w.asksFor('cart', '1 review comment waits on you.', 'comment:#1')
+    w.notices.listed([own])
+    await w.pass()
+    w.notices.inboxRead(mine(1))
+    await w.pass()
+    expect(w.shown).toEqual([])
+    w.asksFor('cart', '3 review comments wait on you.', 'comment:#1', 'comment:#2', 'comment:#3')
+    w.notices.inboxRead(mine(3))
+    await w.pass()
+    expect(w.shown.map((s) => s.body)).toEqual(['3 review comments wait on you.'])
+  })
+})
+
+describe('chat replies', () => {
+  it('a reply is told when Flow is not in front, and opens its chat', async () => {
+    const w = await going(['cart'])
+    w.notices.replied({ card: 'cart' }, true)
+    await w.pass()
+    w.notices.replied({ chat: 'c1', title: 'Faster search' }, true)
+    await w.pass()
+    expect(w.shown.map((s) => [s.title, s.body])).toEqual([['About cart', 'Flow replied in the chat.'], ['Faster search', 'Flow replied in the chat.']])
+    w.click()
+    w.click('reply:cart')
+    expect(w.opened).toEqual([{ at: 'chat', id: 'c1' }, { at: 'reply', name: 'cart', kind: 'build' }])
+  })
+
+  it('opening the card takes its reply away', async () => {
+    const w = await going(['cart'])
+    w.notices.replied({ card: 'cart' }, true)
+    await w.pass()
+    expect([...w.there.keys()]).toEqual(['reply:cart'])
+    w.front = { at: 'card', name: 'cart' }
+    w.notices.fronted()
+    expect(w.there.size).toBe(0)
+  })
+
+  it('not with Flow in front, nor once they are back in it before it is told', async () => {
+    const w = await going(['cart'])
+    w.front = { at: 'board', kind: 'build' }
+    w.notices.replied({ card: 'cart' }, true)
+    await w.pass()
+    w.front = null
+    w.notices.replied({ card: 'cart' }, true)
+    await w.pass(1000)
+    w.front = { at: 'board', kind: 'build' }
+    await w.pass()
+    expect(w.shown).toEqual([])
+  })
+
+  it('a reply that leaves the card needing them is one notification, the card’s', async () => {
+    const w = await going(['cart'])
+    w.asksFor('cart', 'Flow needs your answer to 2 questions before the plan can go on.', 'question:Q1', 'question:Q2')
+    w.notices.replied({ card: 'cart' }, true)
+    await w.pass(800)
+    w.notices.listed([waits('cart', 2)])
+    await w.pass()
+    expect(w.shown.map((s) => s.body)).toEqual(['Flow needs your answer to 2 questions before the plan can go on.'])
+  })
+})
+
+describe('settled, switched off, and the icon', () => {
+  it('a notification goes once its need is gone, and one for several with the last of them', async () => {
+    const w = await going(['cart', 'export'])
+    w.asksFor('cart', 'A.', 'finding:F1')
+    w.asksFor('export', 'B.', 'finding:F1')
+    w.notices.listed([waits('cart'), waits('export')])
+    await w.pass()
+    const settled = (n: string) => card(n, { phase: 'finished', next: { action: 'done', why: '', state: 'ready' } })
+    w.notices.listed([settled('cart'), waits('export')])
+    await w.pass()
+    expect(w.there.size).toBe(1)
+    w.notices.listed([settled('cart'), settled('export')])
+    await w.pass()
+    expect(w.there.size).toBe(0)
+  })
+
+  it('a click goes on to the thing while it still waits, else just to the card', async () => {
+    const w = await going(['cart'])
+    w.asksFor('cart', 'A.', 'finding:F1')
+    w.notices.listed([waits('cart')])
+    await w.pass()
+    const click = w.there.get('card:cart')!
+    click()
+    expect(w.opened).toEqual([{ at: 'card', name: 'cart', kind: 'build', go: true }])
+    w.asksFor('cart', 'B.', 'finding:F2')
+    w.notices.listed([waits('cart', 2)])
+    await w.pass()
+    w.notices.listed([working('cart')])
+    w.click()
+    expect(w.opened.at(-1)).toMatchObject({ name: 'cart', go: false })
+  })
+
+  it('off is off at once: what is there goes, nothing comes, the icon is clear; back on, only what is new is told', async () => {
+    const w = await going(['cart', 'export'])
+    w.asksFor('cart', 'A.', 'finding:F1')
+    w.asksFor('export', 'B.', 'finding:F1')
+    w.notices.listed([waits('cart'), working('export')])
+    await w.pass()
+    w.notices.listed([waits('cart'), waits('export')])
+    w.settings.on = false
+    w.notices.settingsChanged()
+    expect([w.there.size, w.badge]).toEqual([0, 0])
+    w.notices.listed([waits('cart'), waits('export')])
+    await w.pass(60_000)
+    expect(w.shown).toHaveLength(1)
+    w.settings.on = true
+    w.notices.settingsChanged()
+    w.notices.listed([waits('cart'), waits('export')])
+    await w.pass(60_000)
+    expect(w.shown).toHaveLength(1)
+    expect(w.badge).toBe(2)
+  })
+
+  it('a kind switched off is not told, and the sound follows its switch', async () => {
+    const w = await going(['cart'], { cards: false, sound: false })
+    w.asksFor('cart', 'A.', 'finding:F1')
+    w.notices.inboxRead(inbox())
+    w.notices.listed([waits('cart')])
+    w.notices.inboxRead(inbox({ prs: [pr(4)] }))
+    await w.pass()
+    expect(w.shown.map((s) => [s.id, s.sound])).toEqual([['pr:acme/shop#4', false]])
+    expect(w.badge).toBe(2)
+  })
+
+  it('the icon says the sidebar’s number on the same data, whatever the cards are', () => {
+    const mine = [{ url: 'https://github.com/acme/shop/pull/7', waiting: 2, changesRequested: false }]
+    const some = [waits('a'), working('b'), ready('c'), card('d', { kind: 'review', phase: 'triage' as TaskSummary['phase'] }),
+      card('e', { next: { action: 'run', why: '', state: 'stopped' } }), waits('f', 1, { done: { finished: '2026-12-01' } as TaskSummary['done'] }),
+      card('g', { phase: 'finished', pr: { url: 'https://github.com/acme/shop/pull/7' } as TaskSummary['pr'] })]
+    for (let bits = 0; bits < 1 << some.length; bits++) {
+      const tasks = some.filter((_, i) => bits & (1 << i))
+      const w = world()
+      const i = inbox({ prs: [pr(1), pr(2, { turn: 'author' })], mine })
+      w.notices.listed(tasks)
+      w.notices.inboxRead(i)
+      const side = whatNeedsYou(tasks, i)
+      expect(w.badge).toBe(side.build + side.review)
+      w.notices.dispose()
+    }
+  })
+
+  it('macOS is asked about notifications once there is something to tell of, never before', async () => {
+    const w = world()
+    w.notices.listed([])
+    expect(w.prepared).toBe(0)
+    w.notices.listed([working('cart')])
+    expect(w.prepared).toBeGreaterThan(0)
+  })
+})
