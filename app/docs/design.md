@@ -7030,10 +7030,12 @@ reply in a conversation (a chat, the plan's, a thread's) is never a row there, w
 (shared/running.ts `isReply`, applied in shared/intent.ts `runningEntries`, the one place that decides the list): the
 conversation shows its own reply and stops it (Stop in its box, or Esc), and a chat Flow is answering in while another
 is open has a dot on its name in the chat list, the plan's chat and a review's own chat included (`replying`).
-"Nothing needed from you" is said only when nothing is. Your step lists the tests the same list names, so the
-panel and Your step never disagree. The comments on the person's PR read "4 new review comments on your pull
-request", and the open decisions say what they are ("2 plan questions and 1 walkthrough choice to answer"), so the
-two counts never read as one. `app/tests/unit/needs.test.ts` checks every mix of open items on every demo card.
+"Nothing needed from you" is said only when nothing is. An engine without that list (an older Flow, the demo) has its
+stops hold nothing while its command runs, but work only asked for (a click, or a request saved behind work that
+holds no lock) holds nothing yet, so its stops still lead the panel (shared/stages.ts `needsWhileUnderWay`). Your
+step lists the tests the same list names, so the panel and Your step never disagree. The comments on the person's PR
+read "4 new review comments on your pull request", and the open decisions say what they are ("2 plan questions and 1
+walkthrough choice to answer"), so the two counts never read as one. `app/tests/unit/needs.test.ts` checks every mix of open items on every demo card.
 
 ### Words are the app's
 

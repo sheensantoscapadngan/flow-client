@@ -328,6 +328,15 @@ export function nextState(s: TaskStatus): NextState {
  * engine without the list said it whenever its command ran. */
 const quietTail = (s: TaskStatus): string => (openOf(s) ? nothingNeeded(cardNeeds(s)) : ' Nothing needed from you.')
 
+/** Whether something needs the person while work is under way, so the Next panel's sentence says it, with what runs
+ * under it (design.md section 43, #84): the engine's one list says; an older engine's stops hold nothing while its
+ * command runs, and still hold while work is only asked for, with nothing holding the card yet (as nextState reads
+ * them). */
+function needsWhileUnderWay(s: TaskStatus): boolean {
+  if (openOf(s)) return !cardNeeds(s).nothingNeeded
+  return !runs(s).length && (s.needs_you ?? []).some((x) => x.blocks !== false)
+}
+
 /** The card as it is apart from what runs on it: what the Next panel would say once that ends, for what needs the
  * person meanwhile. */
 function besideRuns(s: TaskStatus): TaskStatus {
@@ -664,10 +673,8 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
     const step = going || !lead ? null : stepNow(s)
     const stop: NextAct | null = ctx.canStop ? { kind: 'stop', label: 'Stop' } : null
     // What needs the person is the sentence whatever runs (design.md section 43, #84): the panel says it, with what
-    // runs on the line under it. Said only from the engine's one list (an older engine's stops hold nothing while
-    // its command runs).
-    const needs = cardNeeds(s)
-    if (openOf(s) && !needs.nothingNeeded) {
+    // runs on the line under it.
+    if (needsWhileUnderWay(s)) {
       const beside = changeNextView(besideRuns(s), ctx, ended)
       if (beside.state === 'needs_you') return { ...beside, working: going, secondary: beside.secondary ?? stop }
       return { ...base, state, working: going, says: `${doing}${step ? `: ${step}` : ''}.`, notes: beside.notes.filter((n) => n.needs), secondary: stop }
@@ -913,8 +920,7 @@ function reviewStepView(s: TaskStatus, v: ReviewView, ctx: {
       return { ...base, state, working: shown, says: `${doing}. ${then}`, primary, secondary: stop }
     }
     // What needs the person is the sentence whatever runs (as on a change's panel).
-    const needs = cardNeeds(s)
-    if (openOf(s) && !needs.nothingNeeded) {
+    if (needsWhileUnderWay(s)) {
       const beside = reviewStepView(besideRuns(s), v, ctx, ended)
       if (beside.state === 'needs_you') return { ...beside, working: shown, secondary: beside.secondary ?? stop }
       return { ...base, state, working: shown, says: `${doing}.`, notes: beside.notes.filter((n) => n.needs), secondary: stop }

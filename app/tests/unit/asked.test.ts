@@ -46,6 +46,22 @@ describe('a request on its way', () => {
     expect(nextView(s)).toMatchObject({ state: 'needs_you', primary: { action: 'approve' } })
   })
 
+  it('leaves a stop that holds the card as the sentence while work is only asked for, on an engine without the one list', () => {
+    // An older engine's stops hold nothing while its command runs. Work only asked for holds nothing yet, so the
+    // findings to decide still lead the panel, with what runs and what waits listed under it.
+    const busy = { ...fixture('5-needs-you'), entries: [{ id: 'w-1', what: { code: 'running.review.writeup' } }, { id: 'w-2', what: { code: 'running.test' } }] } as TaskStatus
+    const before = nextView(busy)
+    expect(before).toMatchObject({ state: 'needs_you', says: 'A serious finding needs your decision.' })
+    const saved = withSaved(busy, 'test.again', 'c-5', { res: 'app', what: { code: 'running.test' } }, { scenarios: ['T1'] })
+    const clicked = withPending(busy, 'test.again', 'c-6')
+    for (const s of [saved, clicked]) {
+      expect(asked(s)).toHaveLength(1)
+      expect(nextView(s)).toMatchObject({ state: 'needs_you', says: before.says, primary: before.primary })
+    }
+    // Once a command holds the card, an older engine's stops wait for it to end.
+    expect(nextView({ ...saved, running: [{ command: 'test', pid: 1, started: '2026-12-18T10:00:00' }] } as TaskStatus).state).toBe('running')
+  })
+
   it('moves a review’s round to Reviewing from the moment the work is asked for', () => {
     const round = { kind: 'review', phase: 'round', running: false } as Pick<TaskSummary, 'kind' | 'phase' | 'running' | 'next'> as TaskSummary
     expect(columnOf(round)).toBe('your_turn')
