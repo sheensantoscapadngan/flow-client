@@ -268,7 +268,7 @@ export function useUpdate(task: string, s: TaskStatus) {
   return { writing: runs || phase === 'starting', run, error }
 }
 
-/** A part Codex did not check while others were checked. */
+/** A part the check (on Code review's tool) did not go over while others were checked. */
 export function unchecked(m: BehaviourModel, id: string): boolean {
   const sec = m.w.sections.find((x) => x.id === id)
   return Boolean(sec?.md && !sec.check && checkRows(m.w).some((r) => r.check))

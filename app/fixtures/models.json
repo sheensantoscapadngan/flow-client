@@ -5,7 +5,6 @@
       "label": "Default",
       "hint": "Chat and anything not listed below.",
       "tip": "Your everyday model.",
-      "mix": false,
       "set": null,
       "effective": {
         "runner": "claude",
@@ -13,7 +12,6 @@
         "effort": null,
         "source": "flow"
       },
-      "mixed": null,
       "recommended": {
         "runner": "claude",
         "model": null,
@@ -36,7 +34,6 @@
       "label": "Building",
       "hint": "Planning with you, building, review fixes, the final check.",
       "tip": "The strongest model you have: it writes the code.",
-      "mix": false,
       "set": null,
       "effective": {
         "runner": "claude",
@@ -44,7 +41,6 @@
         "effort": null,
         "source": "flow"
       },
-      "mixed": null,
       "recommended": {
         "runner": "claude",
         "model": "opus",
@@ -69,7 +65,6 @@
       "label": "Testing",
       "hint": "The test pass, the Before pass on the old app, and setting up replays.",
       "tip": "It mostly drives the browser and records what it sees, so medium effort is enough and costs less; put it back to high if its verdicts look wrong.",
-      "mix": false,
       "set": null,
       "effective": {
         "runner": "claude",
@@ -77,7 +72,6 @@
         "effort": null,
         "source": "flow"
       },
-      "mixed": null,
       "recommended": {
         "runner": "claude",
         "model": "opus",
@@ -102,7 +96,6 @@
       "label": "Plan review",
       "hint": "Checks each plan before anything is built.",
       "tip": "The strongest model you have: plan review catches design mistakes before anything is built.",
-      "mix": false,
       "set": null,
       "effective": {
         "runner": "claude",
@@ -110,7 +103,6 @@
         "effort": null,
         "source": "flow"
       },
-      "mixed": null,
       "recommended": {
         "runner": "claude",
         "model": "fable",
@@ -131,9 +123,33 @@
     {
       "id": "code_review",
       "label": "Code review",
-      "hint": "Every review of a change, and the check of what they find.",
+      "hint": "The main reviewer: every review lane of a change, and the check of what they find.",
       "tip": "A second tool catches different mistakes than the one that built it.",
-      "mix": true,
+      "set": null,
+      "effective": {
+        "runner": "codex",
+        "model": null,
+        "effort": null,
+        "source": "flow"
+      },
+      "recommended": {
+        "runner": "codex",
+        "model": null,
+        "effort": null
+      },
+      "warnings": {
+        "claude": [],
+        "codex": [],
+        "gemini": []
+      },
+      "ran": null,
+      "newer": null
+    },
+    {
+      "id": "second_look",
+      "label": "Second look",
+      "hint": "Bugs, second look, and lanes of your own set to run here: another model than Code review's.",
+      "tip": "Another tool's model catches what the main reviewer misses.",
       "set": null,
       "effective": {
         "runner": "claude",
@@ -141,13 +157,10 @@
         "effort": null,
         "source": "flow"
       },
-      "mixed": [
-        "claude",
-        "codex"
-      ],
+      "second": true,
       "recommended": {
-        "runner": "codex",
-        "model": null,
+        "runner": "claude",
+        "model": "opus",
         "effort": null
       },
       "warnings": {
@@ -163,7 +176,6 @@
       "label": "Write-ups",
       "hint": "The walkthrough, drafted comments and records, wording passes.",
       "tip": "A lighter model is fine here: write-ups run often.",
-      "mix": false,
       "set": null,
       "effective": {
         "runner": "claude",
@@ -171,7 +183,6 @@
         "effort": "xhigh",
         "source": "flow"
       },
-      "mixed": null,
       "recommended": {
         "runner": "claude",
         "model": "sonnet",

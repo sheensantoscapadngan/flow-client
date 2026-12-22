@@ -46,7 +46,7 @@ async function shot(app: ElectronApplication, page: Page, name: string, testid =
   await page.emulateMedia({ colorScheme: 'light' })
 }
 
-test("Settings' Models: six roles as Flow runs them today, a tool per role, Use recommended; every machine gets them, and a machine's page says what isn't set up there", async () => {
+test("Settings' Models: seven roles as Flow runs them today, a tool per role, Use recommended; every machine gets them, and a machine's page says what isn't set up there", async () => {
   const { app, page, userData } = await launch()
   try {
     // ⌘, opens Settings, as in any Mac app; it says the setup is every machine's.
@@ -60,17 +60,19 @@ test("Settings' Models: six roles as Flow runs them today, a tool per role, Use 
     // The tools here, then the engine's roles in its order, each row's fields showing what runs, chosen or not.
     await expect(models.getByTestId('models-tool')).toHaveText(['Claude Code', 'Codex'])
     const role = (id: string) => models.locator(`[data-testid=models-role][data-role=${id}]`)
-    await expect(models.getByTestId('models-role').locator('span.font-medium')).toHaveText(['Default', 'Building', 'Testing', 'Plan review', 'Code review', 'Write-ups'])
+    await expect(models.getByTestId('models-role').locator('span.font-medium')).toHaveText(['Default', 'Building', 'Testing', 'Plan review', 'Code review', 'Second look', 'Write-ups'])
     await expect(models.getByTestId('models-today')).toHaveCount(0)
     await expect(role('plan_review').getByTestId('models-tool-select')).toHaveValue('claude')
     await expect(role('plan_review').getByTestId('models-model')).toHaveValue('fable')
     await expect(role('writeups').getByTestId('models-model')).toHaveValue('sonnet')
     await expect(role('writeups').getByTestId('models-effort')).toHaveValue('xhigh')
     await expect(role('build').getByTestId('models-model')).toHaveAttribute('placeholder', 'Claude Code decides')
-    // Code review's mix is a choice in the tool field: no model or effort, a line saying what it does.
-    await expect(role('code_review').getByTestId('models-tool-select')).toHaveValue('mix')
-    await expect(role('code_review').getByTestId('models-mix')).toHaveText('Each review runs on the tool it was made for.')
-    await expect(role('code_review').getByTestId('models-model')).toHaveCount(0)
+    // Code review is one tool, the main reviewer: unset, the one that didn't build (Codex). The Second look, the other.
+    await expect(role('code_review').getByTestId('models-tool-select')).toHaveValue('codex')
+    await expect(role('code_review').getByTestId('models-model')).toHaveAttribute('placeholder', 'Codex decides')
+    await expect(role('second_look').getByTestId('models-tool-select')).toHaveValue('claude')
+    await expect(role('second_look').getByTestId('models-use-recommended')).toHaveAttribute('title', /^Sets Claude Code · opus\. /)
+    await expect(models.getByTestId('models-mix')).toHaveCount(0)
     // Nobody chose these: nothing to reset.
     await expect(models.getByTestId('models-reset')).toHaveCount(0)
     // Use recommended is a quiet link by the title, saying what it sets and why only on hover; none where it already
@@ -83,7 +85,7 @@ test("Settings' Models: six roles as Flow runs them today, a tool per role, Use 
     const options = role('build').getByTestId('models-tool-select').locator('option')
     await expect(options).toHaveText(['Claude Code', 'Codex', 'Gemini CLI (not set up)'])
     await expect(options.nth(2)).toBeDisabled()
-    await expect(role('code_review').getByTestId('models-tool-select').locator('option')).toHaveText(['Claude Code and Codex', 'Claude Code', 'Codex', 'Gemini CLI (not set up)'])
+    await expect(role('code_review').getByTestId('models-tool-select').locator('option')).toHaveText(['Claude Code', 'Codex', 'Gemini CLI (not set up)'])
     await shot(app, page, 'this-mac')
 
     // Use recommended sets the role, at once: the tool, its model and effort show as chosen.
@@ -120,23 +122,30 @@ test("Settings' Models: six roles as Flow runs them today, a tool per role, Use 
     await page.keyboard.press('Tab')
     await role('build').getByTestId('models-use-recommended').click()
     await expect(role('build').getByTestId('models-model')).toHaveValue('opus')
-    // Another tool for Code review: Codex, its model typed freely and its own efforts.
-    await role('code_review').getByTestId('models-tool-select').selectOption('codex')
-    await expect(role('code_review')).toHaveAttribute('data-set', 'codex')
-    await expect(role('code_review').getByTestId('models-effort').locator('option')).toHaveText(['Codex decides', 'low', 'medium', 'high', 'xhigh'])
+    // Code review's model, typed freely, makes the row chosen as it runs: Codex, with its own efforts.
     await role('code_review').getByTestId('models-model').fill('gpt-5.5')
     await role('code_review').getByTestId('models-model').press('Enter')
+    await expect(role('code_review')).toHaveAttribute('data-set', 'codex')
+    await expect(role('code_review').getByTestId('models-effort').locator('option')).toHaveText(['Codex decides', 'low', 'medium', 'high', 'xhigh'])
     await expect(role('code_review').getByTestId('models-model')).toHaveValue('gpt-5.5')
     // A review only reads: nothing to warn about. Write-ups on Codex edit files, outside Flow's command checks.
     await expect(role('code_review').getByTestId('models-warning')).toHaveCount(0)
     await role('writeups').getByTestId('models-tool-select').selectOption('codex')
     await expect(role('writeups').getByTestId('models-warning')).toHaveText([/^Flow's command checks .* apply only to Claude Code; its sandbox keeps its edits inside the change's folders\.$/])
     await shot(app, page, 'this-mac-set')
-    // The mix puts Code review back to Flow's own choice.
-    await role('code_review').getByTestId('models-tool-select').selectOption('mix')
+    // The Second look set to Code review's own tool runs on the other one, and says why; Reset hands it back.
+    await role('second_look').getByTestId('models-tool-select').selectOption('codex')
+    await expect(role('second_look')).toHaveAttribute('data-set', 'codex')
+    await expect(role('second_look').getByTestId('models-tool-select')).toHaveValue('claude')
+    await expect(role('second_look').getByTestId('models-instead')).toHaveText('Set to Codex, which Code review runs on, so it runs on Claude Code.')
+    await role('second_look').getByTestId('models-reset').click()
+    await expect(role('second_look')).not.toHaveAttribute('data-set')
+    await expect(role('second_look').getByTestId('models-instead')).toHaveCount(0)
+    // Reset puts Code review back to Flow's own choice.
+    await role('code_review').getByTestId('models-reset').click()
     await expect(role('code_review')).not.toHaveAttribute('data-set')
-    await expect(role('code_review').getByTestId('models-mix')).toBeVisible()
-    await expect(role('code_review').getByTestId('models-reset')).toHaveCount(0)
+    await expect(role('code_review').getByTestId('models-tool-select')).toHaveValue('codex')
+    await expect(role('code_review').getByTestId('models-model')).toHaveValue('')
     // Reset hands a chosen row back to Flow: its fields show what Flow runs again, and Reset goes.
     await role('build').getByTestId('models-reset').click()
     await expect(role('build')).not.toHaveAttribute('data-set')
@@ -233,6 +242,9 @@ test('Settings\' Review lanes: a preset for every repository, one repository its
     await expect(lanes.locator('[data-testid=lanes-preset][aria-checked=true]')).toHaveText('Thorough')
     await expect(lanes.getByTestId('lane')).toHaveCount(12)
     await expect(lanes.locator('[data-testid=lane][data-on]')).toHaveCount(12)
+    // Bugs, second look runs on the Second look's tool, and says which; the other lanes on the main reviewer.
+    await expect(lane('review-bugs-codex').getByTestId('lane-runs-on')).toHaveText('Runs on the Second look: Claude Code')
+    await expect(lanes.getByTestId('lane-runs-on')).toHaveCount(1)
     await shot(app, page, 'thorough', 'lanes')
 
     // Quick for every repository: the bug review alone, and the last lane on can't be turned off.
@@ -260,6 +272,10 @@ test('Settings\' Review lanes: a preset for every repository, one repository its
     await lanes.getByTestId('lanes-add').click()
     await lanes.getByTestId('lane-name').fill('Rate limits')
     await lanes.getByTestId('lane-look-for').fill('Every new public endpoint has a rate limit, and a test that hits it.')
+    // It runs on the main reviewer unless set to the Second look.
+    const form = lanes.getByTestId('lane-form')
+    await expect(form.locator('[data-testid=lane-runs-on-pick][aria-checked=true]')).toHaveText('Main reviewer')
+    await expect(form.getByTestId('lane-runs-on')).toHaveText("On Codex, with Flow's own lanes")
     await lanes.getByTestId('lane-keep').click()
     await expect(lane('review-lane-rate-limits')).toHaveAttribute('data-on', 'true')
     await expect(lane('review-lane-rate-limits')).toContainText('Rate limitsYours')
@@ -277,14 +293,58 @@ test('Settings\' Review lanes: a preset for every repository, one repository its
     await lane('review-lane-rate-limits').hover()
     await lane('review-lane-rate-limits').getByTestId('lane-edit').click()
     await lanes.getByTestId('lane-look-for').fill('Public endpoints are rate limited.')
+    await lanes.locator('[data-testid=lane-runs-on-pick][data-runs-on=second]').click()
+    await expect(lanes.getByTestId('lane-form').getByTestId('lane-runs-on')).toHaveText("Another model than the main reviewer's: Claude Code")
     await lanes.getByTestId('lane-keep').click()
     await expect(lane('review-lane-rate-limits')).toContainText('Public endpoints are rate limited.')
+    await expect(lane('review-lane-rate-limits').getByTestId('lane-runs-on')).toHaveText('Runs on the Second look: Claude Code')
     await lane('review-lane-rate-limits').hover()
     await lane('review-lane-rate-limits').getByTestId('lane-remove').click()
     await lane('review-lane-rate-limits').getByTestId('lane-remove-yes').click()
     await expect(lane('review-lane-rate-limits')).toHaveCount(0)
     await lanes.getByTestId('lanes-inherit').click()
     await expect(lanes.getByTestId('lanes-choice')).toContainText("Follows every repository's: 2 of 12 lanes")
+  } finally {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+// With one AI tool there is no second look (design.md sections 33 and 34): the Models page has no row for it, and every
+// lane that runs on it says, in words, that it needs a second AI tool and that a review skips it until then.
+test('Settings with one AI tool: no Second look row, and the lanes that need one say so', async () => {
+  const { app, page, userData } = await launch()
+  try {
+    await expect(page.getByTestId('nav-build')).toBeVisible()
+    // This Mac with Claude Code alone, as the engine answers then: Code review on Claude Code, nothing for the Second look.
+    await app.evaluate(() => {
+      const g = globalThis as { __flowNet?: Record<string, unknown> }
+      g.__flowNet = { ...g.__flowNet, models: { change: (v: { used: string[]; tools: { id: string }[]; roles: { id: string }[] }) => ({ ...v, used: ['claude'],
+        tools: v.tools.map((t) => (t.id === 'codex' ? { ...t, installed: false, signed_in: false, used: false } : t)),
+        roles: v.roles.map((r) => (r.id === 'code_review' ? { ...r, effective: { runner: 'claude', model: null, effort: null, source: 'flow' } }
+          : r.id === 'second_look' ? { ...r, effective: null, recommended: null } : r)) }) } }
+    })
+    await page.getByTestId('nav-settings').click()
+    const models = page.getByTestId('models')
+    await expect(models.getByTestId('models-tool')).toHaveText(['Claude Code'])
+    await expect(models.getByTestId('models-role').locator('span.font-medium')).toHaveText(['Default', 'Building', 'Testing', 'Plan review', 'Code review', 'Write-ups'])
+    const lanes = page.getByTestId('lanes')
+    const second = lanes.locator('[data-testid=lane][data-lane=review-bugs-codex]')
+    await expect(second.getByTestId('lane-needs-second')).toHaveText('Needs a second AI tool: a review skips it until one is set up')
+    // It stays a choice: its checkbox is never disabled for it.
+    await expect(second.getByTestId('lane-toggle')).toBeEnabled()
+    await expect(lanes.getByTestId('lane-runs-on')).toHaveCount(0)
+    // A lane of one's own set to the Second look says the same, in the form and in the list.
+    await lanes.getByTestId('lanes-add').click()
+    await lanes.getByTestId('lane-name').fill('Feature flags')
+    await lanes.getByTestId('lane-look-for').fill('New behaviour sits behind a flag.')
+    await expect(lanes.getByTestId('lane-form').getByTestId('lane-runs-on')).toHaveText("On Claude Code, with Flow's own lanes")
+    await lanes.locator('[data-testid=lane-runs-on-pick][data-runs-on=second]').click()
+    await expect(lanes.getByTestId('lane-form').getByTestId('lane-needs-second')).toBeVisible()
+    await lanes.getByTestId('lane-keep').click()
+    const own = lanes.locator('[data-testid=lane][data-lane=review-lane-feature-flags]')
+    await expect(own.getByTestId('lane-needs-second')).toHaveText('Needs a second AI tool: a review skips it until one is set up')
+    await shot(app, page, 'one-tool', 'lanes')
   } finally {
     await closeApp(app)
     rmSync(userData, { recursive: true, force: true })
@@ -325,7 +385,7 @@ test('Settings shows Models and Review lanes at once while a slow read catches u
     const lanes = page.getByTestId('lanes')
     const security = lanes.locator('[data-testid=lane][data-lane=review-security]')
     await expect(models.getByTestId('models-tool')).toHaveText(['Claude Code', 'Codex'], AT_ONCE)
-    await expect(models.getByTestId('models-role')).toHaveCount(6, AT_ONCE)
+    await expect(models.getByTestId('models-role')).toHaveCount(7, AT_ONCE)
     await expect(lanes.getByTestId('lanes-scope')).toHaveValue('default', AT_ONCE)
     await expect(lanes.locator('[data-testid=lanes-preset][aria-checked=true]')).toHaveText('Thorough', AT_ONCE)
     await expect(lanes.getByTestId('lane')).toHaveCount(12, AT_ONCE)
@@ -346,7 +406,7 @@ test('Settings shows Models and Review lanes at once while a slow read catches u
     await page.getByTestId('nav-build').click()
     await expect(page.getByTestId('settings')).toHaveCount(0)
     await page.getByTestId('nav-settings').click()
-    await expect(models.getByTestId('models-role')).toHaveCount(6, AT_ONCE)
+    await expect(models.getByTestId('models-role')).toHaveCount(7, AT_ONCE)
     await expect(security).toContainText('Security and secrets', AT_ONCE)
   } finally {
     await closeApp(app)

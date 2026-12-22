@@ -18,14 +18,14 @@ export interface ModelsRole {
   label: string
   hint: string
   tip: string
-  /** Code review: unset, each review runs on the tool it was made for (Flow's mix). */
-  mix: boolean
   /** What this machine's settings say, or null for Flow's own choice. */
   set: ModelSpec | null
-  /** What Flow runs today: `source` stage | role | default | mix | flow. */
-  effective: ModelSpec & { source: string }
-  /** Flow's mix, unset: the tools its reviews run on. */
-  mixed: ToolId[] | null
+  /** What Flow runs today: `source` stage | role | follows | default | flow. Null only for the Second look where no
+   * tool other than Code review's is set up: its lane can't run there. */
+  effective: (ModelSpec & { source: string }) | null
+  /** The Second look: another tool than Code review's, for Bugs, second look and lanes of one's own set to run there.
+   * Absent from an older engine, which has no such role. */
+  second?: boolean
   /** What "Use recommended" sets, from the tools set up here; null when none is. */
   recommended: ModelSpec | null
   /** Per tool: what it can't do for this role's steps, in plain lines. */
@@ -87,13 +87,13 @@ export interface ModelsTool {
 export interface ModelsView {
   roles: ModelsRole[]
   tools: ModelsTool[]
-  /** The tools this person uses here ("agent_tools", else Flow's usual pair). */
+  /** The tools this person uses here ("agent_tools", else the ones installed here; none: Claude Code). */
   used: ToolId[]
   used_set?: boolean
 }
 
 /** The roles a Flow before this API level (lib/flowops.py API_LEVEL) doesn't have: it refuses a setting naming one. */
-export const ROLE_SINCE: Record<string, number> = { testing: 26 }
+export const ROLE_SINCE: Record<string, number> = { testing: 26, second_look: 28 }
 
 /** The whole setting as this view has it, for another machine to take as it is: every role (null where Flow
  * chooses) and, when chosen here, the tools used. `api`: that machine's level, when known; the roles it doesn't have
@@ -114,16 +114,25 @@ export interface ModelsPatch {
 
 export const ready = (t: ModelsTool | undefined) => Boolean(t?.installed && t?.signed_in)
 
-/** The tool picker's value for Code review's mix: each review on the tool it was made for. */
-export const MIX = 'mix'
+/** The tool picker's options: each tool, those not set up on the machine not choosable (said in the option). */
+export function toolOptions(view: ModelsView): { value: string; label: string; disabled: boolean }[] {
+  return view.tools.map((t) => ({ value: t.id, label: ready(t) ? t.title : `${t.title} (not set up)`, disabled: !ready(t) }))
+}
 
-/** The tool picker's options: Code review's mix first where the row has one, then each tool, those not set up on the
- * machine not choosable. */
-export function toolOptions(view: ModelsView, row?: Pick<RoleRow, 'mix'>): { value: string; label: string; disabled: boolean }[] {
-  return [
-    ...(row?.mix ? [{ value: MIX, label: row.mix, disabled: false }] : []),
-    ...view.tools.map((t) => ({ value: t.id, label: ready(t) ? t.title : `${t.title} (not set up)`, disabled: !ready(t) }))
-  ]
+const titleOf = (view: ModelsView, id: ToolId) => view.tools.find((t) => t.id === id)?.title ?? AI_TOOLS.find((t) => t.id === id)?.title ?? id
+
+/** Whether the Second look can run here (lib/flowrunners.py: a tool other than Code review's, installed and used),
+ * the tool it runs on (`on`) and the main reviewer's (`main`, Code review's), in words; and when it can't, the tool
+ * Set up offers: the first, in Flow's order, that isn't Code review's. Ready, with nothing to set up, where this Flow
+ * has no Second look at all (an older one). Bugs, second look and lanes of one's own set to run there say
+ * so in Settings' lane list. */
+export function secondLook(view: ModelsView | null | undefined): { ready: boolean; on: string | null; main: string | null; setUp: ToolId | null } {
+  const row = view?.roles.find((r) => r.id === 'second_look')
+  const reviewer = view?.roles.find((r) => r.id === 'code_review')?.effective?.runner
+  const main = view && reviewer ? titleOf(view, reviewer) : null
+  if (!view || !row) return { ready: true, on: null, main, setUp: null }
+  if (row.effective) return { ready: true, on: titleOf(view, row.effective.runner), main, setUp: null }
+  return { ready: false, on: null, main, setUp: AI_TOOLS.map((t) => t.id).find((t) => t !== reviewer) ?? null }
 }
 
 /** "Claude Code · claude-opus-5-5 · high"; a model left out is the tool's own. */
@@ -140,15 +149,18 @@ export interface RoleRow {
   id: string
   label: string
   hint: string
-  /** What runs, as the three fields show it: the tool (MIX for Code review's mix), its model and effort ('' where
-   * the tool's own default runs). Set or not, the fields always say what runs. */
-  tool: ToolId | typeof MIX
+  /** What runs, as the three fields show it: the tool, its model and effort ('' where the tool's own default runs).
+   * Set or not, the fields always say what runs. */
+  tool: ToolId
   model: string
   effort: string
   /** The tool chosen for this row, or null while Flow chooses (Reset puts it back). */
   chosen: ToolId | null
-  /** Code review's mix in words ("Claude Code and Codex"), when the row can take it; null otherwise. */
-  mix: string | null
+  /** The Second look with no other tool than Code review's set up: nothing runs, so the Models page leaves the row
+   * out (Settings' lane list says so, with Set up). A machine's page still lists it when set to a tool not set up. */
+  hidden: boolean
+  /** The Second look set to a tool it can't run on now, so it runs on another: why, in words. */
+  instead: string | null
   /** The efforts the chosen tool takes (none: no effort picker). */
   efforts: string[]
   /** The models the chosen tool offers, as ids. */
@@ -169,31 +181,35 @@ export interface RoleRow {
 
 /** One role's row: what it is set to, what runs today, the recommendation and what to warn about. */
 export function roleRow(r: ModelsRole, view: ModelsView): RoleRow {
-  const mixing = !r.set && Boolean(r.mixed && r.mixed.length > 1)
-  const runs = r.set?.runner ?? (mixing ? null : r.effective.runner)
+  const eff = r.effective
+  // The Second look runs elsewhere than set when its tool is Code review's or isn't installed here (the engine's
+  // rule): the fields say what runs, and a line says why.
+  const moved = Boolean(r.second && r.set && eff && eff.runner !== r.set.runner)
   // What runs: what is set, else what Flow runs today (from Default, or the settings Flow had before roles).
-  const shown = r.set ?? r.effective
-  const tool = view.tools.find((t) => t.id === shown.runner)
-  const pair = r.mixed && r.mixed.length > 1 ? r.mixed : view.used.length > 1 ? view.used : null
+  const shown: ModelSpec = (moved ? eff : r.set ?? eff) ?? { runner: view.used[0] ?? 'claude' }
+  const runs = shown.runner
+  const tool = view.tools.find((t) => t.id === runs)
+  const reviewer = view.roles.find((x) => x.id === 'code_review')?.effective?.runner
   return {
     id: r.id,
     label: r.label,
     hint: r.hint,
-    tool: mixing ? MIX : shown.runner,
-    model: mixing ? '' : shown.model ?? '',
-    effort: mixing ? '' : shown.effort ?? '',
+    tool: runs,
+    model: shown.model ?? '',
+    effort: shown.effort ?? '',
     chosen: r.set?.runner ?? null,
-    mix: r.mix && pair ? pair.map((id) => view.tools.find((t) => t.id === id)?.title ?? id).join(' and ') : null,
-    efforts: mixing ? [] : tool?.efforts ?? [],
-    suggestions: mixing ? [] : tool?.models ?? [],
-    notes: mixing ? {} : Object.fromEntries((tool?.offers ?? []).map((m) => [m.id, offerNote(m)]).filter(([, note]) => note)),
-    ran: !mixing && r.ran?.model && r.ran.model !== shown.model ? `Last ran on ${r.ran.model}` : null,
-    newer: r.set && r.newer ? { says: `${tool?.title ?? r.set.runner} now offers ${r.newer.name}.`, spec: { ...r.set, model: r.newer.model } } : null,
+    hidden: Boolean(r.second && !eff),
+    instead: moved ? `Set to ${titleOf(view, r.set!.runner)}, which ${r.set!.runner === reviewer ? 'Code review runs on' : 'isn\'t installed here'}, so it runs on ${titleOf(view, runs)}.` : null,
+    efforts: tool?.efforts ?? [],
+    suggestions: tool?.models ?? [],
+    notes: Object.fromEntries((tool?.offers ?? []).map((m) => [m.id, offerNote(m)]).filter(([, note]) => note)),
+    ran: r.ran?.model && r.ran.model !== shown.model ? `Last ran on ${r.ran.model}` : null,
+    newer: r.set && r.newer && !moved ? { says: `${tool?.title ?? r.set.runner} now offers ${r.newer.name}.`, spec: { ...r.set, model: r.newer.model } } : null,
     // Nothing to recommend when it is already that: set so, or unset and running so today.
-    recommend: r.recommended && !same(r.recommended, r.set ?? (r.mixed && r.mixed.length > 1 ? null : r.effective))
+    recommend: r.recommended && !same(r.recommended, r.set ?? eff)
       ? { words: specWords(r.recommended, view), tip: r.tip, spec: r.recommended } : null,
-    warnings: runs ? r.warnings[runs] ?? [] : [],
-    notSetUp: runs && !ready(view.tools.find((t) => t.id === runs)) ? runs : null
+    warnings: r.warnings[runs] ?? [],
+    notSetUp: (eff || r.set) && !ready(tool) ? runs : null
   }
 }
 
@@ -219,14 +235,9 @@ export function patchFor(view: ModelsView, role: string, spec: ModelSpec | null)
 }
 
 /** A row's new setting after one of its fields changed, from what its fields show: a row Flow chose becomes chosen
- * as it runs, with the one change. Another tool keeps no model or effort of the old one's; Code review's mix is Flow's
- * own choice (null). */
+ * as it runs, with the one change. Another tool keeps no model or effort of the old one's. */
 export function changed(row: RoleRow, field: 'tool' | 'model' | 'effort', value: string, view: ModelsView): ModelSpec | null {
-  if (field === 'tool') {
-    if (!value || value === MIX) return null
-    return { runner: value as ToolId, model: null, effort: null }
-  }
-  if (row.tool === MIX) return null
+  if (field === 'tool') return value ? { runner: value as ToolId, model: null, effort: null } : null
   const tool = view.tools.find((t) => t.id === row.tool)
   const effort = field === 'effort' ? value : row.effort
   return {

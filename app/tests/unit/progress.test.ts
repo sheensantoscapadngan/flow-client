@@ -177,6 +177,20 @@ describe('inside a step', () => {
     expect(insideWords(reviews([lane('Bugs', 'done'), lane('Security', 'waiting')]))).toBe('1 of 2 reviews done · 1 waiting to start')
     expect(insideWords(reviews([lane('Bugs', 'done'), lane('Security', 'failed')]))).toBe('All 2 reviews done')
   })
+  it('a lane that could not run here is said apart, with why; one on another tool than the rest says which', () => {
+    const why = 'it needs a second AI tool, and none is set up here'
+    const r = reviews([lane('Bugs', 'done', { took: 240, runner: 'codex' }), lane('Second look at bugs', 'skipped', { why }),
+      lane('Security', 'running', { started: ago(150) })])
+    expect(insideWords(r)).toBe('1 of 2 reviews done · security still running · second look at bugs not run')
+    const list = insideList(r, NOW)
+    expect(list[1]).toMatchObject({ name: 'Second look at bugs', state: 'skipped', words: 'not run', why })
+    expect(list[0]).toMatchObject({ words: 'done in 4 min', why: null })
+    expect(insideWords(reviews([lane('Bugs', 'done'), lane('Second look at bugs', 'skipped', { why })]))).toBe('All 1 review done · second look at bugs not run')
+    // Both tools ran: the Second look's lane says it ran on the other one.
+    const both = reviews([lane('Bugs', 'done', { took: 240, runner: 'codex' }), lane('Security', 'done', { took: 60, runner: 'codex' }),
+      lane('Second look at bugs', 'done', { took: 180, runner: 'claude' })])
+    expect(insideList(both, NOW).map((i) => i.words)).toEqual(['done in 4 min', 'done in 1 min', 'done in 3 min on Claude Code'])
+  })
 
   it('a test pass: setting up, then the scenario being tried by name (N of M) and how the others went', () => {
     const plan = (states: string[]) => states.map((s, i) => scenario(`T${i + 1}`, ['Export members as CSV', 'Export with no members', 'Large export for acme'][i], s))

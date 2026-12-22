@@ -1,13 +1,13 @@
 // Models (design.md section 33): which AI runs what. On Settings, the whole choice: the tools, then one row per role
 // from the engine's own table (shared/models.ts): its tool, model and effort, always what runs (Reset hands a chosen
-// row back to Flow), Use recommended (what it sets, and why, on hover), and what a tool can't do for those steps. Each change saves at once, on This
+// row back to Flow; the Second look shows only where a tool other than Code review's is set up), Use recommended (what it sets, and why, on hover), and what a tool can't do for those steps. Each change saves at once, on This
 // Mac, and Settings gives every other machine the same. The models to pick come from the tool itself (the engine asks
 // it); a typed one is checked with the tool first and saved only when it accepts it, a row says the exact model its
 // last run reported, and one set to an exact model says when the tool has another for that family, with Switch to it. On a machine's page, only what that machine has: its tools,
 // and a step set to one it doesn't have yet, with Set up.
 import { ChevronDown } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { changed, checkLine, MIX, patchFor, roleRow, toolLine, toolOptions, type ModelCheck, type ModelSpec, type ModelsPatch, type ModelsView, type RoleRow, type SwitchModelAct, type ToolId } from '../../../shared/models'
+import { changed, checkLine, patchFor, roleRow, toolLine, toolOptions, type ModelCheck, type ModelSpec, type ModelsPatch, type ModelsView, type RoleRow, type SwitchModelAct, type ToolId } from '../../../shared/models'
 import { flow } from '../api'
 import { useResource } from '../resource'
 import { models, settingKey } from '../settings-data'
@@ -109,7 +109,7 @@ export function ModelsSection({ machine, where, onSetUp, onSaved, toolsOnly, onS
       aside={<span className="min-w-0 truncate text-[12px] text-muted">Which AI runs each step</span>}>
       <ul className={PANEL}>
         <ToolsItem view={view} />
-        {rows.map((row) => (
+        {rows.filter((row) => !row.hidden).map((row) => (
           <RoleItem key={row.id} row={row} view={view} where={where} busy={saving !== null}
             saving={saving === row.id} error={rowError?.id === row.id ? rowError.text : null}
             onChange={(spec) => void save(row.id, patchFor(view, row.id, spec))} onCheck={check}
@@ -159,7 +159,7 @@ function RoleItem({ row, view, where, busy, saving, error, onChange, onCheck, on
     const spec = changed(row, 'model', v, view)
     const mine = ++asked.current
     // Nothing typed is the tool's own choice: nothing to check.
-    if (!typed || row.tool === MIX) return (setChecked(null), onChange(spec))
+    if (!typed) return (setChecked(null), onChange(spec))
     const tool = row.tool
     setChecked({ model: typed, result: null })
     void onCheck(tool, typed).then((result) => {
@@ -173,7 +173,7 @@ function RoleItem({ row, view, where, busy, saving, error, onChange, onCheck, on
   const list = `models-${row.id}`
   const title = (id: ToolId) => view.tools.find((t) => t.id === id)?.title ?? id
   // A model or effort left out is the tool's own: said as the tool deciding, never "default" (the Default row is another).
-  const decides = row.tool === MIX ? '' : `${title(row.tool)} decides`
+  const decides = `${title(row.tool)} decides`
   return (
     <li className="flex min-w-0 flex-col gap-1.5 px-4 py-3 text-[13px]" data-testid="models-role" data-role={row.id} data-set={row.chosen ?? undefined}>
       <div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2">
@@ -194,24 +194,20 @@ function RoleItem({ row, view, where, busy, saving, error, onChange, onCheck, on
         <div className="flex w-[33rem] max-w-full flex-none flex-wrap items-center gap-2">
           <select className={cn(FIELD, 'w-44')} value={row.tool} disabled={busy} aria-label={`${row.label}: tool`}
             onChange={(e) => onChange(changed(row, 'tool', e.target.value, view))} data-testid="models-tool-select">
-            {toolOptions(view, row).map((o) => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>)}
+            {toolOptions(view).map((o) => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>)}
           </select>
-          {row.tool !== MIX && (
-            <>
-              <ModelField id={list} label={`${row.label}: model`} value={model} placeholder={decides} suggestions={row.suggestions} notes={row.notes} disabled={busy}
-                onChange={(v) => (setModel(v), checked?.result && setChecked(null))} onCommit={commitModel} />
-              {row.efforts.length > 0 && (
-                <select className={cn(FIELD, 'w-40')} value={row.effort} disabled={busy} aria-label={`${row.label}: effort`}
-                  onChange={(e) => onChange(changed(row, 'effort', e.target.value, view))} data-testid="models-effort">
-                  <option value="">{decides}</option>
-                  {row.efforts.map((x) => <option key={x} value={x}>{x}</option>)}
-                </select>
-              )}
-            </>
+          <ModelField id={list} label={`${row.label}: model`} value={model} placeholder={decides} suggestions={row.suggestions} notes={row.notes} disabled={busy}
+            onChange={(v) => (setModel(v), checked?.result && setChecked(null))} onCommit={commitModel} />
+          {row.efforts.length > 0 && (
+            <select className={cn(FIELD, 'w-40')} value={row.effort} disabled={busy} aria-label={`${row.label}: effort`}
+              onChange={(e) => onChange(changed(row, 'effort', e.target.value, view))} data-testid="models-effort">
+              <option value="">{decides}</option>
+              {row.efforts.map((x) => <option key={x} value={x}>{x}</option>)}
+            </select>
           )}
         </div>
       </div>
-      {row.tool === MIX && <span className="text-[12px] text-muted" data-testid="models-mix">Each review runs on the tool it was made for.</span>}
+      {row.instead && <span className="text-[12px] text-muted" data-testid="models-instead">{row.instead}</span>}
       {row.notSetUp && (
         <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px] text-needs" data-testid="models-not-set-up">
           <span>{title(row.notSetUp)} · Not set up on {where}</span>
@@ -224,7 +220,7 @@ function RoleItem({ row, view, where, busy, saving, error, onChange, onCheck, on
         </span>
       )}
       {checked && !line && (
-        <span className="text-[12px] text-muted" data-testid="models-check" data-state="checking" data-code>Checking {checked.model} with {title(row.tool as ToolId)}…</span>
+        <span className="text-[12px] text-muted" data-testid="models-check" data-state="checking" data-code>Checking {checked.model} with {title(row.tool)}…</span>
       )}
       {line && (
         <span className={cn('flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px]', line.tone === 'needs' ? 'text-needs' : 'text-muted')}
