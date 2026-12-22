@@ -3,7 +3,7 @@
 // Waiting on author). Merging ends a change: it leaves the board, and a quiet "Done · N" in the header lists what is
 // finished, each opening its kept record (design.md section 23). One that needs you stays in its column, at the top,
 // with its badge. A tile is the title, where and when, and its status, ticket and PR as quiet chips; it opens the page.
-import { BUILD_STAGES, columnOf, REVIEW_STAGES } from '../../../shared/stages'
+import { BUILD_STAGES, columnOf, REVIEW_STAGES, underWay } from '../../../shared/stages'
 import { endWords, isDone } from '../../../shared/done'
 import { useClearDoneProfiles } from '../components/Done'
 import type { TaskSummary, WaitingPr } from '../../../shared/types'
@@ -170,7 +170,9 @@ function Tile({ t, needs, showRepo, machine, reviewers, onOpen }: {
   reviewers: string | null; onOpen: () => void
 }) {
   const meta = [showRepo ? t.repo : null, t.created ? timeAgo(t.created) : null].filter(Boolean).join(' · ')
-  const running = runsNow(t)
+  // Work under way from the moment it is asked for: a run holding the card or Flow setting a blocked test up by itself
+  // (shared/running.ts runsNow), or a request starting (yours at the click).
+  const going = runsNow(t) || underWay(t)
   return (
     <div
       role="button"
@@ -188,13 +190,11 @@ function Tile({ t, needs, showRepo, machine, reviewers, onOpen }: {
           {meta && <span className="min-w-0 truncate">{meta}</span>}
         </div>
       )}
-      {(t.pr || t.ticket || running || needs || reviewers || spansRepos(t.repos)) && (
+      {(t.pr || t.ticket || going || needs || reviewers || spansRepos(t.repos)) && (
         <div className="tile-meta flex min-w-0 flex-wrap items-center gap-1.5">
-          {needs && !t.running && <Badge tone="needs" data-testid="tile-needs">Needs you</Badge>}
+          {needs && !going && <Badge tone="needs" data-testid="tile-needs">Needs you</Badge>}
           {reviewers && <Badge tone="needs" data-testid="tile-reviewers">{reviewers}</Badge>}
-          {/* What runs, as the sidebar and the card's machine count it: a run holding the card, or Flow setting a blocked
-              test up by itself (shared/running.ts runsNow). */}
-          {running && <Badge tone="running" pulse data-testid="tile-running">Running</Badge>}
+          {going && <Badge tone="running" pulse data-testid="tile-running">Running</Badge>}
           <TicketChip ticket={t.ticket} inert />
           {/* A card across repositories: a chip per repository, each with its PR (design.md section 20). */}
           {spansRepos(t.repos) ? <RepoChips repos={t.repos} inert max={2} /> : <PrChip pr={t.pr} inert />}

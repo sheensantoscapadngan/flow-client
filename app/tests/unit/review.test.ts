@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { summarize } from '../../src/shared/logic'
 import { reviewNextView } from '@shared/stages'
+import { withPending } from '@shared/intent'
 import {
   defaultReviewTab,
   fillBlobLinks,
@@ -129,6 +130,42 @@ describe('review board and card', () => {
     // Its own line, beside a test pass's: running says drafting; how the last drafting ended does not.
     expect(drafting({ ...posting, drafting: draftWorking }, reviewView(posting))).toBe(true)
     expect(drafting({ ...posting, drafting: { ...draftWorking, state: 'done' } }, reviewView(posting))).toBe(false)
+  })
+  it('says it is drafting from the moment the drafting is asked for, never that it did not finish while it starts', () => {
+    // The last finding decided: the drafts are due and nothing is asked yet (the card asks before it paints this).
+    const due: TaskStatus = { ...snap('4-to-draft'), next: { action: 'comments', state: 'needs_you' } as TaskStatus['next'] }
+    expect(drafting(due, reviewView(due))).toBe(false)
+    // Each moment between asking and the drafting command holding the card, as the engine says them (its own `next`
+    // still says needs_you until the command holds its lock): the click's own entry, the place the card's owner keeps
+    // while the command starts, and a request saved behind another `flow comments`.
+    const asked = withPending(due, 'start.draft-comments', 'c-1')
+    const starting: TaskStatus = { ...due, entries: [{ id: 'r-c-1', what: { code: 'running.comments' }, intent: 'c-1', reserve: true, by: 'you' }],
+      intents: [{ id: 'c-1', kind: 'start.draft-comments', state: 'running', by: 'you' }] }
+    const saved: TaskStatus = { ...due, intents: [{ id: 'c-1', kind: 'start.draft-comments', state: 'saved', by: 'you',
+      waits: { res: 'conversation:comments', what: { code: 'running.comments' } } }] }
+    for (const s of [asked, starting, saved]) {
+      const v = reviewView(s)
+      expect(drafting(s, v)).toBe(true)
+      expect(reviewPrimary(s, v)).toEqual({ kind: 'wait', label: '' })
+      expect(reviewNextView(s, v)).toMatchObject({ state: 'running', says: 'Drafting your comments. Nothing needed from you.', primary: null })
+    }
+    // Beside a test pass, the same: both are said going.
+    const testing: TaskStatus = { ...asked, running: [{ lock: '.lock', command: 'test', pid: 1 }], next: { action: 'comments', state: 'running' } as TaskStatus['next'] }
+    expect(reviewNextView(testing, reviewView(testing))).toMatchObject({ state: 'running', says: 'Testing, and drafting your comments. Nothing needed from you.', primary: null })
+    // A drafting that ended without the drafts (it stopped, or its request failed) is what Draft again is for.
+    const ended: TaskStatus = { ...due, intents: [{ id: 'c-1', kind: 'start.draft-comments', state: 'failed', by: 'you', reason: { code: 'failed.engine' } }],
+      drafting: { command: 'draft-comments', phase: 'draft', step: 1, of: 1, label: 'Write a comment for each finding raised', state: 'failed' } }
+    expect(drafting(ended, reviewView(ended))).toBe(false)
+    expect(reviewNextView(ended, reviewView(ended))).toMatchObject({ state: 'needs_you', says: "Flow didn't finish drafting your comments.", primary: { kind: 'action', action: 'draft', label: 'Draft again' } })
+    // Posting asked for is not drafting.
+    const post = withPending(snap('5-comments'), 'start.post-comments', 'c-2')
+    expect(drafting(post, reviewView(post))).toBe(false)
+  })
+  it('says what a request still starting does: posting is posting, never the review', () => {
+    // The engine says the card runs once its owner holds the request (bin/flow task_asked); no command holds it yet.
+    const s: TaskStatus = { ...snap('5-comments'), next: { action: 'comments', state: 'running' } as TaskStatus['next'],
+      entries: [{ id: 'r-c-2', what: { code: 'running.post' }, intent: 'c-2', reserve: true, by: 'you' }] }
+    expect(reviewNextView(s, reviewView(s)).says).toMatch(/^Posting to the pull request\./)
   })
   it('drafts again a draft whose finding the person said more about, once per new turn, and says why', () => {
     const s = snap('5-comments')

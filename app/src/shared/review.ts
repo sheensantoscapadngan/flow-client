@@ -1,5 +1,6 @@
 // Review cards: the one adapter from what flow says about a review task (`flow status --json`, design.md section 8
 // "as built") to what the app shows, and the review board's logic.
+import { asked } from './intent'
 import { active, toWorking, type Working } from './progress'
 import { runs } from './running'
 import type {
@@ -211,8 +212,8 @@ function normalize(f: Finding): Finding {
 function stageOf(s: TaskStatus, v: Omit<ReviewView, 'stage' | 'phase'>): ReviewPhase {
   const posted = v.posted.length > 0 || v.drafts.some((d) => d.posted)
   // Once your review is up: an older engine reads a follow-up round's stale reports as reviewing, and says it waits on
-  // the author when a finding came after you posted.
-  if (posted && ((s.phase === 'reviewing' && !v.running) || s.phase === 'waiting_on_author')) return afterPosted(v)
+  // the author when a finding came after you posted. A review asked for and still starting is reviewing (asked).
+  if (posted && ((s.phase === 'reviewing' && !v.running && !asked(s).length) || s.phase === 'waiting_on_author')) return afterPosted(v)
   if (isReviewPhase(s.phase)) return s.phase
   // A test run (Show it working, Prove it) is the person's own ask on the Evidence list: the review stays where it was.
   if (runs(s).some((r) => r.command !== 'test')) return 'reviewing'
@@ -418,10 +419,31 @@ export function besideWork(s: TaskStatus): Working | null {
   return w && active(w) && !isDrafting(w) ? w : null
 }
 
-/** Whether Claude is drafting the comments now (`flow comments --draft-only`), as against posting them. */
+/** The request that drafts the comments (ReviewCard starts it by itself; Draft again is the same request). */
+const DRAFT = 'start.draft-comments'
+
+/** Whether `flow comments` is under way on the card, from the moment the drafting is asked for to its end: the
+ * request on its way (shared/intent.ts asked: the click's own entry, the owner's place while it starts, or saved behind
+ * another `flow comments`), the request as the owner keeps it while it runs, or the command holding its lock (an
+ * engine without an owner, the demo). Read from those signals alone, so the moment between asking and the command
+ * taking its lock is never read as nothing running. */
+function commentsGoing(s: TaskStatus): boolean {
+  return runs(s).some((r) => r.command === 'comments') || asked(s).some((a) => a.command === 'comments')
+    || (s.intents ?? []).some((i) => i.kind === DRAFT && ['starting', 'running'].includes(i.state))
+}
+
+/** Whether Claude is drafting the comments now (`flow comments --draft-only`), as against posting them: from the
+ * moment it is asked for until the drafts are in. The one reading of it for the whole card: the Next panel, the
+ * Comments tab and Draft again (which is offered only when drafts are due and this is false). */
 export function drafting(s: TaskStatus, v: ReviewView): boolean {
-  if (!runs(s).some((r) => r.command === 'comments')) return false
+  if (!commentsGoing(s)) return false
   return active(draftWork(s)) || Boolean(draftsDueKey(v))
+}
+
+/** Draft again: drafts are due and no drafting is under way, so the last one ended without them (it stopped or failed,
+ * or its request did). Flow drafts by itself once they are due (ReviewCard), so this is never offered while it does. */
+function draftAgain(s: TaskStatus, v: ReviewView): ReviewPrimary | null {
+  return draftsDueKey(v) && !drafting(s, v) ? { kind: 'action', label: 'Draft again', action: 'draft' } : null
 }
 
 /**
@@ -444,8 +466,8 @@ export function reviewPrimary(s: TaskStatus, v: ReviewView): ReviewPrimary {
     if (runs(s)[0]?.command === 'followup') return { kind: 'wait', label: 'Review what changed' }
     // A test pass running: the comments still go up (commentsFree), only Flow's own next steps wait.
     if (!commentsFree(s)) return none
-    if (v.stage === 'comments') return commentsPrimary(v)
-    if (v.stage === 'round' && !v.followup.author_pushed && draftsDueKey(v)) return { kind: 'action', label: 'Draft again', action: 'draft' }
+    if (v.stage === 'comments') return commentsPrimary(s, v)
+    if (v.stage === 'round' && !v.followup.author_pushed) return draftAgain(s, v) ?? none
     return none
   }
   switch (v.stage) {
@@ -456,21 +478,20 @@ export function reviewPrimary(s: TaskStatus, v: ReviewView): ReviewPrimary {
     case 'triage':
       return none
     case 'comments':
-      return commentsPrimary(v)
+      return commentsPrimary(s, v)
     case 'waiting_on_author':
       return none
     case 'round':
       // The author pushed: the next round reads only what changed. Otherwise the round is read and your replies wait.
       if (v.followup.author_pushed) return { kind: 'action', label: 'Review what changed', action: 'followup' }
-      if (draftsDueKey(v)) return { kind: 'action', label: 'Draft again', action: 'draft' }
-      return { kind: 'tab', label: 'Read them', tab: 'comments' }
+      return draftAgain(s, v) ?? { kind: 'tab', label: 'Read them', tab: 'comments' }
   }
 }
 
-/** Draft again when the drafts did not finish; else the drafted comments still to post, on Comments. */
-function commentsPrimary(v: ReviewView): ReviewPrimary {
-  // Claude drafts by itself once triage is applied; this is for when that did not finish.
-  if (draftsDueKey(v)) return { kind: 'action', label: 'Draft again', action: 'draft' }
+/** Draft again when the drafts did not finish; nothing while Flow drafts them; else the drafted comments still to
+ * post, on Comments. */
+function commentsPrimary(s: TaskStatus, v: ReviewView): ReviewPrimary {
+  if (draftsDueKey(v)) return draftAgain(s, v) ?? { kind: 'wait', label: '' }
   const n = v.drafts.filter((d) => !d.posted).length
   return n ? { kind: 'tab', label: n === 1 ? 'Read it' : 'Read them', tab: 'comments' } : { kind: 'wait', label: '' }
 }

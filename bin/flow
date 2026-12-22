@@ -793,6 +793,8 @@ class Task:
         worktree it runs in. Who runs on the card is read first (task_locks), before any file."""
         t = cls.__new__(cls)
         t.dir = Path(folder)
+        # The requests the card's owner holds, just before who holds the card (task_asked).
+        t._asked = task_asked_at(t.dir)
         t._locks = task_locks_at(t.dir)
         t.pending = t.dir / ".pending"
         t.logs = t.dir / "logs"
@@ -25818,6 +25820,29 @@ def task_locks_at(folder):
     return [{"lock": fr.lock_name(h["lock"]), "command": h["command"], "pid": h["pid"]} for h in fr.lock_holders(folder)]
 
 
+def task_asked(t):
+    """The requests the card's owner holds for its work (lib/flowowner.py, inside `flow home`), each as the command
+    it starts: one starting, whose place the owner keeps until its command holds the card, or one saved behind other
+    work. [{"lock": None, "command", "intent", "saved"}]. Read from the card's registry, where the owner keeps them, so
+    one counts only while the service keeping it is alive. A turn in a conversation is not the card's work
+    (CHAT_LOCKS), as with what holds the card. Read before who holds the card (task_locks): a request's place goes only
+    once its command holds the card, so the two reads never both miss it."""
+    known = getattr(t, "_asked", None)
+    if known is not None:
+        return [dict(a) for a in known]
+    return task_asked_at(t.dir)
+
+
+def task_asked_at(folder):
+    fr = res_lib()
+    out = []
+    for h in fr.holders(folder):
+        command = fr.command_of(h).replace("_", "-")
+        if h.get("reserve") and h.get("intent") and command not in CHAT_LOCKS:
+            out.append({"lock": None, "command": command, "intent": h["intent"], "saved": bool(h.get("waits"))})
+    return out
+
+
 def plan_markdown_sections(text):
     """{heading: body} for the `## ` sections of a plan."""
     parts = re.split(r"^## +(.+?)\s*$", text, flags=re.M)
@@ -26883,11 +26908,12 @@ def keep_reached(t):
 
 
 def task_phase(t, plan, stops, locks):
-    """The card's column: planning, approved, building, needs_you, ready_to_test, discussing, finishing, finished."""
+    """The card's column: planning, approved, building, needs_you, ready_to_test, discussing, finishing, finished. A
+    request saved behind other work leaves the card where it is until it starts (starting)."""
     stops = holding(stops)
     if (t.state["stages"].get("pr") or {}).get("status") == "done":
         return "finished"
-    commands = {l["command"] for l in locks}
+    commands = {l["command"] for l in starting(locks)}
     if not plan or not plan.get("valid") or not plan["approved"]:
         return "planning"
     if commands & {"finish", "pr"}:
@@ -27133,15 +27159,20 @@ def stopped_view(t, out):
 
 def next_state(t, out):
     """Where the card is for the person, for the app's Next panel (app/docs/design.md section 24): "running" (Flow is
-    working; nothing needed), "stopped" (a command stopped before it finished: `stopped` says why), "needs_you" (a
-    stop, a question, the plan to approve or the person's turn on a review) or "ready" (the next step is theirs to
-    start when they like: build, open the PR, merge, or nothing while the author answers)."""
+    working, or starting work asked for; nothing needed), "stopped" (a command stopped before it finished: `stopped`
+    says why), "needs_you" (a stop, a question, the plan to approve or the person's turn on a review) or "ready" (the
+    next step is theirs to start when they like: build, open the PR, merge, or nothing while the author answers)."""
     stops = holding(out.get("needs_you") or [])
+    holds = [l for l in out.get("running") or [] if l["command"] not in CHAT_LOCKS]
+    # A request the card's owner holds for its work is under way from the moment it is asked for (task_asked), for every
+    # kind of card: starting, before its command holds the card, or saved behind other work. The progress there is
+    # the last run's, not its own.
+    if not holds and task_asked(t):
+        return "running"
     # A command whose step stopped on something the person must do (its progress ended failed, run_test) waits on
     # them while it finishes the rest (the walkthrough): the stop shows, not "running".
     state = (out.get("working") or {}).get("state")
-    if [l for l in out.get("running") or [] if l["command"] not in CHAT_LOCKS] \
-            and state != "stopped" and not (state == "failed" and stops):
+    if holds and state != "stopped" and not (state == "failed" and stops):
         return "running"
     if out["next"].get("stopped"):
         return "stopped"
@@ -27255,7 +27286,12 @@ def status_snapshot(t):
         return {"task": None, "branch": t.branch, "worktree": str(t.worktree), "folder": str(t.dir)}
     # Who runs is read before any file the status judges by it: a command writes what it made, then lets go, so a
     # status never shows something as ended (no one running it) while its files still say it is under way.
+    asked = task_asked(t)
     locks = task_locks(t)
+    # The work under way, as the status judges it throughout (its phase, its stops, what it owes, `next`): what holds
+    # the card, and each request its owner holds for it from the moment it is asked for (task_asked). `running` lists
+    # only what holds the card.
+    under_way = locks + asked
     action, why = next_action(t)
     review = t.kind == "review"
     names = (["plan", "plan-review", "approve"] if not review else []) + (
@@ -27292,7 +27328,7 @@ def status_snapshot(t):
            "working": progress_lib().current(t.dir),
            "drafting": progress_lib().read(t.dir, name=progress_lib().DRAFTING_FILE)}
     if review:
-        out = with_record(t, review_status(t, out, locks))
+        out = with_record(t, review_status(t, out, under_way))
         open_from_record(t, out)
         return out
     plan = plan_view(t)
@@ -27317,7 +27353,7 @@ def status_snapshot(t):
     serious = [f for f in findings if f.get("severity") == "high" and holds_pr(f)]
     # While the reviews or the fix rounds still run, what they found so far may show and be decided, but it is early:
     # it needs nobody yet, so nothing is counted, marked or stopped on until the step settles.
-    early = findings_early(t, locks) if findings else False
+    early = findings_early(t, under_way) if findings else False
     points =[p for p in notes_json(t.p("discuss-notes.md"), "points") if isinstance(p, dict)] \
         if t.p("discuss-notes.md").exists() else []
     # What needs the person, once, from what this read already has: the stops, the counts and the chat all read it.
@@ -27331,7 +27367,7 @@ def status_snapshot(t):
     stops = needs_you_view(t, plan, run, findings, blocking, opened)
     # A fix decided and not made yet, by finding, with the person's note on how to make it.
     pending = {p.get("finding"): p for p in points if pending_change(p)}
-    out.update({"phase": task_phase(t, plan, stops, locks), "needs_you": stops, "plan": plan, "run": run,
+    out.update({"phase": task_phase(t, plan, stops, under_way), "needs_you": stops, "plan": plan, "run": run,
                 "findings": {"open": [open_finding_view(t, f, of_keys(f, pending)) for f in findings],
                              # What the person decided on the rest: shown folded where the open ones were.
                              "decided": [] if findings_error else decided_views(t, every, points),
@@ -27359,9 +27395,9 @@ def status_snapshot(t):
                 # The befores' base and the Before pass's last run (lib/flowbefore.py), for the evidence page.
                 "before": before_view(t),
                 # Open the PR now: what it passes over while it is offered, and what still runs once it opened the PR.
-                "pr_now": pr_now_view(t, locks, findings, points, stops)})
+                "pr_now": pr_now_view(t, under_way, findings, points, stops)})
     # What the card owes for the code as it is: the reviews behind, the end-to-end pass, what a pass can be narrowed to.
-    out["owes"] = card_owes(t, out["test"], locks)
+    out["owes"] = card_owes(t, out["test"], under_way)
     # A walkthrough choice that restates a finding, open or decided, is decided there (fold_choices).
     out = with_record(t, out, targets=choice_targets(t, every) if built_once(t) and not findings_error else None)
     # The choices still to answer and the conflicts, which only the record knows, join what needs the person.
@@ -28858,9 +28894,15 @@ def pr_view(t):
     return out
 
 
+def starting(under_way):
+    """The work under way that is not waiting its turn: what holds the card, and each request starting (task_asked).
+    One saved behind other work is asked for, but the card is where it was until it starts."""
+    return [w for w in under_way if not w.get("saved")]
+
+
 def review_phase(t, stops, locks, triage, comments, followup):
     stops = holding(stops)
-    commands = {l["command"] for l in locks}
+    commands = {l["command"] for l in starting(locks)}
     if "followup" in commands:
         return "round"
     # A test run once Flow's reviews are in (Show it working, Prove it) is the person's own ask on the Evidence list:
@@ -29182,7 +29224,12 @@ def review_status(t, out, locks):
                           if shot else {"page": c["page"]} if c.get("page") else {}),
                        # The pictures the person attached to the findings it raises: Flow's context, never posted.
                        **({"pictures": [{"id": x.get("id"), "name": x.get("name")} for x in mine]} if mine else {})})
-    drafted = {i for c in drafts for i in c["ids"]}
+    # What is left to draft is what the next drafting would write: neither a decision drafted already, nor one a comment
+    # already on the PR raises (draft_comments keeps those as `already_posted` while their decision stands), so a
+    # drafting that found nothing new leaves nothing due.
+    already = [a for a in cdata.get("already_posted") or [] if isinstance(a, dict) and a.get("ids")
+               and not stale_draft(a, prints, sources)]
+    drafted = {i for c in drafts + already for i in c["ids"]}
     pr = pr_view(t)
     head = pr.get("head_sha")
     comments = {"drafts": drafts, "posted": [dict({k: p.get(k) for k in ("ids", "file", "line", "body", "url", "at", "round")},

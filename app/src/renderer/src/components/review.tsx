@@ -202,13 +202,12 @@ export function useTogether(task: string): [string[] | null, (ids: string[] | nu
  * goes up ("Post 2 comments and 1 reply"), and one confirm sends it: the comments together as one review, the replies
  * in one post. Each then shows its own result, as its own Post would; what failed stays picked.
  */
-export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewChanges, newFindings = 0, onFindings, held = null }: {
+export function CommentsPanel({ s, v, toast, onDraft, posting, onViewChanges, newFindings = 0, onFindings, held = null }: {
   s: TaskStatus
   v: ReviewView
   toast: Toast
   /** Draft again. */
   onDraft?: () => void
-  acting: boolean
   /** Each comment's and reply's own Post (usePosting, kept by the card). */
   posting: Posting
   /** Opens View changes on what changed since your last review. */
@@ -233,7 +232,7 @@ export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewCha
   // tab never shows the raised findings with nothing said about them.
   const due = draftsDue(v)
   const owed = due.ids.length + due.stale.length > 0
-  const writing = drafting(s, v) || (acting && owed)
+  const writing = drafting(s, v)
   const note = writing ? <DraftingNote s={s} count={due.ids.length + due.stale.length} again={due.stale.length > 0 ? redraftWhy(v) : null} />
     : owed ? <DraftFailed s={s} onDraft={onDraft} /> : null
 

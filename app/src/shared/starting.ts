@@ -15,7 +15,8 @@ export const STILL_MS = 15_000
 export const GAVE_UP_MS = 60_000
 
 /** Each action that starts a run on the card: what it says while starting, and what it is, for "… didn't start".
- * Drafting the comments is not one: Flow starts it by itself, and the Comments tab says it is drafting. */
+ * Drafting the comments is not one: Flow starts it by itself, and the card says it is drafting from the moment it is
+ * asked for (shared/review.ts drafting). */
 const WORDS: Record<string, [doing: string, what: string]> = {
   run: ['Starting the build', 'The build'],
   approve: ['Starting the plan review', 'The plan review'],
@@ -36,6 +37,11 @@ const WORDS: Record<string, [doing: string, what: string]> = {
   // A test played again in Flow's browser (design.md section 41): the pane's replay tab says it, not the card.
   replay: ['Starting the replay', 'The replay']
 }
+
+/** Whether a click's starting line shows its Cancel: an action it has words for, until it gives up. Otherwise the
+ * request's own row under the panel carries its Cancel (shared/intent.ts workRows). */
+export const startingCancels = (start: { action: string; late: boolean; cancel?: () => void }): boolean =>
+  Boolean(start.cancel) && !start.late && start.action in WORDS
 
 export type StartingPhase = 'starting' | 'slow' | 'late'
 

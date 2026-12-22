@@ -49,8 +49,10 @@ export interface RegistryEntry {
   /** How Stop stops it, and whether it confirms first (an interactive session in a terminal). */
   stop?: { how?: string; confirm?: boolean } | null
   yields?: boolean
-  /** The request it carries out, when it came from one. */
+  /** The request it carries out, when it came from one, and its kind: on the place the card's owner keeps for it
+   * (lib/flowowner.py), and on the app's own pending entry. */
   intent?: string | null
+  kind?: string | null
   label?: string | null
   command?: string | null
   /** A place the owner keeps for a request that is starting: no process of its own yet. */
@@ -174,16 +176,17 @@ export function savedLine(kind: IntentKind | string, waits: Waits | null | undef
 }
 
 /** The card's status with a click's pending entry: the work it starts shows as running on the card at once. */
-export function withPending(s: TaskStatus, kind: IntentKind, id: string): TaskStatus {
+export function withPending<S extends Pick<TaskStatus, 'entries'>>(s: S, kind: IntentKind, id: string): S {
   const code = startsWork(kind)
   if (!code) return s
   if ((s.entries ?? []).some((e) => e.intent === id)) return s
-  const entry: RegistryEntry = { id: `pending-${id}`, what: { code }, by: 'you', intent: id, pending: true, where: { kind: 'service' } }
+  const entry: RegistryEntry = { id: `pending-${id}`, what: { code }, by: 'you', intent: id, kind, pending: true, where: { kind: 'service' } }
   return { ...s, entries: [...(s.entries ?? []), entry] }
 }
 
 /** The card's status with a saved request shown waiting, as the owner will list it. */
-export function withSaved(s: TaskStatus, kind: IntentKind, id: string, waits: Waits | null | undefined, args: Record<string, unknown>): TaskStatus {
+export function withSaved<S extends Pick<TaskStatus, 'entries' | 'intents'>>(s: S, kind: IntentKind, id: string, waits: Waits | null | undefined,
+  args: Record<string, unknown>): S {
   const others = (s.intents ?? []).filter((i) => i.id !== id)
   return { ...s, entries: (s.entries ?? []).filter((e) => e.intent !== id),
     intents: [...others, { id, kind, args, by: 'you', state: 'saved', waits: waits ?? null, pending: true }] }
@@ -227,6 +230,44 @@ export const savedIntents = (s: Pick<TaskStatus, 'intents'> | undefined): CardIn
  * of offering it again (Run their code saved behind a running round). */
 export const savedOf = (s: Pick<TaskStatus, 'intents'> | undefined, kind: IntentKind): CardIntent | null =>
   savedIntents(s).find((i) => i.kind === kind) ?? null
+
+/**
+ * The rows under the Next panel (components/Next.tsx WorkList): what runs and what waits its turn, one row per request.
+ * While the panel's sentence says what runs (`lead`), the entry it names is not listed again: the panel's Stop is its
+ * own. Nor is the request whose starting line shows its Cancel (`starting`). A request not picked up yet (the click's
+ * own entry, or the place the owner keeps while it starts) is listed otherwise, its row with Cancel, as a saved
+ * request's row has: one waiting to start always shows a way to take it back.
+ */
+export function workRows(s: Pick<TaskStatus, 'entries' | 'intents'>, lead: boolean, starting?: string): { entries: RegistryEntry[]; saved: CardIntent[] } {
+  const all = runningEntries(s)
+  const waiting = (e: RegistryEntry) => Boolean(e.pending || e.reserve)
+  const entries = (lead && all[0] && !waiting(all[0]) ? all.slice(1) : all).filter((e) => !(starting && e.intent === starting && waiting(e)))
+  return { entries, saved: savedIntents(s) }
+}
+
+/** A request on its way for the card's work, as the command it starts ("approve", "review", "post"). */
+export interface Asked { command: string; intent: string | null }
+
+/**
+ * The requests on their way for the card's work: the click's own before Flow answers, the place the owner keeps while
+ * one starts (before its command holds the card), and one saved behind other work. Work under way from the moment it
+ * is asked for, as the engine says once it holds it (bin/flow task_asked), never Flow's reply in a conversation
+ * (shared/running.ts isReply).
+ */
+export function asked(s: Pick<TaskStatus, 'entries' | 'intents'> | undefined): Asked[] {
+  const starting = runningEntries(s).filter((e) => e.pending || e.reserve).map((e) => ({ code: e.what?.code, kind: e.kind, intent: e.intent ?? null }))
+  const saved = savedIntents(s).map((i) => ({ code: startsWork(i.kind as IntentKind), kind: i.kind, intent: i.id }))
+  return [...starting, ...saved].flatMap(({ code, kind, intent }) =>
+    (code && !isReply({ what: { code } }) ? [{ command: commandOf(code, kind), intent }] : []))
+}
+
+/** The command a request starts, as its running code names it ("running.update_base" is "update-base"), so it is
+ * said in that command's words (shared/progress.ts commandWords); one whose code names none of its own (Mark done, a
+ * change's way on: running.other) by its kind ("done.mark" is "done-mark"). */
+const commandOf = (code: string, kind?: string | null) => {
+  const command = code.replace(/^running\./, '').split('.')[0].replace(/_/g, '-')
+  return command === 'other' && kind ? actionOfKind(kind).replace(/[._]/g, '-') : command
+}
 
 /** What runs on the card now (the registry), the person's work before Flow's own: Flow's work on the change (a review,
  * a follow-up, a test pass), never its reply in a conversation, which that conversation shows and stops itself

@@ -339,6 +339,23 @@ test('every finding decided: Flow drafts the comments by itself, where they will
   await tidy.first().getByTestId('finding-choose-go').click()
   await expect(tidy).toHaveCount(1)
   await tidy.first().getByTestId('finding-drop').click()
+  // Everything the card says at its top and on Comments from the last decision until the drafts are in, as each
+  // change lands: a step too short to poll for still counts. And whether the panel has a way to take the work back
+  // (Cancel while it starts, Stop once it runs).
+  await page.evaluate(() => {
+    const said: string[] = []
+    const way = '[data-testid=next] :is([data-testid=work-cancel-start], [data-testid=starting-cancel], [data-testid=stop-run])'
+    const read = () => [...['[data-testid=next-says]', '[data-testid=next] [data-testid=primary]', '[data-testid=starting-words]',
+      '[data-testid=drafting-line]', '[data-testid=drafting-failed]']
+      .map((at) => document.querySelector(at)?.textContent?.trim()), document.querySelector(way) ? 'way back' : '']
+      .filter(Boolean).join(' | ')
+    const watch = new MutationObserver(() => {
+      const now = read()
+      if (now && said[said.length - 1] !== now) said.push(now)
+    })
+    watch.observe(document.body, { subtree: true, childList: true, characterData: true })
+    ;(globalThis as { __drafting?: { said: string[]; watch: MutationObserver } }).__drafting = { said, watch }
+  })
   await tidy.first().getByTestId('finding-choose-go').click()
 
   // Every finding decided: Claude drafts the comments by itself, where they will appear, with how long is left.
@@ -351,6 +368,18 @@ test('every finding decided: Flow drafts the comments by itself, where they will
   await expect(page.getByTestId('next-says')).toHaveText('Drafting your comments. Nothing needed from you.')
   await expect(page.getByTestId('next').getByTestId('progress-line')).toHaveCount(0)
   await screenshot(page, join(shots, 'r4b-drafting.png'))
+  // From the last decision to the drafts, the card only ever said it was drafting: never that drafting failed or
+  // didn't finish, not even for a moment while the drafting started.
+  await expect(page.getByTestId('comments').getByTestId('draft')).toHaveCount(3, { timeout: 10_000 })
+  const said = await page.evaluate(() => {
+    const d = (globalThis as { __drafting?: { said: string[]; watch: MutationObserver } }).__drafting!
+    d.watch.disconnect()
+    return d.said
+  })
+  expect(said.some((l) => l.includes('Drafting your comments.')), said.join('\n')).toBe(true)
+  expect(said.filter((l) => /didn.t finish|couldn.t draft|draft again/i.test(l)), said.join('\n')).toEqual([])
+  // Starting as running, the drafting has its way back: never a moment it says it drafts with no Cancel or Stop.
+  expect(said.filter((l) => l.includes('Drafting your comments.') && !l.includes('way back')), said.join('\n')).toEqual([])
   await page.getByTestId('tab-read').click()
   // Behaviour is the evidence page (0.5.0): what the review's tests were seen doing, each test a cell with its picture.
   const overview = page.getByTestId('read').getByTestId('evidence-page')

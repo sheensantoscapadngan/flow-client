@@ -71,7 +71,15 @@ A read-only snapshot computed by flow (never starts an agent), one JSON object:
   `flow review`), so one pass killed part-way starts again as that pass, never as a whole review.
 - `next`: `{action, why}` from `next_action()`, with `state` and `stopped` for the Next panel (section 24):
   - `state`: `running` (Flow works; nothing needed), `needs_you`, `ready` (the next step is the person's to start), or
-    `stopped`.
+    `stopped`. A request the card's owner holds for the card's work (section 43) is work under way from the moment it
+    is asked for, on every kind of card: starting, before its command holds the card, or saved behind other work
+    (`task_asked`, from the card's registry, where the owner keeps its place). The status judges by it everywhere it
+    judges by what runs (a review that did not finish, what the card owes), and its phase by the work not waiting its
+    turn: a request saved behind other work leaves the card where it was until it starts (`starting`). `running`
+    still lists only what holds the card. The app reads the click's own request the same way before Flow answers
+    (shared/intent.ts `asked`), so a card never says it needs the person while what they asked for starts, on its page,
+    its board tile and the sidebar's counts alike (renderer/src/intent.ts `askedCards`, shared/stages.ts `withAsked`:
+    the tile says Running, never Needs you, and a review's round leaves Your turn, in the frame of the click).
   - `stopped`: `{command, why, error, action}` when the last command stopped before it finished, else null. `why` is
     `interrupted` (its process ended part-way: its progress says so, or a stage is left `stopped`) or `failed` (it
     ended on an error). `action` starts it again. Never a stop the person chose: that is no stop of the card's.
@@ -445,6 +453,18 @@ again only those: the drafts file keeps what each decision said when its draft w
 stay as they are, with the person's edits, and a redrafted one keeps its place. The other reviewers' comments on the PR
 changing still redrafts all. The top bar's Draft again is for a draft that did not finish (the Comments tab says so,
 with Draft again beside it), and posting waits for it.
+
+**Drafting reads as drafting from the decision that starts it (0.5.9).** The card asks for the drafting before it paints
+the first frame that shows the drafts due, and from that frame the Next panel says "Drafting your comments." and the
+Comments tab "Drafting 3 comments…": the request is drafting while it is on its way (its own entry), while the card's
+owner starts the command (the place it keeps, a few seconds under load), while it waits behind another `flow comments`
+(saved, its line in the list under the panel), and once the command holds the card, until the drafts are in
+(shared/review.ts `drafting`, the one reading for the panel, the tab and Draft again). "Flow didn't finish drafting
+your comments." and Draft again come only once nothing drafts and drafts are still due: the last drafting stopped or
+failed, or its request did (its own line says why, with Try again). What is due is what the next drafting would
+write: a raised point already on the PR (a comment by hand or by another reviewer, kept as `already_posted` in the
+drafts file) is not left due, so a drafting that found nothing new leaves nothing to draft; it is due again only if
+its decision changes.
 
 **Drafts carry what the person settled in conversation (2026-12-17).** A person often talks a finding through before
 or after deciding on it: in its own thread (the finding's Ask, `thread:<key>`) or in the card's chat. Drafting reads
@@ -5008,7 +5028,11 @@ page does not say how or when.
   any other shows as its own progress line on the Next panel when the card's own has none (`besideWork`,
   shared/review.ts), in its words ("Posting the comments", "Opening the pull request", "Posting your replies"). Every
   command Flow runs with progress has words (`commandWords`); one the app does not know is "Working on it", never its
-  key. A drafting that stopped says the last thing it did ("Last: Writing the comments"), never its raw output.
+  key. So has every request that starts work on a card, from the click until its command holds the card: "Setting up
+  the test step", "Replaying the test", "Checking your edits", "Marking it done" (a request whose running code names no
+  command of its own is named by its kind; a unit test fails for any kind left on "Working on it"). Drafting a test
+  case the person described is Flow's reply in that case's conversation, said on its row, never the card's work. A
+  drafting that stopped says the last thing it did ("Last: Writing the comments"), never its raw output.
 - **The Behaviour tab's count reads true.** "Testing 4 behaviours again (2 of 4 done)" counts this pass's results only,
   from the step's own progress: nothing while it sets up, even when the test file still holds the last pass's
   (`thisPass`, shared/autoprove.ts); an older engine's count is the file's, as before.
@@ -6912,6 +6936,9 @@ What needs the person and what runs are told apart (shared/open.ts `cardNeeds`: 
 the person's pull request, the tests waiting on their step). The Next panel's sentence is the first thing that needs
 the person even while work runs; what runs is listed under it ("Also running: writing up the review · about 19 min
 left · Stop"), each entry with its own Stop, and each saved request with Cancel (components/Next.tsx `WorkList`).
+A request still waiting to start has Cancel the same way: on its starting line while that line shows one, else on its
+own row, even when the panel's sentence already names it (shared/intent.ts `workRows`), so one is never without a way
+to take it back.
 The list is Flow's work on the change (a review, a follow-up, a test pass), on a change and a review alike. Flow's
 reply in a conversation (a chat, the plan's, a thread's) is never a row there, whatever the card's registry lists
 (shared/running.ts `isReply`, applied in shared/intent.ts `runningEntries`, the one place that decides the list): the

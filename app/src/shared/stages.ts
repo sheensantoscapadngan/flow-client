@@ -3,6 +3,7 @@
 // sentence, what else needs the person, and at most two buttons. The engine says the panel's state
 // (`next.state`, `next.stopped`); an older engine (another machine's) is read from its phase. No I/O: unit tested.
 import type { NeedsYou, Phase, Reached, TaskStatus, TaskSummary } from './types'
+import { asked, type Asked } from './intent'
 import { runs } from './running'
 import { unreadNote } from './readmarks'
 import { besideDocRun, onlyDocRuns } from './autodoc'
@@ -120,9 +121,22 @@ export function reviewStage(stage: ReviewPhase | string, running = false): Revie
   return 'your_turn'
 }
 
-/** A board tile's column: its stage, by kind. */
+/** A board tile's column: its stage, by kind. A review's round is Reviewing while Flow works on it, from the moment
+ * the work is asked for (underWay). */
 export function columnOf(t: Pick<TaskSummary, 'kind' | 'phase' | 'next' | 'running' | 'reached'>): Stage {
-  return (t.kind ?? 'build') === 'review' ? reviewStage(t.phase, t.running) : shownStage(t)
+  return (t.kind ?? 'build') === 'review' ? reviewStage(t.phase, underWay(t)) : shownStage(t)
+}
+
+/** Whether work is under way on a board card, from the moment it is asked for: a command holds the card, or a request
+ * for its work is starting (the engine's `next` says so once the owner holds it, and the card's own click before
+ * that: withAsked). Its tile then says Running, never Needs you. */
+export const underWay = (t: Pick<TaskSummary, 'running' | 'next'>): boolean => t.running || t.next?.state === 'running'
+
+/** A board tile with the work its card's own clicks asked for and Flow does not show yet (shared/intent.ts asked, read
+ * from the requests as the card's page reads them): under way, as the engine's `next` says once it holds the request.
+ * So the tile, a review's round and the sidebar's counts move with the click, as the card's page does. */
+export function withAsked(t: TaskSummary, going: readonly Asked[] | undefined): TaskSummary {
+  return going?.length ? { ...t, next: { action: '', why: '', ...t.next, state: 'running' } } : t
 }
 
 export interface StepView {
@@ -292,6 +306,10 @@ const errorLine = (s: string) => lowerFirst(stripEnd(engineLine(s.trim().split('
 /** The engine's state, or for an older engine the same rules from what its status has. */
 export function nextState(s: TaskStatus): NextState {
   const n = s.next as EngineNext | undefined
+  // A request on its way for the card's work is work under way from the moment it is asked for (shared/intent.ts
+  // asked), whatever the last run's progress says: the click's own before Flow answers, as the engine says once it
+  // holds the request (bin/flow next_state). Once a command holds the card, its own progress says.
+  if (!runs(s).length && asked(s).length) return 'running'
   // A step that stopped on the person (its progress ended failed, with a stop that holds the card) while its command
   // finishes the rest, the walkthrough say: the stop is what the card is at, not "running" (an older engine said so).
   if (n?.state === 'running' && stoppedOnYou(s)) return 'needs_you'
@@ -311,7 +329,8 @@ const quietTail = (s: TaskStatus): string => (openOf(s) ? nothingNeeded(cardNeed
 /** The card as it is apart from what runs on it: what the Next panel would say once that ends, for what needs the
  * person meanwhile. */
 function besideRuns(s: TaskStatus): TaskStatus {
-  return { ...s, running: [], entries: [], working: null, next: s.next ? { ...s.next, state: undefined, stopped: null } : s.next }
+  return { ...s, running: [], entries: [], intents: (s.intents ?? []).filter((i) => i.state !== 'saved'), working: null,
+    next: s.next ? { ...s.next, state: undefined, stopped: null } : s.next }
 }
 
 /** Whether the running command's step ended failed on a stop that holds the card (bin/flow run_test: It didn't
@@ -629,17 +648,18 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
       if (beside.state === 'needs_you' || beside.primary) return beside
     }
     // `flow approve` goes on into the run in the same process, so its lock still says approve: once the run's own steps
-    // show, it is building.
+    // show, it is building. A request still starting is named for what it starts; the progress there is the last run's.
     const lead = runs(s)[0]?.command
-    const what = (lead === 'approve' && working?.command === 'run' ? 'run' : lead) ?? working?.command ?? ''
+    const what = (lead === 'approve' && working?.command === 'run' ? 'run' : lead) ?? asked(s)[0]?.command ?? working?.command ?? ''
+    const ran = lead ? working : null
     // A run on a change already in Discussion is rework inside it, said as such ("Re-checking your edits"), never
     // "Building" (shownStage).
     const doing = what === 'test' && shownStage(s) === 'discussion' ? 'Testing it again'
-      : what === 'run' || what === 'next' ? runWords(working) : commandWords(what)
-    const going = working && working.state !== 'done' && working.state !== 'failed' ? working : null
+      : what === 'run' || what === 'next' ? runWords(ran) : commandWords(what)
+    const going = ran && ran.state !== 'done' && ran.state !== 'failed' ? ran : null
     // The step and the time left are the progress line's, under the sentence (the engine's progress.json). Without
     // one (an older engine), the sentence names the step from the stages (QA fresh P14).
-    const step = going ? null : stepNow(s)
+    const step = going || !lead ? null : stepNow(s)
     const stop: NextAct | null = ctx.canStop ? { kind: 'stop', label: 'Stop' } : null
     // What needs the person is the sentence whatever runs (design.md section 43, #84): the panel says it, with what
     // runs on the line under it. Said only from the engine's one list (an older engine's stops hold nothing while
@@ -861,22 +881,28 @@ function reviewStepView(s: TaskStatus, v: ReviewView, ctx: {
   const working = toWorking(s.working)
   const base = { notes: [] as NextNote[], primary: null as ReviewAct | null, secondary: null as ReviewAct | null, working: null as Working | null }
   if (ended) return { ...base, state: 'ready', says: ended }
-  const state = nextState(s)
+  // Drafting the comments is running from the moment it is asked for (shared/review.ts drafting), as Flow asks for it
+  // the moment the drafts are due: before its command holds the card, it is starting, never "didn't finish".
+  const draftingNow = drafting(s, v)
+  const state = draftingNow ? 'running' : nextState(s)
   const plain = ctx.plainError ?? ((t: string) => t)
   const p = reviewPrimary(s, v)
   const primary: ReviewAct | null = p.kind === 'wait' ? null : p
   const author = v.pr?.author ?? 'the author'
 
   if (state === 'running') {
-    // Drafting the comments beside a test pass: the test pass is what runs, with the drafting said beside it.
-    const what = (runs(s).find((r) => r.command !== 'comments') ?? runs(s)[0])?.command ?? working?.command ?? 'review'
-    const besides = what !== 'comments' && drafting(s, v) ? ', and drafting your comments' : ''
+    // Drafting the comments beside a test pass: the test pass is what runs, with the drafting said beside it. A request
+    // still starting is named for what it starts; the progress there is the last run's.
+    const going = [...runs(s).map((r) => r.command), ...asked(s).map((a) => a.command)]
+    const what = going.find((c) => c !== 'comments') ?? going[0] ?? (draftingNow ? 'comments' : working?.command ?? 'review')
+    const besides = what !== 'comments' && draftingNow ? ', and drafting your comments' : ''
     // A test pass after the author's new commits (a follow-up's, or a review run again) says how much it reruns and how
     // far it is: "Retesting 10 of 59 scenarios the new commits could affect, 4 done".
-    const retest = working?.phase === 'test' && working.state !== 'done' && what !== 'comments' ? retestWords(working.detail, 'the new commits') : null
+    const ran = runs(s).length ? working : null
+    const retest = ran?.phase === 'test' && ran.state !== 'done' && what !== 'comments' ? retestWords(ran.detail, 'the new commits') : null
     const doing = (retest ?? (what === 'followup' ? 'Checking the new commits' : what === 'comments' ? 'Drafting your comments' : commandWords(what))) + besides
     const stop: ReviewAct | null = ctx.canStop && what !== 'followup' ? { kind: 'stop', label: 'Stop' } : null
-    const shown = working && working.state !== 'done' && working.state !== 'failed' ? working : null
+    const shown = ran && ran.state !== 'done' && ran.state !== 'failed' ? ran : null
     // The comments are text only: drafted and posted while a test pass runs. The drafts to look at, or Draft again,
     // stay the next thing to do.
     if ((primary?.kind === 'action' && primary.action === 'draft') || (v.stage === 'comments' && primary?.kind === 'tab')) {

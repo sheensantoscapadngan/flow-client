@@ -2,6 +2,7 @@
 // the quiet mark a stale walkthrough carries meanwhile, and whether a walkthrough being written is the only thing
 // running on the card (the Next panel then shows the person's own next step).
 import type { TaskStatus } from './types'
+import { asked } from './intent'
 import { runs } from './running'
 
 export type AutoDocState = 'waiting' | 'due' | 'held' | 'writing' | 'failed'
@@ -57,15 +58,18 @@ export function staleMark(auto: AutoDoc | null): { label: string; busy: boolean 
 export const isDocRun = (r: { lock?: string; command?: string }) =>
   r.lock === 'doc' || /(^|\s)(flow\s+)?doc(\s|$)/.test(r.command ?? '')
 
-/** Whether the only command running on the card is the walkthrough being written: the Next panel then says what else
- * the person can do rather than asking them to wait on it (Behaviour's own mark says it is updating). */
-export function onlyDocRuns(s: Pick<TaskStatus, 'running'>): boolean {
-  const going = runs(s)
-  return going.length > 0 && going.every(isDocRun)
+/** Whether the only work under way on the card is the walkthrough being written, or asked to be (shared/intent.ts
+ * asked): the Next panel then says what else the person can do rather than asking them to wait on it (Behaviour's own
+ * mark says it is updating). */
+export function onlyDocRuns(s: Pick<TaskStatus, 'running' | 'entries' | 'intents'>): boolean {
+  const going = [...runs(s).map((r) => (isDocRun(r) ? 'doc' : r.command)), ...asked(s).map((a) => a.command)]
+  return going.length > 0 && going.every((c) => c === 'doc')
 }
 
 /** The card as it is apart from the walkthrough being written: what the Next panel says while it is written. */
 export function besideDocRun(s: TaskStatus): TaskStatus {
   return { ...s, running: (s.running ?? []).filter((r) => !isDocRun(r)), working: null,
+    entries: (s.entries ?? []).filter((e) => e.what?.code !== 'running.doc'),
+    intents: (s.intents ?? []).filter((i) => !(i.state === 'saved' && i.kind === 'start.doc')),
     next: s.next ? { ...s.next, state: undefined, stopped: null } : s.next }
 }
