@@ -30510,6 +30510,76 @@ def cmd_capacity(argv):
     return 0
 
 
+STORAGE_USAGE = """Usage: flow storage [--json]
+       flow storage clean [--json]
+
+What Flow keeps in Docker on this machine that no single card owns, and what was last cleaned up. flow home cleans it by
+itself, once a day and after a card's cleanup, never while something builds: images built for a worktree that is gone,
+the older shared app images, the data of a slot nobody holds, and build cache not used for a week while there is more
+than 20 GB of it. `clean` does it now. Only what Flow can tell is its own goes, and nothing a container uses.
+"trim_build_cache": false in machine.json leaves the build cache alone."""
+
+
+def storage_lib():
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowstorage
+    return flowstorage
+
+
+def storage_context():
+    """What lib/flowstorage.py works from on this machine."""
+    state, cache = stack_dirs()
+    return {"state_root": state, "cache_root": cache, "config_dir": CONFIG_DIR, "work_dir": WORK,
+            "port_offset": CONFIG.get("stack_port_offset", 0), "trim": storage_lib().trims(CONFIG),
+            "checkouts": lambda: repos_lib().known(WORK, CONFIG, CONFIG_DIR),
+            "stack_of": lambda path: stack_location(path)[1]}
+
+
+def cmd_storage(argv):
+    """`flow storage`: what Flow keeps in Docker here, and `clean`, which flow home runs (lib/flowstorage.py)."""
+    fs = storage_lib()
+    words = [a for a in argv if a != "--json"]
+    if words not in ([], ["clean"]):
+        print(STORAGE_USAGE)
+        return 0 if words[0] in ("help", "-h", "--help") else 2
+    if words:
+        # Started in the background it may have come to ignore Ctrl+C, which is how a build stops it.
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, signal.default_int_handler)
+        got = fs.clean(storage_context())
+        if "--json" in argv:
+            print(json.dumps(got))
+            return 0
+        print({"done": "Cleaned up.", "busy": "Something is building; it will be cleaned up later.",
+               "stopped": "Stopped for a build; the rest will be cleaned up later.",
+               "not_used": "No app was ever set up on this machine, so there is nothing of Flow's in Docker.",
+               "no_docker": "Docker is not installed.", "not_running": "Docker is not running.",
+               "elsewhere": "Docker here is on another machine, so nothing was cleaned up.",
+               "slow": "Docker took too long to answer; it will be tried again later."}.get(
+                   got["result"], "It did not finish; it will be tried again later."))
+        for name in [n for names in (got.get("removed") or {}).values() for n in names]:
+            print("  removed %s" % name)
+    view = fs.view(stack_dirs()[0], CONFIG)
+    if "--json" in argv:
+        print(json.dumps(view))
+        return 0
+    size = done_lib().size_words
+    last, using = (view or {}).get("cleaned"), (view or {}).get("using") or {}
+    if last:
+        print("Last cleaned %s: %s freed (%d images, %d volumes, %s of build cache)" % (
+            last["at"][:10], size(last["freed"]), last["images"]["count"], last["volumes"]["count"],
+            size(last["cache"]["bytes"])))
+    for key, label in (("images", "Images"), ("cache", "Build cache"), ("data", "The apps' data"),
+                       ("baselines", "The baselines it is copied from")):
+        if using.get(key) is not None:
+            print("  %-32s %s" % (label, size(using[key])))
+    if (using.get("unnamed") or {}).get("count"):
+        print("  %-32s %s (%d; nothing says whose they are, so they stay)" % (
+            "Unnamed volumes nothing uses", size(using["unnamed"]["bytes"]), using["unnamed"]["count"]))
+    return 0
+
+
 TICKET_USAGE = """Usage: flow ticket <key or URL> [--json]
 
 Reads a ticket from whichever connected tracker recognises it (see `flow connections`) and prints it."""
@@ -34150,7 +34220,10 @@ def cmd_browser(argv):
         if sys.platform == "darwin":
             print("note: the browser container needs Linux host networking; on a Mac use \"browser\": "
                   "\"chrome-extension\" or \"cdp-local\" (see `flow doctor`).", file=sys.stderr)
-        r = subprocess.run(compose + ["up", "-d", "--build"], env=env)
+        sys.path.insert(0, str(ROOT / "lib"))
+        import flowstack
+        with flowstack.storage_in_use(stack_dirs()[0]):
+            r = subprocess.run(compose + ["up", "-d", "--build"], env=env)
         if r.returncode != 0:
             return r.returncode
         for _ in range(30):
@@ -35039,7 +35112,7 @@ def cmd_http(argv):
 
 UPKEEP = {"browser": cmd_browser, "doctor": cmd_doctor, "support-bundle": cmd_support_bundle, "models": cmd_models, "lanes": cmd_lanes, "update": cmd_update, "autoupdate": cmd_autoupdate,
           "machine": cmd_machine, "sync": cmd_sync, "pages": cmd_pages, "home": cmd_home, "connect": cmd_connect,
-          "fix": cmd_fix, "ticket": cmd_ticket, "connections": cmd_connections, "capacity": cmd_capacity,
+          "fix": cmd_fix, "ticket": cmd_ticket, "connections": cmd_connections, "capacity": cmd_capacity, "storage": cmd_storage,
           "tickets": cmd_tickets, "repos": cmd_repos, "record": cmd_record, "machines": cmd_machines,
           "title": cmd_title, "dismiss": cmd_dismiss, "done": cmd_done, "merge": cmd_merge, "reopen": cmd_reopen,
           "delete": cmd_delete, "repo-chat": cmd_repo_chat, "replay": cmd_replay,
@@ -35427,6 +35500,7 @@ def main():
     sub.add_parser("support-bundle", help="save Flow's own logs as a zip to send to Flow's developer; never your code, "
                                           "chats or names (--days N, --out FILE, --summary)")
     sub.add_parser("capacity", help="how much room this machine has for more work (--json)")
+    sub.add_parser("storage", help="what Flow keeps in Docker here, and cleaning up what no card owns (clean; --json)")
     sub.add_parser("models", help="which AI tool and model runs each part of the work here (set '<json>', --json)")
     sub.add_parser("lanes", help="which reviews run on a change, per repository, and lanes of your own (set '<json>', "
                                  "--json)")

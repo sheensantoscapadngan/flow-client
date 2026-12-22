@@ -106,6 +106,7 @@
    "docker",
    "rm",
    "-f",
+   "-v",
    "flow-legacy-baseline-build"
   ],
   [
@@ -169,6 +170,7 @@
   [
    "docker",
    "rm",
+   "-v",
    "flow-legacy-baseline-build"
   ],
   [
@@ -234,6 +236,20 @@
    "<TMP>/stack/compose.yml",
    "-f",
    "<TMP>/cache/legacy/slot1/overlays.compose.json",
+   "rm",
+   "--stop",
+   "--force",
+   "--volumes"
+  ],
+  [
+   "docker",
+   "compose",
+   "-p",
+   "flow-legacy-slot1",
+   "-f",
+   "<TMP>/stack/compose.yml",
+   "-f",
+   "<TMP>/cache/legacy/slot1/overlays.compose.json",
    "down",
    "--remove-orphans"
   ],
@@ -252,6 +268,10 @@
    "com.docker.compose.project=flow-legacy-slot1",
    "--label",
    "com.docker.compose.volume=db-data",
+   "--label",
+   "flow.stack=legacy",
+   "--label",
+   "flow.slot=1",
    "flow-legacy-slot1_db-data"
   ],
   [
@@ -281,6 +301,10 @@
    "com.docker.compose.project=flow-legacy-slot1",
    "--label",
    "com.docker.compose.volume=uploads",
+   "--label",
+   "flow.stack=legacy",
+   "--label",
+   "flow.slot=1",
    "flow-legacy-slot1_uploads"
   ],
   [
@@ -592,6 +616,20 @@
    "<TMP>/stack/compose.yml",
    "-f",
    "<TMP>/cache/legacy/slot1/overlays.compose.json",
+   "rm",
+   "--stop",
+   "--force",
+   "--volumes"
+  ],
+  [
+   "docker",
+   "compose",
+   "-p",
+   "flow-legacy-slot1",
+   "-f",
+   "<TMP>/stack/compose.yml",
+   "-f",
+   "<TMP>/cache/legacy/slot1/overlays.compose.json",
    "down",
    "--remove-orphans"
   ],
@@ -610,6 +648,10 @@
    "com.docker.compose.project=flow-legacy-slot1",
    "--label",
    "com.docker.compose.volume=db-data",
+   "--label",
+   "flow.stack=legacy",
+   "--label",
+   "flow.slot=1",
    "flow-legacy-slot1_db-data"
   ],
   [
@@ -639,6 +681,10 @@
    "com.docker.compose.project=flow-legacy-slot1",
    "--label",
    "com.docker.compose.volume=uploads",
+   "--label",
+   "flow.stack=legacy",
+   "--label",
+   "flow.slot=1",
    "flow-legacy-slot1_uploads"
   ],
   [
@@ -732,6 +778,7 @@
    "docker",
    "rm",
    "-f",
+   "-v",
    "flow-legacy-baseline-build"
   ],
   [
@@ -784,6 +831,7 @@
   [
    "docker",
    "rm",
+   "-v",
    "flow-legacy-baseline-build"
   ],
   [
@@ -825,6 +873,7 @@
    "docker",
    "rm",
    "-f",
+   "-v",
    "flow-legacy-baseline-build"
   ],
   [
@@ -874,6 +923,7 @@
   [
    "docker",
    "rm",
+   "-v",
    "flow-legacy-baseline-build"
   ],
   [

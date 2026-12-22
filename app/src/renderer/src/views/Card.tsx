@@ -2,12 +2,11 @@
 // and the Next panel, which says what is happening or what the person should do, with its one button. Then the tabs
 // that have something in them, for the detail.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { chatSession, DECISION_STOPS, primaryAction, repoName, runs, secondaryAction, summarize, type Primary, type TabId, untestedNoStack } from '../../../shared/logic'
+import { chatSession, DECISION_STOPS, primaryAction, repoName, runs, secondaryAction, summarize, type Primary, type TabId } from '../../../shared/logic'
 import { replying } from '../../../shared/running'
 import type { ActionOptions, DecisionChoice, TaskStatus } from '../../../shared/types'
 import { couldnt, offlineLine } from '../../../shared/errors'
 import { reasonLine } from '../../../shared/reasons'
-import { displayText } from '../../../shared/display'
 import { chatRefs } from '../../../shared/chatrefs'
 import { BUILD_STAGES, nextView, offersTests, shownStage, steps, type NextAct, type NextNote } from '../../../shared/stages'
 import { passedOver, PR_NOW_LABEL, prNowLine } from '../../../shared/prnow'
@@ -27,7 +26,8 @@ import { buildDecisionsCount, buildLeft } from '../../../shared/findings'
 import { pageOf } from '../../../shared/page'
 import { PlanReviewRows } from '../components/PlanReviewRows'
 import { planReviewSection } from '../../../shared/planreview'
-import { cardNeeds, commentsOpen, conflictsOpen, decisionsOpen, openOf, openParts, tabCount } from '../../../shared/open'
+import { cardNeeds, commentsOpen, openOf, tabCount } from '../../../shared/open'
+import { changeContext, notFollowedOf, plainStop } from '../../../shared/nextcontext'
 import { openStackSetup, SetupLeft, useStackSetupUnderway } from '../components/StackSetup'
 import { BrowserPane, BrowserSplit, useAppState, usePaneLayout } from '../components/BrowserPane'
 import { offerToComposer } from '../composer'
@@ -63,7 +63,7 @@ import { DecidedBeforeHint, FromRecord, recordQuery, recordRepos } from '../comp
 import { offerShot, setFocus as focusEntity, useCardRecord, type OpenView, type RecordView } from '../components/record/store'
 import { actOnRow, fixMessage } from '../components/record/Followed'
 import { recordOnlyNeeds } from '../../../shared/attention'
-import { behaviourCount, behaviourTitle, countsAsBehaviour, decisionRequest, followedOf, proveError, scenariosFor, type FollowedView, type RecBehaviour, type RecDecision } from '../../../shared/record'
+import { decisionRequest, proveError, scenariosFor, type FollowedView, type RecBehaviour, type RecDecision } from '../../../shared/record'
 import type { FixOptions } from '../../../shared/address'
 import { decidedHere, fixNowOnList } from '../../../shared/deciding'
 import { startKind } from '../../../shared/intent'
@@ -84,6 +84,7 @@ import { EditableHeading } from '../ui/editable-title'
 import type { Toast } from '../intent'
 import { startsOf, stopWork, useIntent } from '../intent'
 import { useCardPush } from '../push'
+import { useToNext, wayToNext } from '../to-next'
 import { useLiveProgress } from '../live'
 import { besideWork } from '../../../shared/review'
 import { MachineLabel, runsOn, useCardEngine } from '../components/Machines'
@@ -115,6 +116,8 @@ export interface CardNav {
   name: string
   tab?: TabId
   pending?: Pending
+  /** On to where the Next panel's button goes: opened from a notification (to-next.ts). */
+  next?: boolean
 }
 
 /** The plan and the findings live in Decisions now (design.md section 19), each behaviour's proof on its row in
@@ -233,6 +236,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     if (nav.tab) setPicked({ tab: TAB_NOW[nav.tab] ?? nav.tab, phase: s ? phaseKey(s) : null })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nav])
+  const toNext = useToNext(nav.next ? nav : null, Boolean(s), () => taskStatus.refresh(name))
   const [pending, setPending] = useState<Pending | null>(nav.pending ?? null)
   const [confirmStop, setConfirmStop] = useState(false)
   // Show details on a review that did not finish (failed below).
@@ -500,7 +504,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // them; a decision no test shows yet gets a test pass, which adds one.
   const showIt = (_d: RecDecision, f: FollowedView) => runTests(f.tests.length ? f.tests : null)
   // Not followed: a Needs-you item each, from the record (the engine's decision_not_followed names the same ones).
-  const notFollowed = record ? record.decisions.map((d) => ({ d, f: followedOf(record, d) })).filter((x): x is { d: RecDecision; f: FollowedView } => x.f?.state === 'not_followed') : []
+  const notFollowed = notFollowedOf(record)
 
   // A finding's decision records the choice only (design.md section 19, "Deciding never blocks"), at once, whatever
   // runs: the row shows it decided, folded, in the same frame (intent.ts, decideFold.ts), and a failure opens it again
@@ -552,27 +556,14 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const stage = shownStage(s)
   // Nothing to try until the change is built: Try it says so, and so does the pane it opens.
   const held = ended ? null : tryHeld({ kind: 'build', stage })
-  const counts = record ? behaviourCount(record) : null
-  // A behaviour whose test is the person's to try (Your step: one Flow couldn't run, or a step only they can do).
-  const stepIds = new Set(step.steps.map((x) => x.id))
-  const unproven = record && counts && !untestedNoStack(s)
-    ? record.behaviours.filter(countsAsBehaviour).filter((b) => ['unproven', 'fails'].includes(counts.states.get(b.id) ?? ''))
-      .map((b) => ({ id: b.id, title: b.short || behaviourTitle(b), why: b.whyNot?.text ?? null, fails: counts.states.get(b.id) === 'fails',
-        yours: scenariosFor(record, b).some((id) => stepIds.has(id)) }))
-    : []
   const next = nextView(s, {
-    unproven,
-    notFollowed: notFollowed.map(({ d, f }) => ({ id: d.id, title: displayText(d.chosen ?? d.title), instead: f.instead ? displayText(f.instead) : null })),
-    open: opened ? decisionsOpen(opened, choicesLeft) : (record?.summary.open ?? 0) + choicesLeft + recordLeft.faults,
-    conflicts: opened ? conflictsOpen(opened) : record?.summary.conflicts ?? 0,
-    openParts: opened ? openParts(opened, choicesLeft) : null,
-    comments: commentsLeft,
+    ...changeContext(s, record, { choices: choicesLeft, comments: commentsLeft }),
     merge: offer.kind === 'open' && readiness.ready ? { ready: readiness.ready.ready, why: readiness.ready.why } : null,
     closed: offer.kind === 'closed' ? offer.state : null,
     settingUp,
     canProve: canTest || built,
     canStop: Boolean(secondary),
-    plainError: plain,
+    plainError: plainStop,
     unread: reading?.unread,
     elsewhere: runsOn(name)
   })
@@ -655,6 +646,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     goToNextUnread(name, first.tab)
   }
   const onNote = (n: NextNote) => (n.act ? onAct(n.act) : n.focus ? (openView(viewOf(n.tab), n.focus), cursorTo(n.focus)) : n.tab && pick(n.tab))
+  toNext.current = wayToNext(next, onAct, onNote)
   // How Flow's latest round of its own went, a quiet line in the Next panel that opens What Flow did.
   const roundLine = ended ? null : flowRoundLine(discussTurns)
 
@@ -979,18 +971,6 @@ function cursorTo(id: string, tries = 20) {
   if (!el) return void (tries > 0 && setTimeout(() => cursorTo(id, tries - 1), 50))
   el.scrollIntoView({ block: 'center' })
   el.focus({ preventScroll: true })
-}
-
-function plain(why: string): string {
-  return displayText(why)
-    .replace(/\s*\(`flow [^`]+`\)/g, '')
-    .replace(/, or more work in `flow plan`/, ', or keep planning')
-    .replace(/:?\s*settle them in `flow plan`/, '')
-    .replace(/`flow discuss`/g, 'discuss')
-    .replace(/then `flow finish`/g, 'then Finish')
-    .replace(/`flow (\w+)`/g, '$1')
-    .replace(/plan\.md/g, 'The plan')
-    .replace(/^./, (c) => c.toUpperCase())
 }
 
 /**

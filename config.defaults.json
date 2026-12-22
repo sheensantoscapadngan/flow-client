@@ -35,6 +35,7 @@
   "writing_check": true,
   "explain_failures": true,
   "auto_setup": true,
+  "trim_build_cache": true,
   "live_sessions": {
     "enabled": true,
     "idle_minutes": 20,

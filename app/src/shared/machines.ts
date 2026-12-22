@@ -3,6 +3,7 @@
 import { lineWords, type SignInEnd } from './signins'
 import { HERE, THIS_MACHINE, thisMachine } from './platform'
 import { homePath, TERMINAL } from './checks'
+import type { Disk, MachineStorage } from './storage'
 import { updateWaitLine, updateWaitThen } from './waiting'
 
 export interface Capacity {
@@ -17,6 +18,10 @@ export interface Capacity {
   reason?: string
   /** What Flow runs there now: one row per running stage of a card (flowcapacity.running), [] when nothing runs. */
   running?: { task: string; stage: string; command: string; heavy: boolean }[]
+  /** The fullest disk Flow uses there; missing from a Flow older than the reading. */
+  disk?: Disk | null
+  /** What the clean-up of Docker's storage there last did (shared/storage.ts); null where no app was ever set up. */
+  storage?: MachineStorage | null
 }
 
 export interface MachineEntry {
