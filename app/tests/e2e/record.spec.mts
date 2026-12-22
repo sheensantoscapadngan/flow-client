@@ -147,15 +147,25 @@ for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await openCard('build', 'Export members as CSV')
     await tab('behaviour').click()
-    // The test opened in its pane on the evidence page: each request with its status, what was sent and what came back.
+    // The test opened in its pane on the evidence page: each request one line with its status, opening to what was sent
+    // beside what came back, the body pretty-printed.
     await page.getByTestId('evidence-page').locator('[data-testid="page-item"][data-key="scenario:T5"]').click()
     const pane = page.getByTestId('item-pane')
     const sent = pane.locator('[data-testid=frame][data-kind=exchange]')
     await expect(sent.first()).toBeVisible()
-    await expect(sent.first().getByTestId('frame-status')).toHaveText('202')
-    await expect(sent.first()).toContainText('POST /api/members/export')
-    await expect(sent.first()).toContainText('{ "include_deactivated": false }')
-    // Credentials never show.
+    await expect(sent.first().getByTestId('exchange-method')).toHaveText('POST')
+    await expect(sent.first().getByTestId('exchange-path')).toHaveText('/api/members/export')
+    await expect(sent.first().getByTestId('exchange-status')).toHaveAttribute('data-status', '202')
+    await expect(sent.first().getByTestId('exchange-status')).toHaveText('202 Accepted')
+    await expect(sent.first().getByTestId('exchange-request')).toHaveCount(0)
+    await pane.screenshot({ path: join(shots, `evidence-exchange-closed-${theme}.png`), animations: 'disabled' })
+    await sent.first().getByTestId('exchange-open').click()
+    await expect(sent.first().getByTestId('exchange-request')).toContainText('"include_deactivated": false')
+    await expect(sent.first().getByTestId('exchange-response')).toContainText('"status": "queued"')
+    await expect(sent.first().getByTestId('exchange-panes')).toBeVisible()
+    await pane.screenshot({ path: join(shots, `evidence-exchange-open-${theme}.png`), animations: 'disabled' })
+    // Credentials never show, headers opened or not.
+    for (const h of await sent.first().getByTestId('exchange-headers-toggle').all()) await h.click()
     await expect(pane).not.toContainText(/Bearer (?!<hidden>)/)
     // Narrow, nothing runs off the page.
     await size(720, 860)

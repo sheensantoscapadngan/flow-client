@@ -12,7 +12,7 @@ import { ArrowLeft, MessageSquare } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
-import { framesBeside, isPicture, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowMedia, rowObservations, rowSeenOn, seconds, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
+import { framesBeside, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowMedia, rowObservations, rowSeenOn, seconds, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
 import type { CardRecord, RecDecision } from '../../../../../shared/record'
 import { rowChoices } from '../../../../../shared/attention'
 import { ChoiceWhy } from '../../record/ChoiceWhy'
@@ -33,6 +33,8 @@ import { typingIn, useEscape } from '../../../ui/escape'
 import { FULL_VIEW } from '../../../ui/tab-view'
 import { scroller } from '../../record/store'
 import { FrameView } from './Frame'
+import { TerminalRunView } from './CastPlayer'
+import { frameGroups } from '../../../../../shared/session'
 import { useCodePlaces, type CodePlace } from '../../CodePlaces'
 
 const TONE: Record<PageObservation['result'], Tone> = { works: 'ready', broken: 'failed', waits: 'needs', skipped: 'neutral', couldnt: 'neutral' }
@@ -208,6 +210,7 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
  * pair's Before and After each their own). */
 function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
   const [zoom, setZoom] = useState<Zoomed | null>(null)
+  const groups = useMemo(() => frameGroups(frames), [frames])
   if (!frames.length) return null
   // Pictures open full size; a recording plays where it is.
   const media = picturesOf(frames).map((f) => ({ src: fileUrl(task, f.src!), caption: f.caption }))
@@ -216,10 +219,11 @@ function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
     <>
       <Label>What it showed</Label>
       <div className={cn('flex w-full flex-col gap-3', FRAME_MAX)} data-testid="pane-frames">
-        {frames.map((f, i) => (
-          <figure key={i} className="m-0 flex flex-col gap-1" data-testid="pane-frame">
-            <FrameView task={task} f={f} size="full" onOpen={open} className={isPicture(f) ? undefined : 'rounded-md border border-border'} />
-            {f.caption && <figcaption className="text-[12px] text-muted">{displayText(f.caption)}</figcaption>}
+        {/* The commands one test ran next to each other are one terminal session (shared/session.ts frameGroups). */}
+        {groups.map((g) => (
+          <figure key={g.key} className="m-0 flex flex-col gap-1" data-testid="pane-frame">
+            {g.kind === 'run' ? <TerminalRunView task={task} run={g.run} size="full" /> : <FrameView task={task} f={g.frame} size="full" onOpen={open} />}
+            {(g.kind === 'run' ? g.run.captions : [g.frame.caption].filter(Boolean)).map((c, i) => <figcaption key={i} className="text-[12px] text-muted">{displayText(c)}</figcaption>)}
           </figure>
         ))}
       </div>

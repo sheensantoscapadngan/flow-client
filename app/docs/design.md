@@ -1691,10 +1691,14 @@ component, not as Markdown tables:
 - **Screens:** by journey, with large screenshots and states (default, empty, error, no permission, after).
   Changed screens show before and after side by side. "Open in the app" opens that screen in the card's browser
   pane (section 16), on the running slot.
-- **API and other contracts:** each one is a contract card. It shows method and path, request, response, errors
-  with status codes, who can call it, and which role sees which field. Beside it sits the nearest existing
-  sibling, with the differences highlighted. A changed contract shows before and after as a contract diff.
-  That is behaviour, so it is allowed here.
+- **API and other contracts:** each one is a contract card, one line until opened: its kind, method and path, and
+  what it has ("3 errors · beside the most similar one"). Opened, it shows who can call it, the request beside the
+  response (stacked when narrow) as an API call shows them (`components/Exchange.tsx` `Pane`), errors with status
+  codes, which role sees which field, and the nearest existing sibling with the differences highlighted. A changed
+  contract has Before and After as a toggle on its line, over the same request and response, the words that differ
+  marked on each side; never the two interleaved. That is behaviour, so it is allowed here. A contract shown in a row
+  whose own line names it and carries its chips (an API route's, a contract row on How it's built) is its body alone
+  (`ContractView` `inRow`), the toggle over it when it changed: nothing the row says is said twice.
 - **What changes for existing users:** situation, before, after; each row also has a title in the JSON block (its
   `statement`: who, what changes for them, what they notice), which the Behaviour tab lists it by.
 - **Outputs:** emails, notifications, audit events and webhook payloads, as they will appear.
@@ -2067,11 +2071,21 @@ Your step), it is the player itself, first, never behind a click (0.5.8, "Video 
 sent and what came back (`exchanges`: `{kind: http|cli, request, response, status?}`, up to four, each part cut to a
 few kilobytes, credentials hidden by the engine, lib/flowscenarios.py `exchanges`). Wherever a UI test shows its
 screenshots (its line under What proves it, its test in All N tests, and a behaviour's media when none of its tests has
-screenshots) it shows them as cards like a contract's (components/Exchange.tsx): the method and path, or the command,
-on the head with the status or exit code, then the request beside its response, stacked when narrow, the code
-scrolling inside its box. A proof line and a behaviour show the first two and "Show N more"; the test row shows all.
-Tests: `app/tests/unit/exchanges.test.ts`, `app/tests/e2e/record.spec.mts` (screenshots
-`docs/ux/record-exchanges-*.png`, `docs/ux/behaviour-exchanges-*.png`).
+screenshots) it shows them. An API call is one line, as a network panel's row: `POST /orders/42 → 201 Created · 84 ms`
+(the method, the path, the status in words with a dot in its tone, and the time Flow measured; components/Exchange.tsx,
+shared/exchange.ts). One click opens it: the request beside the response (stacked when the column is narrow), each
+body pretty-printed (JSON indented and highlighted), the headers behind their own "Headers (n)", a body past 16 lines
+cut with "Show all · N more lines". A request with no body is one line over the response, which takes the width. A call
+seen before the change too has Before and After as a toggle on its line over the same view, the words that differ
+marked on each side. Nothing is formatted until it is opened, so a page of calls costs a line each. Three layouts were
+compared on the demo data: tabs (Request, Response, Headers) hid the request and put Before and After two toggles deep;
+a "what changed" list of fields was quickest for one flat JSON object with a Before but said nothing for most calls,
+which have none, nor for nested or text bodies; side by side shows the whole call at once, and the word marks give it
+the "what changed" reading where there is a Before. A command the tester could only write down (kind `cli`) plays as a
+terminal session (below, "A command shows its own recording"). Tests: `app/tests/unit/exchange.test.ts`,
+`app/tests/unit/exchanges.test.ts`, `app/tests/unit/evidence-at-rest.test.ts`, `app/tests/e2e/record.spec.mts`
+(screenshots `docs/ux/evidence-exchange-closed-*.png`, `docs/ux/evidence-exchange-open-*.png`,
+`docs/ux/record-exchanges-*.png`, narrow).
 
 **No facet is out of reach.** A rule standing alone is a row of What it does, its cases for existing users under
 its Affects. A row finds its facets by its own id only, so a flow named in a criterion's refs never lists that
@@ -6080,8 +6094,8 @@ and a web address in plain text go through one handler, so they behave the same.
 
 Since nothing asks before a link opens, the pointer over a link is told first: its address (a marked link's words can
 hide it) and where a click takes it ("Opens beside the card. ⌘-click to open it in your browser."). A drag that
-selects some of a link's text is a selection, not a click. The recording of a command-line test (`CastPlayer`) is
-an xterm too and takes its links from the same handler; no xterm is made without it (guarded by a test).
+selects some of a link's text is a selection, not a click. A command-line test's session (`CastPlayer`), once played,
+is an xterm too and takes its links from the same handler; no xterm is made without it (guarded by a test).
 
 **Look.** xterm.js with the app's mono font (Geist Mono), the page's background and text from the CSS tokens, and an
 ANSI palette for each of light and dark (darker in light, so yellow and cyan read on white); it follows the window's
@@ -7255,13 +7269,26 @@ Never seen running is never a fault or a finding: what was only read in the code
 - **Your step in the detail.** A never-seen line for a test waiting on the person's step shows that step in its detail
   (`YourStepPanel`), with what they can do: give Flow what it lacks, let Flow set it up, walk through it, or check it
   themselves and say whether it worked.
-- **A command shows its own recording.** A test that ran a command through `flow rec` shows the terminal as it was
-  (`CastPlayer`, xterm, read-only), never retyped text: the tile shows the final screen at once; the detail plays it, its
-  long pauses shortened, with Play, Pause and Replay. A run of the same command on the base branch stands beside it as
-  Before and After, each with its exit code and how long it took; a recording Flow cut says so under it.
+- **A command shows its own recording, as a terminal session.** The commands one test ran (each recorded by `flow rec`,
+  or written down) are one terminal, each after its own `$` prompt in the order run, never one box per command nor one
+  stacked on another (`shared/session.ts`, `CastPlayer.tsx` `TerminalRunView`). The window is dark in both themes, with
+  a thin title bar. At rest, on the tile and in the detail, it is its prompt lines as plain text and Play: no xterm, no
+  recording read, no font waited on, so a page of many runs opens at once. Play answers in the same frame (it turns to
+  Pause) and the session plays as a person would see it: each command typed at a natural pace, Enter, then its real
+  output at its real times, long pauses shortened, the window growing as it fills; at the end the whole session stays,
+  with Replay. Space or Enter on the focused terminal plays and pauses; the arrows and Esc stay the page's. With reduced
+  motion, Play shows the last screen at once. The facts are not printed into the terminal: how each command ended, how
+  long they took and whether Flow cut one sit in a quiet line under the window ("Exited 0 · 1.2 s"). A run of the same
+  commands on the base branch, or in the Before pass, is Before and After as a toggle over the same window; once played,
+  a side shows whole at once, to compare. `flow rec` records one command at a time and refuses a shell with its trace
+  on (`bash -x`, `set -x`), whose `+ command` lines read as the program's own output: a check that runs two commands
+  records each and the page plays them as one session (lib/flowcast.py `traced`). Tests:
+  `app/tests/unit/session.test.ts`, `app/tests/unit/evidence-at-rest.test.ts`, `tests/cast_test.py`, the rec suite of
+  `tests/run.py`, `app/tests/e2e/evidence-page.spec.mts` (screenshots `docs/ux/evidence-terminal-rest-*.png`,
+  `docs/ux/evidence-terminal-played-*.png`).
 - **Before and After, of any kind** (0.5.3). A check that repeats one the Before pass saw on the old app (`flow
-  before`) shows the two side by side, each labelled: a screenshot beside a screenshot, a request beside a request,
-  a recording beside a recording (`Frame.tsx` `PairView`; two recordings play together). A Before seen on a base the
+  before`) shows the two, each labelled: a screenshot beside a screenshot (`Frame.tsx` `PairView`), and a request or
+  a command as one view with Before and After as a toggle over it, never interleaved. A Before seen on a base the
   change has since moved on from says "Before, on an older base", and in the detail a pair whose browser steps the
   change altered says the steps changed. A shift of The change shows such a pair under it when one of its rows has
   one, and only then is its Was not "from the code". The page's observation says whether it has a Before (`before`).

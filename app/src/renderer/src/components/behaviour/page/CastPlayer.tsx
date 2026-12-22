@@ -1,52 +1,59 @@
-// A command-line test as it really ran (a frame of kind `cast`, shared/page.ts; recorded by `flow rec`,
-// lib/flowcast.py): its terminal drawn by the app's own xterm (as Terminal.tsx draws a shell), read-only. It shows the
-// last screen at once; in the pane it plays from the start, with long pauses shortened, and pauses and replays. A
-// recording with its base branch's twin shows the two side by side, Before and After, played together.
+// A command-line test as the terminal session it was (shared/session.ts; recorded by `flow rec`, lib/flowcast.py): a
+// dark terminal window with each command after its prompt, in the order run. At rest it is plain text, the prompt
+// lines and nothing else: no terminal is made, no recording fetched and no font waited on, so a page of them costs what
+// a page of text does. Play makes the app's own xterm (as Terminal.tsx draws a shell), read-only, and plays the
+// session: each command typed out, then its output with its real timing, long pauses shortened; at the end the whole
+// session stays, with Replay. Before and After are a toggle over the same terminal. How each command ended and how long
+// it took are a quiet line under the window, never printed into it. A tile shows the window at rest, nothing to press.
 import '@xterm/xterm/css/xterm.css'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { Pause, Play, RotateCcw } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { castOutput, castSize, castTime, CUT_WORDS, parseCast, shortenPauses, type Cast } from '../../../../../shared/cast'
-import { beforeLabel, type PageCastFile, type PageFrame } from '../../../../../shared/page'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { parseCast, type Cast } from '../../../../../shared/cast'
+import type { PageCastFile } from '../../../../../shared/page'
+import { commandLines, failedExit, playedOf, runFacts, sessionSize, sessionTimeline, type Played, type RunCommand, type TerminalRun } from '../../../../../shared/session'
+import { termTheme } from '../../../../../shared/terminal'
 import { fileUrl } from '../../../api'
-import { Button } from '../../../ui/button'
 import { cn } from '../../../ui/cn'
-import { monoFont, themeNow } from '../../Terminal'
+import { monoFont } from '../../Terminal'
 import { useTermLinks } from '../../TermLinks'
 
-// Each recording is fetched and read once, however many frames show it (a tile and the pane), until a retest writes it
-// again (`seen`, when its check was seen). One that could not be read is not kept: the next frame to show it, or the
-// same frame shown again, tries again.
+// Each recording is fetched and read once, however many terminals show it, until a retest writes it again (`seen`,
+// when its check was seen). One that could not be read is not kept: the next Play tries again.
 const loaded = new Map<string, Promise<Cast | null>>()
+const castKey = (task: string, file: PageCastFile) => `${fileUrl(task, file.src)}#${file.seen ?? ''}#${file.duration}#${file.exit}`
 function loadCast(task: string, file: PageCastFile): Promise<Cast | null> {
-  const url = fileUrl(task, file.src)
-  const key = `${url}#${file.seen ?? ''}#${file.duration}#${file.exit}`
+  const key = castKey(task, file)
   const had = loaded.get(key)
   if (had) return had
   if (loaded.size > 200) loaded.clear()
-  const p = fetch(url).then((r) => (r.ok ? r.text() : '')).then((t) => (t ? parseCast(t) : null)).catch(() => null)
+  const p = fetch(fileUrl(task, file.src)).then((r) => (r.ok ? r.text() : '')).then((t) => (t ? parseCast(t) : null)).catch(() => null)
   loaded.set(key, p)
   void p.then((c) => c === null && loaded.get(key) === p && loaded.delete(key))
   return p
 }
 
-function useCast(task: string, file: PageCastFile): Cast | null | undefined {
-  const [cast, setCast] = useState<Cast | null | undefined>(undefined)
+/** The recordings of some commands, once `on` (played): each parsed, or null for a command written down or a recording
+ * that could not be read; undefined until they are all in. Nothing is fetched before. */
+function useCasts(task: string, cmds: RunCommand[], on: boolean): (Cast | null)[] | undefined {
+  const key = cmds.map((c) => (c.cast ? castKey(task, c.cast) : '-')).join('|')
+  const [got, setGot] = useState<{ key: string; casts: (Cast | null)[] } | null>(null)
   useEffect(() => {
+    if (!on) return
     let alive = true
-    setCast(undefined)
-    void loadCast(task, file).then((c) => alive && setCast(c))
+    void Promise.all(cmds.map((c) => (c.cast ? loadCast(task, c.cast) : Promise.resolve(null)))).then((casts) => alive && setGot({ key, casts }))
     return () => void (alive = false)
-  }, [task, file.src, file.seen, file.duration, file.exit]) // eslint-disable-line react-hooks/exhaustive-deps
-  return cast
+  }, [on, key]) // eslint-disable-line react-hooks/exhaustive-deps
+  return got?.key === key ? got.casts : undefined
 }
 
-/** The look of the page's own frames: their background, light or dark as the window is now. */
-// The terminal's background is its column's, and it has no scrollbar: a recording has nothing to scroll, and the
-// slider's faint lines would draw a box around the text.
+/** The terminal's colours: its own dark surface in both themes, the dark ANSI palette, and no scrollbar (its faint lines
+ * would draw a box around the text). */
 function theme() {
-  const bg = getComputedStyle(document.documentElement).getPropertyValue('--surface-2').trim()
-  return { ...themeNow(), ...(bg ? { background: bg, cursorAccent: bg } : {}), scrollbarSliderBackground: 'transparent',
+  const css = getComputedStyle(document.documentElement)
+  const v = (name: string, dflt: string) => css.getPropertyValue(name).trim() || dflt
+  const bg = v('--term-bg', '#18181b')
+  return { ...termTheme({ bg, text: v('--term-text', '#e4e4e7'), muted: 'transparent', selection: 'rgba(96,165,250,0.35)', dark: true }),
     scrollbarSliderHoverBackground: 'transparent', scrollbarSliderActiveBackground: 'transparent' }
 }
 
@@ -55,66 +62,57 @@ const fontsReady = () => {
   return Promise.race([document.fonts.load(`12px ${font}`), new Promise((r) => setTimeout(r, 1500))]).catch(() => {})
 }
 
-/** Playing, shared by the screens of one frame: `run` counts each start from the beginning (0: never started, so the
- * last screen shows), `playing` whether time moves. */
-interface Run { run: number; playing: boolean }
+const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
-/** One terminal: the last screen at once, then, once played, the recording from the start. It never takes the
- * keyboard: a recording is read-only, and the keys stay with the page (the arrows between items, Esc). */
-function Screen({ task, cast, size, run, onEnd }: { task: string; cast: Cast; size: 'cell' | 'full'; run: Run; onEnd: () => void }) {
+type Mode = 'rest' | 'playing' | 'paused' | 'ended'
+
+/** The xterm a played session draws into: made once its recordings are in, fitted to its column (scaled down, never
+ * cut, when the session is wider), and playing the session from the start each time `n` counts up; `whole` writes it
+ * all at once. It never takes the keyboard: the keys stay with the page (the arrows between items, Esc). */
+function Screen({ task, parts, n, whole, playing, onEnd }: { task: string; parts: Played[]; n: number; whole: boolean; playing: boolean; onEnd: (n: number) => void }) {
   const box = useRef<HTMLDivElement>(null)
+  const outer = useRef<HTMLDivElement>(null)
   // A link in what the command printed goes where one in the card's terminal does.
   const { attach: linkUp, note: linkNote } = useTermLinks(task)
-  const outer = useRef<HTMLDivElement>(null)
   const term = useRef<XTerm | null>(null)
-  // The terminal is open on the page (after the fonts load): until then there is nothing to play into.
   const [open, setOpen] = useState(false)
   const [fit, setFit] = useState<{ w: number; h: number; scale: number } | null>(null)
-  const { cols, rows } = useMemo(() => castSize(cast), [cast])
-  const timeline = useMemo(() => shortenPauses(cast.events, cast.idle), [cast])
+  // The lines written so far: the window shows those, and grows as the session goes on, as a terminal fills.
+  const [used, setUsed] = useState(1)
+  const dims = useMemo(() => sessionSize(parts), [parts])
+  const timeline = useMemo(() => sessionTimeline(parts, !whole), [parts, whole])
   const end = useRef(onEnd)
   end.current = onEnd
-  const started = useRef(run.run)
-  started.current = run.run
   useEffect(() => {
     const el = box.current
     if (!el) return
     let alive = true
     const t = new XTerm({
-      cols, rows, fontFamily: monoFont(), fontSize: 12, lineHeight: 1.2, disableStdin: true, cursorBlink: false,
-      cursorInactiveStyle: 'none', scrollback: 0, theme: theme(), allowTransparency: false, drawBoldTextInBrightColors: false
+      cols: dims.cols, rows: dims.rows, fontFamily: monoFont(), fontSize: 12, lineHeight: 1.25, disableStdin: true, cursorBlink: false,
+      cursorStyle: 'block', cursorInactiveStyle: 'block', scrollback: 1000, theme: theme(), allowTransparency: false, drawBoldTextInBrightColors: false
     })
     // Never the keyboard's: it is a recording, nothing types into it.
     t.attachCustomKeyEventHandler(() => false)
     linkUp(t)
+    const wrote = t.onWriteParsed(() => alive && setUsed(Math.min(dims.rows, t.buffer.active.baseY + t.buffer.active.cursorY + 1)))
     const measure = () => {
       const screen = el.querySelector<HTMLElement>('.xterm-screen')
       const room = outer.current?.clientWidth ?? 0
-      // The scaled box holds the screen and its padding (border-box: its width includes the padding), so both are
-      // fitted together and the end of the longest line is never cut at the column's edge.
-      const padded = el.parentElement
-      const pad = padded ? parseFloat(getComputedStyle(padded).paddingLeft) + parseFloat(getComputedStyle(padded).paddingRight) : 0
       if (!alive || !screen || !screen.offsetWidth || !room) return
-      const scale = Math.min(1, room / (screen.offsetWidth + pad))
-      // A tile keeps its words legible and shows the start of each line; the pane shows the whole width.
-      setFit({ w: screen.offsetWidth + pad, h: screen.offsetHeight, scale: size === 'cell' ? Math.max(0.6, scale) : scale })
+      setFit({ w: screen.offsetWidth, h: screen.offsetHeight, scale: Math.min(1, room / screen.offsetWidth) })
     }
     const ro = new ResizeObserver(measure)
     void fontsReady().then(() => {
       if (!alive) return
       t.open(el)
       // xterm focuses its hidden input on every click; read-only, it is not where the person types (ui/escape.ts
-      // typingIn), so the page's keys still work after a recording is clicked.
+      // typingIn), so the page's keys still work after a terminal is clicked.
       if (t.textarea) {
         t.textarea.readOnly = true
         t.textarea.tabIndex = -1
       }
       term.current = t
-      // The last screen, unless playing has already started (Play pressed while it loaded): it plays from the start.
-      if (started.current) el.dataset.ready = 'true'
-      else t.write(castOutput(cast), () => alive && (el.dataset.ready = 'true'))
       requestAnimationFrame(measure)
-      // The screen's own size too: one opened while its column was hidden is measured once xterm lays it out.
       if (outer.current) ro.observe(outer.current)
       const screen = el.querySelector('.xterm-screen')
       if (screen) ro.observe(screen)
@@ -126,23 +124,32 @@ function Screen({ task, cast, size, run, onEnd }: { task: string; cast: Cast; si
     return () => {
       alive = false
       ro.disconnect()
+      wrote.dispose()
       scheme.removeEventListener('change', recolor)
       t.dispose()
       term.current = null
       setOpen(false)
     }
-  }, [cast, cols, rows, size, linkUp])
+  }, [dims, linkUp])
   // Where the playing has got to: the next event, and the seconds played.
   const at = useRef({ i: 0, s: 0 })
   useEffect(() => {
-    if (!run.run || !open) return
-    term.current?.reset()
+    const t = term.current
+    if (!open || !t) return
+    t.reset()
+    setUsed(1)
     box.current?.removeAttribute('data-ended')
     at.current = { i: 0, s: 0 }
-  }, [run.run, open])
+    if (!whole) return
+    t.write(timeline.map((e) => e.data).join(''), () => {
+      at.current.i = timeline.length
+      box.current?.setAttribute('data-ended', 'true')
+      end.current(n)
+    })
+  }, [n, open, whole, timeline])
   useEffect(() => {
     const t = term.current
-    if (!run.run || !run.playing || !open || !t) return
+    if (whole || !playing || !open || !t) return
     const from = performance.now() - at.current.s * 1000
     let timer: ReturnType<typeof setTimeout> | undefined
     const tick = () => {
@@ -153,7 +160,7 @@ function Screen({ task, cast, size, run, onEnd }: { task: string; cast: Cast; si
       at.current.s = now
       if (at.current.i >= timeline.length) {
         box.current?.setAttribute('data-ended', 'true')
-        end.current()
+        end.current(n)
         return
       }
       timer = setTimeout(tick, Math.max(0, (timeline[at.current.i].t - now) * 1000))
@@ -163,81 +170,119 @@ function Screen({ task, cast, size, run, onEnd }: { task: string; cast: Cast; si
       clearTimeout(timer)
       at.current.s = Math.min((performance.now() - from) / 1000, timeline[at.current.i]?.t ?? Infinity)
     }
-  }, [run.run, run.playing, timeline, open])
+  }, [n, playing, open, whole, timeline])
   return (
-    <div ref={outer} className={cn('min-w-0 overflow-hidden', size === 'cell' && 'pointer-events-none min-h-0 flex-1')} style={size === 'full' && fit ? { height: Math.ceil(fit.h * fit.scale) + 12 } : undefined}>
+    <div ref={outer} className="min-w-0 overflow-hidden" style={fit ? { height: Math.ceil((fit.h / dims.rows) * used * fit.scale) } : undefined}>
       {/* Hidden until it is fitted to its column, so an unscaled screen never flashes past its edge. */}
-      <div className="px-2 py-1.5" style={fit ? { width: fit.w, transform: `scale(${fit.scale})`, transformOrigin: 'top left' } : { visibility: 'hidden' }}>
-        <div ref={box} className="cast-screen" data-testid="cast-screen" data-fitted={fit ? 'true' : undefined} />
+      <div style={fit ? { width: fit.w, transform: `scale(${fit.scale})`, transformOrigin: 'top left' } : { visibility: 'hidden', height: 0 }}>
+        <div ref={box} className="cast-screen" data-testid="terminal-screen" data-ready={open || undefined} data-fitted={fit ? 'true' : undefined} />
       </div>
       {linkNote}
     </div>
   )
 }
 
-/** One side of a frame: its words over its terminal (Before or After, how it ended, the command), then the terminal. */
-function Side({ task, file, command, label, size, run, onEnd }: {
-  task: string; file: PageCastFile; command: string; label: string | null; size: 'cell' | 'full'; run: Run; onEnd: () => void
-}) {
-  const cast = useCast(task, file)
-  const failed = file.exit !== null && file.exit !== 0
-  // An empty recording has nothing to play: it has ended as soon as it starts.
-  useEffect(() => {
-    if (run.run && run.playing && cast === null) onEnd()
-  }, [run.run, run.playing, cast]) // eslint-disable-line react-hooks/exhaustive-deps
+/** The prompt lines of some commands, as plain text: what the terminal shows at rest, and in a tile. */
+function Commands({ cmds, className }: { cmds: RunCommand[]; className?: string }) {
   return (
-    <div className="flex min-w-0 flex-col bg-surface-2" data-testid="cast-side" data-side={label && label !== 'After' ? 'before' : 'after'} data-exit={file.exit ?? undefined}>
-      {/* One line for which run it is, how it ended and how long it took; the command under it, on its own line, in
-          the pane (a tile has room for the label and the mark alone). The background is the terminal's own, solid, so
-          no box shows around the text. */}
-      <div className="flex min-w-0 flex-col border-b border-border px-2 py-1 text-[11px] leading-[16px]">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {label && <span className="flex-none font-medium text-muted" data-testid="cast-label">{label}</span>}
-          {/* How the command ended, in words (the exit code only in the tooltip): a tile has room for its mark alone. */}
-          {file.exit !== null && (size === 'full'
-            ? <span className={cn('flex-none', failed ? 'text-failed' : 'text-ready')} title={`Exit code ${file.exit}`} data-testid="cast-exit">{failed ? 'ended with an error' : 'ended normally'}</span>
-            : <span className={cn('size-1.5 flex-none rounded-full', failed ? 'bg-failed' : 'bg-ready')} role="img" aria-label={failed ? 'Ended with an error' : 'Ended normally'} title={`${failed ? 'Ended with an error' : 'Ended normally'} (exit code ${file.exit})`} data-testid="cast-exit" />)}
-          {!label && size === 'cell' && <span className="min-w-0 flex-1 truncate font-mono" data-testid="cast-command">$ {command || cast?.command}</span>}
-          {size === 'full' && file.duration !== null && <span className="ml-auto flex-none text-muted">{castTime(file.duration)}</span>}
+    <div className={cn('min-w-0 font-mono text-term-text', className)} data-testid="terminal-commands">
+      {cmds.map((c, i) => (
+        <div key={i} data-testid="terminal-command">
+          {commandLines(c.command).map((l, j) => (
+            <div key={j} className="whitespace-pre-wrap [overflow-wrap:anywhere]"><span className="select-none text-term-muted">{l.prompt} </span>{l.text}</div>
+          ))}
         </div>
-        {size === 'full' && <span className="min-w-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere]" data-testid="cast-command">$ {command || cast?.command}</span>}
-      </div>
-      {cast ? <Screen task={task} cast={cast} size={size} run={run} onEnd={onEnd} />
-        : <div className={cn('px-2 py-1.5 font-sans text-[12px] text-muted', size === 'cell' ? 'min-h-0 flex-1' : 'min-h-16')}>{cast === null ? 'Flow couldn’t read this recording.' : ''}</div>}
-      {size === 'full' && file.cut && <div className="border-t border-border px-2 py-1 text-[12px] text-muted" data-testid="cast-cut">{CUT_WORDS[file.cut]}.</div>}
+      ))}
     </div>
   )
 }
 
-/** A recorded command (frame kind `cast`): one terminal, or Before and After side by side; in the pane with Play,
- * Pause and Replay under them. */
-export function CastFrame({ task, f, size, className }: { task: string; f: PageFrame; size: 'cell' | 'full'; className?: string }) {
-  const c = f.cast!
-  const [run, setRun] = useState<Run & { ended: boolean }>({ run: 0, playing: false, ended: false })
-  const before = f.base ? beforeLabel(f.base) : 'Before'
-  const sides = useMemo(() => (c.base ? [{ label: before, file: c.base }, { label: 'After', file: c as PageCastFile }] : [{ label: null, file: c as PageCastFile }]), [c, before])
-  const ended = useRef(new Set<number>())
-  const onEnd = (i: number) => {
-    ended.current.add(i)
-    if (ended.current.size >= sides.length) setRun((r) => ({ ...r, playing: false, ended: true }))
-  }
-  const start = () => {
-    ended.current = new Set()
-    setRun((r) => ({ run: r.run + 1, playing: true, ended: false }))
-  }
-  const toggle = () => (run.run === 0 || run.ended ? start() : setRun((r) => ({ ...r, playing: !r.playing })))
+const BAR_BUTTON = 'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 font-sans text-[12px] text-term-muted outline-none transition-colors duration-150 hover:bg-white/10 hover:text-term-text focus-visible:ring-2 focus-visible:ring-white/40 [&_svg]:size-3.5'
+
+/** The terminal's title bar: three quiet dots, then its controls. */
+function Bar({ children }: { children?: ReactNode }) {
   return (
-    <div className={cn('flex min-w-0 flex-col overflow-hidden', size === 'cell' && 'size-full', className)} data-testid="frame" data-kind="cast" data-pair={c.base ? 'true' : undefined}>
-      <div className={cn('grid min-h-0 flex-1', c.base ? 'grid-cols-2 gap-px bg-border' : 'grid-cols-1')}>
-        {sides.map((s, i) => <Side key={s.file.src} task={task} file={s.file} command={c.command} label={s.label} size={size} run={run} onEnd={() => onEnd(i)} />)}
+    <div className="flex h-7 flex-none items-center gap-1 border-b border-white/[0.06] bg-term-bar px-2.5" data-testid="terminal-bar">
+      <span className="flex flex-none gap-1.5 pr-1" aria-hidden>{[0, 1, 2].map((i) => <span key={i} className="size-2 rounded-full bg-white/15" />)}</span>
+      <span className="flex-1" />
+      {children}
+    </div>
+  )
+}
+
+/**
+ * The commands one test ran, as one terminal (shared/session.ts TerminalRun). `cell`: the window at rest filling its
+ * box, nothing to press (a tile is a button of its own). `full`: Play, Pause and Replay, Before and After, and the quiet
+ * line of facts under it; Space or Enter on the focused terminal plays and pauses.
+ */
+export function TerminalRunView(props: { task: string; run: TerminalRun; size: 'cell' | 'full'; className?: string }) {
+  // The same session however often the page around it is drawn again (a poll gives new objects for the same frames),
+  // so playing goes on; another session (a retest wrote other commands) starts at rest.
+  const run = useMemo(() => props.run, [props.run.key]) // eslint-disable-line react-hooks/exhaustive-deps
+  return <RunView key={run.key} {...props} run={run} />
+}
+
+function RunView({ task, run, size, className }: { task: string; run: TerminalRun; size: 'cell' | 'full'; className?: string }) {
+  const [side, setSide] = useState<'after' | 'before'>('after')
+  const [p, setP] = useState<{ mode: Mode; n: number; whole: boolean }>({ mode: 'rest', n: 0, whole: false })
+  const cmds = useMemo(() => (side === 'before' && run.before ? run.before : run.after), [run, side])
+  const casts = useCasts(task, cmds, p.mode !== 'rest')
+  const parts = useMemo(() => (casts ? cmds.map((c, i) => playedOf(c, casts[i])) : null), [cmds, casts])
+  const unread = Boolean(casts && cmds.some((c, i) => c.cast && !casts[i]))
+  if (size === 'cell') {
+    return (
+      <div className={cn('flex size-full min-w-0 flex-col overflow-hidden bg-term text-[11px] leading-[16px]', className)} data-testid="terminal" data-size="cell">
+        <Bar />
+        <Commands cmds={run.after} className="px-2.5 py-1.5" />
       </div>
-      {size === 'full' && (
-        <div className="flex items-center gap-1 border-t border-border bg-surface px-1.5 py-1" data-testid="cast-controls">
-          <Button variant="ghost" size="sm" onClick={toggle} data-testid="cast-play" data-playing={run.playing || undefined}>
-            {run.playing ? <><Pause aria-hidden />Pause</> : <><Play aria-hidden />{run.run && !run.ended ? 'Resume' : 'Play'}</>}
-          </Button>
-          {run.run > 0 && <Button variant="ghost" size="sm" onClick={start} data-testid="cast-replay"><RotateCcw aria-hidden />Replay</Button>}
-          <span className="ml-auto px-1.5 text-[12px] text-muted">{run.run === 0 ? 'How it ended' : run.ended ? 'Played to the end' : run.playing ? 'Playing, long pauses shortened' : 'Paused'}</span>
+    )
+  }
+  // Play: shown at once (the button is Pause from this frame); the recordings load and the terminal opens behind it.
+  const start = (whole = reducedMotion()) => setP((x) => ({ mode: 'playing', n: x.n + 1, whole }))
+  const toggle = () => (p.mode === 'rest' || p.mode === 'ended' ? start() : setP((x) => ({ ...x, mode: x.mode === 'playing' ? 'paused' : 'playing' })))
+  // The other side over the same terminal: once it has been played, shown whole at once, to compare; Replay plays it.
+  const choose = (s: 'after' | 'before') => {
+    if (s === side) return
+    setSide(s)
+    if (p.mode !== 'rest') start(true)
+  }
+  const onEnd = (n: number) => setP((x) => (x.n === n && x.mode !== 'rest' ? { ...x, mode: 'ended' } : x))
+  const keys = (e: KeyboardEvent<HTMLDivElement>) => {
+    const own = e.target === e.currentTarget || (e.target instanceof HTMLElement && e.target.classList.contains('xterm-helper-textarea'))
+    if (!own || (e.key !== ' ' && e.key !== 'Enter') || e.metaKey || e.ctrlKey || e.altKey) return
+    e.preventDefault()
+    toggle()
+  }
+  const facts = runFacts(cmds)
+  const label = p.mode === 'playing' ? 'Pause' : p.mode === 'paused' ? 'Resume' : p.mode === 'ended' ? 'Replay' : 'Play'
+  return (
+    <div className={cn('flex min-w-0 flex-col gap-1.5', className)}>
+      <div role="group" aria-label={`Terminal: ${cmds.map((c) => c.command).join(', ')}`} tabIndex={0} onKeyDown={keys}
+        className="flex min-w-0 flex-col overflow-hidden rounded-[10px] border border-term-border bg-term text-[12px] leading-[15px] outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+        data-testid="terminal" data-size="full" data-state={p.mode} data-side={side} data-pair={run.before ? 'true' : undefined}>
+        <Bar>
+          {run.before && (
+            <span className="mr-1 flex rounded-md bg-white/[0.06] p-0.5" role="group" aria-label="Before or after the change">
+              {(['before', 'after'] as const).map((s) => (
+                <button key={s} type="button" aria-pressed={side === s} onClick={() => choose(s)} data-testid="terminal-side" data-side={s}
+                  className={cn(BAR_BUTTON, 'h-5 px-1.5 text-[11px]', side === s && 'bg-white/[0.12] text-term-text')}>{s === 'before' ? run.beforeLabel : 'After'}</button>
+              ))}
+            </span>
+          )}
+          <button type="button" onClick={toggle} className={BAR_BUTTON} data-testid="terminal-play" data-playing={p.mode === 'playing' || undefined}
+            aria-label={`${label} ${cmds.length > 1 ? 'the commands' : 'the command'}`}>
+            {p.mode === 'playing' ? <Pause aria-hidden /> : p.mode === 'ended' ? <RotateCcw aria-hidden /> : <Play aria-hidden />}{label}
+          </button>
+        </Bar>
+        {/* At rest, or while the recordings load: the prompt lines, as text; a click on them plays. */}
+        {!parts || p.mode === 'rest'
+          ? <div className={cn('px-3 py-2', p.mode === 'rest' && 'cursor-pointer')} onClick={p.mode === 'rest' ? () => start() : undefined}><Commands cmds={cmds} /></div>
+          : <div className="px-3 py-2"><Screen task={task} parts={parts} n={p.n} whole={p.whole} playing={p.mode === 'playing'} onEnd={onEnd} /></div>}
+      </div>
+      <span className="sr-only" aria-live="polite">{p.mode === 'ended' ? 'Played to the end' : p.mode === 'playing' ? 'Playing' : p.mode === 'paused' ? 'Paused' : ''}</span>
+      {(facts || unread) && (
+        <div className={cn('px-0.5 text-[12px]', cmds.some(failedExit) ? 'text-text' : 'text-muted')} data-testid="terminal-facts">
+          {[run.before && side === 'before' ? run.beforeLabel : '', facts, unread ? 'Flow couldn’t read this recording.' : ''].filter(Boolean).join(' · ')}
         </div>
       )}
     </div>

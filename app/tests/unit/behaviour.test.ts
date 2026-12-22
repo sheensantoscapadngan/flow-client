@@ -128,6 +128,10 @@ describe('flows and the surface block', () => {
     expect(post.errors.map((e) => e.status)).toEqual(['403', '409', '422'])
     expect(post.nearest!.differences).toHaveLength(3)
     expect(get.kind).toBe('changed')
+    // Its Before keeps its request and its response apart, so the two sides show the same way and toggle in place.
+    expect(get.beforeParts!.map((p) => p.label)).toEqual(get.parts.map((p) => p.label).filter((l) => l === 'Request' || l === 'Response'))
+    expect(get.beforeParts!.find((p) => p.label === 'Response')!.code).toContain('"invoices"')
+    expect(post.beforeParts).toBeUndefined()
     expect(lineDiff(get.before!, get.after!).after.filter((l) => l.added).map((l) => l.text.trim())).toEqual(['"id": "exp_8f2k",', '"kind": "members",', '"rows": 2400,', '"url": "https://files.acme.dev/exp_8f2k.csv",', '"expires_at": "2026-12-13T10:00:00Z"'])
   })
 

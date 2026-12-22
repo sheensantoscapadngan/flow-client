@@ -10,6 +10,7 @@ import {
   CRITERION_LABEL,
   type ChangeKind,
   type ContractCard,
+  type ContractPart,
   type Criterion,
   type Facet,
   type InventoryRow,
@@ -22,7 +23,9 @@ import { Askable, rowAttrs } from './context'
 import { Trailing } from './slots'
 import { facetRank, facetSummary } from './Facets'
 import { WhyNot } from './WhyNot'
-import { Code, Inline, Md } from './Md'
+import { Inline, langOf, Md } from './Md'
+import { Pane, Panes, SideToggle } from '../Exchange'
+import type { HttpSide } from '../../../../shared/exchange'
 
 // ------------------------------------------------------------------------------------------------ layout
 
@@ -209,80 +212,132 @@ export function BeforeAfter({ before, after, mono = true, labels = ['Before', 'A
 /** What "its nearest sibling" is, in plain words: the existing one most like it, with every difference listed. */
 const SIBLING_LABEL = 'Compared with the most similar one that already exists'
 
-/** One contract: method and path, who can call it, request and response (or before and after), errors, and its nearest
- * sibling with every difference marked. */
-export function ContractView({ c }: { c: ContractCard }) {
-  const b = behaviourRef('contract', 'rules', c.title, c.id)
+const REQUEST = /^request\b/i
+const RESPONSE = /^(response|returns|output)\b/i
+const whole = (code: string): HttpSide => ({ head: '', headers: [], body: code })
+
+/** A contract's request beside its response (stacked when narrow), as an API call's are (Exchange.tsx); with `other`,
+ * the other side's parts, the words that differ marked. Its other parts (errors written as code, a block with no
+ * label) follow as they are. */
+function ContractParts({ parts, other, tone }: { parts: ContractPart[]; other?: ContractPart[] | null; tone?: 'add' | 'del' }) {
+  const req = parts.find((p) => p.label && REQUEST.test(p.label))
+  const res = parts.find((p) => p.label && RESPONSE.test(p.label))
+  const rest = parts.filter((p) => p !== req && p !== res)
+  const against = (re: RegExp) => (other ? other.find((o) => o.label && re.test(o.label))?.code ?? '' : null)
+  const reqPane = req && <Pane label={req.label} side={whole(req.code)} language={langOf(req.lang)} against={against(REQUEST)} tone={tone} testid="contract-request" />
+  const resPane = res && <Pane label={res.label} side={whole(res.code)} language={langOf(res.lang)} against={against(RESPONSE)} tone={tone} testid="contract-response" />
   return (
-    <Askable about={b} quote={() => ({ text: [c.title, ...c.parts.map((p) => `${p.label ?? ''}\n${p.code}`), c.before && `Before:\n${c.before}`, c.after && `After:\n${c.after}`].filter(Boolean).join('\n\n'), where: 'Contracts' })}>
-      <Panel className="contract overflow-hidden" testid="contract">
+    <>
+      {reqPane && resPane ? <Panes>{reqPane}{resPane}</Panes> : reqPane || resPane}
+      {rest.map((p, i) => <div key={i} className="mt-2 first:mt-0"><Pane label={p.label ?? ''} side={whole(p.code)} language={langOf(p.lang)} testid="contract-part" /></div>)}
+    </>
+  )
+}
+
+/** What a contract says when it is open: who can call it, its request beside its response (a changed one's Before or
+ * After, the words that differ marked), its errors, the fields by role, its nearest sibling and its notes. */
+function ContractBody({ c, side }: { c: ContractCard; side: 'before' | 'after' }) {
+  const changed = Boolean(c.before && c.after)
+  const then = side === 'before'
+  return (
+    <>
+      {c.who && <p className="m-0 mb-3 flex items-start gap-1.5 text-[12px]"><ShieldCheck className="mt-0.5 size-3.5 flex-none text-muted" aria-hidden /><span><Inline text={c.who.replace(/^who can call it:\s*/i, '')} /></span></p>}
+      {changed && c.beforeParts && c.parts.length
+        ? <ContractParts parts={then ? c.beforeParts : c.parts} other={then ? c.parts : c.beforeParts} tone={then ? 'del' : 'add'} />
+        : changed
+          ? <Pane label={then ? 'Before' : 'After'} side={whole(then ? c.before! : c.after!)} against={then ? c.after : c.before} tone={then ? 'del' : 'add'} language={null} testid="contract-shape" />
+          : <ContractParts parts={c.parts} />}
+      {c.errors.length > 0 && (
+        <div className="mt-3">
+          <div className="mb-1 text-[11px] font-medium text-muted">Errors</div>
+          {c.errors.map((e, i) => (
+            <div key={i} className="flex items-baseline gap-2 py-0.5 text-[12px]">
+              <span className="w-10 flex-none font-mono font-medium">{e.status}</span><span>{e.when}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {c.byRole.length > 0 && (
+        <div className="mt-3 text-[12px]">
+          <div className="mb-1 text-[11px] font-medium text-muted">Fields by role</div>
+          {c.byRole.map((f, i) => <div key={i}><span className="font-mono">{f.field}</span> <span className="text-muted">only for</span> {f.roles}</div>)}
+        </div>
+      )}
+      {c.nearest && (
+        <div className="mt-3 rounded-[10px] bg-surface-2/60 px-3 py-2.5" data-testid="sibling">
+          <div className="text-[11px] font-medium text-muted">{SIBLING_LABEL}</div>
+          <div className="mt-0.5 font-mono text-[12px]">{c.nearest.name}</div>
+          {c.nearest.shape && <div className="mt-0.5 font-mono text-[11px] text-muted">{c.nearest.shape}</div>}
+          <ul className="m-0 mt-2 list-none p-0">
+            {c.nearest.differences.map((d, i) => (
+              <li key={i} className="mt-1 flex items-start gap-2 text-[12px]" data-testid="difference">
+                <span className="mt-[6px] size-1.5 flex-none rounded-full bg-needs" aria-hidden /><span><Inline text={d} /></span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {c.sibling && (
+        <div className="mt-3 overflow-x-auto rounded-[10px] border border-border" data-testid="sibling">
+          <div className="bg-surface-2/60 px-3 pt-1.5 text-[11px] font-medium text-muted">{SIBLING_LABEL}</div>
+          <table className="w-full border-collapse text-[12px]">
+            <thead>
+              <tr className="bg-surface-2/60"><th className="px-3 py-1.5 text-left font-medium text-muted" />{c.sibling.items.map((x, i) => <th key={i} className="px-3 py-1.5 text-left font-medium text-muted"><Inline text={x} /></th>)}</tr>
+            </thead>
+            <tbody>
+              {c.sibling.aspects.map((a, i) => (
+                <tr key={i} className={cn('border-t border-border', a.differs && 'bg-needs-soft')} data-testid={a.differs ? 'difference' : undefined}>
+                  <td className="px-3 py-1.5 text-muted">{a.name}</td>
+                  {a.values.map((v, j) => <td key={j} className={cn('px-3 py-1.5', a.differs && j === 0 && 'font-medium')}><Inline text={v} /></td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {c.notes && <Md text={c.notes} where={c.title} className="mt-2" />}
+    </>
+  )
+}
+
+/**
+ * One contract: a line by default, its method and path and what it has (its errors); opened, its body (ContractBody). A
+ * changed contract has Before and After as a toggle over the same view. `inRow`: shown in a row whose own line already
+ * says its kind, its name and its chips, and opens and folds it (an API route's, a contract's on How it's built), so it
+ * is the body alone, with the toggle over it when it changed: nothing the row says is said twice.
+ */
+export function ContractView({ c, inRow = false }: { c: ContractCard; inRow?: boolean }) {
+  const b = behaviourRef('contract', 'rules', c.title, c.id)
+  const [open, setOpen] = useState(false)
+  const [side, setSide] = useState<'before' | 'after'>('after')
+  const changed = Boolean(c.before && c.after)
+  const meta = [c.errors.length ? `${c.errors.length} ${c.errors.length === 1 ? 'error' : 'errors'}` : '', c.nearest || c.sibling ? 'beside the most similar one' : ''].filter(Boolean).join(' · ')
+  const quote = () => ({ text: [c.title, ...c.parts.map((p) => `${p.label ?? ''}\n${p.code}`), c.before && `Before:\n${c.before}`, c.after && `After:\n${c.after}`].filter(Boolean).join('\n\n'), where: 'Contracts' })
+  if (inRow) {
+    return (
+      <Askable about={b} quote={quote} className="pl-5 pr-[var(--ask-gutter,5rem)]" attrs={{ 'data-testid': 'contract', 'data-open': 'true', 'data-side': side, 'data-in-row': 'true' }}>
+        {changed && <SideToggle side={side} onSide={setSide} className="mb-2 w-fit" />}
+        <div data-testid="contract-body"><ContractBody c={c} side={side} /></div>
+      </Askable>
+    )
+  }
+  return (
+    <Askable about={b} quote={quote}>
+      <Panel className="contract overflow-hidden" testid="contract" attrs={{ 'data-open': open ? 'true' : 'false', 'data-side': side }}>
         {/* Its chips end where Ask (and Raise, on a review) begin: the card's gutter, never a fixed one under Raise. */}
-        <div className="flex items-center gap-2 border-b border-border px-4 py-2.5 pr-[var(--ask-gutter,5rem)]">
-          <KindBadge kind={c.kind} />
-          {c.method && <span className="rounded-md bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-medium">{c.method}</span>}
-          <span className="min-w-0 flex-1 truncate font-mono text-[13px]">{c.path ?? c.title.replace(/^(new|changed|removed)\s*:\s*/i, '').replace(/`/g, '')}</span>
+        <div className={cn('flex items-center gap-2 py-1.5 pr-[var(--ask-gutter,5rem)] pl-2', open && 'border-b border-border')}>
+          <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} data-testid="contract-open"
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md p-1 text-left outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60">
+            <ChevronRight className={cn('size-3.5 flex-none text-muted transition-transform duration-150', open && 'rotate-90')} aria-hidden />
+            <KindBadge kind={c.kind} />
+            {c.method && <span className="rounded-md bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-medium">{c.method}</span>}
+            <span className="min-w-0 flex-1 truncate font-mono text-[13px]">{c.path ?? c.title.replace(/^(new|changed|removed)\s*:\s*/i, '').replace(/`/g, '')}</span>
+            {meta && <span className="flex-none text-[12px] text-muted" data-testid="contract-meta">{meta}</span>}
+          </button>
+          {changed && <SideToggle side={side} onSide={setSide} />}
           <Trailing b={b} />
         </div>
-        <div className="px-4 py-3">
-          {c.who && <p className="m-0 mb-3 flex items-start gap-1.5 text-[12px]"><ShieldCheck className="mt-0.5 size-3.5 flex-none text-muted" aria-hidden /><span><Inline text={c.who.replace(/^who can call it:\s*/i, '')} /></span></p>}
-          {c.before && c.after ? <BeforeAfter before={c.before} after={c.after} /> : (
-            c.parts.map((p, i) => (
-              <div key={i} className="mt-2 first:mt-0">
-                {p.label && <div className="mb-1 text-[11px] font-medium text-muted">{p.label}</div>}
-                <Code code={p.code} lang={p.lang} where={c.title} className="my-0" />
-              </div>
-            ))
-          )}
-          {c.errors.length > 0 && (
-            <div className="mt-3">
-              <div className="mb-1 text-[11px] font-medium text-muted">Errors</div>
-              {c.errors.map((e, i) => (
-                <div key={i} className="flex items-baseline gap-2 py-0.5 text-[12px]">
-                  <span className="w-10 flex-none font-mono font-medium">{e.status}</span><span>{e.when}</span>
-                </div>
-              ))}
-            </div>
-          )}
-          {c.byRole.length > 0 && (
-            <div className="mt-3 text-[12px]">
-              <div className="mb-1 text-[11px] font-medium text-muted">Fields by role</div>
-              {c.byRole.map((f, i) => <div key={i}><span className="font-mono">{f.field}</span> <span className="text-muted">only for</span> {f.roles}</div>)}
-            </div>
-          )}
-          {c.nearest && (
-            <div className="mt-3 rounded-[10px] bg-surface-2/60 px-3 py-2.5" data-testid="sibling">
-              <div className="text-[11px] font-medium text-muted">{SIBLING_LABEL}</div>
-              <div className="mt-0.5 font-mono text-[12px]">{c.nearest.name}</div>
-              {c.nearest.shape && <div className="mt-0.5 font-mono text-[11px] text-muted">{c.nearest.shape}</div>}
-              <ul className="m-0 mt-2 list-none p-0">
-                {c.nearest.differences.map((d, i) => (
-                  <li key={i} className="mt-1 flex items-start gap-2 text-[12px]" data-testid="difference">
-                    <span className="mt-[6px] size-1.5 flex-none rounded-full bg-needs" aria-hidden /><span><Inline text={d} /></span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {c.sibling && (
-            <div className="mt-3 overflow-x-auto rounded-[10px] border border-border" data-testid="sibling">
-              <div className="bg-surface-2/60 px-3 pt-1.5 text-[11px] font-medium text-muted">{SIBLING_LABEL}</div>
-              <table className="w-full border-collapse text-[12px]">
-                <thead>
-                  <tr className="bg-surface-2/60"><th className="px-3 py-1.5 text-left font-medium text-muted" />{c.sibling.items.map((x, i) => <th key={i} className="px-3 py-1.5 text-left font-medium text-muted"><Inline text={x} /></th>)}</tr>
-                </thead>
-                <tbody>
-                  {c.sibling.aspects.map((a, i) => (
-                    <tr key={i} className={cn('border-t border-border', a.differs && 'bg-needs-soft')} data-testid={a.differs ? 'difference' : undefined}>
-                      <td className="px-3 py-1.5 text-muted">{a.name}</td>
-                      {a.values.map((v, j) => <td key={j} className={cn('px-3 py-1.5', a.differs && j === 0 && 'font-medium')}><Inline text={v} /></td>)}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {c.notes && <Md text={c.notes} where={c.title} className="mt-2" />}
-        </div>
+        {open && <div className="px-4 py-3" data-testid="contract-body"><ContractBody c={c} side={side} /></div>}
       </Panel>
     </Askable>
   )
