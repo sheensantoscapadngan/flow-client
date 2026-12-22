@@ -179,7 +179,7 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
       {row.findings.length > 0 && proof?.setup.finding && !ended && (
         <>
           <Label>The finding it shows</Label>
-          <div className="flex flex-col gap-2">{row.findings.map((k) => <div key={k}>{proof.setup.finding!(k)}</div>)}</div>
+          {proof.setup.finding(row.findings)}
         </>
       )}
       <Frames task={task} frames={media.frames} />

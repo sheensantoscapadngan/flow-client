@@ -350,6 +350,12 @@ function demoPrDetails(number: number, author: string, review: boolean) {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+/** A decision's save that fails, on a build or a review (an e2e test sets `globalThis.__flowDemoDecideFails`): its row
+ * opens again, saying why, with what was typed. */
+function decideFails() {
+  if ((globalThis as { __flowDemoDecideFails?: boolean }).__flowDemoDecideFails) throw new Error('Flow could not reach the change to save it.')
+}
+
 declare global {
   /* eslint-disable no-var */
   /** The comments posted one at a time on demo data, each post the drafts it sent (their ids). */
@@ -1563,6 +1569,7 @@ export class FixtureSource implements DataSource {
 
   async decideBatch(name: string, items: BatchDecision[]) {
     const c = this.card(name)
+    decideFails()
     const rest = items.filter((i) => !this.laterDecide(c, i.key, i.decision, i.note, i.said))
     if (rest.length) this.triage(c, rest)
   }
@@ -1864,6 +1871,7 @@ export class FixtureSource implements DataSource {
     // Held while an e2e test sets `globalThis.__flowDemoDecideHold`, so it can see what a click shows before the engine
     // answers.
     while ((globalThis as { __flowDemoDecideHold?: boolean }).__flowDemoDecideHold) await sleep(50)
+    decideFails()
     if (c.kind === 'review') {
       if (this.laterDecide(c, subject, choice, reason)) return
       return this.triage(c, [{ key: subject, decision: choice as TriageChoice, note: reason }])

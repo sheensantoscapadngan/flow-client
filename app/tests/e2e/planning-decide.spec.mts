@@ -71,13 +71,14 @@ test('in Planning, the findings are on Decisions and decidable, beside the risks
   await shot('decide-planning-narrow')
   await page.setViewportSize({ width: 1240, height: 860 })
 
-  // Decided as in any stage: dropped, it leaves the list, and the stop goes with it.
+  // Decided as in any stage: dropped, it folds to its line saying so, and the stop goes with it.
   const serious = row('The export link works for anyone who has it')
   if (!(await serious.getByTestId('decide-drop').isVisible())) await serious.locator('button[aria-expanded]').first().click()
   await serious.getByTestId('decide-drop').click()
   await serious.getByLabel('Reason').fill('Links expire within the hour')
   await serious.getByTestId('decide-save').click()
-  await expect(page.getByTestId('finding')).toHaveCount(1)
+  await expect(serious.getByTestId('finding-decided')).toHaveText('Won’t fix')
+  await expect(page.getByTestId('finding')).toHaveCount(2)
   await expect(page.getByTestId('next')).not.toContainText('A serious finding needs your decision.')
 })
 

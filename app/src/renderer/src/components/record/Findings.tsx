@@ -20,7 +20,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { behaviourModel, changeChoices, type ChangeChoice, type ChoiceMatches } from '../../../../shared/behaviour'
 import { displayText, displayTitle } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
-import { behaviourLeftLine, byRound, carriedLine, changedLine, clearDefects, commentsWait, findingSections, findingsModel, hasRounds, likelihoodWord, nextOpen, noneLeftLine, otherPlaces, ownFindingOf, picturesRemovable, rowLeftLine, sameAsTitle, scenarioParts, sectionOf, stepsToReach, tallyLine, withoutPicture, type FindingRow, type FindingSection, type FindingsModel, type Left } from '../../../../shared/findings'
+import { behaviourLeftLine, byRound, carriedLine, changedLine, clearDefects, commentsWait, findingSections, findingsModel, hasRounds, likelihoodWord, noneLeftLine, otherPlaces, ownFindingOf, picturesRemovable, rowLeftLine, sameAsTitle, scenarioParts, sectionOf, stepsToReach, tallyLine, withoutPicture, type FindingRow, type FindingSection, type FindingsModel, type Left } from '../../../../shared/findings'
 import { decisionRequest, EXPLAIN_SIMPLY, repliesLine, type CardRecord } from '../../../../shared/record'
 import { pageEntity, pageOf } from '../../../../shared/page'
 import { codeLink, picturesNotPosted, type ReviewView } from '../../../../shared/review'
@@ -30,7 +30,9 @@ import { checkMark, EXPLAINED_LINE, NOT_CONFIRMED } from '../../../../shared/ver
 import { fileUrl, flow } from '../../api'
 import { useAttachments, type Upload } from '../../attach'
 import { pastedFiles, PromptInputAddFiles, PromptInputAttachments } from '../../ai-elements/prompt-input'
-import { useIntent } from '../../intent'
+import { useDecideFold } from '../../decideFold'
+import { useIntent, type IntentView } from '../../intent'
+import type { FoldRow } from '../../../../shared/fold'
 import { triageDecided } from '../../../../shared/deciding'
 import type { Toast } from '../../intent'
 import { Badge } from '../../ui/badge'
@@ -44,6 +46,7 @@ import type { ChooseHost } from '../SuggestedChoice'
 import { cardEnded } from '../Done'
 import { CodeText, Fold, Severity } from '../panels'
 import { useCodePlaces } from '../CodePlaces'
+import { IntentLine } from '../IntentLine'
 import { NotChecked } from '../NotChecked'
 import { openGithub } from '../PrChip'
 import { useRowKeys } from './Ask'
@@ -95,9 +98,15 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
   // An older Flow (on another machine) does not keep a note on a decision: its rows decide in one click, no note.
   const notes = editable && Boolean(v.triage.notes)
   const rounds = hasRounds(model)
+  const { run, forTarget } = useIntent(task, toast)
+  const root = useFocus(task)
   // The row open now: the first one not decided, until the person opens or closes another (Go through findings sends
-  // it to the first one again).
-  const [open, setOpen] = useState<string | null>(() => peekFocus(task) ?? firstOpen(model))
+  // it to the first one again). Deciding a row folds it as it leaves Needs you, and the next one not decided opens in
+  // its place and takes the keyboard, so going through the list is one click a row and the page stays where it is
+  // (renderer/src/decideFold.ts).
+  const fold = useDecideFold(task, [...model.rows, ...model.tidy].map((r) => foldRow(r, forTarget)), { single: true, next: true, root,
+    initial: () => [peekFocus(task) ?? firstOpen(model)].filter((k): k is string => Boolean(k)) })
+  const openRow = fold.toggle
   const [asking, setAsking] = useState<string | null>(null)
   // What is decided is folded away (your comments, what you dropped, as the tidy-ups are), so what still needs you is
   // the list; a part opens for a row a link goes to.
@@ -114,30 +123,20 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
   modelRef.current = model
   useEffect(() => watchFocus((t) => {
     const id = t === task ? peekFocus(task) : null
-    if (id) (setOpen(id), unfold(sectionOf(modelRef.current, id)))
-  }), [task])
-  const root = useFocus(task)
+    if (id) (openRow(id, true), unfold(sectionOf(modelRef.current, id)))
+  }), [task, openRow])
   useRowKeys(root, (id) => setAsking((a) => (a === id ? a : id)))
 
-  const { run } = useIntent(task, toast)
   const { decide, saveNote } = useFindingDecide(task, v, notes, onChanged, toast)
 
-  // Where to land once a decision shows: a row decided leaves Needs you, and the next one not decided opens in its
-  // place and takes the keyboard (going through the list is one click per row, the page left where it is); a row
-  // undone is back in Needs you, opened and marked there. Waits for the row to move, so nothing shifts twice.
-  const landing = useRef<{ key: string; until: 'decided' | 'open'; go: string | null } | null>(null)
+  // A row undone is back in Needs you, opened there (the fold), and marked, once it shows there.
+  const undone = useRef<string | null>(null)
   useLayoutEffect(() => {
-    const l = landing.current
-    const r = l && [...model.rows, ...model.tidy].find((x) => x.key === l.key)
-    if (!l || !r || (l.until === 'open') !== (r.state === 'open')) return
-    landing.current = null
-    if (l.until === 'open') return focusEntity(task, r.key)
-    setOpen(l.go)
-    const el = l.go ? root.current?.querySelector<HTMLElement>(`[data-entity="${CSS.escape(l.go)}"]`) : null
-    if (!el) return
-    el.focus({ preventScroll: true })
-    el.firstElementChild?.scrollIntoView({ block: 'nearest' })
-  }, [model, task, root])
+    const r = undone.current && [...model.rows, ...model.tidy].find((x) => x.key === undone.current)
+    if (!r || r.state !== 'open') return
+    undone.current = null
+    focusEntity(task, r.key)
+  }, [model, task])
 
   const clear = clearDefects(model)
   const [bulk, setBulk] = useState<{ keys: string[]; ids: string[] } | null>(null)
@@ -175,15 +174,15 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
   // Flow drafts nothing while a finding is left to decide, here or on Behaviour: a comment says it waits for them.
   const waits = commentsWait(v, model.left)
   const row = (mixed: boolean) => (r: FindingRow) => (
-    <Row key={r.key} task={task} r={r} v={v} editable={editable} mixed={mixed} open={open === r.key} asking={asking === r.key} replies={s.threads?.[threadKey(r)]}
+    <Row key={r.key} task={task} r={r} v={v} editable={editable} mixed={mixed} open={fold.isOpen(r.key)} asking={asking === r.key} replies={s.threads?.[threadKey(r)]}
       canNote={notes && r.source === 'found' && !r.carried && !r.comment?.posted} onNote={(said) => saveNote(r, said)}
       // The row asks for a note as it is decided: where the engine keeps it (a finding of Flow's, on a Flow that keeps
       // notes) and on the walkthrough's points, whose note is the comment's words or the decision's why.
       asksNote={(notes && r.source === 'found' && !r.carried) || (editable && r.source === 'point')}
       together={Boolean(together && r.draftId && together.includes(r.draftId))} waits={waits} onComments={onComments}
-      onToggle={() => setOpen((o) => (o === r.key ? null : r.key))} onAsk={() => setAsking((a) => (a === r.key ? null : r.key))}
+      onToggle={() => openRow(r.key)} onAsk={() => setAsking((a) => (a === r.key ? null : r.key))}
       onDecide={(c, note, said) => {
-        landing.current = c === 'undecided' ? { key: r.key, until: 'open', go: null } : r.state === 'open' ? { key: r.key, until: 'decided', go: nextOpen(model, r.key)?.key ?? null } : null
+        undone.current = c === 'undecided' ? r.key : null
         decide(r, c, note, said)
       }} />
   )
@@ -291,15 +290,15 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
 function useFindingDecide(task: string, v: ReviewView, notes: boolean, onChanged: () => void, toast: Toast) {
   const { run } = useIntent(task, toast)
   // Every decision shows on its row the moment it is clicked (intent.ts): a finding of Flow's is laid over the card's
-  // status decided (shared/deciding.ts triageDecided), so it moves to its part and the counts drop in the same frame;
-  // a failure puts it back, with why and Try again.
+  // status decided (shared/deciding.ts triageDecided), so it folds and moves to its part and the counts drop in the
+  // same frame; a failure puts it back, opened, saying why on the row with Try again.
   // `said`: the person's own note, given in the row as they decide (how the comment should read, why it is dropped).
   const decide = useCallback((r: FindingRow, choice: 'comment' | 'drop' | 'undecided', note = '', said = '') => {
     if (r.source === 'found') {
       // With a note, the decision and the note go together (`flow decide --said`), never one without the other.
       const withSaid = Boolean(said && notes && choice !== 'undecided')
       run('decide', withSaid ? { batch: [{ key: r.key, decision: choice, note, said }] } : { key: r.key, decision: choice, note }, {
-        target: r.key, status: (x) => triageDecided(x, [{ key: r.key, decision: choice, ...(withSaid ? { said } : {}) }])
+        target: r.key, line: true, status: (x) => triageDecided(x, [{ key: r.key, decision: choice, ...(withSaid ? { said } : {}) }])
       })
     } else if (r.source === 'point' && r.choice && choice !== 'undecided') {
       const c = r.choice
@@ -309,7 +308,7 @@ function useFindingDecide(task: string, v: ReviewView, notes: boolean, onChanged
       // (Flow drafts it with the others), and the answer recorded. The row shows it answered from the click (its
       // request's `decision`, rowState).
       run('record.decision', { decision: choice }, {
-        target: r.key,
+        target: r.key, line: true,
         via: async () => {
           if (choice === 'comment') {
             try {
@@ -330,7 +329,7 @@ function useFindingDecide(task: string, v: ReviewView, notes: boolean, onChanged
   // The person's own note on a decision (Add a note): kept with it, only the note changes (`flow decide --said`).
   const saveNote = useCallback((r: Pick<FindingRow, 'key' | 'state'>, said: string) => {
     const decision = v.decisions.get(r.key)?.decision ?? v.followup.findings?.find((f) => f.key === r.key)?.decision ?? (r.state === 'drop' ? 'drop' : 'comment')
-    run('decide', { batch: [{ key: r.key, decision, said }] }, { target: r.key, status: (x) => triageDecided(x, [{ key: r.key, decision, said }]) })
+    run('decide', { batch: [{ key: r.key, decision, said }] }, { target: r.key, line: true, status: (x) => triageDecided(x, [{ key: r.key, decision, said }]) })
     return true
   }, [run, v])
 
@@ -338,15 +337,16 @@ function useFindingDecide(task: string, v: ReviewView, notes: boolean, onChanged
 }
 
 /**
- * A finding the Behaviour page decides on its broken row (a seen failure shows it, `claimed_findings`): its row as the
- * Findings tab has it, with Comment on it, Drop it and Ask, and the same decision code, in the row's pane. Nothing when
- * the review does not have it.
+ * The findings the Behaviour page decides on its broken row (a seen failure shows them, `claimed_findings`): each as the
+ * Findings tab has it, with Comment on it, Drop it and Ask, and the same decision code, in the row's pane. Decided, a
+ * row folds where it is to its one line, saying what was decided, with Undo, and the next one still to decide opens
+ * (renderer/src/decideFold.ts). Nothing for one the review does not have.
  */
-export function FindingChoices({ s, v, model, findingKey, toast, onChanged }: {
+export function FindingChoices({ s, v, model, keys, toast, onChanged }: {
   s: TaskStatus
   v: ReviewView
   model: FindingsModel
-  findingKey: string
+  keys: string[]
   toast: Toast
   onChanged: () => void
 }) {
@@ -354,15 +354,23 @@ export function FindingChoices({ s, v, model, findingKey, toast, onChanged }: {
   const editable = !cardEnded(s)
   const notes = editable && Boolean(v.triage.notes)
   const { decide, saveNote } = useFindingDecide(task, v, notes, onChanged, toast)
-  const [open, setOpen] = useState(false)
-  const [asking, setAsking] = useState(false)
-  const r = model.claimed.find((x) => x.key === findingKey) ?? null
-  if (!r) return null
+  const { forTarget } = useIntent(task)
+  const [asking, setAsking] = useState<ReadonlySet<string>>(() => new Set())
+  const rows = keys.map((k) => model.claimed.find((x) => x.key === k)).filter((r): r is FindingRow => Boolean(r))
+  const root = useRef<HTMLDivElement>(null)
+  const fold = useDecideFold(task, rows.map((r) => foldRow(r, forTarget)), { next: true, root })
+  if (!rows.length) return null
+  const ask = (key: string) => setAsking((a) => (a.has(key) ? new Set([...a].filter((k) => k !== key)) : new Set([...a, key])))
   return (
-    <div className="overflow-hidden rounded-[10px] border border-border bg-surface" data-testid="pane-finding" data-key={r.key}>
-      <Row task={task} r={r} v={v} editable={editable} mixed asking={asking} open={open} replies={s.threads?.[threadKey(r)]}
-        canNote={notes && !r.carried && !r.comment?.posted} onNote={(said) => saveNote(r, said)} asksNote={notes && !r.carried}
-        together={false} waits={commentsWait(v, model.left)} onToggle={() => setOpen((o) => !o)} onAsk={() => setAsking((a) => !a)} onDecide={(c, note, said) => decide(r, c, note, said)} />
+    <div ref={root} className="flex flex-col gap-2">
+      {rows.map((r) => (
+        <div key={r.key} className="overflow-hidden rounded-[10px] border border-border bg-surface" data-testid="pane-finding" data-key={r.key}>
+          <Row task={task} r={r} v={v} editable={editable} mixed asking={asking.has(r.key)} open={fold.isOpen(r.key)} replies={s.threads?.[threadKey(r)]}
+            canNote={notes && !r.carried && !r.comment?.posted} onNote={(said) => saveNote(r, said)} asksNote={notes && !r.carried}
+            together={false} waits={commentsWait(v, model.left)} onToggle={() => fold.toggle(r.key)} onAsk={() => ask(r.key)}
+            onDecide={(c, note, said) => decide(r, c, note, said)} />
+        </div>
+      ))}
     </div>
   )
 }
@@ -408,6 +416,19 @@ function FoldedRows({ sec, label, open, onToggle, children }: { sec: Exclude<Fin
   )
 }
 
+/** A row as it shows now: a walkthrough point's answer from the click (its request), before the record has it; a
+ * finding of Flow's shows its decision from the click already (laid over the card's status, triageDecided). */
+function shownRow(row: FindingRow, mine: IntentView | undefined): FindingRow {
+  return row.source === 'point' && mine?.kind === 'record.decision' && mine.phase !== 'failed' && row.state === 'open'
+    ? { ...row, state: mine.args.decision as FindingRow['state'] } : row
+}
+
+/** A row as the fold reads it (renderer/src/decideFold.ts): what it shows decided, from the click. */
+function foldRow(r: FindingRow, forTarget: (key: string) => IntentView[]): FoldRow {
+  const state = shownRow(r, forTarget(r.key).at(-1)).state
+  return { key: r.key, decided: state === 'open' ? null : state }
+}
+
 /** A finding's thread: the one it had in triage (its key); a row of the walkthrough's or yours, its own. */
 const threadKey = (r: FindingRow) => r.key
 
@@ -440,11 +461,9 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
   onAsk: () => void
   onDecide: (c: 'comment' | 'drop' | 'undecided', note?: string, said?: string) => void
 }) {
-  // A walkthrough point's answer shows from the click (its request), before the record has it.
   const { run, forTarget } = useIntent(task)
-  const mine = forTarget(row.key).at(-1)
-  const r = row.source === 'point' && mine?.kind === 'record.decision' && mine.phase !== 'failed' && row.state === 'open'
-    ? { ...row, state: mine.args.decision as FindingRow['state'] } : row
+  const mine = forTarget(row.key)
+  const r = shownRow(row, mine.at(-1))
   const [editing, setEditing] = useState(false)
   const [noting, setNoting] = useState(false)
   // Comment on it or Drop it pressed: the row's line for a note, before anything is decided.
@@ -523,6 +542,8 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
             }} />
         </div>
       )}
+      {/* A decision Flow did not save, or one that was not needed: why, with Try again. */}
+      <IntentLine views={mine} testid="finding-line" className="-mt-1 px-4 pb-2.5 pl-10" />
       {/* The drop an earlier round made, standing for this one, with why. */}
       {r.carried && (
         <p className="m-0 -mt-1 px-4 pb-2 pl-10 text-[12px] text-muted [overflow-wrap:anywhere]" data-testid="finding-carried">{displayText(carriedLine(r.carried))}</p>

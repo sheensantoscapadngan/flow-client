@@ -16,6 +16,7 @@ type CardKind = 'build' | 'review'
 
 const READY = (label: string): Outcome => ({ label, tone: 'ready' })
 const QUIET = (label: string): Outcome => ({ label, tone: 'neutral' })
+const LATER = QUIET('Left for later')
 
 // `flow decide` words a note it wrote itself with these (bin/flow `decide`); the chip says the same.
 const DECIDE_PREFIX = /^(?:fix it|not worth acting on|noted|deferred to later work):\s*/i
@@ -56,11 +57,14 @@ export function outcomeOf(d: Pick<RecDecision, 'source' | 'chosen' | 'title' | '
   if (d.source === 'discuss') {
     // A change decided in the app and not made yet; a note `flow decide` kept for later work.
     if (word === 'change' && d.pending) return QUIET('Not changed yet')
-    if (word === 'note' && (DEFERRED.test(d.title.trim()) || DEFERRED.test(d.why.trim()))) return QUIET('Left for later')
+    if (word === 'note' && (DEFERRED.test(d.title.trim()) || DEFERRED.test(d.why.trim()))) return LATER
     if (word === 'drop' && kind === 'review') return TRIAGE.drop
   }
   return out
 }
+
+/** What a build card's finding decided other than with a fix says on its folded row: what the record's chip says. */
+export const findingDecided = (choice: 'drop' | 'note' | 'defer'): string => (choice === 'defer' ? LATER : OUTCOMES.discuss[choice]).label
 
 /** The row's title without the words `flow decide` put before it, which its chip says ("not worth acting on: …"). */
 export function outcomeTitle(d: Pick<RecDecision, 'title'>): string {

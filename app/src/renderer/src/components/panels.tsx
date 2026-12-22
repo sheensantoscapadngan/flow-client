@@ -9,12 +9,14 @@ import { OUTCOME_WORDS } from '../../../shared/planreview'
 import { plainError } from '../../../shared/errors'
 import { displayText, displayTitle } from '../../../shared/display'
 import { answeredAlreadyLine, answeredLine, EXPLAIN_SIMPLY, repliesLine } from '../../../shared/record'
-import { fixesWaiting, fixHow, fixHowSource, rowDraft } from '../../../shared/deciding'
+import { findingChoice, fixesWaiting, fixHow, fixHowSource, rowDraft } from '../../../shared/deciding'
+import { findingDecided, restates } from '../../../shared/decided'
 import { LEDGER_FOLD, ledgerSummary, ledgerTotals, reviewsLabelFor, screenedLine } from '../../../shared/ledger'
 import { buildFindings } from '../../../shared/rungate'
 import { checkMark, EXPLAINED_LINE } from '../../../shared/verified'
 import { ASKED_AGAIN, decidedBeforeFold, decidedBeforeLabel, earlierLine, earlierWhyLine, EARLY_MARK, EARLY_TITLE } from '../../../shared/earlier'
 import { fileUrl } from '../api'
+import { useDecideFold } from '../decideFold'
 import { useIntent } from '../intent'
 import { Badge, type Tone } from '../ui/badge'
 import { Button } from '../ui/button'
@@ -23,6 +25,7 @@ import { Banner, EmptyState } from '../ui/feedback'
 import { Changes } from './Changes'
 import { useCodePlaces } from './CodePlaces'
 import { Chat } from './Chat'
+import { IntentLine } from './IntentLine'
 import { Markdown } from './Markdown'
 import { NotChecked } from './NotChecked'
 
@@ -302,7 +305,7 @@ type RowChoice = 'fix' | 'drop' | 'note' | 'defer'
  * every serious finding is decided (Card.tsx). What is typed is kept (shared/deciding.ts rowDraft) until it is saved,
  * so a refresh or a save that fails never loses it.
  */
-export function DecideRow({ draftId, failed, onDecide, onAsk, howDefault }: {
+export function DecideRow({ draftId, failed, onDecide, onAsk, onCancel, howDefault }: {
   /** Where the row's typing is kept until it is saved: the task and the finding. */
   draftId: string
   /** The decision clicked here that Flow did not save (its request failed): the field opens again with it. */
@@ -310,6 +313,8 @@ export function DecideRow({ draftId, failed, onDecide, onAsk, howDefault }: {
   /** Records the choice; true once saved. */
   onDecide: (choice: DecisionChoice, reason: string) => Promise<boolean>
   onAsk?: () => void
+  /** Changing a decision made before: Cancel leaves it as it was. */
+  onCancel?: () => void
   /** What Say how's field starts with: the way the finding's thread settled. */
   howDefault?: string
 }) {
@@ -352,6 +357,7 @@ export function DecideRow({ draftId, failed, onDecide, onAsk, howDefault }: {
       {(['drop', 'note', 'defer'] as const).map((c) => (
         <Button key={c} variant="ghost" size="sm" onClick={() => open(c)} data-testid={`decide-${c}`}>{REASON[c].label}</Button>
       ))}
+      {onCancel && <Button variant="ghost" size="sm" onClick={onCancel} data-testid="decide-cancel">Cancel</Button>}
       {onAsk && (
         <>
           <span className="flex-1" />
@@ -440,7 +446,13 @@ function FixHow({ how, draftId, onSave }: {
   )
 }
 
-function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, replies, decideAbove, onDecide }: {
+/**
+ * A finding as a row that opens: what goes wrong, its thread, and its choices. Decided, it folds to its one line
+ * (renderer/src/decideFold.ts), which says what was chosen (Fix pending, Won’t fix, …) with Change beside it: the row
+ * opens again on its choices, and the newest decision replaces the one before. A decision Flow did not save opens it
+ * again, saying why with Try again, the choice and what was typed still there.
+ */
+function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, replies, onDecide }: {
   task: string
   f: Finding
   blocking: boolean
@@ -454,20 +466,24 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
   onAsk: () => void
   /** The thread's turns, for "2 replies" on the closed row. */
   replies?: number
-  decideAbove: boolean
   /** Records a decision on it; true once saved. */
   onDecide: (key: string, c: DecisionChoice, r: string) => Promise<boolean>
 }) {
-  // The finding the stop card on top asks about: one row here, pointing up; open, only its thread.
-  const above = decideAbove && !f.pending_fix
-  // Decided: a fix waits to be made (shown the moment it is clicked: the decision's overlay, intent.ts).
-  const decided = Boolean(f.pending_fix)
+  // Decided: a fix waits to be made, or it was decided otherwise (shown the moment it is clicked: the decision's
+  // overlay, intent.ts).
+  const chosen = findingChoice(f)
+  const decided = chosen !== null
+  // Change on the decided line: its choices again, until one is made or Cancel.
+  const [changing, setChanging] = useState(false)
+  useEffect(() => setChanging(false), [chosen])
   const how = fixHow(f)
   const mark = checkMark(f)
-  // A decision on it Flow did not save: what was chosen and typed, for the field to open on again.
-  const last = useIntent(task).forTarget(f.key).at(-1)
+  // A decision on it Flow did not save: what was chosen and typed, for the field to open on again, and why, on the row.
+  const mine = useIntent(task).forTarget(f.key)
+  const last = mine.at(-1)
   const failedDecision = last?.kind === 'decide' && last.phase === 'failed'
     ? { choice: last.args.decision as RowChoice, reason: String(last.args.note ?? '') } : null
+  const reason = f.decided?.reason && !restates(f.decided.reason, f.title) ? f.decided.reason : null
   // A highlight in the row (InlineAsk) or the palette's Ask about this opens its own thread here.
   const row = useRef<HTMLDivElement>(null)
   const ask = useRef(onAsk)
@@ -481,7 +497,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
     return () => el?.removeEventListener('flow-ask', on)
   }, [])
   return (
-    <div ref={row} className="finding min-w-0" data-testid="finding" data-intent-region="" data-key={f.key} data-entity={f.key} data-above={above || undefined} {...places.row}
+    <div ref={row} className="finding min-w-0" data-testid="finding" data-intent-region="" data-key={f.key} data-entity={f.key} data-decided={chosen ?? undefined} {...places.row}
       onKeyDown={(e) => {
         if (e.key !== 'a' || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest('input, textarea, [contenteditable=true]')) return
         e.preventDefault()
@@ -504,13 +520,13 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
           {!open && replies ? <span className="flex-none rounded-full bg-surface-2 px-2 text-[11px] font-medium leading-5 text-muted" data-testid="ask-replies">{repliesLine(replies)}</span> : null}
         </button>
         {f.pending_fix ? <Badge tone="running" className="flex-none" data-testid="finding-fix-pending">Fix pending</Badge>
-          : above ? (
-            <button type="button" onClick={toStop} data-testid="decide-above"
-              className="flex-none cursor-pointer rounded text-[12px] text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
-              Decide it above ↑
-            </button>
-          ) : early ? <span title={EARLY_TITLE}><Badge tone="neutral" className="flex-none" data-testid="finding-early">{EARLY_MARK}</Badge></span>
+          : f.decided ? <Badge tone="neutral" className="flex-none" data-testid="finding-decided">{findingDecided(f.decided.choice)}</Badge>
+          : early ? <span title={EARLY_TITLE}><Badge tone="neutral" className="flex-none" data-testid="finding-early">{EARLY_MARK}</Badge></span>
           : blocking ? <Badge tone="needs" className="flex-none">Needs you</Badge> : null}
+        {decided && !changing && (
+          <Button variant="ghost" size="sm" className="flex-none text-muted" onClick={() => (open || onToggle(), setChanging(true))}
+            title="Decide it again: the newest decision is the one that counts" data-testid="finding-change">Change</Button>
+        )}
         {places.toggle}
       </div>
       {places.list}
@@ -531,7 +547,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
                 onClick={() => void onDecide(f.key, f.earlier!.choice, f.earlier!.reason ?? '')}>Keep that decision</Button>
             </div>
           )}
-          {!above && consequence(f) && (
+          {consequence(f) && (
             <div>
               <div className="mb-0.5 text-[12px] font-medium text-muted">What goes wrong</div>
               {/* What this part of the product does first, for a reader with no context (confirm-findings). */}
@@ -541,7 +557,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
               </p>
             </div>
           )}
-          {!above && f.who && (
+          {f.who && (
             <div data-testid="finding-who">
               <div className="mb-0.5 text-[12px] font-medium text-muted">Who it hits</div>
               <p className="m-0 text-[13px]">{displayText(f.who)}</p>
@@ -574,82 +590,93 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
             <Chat key={String(typing)} task={task} session={`thread:${f.key}`} empty="" compact chipsFirst autoFocus={typing} className="border-0 bg-transparent"
               suggestions={['Is this real?', 'How would you fix it?', 'What breaks if we leave it?', EXPLAIN_SIMPLY]} />
           </div>
-          {!decided && !above && <DecideRow draftId={`${task}\0${f.key}`} failed={failedDecision} onDecide={(c, r) => onDecide(f.key, c, r)} howDefault={f.agreed_fix} />}
+          {reason && (
+            <div data-testid="finding-decided-why">
+              <div className="mb-0.5 text-[12px] font-medium text-muted">Your reason</div>
+              <p className="m-0 text-[13px] [overflow-wrap:anywhere]">{displayText(reason)}</p>
+            </div>
+          )}
+          <IntentLine views={mine} testid="finding-line" />
+          {(!decided || changing || failedDecision) && (
+            <DecideRow draftId={`${task}\0${f.key}`} failed={failedDecision} onDecide={(c, r) => onDecide(f.key, c, r)} howDefault={f.agreed_fix}
+              onCancel={decided && changing ? () => setChanging(false) : undefined} />
+          )}
         </div>
       )}
     </div>
   )
 }
 
-/** Brings the stop card on top into view, with focus on its first choice. */
-function toStop() {
-  const stop = document.querySelector<HTMLElement>('[data-testid=stop]')
-  if (!stop) return
-  void stop.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-  stop.querySelector<HTMLElement>('button')?.focus({ preventScroll: true })
-}
+/** A build card's findings as the fold reads them (renderer/src/decideFold.ts): each with what was decided on it. */
+const foldRows = (fs: Finding[]) => fs.map((f) => ({ key: f.key, decided: findingChoice(f) }))
 
 /**
- * A finding the Behaviour page decides on its Doesn't work row (a seen failure shows it, `claimed_findings`), on a
- * build: its row as Decisions would list it, opened, with the same choices and decision code, in the row's pane (the
- * build's half of ProofSetup.finding; a review's is record/Findings.tsx FindingChoices). Nothing once it is no longer
- * open.
+ * The findings the Behaviour page decides on its Doesn't work row (a seen failure shows them, `claimed_findings`), on a
+ * build: each as Decisions would list it, with the same choices and decision code, in the row's pane (the build's half
+ * of ProofSetup.finding; a review's is record/Findings.tsx FindingChoices). Each one still to decide is open; decided,
+ * it folds where it is to its one line, saying what was decided, and the next one still to decide opens.
  */
-export function ClaimedFinding({ s, findingKey, onDecide }: {
+export function ClaimedFindings({ s, keys, onDecide }: {
   s: TaskStatus
-  findingKey: string
+  keys: string[]
   onDecide: (key: string, c: DecisionChoice, r: string) => Promise<boolean>
 }) {
-  const [open, setOpen] = useState(true)
-  const f = s.findings?.open?.find((x) => x.key === findingKey)
-  if (!f) return null
+  const all = [...(s.findings?.open ?? []), ...(s.findings?.decided ?? [])]
+  const rows = keys.map((k) => all.find((f) => f.key === k)).filter((f): f is Finding => Boolean(f))
+  const root = useRef<HTMLDivElement>(null)
+  const fold = useDecideFold(s.task!.name, foldRows(rows), { next: true, root, initial: () => rows.filter((f) => !findingChoice(f)).map((f) => f.key) })
+  if (!rows.length) return null
   return (
-    <div data-testid="pane-finding" data-key={f.key}>
-      <Rows>
-        <FindingRow task={s.task!.name} f={f} blocking={(s.findings?.blocking ?? []).includes(f.key)} early={false} open={open} typing={false}
-          onToggle={() => setOpen((o) => !o)} onAsk={() => setOpen(true)} decideAbove={false} onDecide={onDecide} replies={s.threads?.[f.key]} />
-      </Rows>
+    <div ref={root} className="flex flex-col gap-2">
+      {rows.map((f) => (
+        <div key={f.key} data-testid="pane-finding" data-key={f.key}>
+          <Rows>
+            <FindingRow task={s.task!.name} f={f} blocking={(s.findings?.blocking ?? []).includes(f.key)} early={false} open={fold.isOpen(f.key)} typing={false}
+              onToggle={() => fold.toggle(f.key)} onAsk={() => fold.toggle(f.key, true)} onDecide={onDecide} replies={s.threads?.[f.key]} />
+          </Rows>
+        </div>
+      ))}
     </div>
   )
 }
 
-/** What the reviews found: the open findings first (each a row that opens), then what happened to the rest. */
-export function Findings({ s, onDecide, onFixNow, focus, decideAbove }: {
+/**
+ * What the reviews found: the findings still to decide first (each a row that opens), then those decided (a fix
+ * waiting, or dropped, a note, later), then what happened to the rest. Deciding a row folds it where it is to its one
+ * line, which says what was decided, and the next one still to decide opens (renderer/src/decideFold.ts).
+ */
+export function Findings({ s, onDecide, onFixNow }: {
   s: TaskStatus
   /** Records a decision (Fix it records the choice only); true once saved. */
   onDecide: (key: string, c: DecisionChoice, r: string) => Promise<boolean>
   /** Make the fixes now: the fixes chosen so far, before the rest are decided. Absent while Flow works on the card. */
   onFixNow?: () => void
-  /** A finding to open (Ask Claude on a stop card). */
-  focus?: string | null
-  /** The stop card on top already decides the serious ones. */
-  decideAbove?: boolean
 }) {
+  const task = s.task!.name
   // Only what was checked against the code; one line for the candidates still waiting for it (shared/rungate.ts).
   // Early ones (the reviews still run) need nobody yet; ones found again and decided before list apart.
-  const { open, line, early, carried } = buildFindings(s)
+  const { open, decided: apart, line, early, carried } = buildFindings(s)
   const [before, setBefore] = useState(false)
   const blocking = new Set(s.findings?.blocking ?? [])
   // Each finding Flow's own rounds saw, once, without the ones the check set aside (shared/ledger.ts).
   const summary = ledgerSummary(s.run?.loop?.ledger ?? [])
   const { rows: ledger, screened } = summary
-  // One open finding opens by itself, unless the stop card on top already asks about it; so does every finding whose
-  // thread already has replies.
-  const [shown, setShown] = useState<Set<string>>(() => new Set([
-    ...(focus ? [focus] : open.length === 1 && !(decideAbove && blocking.has(open[0].key)) ? [open[0].key] : []),
-    ...open.filter((f) => (s.threads?.[f.key] ?? 0) > 0 || f.thread).map((f) => f.key)]))
+  // By what needs you as the list first shows; after that, a row keeps its place when it is decided (useDecideFold).
+  const todo = open.filter((f) => !f.pending_fix).sort((a, b) => Number(blocking.has(b.key)) - Number(blocking.has(a.key)))
+  const listed = [...todo, ...open.filter((f) => f.pending_fix), ...apart]
+  // One finding still to decide opens by itself; so does every one whose thread already has replies.
+  const root = useRef<HTMLDivElement>(null)
+  const fold = useDecideFold(task, foldRows(listed), { next: true, root, initial: () => [
+    ...(todo.length === 1 ? [todo[0].key] : []), ...todo.filter((f) => (s.threads?.[f.key] ?? 0) > 0 || f.thread).map((f) => f.key)] })
+  const byKey = new Map(listed.map((f) => [f.key, f]))
   // The finding opened by hand (a click, or `a` on its row): its box takes the cursor.
   const [typing, setTyping] = useState<string | null>(null)
   const [all, setAll] = useState(false)
-  useEffect(() => void (focus && setShown((x) => new Set([...x, focus]))), [focus])
-  const toggle = (k: string, to?: boolean) => setShown((x) => {
-    const next = new Set(x)
-    const on = to ?? !next.has(k)
-    if (on) (next.add(k), setTyping(k))
-    else next.delete(k)
-    return next
-  })
-  if (!open.length && !ledger.length && !s.findings?.error && !line && !carried.length) return null
+  const toggle = (k: string, to?: boolean) => {
+    if (to ?? !fold.isOpen(k)) setTyping(k)
+    fold.toggle(k, to)
+  }
+  if (!open.length && !apart.length && !ledger.length && !s.findings?.error && !line && !carried.length) return null
   // Fixes chosen while others still need a decision: they start by themselves once those are decided, or now.
   const waiting = fixesWaiting(s)
   const fixNow = onFixNow && waiting ? (
@@ -659,14 +686,15 @@ export function Findings({ s, onDecide, onFixNow, focus, decideAbove }: {
     <Section label={reviewsLabelFor(s, open, blocking, Boolean(line || s.findings?.error), early)} testid="findings" right={fixNow}>
       {s.findings?.error && <Banner className="mb-2">{plainError(s.findings.error)}</Banner>}
       {line && <p className="m-0 mb-3 text-[12px] text-muted" role="status" data-testid="findings-checking">{line}</p>}
-      {open.length > 0 && (
-        <Rows className="mb-3">
-          {[...open].sort((a, b) => Number(blocking.has(b.key)) - Number(blocking.has(a.key))).map((f) => (
-            <FindingRow key={f.key} task={s.task!.name} f={f} blocking={blocking.has(f.key)} early={early} open={shown.has(f.key)} typing={typing === f.key}
-              onToggle={() => toggle(f.key)} onAsk={() => toggle(f.key, true)} decideAbove={Boolean(decideAbove && blocking.has(f.key))}
-              onDecide={onDecide} replies={s.threads?.[f.key]} />
-          ))}
-        </Rows>
+      {listed.length > 0 && (
+        <div ref={root}>
+          <Rows className="mb-3">
+            {fold.order.map((k) => byKey.get(k)).filter((f): f is Finding => Boolean(f)).map((f) => (
+              <FindingRow key={f.key} task={task} f={f} blocking={blocking.has(f.key)} early={early} open={fold.isOpen(f.key)} typing={typing === f.key}
+                onToggle={() => toggle(f.key)} onAsk={() => toggle(f.key, true)} onDecide={onDecide} replies={s.threads?.[f.key]} />
+            ))}
+          </Rows>
+        </div>
       )}
       {/* A later check worded these anew; what was decided on them stands, the code there unchanged. */}
       {carried.length > 0 && (

@@ -584,7 +584,7 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
           <OverviewPanel s={s} v={v} proof={record ? {
             record, change: { s, kind: 'review' }, retest, setUp,
             // A finding a seen failure shows is decided on its broken row of the Behaviour page, with Findings' choices.
-            finding: findings ? (key) => <FindingChoices s={s} v={v} model={findings} findingKey={key} toast={toast} onChanged={refresh} /> : null,
+            finding: findings ? (keys) => <FindingChoices s={s} v={v} model={findings} keys={keys} toast={toast} onChanged={refresh} /> : null,
             left: findings?.left ?? null,
             steps: ended ? null : { steps: step.steps, groups: step.groups, at: step.at, onMarked: refresh,
               onWalk: (st) => (setTab('conversation'), setPending({ message: stepMessage(st), nonce: Date.now(), send: false })),

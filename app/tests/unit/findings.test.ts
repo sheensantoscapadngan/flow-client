@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { ChangeChoice } from '../../src/shared/behaviour'
-import { byRound, carriedLine, changedLine, clearDefects, findingSections, findingsModel, hasRounds, laterFindings, likelihoodWord, matchChoice, nextOpen, openRound, ownFindingOf, picturesRemovable, rowOrder, scenarioParts, sectionOf, stepsToReach, suggestComment, tallyLine, withoutPicture } from '../../src/shared/findings'
+import { byRound, carriedLine, changedLine, clearDefects, findingSections, findingsModel, hasRounds, laterFindings, likelihoodWord, matchChoice, openRound, ownFindingOf, picturesRemovable, rowOrder, scenarioParts, sectionOf, stepsToReach, suggestComment, tallyLine, withoutPicture } from '../../src/shared/findings'
 import { DemoLater, LATER_KEY } from '../../src/main/fixtures-later'
 import { READER_WORDS, withReaderWords } from '../../src/main/fixtures-words'
 import { reviewView } from '../../src/shared/review'
@@ -132,16 +132,6 @@ describe('the Findings sections', () => {
     expect(sectionOf(m, 'nothing@x')).toBeNull()
     expect(sectionOf(m, null)).toBeNull()
   })
-
-  it('goes on to the next one not decided once a row is decided, then the tidy-ups, then back to the top', () => {
-    const m = findingsModel({ v })
-    expect(nextOpen(m, keyOf('CDX-1'))?.key).toBe(keyOf('IMP-1'))
-    expect(nextOpen(m, keyOf('UX-1'))?.key).toBe(keyOf('CON-1'))
-    expect(nextOpen(m, keyOf('QUA-1'))?.key).toBe(keyOf('CDX-1'))
-    const last = findingsModel({ v: decided({ 'CDX-1': 'comment', 'IMP-1': 'drop', 'SEC-1': 'comment', 'ROB-1': 'drop', 'UX-1': 'drop', 'CON-1': 'drop' }) })
-    expect(nextOpen(last, keyOf('CON-1'))?.key).toBe(keyOf('QUA-1'))
-    expect(nextOpen(last, keyOf('QUA-1'))).toBeNull()
-  })
 })
 
 describe('the tally', () => {
@@ -214,7 +204,6 @@ describe('findings across rounds (design.md section 31)', () => {
     expect(byRound(findingSections(m).comments, true).map((g) => g.label)).toEqual(['Round 1 · 3'])
     // One round only: no headings, the list as it always was.
     expect(byRound(needs, false)).toEqual([{ round: 1, label: null, rows: needs }])
-    expect(nextOpen(m, 'x')?.key).toBe(LATER_KEY)
   })
 
   it('decided as a comment, it waits for its draft, then is one more comment to post', () => {

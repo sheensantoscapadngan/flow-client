@@ -222,9 +222,30 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   ends with the fixes due, the app starts them (Card.tsx `waitingToFix`: only after a decision this window made, or a
   fix it asked for while the card was busy, and once).
   Fixes saved while Fix it's own stream ran come out of its check's `done` line as `fixes_due`, and the stream makes
-  them in one more turn and check before `flow next` (once). A save that fails keeps the row's field open with what
-  was typed (shared/deciding.ts `rowDraft`, which also keeps it across a refresh). An engine older than this answers
-  without `fixes_due`; there Fix it starts the stream at once, as before.
+  them in one more turn and check before `flow next` (once). A save that fails opens the row again on its field with
+  what was typed (shared/deciding.ts `rowDraft`, which also keeps it across a refresh). An engine older than this
+  answers without `fixes_due`; there Fix it starts the stream at once, as before.
+- **Deciding folds the row (0.5.9).** Deciding a finding had nothing to show for it on an open row: the row stayed
+  open as it was, or, decided other than with a fix, it was gone. Now a decision folds its row in the frame of the
+  click (the request's overlay, intent.ts, and the fold in the same render), where it is, to its one line, which says
+  what was decided: **Fix pending**, **Won’t fix**, **Noted, no change** or **Left for later** on a build, **Your
+  comment** or **Dropped** on a review, the answer on a plan review's row. The way to change it stays one click away:
+  **Change** beside a build row's line opens its choices again (Cancel leaves it as it was; the newest decision is the
+  one that counts), Undo on a review's, Change and Undo on a plan review's. Opened, a build row decided other than
+  with a fix shows **Your reason**. For that, the status lists those findings apart: `findings.decided[]`, each as an
+  open finding is shown with `decided: {choice: drop|note|defer, reason}` from the newest point on its key (bin/flow
+  `decided_views`); a fix waiting stays in `findings.open` with `pending_fix`, and a fix made is the record's. The
+  same holds in every place a finding is decided: Decisions, a review's Findings, the plan review's rows, and the
+  findings a Behaviour row's detail shows (a build's or a review's). Where the list is gone through one by one, the
+  next one still to decide opens and takes the keyboard (only from inside the list, never from a field the person is
+  typing in). A row keeps its place while the list is up: Decisions sorts by what needs you as it first shows, and a
+  decided row stays where it was until the tab is shown afresh (a review's Findings tab moves it to its part, as
+  designed, section 32). Only a decision made in this window moves a row (a request of its own on the row's key); one
+  that arrives from elsewhere leaves the rows as the person has them. A save that fails opens the row again, saying
+  why on the row in plain words with **Try again** (the request's `line`, components/IntentLine.tsx), the choice and
+  what was typed still there; nothing goes to a toast, and a thread's suggested choice that sent it says it there
+  only while its line is the one that sent it, so it is never said twice. One mechanism for all of them:
+  shared/fold.ts (the fold, pure, tests/unit/fold.test.ts) through renderer/src/decideFold.ts `useDecideFold`.
 - **How it will be fixed, before the fixes start.** Each open finding gives `fix_how: {text, from: you|thread}`
   (bin/flow `open_finding_view`, local files only): the person's Say how line, or the way the finding's thread
   settled (the thread file's `agreed_fix`, below), the newer of the two. A fix that waits shows it under **How you want
@@ -4091,9 +4112,9 @@ of the plan as it is still stands): **Change the plan** (as the review suggests)
 with a line on how, starting from what the finding's thread settled, its "Say how:" line), **Keep the plan**
 (with a short reason, needed: the next round reads it), and **Ask** (a thread about that one finding,
 `thread:plan-review:<id>`, which names only these buttons and no terminal command). An answered row says the
-answer and its line, with Change and Undo; a toast says it took, or why it was refused (Keep without a reason,
-Flow revising the plan right now), and the row keeps what was typed. The next one still to answer opens in its
-place. Once every serious finding has an answer the API starts **`flow revise-plan`** by itself (as the build's
+answer and its line, with Change and Undo. Refused (Keep without a reason, Flow revising the plan right now), the
+row opens again, saying why with Try again, and keeps what was typed. Answered, the row folds to that line and the
+next one still to answer opens (section 19, "Deciding folds the row"). Once every serious finding has an answer the API starts **`flow revise-plan`** by itself (as the build's
 fixes start once every serious finding is decided): the planning conversation revises plan.md in one pass for the
 ones answered Change, asking nothing (an answer only the person can give becomes an open decision), every answer
 is written under `## Plan review responses` and in `plan_review_responses` with its round (flow adds any the pass
@@ -5224,9 +5245,10 @@ as `said` when the person gives one, and keeps it when it carries a decision ove
 to go through, so the tab is in parts (shared/findings.ts `findingSections`): **Needs you · N**, the rows not decided
 yet in their order, always open and first; then **Your comments · N**, **Dropped · N** and **Tidy-ups · N · M to go**,
 each a fold, closed when the tab opens. A decided row is one line there (Undo beside it, "Posted" once it is up);
-opened, it shows the comment that goes up, with Edit. Deciding a row moves it to its fold at once, and the next one
-not decided opens in its place and takes the keyboard (`nextOpen`), so the page stays where it is; Undo puts it back
-in Needs you, opened and marked. A link to a row opens the fold it is in; adding a finding of your own opens Your
+opened, it shows the comment that goes up, with Edit. Deciding a row moves it to its fold at once, folded to its line, and the next
+one not decided opens in its place and takes the keyboard (renderer/src/decideFold.ts, section 19 "Deciding folds the
+row"), so the page stays where it is; Undo puts it back in Needs you, opened and marked, and so does a save that
+fails, saying why on the row with Try again. A link to a row opens the fold it is in; adding a finding of your own opens Your
 comments, where it lands. With nothing left, Needs you is one quiet line: "All decided. 4 comments still to post, each
 from the Comments tab" ("Your comments are up; their threads are on the Comments tab" once all are posted), the link
 opening that tab once the card has it (or "Only the tidy-ups below are left."). A finding a failing test shows is

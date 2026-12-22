@@ -20,7 +20,7 @@ import { Chat, sendTurn, useChatSession, type Pending } from '../components/Chat
 import { ChatStrip, useCardChats } from '../components/CardChats'
 import { cardChatEmpty, DRAFT_CHAT, DRAFT_EMPTY, DRAFT_SESSION, EARLIER_CHAT, flowRoundLine, flowsOwnTurn, personsTurn, PLAN_CHAT, type StripChat } from '../../../shared/chats'
 import { toChat } from '../../../shared/chat'
-import { Changes, ClaimedFinding, Findings, hasTests, PlanPanel } from '../components/panels'
+import { Changes, ClaimedFindings, Findings, hasTests, PlanPanel } from '../components/panels'
 import { buildLeft } from '../../../shared/findings'
 import { claimedFindings, pageOf } from '../../../shared/page'
 import { PlanReviewRows } from '../components/PlanReviewRows'
@@ -500,11 +500,12 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const notFollowed = record ? record.decisions.map((d) => ({ d, f: followedOf(record, d) })).filter((x): x is { d: RecDecision; f: FollowedView } => x.f?.state === 'not_followed') : []
 
   // A finding's decision records the choice only (design.md section 19, "Deciding never blocks"), at once, whatever
-  // runs: the row shows it decided in the same frame (intent.ts), and a failure puts it back with why and Try again.
-  // The fixes start once every serious finding is decided and one is a fix: one pass for all of them.
+  // runs: the row shows it decided, folded, in the same frame (intent.ts, decideFold.ts), and a failure opens it again
+  // saying why on the row, with Try again. The fixes start once every serious finding is decided and one is a fix: one
+  // pass for all of them.
   const decide = async (k: string, choice: DecisionChoice, reason: string): Promise<boolean> => {
     run('decide', { key: k, decision: choice, note: reason }, {
-      target: k,
+      target: k, line: true,
       status: (v) => decidedHere(v, k, choice, reason),
       onAnswer: (a) => a.state === 'done' && startFixesAfter(decideOutcome(a.result), choice) && fix(null)
     })
@@ -861,7 +862,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           record, change: { s, kind: 'build' }, retest, built: canTest || built, setUp,
           // A finding a seen failure shows is decided on its Doesn't work row, as Decisions would (the same choices),
           // and each row says how many it waits on (shared/findings.ts Left).
-          finding: (key) => <ClaimedFinding s={s} findingKey={key} onDecide={decide} />,
+          finding: (keys) => <ClaimedFindings s={s} keys={keys} onDecide={decide} />,
           left,
           // While the plan is being changed, the old build's step waits with its other stops (shared/replan.ts).
           steps: ended || replanning ? null : { steps: step.steps, groups: step.groups, at: step.at, onMarked: refresh,
@@ -889,8 +890,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           onBehaviour={(id) => openView('behaviour', id)}
           onShow={retest ? showIt : null} proving={proving.ids}
           // A ledger of only screened entries is no finding to show (shared/ledger.ts).
-          deciding={s.findings?.open?.length || s.findings?.error || s.findings?.carried?.length || ledgerSummary(s.run?.loop?.ledger ?? []).rows.length
-            ? <RunGate s={s} kind="build" tab="findings"><Findings s={s} onDecide={decide} focus={null} decideAbove={false}
+          deciding={s.findings?.open?.length || s.findings?.decided?.length || s.findings?.error || s.findings?.carried?.length || ledgerSummary(s.run?.loop?.ledger ?? []).rows.length
+            ? <RunGate s={s} kind="build" tab="findings"><Findings s={s} onDecide={decide}
               // Make the fixes now, while others still need a decision and nothing else holds the card; on the list
               // only when the notice above offers no way to make them, so it shows once (shared/deciding.ts).
               onFixNow={!(s.running ?? []).length && !s.findings?.fixes_due && fixNowOnList(ended ? null : next)

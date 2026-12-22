@@ -9787,6 +9787,17 @@ def thread_decide_test():
     mine = [p for p in notes_points(folder) if p.get("finding") == key]
     check(len(mine) == 1 and mine[0]["decision"] == "drop" and reason in (mine[0].get("note") or ""),
           "clicking it records it as the person's answer, with that reason (%s)" % mine)
+    # Decided other than with a fix, it is listed apart with what was decided, so its row stays, folded; decided
+    # again, the newest decision is the one it says.
+    findings = json.loads(e.flow("status", "--json"))["findings"]
+    shown = [f for f in findings.get("decided", []) if f["key"] == key]
+    check(key not in [f["key"] for f in findings["open"]] and len(shown) == 1 and shown[0]["title"] == title
+          and shown[0]["decided"] == {"choice": "drop", "reason": reason} and not shown[0]["pending_fix"],
+          "a dropped finding is listed as decided, with its choice and reason (%s)" % shown)
+    e.flow("decide", key, "defer", "--reason", "after the release")
+    findings = json.loads(e.flow("status", "--json"))["findings"]
+    check([f["decided"] for f in findings["decided"] if f["key"] == key] == [{"choice": "defer", "reason": "after the release"}],
+          "decided again as Later, it says Later (%s)" % findings["decided"])
 
 
 def choose_line_test():

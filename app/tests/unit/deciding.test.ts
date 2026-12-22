@@ -37,7 +37,7 @@ describe('what a decision answered', () => {
 })
 
 describe('a decision shown at the click', () => {
-  it('on a build card: a fix waits with its line, anything else leaves the open list, and the stop counts it', () => {
+  it('on a build card: a fix waits with its line, anything else is decided apart with what was chosen, and the stop counts it', () => {
     const s = stopped()
     const [a, b] = s.findings!.open.map((f) => f.key)
     const fixed = decidedHere(s, a, 'fix', 'round half up')
@@ -45,8 +45,25 @@ describe('a decision shown at the click', () => {
     expect(fixed.findings!.blocking).not.toContain(a)
     const dropped = decidedHere(s, b, 'drop', 'not this change')
     expect(dropped.findings!.open.map((f) => f.key)).not.toContain(b)
+    expect(dropped.findings!.decided).toEqual([expect.objectContaining({ key: b, decided: { choice: 'drop', reason: 'not this change' } })])
+    expect(dropped.findings!.blocking).not.toContain(b)
+    // Decided again: the newest choice, in the one place for it.
+    const later = decidedHere(dropped, b, 'defer', 'after the release')
+    expect(later.findings!.decided!.map((f) => [f.key, f.decided])).toEqual([[b, { choice: 'defer', reason: 'after the release' }]])
+    const fixAfter = decidedHere(later, b, 'fix', '')
+    expect(fixAfter.findings!.decided).toEqual([])
+    expect(fixAfter.findings!.open.find((f) => f.key === b)).toMatchObject({ pending_fix: true })
+    expect(fixAfter.findings!.open.find((f) => f.key === b)!.decided).toBeUndefined()
     // The card as it was is left alone: the overlay is a new value.
     expect(s.findings!.open.find((f) => f.key === a)!.pending_fix).toBeFalsy()
+  })
+  it('on a build card: a status that already shows the decision comes back as it is, so the click lets go of it', () => {
+    const s = stopped()
+    const [a, b] = s.findings!.open.map((f) => f.key)
+    const shown = decidedHere(decidedHere(s, a, 'fix', ''), b, 'note', 'worth a look')
+    expect(decidedHere(shown, a, 'fix', '')).toBe(shown)
+    expect(decidedHere(shown, b, 'note', 'worth a look')).toBe(shown)
+    expect(decidedHere(shown, b, 'note', 'another reason')).not.toBe(shown)
   })
   it('on a review card: decided, its note kept, and undecided again puts it back', () => {
     const s = { triage: { groups: [], decisions: [{ id: 'D1', key: 'BUG-1@a', decision: 'drop' }], started: true, complete: false, undecided: ['BUG-2@b'] },

@@ -23,10 +23,11 @@ export interface ProofSetup {
   setUp?: (() => void) | null
   /** Your step (YourStep.tsx): the tests Flow couldn't finish, each in the detail of what waits on it. */
   steps?: StepSetup | null
-  /** A finding's choices, as the card decides it elsewhere: what a broken row of the Behaviour page offers for the
-   * finding its seen failure shows (behaviour/page/ItemPane.tsx). A review's Comment on it, Drop it and Ask (Findings.tsx
-   * FindingChoices); a build's own, as its Decisions tab has them (panels.tsx ClaimedFinding). */
-  finding?: ((key: string) => ReactNode) | null
+  /** The findings' choices, as the card decides them elsewhere: what a broken row of the Behaviour page offers for the
+   * findings its seen failure shows (behaviour/page/ItemPane.tsx), as one list, so deciding one folds it and opens the
+   * next (renderer/src/decideFold.ts). A review's Comment on it, Drop it and Ask (Findings.tsx FindingChoices); a
+   * build's own, as its Decisions tab has them (panels.tsx ClaimedFindings). */
+  finding?: ((keys: string[]) => ReactNode) | null
   /** What is still to decide (shared/findings.ts Left): each broken row says how many it waits on. */
   left?: Left | null
 }

@@ -140,10 +140,10 @@ test('a request Flow refuses rolls back where it showed, says why in plain words
   const t = await timeAnswer(page, () => row.getByTestId('decide-save').click())
   expect(t.ms).not.toBeNull()
   expect(t.ms!).toBeLessThanOrEqual(CEILING)
-  // Shown decided at once, then back with Flow's reason, in the app's words, and Try again.
-  await expect(page.getByText('Flow couldn’t do that. Try again.').first()).toBeVisible({ timeout: 5000 })
-  await expect(page.getByTestId('finding').filter({ hasText: 'The averages page skips the sign-in check' })).toBeVisible()
+  // Shown decided at once, then back, open, with Flow's reason on the row, in the app's words, and Try again.
+  await expect(row.getByTestId('finding-line')).toContainText('Flow couldn’t do that. Try again.', { timeout: 5000 })
+  await expect(row.getByTestId('finding-decided')).toHaveCount(0)
   await net('intent:decide', null)
-  await page.getByRole('button', { name: 'Try again' }).first().click()
-  await expect(page.getByTestId('finding').filter({ hasText: 'The averages page skips the sign-in check' })).toHaveCount(0, { timeout: 5000 })
+  await row.getByTestId('finding-line-retry').click()
+  await expect(row.getByTestId('finding-decided')).toHaveText('Left for later', { timeout: 5000 })
 })

@@ -56,6 +56,8 @@ async function openCard(board: 'build' | 'review', title: string) {
 const view = () => page.getByTestId('evidence-page')
 const pane = () => page.getByTestId('item-pane')
 const BUG = 'BUG-1@a1b2c3'
+/** Whether the demo fails to save a decision (fixtures.ts decideFails). */
+const decideFails = (on: boolean) => app.evaluate((_e, v) => { (globalThis as { __flowDemoDecideFails?: boolean }).__flowDemoDecideFails = v }, on)
 const item = (key: string) => view().locator(`[data-testid="page-item"][data-key="${key}"]`)
 
 async function openPage() {
@@ -296,17 +298,30 @@ for (const theme of ['light', 'dark'] as const) {
   })
 }
 
-test('deciding the finding in the pane shows at once', async () => {
+test('deciding the finding in the pane folds it at once to what was decided, and a save that fails opens it again', async () => {
   await setTheme('light')
   await openPage()
   await item(`problem:${BUG}`).click()
   const finding = pane().locator(`[data-testid="pane-finding"][data-key="${BUG}"]`)
+  const head = finding.getByTestId('finding-open')
+  await head.click()
+  await expect(head).toHaveAttribute('aria-expanded', 'true')
   await finding.getByTestId('finding-drop').click()
-  // Drop it asks for an optional note in the row first; Enter decides.
+  // Drop it asks for an optional note in the row first; Enter decides, and the row folds to its line, which says so.
   await page.keyboard.press('Enter')
   await expect(finding.getByTestId('finding-row')).toHaveAttribute('data-state', 'drop')
+  await expect(head).toHaveAttribute('aria-expanded', 'false')
+  await expect(finding.getByTestId('finding-state')).toHaveText('Dropped')
   await finding.getByTestId('finding-undo').click()
   await expect(finding.getByTestId('finding-row')).toHaveAttribute('data-state', 'open')
+  // Not saved: back and open, saying why on the row with Try again.
+  await decideFails(true)
+  await finding.getByTestId('finding-drop').click()
+  await page.keyboard.press('Enter')
+  await expect(finding.getByTestId('finding-line')).toContainText('Flow could not reach the change to save it.')
+  await expect(finding.getByTestId('finding-row')).toHaveAttribute('data-state', 'open')
+  await expect(head).toHaveAttribute('aria-expanded', 'true')
+  await decideFails(false)
   await page.keyboard.press('Escape')
 })
 

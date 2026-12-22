@@ -337,6 +337,9 @@ export interface Finding {
   // build findings: a thread exists; a fix was decided and waits for a discussion turn to make it
   thread?: boolean
   pending_fix?: boolean
+  /** A build finding decided other than with a fix (`findings.decided`, bin/flow decided_views): what was chosen, and
+   * the reason given. */
+  decided?: { choice: 'drop' | 'note' | 'defer'; reason?: string | null }
   /** How the person wants the pending fix made, in their words (Fix it's line). */
   fix_note?: string
   /** The way to fix it the finding's thread settled, in one line (its "Say how:" line, bin/flow cmd_thread). */
@@ -612,6 +615,9 @@ export interface TaskStatus {
    * could not build them, carried for at most a minute. */
   carried?: import('./steady').Carried[]
   findings?: { open: Finding[]; blocking?: string[]; error?: string | null; folded?: unknown[]; stale?: unknown[] | boolean
+    /** A build card: the findings the person decided other than with a fix (Drop, Note, Later), each with `decided`:
+     * its row stays, folded, saying what was decided (bin/flow decided_views). Absent from an older engine. */
+    decided?: Finding[]
     /** A review card: the findings a newer, confirmed review of the newer code no longer finds, each saying so in
      * `resolved` (bin/flow resolved_findings). */
     resolved?: (Finding & { resolved: string })[]

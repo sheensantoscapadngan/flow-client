@@ -487,14 +487,6 @@ export function sectionOf(m: Pick<FindingsModel, 'rows' | 'tidy'>, key: string |
   return !r ? null : r.state === 'open' ? 'needs' : r.state === 'comment' ? 'comments' : 'dropped'
 }
 
-/** The row to go on to once `key` is decided: the next one not decided after it (Needs you, then the tidy-ups), else
- * the first one not decided before it; null when nothing else is left. */
-export function nextOpen(m: Pick<FindingsModel, 'rows' | 'tidy'>, key: string): FindingRow | null {
-  const order = [...m.rows, ...m.tidy]
-  const at = order.findIndex((r) => r.key === key)
-  return order.slice(at + 1).find((r) => r.state === 'open') ?? order.find((r) => r.state === 'open' && r.key !== key) ?? null
-}
-
 /** The clear defects not decided yet: what "Comment on all N clear defects" comments on. */
 export function clearDefects(m: Pick<FindingsModel, 'rows'>): FindingRow[] {
   return m.rows.filter((r) => r.clear && r.state === 'open')

@@ -16,6 +16,8 @@ let userData: string
 
 /** What the main process asked the OS to open (shell.openExternal is replaced, so nothing really opens). */
 const opened = () => app.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened)
+/** Whether the demo fails to save a decision (fixtures.ts decideFails). */
+const decideFails = (on: boolean) => app.evaluate((_e, v) => { (globalThis as { __flowDemoDecideFails?: boolean }).__flowDemoDecideFails = v }, on)
 
 test.beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'flow-app-review-'))
@@ -224,6 +226,21 @@ test('Findings: Go through findings opens the first one; Comment on it and Drop 
   await expect(needs.filter({ hasText: 'Two callers still pass the old precision argument' })).toHaveCount(1)
   await expect(page.getByTestId('findings-dropped')).toHaveCount(0)
   await expect(page.getByTestId('findings-tally')).toHaveText(/^Your review so far: 2 comments · \d+ to go$/)
+
+  // A save that fails puts it back in Needs you, open, saying why on its row with Try again, which saves it.
+  await decideFails(true)
+  await imp.getByTestId('finding-drop').click()
+  await imp.getByTestId('finding-choose-go').click()
+  await expect(imp.getByTestId('finding-line')).toContainText('Flow could not reach the change to save it.')
+  await expect(imp).toHaveAttribute('data-state', 'open')
+  await expect(imp.getByTestId('finding-open')).toHaveAttribute('aria-expanded', 'true')
+  await decideFails(false)
+  await imp.getByTestId('finding-line-retry').click()
+  if (!(await imp.count())) await page.getByTestId('findings-dropped-toggle').click()
+  await expect(imp).toHaveAttribute('data-state', 'drop')
+  await expect(imp.getByTestId('finding-line')).toHaveCount(0)
+  await imp.getByTestId('finding-undo').click()
+  await expect(imp).toHaveAttribute('data-state', 'open')
 
   // Comment on all the clear defects is one explicit click, with Undo until they go up together.
   const all = page.getByTestId('comment-all')

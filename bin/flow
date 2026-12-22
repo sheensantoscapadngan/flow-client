@@ -12480,6 +12480,23 @@ def carried_view(f):
                  if f.get(k) not in (None, "")}, key=f["key"], earlier=f["earlier"])
 
 
+def decided_views(t, findings, points):
+    """The findings the person decided other than with a fix (Drop, Note, Later), as the status lists them apart: each
+    as an open finding is shown (open_finding_view), with `decided` {choice: drop|note|defer, reason}, from the newest
+    point on its key. So the row that showed one keeps it, folded, saying what was decided, and it can be decided again
+    (a later decision replaces it, `decide`). A fix waiting is an open finding's `pending_fix`, and a fix made is the
+    record's; a finding settled another way (a repeat's decision, an earlier one carried over) is not here."""
+    newest = {p["finding"]: p for p in points if p.get("finding") and p.get("decision")}
+    out = []
+    for f in findings:
+        p = newest.get(f["key"])
+        if not p or p["decision"] not in ("drop", "note") or settled_earlier(f):
+            continue
+        out.append(dict(open_finding_view(t, f, None),
+                        decided={"choice": "defer" if p.get("deferred") else p["decision"], "reason": p.get("note") or None}))
+    return out
+
+
 # The run's steps whose findings are still early: the reviews and the fix rounds have not settled them yet.
 EARLY_PHASES = ("implement", "simplicity", "reviews", "autofix")
 
@@ -27214,6 +27231,8 @@ def status_snapshot(t):
     pending = {p.get("finding"): p for p in points if pending_change(p)}
     out.update({"phase": task_phase(t, plan, stops, locks), "needs_you": stops, "plan": plan, "run": run,
                 "findings": {"open": [open_finding_view(t, f, of_keys(f, pending)) for f in findings],
+                             # What the person decided on the rest: shown folded where the open ones were.
+                             "decided": [] if findings_error else decided_views(t, every, points),
                              "blocking": [f["key"] for f in blocking],
                              "carried": [carried_view(f) for f in carried], "early": early,
                              # The fixes wait for every serious finding, early ones too. `queued` stays empty for

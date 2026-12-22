@@ -1,8 +1,10 @@
 // Deciding a build card's serious findings never blocks (design.md section 19, "Deciding never blocks"), on the demo
 // card that waits on three (FLOW_APP_DEMO_FINDINGS): Fix it records the choice only and the row says "Fix pending";
-// the stop says the fixes start once the rest are decided and offers them now; a decision made while Flow is busy is
-// saved and applied when it is free; a save that fails keeps what was typed; once the last one is decided the fixes
-// start by themselves, one pass for all of them. Views go to docs/ux/decide-*.png, light and dark, and narrow.
+// a decided row folds where it is to a line that says what was decided, and the next one opens ("Deciding folds the
+// row"); the stop says the fixes start once the rest are decided and offers them now; a decision made while Flow is
+// busy is saved and applied when it is free; a save that fails opens the row again, saying why, with what was typed;
+// once the last one is decided the fixes start by themselves, one pass for all of them. Views go to
+// docs/ux/decide-*.png, light and dark, and narrow.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -49,6 +51,8 @@ const setFlag = (name: '__flowDemoBusy' | '__flowDemoDecideFails', on: boolean) 
   app.evaluate((_e, [n, v]) => { (globalThis as Record<string, unknown>)[n as string] = v }, [name, on] as const)
 
 const row = (title: string) => page.getByTestId('finding').filter({ hasText: title })
+/** Whether a finding's row is open: its title is the button that opens it. */
+const expanded = (r: ReturnType<typeof row>) => r.locator('button[aria-expanded]').first()
 
 /** Every Make the fixes now on the screen, wherever it is: there is never more than one. */
 const fixNow = () => page.getByRole('button', { name: /^Make the (\d+ )?fix(es)? now$/ })
@@ -79,8 +83,14 @@ test('Fix it records the choice, the rest are decided at once even while Flow is
   await decisions()
   // Fix it on the first: recorded, nothing started, the row says so and the others can be decided straight away.
   const first = await open('Off by one in average()')
+  await expect(page.getByTestId('finding').first()).toContainText('Off by one in average()')
   await first.getByTestId('decide-fix').click()
+  // Decided, it folds where it is to its line, which says so with Change beside it, and the next one opens.
   await expect(first.getByTestId('finding-fix-pending')).toBeVisible()
+  await expect(expanded(first)).toHaveAttribute('aria-expanded', 'false')
+  await expect(first.getByTestId('finding-change')).toBeVisible()
+  await expect(page.getByTestId('finding').first()).toHaveAttribute('data-decided', 'fix')
+  await expect(expanded(row('Rounding drops the last digit'))).toHaveAttribute('aria-expanded', 'true')
   await expect(page.getByTestId('next')).toContainText('2 serious findings need your decision. Flow makes the fix you chose once they are decided.')
   // Offered once: on the notice, so not again over the list.
   await oneFixNow('notice')
@@ -101,11 +111,22 @@ test('Fix it records the choice, the rest are decided at once even while Flow is
   await second.getByTestId('decide-drop').click()
   await second.getByLabel('Reason').fill('The report rounds it again anyway')
   await second.getByTestId('decide-save').click()
-  await expect(row('Rounding drops the last digit')).toHaveCount(0)
+  // Dropped: still there, folded, saying so; opened, its reason, and Change opens its choices again.
+  await expect(second.getByTestId('finding-decided')).toHaveText('Won’t fix')
+  await expect(expanded(second)).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByTestId('finding')).toHaveCount(3)
   await expect(page.getByTestId('toast')).toHaveCount(0)
   await expect(page.getByText(/current work ends|already running|once it (ends|finishes)/i)).toHaveCount(0)
   await expect(page.getByTestId('next')).toContainText('A serious finding needs your decision.')
   await setFlag('__flowDemoBusy', false)
+  await expanded(second).click()
+  await expect(second.getByTestId('finding-decided-why')).toContainText('The report rounds it again anyway')
+  await expect(second.getByTestId('decide-drop')).toHaveCount(0)
+  await second.getByTestId('finding-change').click()
+  await expect(second.getByTestId('decide-drop')).toBeVisible()
+  await second.getByTestId('decide-cancel').click()
+  await expect(second.getByTestId('decide-drop')).toHaveCount(0)
+  await expanded(second).click()
   // Nothing starts while the third waits.
   await oneFixNow('notice')
 
@@ -120,20 +141,26 @@ test('Fix it records the choice, the rest are decided at once even while Flow is
   await expect(page.getByTestId('decision').filter({ has: page.locator('[data-outcome=change]') })).toContainText('Off by one in average()')
 })
 
-test('a save that fails keeps the field open with what was typed', async () => {
+test('a save that fails opens the row again, saying why, with what was typed', async () => {
   await decisions()
   const r = await open('The averages page skips the sign-in check')
   await setFlag('__flowDemoDecideFails', true)
   await r.getByTestId('decide-drop').click()
   await r.getByLabel('Reason').fill('Covered by the gateway')
   await r.getByTestId('decide-save').click()
-  // Shown decided at once; not saved, it comes back with the field open on what was typed, and why with Try again.
-  await expect(page.getByTestId('toast')).toContainText('Flow could not reach the change to save it.')
-  await expect(page.getByTestId('toast')).toContainText('Try again')
+  // Shown decided at once; not saved, it opens again on the field with what was typed, and says why on the row with
+  // Try again.
+  await expect(r.getByTestId('finding-line')).toContainText('Flow could not reach the change to save it.')
+  await expect(r.getByTestId('finding-line')).toContainText('Try again')
+  await expect(page.getByTestId('toast')).toHaveCount(0)
+  await expect(expanded(r)).toHaveAttribute('aria-expanded', 'true')
   await expect(r.getByLabel('Reason')).toHaveValue('Covered by the gateway')
+  await expect(r.getByTestId('finding-decided')).toHaveCount(0)
   await setFlag('__flowDemoDecideFails', false)
   await r.getByTestId('decide-save').click()
-  await expect(row('The averages page skips the sign-in check')).toHaveCount(0, { timeout: 10_000 })
+  await expect(r.getByTestId('finding-decided')).toHaveText('Won’t fix')
+  await expect(expanded(r)).toHaveAttribute('aria-expanded', 'false')
+  await expect(r.getByTestId('finding-line')).toHaveCount(0)
 })
 
 test('Make the fixes now makes the fixes chosen so far, and the rest still wait for a decision', async () => {
@@ -184,8 +211,18 @@ test('a serious finding a failing test shows is decided on its Doesn’t work ro
   await expect(item.getByTestId('item-waits')).toHaveText('1 finding to decide')
   await item.click()
   const finding = page.getByTestId('item-pane').locator(`[data-testid="pane-finding"][data-key="${BUG}"]`)
+  // A save that fails opens it again, saying why on the row.
+  await setFlag('__flowDemoDecideFails', true)
+  await finding.getByTestId('decide-fix').click()
+  await expect(finding.getByTestId('finding-line')).toContainText('Flow could not reach the change to save it.')
+  await expect(finding.locator('button[aria-expanded]').first()).toHaveAttribute('aria-expanded', 'true')
+  await expect(finding.getByTestId('decide-fix')).toBeVisible()
+  await setFlag('__flowDemoDecideFails', false)
+  // Decided, it folds where it is to its line, which says so: the label over it never stands alone.
   await finding.getByTestId('decide-fix').click()
   await expect(finding.getByTestId('finding-fix-pending')).toBeVisible()
+  await expect(finding.locator('button[aria-expanded]').first()).toHaveAttribute('aria-expanded', 'false')
+  await expect(finding.getByTestId('finding-line')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(item.getByTestId('item-waits')).toHaveCount(0)
   await expect(page.getByTestId('tab-behaviour').locator('.badge')).toHaveCount(0)
