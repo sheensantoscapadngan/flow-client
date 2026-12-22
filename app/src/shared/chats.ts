@@ -163,6 +163,12 @@ export function toRepoChats(v: unknown): RepoChat[] {
   return list.map(toRepoChat).filter((c): c is RepoChat => Boolean(c))
 }
 
+/** The chat the Chat page has open: the one picked, else the newest that is not closed. */
+export function chatOpen(chats: RepoChat[] | null | undefined, picked: string | null | undefined): RepoChat | null {
+  const list = chats ?? []
+  return list.find((c) => c.id === picked) ?? (picked ? null : list.find((c) => !c.closed) ?? null)
+}
+
 /** The repositories as POST /api/chats takes them: a checkout by its path, else GitHub's `owner/name`; `branch` when
  * the chat reads a chosen branch of it (sent only to an engine that lists chat branches). */
 export type ChatRepoRequest = ({ repo: string } | { github: string }) & { branch?: string }

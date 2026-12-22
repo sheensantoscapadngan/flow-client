@@ -31,7 +31,7 @@ import { MoreMenu } from '../ui/menu'
 import { TabView } from '../ui/tab-view'
 import { CardSkeleton, HeadLink, TabRow } from '../ui/card-parts'
 import { Page, PageHeader } from '../ui/page'
-import { CardEnd, cardEnded, cardEndLine, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
+import { CardEnd, cardEnded, cardEndLine, cardHasFolder, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
 import { useDeleteCard } from '../components/DeleteCard'
 import { NextPanel, Stepper } from '../components/Next'
 import { FixHost, FixWithFlowButton } from '../components/Repair'
@@ -42,7 +42,7 @@ import { useLiveProgress } from '../live'
 import { besideWork } from '../../../shared/review'
 import { BrowserPane, BrowserSplit, ScreenNote, useAppState, usePaneLayout } from '../components/BrowserPane'
 import { TryItButton } from '../components/TryIt'
-import { TerminalButton } from '../components/Terminal'
+import { CardTerminalButton } from '../components/Terminal'
 import { RepoChips } from '../components/RepoChips'
 import { PrDetailsButton, PrSheet } from '../components/PrSheet'
 import { AddRelatedPr } from '../components/RelatedPr'
@@ -433,8 +433,9 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
       {/* The top bar: where the page is, then its tools. The title is the page's heading; here it only says where. */}
       <PageHeader back={{ label: 'Review', onClick: onBack }} crumb onTitle={pane.covered ? pane.showCard : undefined} title={<span data-testid="crumb" title={title}>{title}</span>}>
         <TryItButton task={name} app={app} status={s} pane={pane} live={!ended} held={tryHeld({ kind: 'review', codeNotRun: Boolean(notRun) })} />
-        {/* A shell in the card's folder, in a panel below the page and the browser pane (Terminal.tsx). */}
-        {!ended && <TerminalButton card={name} kind="review" />}
+        {/* A shell in the card's folder while it has one, in a panel below the page and the browser pane (Terminal.tsx);
+            with none, the top bar's own button takes its place (App.tsx, by the same rule). */}
+        {cardHasFolder(s) && <CardTerminalButton card={name} kind="review" />}
         {/* ⋯ holds only what is rare or can't be undone (design.md section 24): linking a second PR, ending the card
             or deleting it. View changes is the head row's. */}
         <MoreMenu items={ended ? [] : [{ label: 'Add a related PR', onSelect: () => setRelating(true), testid: 'add-related-pr' },

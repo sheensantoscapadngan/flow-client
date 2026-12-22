@@ -3,9 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { TabId } from '../../shared/logic'
 import { waitsOnYou, withAsked } from '../../shared/stages'
 import { useAskedCards } from './intent'
-import { isDone } from '../../shared/done'
+import { hasFolder, isDone } from '../../shared/done'
 import type { CardRequest, DoctorItem, MachineInfo, StreamLine, TaskSummary } from '../../shared/types'
-import type { RepoChat } from '../../shared/chats'
+import { chatOpen, type RepoChat } from '../../shared/chats'
 import type { CardRepoRequest } from '../../shared/multi'
 import { flow, usePoll, useRepeat } from './api'
 import { useBoardPush } from './push'
@@ -15,8 +15,8 @@ import { NewReview } from './components/NewReview'
 import { NewChat } from './components/NewChat'
 import { Chats, type BuildBody } from './views/Chats'
 import { Palette } from './components/Palette'
-import { TerminalPanel, togglePanel, usePanelShown } from './components/Terminal'
-import { HOME_PANE } from '../../shared/terminal'
+import { TerminalPanel, togglePanel, TopTerminalButton, useOutsidePanel, usePanelShown } from './components/Terminal'
+import { cardLabel, HOME_PANE, onCard, outsideCards } from '../../shared/terminal'
 import { FindBar } from './components/FindBar'
 import { closeFind, findOnCard, openFind, useFind } from './find'
 import type { CardSearchHit } from '../../shared/search'
@@ -323,18 +323,24 @@ export function App() {
   // (shared/shortcuts.ts) and they are pressed here, so every listener above and in the cards gets them as usual.
   useEffect(() => flow().app.onShortcut?.((k) =>
     void window.dispatchEvent(new KeyboardEvent('keydown', { key: k, metaKey: OS === 'mac', ctrlKey: OS !== 'mac', bubbles: true, cancelable: true }))), [])
-  // Terminals (design.md, "Terminals"): Ctrl+` (on a Mac too, as in other developer tools) shows and hides the card's
-  // terminals panel on a card, and the panel of the terminals outside any card everywhere else. Hiding ends nothing.
-  const cardHere = nav.view === 'card' ? nav.name : nav.view === 'review' ? nav.name : null
-  const terminals = usePanelShown(HOME_PANE)
-  const cardTerminals = usePanelShown(cardHere ?? HOME_PANE) && cardHere != null
-  const termPane = useRef(cardHere ?? HOME_PANE)
-  termPane.current = cardHere ?? HOME_PANE
+  // Terminals (design.md, "Terminals"): one panel at the foot of the page, the card's own on a card and the one of the
+  // terminals outside cards on every other page; the page's terminal button, Ctrl+` (on a Mac too, as in other
+  // developer tools) and ⌘K all show and hide that one. Hiding ends nothing. A finished card whose folder is gone has no
+  // terminals of its own any more, so its page is like any other here.
+  const cardHere = nav.view === 'card' || nav.view === 'review' ? nav.name : null
+  const cardTask = cardHere ? (tasks ?? []).find((t) => t.name === cardHere) : undefined
+  const termCard = cardHere && !(cardTask && !hasFolder(cardTask)) ? cardHere : null
+  const termPane = termCard ?? HOME_PANE
+  const termHere = termCard ? onCard(termCard) : outsideCards(nav.view === 'chats' ? chatOpen(repoChats, nav.id) : null)
+  const termShown = usePanelShown(termPane)
+  const outside = useOutsidePanel(termHere)
+  const toggleTerminals = useRef(() => {})
+  toggleTerminals.current = () => togglePanel(termPane, termHere)
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.type !== 'keydown' || !e.ctrlKey || e.metaKey || e.altKey || e.code !== 'Backquote') return
       e.preventDefault()
-      togglePanel(termPane.current)
+      toggleTerminals.current()
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
@@ -408,7 +414,10 @@ export function App() {
           {/* Hidden, the sidebar comes back from the top bar's start, past the traffic lights on a Mac. */}
           {sidebarHidden && <SidebarToggle hidden needs={sidebarNeeds} onClick={toggleSidebar} />}
           {sidebarHidden && <SearchTrigger compact onClick={openPalette} />}
-          <div className="flex h-full min-w-0 flex-1 items-center gap-2 px-4" ref={setTopBar} data-testid="top-bar" />
+          <div className={cn('flex h-full min-w-0 flex-1 items-center gap-2 pl-4', termCard ? 'pr-4' : 'pr-1.5')} ref={setTopBar} data-testid="top-bar" />
+          {/* On every page that isn't a card, at the bar's very end, after the page's own actions: always the same spot,
+              whatever the page has there, and there before the page has loaded. A card has its own beside Try it. */}
+          {!termCard && <div className="flex flex-none items-center pr-4 [-webkit-app-region:no-drag]"><TopTerminalButton here={termHere} /></div>}
         </div>
         {(updated || update?.phase === 'ready') && (
           <div className="flex flex-none items-center gap-3 border-b border-border px-4 py-1.5 text-[12px]" role="status" data-testid="update-bar">
@@ -500,9 +509,8 @@ export function App() {
         </div>
         </div>
         </TopBarSlot.Provider>
-        {/* A card's terminals dock at the foot of the card, below its page and its browser pane (Terminal.tsx). */}
-        {cardTerminals && <TerminalPanel key={cardHere} pane={cardHere!} toast={toast} />}
-        {terminals && <TerminalPanel pane={HOME_PANE} toast={toast} />}
+        {/* The page's terminals dock at its foot, below a card's page and its browser pane (Terminal.tsx). */}
+        {termShown && <TerminalPanel key={termPane} pane={termPane} here={termHere} toast={toast} />}
         {/* The conversations minimized on any page, along the window's foot: the page above makes room (AskDock.tsx). */}
         <AskDock cards={tasks} machines={machines} onGo={goTo}
           here={nav.view === 'card' || nav.view === 'review' ? { view: nav.view, name: nav.name } : nav.view === 'machine' ? { view: 'machine', name: nav.id ?? null } : null} />
@@ -534,12 +542,8 @@ export function App() {
         <Palette tasks={tasks} chats={repoChats} onClose={closePalette} onOpen={open} onOpenChat={(id) => setNav({ view: 'chats', id })}
           onOpenAt={searchCards ? openAt : undefined}
           sidebar={{ hidden: sidebarHidden, toggle: toggleSidebar }}
-          terminals={[
-            // The card's terminal button beside Try it, listed once: its own words, and Ctrl+` is its key on a card.
-            ...(cardHere ? [{ key: 'terminal-card', shortcut: true, run: () => togglePanel(cardHere),
-              label: cardTerminals ? `Hide this ${nav.view === 'review' ? 'review' : 'change'}’s terminals` : `Terminal in this ${nav.view === 'review' ? 'review' : 'change'}’s folder` }] : []),
-            { key: 'terminal-panel', shortcut: !cardHere, label: terminals ? 'Hide the terminals' : 'Terminals', detail: 'Your home folder or a repository', run: () => togglePanel(HOME_PANE) }
-          ]}
+          // The page's terminal button, listed once, in its own words.
+          terminal={{ label: termCard ? cardLabel(termShown, nav.view === 'review' ? 'review' : 'build') : outside.label, run: () => toggleTerminals.current() }}
           onGo={(to) => {
             if (to === 'new-card' || to === 'new-review') return (setReviewPr(undefined), setCreating(to === 'new-card' ? 'build' : 'review'))
             if (to === 'new-chat') return setCreating('chat')

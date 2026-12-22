@@ -104,6 +104,12 @@ export function isDone(t: Pick<TaskSummary, 'pr' | 'repos' | 'done'>): boolean {
   return Boolean(t.done) || prsClosed(t.pr, t.repos) !== null
 }
 
+/** The card's folder is there to work in: until its cleanup starts, however its PR ended, and after one that kept the
+ * worktree (work not pushed). */
+export function hasFolder(t: Pick<TaskSummary, 'done'>): boolean {
+  return !t.done || (t.done.state !== 'running' && Boolean(t.done.kept))
+}
+
 /** What the card offers for its end, in its header strip: merge (when GitHub says it can), mark done, or nothing. */
 export type EndOffer =
   | { kind: 'none' }

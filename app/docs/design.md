@@ -6451,15 +6451,51 @@ with "Starting…" on its tab. The pane's "+" still offers **New terminal** at t
 panel, not as a tab; the pane's toolbar has no terminal button any more (the header's is beside it). The terminals are
 named **Terminal**, then **Terminal 2**, **Terminal 3** (a number is not reused while it shows), with "+" for another
 in the card's folder; the panel's strip says where the shown one runs, in mono. A card on another machine opens it on
-that machine, in the card's folder there. The button is not offered on a finished card. Outside any card, Ctrl+` shows
-and hides the terminals panel at the foot of the window; opened empty it starts one in the home folder, its "+" opens
-another there, and "+▾" one in a repository Flow knows on this computer (New card's list). ⌘K offers it as
-**Terminals**. Both panels are the same component (`TerminalPanel`): the height is dragged from the top edge and
-remembered, and whether a panel shows is kept for the window's session, so a reload shows it again (a new start of the
+that machine, in the card's folder there. A card has its terminals as long as its folder is there: also with its PR
+merged on GitHub and not cleaned up yet, and after a cleanup that kept the worktree for work not pushed (`hasFolder`).
+Once the folder is gone, its page is like any page that isn't a card (below). Every panel is the same component (`TerminalPanel`): the height is dragged from the top edge and
+remembered, though a smaller window never leaves the page above it without room, and whether a panel shows and which
+terminal is up are kept for the window's session, so a reload shows it as it was (a new start of the
 app shows none, and a panel with no terminal left hides). A slide-over sheet on the card (the code behind a reference, a
 thread, the plan, the PR's description) sits in the card's own area, the column beside the browser pane when that is
 open, and ends where the panel starts, following it as it opens, closes and is resized (`shared/sheet.ts`
 `sheetArea`).
+
+**Outside a card (0.5.12).** The same terminal button is on every page that isn't a card: Build and Review, Chat (its
+list and an open chat), Machines, Settings, a pull request's preview, a card being made. Until then these terminals
+were only behind Ctrl+` and ⌘K, and nobody found them.
+
+- *Where the button is.* At the very end of the window's top bar, after the page's own actions, drawn once by the
+  shell (App.tsx) and not by each page's header. The pages' actions differ in number and width, so before them it would
+  stand somewhere else on each page; at the end it is the same spot everywhere, and it is there before a page has
+  loaded. On a card the card's own button, beside Try it, takes its place: never both.
+- *One panel for all of them.* The terminals outside cards are one set, in one panel at the foot of the window. It
+  stays as it is from page to page and from chat to chat: the same tabs, the same one up, its shells running. A card
+  shows its own panel only, and the other comes back as it was on the next page that isn't a card. (Both could show on
+  a card before, one above the other, and Ctrl+` hid only one.)
+- *Which folder* (`outsideCards`). In an open chat, the chat's repository: its checkout on this computer, also when the
+  chat reads another branch of it (that copy is Flow's own, not for work). In a chat about several, the first of them
+  that is on this computer. Everywhere else, and in a chat with no repository here, the home folder. "+" opens another
+  in the same place and says which in its tooltip. "+▾" offers the chat's repositories first, under "This chat", then
+  the home folder and the others Flow knows on this computer (New card's list); a repository of the chat that isn't
+  here is named there ("acme/api isn't on this computer") instead of being offered.
+- *When there are terminals already* (`termToShow`). Showing the panel brings it back as it was left. One exception: in
+  a chat about a repository, when the panel was hidden on another page and the terminal that was up is not in one of
+  the chat's repositories, it brings up the latest one that is, or opens one there beside the others. Someone who
+  presses the button in a chat wants that repository, and a shell left in the home folder would not be what the button
+  offered. Hidden and shown in the same chat, it is as it was, whichever terminal was up.
+- *Its words are what a click does now*, by that same rule: "Terminal in acme/app's folder", "Terminal in your home
+  folder", "Show the terminals", "Hide the terminals", each with ⌃`. ⌘K has one row for terminals on every page, the
+  page's button in its words (on a card, the card's); the list of keys does not repeat it.
+- *A repository that isn't here* is an ordinary case, not an error. Chats are always this computer's, so there is no
+  other machine to open it on: a folder moved or deleted since, or a repository no longer known, opens in the home
+  folder, and the panel's strip says why ("acme/app isn't on this computer"). The main process still opens only
+  folders Flow knows (a chat's repositories, asked first, or New card's list), never a path because the window named it.
+- *The keyboard* goes to the shell when the person shows a panel, opens a terminal or picks a tab, on a card too.
+  Hiding the panel gives it back to what had it (the chat's box, a row), or to the terminal button if that is gone. A
+  panel that merely comes back with its page leaves the keyboard alone, so the page's own keys never land in a shell.
+- *Room.* The panel is part of the page's column: the page above, then the panel, then the dock of minimized
+  conversations, none over another. "+▾" opens toward the side with more room and scrolls if that isn't enough.
 
 **They outlive what shows them.** The shells run in the main process. Switching cards or tabs, hiding the panel,
 leaving the card or reloading the window ends none of them: a view that comes back gets each terminal's last 512 KB of
@@ -6557,9 +6593,9 @@ with the Python flow runs on (python.ts) from the engine's `lib/` (the bundled c
 engine bundle-engine.mjs copies to Contents/Resources/flow; FLOW_APP_ENGINE's checkout in development; the checkout
 above the app folder when run from source without one, as the e2e tests do), in the person's login environment
 without the app's own variables. The window can ask for a terminal only for a card it names (the main process finds
-the folder and the machine from the card's status), the home folder, or a repository the app knows; never a folder or
-a command line of its own. After that it sends only typing and sizes. With demo data every terminal opens in a
-throwaway folder, `<temp>/flow-demo-terminals/<card>`, never a real repository.
+the folder and the machine from the card's status), the home folder, or a repository the app knows (its own list, or
+one of the chats'); never a folder or a command line of its own. After that it sends only typing and sizes. With demo
+data every terminal opens in a throwaway folder, `<temp>/flow-demo-terminals/<card>`, never a real repository.
 
 IPC: `term-list`, `term-open {where, size}`, `term-attach` (the kept output and its end offset), `term-busy`,
 `term-restart`, `term-close`, and one-way `term-input` and `term-resize`; to every window, `term-data {id, at, data}`
@@ -6568,11 +6604,12 @@ Try it's own pane for a CLI (section 26), the terminal that runs the software, s
 not one of the person's terminals, and opens in the browser pane's place.
 
 Code: `lib/flowpty.py`, `app/src/main/terminals.ts`, `app/src/shared/terminal.ts`, `app/src/renderer/src/components/
-Terminal.tsx` (the view, the panel, which panels show, the header's TerminalButton), `TermLinks.tsx` (every xterm's
-links), App.tsx (where the panels dock, Ctrl+`, ⌘K), `ssh.ts` (`ttyCommand`). Tests:
+Terminal.tsx` (the view, the panel, which panels show, the terminal buttons), `TermLinks.tsx` (every xterm's
+links), App.tsx (the top bar's button, where the panel docks, Ctrl+`, ⌘K), `ssh.ts` (`ttyCommand`). Tests:
 `tests/pty_test.py`, `app/tests/unit/terminals.test.ts` (with the real helper, and a card on another machine through
 the stand-in ssh), `app/tests/e2e/terminal.spec.mts` (docs/ux/terminal-*.png, and card-terminal-*.png: the browser pane and a terminal
-together), `app/tests/unit/term-links.test.ts` and `app/tests/e2e/terminal-links.spec.mts` (links, clicked in a real
+together), `app/tests/e2e/terminal-top.spec.mts` (outside a card: docs/ux/terminal-chat-*.png),
+`app/tests/unit/term-links.test.ts` and `app/tests/e2e/terminal-links.spec.mts` (links, clicked in a real
 shell's output).
 
 ## 40. Replay a test: the recording (0.4.2, step 1 of 4)

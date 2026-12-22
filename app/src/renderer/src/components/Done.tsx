@@ -2,7 +2,7 @@
 // marks the card done; the confirm both go through; and the quiet line a done card keeps: what was removed and the
 // space freed, or why a worktree stays, with Delete anyway and Reopen.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { canReopen, endOffer, endWords, isDone, METHOD_LABEL, progressOf, stepWords, type DoneView, type MergeMethod, type MergeReadiness } from '../../../shared/done'
+import { canReopen, endOffer, endWords, hasFolder, isDone, METHOD_LABEL, progressOf, stepWords, type DoneView, type MergeMethod, type MergeReadiness } from '../../../shared/done'
 import { summarize } from '../../../shared/logic'
 import type { StreamLine, TaskStatus, TaskSummary } from '../../../shared/types'
 import { flow, timeAgo } from '../api'
@@ -102,6 +102,12 @@ export function EndStrip({ t, stale, onChanged, toast }: { t: Ending; stale?: bo
 export const cardEnded = (s: TaskStatus) => {
   const t = summarize(s)
   return Boolean(t && isDone(t))
+}
+
+/** The card still has a folder of its own (shared/done.ts hasFolder), so terminals of its own. */
+export const cardHasFolder = (s: TaskStatus) => {
+  const t = summarize(s)
+  return !t || hasFolder(t)
 }
 
 /** Mark done for a card whose PR is open, in its ⋯ menu (`item`), with the confirm it opens (`dialog`): the confirm

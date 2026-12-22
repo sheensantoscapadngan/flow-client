@@ -48,6 +48,7 @@ import { forTerminalCheckout, type SetupLine, type SetupStepId } from '../shared
 import type { DecisionRequest, EvidenceRequest } from '../shared/record'
 import type { DraftAsk } from '../shared/draft'
 import type { CaseOp } from '../shared/tests'
+import { chatCheckouts } from '../shared/terminal'
 import type { StepMark, StepUnblock } from '../shared/step'
 import type { AddressDecision, FixOptions } from '../shared/address'
 import type { RoundReply } from '../shared/rounds'
@@ -1144,6 +1145,7 @@ app.whenReady().then(() => {
       demo: demo(), home: home(),
       task: async (key) => (await ds()).task(key),
       repos: async () => { const r = await (await ds()).repos('', readSettings().repos ?? []); return [...r.recent, ...r.local] },
+      chatRepos: async () => chatCheckouts(await (await ds()).repoChats?.()),
       sshCommand: (host, command) => ssh.ttyCommand(host, command)
     }),
     // A file pasted into a terminal goes where its shell runs: a card's to the card (on its machine), kept by its Flow
