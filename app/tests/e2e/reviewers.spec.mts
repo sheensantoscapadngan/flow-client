@@ -135,7 +135,8 @@ test.describe('reviewers waiting', () => {
     await thread().focus()
     await page.keyboard.press('a')
     await expect(page.getByTestId('inline-ask')).toHaveAttribute('data-thread', 'pr:PRRT_kwDOa9101')
-    await page.keyboard.press('Escape')
+    // Closed, not minimized: a minimized one would wait on the dock under every page after this.
+    await page.getByTestId('inline-ask').getByTestId('inline-close').click()
 
     // f: Fix it. The next comment comes at once; the fix is made in the background and checked, then the row says Fixed.
     await thread().focus()

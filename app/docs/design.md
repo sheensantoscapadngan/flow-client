@@ -755,7 +755,8 @@ design language is the common shadcn/Tailwind one.
   what they cannot see, and the hidden control leaves a blank gap.
 - **Nothing persistent covers content (2026-12-13, after the dock chips once pinned at the page's foot hid what was
   under them).** What stays on screen without being asked for sits beside the page, never over it:
-  the top bar, the sidebar, a pinned panel that moves the page over. An overlay the person opens on purpose (the
+  the top bar, the sidebar, a pinned panel that moves the page over, the dock of minimized conversations along the
+  window's foot (0.5.8: a row the page makes room for, section 19). An overlay the person opens on purpose (the
   floating Ask panel, a slide-over sheet, the highlight's Ask pill, a menu) may sit over the page when one step
   dismisses it: Esc, a click outside or its close button, with focus back where it was.
 - **Done means:** every screen checked in light and dark at 1100px and 1440px, keyboard focus visible, nothing
@@ -1717,8 +1718,9 @@ component, not as Markdown tables:
 **A diagram up close.** A person can scroll through a diagram, zoom in, and ask about a specific part of it.
 - A click on any diagram, or its quiet Expand in the bottom right corner, opens it full size over the card, titled
   with its kind and the part of the page it is in ("Sequence diagram · An export, from the click to the file"). It
-  covers the page only (the card's column, when the browser pane is open beside it), never the top bar: where the
-  page is, Try it and the minimized questions stay in reach and work while it is open.
+  covers the page only (the card's column, when the browser pane is open beside it), never the top bar nor the dock
+  of minimized questions at the window's foot: where the page is, Try it and the minimized questions stay in reach
+  and work while it is open.
 - It opens fitted. A pinch, or ⌘/ctrl with the wheel, zooms at the pointer; − and + (the buttons or the keys) zoom
   about the middle; Fit (or 0) fits the whole diagram again. A drag, scrolling, or the arrow keys move it. Esc closes
   it; while it is open, nothing else on the card takes the keys.
@@ -2419,10 +2421,29 @@ minimised and opened again.
   it worth a comment?", "What would you ask the author?"): "I don't get it", built in. Every thread's agent is told
   what it means, and the same for a typed "I don't get it": say it again in a few short lines without jargon (what
   happens and to whom, a concrete example, why it matters, what the fix or the other choice changes).
-- **Minimize and reopen.** Esc or **–** minimizes it to the top bar: a button with how many threads are minimized,
-  a dot when Claude answered in one, and the list of them under it. The chip, the row's "n replies", or ⌘. (the last one minimized)
-  reopens it at its source, brought into view; focus goes back to the row on minimize. **×** takes it off the dock;
-  the thread is kept. One panel is open at a time: opening another minimizes the first.
+- **Minimize and reopen: one dock for the whole app (0.5.8).** Esc or **–** minimizes the panel to the dock of
+  conversations along the window's foot, as in a messaging app, shown on every page (the boards, Chat, Machines,
+  Settings, any card) until the person closes it. Leaving a page with its panel open (another tab, another card)
+  minimizes it the same way, so a conversation is never lost from sight. A chip per thread, the newest first: what
+  it is about (its quoted words, short, or a conversation's own name, "Repair This Mac"), the card it is on when
+  that is not the card on screen, a spinning mark while Flow answers, and a dot once Flow answered since it was
+  minimized. A click on the chip, or ⌘. (the newest), goes to its card and tab (or its page) and reopens it at its
+  source, brought into view; until the page has drawn the source the panel waits at the card's top right, then moves
+  beside it. A conversation opened from a button of its own (Repair with Claude, Fix it with Flow, Let Flow set it
+  up) reopens through that button, so its Undo, Done and Try again are there, and reopening starts nothing. The row's
+  "n replies" and the margin's marker reopen it too. **×** on a chip closes it as the panel's × does (Repair checks
+  the machine again); the thread is kept, and the row or marker still says it has replies. Focus goes back to the row
+  on minimize. One panel is open at a time in the whole app: opening another minimizes the first.
+- **The dock covers nothing.** It is a row the page makes room for, there only while it has a chip: the page, the Ask
+  panel, its sheet and a diagram's full view all end above it, and a toast sits above it. The row never wraps: the
+  chips that don't fit wait under "+n more", a menu of the rest, the oldest last. Every chip is a button, reachable
+  by Tab, labelled with its words, its card and its state ("Reopen the conversation about “…”, on Export members as
+  CSV. New reply"); its × is "Close the conversation about “…”". Chips are kept across a restart
+  (shared/askdock.ts, kept in the renderer's localStorage; at most 30): a chip whose card is gone from the boards
+  (deleted, or merged and cleaned up; judged only while every machine answers, since one that doesn't may have its
+  cards missing) or whose machine Flow no longer lists leaves, and at launch one whose thread has nothing said in it
+  leaves too. Every Ask host (renderer InlineAsk) feeds the one dock (components/ask-dock.ts,
+  drawn by AskDock.tsx in the shell) and says where it is (its page, tab and part), so any floating chat has it.
 - **Pinned, or a sheet.** The pin keeps the panel on the card's right edge, full height, its box at the foot, and
   the page moves over to make room, so the panel never covers what it is about. A card narrower than 860 px has no
   pin (there is no room for both); one narrower than 760 px gets a bottom sheet instead, which minimizes the same way.

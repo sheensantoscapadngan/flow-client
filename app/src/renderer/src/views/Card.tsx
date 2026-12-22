@@ -219,6 +219,14 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // slow or failed read.
   const stale = status.note && Boolean(s)
   const [picked, setPicked] = useState<{ tab: TabId; phase: string | null } | null>(nav.tab ? { tab: nav.tab, phase: null } : null)
+  // Sent to one of its tabs while it is open (a minimized conversation's chip): that tab, as a click on it would.
+  const sentTo = useRef(nav)
+  useEffect(() => {
+    if (sentTo.current === nav) return
+    sentTo.current = nav
+    if (nav.tab) setPicked({ tab: TAB_NOW[nav.tab] ?? nav.tab, phase: s ? phaseKey(s) : null })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nav])
   const [pending, setPending] = useState<Pending | null>(nav.pending ?? null)
   const [confirmStop, setConfirmStop] = useState(false)
   // Show details on a review that did not finish (failed below).
@@ -790,7 +798,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           busy={starting && [next.primary, next.secondary].some((a) => a && actKey(a) === starting) ? starting : null} />
       ) : (
         // Fix it with Flow beside a stop of Flow's own running (design.md section 13): its panel opens over the card.
-        <FixHost kind="build">
+        <FixHost kind="build" task={name}>
         <NextPanel view={shown} onAct={onAct} onNote={onNote} compact={chat} card={name} s={s} toast={toast}
           busy={starting} start={start} onRetryStart={retryStart} onDismissStart={dismissStart}
           also={prNow ? { act: { kind: 'action', label: PR_NOW_LABEL, action: 'pr-now' }, title: prNow, testid: 'pr-now' } : null}
@@ -838,7 +846,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       {prNow && !ended && <button type="button" hidden data-palette={PR_NOW_LABEL} onClick={() => act('pr-now')} />}
       {!chat && (
       // Highlight anything on these tabs and ask about it in line (design.md section 19).
-      <InlineAsk task={name} kind="build" session={sess} place={TABS.find((t) => t.id === tab)?.label ?? 'Change'} passages={s.passages} threads={s.threads}>
+      <InlineAsk task={name} kind="build" session={sess} at={{ view: 'card', name, tab }} place={TABS.find((t) => t.id === tab)?.label ?? 'Change'} passages={s.passages} threads={s.threads}>
       {/* One column under the tab bar; a view opened inside it (a behaviour's detail) takes all of it (ui/tab-view.tsx). */}
       <TabView>
       {tab === 'behaviour' && (

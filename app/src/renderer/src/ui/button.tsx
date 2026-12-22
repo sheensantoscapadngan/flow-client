@@ -2,7 +2,7 @@
 import { Slot } from '@radix-ui/react-slot'
 import { LoaderCircle } from 'lucide-react'
 import { cva, type VariantProps } from 'class-variance-authority'
-import type { ButtonHTMLAttributes } from 'react'
+import type { ComponentProps } from 'react'
 import { cn } from './cn'
 import { keys } from '../os'
 
@@ -25,7 +25,7 @@ export const buttonVariants = cva(
 )
 
 /** `loading`: a spinner before the label, the button disabled and its width kept. `kbd`: a shortcut hint after it. */
-export function Button({ className, variant, size, asChild, loading, kbd, children, disabled, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & VariantProps<typeof buttonVariants> & { asChild?: boolean; loading?: boolean; kbd?: string }) {
+export function Button({ className, variant, size, asChild, loading, kbd, children, disabled, ...props }: ComponentProps<'button'> & VariantProps<typeof buttonVariants> & { asChild?: boolean; loading?: boolean; kbd?: string }) {
   if (asChild) return <Slot className={cn(buttonVariants({ variant, size }), className)} {...props}>{children}</Slot>
   return (
     <button className={cn(buttonVariants({ variant, size }), className)} disabled={disabled || loading} aria-busy={loading || undefined} {...props}>

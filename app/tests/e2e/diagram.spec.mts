@@ -4,7 +4,8 @@
 // moves it; the message under the pointer lights up and a click asks about exactly it, quoted with which diagram it
 // is from; Esc minimizes the question, then closes the view. A flow diagram's arrow is named by the boxes at its ends.
 // On a review, a click on a part shows the highlight's bar there, Ask and Raise as finding, and Raise as finding opens
-// the same sheet with the part quoted. The view covers the page only, never the top bar, whose buttons stay usable.
+// the same sheet with the part quoted. The view covers the page only, never the top bar, whose buttons stay usable,
+// nor the dock of minimized questions at the window's foot.
 // Views go to docs/ux/diagram-*.png in light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -159,16 +160,22 @@ for (const theme of ['light', 'dark'] as const) {
     await page.keyboard.press('Escape')
     await expect(thread).toBeHidden()
     await expect(full).toBeVisible()
-    // The minimized question's button is in the top bar, in reach while the view is open.
-    await expect(page.getByTestId('top-bar').getByTestId('ask-dock-button')).toBeVisible()
+    // The minimized question's chip is on the dock at the window's foot, in reach while the view is open: the view
+    // covers the page, which makes room for the dock.
+    const chip = page.getByTestId('ask-dock-chip').first()
+    await expect(chip).toBeVisible()
+    const dockTop = (await page.getByTestId('ask-dock').boundingBox())!.y
+    await expect.poll(async () => { const v = (await page.getByTestId('diagram-backdrop').boundingBox())!; return v.y + v.height }).toBeLessThanOrEqual(dockTop + 1)
+    expect(await chip.evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+    })).toBe(true)
     await topBarInReach()
     await page.keyboard.press('Escape')
     await expect(full).toBeHidden()
-    await expect(page.getByTestId('ask-dock-button')).toBeVisible()
-    await page.getByTestId('ask-dock-button').click()
-    await page.getByTestId('ask-dock-chip').first().getByRole('menuitem').click()
+    await chip.locator('button').first().click()
     await expect(thread.getByTestId('inline-quote')).toHaveText(label)
-    await page.keyboard.press('Escape')
+    await thread.getByTestId('inline-close').click()
   })
 }
 
@@ -189,7 +196,7 @@ test('a flow diagram\'s arrow is named by the boxes at its ends, and a box by it
   const thread = page.getByTestId('inline-ask')
   await expect(thread.getByTestId('inline-quote')).toHaveText('Background job')
   await expect(thread.getByTestId('inline-source')).toHaveText('From the flow diagram in “Where an export starts, before and after”')
-  await page.keyboard.press('Escape')
+  await thread.getByTestId('inline-close').click()
   await full.getByTestId('diagram-close').click()
   await expect(full).toBeHidden()
   // Esc closes it with the view itself focused too.
@@ -245,7 +252,8 @@ test('on a review, a diagram\'s part offers Ask and Raise as finding, as a highl
   const thread = page.getByTestId('inline-ask')
   await expect(thread.getByTestId('inline-quote')).toHaveText('Welcome')
   await expect(thread.getByTestId('inline-source')).toHaveText('From the flow diagram in “Which email goes out, and when”')
-  await page.keyboard.press('Escape')
+  // Closed, not minimized, so no chip waits on the dock in the shots after this.
+  await thread.getByTestId('inline-close').click()
   await expect(thread).toBeHidden()
 
   // Raise as finding opens the sheet a highlight's Raise as finding opens, the part quoted; the view stays under it.

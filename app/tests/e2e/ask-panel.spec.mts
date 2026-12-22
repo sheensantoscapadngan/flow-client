@@ -161,7 +161,6 @@ test('a long thread scrolls in the panel, opens on its newest message, and the w
     expect(await page.locator('.content').evaluate((e) => e.scrollTop)).toBe(page0)
     // Minimized and opened again, it is on the newest message.
     await page.keyboard.press('Escape')
-    await page.getByTestId('ask-dock-button').click()
     await page.getByTestId('ask-dock-chip').first().locator('button').first().click()
     await expect.poll(async () => { const s = await at(); return s.max - s.top }, { timeout: 5_000 }).toBeLessThan(4)
     await composerWhole('a long thread, opened again')
