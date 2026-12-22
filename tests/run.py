@@ -9195,54 +9195,57 @@ def run_code_test():
         e.commit("author pushes " + text)
 
     stops = lambda d: [s for s in d["needs_you"] if s["code"] == "untrusted_author"]
-    e = pr_env("run-code", FAKE_PR_ASSOCIATION="CONTRIBUTOR", FAKE_PR_AUTHOR="outsider")
-    out = e.flow("review", "--yes", "--no-triage")
-    d = json.loads(e.flow("status", "--json"))
-    why = "outsider isn't a member of this repository, so Flow hasn't run their code."
-    check(e.n("test") == 0 and why in out and e.n("review-bugs") == 1 and d["test"]["skipped_code"] == "untrusted_author"
-          and d["test"]["skipped"] == why,
-          "a contributor's PR is reviewed from its code, and the test pass does not run it")
-    check(stops(d) and stops(d)[0]["title"] == why and stops(d)[0]["action"] == "run-code"
-          and stops(d)[0]["action_label"] == "Run their code" and stops(d)[0]["blocks"] is False
-          and d["run_code"] == {"allowed": False, "by": None, "authors": ["outsider"], "why": why},
-          "the card says why and offers Run their code, without holding the review (%r)" % stops(d))
-    logs = os.path.join(e.work, "review-feature", "logs")
-    head = lambda name: [open(os.path.join(logs, f)).readline() for f in sorted(os.listdir(logs))
-                         if f.endswith(".log") and f.split("-2")[0] == name]
-    codex = head("review-security") + head("review-impact") + head("gate")
-    task = os.path.join(e.work, "review-feature")
-    check(head("review-bugs") and all("--permission-mode dontAsk" in h and "--dangerously-skip-permissions" not in h
-                                      and "--allowedTools Read,Skill,ReportFindings,ToolSearch,Edit(/" in h
-                                      and "/.pending/review-bugs.md" in h and "--add-dir" in h and task in h
-                                      and "--strict-mcp-config" in h and "--setting-sources user" in h
-                                      and "claude-guard-review-settings.json" in h for h in head("review-bugs")),
-          "Claude's review of their PR only reads: the tools that read, writing only its report, no MCP server, and "
-          "the review guard (%r)" % head("review-bugs")[:1])
-    check(head("confirm-findings") and all("--permission-mode dontAsk" in h and "Edit(" not in h
-                                           for h in head("confirm-findings")),
-          "so does the check of the findings, which writes nothing")
-    check(codex and all("--ignore-user-config" in h for h in codex),
-          "Codex loads no config.toml on their PR, so the PR's own .codex/config.toml stays unloaded (%r)" % codex[:1])
-    out = e.flow("test", expect=None)
-    check(e.n("test") == 0 and why in out, "flow test does not run it either")
-    out = e.flow("test", "--only", "X1", expect=1)
-    check(e.n("test") == 0 and "flow review --run-code" in out, "nor does rerunning one scenario; it says how to allow it")
-    push(e, "three")
-    e.flow("review", "--yes", "--no-triage")
-    check(e.n("test") == 0 and stops(json.loads(e.flow("status", "--json"))),
-          "a review of the author's next push still reads the code without running it")
-    out = e.flow("review", "--run-code", "--yes", "--no-triage")
-    d = json.loads(e.flow("status", "--json"))
-    check(e.n("test") == 1 and "as you allowed" in out and d["run_code"]["allowed"] and d["run_code"]["by"] == "you"
-          and not stops(d) and d["test"]["skipped_code"] is None,
-          "Run their code allows it for this PR and runs the test pass, with the reviews kept")
-    check(e.n("review-bugs") == 2, "the reviews already current are not run again")
-    push(e, "four")
-    e.flow("review", "--yes", "--no-triage")
-    check(e.n("test") == 2, "after that, a review of the author's next push tests it too")
-    check(all("--dangerously-skip-permissions" in h and "dontAsk" not in h for h in head("review-bugs")[-1:])
-          and all("--ignore-user-config" not in h for h in head("review-security")[-1:]),
-          "and its reviews keep every tool they use, as on a member's PR (%r)" % head("review-bugs")[-1:])
+    # Code review on Claude Code, so the review lanes and the check of what they find run there, and the second look at
+    # bugs on Codex: what each tool may do in their code is checked below, whichever tool would be main by default.
+    with machine_settings({"agents": {"code_review": {"runner": "claude"}}}):
+        e = pr_env("run-code", FAKE_PR_ASSOCIATION="CONTRIBUTOR", FAKE_PR_AUTHOR="outsider")
+        out = e.flow("review", "--yes", "--no-triage")
+        d = json.loads(e.flow("status", "--json"))
+        why = "outsider isn't a member of this repository, so Flow hasn't run their code."
+        check(e.n("test") == 0 and why in out and e.n("review-bugs") == 1 and d["test"]["skipped_code"] == "untrusted_author"
+              and d["test"]["skipped"] == why,
+              "a contributor's PR is reviewed from its code, and the test pass does not run it")
+        check(stops(d) and stops(d)[0]["title"] == why and stops(d)[0]["action"] == "run-code"
+              and stops(d)[0]["action_label"] == "Run their code" and stops(d)[0]["blocks"] is False
+              and d["run_code"] == {"allowed": False, "by": None, "authors": ["outsider"], "why": why},
+              "the card says why and offers Run their code, without holding the review (%r)" % stops(d))
+        logs = os.path.join(e.work, "review-feature", "logs")
+        head = lambda name: [open(os.path.join(logs, f)).readline() for f in sorted(os.listdir(logs))
+                             if f.endswith(".log") and f.split("-2")[0] == name]
+        codex = head("review-bugs-codex")
+        task = os.path.join(e.work, "review-feature")
+        check(head("review-bugs") and all("--permission-mode dontAsk" in h and "--dangerously-skip-permissions" not in h
+                                          and "--allowedTools Read,Skill,ReportFindings,ToolSearch,Edit(/" in h
+                                          and "/.pending/review-bugs.md" in h and "--add-dir" in h and task in h
+                                          and "--strict-mcp-config" in h and "--setting-sources user" in h
+                                          and "claude-guard-review-settings.json" in h for h in head("review-bugs")),
+              "Claude's review of their PR only reads: the tools that read, writing only its report, no MCP server, and "
+              "the review guard (%r)" % head("review-bugs")[:1])
+        check(head("confirm-findings") and all("--permission-mode dontAsk" in h and "Edit(" not in h
+                                               for h in head("confirm-findings")),
+              "so does the check of the findings, which writes nothing")
+        check(codex and all("--ignore-user-config" in h for h in codex),
+              "Codex loads no config.toml on their PR, so the PR's own .codex/config.toml stays unloaded (%r)" % codex[:1])
+        out = e.flow("test", expect=None)
+        check(e.n("test") == 0 and why in out, "flow test does not run it either")
+        out = e.flow("test", "--only", "X1", expect=1)
+        check(e.n("test") == 0 and "flow review --run-code" in out, "nor does rerunning one scenario; it says how to allow it")
+        push(e, "three")
+        e.flow("review", "--yes", "--no-triage")
+        check(e.n("test") == 0 and stops(json.loads(e.flow("status", "--json"))),
+              "a review of the author's next push still reads the code without running it")
+        out = e.flow("review", "--run-code", "--yes", "--no-triage")
+        d = json.loads(e.flow("status", "--json"))
+        check(e.n("test") == 1 and "as you allowed" in out and d["run_code"]["allowed"] and d["run_code"]["by"] == "you"
+              and not stops(d) and d["test"]["skipped_code"] is None,
+              "Run their code allows it for this PR and runs the test pass, with the reviews kept")
+        check(e.n("review-bugs") == 2, "the reviews already current are not run again")
+        push(e, "four")
+        e.flow("review", "--yes", "--no-triage")
+        check(e.n("test") == 2, "after that, a review of the author's next push tests it too")
+        check(all("--dangerously-skip-permissions" in h and "dontAsk" not in h for h in head("review-bugs")[-1:])
+              and all("--ignore-user-config" not in h for h in head("review-bugs-codex")[-1:]),
+              "and its reviews keep every tool they use, as on a member's PR (%r)" % head("review-bugs")[-1:])
     # Run their code given while a rerun of one scenario waits its turn counts: the command asks once it has its
     # turn, of the card as it is then, never of what it read as it started.
     late = pr_env("run-code-late", FAKE_PR_ASSOCIATION="CONTRIBUTOR", FAKE_PR_AUTHOR="outsider")
