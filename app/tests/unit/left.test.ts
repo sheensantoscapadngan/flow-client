@@ -95,7 +95,9 @@ describe('guard: every place that says what is left reads the one count', () => 
     const uses: [string, RegExp[]][] = [
       ['renderer/src/components/record/Findings.tsx', [/noneLeftLine\(model\.left\)/, /behaviourLeftLine\(left, under\)/, /commentsWait\(v, model\.left\)/]],
       ['renderer/src/components/behaviour/page/EvidencePage.tsx', [/rowLeft\(left, r\.key\)/, /rowLeftLine\(/]],
-      ['renderer/src/views/ReviewCard.tsx', [/heldComments\(findings, v\)/, /leftThere = findings\?\.left\.behaviour/, /findingsLeft = leftHere \+ leftThere/, /left: findingsLeft/, /left: findings\?\.left/]],
+      ['renderer/src/views/ReviewCard.tsx', [/heldComments\(findings, v\)/, /leftThere = findings\?\.left\.behaviour/, /leftHere = findingsHere\(s, record, findings\)/, /findings: reviewTally\(s, record, findings\)/, /left: findings\?\.left/]],
+      // The Next panel's sentence, and a notification's: what the tab has left and the Doesn’t work rows, together.
+      ['shared/nextcontext.ts', [/left: findingsHere\(s, record, m\) \+ m\.left\.behaviour/]],
       ['renderer/src/components/review.tsx', [/heldLine\(held\.comments\)/, /leftLine\(held\.left\)/]]
     ]
     for (const [f, res] of uses) for (const re of res) expect(read(f), `${f} reads ${re}`).toMatch(re)

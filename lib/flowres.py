@@ -14,6 +14,8 @@ Resources and their modes:
   post              the card's GitHub writes (exclusive)
   walkthrough       the card's walkthrough page (exclusive)
   merge-check       one merge check (exclusive)
+  docker            the machine's Docker storage, in no card's folder (lib/flowstack.py storage_in_use): use (a build, a
+                    slot made from its images; shared), clean (what no card owns removed, lib/flowstorage.py; exclusive)
 
 Every holder writes a claim, `<scope>/.res/holders/<pid>-<seq>.json`, which is also its entry in the card's registry
 (who runs what, holding what, started by whom, where, how to stop it), and keeps an exclusive flock on its own
@@ -51,13 +53,14 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowpid  # noqa: E402
 
-RES_ORDER =("code", "profile", "app", "browser", "conversation", "post", "walkthrough", "merge-check")
+RES_ORDER = ("code", "profile", "app", "browser", "conversation", "post", "walkthrough", "merge-check", "docker")
 MODES = {"code": ("read", "write"), "profile": ("read", "write"), "app": ("drive", "restart"),
          "browser": ("tab", "whole"), "conversation": ("turn",), "post": ("x",), "walkthrough": ("x",),
-         "merge-check": ("x",)}
+         "merge-check": ("x",), "docker": ("use", "clean")}
 # The pairs of modes two holders of the same resource may hold together; any other pair conflicts.
 COMPAT = {"code": {("read", "read")}, "profile": {("read", "read")}, "app": set(), "browser": {("tab", "tab")},
-          "conversation": set(), "post": set(), "walkthrough": set(), "merge-check": set()}
+          "conversation": set(), "post": set(), "walkthrough": set(), "merge-check": set(),
+          "docker": {("use", "use")}}
 # Resources outside the card's own folder, and where their claims are mirrored.
 SCOPED = ("code", "profile", "browser")
 

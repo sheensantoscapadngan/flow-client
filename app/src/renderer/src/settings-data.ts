@@ -6,6 +6,7 @@ import { useEffect } from 'react'
 import type { LanesView } from '../../shared/lanes'
 import type { ModelsView } from '../../shared/models'
 import { createResource } from '../../shared/resource'
+import type { MachineStorage } from '../../shared/storage'
 import type { TestingSettings } from '../../shared/unblock'
 import { flow } from './api'
 
@@ -34,6 +35,12 @@ export const lanes = createResource<LanesView, string[]>({ load: (key, repos) =>
 export const testing = createResource<TestingSettings | null>({
   load: async (key) => (await answered(flow().testing(machineOf(key)), true)) ?? null,
   max: 5
+})
+
+/** Docker's storage there, on a machine's own page (section 13); null from a Flow too old, and where no app was set up. */
+export const storage = createResource<MachineStorage | null>({
+  load: async (key) => (await answered(flow().storage(machineOf(key)), true)) ?? null,
+  max: 20
 })
 
 /** The repositories' key, what makes Review lanes worth reading again. */

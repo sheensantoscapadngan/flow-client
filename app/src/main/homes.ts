@@ -490,6 +490,16 @@ export function mergedSource(homes: Homes, local: DataSource, opts: MergedOption
       if (!s.setTesting) throw new Error(`${machine ?? 'This Mac'}'s Flow cannot change how it tests yet. Update Flow there.`)
       return s.setTesting(machine, patch)
     },
+    storage: async (machine) => {
+      await fresh()
+      const s = machine && homes.machines().includes(machine) ? homes.home(machine) : local
+      return s.storage ? s.storage(machine) : null
+    },
+    setStorage: async (machine, patch) => {
+      const s = machine && homes.machines().includes(machine) ? homes.home(machine) : local
+      if (!s.setStorage) throw new Error(`${machine ?? 'This Mac'}'s Flow cannot change this yet. Update Flow there.`)
+      return s.setStorage(machine, patch)
+    },
     app: (key: string) => homes.app(key),
     machines: local.machines ? () => queue(machinesOf(local)) : undefined,
     // The record (design.md section 19): a card finished on another machine is kept in that machine's store, so a

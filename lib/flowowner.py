@@ -537,7 +537,8 @@ class Owner:
         """Every `upkeep` seconds, every card on this machine, in the background, one after another: kept by the
         owner, its status built again when what it is built from changed (its due work and upkeep then run from it,
         check_due), else its upkeep run again from the status it has, with no read and no window open. A card its
-        cleanup took the worktree from has no status to build: its upkeep (its PR looked up) runs as is."""
+        cleanup took the worktree from has no status to build: its upkeep (its PR looked up) runs as is. First, what the
+        service looks after for the machine itself (Api.machine_upkeep)."""
         cards = getattr(self.api, "cards", None)
         if cards is None or self._upkeep_busy or time.time() - self._upkeep_at < self.upkeep:
             return
@@ -546,6 +547,12 @@ class Owner:
 
         def run():
             try:
+                machine = getattr(self.api, "machine_upkeep", None)
+                if machine is not None:
+                    try:
+                        machine()
+                    except Exception as e:  # noqa: BLE001 - the next look tries again; the cards are looked after all the same
+                        print("flow home: looking after the machine: %s" % e, file=sys.stderr, flush=True)
                 for f in cards():
                     if self._stop.is_set():
                         return

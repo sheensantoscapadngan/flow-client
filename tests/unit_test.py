@@ -310,6 +310,10 @@ def guard_test():
                                                                 "cwd": cwd}), capture_output=True, text=True).returncode
         check(hook("Monitor", "git push origin main") == 2 and hook("Monitor", "tail -f app.log") == 0,
               "a command Monitor runs in the background is checked like a Bash one")
+        check(all(guard.check_command(c, cwd) for c in ("flow storage clean", "~/flow/bin/flow storage clean --json",
+                                                        "echo `flow storage clean`"))
+              and guard.check_command("flow storage --json", cwd) is None,
+              "an agent may read what Docker keeps here, never clean it up: that is flow home's")
         wrapped = ["flow rec -- git push origin main", "flow rec --base --as T1-x -- rm -rf /etc",
                    "flow rec --as T2 -- gh pr merge 3", "flow rec -- sh -c 'docker volume prune'"]
         check(all(guard.check_command(c, cwd) for c in wrapped)

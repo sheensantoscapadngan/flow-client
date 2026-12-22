@@ -2,6 +2,7 @@
 // captured fixtures and the real flow service changes nothing above this file.
 import type { MarkSet, MeaningAnswer, MeaningAsk, ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
+import type { MachineStorage } from '../shared/storage'
 import type { TestingSettings } from '../shared/unblock'
 import type { ModelCheck, ModelsPatch, ModelsView, ToolId } from '../shared/models'
 import type {
@@ -128,6 +129,12 @@ export interface DataSource {
    */
   testing?(machine: string | null): Promise<TestingSettings | null>
   setTesting?(machine: string | null, patch: TestingSettings): Promise<TestingSettings | null>
+  /**
+   * Docker's storage there (GET/POST /api/machine/storage; design.md section 13): what the clean-up last did, and
+   * whether it trims the build cache. null from a Flow too old to have it, and where no app was ever set up.
+   */
+  storage?(machine: string | null): Promise<MachineStorage | null>
+  setStorage?(machine: string | null, patch: { trim: boolean }): Promise<MachineStorage | null>
   /**
    * "Fix it" in one step: records a finding's fix when `key` is given, has Claude make every fix decided, checks its
    * edits, then resumes the run. Streams each step's lines.

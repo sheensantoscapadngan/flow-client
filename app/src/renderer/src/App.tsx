@@ -1,9 +1,11 @@
 // The app shell: a quiet sidebar (Build, Review, Chat; Machines and Settings at the foot) and the page. Navigation is plain state; there are no routes.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { TabId } from '../../shared/logic'
-import { waitsOnYou, withAsked } from '../../shared/stages'
+import { withAsked } from '../../shared/stages'
+import { whatNeedsYou } from '../../shared/needsyou'
+import type { NoticePlace } from '../../shared/notice'
 import { useAskedCards } from './intent'
-import { hasFolder, isDone } from '../../shared/done'
+import { hasFolder } from '../../shared/done'
 import type { CardRequest, DoctorItem, MachineInfo, StreamLine, TaskSummary } from '../../shared/types'
 import { chatOpen, type RepoChat } from '../../shared/chats'
 import type { CardRepoRequest } from '../../shared/multi'
@@ -37,7 +39,7 @@ import { attention, cardEngine, localStatus, remoteStatus } from '../../shared/f
 import { SignInBanner } from './components/SignInAgain'
 import { useUpdate } from './components/Update'
 import { InboxPreviewPage, useInbox } from './components/Inbox'
-import { mineFor, waitingTiles, type InboxPr } from '../../shared/inbox'
+import type { InboxPr } from '../../shared/inbox'
 import { publishInbox } from './components/address/mine'
 import { Check, CircleAlert, GitPullRequest, Hammer, MessagesSquare, PanelLeft, RefreshCw, Search, Server, Settings as SettingsIcon, X } from 'lucide-react'
 import { plainError } from '../../shared/errors'
@@ -212,10 +214,8 @@ export function App() {
   // This Mac's Settings, read once Flow answers and held for the session: Settings shows them at once on every open.
   const laneRepoList = useMemo(() => laneRepos(tasks ?? []), [tasks])
   useSettingsHeld(setupDone && Boolean(machine) && machine?.source !== 'none', laneRepoList)
-  const waiting = waitingTiles(inbox.inbox, tasks).length
   // The same inbox says which of your own PRs have reviewers waiting on you (design.md section 21): a card reads it.
   useEffect(() => publishInbox(inbox.inbox, inbox.refresh), [inbox.inbox, inbox.refresh])
-  const reviewersWaiting = (t: TaskSummary) => (mineFor(inbox.inbox, t)?.waiting ?? 0) > 0
   // The cards with work under way, for the sidebar's working mark, counted as their tiles say Running (shared/running.ts
   // underWay); the Dock's bar is the furthest along of the progress of those that run now (runsNow).
   const working = (kind: BoardKind) => underWayCount(tasks, kind)
@@ -225,10 +225,9 @@ export function App() {
     const t = setInterval(show, 10_000)
     return () => clearInterval(t)
   }, [tasks])
-  // Each board counts the cards whose tiles say they wait on you (shared/stages.ts waitsOnYou: a stop, or a review in
-  // Your turn, while no work is under way on it) and your PRs with reviewers waiting; Review adds the PRs waiting for you.
-  const needs = (kind: BoardKind) => (tasks ?? []).filter((t) => (t.kind ?? 'build') === kind && !isDone(t)
-    && (waitsOnYou(t) || reviewersWaiting(t))).length + (kind === 'review' ? waiting : 0)
+  // Each board counts the cards that need you, and Review the PRs waiting for you too: the one computation behind the
+  // app icon's number and the notifications as well (shared/needsyou.ts).
+  const needs = useMemo(() => whatNeedsYou(tasks, inbox.inbox), [tasks, inbox.inbox])
   // Setup not finished: the boards say so instead of showing anything that looks like work.
   const notSetUp = !setupDone
   const section: BoardKind | 'machine' | 'settings' | 'chat' =
@@ -276,7 +275,42 @@ export function App() {
     } catch { /* not kept: it still hides for now */ }
     return !h
   }), [])
-  const sidebarNeeds = needs('build') + needs('review')
+  const sidebarNeeds = needs.total
+  // What this window shows, for the main process: what is in front of the person is not told (design.md "Notifications").
+  const chatHere = nav.view === 'chats' ? chatOpen(repoChats, nav.id)?.id ?? null : null
+  useEffect(() => flow().notices.inFront(nav.view === 'card' || nav.view === 'review' ? { at: 'card', name: nav.name }
+    : nav.view === 'inbox' ? { at: 'pr', key: nav.pr.key } : nav.view === 'chats' ? { at: 'chat', id: chatHere }
+    : nav.view === 'board' ? { at: 'board', kind: nav.kind } : { at: 'other' }), [nav, chatHere])
+  // A click on a notification: the card (on to where its Next panel's button goes, while it still needs them), the PR,
+  // the chat or the board it is about. A window made for it asks as it opens.
+  const [prWanted, setPrWanted] = useState<string | null>(null)
+  useEffect(() => {
+    const go = (p: NoticePlace) => {
+      setPalette(false)
+      if (p.at === 'board' || p.at === 'pr') setNav({ view: 'board', kind: p.at === 'pr' ? 'review' : p.kind })
+      if (p.at === 'pr') setPrWanted(p.key)
+      if (p.at === 'chat') setNav({ view: 'chats', id: p.id })
+      if (p.at === 'card') setNav(p.kind === 'review' ? { view: 'review', name: p.name, show: p.go ? { next: true } : {} } : { view: 'card', name: p.name, ...(p.go ? { next: true } : {}) })
+      if (p.at === 'reply') setNav(p.kind === 'review' ? { view: 'review', name: p.name, show: { tab: 'conversation' } } : { view: 'card', name: p.name, tab: 'conversation' })
+    }
+    const take = () => void flow().notices.place().then((p) => p && go(p), () => {})
+    take()
+    return flow().notices.onPlace(take)
+  }, [])
+  // The PR's preview once this window's inbox has it (a hidden one is behind, a new one has none yet), or its card when
+  // it has one by now; not there after a moment, or the person went elsewhere: the board stays.
+  useEffect(() => {
+    if (!prWanted) return
+    const t = setTimeout(() => setPrWanted(null), 10_000)
+    return () => clearTimeout(t)
+  }, [prWanted])
+  useEffect(() => {
+    if (!prWanted || nav.view !== 'board') return
+    const pr = inbox.inbox?.prs.find((x) => x.key === prWanted)
+    if (!pr) return
+    setPrWanted(null)
+    setNav(pr.card ? { view: 'review', name: pr.card } : { view: 'inbox', pr })
+  }, [prWanted, inbox.inbox, nav])
 
   // ⌘K go to anything, ⌘N a new change (or review), ⌘1 / ⌘2 the boards, ⌘, Settings (as in any Mac app).
   // Opened by ⌘K and by the sidebar's Search (or its icon in the top bar while the sidebar is hidden), alike.
@@ -376,9 +410,9 @@ export function App() {
           <SearchTrigger onClick={openPalette} />
         </div>
         <nav className="flex flex-col gap-px pt-2 [-webkit-app-region:no-drag]">
-          <NavRow icon={<Hammer />} label="Build" active={section === 'build'} count={needs('build')} onClick={() => setNav({ view: 'board', kind: 'build' })} testid="nav-build"
+          <NavRow icon={<Hammer />} label="Build" active={section === 'build'} count={needs.build} onClick={() => setNav({ view: 'board', kind: 'build' })} testid="nav-build"
             trail={<WorkingMark n={working('build')} />} />
-          <NavRow icon={<GitPullRequest />} label="Review" active={section === 'review'} count={needs('review')} onClick={() => setNav({ view: 'board', kind: 'review' })} testid="nav-review"
+          <NavRow icon={<GitPullRequest />} label="Review" active={section === 'review'} count={needs.review} onClick={() => setNav({ view: 'board', kind: 'review' })} testid="nav-review"
             trail={<WorkingMark n={working('review')} />} />
           {/* After the boards, so ⌘1 ⌘2 ⌘3 read top to bottom: talk an idea through here, then it becomes a change in Build. */}
           {chatsOffered && (
