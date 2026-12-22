@@ -164,7 +164,8 @@ The scenario id is for matching; nothing shown names it (the app shows `name`).
 not the current one's (`flowplay.view` says `current: false`). `pid` is there only while it plays; one still `playing`
 whose process has gone reads as `stopped` where it was (`flowplay.load_state`). A file that doesn't hold this shape
 reads as no replay. `setting_up` is there only while the replay starts the app. `name` and `reason` are there for
-`broke` (and `reason` for `setup`). `run` tells this replay from
+`broke` (and `reason` for `setup`). `code` is there for a `setup` whose cause has words of its own in the app
+(`cant_replay.app_not_started`: the app didn't start, so Try it is what helps, not resetting its data). `run` tells this replay from
 an earlier one of the test started in the same second (`started` is to the second): the app's replay tab follows the
 replay whose `run` differs from the one before it was asked for. `tab` (once it ended) is
 the tab of Flow's browser it left its page in, which the person may still take over (`flowplay.last_ended`); never
@@ -214,7 +215,7 @@ The view (`flowplay.view`, also `flow replay --status --json`):
          "tab": "<CDP target id>"}
         | {"state": "yours", ...} | null,
  "tests": {"T1": {"name": "Create a team", "replayable": true, "steps": ["fill in the team", "create the team"],
-                  "last": {<the state above, without replay and pid>, "current": true}},
+                  "last": {<the state above, without replay and pid; its code as {code, fields}>, "current": true}},
            "X1": {"name": "Open an order and come back", "replayable": false,
                   "reason": {"code": "cant_replay.other", "fields": {}},
                   "why": "it does something Flow can't repeat step by step"},

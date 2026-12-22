@@ -531,7 +531,7 @@ def valid_state(data):
     for k in ("step", "of"):
         if k in data and not (isinstance(data[k], int) and not isinstance(data[k], bool) and data[k] >= 0):
             return False
-    for k in ("ended", "name", "reason", "message", "set_up", "setting_up", "tab", "run"):
+    for k in ("ended", "name", "reason", "code", "message", "set_up", "setting_up", "tab", "run"):
         if k in data and data[k] is not None and not isinstance(data[k], str):
             return False
     return True
@@ -578,7 +578,7 @@ def view(task_dir, recordings, folder, task, offered=True, why_not=None):
     {offered, why_not, reason, now, tests}. `tests`: each browser test of the card, {name, replayable, steps?, reason?,
     why?, last?}: one Flow can replay with its `steps`, one it can't with its `reason` ({code, fields}, a cant_replay
     code of lib/flowreasons.json) and `why`, those words (what an app from before the codes shows); `last`, its last
-    replay's state. A test with a video and no recording Flow can read is one whose steps Flow didn't keep
+    replay's state (its `code`, why it ended where that has words of its own, as {code, fields}). A test with a video and no recording Flow can read is one whose steps Flow didn't keep
     (cant_replay.not_kept: tested by a Flow from before recordings, or by a pass that keeps none, in a terminal or
     with Claude in Chrome). `now`: the replay in Flow's browser when it is this card's ({state: playing | yours,
     scenario, name, step?, of?, setting_up?, tab?}; `tab`, the browser tab it plays in, once it has one, so the app
@@ -601,7 +601,10 @@ def view(task_dir, recordings, folder, task, offered=True, why_not=None):
             if rec["replayable"] else cant(rec["name"], rec["reason"])
         last = load_state(task_dir, rec["id"])
         if last:
-            one["last"] = {k: v for k, v in last.items() if k not in ("replay", "pid")}
+            one["last"] = {k: v for k, v in last.items() if k not in ("replay", "pid", "code")}
+            # Why it ended, as a code the app has words for (cant_replay.app_not_started), sent as reasons are.
+            if flowreasons.is_known(last.get("code")):
+                one["last"]["code"] = flowreasons.public(last["code"])
             # A replay of an earlier recording of the test (the test ran again since) is not this one's.
             one["last"]["current"] = last.get("recording") == rec["recorded"]
         tests[rec["id"]] = one

@@ -92,5 +92,6 @@
   "cant_replay.not_kept": {"fields": [], "words": "Flow didn't keep its steps when it last tested it", "terminal": "Can't replay this test: Flow didn't keep its steps when it last tested it. Test it again to keep them."},
   "cant_replay.not_browser": {"fields": [], "words": "it isn't a browser test", "terminal": "Can't replay this test: it isn't a browser test, and replay plays browser tests."},
   "cant_replay.no_browser": {"fields": [], "words": "replay needs Flow's own browser, which this machine's Flow doesn't run", "terminal": "Replay needs Flow's own browser, which this machine's Flow doesn't run."},
+  "cant_replay.app_not_started": {"fields": [], "words": "the app didn't start", "terminal": "Couldn't replay this test: the app didn't start. Try it starts the app and shows why."},
   "cant_replay.chrome_extension": {"fields": [], "words": "replay needs Flow's own browser, and this machine uses Claude in Chrome", "terminal": "Replay needs Flow's own browser, and this machine uses Claude in Chrome. Flow can't play a test in it. In the app, Flow's browser is there."}
 }

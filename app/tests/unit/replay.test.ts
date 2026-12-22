@@ -176,6 +176,18 @@ describe('the replay tab', () => {
     expect(replaySteps(STEPS, p).every((s) => s.state === 'todo')).toBe(true)
   })
 
+  it('the app didn’t start: says so, with what helps, never a setup’s “reset the app’s data” (its own code)', () => {
+    const down = view({ started: '2026-12-18T11:00:00', state: 'setup', step: 0, of: 4, reason: 'the app didn\'t start. Try it starts it and shows why',
+      code: { code: 'cant_replay.app_not_started', fields: {} }, message: 'Couldn\'t set up this test: the app didn\'t start. Try it starts it and shows why' })
+    const p = replayPhase(down, ask, 3_000)
+    expect(p).toMatchObject({ kind: 'ended', why: 'setup', code: 'cant_replay.app_not_started' })
+    expect(replayNote(p)).toEqual({ text: 'Couldn’t replay this test: the app didn’t start.', hint: 'This doesn’t mark the test. Try it starts the app and shows why.' })
+    expect(replayNote(p)?.hint).not.toMatch(/reset/i)
+    // A code the app has no words for is a setup like any other.
+    const other = replayPhase(view({ started: '2026-12-18T11:00:00', state: 'setup', step: 0, of: 4, reason: 'it broke', code: { code: 'cant_replay.nope' }, message: 'Couldn\'t set up this test: it broke' }), ask, 3_000)
+    expect(replayNote(other)).toEqual({ text: 'Couldn\'t set up this test: it broke.', hint: 'This doesn’t mark the test. Reset the app’s data and try again.' })
+  })
+
   it('stopped: where, and Take over to use it', () => {
     const stopped = view({ started: '2026-12-18T11:00:00', state: 'stopped', step: 2, of: 4, message: 'Replay stopped at step 2 of 4.' })
     const p = replayPhase(stopped, ask, 3_000)

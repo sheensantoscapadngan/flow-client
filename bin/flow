@@ -21423,7 +21423,7 @@ def replay_ended(t, sid, name, state, ending, folder, endpoint, tab, pid=None):
     message = fp.ended_message(why, name=ending.get("name"), step=step, of=of, reason=ending.get("reason"))
     # `tab`: the page it left, which the person may still take over (replay_stop).
     kept = {k: v for k, v in dict(state, state=why, ended=now(), step=step, message=message, tab=tab,
-                                  **{k: ending[k] for k in ("name", "reason") if ending.get(k)}).items()
+                                  **{k: ending[k] for k in ("name", "reason", "code") if ending.get(k)}).items()
             if k not in ("pid", "step_name") and v is not None}
     # A step it couldn't do is called out on the test until the person acts (flowplay.callout): a test pass that runs
     # it after this one is told by its last result's time, kept with the call-out. Nothing starts here.
@@ -21478,7 +21478,9 @@ def replay_run(t, sid, rec, endpoint, state, folder, tab):
             slot = None
         state.pop("setting_up", None)
         if not slot:
-            return {"why": "setup", "reason": "the app didn't start. Try it starts it and shows why"}
+            # Its own code, so the app says what fits (not a setup's "reset the app's data").
+            return {"why": "setup", "reason": "the app didn't start. Try it starts it and shows why",
+                    "code": "cant_replay.app_not_started"}
     login = slot_login(t)
     played, made = fp.prepare(rec, app=slot.get("url"), api=slot.get("api"))
     failed = None

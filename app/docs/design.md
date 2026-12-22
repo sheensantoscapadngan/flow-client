@@ -6399,7 +6399,11 @@ command leaves out each test whose replay broke, so nothing reruns or re-records
 
 **A setup that didn't work** ("Couldn't set up this test") is said on the replay only: it writes no call-out, and
 neither the test nor its behaviours are marked. Its hint is plain words, "Reset the app's data and try again.": the app
-has no action that resets an app's data, so it names none, and no command, port, host or slot.
+has no action that resets an app's data, so it names none, and no command, port, host or slot. One cause has words of
+its own: the app didn't start (the replay starts it when it isn't running), where resetting its data is no help. The
+engine ends that replay with its own code (`cant_replay.app_not_started`, kept as the replay state's `code`), and the
+note says "Couldn't replay this test: the app didn't start." with "This doesn't mark the test. Try it starts the app
+and shows why." (shared/replay.ts CANT_REPLAY, the same table as a test's reasons).
 
 **Review cards** carry the call-out on the test and its evidence too, but have no open list (their status is built
 apart), so the Next panel's note is a build card's.

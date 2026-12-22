@@ -20,6 +20,8 @@ export interface ReplayLast {
   run: string | null
   message: string | null
   reason: string | null
+  /** Why it ended, where that has words of its own (a `setup` because the app didn't start). */
+  code: CantReplayCode | null
   /** The step that couldn't be done (`broke`). */
   stepName: string | null
   /** False once the test ran again since (a newer recording). */
@@ -90,7 +92,9 @@ export const CANT_REPLAY: Record<CantReplayCode, { say: string; then: string; fi
   'cant_replay.not_kept': { say: 'Can’t replay this test: Flow didn’t keep its steps when it last tested it.', then: 'Test again keeps them.', fix: 'test-again' },
   'cant_replay.not_browser': { say: 'Nothing to replay: this test doesn’t use a browser.', then: 'Its results show what it checked.', fix: null },
   'cant_replay.no_browser': { say: 'Replay needs Flow’s own browser, which this machine’s Flow doesn’t run.', then: 'Nothing on this machine can change that.', fix: null },
-  'cant_replay.chrome_extension': { say: 'Replay needs Flow’s own browser, and this machine uses Claude in Chrome.', then: 'Replay it in the app, which has Flow’s browser.', fix: null }
+  'cant_replay.chrome_extension': { say: 'Replay needs Flow’s own browser, and this machine uses Claude in Chrome.', then: 'Replay it in the app, which has Flow’s browser.', fix: null },
+  // A replay that ended before its first step (its `last.code`), not a test that can't be replayed.
+  'cant_replay.app_not_started': { say: 'Couldn’t replay this test: the app didn’t start.', then: 'This doesn’t mark the test. Try it starts the app and shows why.', fix: null }
 }
 
 const isCant = (v: unknown): v is CantReplayCode => typeof v === 'string' && Object.prototype.hasOwnProperty.call(CANT_REPLAY, v)
@@ -111,7 +115,7 @@ function toLast(raw: unknown): ReplayLast | null {
   if (!state) return null
   return {
     state, step: count(r.step) ?? 0, of: count(r.of) ?? 0, run: str(r.run) ?? str(r.started), message: str(r.message),
-    reason: str(r.reason), stepName: state === 'broke' ? str(r.name) : null, current: r.current !== false, page: str(r.tab)
+    reason: str(r.reason), code: toCant(r.code), stepName: state === 'broke' ? str(r.name) : null, current: r.current !== false, page: str(r.tab)
   }
 }
 
@@ -204,7 +208,7 @@ export type ReplayPhase =
   | { kind: 'setting-up'; app: boolean }
   | { kind: 'playing'; step: number; of: number }
   | { kind: 'yours'; at: number; of: number; from: 'playing' | Exclude<ReplayEnding, 'taken_over'> }
-  | { kind: 'ended'; why: Exclude<ReplayEnding, 'taken_over'>; step: number; of: number; message: string; reason: string | null; stepName: string | null }
+  | { kind: 'ended'; why: Exclude<ReplayEnding, 'taken_over'>; step: number; of: number; message: string; reason: string | null; code: CantReplayCode | null; stepName: string | null }
 
 /**
  * Where the replay the tab asked for is, from the engine's view: playing (setting up before its first step), ended
@@ -224,7 +228,7 @@ export function replayPhase(view: ReplayView | null, ask: ReplayAsk, now: number
   if (playing || last?.state === 'playing') return step > 0 ? { kind: 'playing', step, of } : { kind: 'setting-up', app: playing?.settingUp === 'app' }
   if (last) {
     const why = last.state as Exclude<ReplayEnding, 'taken_over'>
-    return { kind: 'ended', why, step: last.step, of: last.of, message: last.message ?? '', reason: last.reason, stepName: last.stepName }
+    return { kind: 'ended', why, step: last.step, of: last.of, message: last.message ?? '', reason: last.reason, code: last.code, stepName: last.stepName }
   }
   return { kind: 'starting', ms: Math.max(0, now - ask.at) }
 }
@@ -276,6 +280,8 @@ export function replayNote(p: ReplayPhase): { text: string; hint: string } | nul
   if (p.kind !== 'ended') return null
   if (p.why === 'broke')
     return { text: ended(displayText(p.message) || `Couldn’t do step ${p.step}`), hint: 'The page is left where it broke. Take over to look around.' }
+  // Why it ended, where that has words of its own (the app didn't start: Try it helps, not resetting its data).
+  if (p.why === 'setup' && p.code) return { text: CANT_REPLAY[p.code].say, hint: CANT_REPLAY[p.code].then }
   // No command, port, host or slot: the app has no button that resets the app's data, so the hint says it in words.
   if (p.why === 'setup')
     return { text: ended(displayText(p.message) || 'Couldn’t set up this test'),

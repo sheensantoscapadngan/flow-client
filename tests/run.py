@@ -16097,6 +16097,10 @@ def replay_play_test():
         check(seen[-1]["why"] == "setup" and seen[-1]["message"] == "Couldn't set up this test: the app didn't start. "
               "Try it starts it and shows why" and e.n("player") == players and state("T1")["state"] == "setup",
               "an app that doesn't start ends the replay before any step, in plain words (%s)" % seen[-1].get("message"))
+        last = json.loads(e.flow("replay", task, "--status", "--json"))["tests"]["T1"]["last"]
+        check(state("T1").get("code") == "cant_replay.app_not_started"
+              and last.get("code") == {"code": "cant_replay.app_not_started", "fields": {}},
+              "it carries its own code, so the app says what helps (Try it), not a setup's reset (%r)" % last.get("code"))
 
         # Stop mid-replay: the player is stopped at once, the replay ends where it was.
         def started_player(how, sid="T1"):
