@@ -333,7 +333,11 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
   Flow's recorder, `flow rec --as <scenario ID>-<what> -- <command>` (`flow rec --as T3-export -- ./bin/shop orders
   export`), from the folder you would run it in. It shows the output as usual and ends with the command's exit code.
   Name the recording in the exchange (`exchanges` below). Flow shows what the recording holds, so a person watches
-  the command really run; anything you type beside it is ignored.
+  the command really run; anything you type beside it is ignored. One command per recording, as a person would type
+  it: when a check runs two, record each with its own name (`T3-export`, then `T3-count`) and name both in the
+  scenario's `exchanges`, in order; the page plays them as one terminal session. Never wrap several in one shell or
+  turn on a shell trace (`bash -x`, `set -x`, which `flow rec` refuses), and never print the exit code yourself: the
+  recording keeps it.
 - **Before on the base branch** (test mode). When the change changes what a command does (its output, its exit code,
   a flag or a command added or removed), record it on the base branch as well, with the same name and command:
   `flow rec --base --as T3-export -- ./bin/shop orders export`. Flow runs it in a checkout of the commit the change

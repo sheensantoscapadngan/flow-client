@@ -33685,7 +33685,8 @@ REC_USAGE = """Usage: flow rec [--base] [--as NAME] [--max-seconds N] -- COMMAND
 Runs COMMAND in a terminal of its own, in this folder, shows its output as it comes, and keeps a recording of it in
 the card's folder (test-casts/NAME.cast) for the card's evidence. Credentials in the output are hidden in the
 recording. Output past 256 KB, or a run past 10 minutes, is cut, and the recording says so. It ends with COMMAND's
-exit code.
+exit code. Record one command at a time, as a person would type it: the page plays a test's recordings in order as
+one terminal session. A shell with its trace on (bash -x, set -x) is refused, since its + lines would read as output.
 
   --as NAME          the recording's name, such as T3-export (default: rec-1, rec-2, ...); the same name again
                      replaces it
