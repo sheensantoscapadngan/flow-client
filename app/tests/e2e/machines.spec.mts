@@ -625,7 +625,7 @@ test.describe('a review started from New review while its machine’s Flow is up
     await dialog.getByTestId('runs-on-menu').locator('[data-machine="inference-2"]').click()
     await dialog.getByTestId('start-review').click()
     // Never "Starting…" for as long as the update takes: what it waits for, in the words its inbox tile uses.
-    await expect(dialog.getByTestId('review-busy')).toHaveText('Waiting for inference-2 to finish updating Flow. The review starts there by itself then.')
+    await expect(dialog.getByTestId('review-busy')).toHaveText('Waiting for inference-2 to finish updating Flow. It starts there by itself then.')
     await dialog.getByTestId('new-review-cancel').click()
     await expect(dialog).toHaveCount(0)
     await expect(same).not.toHaveAttribute('data-starting', 'true', { timeout: 200 })
@@ -683,6 +683,11 @@ test.describe('the queue', () => {
     await shot(app, page, 'queued')
     await second.getByTestId('queued-cancel').click()
     await expect(second).toHaveCount(0)
+    // Its page has Cancel beside the line too: it leaves the queue, and the page goes back to Build.
+    await newCard('Merge accounts')
+    await page.getByTestId('queued').getByRole('button', { name: 'Cancel' }).click()
+    await expect(page.getByTestId('board')).toBeVisible()
+    await expect(page.getByTestId('queued-tile').filter({ hasText: 'Merge accounts' })).toHaveCount(0)
   })
 
   test('a slot frees up: the waiting card starts by itself, on the machine with room', async () => {

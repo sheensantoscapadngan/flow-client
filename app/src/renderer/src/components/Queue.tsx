@@ -2,12 +2,10 @@
 // each with why it waits and its place in line, and Cancel. Flow starts one by itself when a slot frees up or the
 // update ends; it then shows as a card like any other.
 import { useState } from 'react'
-import { roomDetails, waiting, waitsFor, type QueuedCard } from '../../../shared/machines'
+import { queuedTileLine, roomDetails, waiting, type QueuedCard } from '../../../shared/machines'
 import { flow, usePoll } from '../api'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
-
-const place = (n: number) => (n === 1 ? 'Next in line' : `${n}${n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'} in line`)
 
 /** The cards waiting (and starting, or failed to start), asked every 3 s; nothing on the Review board. */
 export function useQueue(on: boolean): [QueuedCard[], () => void] {
@@ -36,7 +34,7 @@ export function QueuedTile({ c, onChange }: { c: QueuedCard; onChange: () => voi
       <div className="line-clamp-2 text-[13px] font-medium leading-snug [overflow-wrap:anywhere]" title={title}>{title}</div>
       {c.state === 'queued' && (
         <div className="line-clamp-2 text-[11px] text-muted" title={roomDetails(c.reason)} data-testid="queued-reason">
-          {place(c.position ?? 1)} · starts when {waitsFor(c.reason)}
+          {queuedTileLine(c)}
         </div>
       )}
       {c.state === 'failed' && <div className="line-clamp-2 text-[11px] text-muted" title={c.error ?? undefined}>{c.error}</div>}

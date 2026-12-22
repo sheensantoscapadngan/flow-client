@@ -1079,16 +1079,18 @@ Flow put it (`~/flow`) is never fetched into: this Mac's own Linux VM, which run
 A machine added with `--no-sync` is kept current like any other: its Flow is Flow's code, not the person's settings.
 One update of a machine at a time: a second ask (Update now, Try now, another look) follows the one running
 (`Updates.run`), and Set up's Flow step or a terminal's `flow machine update` waits for it (a lock per machine). A card started on a machine while its
-Flow is updated waits in the queue with "<machine> is updating its Flow to 0.5.8" (New change: "Waiting for build-box
-to finish updating Flow. It starts there by itself then."; its tile: "starts when build-box finishes updating its
-Flow", with Cancel), then starts there on the new Flow; placement gives that machine no room until it ends ("Updating
-its Flow"). A review started from the inbox on that machine waits the same way, never silently: its tile and its
-preview say "Waiting for build-box to finish updating Flow." with Cancel (the words are shared/waiting.ts
-`updateWaitLine`, the queue's too). `card_start` tells the start which run it waits for (the inbox start's `waits`,
+Flow is updated waits in the queue with "<machine> is updating its Flow to 0.5.8", then starts there on the new Flow;
+placement gives that machine no room until it ends ("Updating its Flow"). A review started from the inbox on that
+machine waits the same way, never silently. **One line says a start waits for an update, wherever it is said**:
+"Waiting for build-box to finish updating Flow." on a tile (the Build board's queued tile, the inbox tile), and with
+"It starts there by itself then." where there is room (New change's page, the inbox preview, New review's dialog, in
+place of "Starting…"), always with Cancel beside it. The words are shared/waiting.ts `updateWaitLine` and
+`updateWaitThen` only; no view words this wait itself (tests/unit/start-waits.test.ts guards it). 2026-12-22: the
+queued tile said "starts when build-box finishes updating its Flow" and New review "The review starts there…", each
+its own way. `card_start` tells the start which run it waits for (the inbox start's `waits`,
 listed as `start_waits` and on GET .../start), and Cancel (`inbox.cancel`, DELETE .../start) takes it back before
 anything is made there: the PR waits for you again at once, and a start already handed over is not taken back. New
-review's start waits the same way: the dialog says it in place of "Starting…" ("… The review starts there by itself
-then.", `reviewWaitLine`, the preview's words), and its Cancel or Escape takes the start back. A card
+review's Cancel or Escape takes its start back the same way. A card
 being made on a machine holds a new update off until it is made (`card_start`). 2026-12-22: this
 used to be the app's own try (`autoFlow`), only for an app copy on a machine with an app copy, which a machine Flow
 put there from a pushed commit (a clone) never was, so machines stayed behind.

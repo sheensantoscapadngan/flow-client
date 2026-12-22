@@ -14,7 +14,7 @@ import { RelatedPrList } from './RelatedPr'
 import { RunsOn } from './RunsOn'
 import { useHasOtherMachines } from './Machines'
 import { cancelStart } from './Inbox'
-import { reviewWaitLine } from '../../../shared/waiting'
+import { updateWaitThen } from '../../../shared/waiting'
 import { useEscape } from '../ui/escape'
 import { mod } from '../os'
 
@@ -142,7 +142,7 @@ export function NewReview({ onClose, onStarted, onPlaced, onSignIn, initial }: {
       const r = await flow().inboxStart(pr.key, machine, urls.length ? urls : undefined, (l) => {
         if (l.type !== 'flow' || l.event !== 'waits') return
         waits.current = typeof l.machine === 'string' ? pr : null
-        setBusy(typeof l.machine === 'string' ? reviewWaitLine(l.machine) : 'Starting…')
+        setBusy(typeof l.machine === 'string' ? updateWaitThen(l.machine) : 'Starting…')
       })
       waits.current = null
       if (takenBack.current) return

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   addError, addProgress, capacityLine, flowLine, flowProblem, checkWords, CPU_HIGH, loadMeters, MEMORY_LOW, slotsLine, machineAction, machineName, machineState, placementRepos, plainWhyNot,
-  names, problems, queuedLine, repairMachine, repairStage, repairTask, signIn, signInLines, reachProblem, roomDetails, runsOnLabel, placeLine, followingLine, toMachines, toPlacement, toQueue, waiting, waitsFor, linkFix, type MachineEntry,
+  names, problems, queuedLine, repairMachine, repairStage, repairTask, signIn, signInLines, reachProblem, roomDetails, runsOnLabel, placeLine, followingLine, toMachines, toPlacement, toQueue, waiting, queuedTileLine, linkFix, type MachineEntry,
   type Placement
 } from '../../src/shared/machines'
 
@@ -251,14 +251,16 @@ describe('the queue', () => {
   it('says what a queued card waits for, and the full reason without machine talk', () => {
     const one = 'No machine has room: inference-2 (all 6 app slots in use)'
     const two = 'No machine has room: inference-2 (all 6 app slots in use); this Mac (all 3 app slots in use)'
-    expect(waitsFor(one)).toBe('a change on inference-2 finishes')
-    expect(waitsFor(two)).toBe('a change on inference-2 or this Mac finishes')
-    expect(waitsFor(`${two}; mini (all 2 app slots in use)`)).toBe('a machine has room')
-    expect(waitsFor(null)).toBe('a machine has room')
-    // One waiting for a machine's Flow update: the machine it was asked for, or the only one with a place for it.
-    expect(waitsFor('build-box is updating its Flow to 0.5.8')).toBe('build-box finishes updating its Flow')
-    expect(waitsFor('No machine has room: build-box (updating its Flow to 0.5.8)')).toBe('build-box finishes updating its Flow')
-    expect(waitsFor('No machine has room: build-box (updating its Flow to 0.5.8); this Mac (all 3 app slots in use)')).toBe('a machine has room')
+    const tile = (reason: string | null, position = 1) => queuedTileLine({ reason, position })
+    expect(tile(one)).toBe('Next in line · starts when a change on inference-2 finishes')
+    expect(tile(two, 2)).toBe('2nd in line · starts when a change on inference-2 or this Mac finishes')
+    expect(tile(`${two}; mini (all 2 app slots in use)`, 3)).toBe('3rd in line · starts when a machine has room')
+    expect(tile(null, 4)).toBe('4th in line · starts when a machine has room')
+    // One waiting for a machine's Flow update, the machine it was asked for or the only one with a place for it: the
+    // shared wait line (shared/waiting.ts), on the tile as everywhere else.
+    expect(tile('build-box is updating its Flow to 0.5.8')).toBe('Waiting for build-box to finish updating Flow.')
+    expect(tile('No machine has room: build-box (updating its Flow to 0.5.8)')).toBe('Waiting for build-box to finish updating Flow.')
+    expect(tile('No machine has room: build-box (updating its Flow to 0.5.8); this Mac (all 3 app slots in use)')).toBe('Next in line · starts when a machine has room')
     expect(queuedLine('build-box is updating its Flow to 0.5.8')).toBe('Waiting for build-box to finish updating Flow. It starts there by itself then.')
     expect(queuedLine(one)).toBe('Waiting for room. It starts by itself when a change on inference-2 finishes.')
     expect(roomDetails(two)).toBe('inference-2: all 6 app slots in use; this Mac: all 3 app slots in use')

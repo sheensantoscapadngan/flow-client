@@ -20,7 +20,7 @@ import type { IntentAnswer, IntentKind } from '../../../shared/intent'
 import { reasonLine } from '../../../shared/reasons'
 import { active, progressLine } from '../../../shared/progress'
 import { GLANCE_ASIDE } from '../../../shared/verified'
-import { reviewWaitLine, updateWaitLine } from '../../../shared/waiting'
+import { updateWaitLine, updateWaitThen } from '../../../shared/waiting'
 import { ButtonProgress, LiveLine, ProgressBar, TileProgress, useNow } from './Progress'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -444,7 +444,7 @@ export function InboxPreviewPage({ pr, onBack, onStarted, onOpenCard, onHidden }
       {pr.starting && pr.startWaits && (
         <Banner tone="needs" busy className="mb-3" testid="preview-start-waits"
           action={<Button size="sm" onClick={() => cancelStart(pr)} data-intent="inbox.cancel" data-testid="preview-start-cancel">Cancel</Button>}>
-          {reviewWaitLine(pr.startWaits)}
+          {updateWaitThen(pr.startWaits)}
         </Banner>
       )}
 
