@@ -29046,7 +29046,12 @@ def review_status(t, out, locks):
                           if shot else {"page": c["page"]} if c.get("page") else {}),
                        # The pictures the person attached to the findings it raises: Flow's context, never posted.
                        **({"pictures": [{"id": x.get("id"), "name": x.get("name")} for x in mine]} if mine else {})})
-    drafted = {i for c in drafts for i in c["ids"]}
+    # What is left to draft is what the next drafting would write: neither a decision drafted already, nor one a comment
+    # already on the PR raises (draft_comments keeps those as `already_posted` while their decision stands), so a
+    # drafting that found nothing new leaves nothing due.
+    already = [a for a in cdata.get("already_posted") or [] if isinstance(a, dict) and a.get("ids")
+               and not stale_draft(a, prints, sources)]
+    drafted = {i for c in drafts + already for i in c["ids"]}
     pr = pr_view(t)
     head = pr.get("head_sha")
     comments = {"drafts": drafts, "posted": [dict({k: p.get(k) for k in ("ids", "file", "line", "body", "url", "at", "round")},

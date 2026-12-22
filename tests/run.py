@@ -4035,6 +4035,15 @@ def comments_dedup_test():
     out = e.flow("comments")
     check(e.n("comment-drafts") == 1 and "Nothing new to post" in out and "Posted" not in out,
           "after posting, a rerun reuses the drafts and posts nothing, even though the hand-posted point has no key")
+    st = json.loads(e.flow("status", "--json"))
+    check(st["comments"]["to_draft"] == [] and st["phase"] == "waiting_on_author",
+          "a point already on the PR is not left to draft: nothing is due, so the card never says its drafting didn't "
+          "finish (%r, %s)" % (st["comments"]["to_draft"], st["phase"]))
+    key = next(f["key"] for f in st["findings"]["open"] if f["id"] == raised[0])
+    e.flow("decide", key, "comment", "--note", "Ask about the empty list instead.")
+    st = json.loads(e.flow("status", "--json"))
+    check(st["comments"]["to_draft"] == [raised[0]],
+          "once its decision changes, it is due to draft again (%r)" % (st["comments"]["to_draft"],))
 
 
 def comments_redraft_test():
@@ -4291,6 +4300,73 @@ def comments_note_test():
         check(False, "a note that is not text is refused")
     except flowapi.ApiError as x:
         check(x.code == 400, "a note that is not text is refused")
+
+
+def comments_draft_start_test():
+    print("== comments: the last decision, then the drafting asked for at once, as the app does: never failed, and "
+          "under way in every status until the drafts are in")
+    e = Env("comments-draft-start")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("".join("%d\n" % i for i in range(1, 31)))
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    lines = open(e.repo + "/calc.js").read().splitlines()
+    lines[1], lines[24] = "two", "twenty-five"
+    open(e.repo + "/calc.js", "w").write("\n".join(lines) + "\n")
+    e.commit("change")
+    e.flow("review", "--no-triage", "--no-test")
+    keys = [f["key"] for f in json.loads(e.flow("status", "--json"))["findings"]["open"]]
+    for k in keys[:-1]:
+        e.flow("decide", k, "comment", "--note", "raise it")
+    port = free_port()
+    with machine_settings({"home_port": port}):
+        started = json.loads(e.flow("home", "start", "--json").strip().splitlines()[-1])
+        try:
+            base, token = "http://127.0.0.1:%d" % port, started["token"]
+            card = "/api/tasks/review-feature"
+            settled_api(base, token, "review-feature")
+            code, decided = api_call(base, token, card + "/intents", "POST", {"id": "c-last", "kind": "decide", "args": {
+                "key": keys[-1], "decision": "comment", "note": "raise it"}})
+            # The app asks for the drafting the moment a status shows the drafts due, and reads every status after it.
+            asked, reads, deadline = None, [], time.time() + 120
+            while time.time() < deadline:
+                _, st = api_call(base, token, card)
+                if asked is None and st.get("phase") == "comments" and st["comments"]["to_draft"]:
+                    _, asked = api_call(base, token, card + "/intents", "POST",
+                                        {"id": "c-draft", "kind": "start.draft-comments", "args": {}})
+                elif asked is not None:
+                    reads.append(st)
+                    if st["comments"]["drafts"] and not st["comments"]["to_draft"]:
+                        break
+                time.sleep(0.05)
+
+            def under_way(st):
+                # As the app reads it (app/src/shared/review.ts drafting): the request as the owner keeps it, or the
+                # command holding its lock.
+                return any(r.get("command") == "comments" for r in st.get("running") or []) \
+                    or any(i.get("kind") == "start.draft-comments" and i.get("state") in ("saved", "starting", "running")
+                           for i in st.get("intents") or [])
+            gaps = [(st.get("phase"), st["comments"]["to_draft"], st.get("running"), st.get("entries"), st.get("intents"))
+                    for st in reads if st["comments"]["to_draft"] and not under_way(st)]
+            check(code == 200 and decided.get("state") == "done" and (asked or {}).get("state") == "started" and reads
+                  and reads[-1]["comments"]["drafts"] and not gaps,
+                  "the last decision is saved, the drafting asked for then starts, and every status until the drafts "
+                  "are in shows it under way, never the drafts due with nothing drafting (%r, %r)"
+                  % ((asked or {}).get("state"), gaps[:2]))
+            for _ in range(200):
+                live = api_call(base, token, card + "/intents")[1]
+                if "c-draft" in (live.get("applied") or []) or any(
+                        i.get("id") == "c-draft" and i.get("state") not in ("saved", "starting", "running")
+                        for i in live.get("intents") or []):
+                    break
+                time.sleep(0.1)
+            check("c-draft" in (live.get("applied") or []) and not [i for i in live.get("intents") or []
+                                                                   if i.get("id") == "c-draft"],
+                  "and the drafting request ends done, never failed (%r)" % (live.get("intents"),))
+        finally:
+            e.flow("home", "stop")
 
 
 def comments_while_testing_test():
@@ -18410,7 +18486,7 @@ def pid_alive(pid):
 
 suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
+          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:
