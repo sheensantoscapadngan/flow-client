@@ -156,7 +156,8 @@ const DOING: Partial<Record<IntentKind, string>> = {
   'address.undo': 'Undoing', 'address.redraft': 'Writing it again', 'address.push_back': 'Drafting your reply', 'check.edits': 'Checking the edits',
   'chat.card_done': 'Checking the edits', 'replay.start': 'Starting the replay', 'replay.stop': 'Stopping the replay',
   'done.mark': 'Marking it done', 'done.merge': 'Merging', 'done.reopen': 'Reopening', 'intent.cancel': 'Cancelling',
-  'card.title': 'Renaming', 'stop.dismiss': 'Setting it aside', 'inbox.hide': 'Hiding it', 'inbox.start': 'Starting the review'
+  'card.title': 'Renaming', 'stop.dismiss': 'Setting it aside', 'inbox.hide': 'Hiding it', 'inbox.start': 'Starting the review',
+  'inbox.cancel': 'Cancelling'
 }
 
 /** "Starting the build…": what a click says until the engine answers. */

@@ -2,7 +2,8 @@
 // because other work runs. Its click is taken at once and waits only for what really conflicts with it, said in
 // visible words where it was clicked, with Cancel; then it goes, or says plainly why it can't. This is the pure part
 // for the clicks that wait on the app's own reads and runs (a merge check, a delete check, a repair's reply, a
-// command running in Try it's terminal); the card's requests wait through their intent (shared/intent.ts savedLine).
+// command running in Try it's terminal, a start waiting for a machine's Flow update); the card's requests wait
+// through their intent (shared/intent.ts savedLine).
 import type { DeleteCheck, MergeReadiness } from './done'
 
 /** What a click in Repair with Claude or Fix it with Flow waits for: Flow's reply (Undo stops it first: undoing is
@@ -33,6 +34,10 @@ export function deleteAfterCheck(check: DeleteCheck | null | undefined): 'delete
   if (!check) return 'none'
   return check.pending ? 'confirm' : 'delete'
 }
+
+/** A start that waits for a machine's Flow to be updated (a review started from the inbox, a change queued for that
+ * machine): said where it waits, with Cancel, never a silent wait. */
+export const updateWaitLine = (machine: string): string => `Waiting for ${machine} to finish updating Flow.`
 
 /** A command typed in Try it's terminal while another runs: it runs next, in order. */
 export const queuedCommandLine = (n: number): string => (n > 1 ? `Then, in order, when this one ends:` : 'Then, when this one ends:')

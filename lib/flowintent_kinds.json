@@ -115,6 +115,10 @@
   "records_only": false,
   "card": true
  },
+ "inbox.cancel": {
+  "records_only": true,
+  "card": false
+ },
  "inbox.hide": {
   "records_only": true,
   "card": false

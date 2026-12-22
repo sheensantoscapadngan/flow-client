@@ -171,6 +171,8 @@ export async function legacyIntent(ds: DataSource, card: string, body: IntentBod
       return done(id)
     case 'inbox.start':
       return done(id, await need('inboxStart')(card, a.machine ? str(a.machine) : undefined, list(a.related)))
+    case 'inbox.cancel':
+      return done(id, await need('inboxCancel')(card))
   }
   return { id, state: 'failed', reason: { code: 'failed.unknown_kind' } }
 }

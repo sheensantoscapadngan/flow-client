@@ -1042,6 +1042,38 @@ def plan_test():
     check(again["machines"][1]["update"] == {"state": "waiting", "to": "0.5.8", "cards": 1} and len(calls) == 1,
           "while a card is being made there, Flow's own update waits for it as for a running card")
 
+    print("== A card waiting for an update says so, and Cancel takes it back before anything is made")
+    hold = threading.Event()
+
+    def held(host, flags):
+        hold.wait(30)
+        yield {"type": "flow", "event": "machine_updated", "host": host, "ok": True, "commit": ours}
+    u = fm.Updates(held)
+    for wanted in ("cancel", "go"):
+        hold.clear()
+        run, told, stop, out = u.run("build-box", force=True), [], threading.Event(), []
+
+        def waiting_card():
+            try:
+                with u.card_start("build-box", told.append, stop.is_set):
+                    out.append("made")
+            except fm.StartCancelled:
+                out.append("cancelled")
+        t = threading.Thread(target=waiting_card)
+        t.start()
+        time.sleep(0.3)
+        check(told == [run] and not out, "it hears of the run it waits for, once, before anything is made (%s)" % wanted)
+        if wanted == "cancel":
+            stop.set()
+            t.join(5)
+            check(out == ["cancelled"] and not u._starting, "Cancel while it waits takes it back: nothing is made there, "
+                  "and no update is held off for it")
+        hold.set()
+        t.join(5)
+        run.wait(5)
+        if wanted == "go":
+            check(out == ["made"] and told == [run] and not u._starting, "not cancelled, it is made once the update ends")
+
 
 def autoupdate_test():
     print("== flow home keeps every machine on this computer's Flow")

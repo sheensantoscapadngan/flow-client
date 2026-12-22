@@ -26,7 +26,8 @@ and nothing is ever written to GitHub.
         card: <task> | null,
         underneath: {database, api, config, permissions, dependencies: true|false} | null,   once its glance is done
         sso: {org, url} | null,        single sign-on keeps its details from gh: only what search shows
-        starting?, start_error?}],    while Start review from this machine is making the card, or failed to
+        starting?, start_error?,      while Start review from this machine is making the card, or failed to
+        start_waits?: {machine, to}}], while it waits for that machine's Flow update (Cancel below)
  count,                                PRs with no card that are your turn: the sidebar's count
  hidden,                               PRs hidden with Not for me, not in prs
  mine: [{key, url, waiting, changes_requested}],   your own open PRs with reviewers waiting on you (API_LEVEL 5)
@@ -135,5 +136,9 @@ than the hide.
   "auto" lets `flowmachines.place` pick, here when none has room; another machine runs its own start through `flow
   machine call`), the checkout of owner/name there (cloned into the clones folder when there is none), then
   `start_review`, as `POST /api/reviews` does. Until the card exists the PR carries `starting: true`, or
-  `start_error`.
+  `start_error`. A start on a machine whose Flow is being updated waits for the update to end first, and carries
+  `start_waits: {machine, to}` meanwhile (GET .../start has it as `waits`).
+- `DELETE /api/reviews/inbox/<owner>/<name>/<number>/start` (Cancel, intent kind `inbox.cancel`) → `{cancelled: true}`
+  for a start that waits: taken back before anything is made there, and the PR waits for you again; `{cancelled:
+  false}` when nothing is starting; 409 when it is being made there already.
 - A PR leaves the app's column once any review card, on any machine, has its URL.

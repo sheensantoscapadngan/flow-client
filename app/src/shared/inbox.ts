@@ -45,6 +45,9 @@ export interface InboxPr {
   startError: string | null
   /** While it starts: how far along (getting the code, making the card) and roughly how long is left. */
   working: Working | null
+  /** While it starts: the machine whose Flow update it waits for before anything is made there (said on the tile,
+   *  with Cancel), else null. */
+  startWaits: string | null
   /** In an organization whose single sign-on gh has not passed: only what GitHub's search shows (no files, checks
    *  or glance), and where to sign in (null when GitHub gave no link). */
   sso: { org: string; url: string | null } | null
@@ -231,7 +234,8 @@ export function toInboxPr(r: Raw): InboxPr | null {
     reRequested: r.re_requested === true, newCommits: Math.max(0, num(r.new_commits) ?? 0),
     turn: r.turn === 'author' ? 'author' : 'yours', requestedAt: str(r.requested_at) ?? str(r.updated), card: str(r.card),
     head: str(r.head), underneath: toFlags(r.underneath),
-    starting: r.starting === true, startError: str(r.start_error), working: toWorking(r.working), sso: toSso(r.sso)
+    starting: r.starting === true, startError: str(r.start_error), working: toWorking(r.working), sso: toSso(r.sso),
+    startWaits: r.starting === true && r.start_waits && typeof r.start_waits === 'object' ? str((r.start_waits as Raw).machine) : null
   }
 }
 

@@ -20,6 +20,7 @@ import type { IntentAnswer, IntentKind } from '../../../shared/intent'
 import { reasonLine } from '../../../shared/reasons'
 import { active, progressLine } from '../../../shared/progress'
 import { GLANCE_ASIDE } from '../../../shared/verified'
+import { updateWaitLine } from '../../../shared/waiting'
 import { ButtonProgress, LiveLine, ProgressBar, TileProgress, useNow } from './Progress'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -37,40 +38,61 @@ async function inboxIntent<T>(key: string, kind: IntentKind, args: Record<string
   return { ok: false, error: a.reason ? reasonLine(a.reason) : a.error ? plainError(a.error) : reasonLine('failed.engine') }
 }
 
-// Not for me: the PR leaves the inbox at once, before Flow's answer. A failure brings it back and the board says why.
+// Not for me and Cancel: the PR leaves the inbox, or its start is taken back, at once, before Flow's answer. A failure
+// brings it back and the board says why.
 const hiding = new Set<string>()
-let hideFailed: string | null = null
-const hidingWatchers = new Set<() => void>()
-const hidingChanged = () => hidingWatchers.forEach((w) => w())
-let hidingSnap = { keys: new Set<string>(), failed: null as string | null }
-function useHiding() {
-  return useSyncExternalStore((cb) => (hidingWatchers.add(cb), () => void hidingWatchers.delete(cb)), () => hidingSnap)
+const cancelling = new Set<string>()
+let markFailed: string | null = null
+const markWatchers = new Set<() => void>()
+let marksSnap = { hidden: new Set<string>(), cancelled: new Set<string>(), failed: null as string | null }
+function useMarks() {
+  return useSyncExternalStore((cb) => (markWatchers.add(cb), () => void markWatchers.delete(cb)), () => marksSnap)
 }
-function setHiding(change: () => void) {
+function setMarks(change: () => void) {
   change()
-  hidingSnap = { keys: new Set(hiding), failed: hideFailed }
-  hidingChanged()
+  marksSnap = { hidden: new Set(hiding), cancelled: new Set(cancelling), failed: markFailed }
+  markWatchers.forEach((w) => w())
 }
 
 /** Hides a PR from the inbox now and tells Flow. */
 function hidePr(pr: Pick<InboxPr, 'key' | 'title'>) {
-  setHiding(() => {
+  setMarks(() => {
     hiding.add(pr.key)
-    hideFailed = null
+    markFailed = null
   })
   void inboxIntent(pr.key, 'inbox.hide').then((r) => {
     if (r.ok) return
-    setHiding(() => {
+    setMarks(() => {
       hiding.delete(pr.key)
-      hideFailed = `Couldn’t hide “${pr.title}”: ${r.error}`
+      markFailed = `Couldn’t hide “${pr.title}”: ${r.error}`
     })
   })
 }
+
+/** Cancel on a start that waits for its machine's Flow update: the PR waits for you again now, and Flow is told. */
+function cancelStart(pr: Pick<InboxPr, 'key' | 'title'>) {
+  setMarks(() => {
+    cancelling.add(pr.key)
+    markFailed = null
+  })
+  void inboxIntent(pr.key, 'inbox.cancel').then((r) => {
+    if (r.ok) return
+    setMarks(() => {
+      cancelling.delete(pr.key)
+      markFailed = `Couldn’t cancel starting “${pr.title}”: ${r.error}`
+    })
+  })
+}
+
+/** A PR as shown while a Cancel on its start is on its way: waiting for you again. */
+const takenBack = (p: InboxPr): InboxPr => ({ ...p, starting: false, startWaits: null, working: null })
 
 export interface InboxState {
   inbox: Inbox | null
   /** Flow could not answer (an older Flow, or Flow not running). */
   error: string | null
+  /** A Not for me or a Cancel Flow didn't carry out, said on the column. */
+  failed: string | null
   refresh: () => void
   /** Asks GitHub again now, not Flow's last answer (back from allowing an organization's single sign-on). */
   recheck: () => void
@@ -117,16 +139,24 @@ export function useInbox(on: boolean): InboxState {
   const recheck = useCallback(() => void flow().inbox({ fresh: true }).then(show, () => {}), [show])
   // A reconnect (Flow started again) starts the waiting request over.
   useEffect(() => flow().onCaughtUp(() => setTick((t) => t + 1)), [])
-  // A PR the person hid shows gone at once; Flow's next answer leaves it out by itself.
-  const hid = useHiding()
-  // Once Flow's inbox leaves a hidden PR out, it is Flow's to keep out.
+  // A PR the person hid shows gone at once, and one whose start they cancelled waits for them again; Flow's next answer
+  // says the same by itself.
+  const marks = useMarks()
+  // Once Flow's inbox leaves a hidden PR out, or no longer lists a cancelled one starting, it is Flow's to say.
   useEffect(() => {
-    if (!inbox || !hiding.size) return
+    if (!inbox || (!hiding.size && !cancelling.size)) return
     const listed = new Set(inbox.prs.map((p) => p.key))
-    if ([...hiding].some((k) => !listed.has(k))) setHiding(() => [...hiding].forEach((k) => !listed.has(k) && hiding.delete(k)))
+    const starting = new Set(inbox.prs.filter((p) => p.starting).map((p) => p.key))
+    if ([...hiding].some((k) => !listed.has(k)) || [...cancelling].some((k) => !starting.has(k)))
+      setMarks(() => {
+        ;[...hiding].forEach((k) => !listed.has(k) && hiding.delete(k))
+        ;[...cancelling].forEach((k) => !starting.has(k) && cancelling.delete(k))
+      })
   }, [inbox])
-  const shown = inbox && hid.keys.size ? { ...inbox, prs: inbox.prs.filter((p) => !hid.keys.has(p.key)) } : inbox
-  return { inbox: shown, error: error ?? hid.failed, refresh, recheck }
+  const shown = inbox && (marks.hidden.size || marks.cancelled.size)
+    ? { ...inbox, prs: inbox.prs.filter((p) => !marks.hidden.has(p.key)).map((p) => (marks.cancelled.has(p.key) ? takenBack(p) : p)) }
+    : inbox
+  return { inbox: shown, error, failed: marks.failed, refresh, recheck }
 }
 
 const CHECKS: Record<string, { tone: Tone; label: string } | null> = {
@@ -154,8 +184,8 @@ export function InboxTile({ pr, onOpen }: { pr: InboxPr; onOpen: () => void }) {
       <div className="truncate text-[11px] text-muted" data-testid="inbox-why">{[pr.author, pr.why].filter(Boolean).join(' · ')}</div>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         {pr.starting && <Badge tone="running" pulse>Starting review</Badge>}
-        {/* While it starts: how far along, along the bottom edge, the time left on hover. */}
-        {pr.starting && active(pr.working) && <TileProgress w={pr.working} />}
+        {/* While it starts: how far along, along the bottom edge, the time left on hover; nothing while it waits. */}
+        {pr.starting && !pr.startWaits && active(pr.working) && <TileProgress w={pr.working} />}
         {/* Reviewed before: what came since, else that you are asked again. */}
         {!pr.starting && pr.newCommits > 0 && <Badge tone="needs" data-testid="new-commits">{newCommitsLabel(pr.newCommits)}</Badge>}
         {!pr.starting && !pr.newCommits && pr.reRequested && <Badge tone="needs" data-testid="re-requested">Re-requested</Badge>}
@@ -178,7 +208,20 @@ export function InboxTile({ pr, onOpen }: { pr: InboxPr; onOpen: () => void }) {
           {pr.sso.url && <> · <SsoSignIn org={pr.sso.org} url={pr.sso.url} /></>}
         </div>
       )}
+      {pr.starting && pr.startWaits && <StartWaits pr={pr} />}
       {pr.startError && <StartFailed error={pr.startError} />}
+    </div>
+  )
+}
+
+/** A start waiting for its machine's Flow update, on its tile: why it waits, and Cancel (never a silent wait, design.md
+ * section 43). Its click stays on its line, not the tile. */
+function StartWaits({ pr }: { pr: InboxPr }) {
+  return (
+    <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-snug text-muted" data-testid="inbox-start-waits">
+      <span className="min-w-0 flex-1">{updateWaitLine(pr.startWaits ?? '')}</span>
+      <Button variant="ghost" size="sm" data-intent="inbox.cancel" data-testid="inbox-start-cancel"
+        onClick={(e) => (e.stopPropagation(), cancelStart(pr))} onKeyDown={(e) => e.stopPropagation()}>Cancel</Button>
     </div>
   )
 }
@@ -189,7 +232,7 @@ const ssoWords = (org: string | null) => `${org ?? 'This organization'} requires
 /** The column's own lines: signed out (with the command to copy), organizations GitHub kept out (with where to sign
  * in, for single sign-on), Flow not answering. */
 export function InboxNotes({ state }: { state: InboxState }) {
-  const { inbox, error } = state
+  const { inbox, error, failed } = state
   if (!inbox && error) return <div className="px-1 text-[12px] leading-snug text-muted" data-testid="inbox-error">Couldn't read the PRs waiting for you. {plainError(error)}</div>
   if (!inbox) return <Skeleton className="h-20" />
   if (!inbox.signedIn)
@@ -209,6 +252,7 @@ export function InboxNotes({ state }: { state: InboxState }) {
           {o.fix && <CopyCommand command={o.fix} />}
         </div>
       ))}
+      {failed && <div className="px-1 text-[12px] leading-snug text-failed" data-testid="inbox-failed">{failed}</div>}
       {/* A problem asking GitHub keeps the PRs last read: said quietly, with how old they are. */}
       {inbox.error && (inbox.stale
         ? <div className="px-1 text-[11px] leading-snug text-muted" data-testid="freshness">Couldn't check GitHub just now{inbox.checked ? ` · as of ${timeAgo(inbox.checked)}` : ''}</div>
@@ -357,7 +401,7 @@ export function InboxPreviewPage({ pr, onBack, onStarted, onOpenCard, onHidden }
 
   const p = preview
   // Starting: how far along, inside the button (getting the code, then making the card), never a bare spinner.
-  const startWorking = pr.starting && active(pr.working) ? pr.working : null
+  const startWorking = pr.starting && !pr.startWaits && active(pr.working) ? pr.working : null
   const maxArea = Math.max(1, ...(p?.areas ?? []).map((a) => a.changed))
   const files = p ? (allFiles ? p.files : p.files.slice(0, 8)) : []
   return (
@@ -384,7 +428,8 @@ export function InboxPreviewPage({ pr, onBack, onStarted, onOpenCard, onHidden }
           {p && <span>{p.conversation ? `${p.conversation} comment${p.conversation === 1 ? '' : 's'} so far` : 'No comments yet'}</span>}
           {!pr.sso && <span>Nothing is checked out until you start the review.</span>}
         </div>
-        {others && !card && !pr.sso && <RunsOn repos={[pr.repo]} value={machine} onChange={setMachine} />}
+        {/* Where it runs is asked before it starts; once started, the start's own line says where it waits. */}
+        {others && !card && !pr.sso && !pr.starting && <RunsOn repos={[pr.repo]} value={machine} onChange={setMachine} />}
       </div>
       {pr.sso && (
         <Banner tone="needs" className="mb-3" testid="preview-sso"
@@ -395,6 +440,12 @@ export function InboxPreviewPage({ pr, onBack, onStarted, onOpenCard, onHidden }
       )}
       {error && <Banner className="mb-3" testid="preview-error">{plainError(error)}</Banner>}
       {pr.startError && !error && <Banner className="mb-3">Couldn't start the review: {plainError(pr.startError)}</Banner>}
+      {pr.starting && pr.startWaits && (
+        <Banner tone="needs" busy className="mb-3" testid="preview-start-waits"
+          action={<Button size="sm" onClick={() => cancelStart(pr)} data-intent="inbox.cancel" data-testid="preview-start-cancel">Cancel</Button>}>
+          {updateWaitLine(pr.startWaits)} The review starts there by itself then.
+        </Banner>
+      )}
 
       {!pr.sso && <div className="flex flex-col gap-4">
         <WhatItChanges prKey={pr.key} head={p?.head ?? null} ready={Boolean(p)} />

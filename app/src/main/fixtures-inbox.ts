@@ -131,6 +131,10 @@ export class DemoInbox {
   /** Each start's and each glance's progress, as the engine says it (shared/progress.ts). */
   private starts = new Map<string, DemoSteps>()
   private reading = new Map<string, { steps: DemoSteps; at: number }>()
+  /** Starts waiting for their machine's Flow update, by PR, with that machine (the engine's `start_waits`). */
+  private waits = new Map<string, string>()
+  /** Whether a machine's Flow is being updated now (fixtures-machines.ts), so a start there waits for it. */
+  updatingNow: (machine: string) => boolean = () => false
   /** With FLOW_APP_DEMO_PROGRESS, starts and glances take a few seconds, so their progress shows. */
   private slow = process.env.FLOW_APP_DEMO_PROGRESS === '1' ? Number(process.env.FLOW_APP_DEMO_STEP_MS) || 4000 : 0
 
@@ -168,6 +172,7 @@ export class DemoInbox {
         why: p.why, files: p.files, additions: p.additions, deletions: p.deletions, checks: p.checks, labels: p.labels,
         re_requested: Boolean(p.re_requested), new_commits: p.newCommits ?? 0, turn: p.turn ?? 'yours', requested_at: p.at, card, starting: this.started.has(k) && !card, head: headOf(p),
         working: this.started.has(k) && !card ? this.starts.get(k)?.event() ?? null : null,
+        start_waits: this.waits.has(k) ? { machine: this.waits.get(k), to: null } : null,
         underneath: this.glanced.has(k) ? Object.fromEntries(UNDERNEATH.map((a) => [a, Boolean(p.under?.[a]?.length)])) : null }
     })
     return toInbox({ signed_in: true, error: null, fix: null, errors: [], prs, hidden: this.hidden.size,
@@ -240,18 +245,40 @@ export class DemoInbox {
 
   /** Start review: the card is made in the background (a clone and a worktree in the real engine), then replaces the
    * PR's tile. */
-  async startReview(key: string, _machine?: string): Promise<{ card: string | null }> {
+  async startReview(key: string, machine?: string): Promise<{ card: string | null }> {
     if (this.started.get(key)) return { card: this.started.get(key)! }
     const p = this.prs.find((x) => keyOf(x) === key)
     if (!p) throw new Error(`GitHub has no PR ${key} that gh can read.`)
     this.started.set(key, null)
     const steps = new DemoSteps('review-start', REVIEW_START_STEPS)
     this.starts.set(key, steps)
-    const took = this.slow ? this.slow * 2 : 1200 / this.speed
-    setTimeout(() => steps.step(2), took / 2)
-    setTimeout(() => {
-      void this.start(url(p), p.title, p.author).then((card) => this.started.set(key, card), () => this.started.delete(key))
-    }, took)
+    void this.afterUpdate(key, machine).then((go) => {
+      if (!go) return
+      const took = this.slow ? this.slow * 2 : 1200 / this.speed
+      setTimeout(() => steps.step(2), took / 2)
+      setTimeout(() => {
+        void this.start(url(p), p.title, p.author).then((card) => this.started.set(key, card), () => this.started.delete(key))
+      }, took)
+    })
     return { card: null }
+  }
+
+  /** A start on a machine whose Flow is being updated waits for the update to end, as flow home does
+   * (flowmachines.Updates.card_start); false when it was cancelled meanwhile. */
+  private async afterUpdate(key: string, machine?: string): Promise<boolean> {
+    if (!machine || !this.updatingNow(machine)) return true
+    this.waits.set(key, machine)
+    while (this.waits.get(key) === machine && this.updatingNow(machine)) await sleep(100)
+    return this.waits.delete(key)
+  }
+
+  /** Cancel on a start that waits for its machine's Flow update: nothing made, and the PR waits for you again. */
+  async cancelStart(key: string): Promise<{ cancelled: boolean }> {
+    if (!this.starting(key)) return { cancelled: false }
+    if (!this.waits.has(key)) throw new Error("it is being made there already, so it can't be taken back now")
+    this.waits.delete(key)
+    this.started.delete(key)
+    this.starts.delete(key)
+    return { cancelled: true }
   }
 }

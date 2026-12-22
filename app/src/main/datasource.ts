@@ -202,6 +202,9 @@ export interface DataSource {
    * background (cloning first if needed); `machine` "auto" lets flow place it, and `related` PRs go with it. Resolves
    * with the card when it already exists, or with `wait`, once it is handed over (the card, when it was made here). */
   inboxStart?(key: string, machine?: string, related?: string[], wait?: boolean): Promise<{ card: string | null }>
+  /** Cancel on a start that waits for its machine's Flow update: taken back before anything is made there, and the PR
+   * waits for you again. `cancelled` false when nothing was starting; a start already being made there is refused. */
+  inboxCancel?(key: string): Promise<{ cancelled: boolean }>
   /** Clones a GitHub repository into the clones folder (or reuses it), streaming progress; resolves with its path. */
   clone(repo: string, onLine: (l: StreamLine) => void): Promise<string>
   /** Starts a review of a PR: a worktree for its branch, then flow review. Returns the task. */

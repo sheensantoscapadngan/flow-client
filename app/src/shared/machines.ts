@@ -3,6 +3,7 @@
 import { lineWords, type SignInEnd } from './signins'
 import { HERE, THIS_MACHINE, thisMachine } from './platform'
 import { homePath, TERMINAL } from './checks'
+import { updateWaitLine } from './waiting'
 
 export interface Capacity {
   host?: string
@@ -518,7 +519,7 @@ export function waitsFor(reason: string | null): string {
 /** New change's line while it waits in the queue: for room, or for the machine's Flow update to end. */
 export function queuedLine(reason: string | null): string {
   const updating = updatingOne(reason)
-  return updating ? `Waiting for ${updating} to finish updating its Flow. It starts there by itself then.`
+  return updating ? `${updateWaitLine(updating)} It starts there by itself then.`
     : `Waiting for room. It starts by itself when ${waitsFor(reason)}.`
 }
 

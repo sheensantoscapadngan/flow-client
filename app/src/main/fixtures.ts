@@ -1717,11 +1717,11 @@ export class FixtureSource implements DataSource {
   private demoInbox?: DemoInbox
   private demoAddress?: DemoAddress
   get inboxDemo(): DemoInbox {
-    return (this.demoInbox ??= DemoInbox.fromEnv(this.speed, async (url, title, author) => {
+    return (this.demoInbox ??= Object.assign(DemoInbox.fromEnv(this.speed, async (url, title, author) => {
       const name = await this.createReview({ repo: '/fixture/repo', pr: url })
       Object.assign(this.card(name), { title, author })
       return name
-    }))
+    }), { updatingNow: (machine: string) => this.machinesDemo.isUpdating(machine) }))
   }
   async inbox(opts: { fresh?: boolean; after?: number; wait?: number }) {
     const i = await this.inboxDemo.inbox(opts)
@@ -1774,6 +1774,9 @@ export class FixtureSource implements DataSource {
   }
   inboxHide(key: string) {
     return this.inboxDemo.hide(key)
+  }
+  inboxCancel(key: string) {
+    return this.inboxDemo.cancelStart(key)
   }
   async inboxStart(key: string, machine?: string, related?: string[], wait = false) {
     // New review's PR need not be in the demo inbox: it starts as New review does on this Mac.

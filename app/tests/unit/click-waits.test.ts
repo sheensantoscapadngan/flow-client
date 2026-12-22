@@ -1,12 +1,16 @@
 // Nothing is disabled because other work runs (design.md section 43): a click taken while something it needs is not
 // ready waits, says for what in visible words where it was clicked (with Cancel beside it), then goes or says why not.
 // These are the words and the decisions for the clicks that wait on the app's own reads and runs (shared/waiting.ts),
-// and the demo's Post of review replies, which waits for its fix as the card's owner does.
+// the demo's Post of review replies, which waits for its fix as the card's owner does, and a review started on a
+// machine whose Flow is being updated.
 import { describe, expect, it } from 'vitest'
 import { DemoAddress } from '../../src/main/fixtures-address'
 import type { DeleteCheck, MergeReadiness } from '../../src/shared/done'
 import { savedLine } from '../../src/shared/intent'
-import { DELETE_CHECKING, DELETE_WAIT, deleteAfterCheck, MERGE_WAIT, mergeAfterCheck, queuedCommandLine, repairWaitLine } from '../../src/shared/waiting'
+import { DELETE_CHECKING, DELETE_WAIT, deleteAfterCheck, MERGE_WAIT, mergeAfterCheck, queuedCommandLine, repairWaitLine, updateWaitLine } from '../../src/shared/waiting'
+import { DemoInbox } from '../../src/main/fixtures-inbox'
+import { toInbox } from '../../src/shared/inbox'
+import { queuedLine } from '../../src/shared/machines'
 
 const REFUSED = /\bbusy\b|already running|once it (ends|finishes)|stop it first|try again (when|once) it/i
 
@@ -115,5 +119,36 @@ describe('the demo’s Post of replies on a fix not made yet', () => {
     const d = demo()
     for (const key of KEYS) await d.decide(key, { action: 'fix', reply, applied: true })
     expect(d.intent(ON, body('c-4'))).toBeNull()
+  })
+})
+
+describe('a review started on a machine whose Flow is being updated', () => {
+  it('says what it waits for, in the words a queued change uses', () => {
+    expect(updateWaitLine('build-box')).toBe('Waiting for build-box to finish updating Flow.')
+    expect(queuedLine('build-box is updating its Flow to 0.5.8')).toBe(`${updateWaitLine('build-box')} It starts there by itself then.`)
+    const i = toInbox({ prs: [
+      { repo: 'acme/app', number: 7, starting: true, start_waits: { machine: 'build-box', to: '0.5.8' } },
+      { repo: 'acme/app', number: 8, starting: true, start_waits: null },
+      { repo: 'acme/app', number: 9, starting: false, start_waits: { machine: 'build-box', to: '0.5.8' } }] })
+    expect(i.prs.map((p) => p.startWaits)).toEqual(['build-box', null, null])
+  })
+
+  it('waits there, never silently, until the update ends or Cancel takes it back', async () => {
+    let updating = true
+    const made: string[] = []
+    const demo = Object.assign(new DemoInbox('prs', 50, async (url) => (made.push(url), 'review-x')), { updatingNow: (m: string) => m === 'build-box' && updating })
+    const [first, second] = (await demo.inbox()).prs
+    await demo.startReview(first.key, 'build-box')
+    await demo.startReview(second.key, 'build-box')
+    await new Promise((r) => setTimeout(r, 50))
+    const shown = (await demo.inbox()).prs
+    expect(shown.filter((p) => p.starting).map((p) => p.startWaits)).toEqual(['build-box', 'build-box'])
+    expect(await demo.cancelStart(first.key)).toEqual({ cancelled: true })
+    expect((await demo.inbox()).prs.find((p) => p.key === first.key)).toMatchObject({ starting: false, startWaits: null })
+    expect(await demo.cancelStart(first.key)).toEqual({ cancelled: false })
+    updating = false
+    await new Promise((r) => setTimeout(r, 400))
+    expect(made).toEqual([second.url])
+    expect((await demo.inbox()).prs.find((p) => p.key === second.key)).toMatchObject({ card: 'review-x', startWaits: null })
   })
 })

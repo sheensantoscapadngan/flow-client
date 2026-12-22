@@ -303,6 +303,8 @@ kind("inbox.hide", ("POST", "/api/reviews/inbox/{owner}/{repo}/{pr}/hide"), path
      card=False)
 kind("inbox.start", ("POST", "/api/reviews/inbox/{owner}/{repo}/{pr}/start"), path_args=("owner", "repo", "pr"),
      card=False)
+kind("inbox.cancel", ("DELETE", "/api/reviews/inbox/{owner}/{repo}/{pr}/start"), path_args=("owner", "repo", "pr"),
+     card=False)
 kind("card.create", ("POST", "/api/cards"), card=False, body=lambda a: a)
 
 # Work that holds resources.

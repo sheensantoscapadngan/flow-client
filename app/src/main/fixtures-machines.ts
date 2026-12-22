@@ -95,6 +95,11 @@ export class DemoMachines implements MachinesApi {
     return { state: 'updating', to }
   }
 
+  /** Whether a machine's Flow is being updated now: a review started there waits for it (fixtures-inbox.ts). */
+  isUpdating(id: string): boolean {
+    return this.updating.has(id)
+  }
+
   async add(host: string, onLine: (l: StreamLine) => void) {
     const say = (l: Record<string, unknown>) => onLine({ type: 'flow', host, ...l } as StreamLine)
     // FLOW_APP_DEMO_STEP_MS: each step's time, for a screenshot while the steps go.

@@ -259,7 +259,7 @@ describe('the queue', () => {
     expect(waitsFor('build-box is updating its Flow to 0.5.8')).toBe('build-box finishes updating its Flow')
     expect(waitsFor('No machine has room: build-box (updating its Flow to 0.5.8)')).toBe('build-box finishes updating its Flow')
     expect(waitsFor('No machine has room: build-box (updating its Flow to 0.5.8); this Mac (all 3 app slots in use)')).toBe('a machine has room')
-    expect(queuedLine('build-box is updating its Flow to 0.5.8')).toBe('Waiting for build-box to finish updating its Flow. It starts there by itself then.')
+    expect(queuedLine('build-box is updating its Flow to 0.5.8')).toBe('Waiting for build-box to finish updating Flow. It starts there by itself then.')
     expect(queuedLine(one)).toBe('Waiting for room. It starts by itself when a change on inference-2 finishes.')
     expect(roomDetails(two)).toBe('inference-2: all 6 app slots in use; this Mac: all 3 app slots in use')
     expect(roomDetails('Something else')).toBe('Something else')

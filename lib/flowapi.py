@@ -3529,7 +3529,7 @@ class Api:
             if s and not e["card"] and (s.get("running") or s.get("error") or time.time() - s.get("at", 0) < 180):
                 e.update(starting=not s.get("error"), start_error=s.get("error"),
                          working=None if s.get("error") or not s.get("progress") else
-                         flowprogress.judge(s["progress"].event()))
+                         flowprogress.judge(s["progress"].event()), start_waits=s.get("waits"))
         return answer
 
     def inbox_pr(self, parts):
@@ -3599,10 +3599,17 @@ class Api:
         with self._lock:
             if (self._inbox_starts.get(key) or {}).get("running"):
                 return 202, {"starting": key}
-            # How far along the start is (lib/flowprogress.py), for the tile and the button until the card exists.
+            # How far along the start is (lib/flowprogress.py), for the tile and the button until the card exists;
+            # what it waits for, when it waits (`waits`), and Cancel's mark while it does (inbox_start_cancel).
             progress = flowprogress.Progress("review-start", flowprogress.STEPS["review-start"])
-            self._inbox_starts[key] = {"running": True, "error": None, "progress": progress}
+            cancel = threading.Event()
+            start = self._inbox_starts[key] = {"running": True, "error": None, "progress": progress, "cancel": cancel}
         self.inbox()
+
+        def waits(run):
+            # Said on the PR's tile with Cancel while the machine's Flow is updated (never a silent wait).
+            with self._lock:
+                start["waits"] = {"machine": run.host, "to": run.to}
 
         def work():
             try:
@@ -3611,7 +3618,9 @@ class Api:
                     self.inbox_start_here(owner, name, url, progress, related)
                 else:
                     # Made on the Flow there now: after an update running there, and before any of Flow's own.
-                    with self.machine_updates().card_start(where):
+                    with self.machine_updates().card_start(where, waits, cancel.is_set):
+                        with self._lock:
+                            start.pop("waits", None)
                         for _ in self.follow_to(where, {"github": "%s/%s" % (owner, name)}):
                             pass
                         r = self.call_with_body(where, "/api/reviews/inbox/%s/%s/%d/start" % (owner, name, number),
@@ -3620,24 +3629,46 @@ class Api:
                         raise ApiError(502, "%s could not start it: %s" % (where, (r.stderr or r.stdout).strip()[-300:]))
                 progress.step(2)
                 done = {"running": False, "error": None, "machine": where, "at": time.time(), "progress": progress}
+            except flowmachines.StartCancelled:
+                # Taken back while it waited: nothing was made, and the PR waits for you again (inbox_start_cancel).
+                return
             except Exception as e:  # noqa: BLE001 - shown on the PR's tile
                 progress.end("failed")
                 done = {"running": False, "error": str(e) or type(e).__name__, "at": time.time()}
             with self._lock:
-                self._inbox_starts[key] = done
+                if self._inbox_starts.get(key) is start:
+                    self._inbox_starts[key] = done
         threading.Thread(target=work, daemon=True).start()
         return 202, {"starting": key}
 
     def inbox_start_state(self, parts):
         """GET /api/reviews/inbox/<owner>/<name>/<number>/start: how a start from here is going, for a PR the inbox
-        may not list (New review's pasted link): {running, error, machine, card, working}. `machine` is where it was
-        placed once it is handed over; `card` the review card here once it exists."""
+        may not list (New review's pasted link): {running, error, machine, card, working, waits}. `machine` is where it
+        was placed once it is handed over; `card` the review card here once it exists; `waits` what it waits for
+        ({machine, to}: that machine's Flow being updated), which Cancel takes it back from."""
         owner, name, number = self.inbox_pr(parts)
         with self._lock:
             s = dict(self._inbox_starts.get("%s/%s#%d" % (owner, name, number)) or {})
         card = self.review_cards().get(("https://github.com/%s/%s/pull/%d" % (owner, name, number)).lower())
         return {"running": bool(s.get("running")), "error": s.get("error"), "machine": s.get("machine"), "card": card,
-                "working": flowprogress.judge(s["progress"].event()) if s.get("running") and s.get("progress") else None}
+                "working": flowprogress.judge(s["progress"].event()) if s.get("running") and s.get("progress") else None,
+                "waits": s.get("waits")}
+
+    def inbox_start_cancel(self, parts):
+        """DELETE /api/reviews/inbox/<owner>/<name>/<number>/start: Cancel on a start that waits for its machine's Flow
+        update: taken back before anything is made there, and the PR waits for you again ({cancelled: true}). One not
+        waiting is not taken back: nothing was starting ({cancelled: false}), or it is being made there already (409)."""
+        owner, name, number = self.inbox_pr(parts)
+        key = "%s/%s#%d" % (owner, name, number)
+        with self._lock:
+            s = self._inbox_starts.get(key)
+            if not s or not s.get("running"):
+                return {"cancelled": False}
+            if not s.get("waits"):
+                raise ApiError(409, "it is being made there already, so it can't be taken back now")
+            s["cancel"].set()
+            del self._inbox_starts[key]
+        return {"cancelled": True}
 
     def inbox_machine(self, machine, repo):
         """Where an inbox PR's review runs: here when no other machine is known, else the one asked for, or the one
@@ -5425,6 +5456,8 @@ class Api:
             return 200, self.inbox_glance(parts, query)
         if method == "POST" and len(parts) == 6 and parts[:2] == ["reviews", "inbox"] and parts[5] == "hide":
             return 200, self.inbox_hide(parts)
+        if method == "DELETE" and len(parts) == 6 and parts[:2] == ["reviews", "inbox"] and parts[5] == "start":
+            return 200, self.inbox_start_cancel(parts)
         if method == "POST" and len(parts) == 6 and parts[:2] == ["reviews", "inbox"] and parts[5] == "start":
             return self.inbox_start(parts, body)
         if method == "GET" and len(parts) == 6 and parts[:2] == ["reviews", "inbox"] and parts[5] == "start":

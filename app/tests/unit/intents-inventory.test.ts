@@ -37,6 +37,6 @@ describe('every kind of request', () => {
   })
 
   it('goes to the card’s owner unless it is the machine’s own', () => {
-    expect(INTENT_KINDS.filter((k) => !onCard(k)).sort()).toEqual(['card.create', 'inbox.hide', 'inbox.start'])
+    expect(INTENT_KINDS.filter((k) => !onCard(k)).sort()).toEqual(['card.create', 'inbox.cancel', 'inbox.hide', 'inbox.start'])
   })
 })

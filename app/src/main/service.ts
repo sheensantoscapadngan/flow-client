@@ -702,6 +702,11 @@ export class ServiceSource implements DataSource {
     throw new Error('Flow is still getting it ready. It shows on the Review board once it starts.')
   }
 
+  async inboxCancel(key: string): Promise<{ cancelled: boolean }> {
+    const r = await this.json<{ cancelled?: boolean }>(`/api/reviews/inbox/${inboxPath(key)}/start`, { method: 'DELETE' })
+    return { cancelled: r.cancelled === true }
+  }
+
   /** `POST /api/repos/clone`: progress lines, then `exit {code, path}`; resolves with the checkout's path. */
   async clone(repo: string, onLine: (l: StreamLine) => void): Promise<string> {
     let path = ''

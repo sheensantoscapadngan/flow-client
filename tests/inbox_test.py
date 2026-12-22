@@ -33,6 +33,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "lib"))
 import flowapi  # noqa: E402
 import flowinbox  # noqa: E402
+import flowmachines  # noqa: E402
 
 failures = []
 
@@ -603,6 +604,45 @@ def inbox_test():
         wait_start("acme/app#10")
         check(sent[-1] == (["machine", "call", "box-a", "POST", "/api/reviews/inbox/acme/app/10/start"], None),
               "with none, nothing more is sent (%r)" % sent[-1:])
+
+        print("== Start review on a machine whose Flow is being updated: it says so, and Cancel takes it back")
+        hold = threading.Event()
+
+        def held(host, flags):
+            hold.wait(30)
+            yield {"type": "flow", "event": "machine_updated", "host": host, "ok": True}
+        saved["_updates"] = API._updates
+        API._updates = flowmachines.Updates(held)
+        for wanted in ("cancel", "go"):
+            hold.clear()
+            API._updates.run("box-a", force=True)
+            before = len(sent)
+            API.route("POST", "/api/reviews/inbox/acme/app/13/start", {}, {"machine": "box-a"})
+            deadline = time.time() + 10
+            while time.time() < deadline and not (API._inbox_starts.get("acme/app#13") or {}).get("waits"):
+                time.sleep(0.05)
+            code, state = API.route("GET", "/api/reviews/inbox/acme/app/13/start", {}, None)
+            check(state["running"] and (state["waits"] or {}).get("machine") == "box-a" and len(sent) == before,
+                  "while box-a's Flow is updated the start waits, says for what, and nothing is sent there (%r)" % state)
+            if wanted == "cancel":
+                code, r = API.route("DELETE", "/api/reviews/inbox/acme/app/13/start", {}, None)
+                code2, again = API.route("DELETE", "/api/reviews/inbox/acme/app/13/start", {}, None)
+                hold.set()
+                time.sleep(1.5)
+                code3, state = API.route("GET", "/api/reviews/inbox/acme/app/13/start", {}, None)
+                check(code == 200 and r == {"cancelled": True} and again == {"cancelled": False}
+                      and not state["running"] and not state["error"] and len(sent) == before
+                      and "acme/app#13" not in API._inbox_starts,
+                      "Cancel takes it back before anything is made there, and the PR waits for you again (%r, %r)"
+                      % (r, state))
+            else:
+                hold.set()
+                done = wait_start("acme/app#13")
+                check(done.get("machine") == "box-a" and not done.get("error") and "waits" not in done
+                      and sent[-1][0] == ["machine", "call", "box-a", "POST", "/api/reviews/inbox/acme/app/13/start"],
+                      "not cancelled, it goes there once the update ends (%r)" % done)
+                code, late = API.route("DELETE", "/api/reviews/inbox/acme/app/13/start", {}, None)
+                check(late == {"cancelled": False}, "Cancel once it was handed over takes nothing back (%r)" % late)
     finally:
         for n, v in saved.items():
             setattr(API, n, v)

@@ -83,6 +83,10 @@ class PlaceError(Exception):
         self.reason = reason
 
 
+class StartCancelled(Exception):
+    """A card start taken back (Cancel) while it waited for its machine's Flow update (Updates.card_start)."""
+
+
 def now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -670,6 +674,10 @@ class Run:
             return self._cond.wait_for(lambda: self.done, timeout)
 
 
+# How often a start waiting for a machine's Flow update looks whether it was taken back (Updates.card_start).
+CANCEL_CHECK = 0.5
+
+
 class Updates:
     """flow home's updates of the other machines' Flow (design.md section 13, "Every machine on this Mac's Flow"). Each
     read of the machines (the registry the service reads anyway: as it starts, the app's look every minute, before a
@@ -735,16 +743,26 @@ class Updates:
         return run if run is not None and not run.done else None
 
     @contextlib.contextmanager
-    def card_start(self, host):
+    def card_start(self, host, waiting=None, cancelled=None):
         """While a card is being made on `host`: it first waits for a run updating it to end, so it is made on the new
-        Flow, and no run of Flow's own starts there until it is made."""
+        Flow, and no run of Flow's own starts there until it is made. Waiting is never silent: `waiting(run)` hears of
+        each run it waits for, so the start can say so, and `cancelled()`, asked while it waits, takes it back with
+        StartCancelled before anything is made there."""
+        told = None
         while True:
             with self._lock:
                 run = self._runs.get(host)
                 if run is None or run.done:
+                    if cancelled is not None and cancelled():
+                        raise StartCancelled()
                     self._starting[host] = self._starting.get(host, 0) + 1
                     break
-            run.wait()
+            if waiting is not None and run is not told:
+                waiting(run)
+                told = run
+            while not run.wait(CANCEL_CHECK if cancelled is not None else None):
+                if cancelled():
+                    raise StartCancelled()
         try:
             yield
         finally:
