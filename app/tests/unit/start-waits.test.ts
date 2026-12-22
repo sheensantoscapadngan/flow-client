@@ -97,7 +97,7 @@ describe('Runs on changed while a start waits', () => {
   })
 
   it('guard: every Runs on picker of a start that can wait moves the start', () => {
-    // The views that use the picker (components/RunsOn.tsx), not the lanes' `RunsOn` type (shared/lanes.ts).
+    // The views that use the picker: those that import components/RunsOn.tsx.
     const pickers = sources.filter(([f, text]) => f.startsWith('renderer/') && /from '[./]*(components\/)?RunsOn'/.test(text)).map(([f]) => f)
     // New change's picker closes with its form when the change starts; it then waits on its own page and its Build
     // board tile, with Cancel. Every other picker is a review's start, which Runs on moves (Inbox.tsx useStartMachine).

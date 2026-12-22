@@ -12,11 +12,11 @@ export interface Lane {
   look_for?: string
   /** Where it runs: on the main reviewer (Code review's tool), or on the Second look's other tool (Bugs, second look,
    * and a lane of one's own set there). Absent from an older engine: the main reviewer. */
-  runs_on?: RunsOn
+  runs_on?: LaneRunsOn
 }
 
 /** Where a lane runs (lib/flowlanes.py RUNS_ON). */
-export type RunsOn = 'main' | 'second'
+export type LaneRunsOn = 'main' | 'second'
 
 export interface LanePreset {
   id: 'thorough' | 'standard' | 'quick' | string
@@ -55,8 +55,8 @@ export type LanesPatch =
   | { scope?: LaneScope; on: string[] }
   | { scope?: LaneScope; preset: string }
   | { scope: LaneScope; inherit: true }
-  | { scope?: LaneScope; add: { name: string; look_for: string; runs_on?: RunsOn } }
-  | { edit: { id: string; name?: string; look_for?: string; runs_on?: RunsOn } }
+  | { scope?: LaneScope; add: { name: string; look_for: string; runs_on?: LaneRunsOn } }
+  | { edit: { id: string; name?: string; look_for?: string; runs_on?: LaneRunsOn } }
   | { remove: string }
   | { replace: Record<string, unknown> }
 

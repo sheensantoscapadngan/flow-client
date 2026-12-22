@@ -3,9 +3,9 @@
 // `flow lanes set` keeps it in machine.json.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Lane, LanePreset, LanesPatch, LanesView, RunsOn } from '../shared/lanes'
+import type { Lane, LanePreset, LanesPatch, LanesView, LaneRunsOn } from '../shared/lanes'
 
-interface Own { id: string; name: string; look_for: string; runs_on: RunsOn }
+interface Own { id: string; name: string; look_for: string; runs_on: LaneRunsOn }
 
 export class DemoLanes {
   private builtin: Lane[]

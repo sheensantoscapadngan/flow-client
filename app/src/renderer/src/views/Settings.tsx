@@ -7,7 +7,7 @@
 // its AI tools, and what runs there.
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { choiceFor, choiceLine, choiceSays, laneRepos, toggled, type Lane, type LaneScope, type LanesPatch, type LanesView, type RunsOn } from '../../../shared/lanes'
+import { choiceFor, choiceLine, choiceSays, laneRepos, toggled, type Lane, type LaneScope, type LanesPatch, type LanesView, type LaneRunsOn } from '../../../shared/lanes'
 import { AI_TOOLS, secondLook, wholeModels, type ModelsView } from '../../../shared/models'
 import type { MachineEntry } from '../../../shared/machines'
 import type { TestingSettings } from '../../../shared/unblock'
@@ -351,7 +351,7 @@ function SecondLookLine({ says }: { says: string }) {
 
 function LaneItem({ lane, on, last, busy, onToggle, onEdit, onRemove }: {
   lane: Lane; on: boolean; last: boolean; busy: boolean; onToggle: (on: boolean) => void
-  onEdit?: (edit: { name: string; look_for: string; runs_on: RunsOn }) => Promise<boolean>; onRemove?: () => void
+  onEdit?: (edit: { name: string; look_for: string; runs_on: LaneRunsOn }) => Promise<boolean>; onRemove?: () => void
 }) {
   const [editing, setEditing] = useState(false)
   const [removing, setRemoving] = useState(false)
@@ -391,12 +391,12 @@ function LaneItem({ lane, on, last, busy, onToggle, onEdit, onRemove }: {
 }
 
 function LaneForm({ action, name: name0 = '', lookFor: look0 = '', runsOn: on0 = 'main', busy, onKeep, onCancel }: {
-  action: string; name?: string; lookFor?: string; runsOn?: RunsOn; busy: boolean
-  onKeep: (name: string, lookFor: string, runsOn: RunsOn) => Promise<unknown>; onCancel: () => void
+  action: string; name?: string; lookFor?: string; runsOn?: LaneRunsOn; busy: boolean
+  onKeep: (name: string, lookFor: string, runsOn: LaneRunsOn) => Promise<unknown>; onCancel: () => void
 }) {
   const [name, setName] = useState(name0)
   const [look, setLook] = useState(look0)
-  const [runsOn, setRunsOn] = useState<RunsOn>(on0)
+  const [runsOn, setRunsOn] = useState<LaneRunsOn>(on0)
   const main = secondLook(useResource(models, THIS_MAC, { every: null, arg: undefined }).value).main
   const ready = name.trim() && look.trim()
   const keep = () => ready && void onKeep(name.trim(), look.trim(), runsOn)
