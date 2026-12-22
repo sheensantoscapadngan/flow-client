@@ -67,7 +67,8 @@ async function openPage() {
   await page.evaluate(() => document.querySelector('.content')?.scrollTo(0, 0))
 }
 
-/** Every picture in view loaded, so a screenshot or a height is the settled one. */
+/** Every picture in view loaded and every animation that ends ended, so a screenshot or a height is the settled one.
+ * One that never ends (a running card's pulse in the sidebar) is left as it is. */
 async function settled() {
   await view().evaluate(async (el) => {
     for (const img of el.querySelectorAll('img')) {
@@ -75,7 +76,8 @@ async function settled() {
       if (!img.complete) await new Promise((r) => ((img.onload = r), (img.onerror = r)))
     }
   })
-  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null))))
+  await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+    .map((a) => a.finished.catch(() => null))))
 }
 
 /** How tall the page is: the scrolling content's height, which a pane on the right must never change. */
