@@ -33,7 +33,7 @@ import type { CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
 import type { PatchEntry } from '../shared/diff'
 import { toRepliesPosted, type RoundReply } from '../shared/rounds'
 import { ServiceUnavailable, type ChatOp, type DataSource, type LiveProgress, type SessionKind, type TurnOptions, type Upload } from './datasource'
-import { toCardChat, toCardChats, toChatBranches, toRepoChat, toRepoChats, type CardChat, type ChatBranches, type ChatBrief, type ChatRepoRequest, type RepoChat } from '../shared/chats'
+import { toCardChat, toCardChats, toChatBranches, toNewer, toPullLookup, toRepoChat, toRepoChats, type CardChat, type ChatBranches, type ChatBrief, type ChatRepoRequest, type NewerCommits, type PullLookup, type RepoChat } from '../shared/chats'
 import { serviceMachines, type MachinesApi } from './machines'
 import { drop, httpFetch, type HttpInit } from './http'
 import { toAddress, toPosted, type AddressDecision, type AddressView, type FixOptions } from '../shared/address'
@@ -46,6 +46,10 @@ export interface Endpoint {
   token: string
   version?: string
 }
+
+/** Said when a pull request is asked of an engine from before chats read them (its answer carries no `pr`). */
+const NO_CHAT_PRS = "This Flow can't read a pull request in a chat yet. Update Flow."
+const missedPr = (asked: ChatRepoRequest[], c: RepoChat) => asked.some((r) => r.pr) && !c.prs
 
 /** A Flow older than push: GET /api/feed answered 404, so its views poll (feed.ts marks the machine `old`). */
 export class FeedMissing extends Error {}
@@ -382,12 +386,18 @@ export class ServiceSource implements DataSource {
   async repoChatNew(repos: ChatRepoRequest[]): Promise<RepoChat> {
     const c = toRepoChat(await this.json<unknown>('/api/chats', this.post({ repos })))
     if (!c) throw new Error('Flow did not start the chat.')
+    if (missedPr(repos, c)) {
+      // An engine from before chats read pull requests left it out: no chat about something else is left behind.
+      await this.repoChatSet(c.id, 'delete').catch(() => null)
+      throw new Error(NO_CHAT_PRS)
+    }
     return c
   }
 
   async repoChatAddRepos(id: string, repos: ChatRepoRequest[]): Promise<RepoChat> {
     const c = toRepoChat(await this.json<unknown>(`${this.repoChatPath(id)}/repos`, this.post({ repos })))
     if (!c) throw new Error('Flow did not add the repository.')
+    if (missedPr(repos, c)) throw new Error(NO_CHAT_PRS)
     return c
   }
 
@@ -401,9 +411,24 @@ export class ServiceSource implements DataSource {
   }
 
   async repoChatSetBranch(id: string, repo: ChatRepoRequest): Promise<RepoChat> {
-    const c = toRepoChat(await this.json<unknown>(`${this.repoChatPath(id)}/branch`, this.post({ branch: null, ...repo })))
+    const c = toRepoChat(await this.json<unknown>(`${this.repoChatPath(id)}/branch`, this.post({ ...(repo.pr ? {} : { branch: null }), ...repo })))
     if (!c) throw new Error('Flow did not change the branch.')
+    if (missedPr([repo], c)) throw new Error(NO_CHAT_PRS)
     return c
+  }
+
+  async repoChatPull(pr: string): Promise<PullLookup | null> {
+    const r = await this.request(`/api/chats/pull?pr=${encodeURIComponent(pr)}`)
+    if (r.ok) return toPullLookup(await r.json())
+    const why = await r.text()
+    // An engine from before chats read pull requests: "no such endpoint", or GET /api/chats/<id> has no chat "pull".
+    if (r.status === 404 && /no such endpoint|no chat pull|"no_chat"/.test(why)) return null
+    throw new Error(apiError(r.status, why))
+  }
+
+  async repoChatNewer(id: string): Promise<NewerCommits[]> {
+    const v = await this.maybe<unknown>(`${this.repoChatPath(id)}/newer`)
+    return v === null ? [] : toNewer(v)
   }
 
   repoChatUpload(id: string, file: Upload): Promise<Attachment> {

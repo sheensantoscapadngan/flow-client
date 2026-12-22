@@ -6,7 +6,7 @@ import type { UpdateView } from '../shared/update'
 import type { LiveProgress } from '../main/datasource'
 import type { ModelCheck, ModelsPatch, ModelsView, ToolId } from '../shared/models'
 import type { Attachment } from '../shared/chat'
-import type { CardChat, ChatBranches, ChatBrief, ChatRepoRequest, RepoChat } from '../shared/chats'
+import type { CardChat, ChatBranches, ChatBrief, ChatRepoRequest, NewerCommits, PullLookup, RepoChat } from '../shared/chats'
 import type { Connection, TicketLookup } from '../shared/tickets'
 import type { Branches, MyTickets, RepoSearch } from '../shared/repos'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
@@ -115,6 +115,10 @@ const api = {
     branches: (repo: string): Promise<Result & { value?: ChatBranches | null }> => ipcRenderer.invoke('repo-chat-branches', repo),
     /** Which branch the chat reads of one of its repositories from its next turn on; no `branch`: its checkout. */
     setBranch: (id: string, repo: ChatRepoRequest): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-branch', id, repo),
+    /** What GitHub says of a pull request (its link, or owner/name#42); value null where this Flow cannot read one. */
+    pull: (pr: string): Promise<Result & { value?: PullLookup | null }> => ipcRenderer.invoke('repo-chat-pull', pr),
+    /** The chat's branches and pull requests with commits Flow has not read for an answer yet. */
+    newer: (id: string): Promise<Result & { value?: NewerCommits[] }> => ipcRenderer.invoke('repo-chat-newer', id),
     upload: (id: string, file: { name: string; type: string; bytes: ArrayBuffer }): Promise<Result & { value?: Attachment }> =>
       ipcRenderer.invoke('repo-chat-upload', id, file),
     /** What to build, drafted now from the conversation. */

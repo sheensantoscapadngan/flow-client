@@ -102,7 +102,7 @@ import { acceptedDemo, DemoRetest, keptDemo, retestDemo, staleDemo } from './fix
 import { DemoReplay } from './fixtures-replay'
 import { DemoDue } from './fixtures-due'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
-import { DemoChats, demoChatBranches, demoChatRepo, FIX_MESSAGE, flowRound, oldDiscussion } from './fixtures-chats'
+import { DemoChats, demoChatBranches, demoChatRepo, demoPull, FIX_MESSAGE, flowRound, oldDiscussion } from './fixtures-chats'
 import { browserTurn, HOLD } from './fixtures-chat-browser'
 import type { ChatRepo, ChatRepoRequest } from '../shared/chats'
 import { thisMachine } from '../shared/platform'
@@ -2045,7 +2045,14 @@ export class FixtureSource implements DataSource {
     return demoChatBranches(repo)
   }
   async repoChatSetBranch(id: string, repo: ChatRepoRequest) {
-    return this.chatsDemo.repoSetBranch(id, 'repo' in repo ? repo.repo : repo.github, repo.branch ?? null)
+    return this.chatsDemo.repoSetBranch(id, 'repo' in repo ? repo.repo : repo.github, repo.branch ?? null, repo.pr)
+  }
+  async repoChatPull(pr: string) {
+    await sleep(1200 / this.speed)
+    return demoPull(pr)
+  }
+  async repoChatNewer(id: string) {
+    return this.chatsDemo.repoNewer(id)
   }
   repoChatUpload(_id: string, file: Upload) {
     return this.upload('', file)
@@ -2064,7 +2071,7 @@ export class FixtureSource implements DataSource {
     const chat = this.chatsDemo.repo(id)
     if (!chat.repos.length) throw new Error('pick the repository to build in first')
     const one = (r: ChatRepo, base?: string) => ({ ...(r.repo ? { repo: r.repo } : { github: r.github ?? r.name }), ...(base ? { base } : {}) })
-    const where: CardRequest = chat.repos.length > 1 ? { repos: chat.repos.map((r, i) => one(r, i === 0 ? body.base : r.branch ?? undefined)) } : one(chat.repos[0], body.base)
+    const where: CardRequest = chat.repos.length > 1 ? { repos: chat.repos.map((r, i) => one(r, i === 0 ? body.base : r.pr?.build?.base ?? r.branch ?? undefined)) } : one(chat.repos[0], body.base)
     const branch = body.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'from-chat'
     const name = await this.createCard({ ...where, branch, description: body.notes.trim() || body.title }, onLine)
     this.card(name).title = body.title
