@@ -12,6 +12,7 @@ import { updateWaitLine, updateWaitThen } from '../../src/shared/waiting'
 
 vi.mock('../../src/renderer/src/api', () => ({ flow: () => ({}), usePoll: () => [[], () => {}] }))
 const { QueuedTile } = await import('../../src/renderer/src/components/Queue')
+const { DemoInbox } = await import('../../src/main/fixtures-inbox')
 
 const SRC = join(import.meta.dirname, '../../src')
 const files = (dir: string): string[] =>
@@ -56,5 +57,51 @@ describe('a start that waits for its machine’s Flow update', () => {
     const html = renderToStaticMarkup(createElement(QueuedTile, { c, onChange: () => {} }))
     expect(words(html)).toContain(`${updateWaitLine('build-box')} Queued Cancel`)
     expect(html).toMatch(/<button[^>]*data-testid="queued-cancel"/)
+  })
+})
+
+describe('Runs on changed while a start waits', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  const demoWith = (updating: Set<string>, made: string[], speed = 50) =>
+    Object.assign(new DemoInbox('prs', speed, async (url) => (made.push(url), 'review-x')), { updatingNow: (m: string) => updating.has(m) })
+
+  it('moves the start there: waiting there if that machine is updated too, else at once (flow home does the same)', async () => {
+    const made: string[] = []
+    const demo = demoWith(new Set(['build-box', 'mini']), made)
+    const [pr] = (await demo.inbox()).prs
+    const waits = async () => (await demo.inbox()).prs.find((p) => p.key === pr.key)!.startWaits
+    await demo.startReview(pr.key, 'build-box')
+    await sleep(50)
+    expect(await waits()).toBe('build-box')
+    expect(await demo.startReview(pr.key, 'mini')).toEqual({ card: null })
+    await sleep(250)
+    expect(await waits()).toBe('mini')
+    expect(made).toEqual([])
+    // A machine with room: made there now, though both updates still run.
+    await demo.startReview(pr.key, 'local')
+    await sleep(400)
+    expect(made).toEqual([pr.url])
+  })
+
+  it('once handed over it stays, and says where it is being made', async () => {
+    const demo = demoWith(new Set(), [], 1)
+    const [pr] = (await demo.inbox()).prs
+    await demo.startReview(pr.key, 'local')
+    await sleep(10)
+    expect(await demo.startReview(pr.key, 'local')).toEqual({ card: null })
+    await expect(demo.startReview(pr.key, 'build-box')).rejects.toThrow('it is already being made on this Mac')
+    await expect(demo.cancelStart(pr.key)).rejects.toThrow("it is being made there already, so it can't be taken back now")
+  })
+
+  it('guard: every Runs on picker of a start that can wait moves the start', () => {
+    const pickers = sources.filter(([f, text]) => f.startsWith('renderer/') && /<RunsOn\b/.test(text)).map(([f]) => f)
+    // New change's picker closes with its form when the change starts; it then waits on its own page and its Build
+    // board tile, with Cancel. Every other picker is a review's start, which Runs on moves (Inbox.tsx useStartMachine).
+    const starts = pickers.filter((f) => f !== 'renderer/src/components/NewCard.tsx')
+    expect(starts.sort()).toEqual(['renderer/src/components/Inbox.tsx', 'renderer/src/components/NewReview.tsx'])
+    for (const f of starts) {
+      expect(read(f), f).toMatch(/\[machine, pickMachine\] = useStartMachine\(/)
+      expect(read(f), f).toMatch(/<RunsOn [^>]*value=\{machine\} onChange=\{pickMachine\}/)
+    }
   })
 })

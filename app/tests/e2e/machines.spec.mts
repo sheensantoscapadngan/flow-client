@@ -641,6 +641,70 @@ test.describe('a review started from New review while its machine’s Flow is up
   })
 })
 
+test.describe('Runs on changed while a review’s start waits for its machine’s Flow update', () => {
+  let app: ElectronApplication
+  let page: Page
+  let userData: string
+  test.beforeAll(async () => {
+    // The update takes 30 s: both starts below are moved, and made, while it still runs.
+    ({ app, page, userData } = await launch({ FLOW_APP_DEMO_MACHINES: '1', FLOW_APP_DEMO_INBOX: '1', FLOW_APP_DEMO_STEP_MS: '30000' }))
+  })
+  test.afterAll(async () => {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  })
+
+  const stillUpdating = async () => {
+    await page.getByTestId('nav-machine').click()
+    await page.locator('[data-testid="machine-row"][data-machine="inference-2"]').getByTestId('machine-name').click()
+    await expect(page.getByTestId('machine-detail').getByTestId('machine-flow-update')).toHaveAttribute('data-state', 'updating')
+  }
+
+  test('the start goes where Runs on says now: at once on a machine with room, from New review and from the preview', async () => {
+    await page.getByTestId('nav-machine').click()
+    await page.locator('[data-testid="machine-row"][data-machine="inference-2"]').getByTestId('machine-name').click()
+    await page.getByTestId('machine-detail').getByTestId('machine-update').click()
+    await page.getByTestId('update-confirm-ok').click()
+
+    await page.getByTestId('nav-review').click()
+    const tiles = page.getByTestId('column-waiting').getByTestId('inbox-tile')
+    const title = (await tiles.nth(0).locator('.line-clamp-2').textContent())!.trim()
+    const other = page.locator(`[data-testid=inbox-tile][data-key="${await tiles.nth(1).getAttribute('data-key')}"]`)
+
+    // New review: started on inference-2, it waits; Runs on still works, and moves the start to this Mac.
+    await page.getByTestId('new').click()
+    const dialog = page.getByTestId('new-review')
+    await dialog.getByTestId('pr-button').click()
+    await dialog.getByTestId('pr-option').filter({ hasText: title }).click()
+    await dialog.getByTestId('runs-on-button').click()
+    await dialog.getByTestId('runs-on-menu').locator('[data-machine="inference-2"]').click()
+    await dialog.getByTestId('start-review').click()
+    await expect(dialog.getByTestId('review-busy')).toHaveText('Waiting for inference-2 to finish updating Flow. It starts there by itself then.')
+    await dialog.getByTestId('runs-on-button').click()
+    await dialog.getByTestId('runs-on-menu').locator('[data-machine="local"]').click()
+    // It no longer waits for inference-2: the review is made here and opens.
+    await expect(dialog).toHaveCount(0, { timeout: 10_000 })
+    await expect(page.getByTestId('change-title')).toHaveText(title)
+    await stillUpdating()
+
+    // The preview: its start waits on inference-2, and Runs on is there to move it.
+    await page.getByTestId('nav-review').click()
+    await other.click()
+    await page.getByTestId('runs-on-button').click()
+    await page.getByTestId('runs-on-menu').locator('[data-machine="inference-2"]').click()
+    await page.getByTestId('start-review').click()
+    await expect(other.getByTestId('inbox-start-waits')).toContainText('Waiting for inference-2 to finish updating Flow.')
+    await other.click()
+    await expect(page.getByTestId('preview-start-waits')).toContainText('Waiting for inference-2 to finish updating Flow.')
+    await expect(page.getByTestId('runs-on-value')).toHaveText('Runs on inference-2')
+    await page.getByTestId('runs-on-button').click()
+    await page.getByTestId('runs-on-menu').locator('[data-machine="local"]').click()
+    await expect(page.getByTestId('preview-start-waits')).toHaveCount(0, { timeout: 5_000 })
+    await expect(page.getByTestId('start-review')).toContainText('Open review', { timeout: 10_000 })
+    await stillUpdating()
+  })
+})
+
 test.describe('the queue', () => {
   let app: ElectronApplication
   let page: Page

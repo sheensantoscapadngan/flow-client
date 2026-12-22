@@ -6,6 +6,7 @@
 // five and two PRs you reviewed on GitHub (one the author pushed to twice since, one waiting on its author). A test
 // switches `mode` at run time, and `arrive()` brings one more PR, as GitHub would.
 import { DemoSteps, GLANCE_STEPS, REVIEW_START_STEPS } from './fixtures-progress'
+import { thisMachine } from '../shared/platform'
 import { toGlance, toInbox, toInboxPreview, UNDERNEATH, type Glance, type Inbox, type InboxPreview, type UnderneathArea } from '../shared/inbox'
 
 type Mode = 'empty' | 'prs' | 'signed-out' | 'sso' | 'reviewed'
@@ -133,6 +134,10 @@ export class DemoInbox {
   private reading = new Map<string, { steps: DemoSteps; at: number }>()
   /** Starts waiting for their machine's Flow update, by PR, with that machine (the engine's `start_waits`). */
   private waits = new Map<string, string>()
+  /** Each start's machine as asked, which Runs on can change until it is handed over (the engine's `asked`), and
+   * where the ones handed over are being made (`going`). */
+  private asked = new Map<string, string | undefined>()
+  private going = new Map<string, string>()
   /** Whether a machine's Flow is being updated now (fixtures-machines.ts), so a start there waits for it. */
   updatingNow: (machine: string) => boolean = () => false
   /** With FLOW_APP_DEMO_PROGRESS, starts and glances take a few seconds, so their progress shows. */
@@ -249,38 +254,61 @@ export class DemoInbox {
   }
 
   /** Start review: the card is made in the background (a clone and a worktree in the real engine), then replaces the
-   * PR's tile. */
+   * PR's tile. Asked again naming another machine while it waits, it goes there instead (`move`). */
   async startReview(key: string, machine?: string): Promise<{ card: string | null }> {
     if (this.started.get(key)) return { card: this.started.get(key)! }
+    if (this.starting(key)) return this.move(key, machine)
     const p = this.prs.find((x) => keyOf(x) === key)
     if (!p) throw new Error(`GitHub has no PR ${key} that gh can read.`)
     this.started.set(key, null)
+    this.asked.set(key, machine)
     const steps = new DemoSteps('review-start', REVIEW_START_STEPS)
     this.starts.set(key, steps)
-    void this.afterUpdate(key, machine).then((go) => {
+    void this.afterUpdate(key).then((go) => {
       if (!go) return
       const took = this.slow ? this.slow * 2 : 1200 / this.speed
       setTimeout(() => steps.step(2), took / 2)
       setTimeout(() => {
         void this.start(url(p), p.title, p.author).then((card) => this.started.set(key, card), () => this.started.delete(key))
+          .finally(() => (this.asked.delete(key), this.going.delete(key)))
       }, took)
     })
     return { card: null }
   }
 
+  /** Runs on changed while a start waits: it goes where it was asked now, as flow home does (lib/flowapi.py
+   * inbox_start); once handed over it can't move. */
+  private move(key: string, machine?: string): { card: null } {
+    if (machine === undefined || machine === this.asked.get(key)) return { card: null }
+    const going = this.going.get(key)
+    if (going) throw new Error(`it is already being made on ${going === 'local' ? thisMachine : going}`)
+    this.asked.set(key, machine)
+    this.waits.delete(key)
+    return { card: null }
+  }
+
   /** A start on a machine whose Flow is being updated waits for the update to end, as flow home does
-   * (flowmachines.Updates.card_start); false when it was cancelled meanwhile. */
-  private async afterUpdate(key: string, machine?: string): Promise<boolean> {
-    if (!machine || !this.updatingNow(machine)) return true
-    this.waits.set(key, machine)
-    while (this.waits.get(key) === machine && this.updatingNow(machine)) await sleep(100)
-    return this.waits.delete(key)
+   * (flowmachines.Updates.card_start), on whichever machine it is asked for now; false when it was cancelled
+   * meanwhile. */
+  private async afterUpdate(key: string): Promise<boolean> {
+    for (;;) {
+      if (!this.asked.has(key)) return false
+      const machine = this.asked.get(key)
+      if (!machine || !this.updatingNow(machine)) {
+        this.waits.delete(key)
+        this.going.set(key, machine ?? 'local')
+        return true
+      }
+      this.waits.set(key, machine)
+      await sleep(100)
+    }
   }
 
   /** Cancel on a start that waits for its machine's Flow update: nothing made, and the PR waits for you again. */
   async cancelStart(key: string): Promise<{ cancelled: boolean }> {
     if (!this.starting(key)) return { cancelled: false }
-    if (!this.waits.has(key)) throw new Error("it is being made there already, so it can't be taken back now")
+    if (this.going.has(key)) throw new Error("it is being made there already, so it can't be taken back now")
+    this.asked.delete(key)
     this.waits.delete(key)
     this.started.delete(key)
     this.starts.delete(key)

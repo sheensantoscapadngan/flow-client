@@ -1090,7 +1090,15 @@ queued tile said "starts when build-box finishes updating its Flow" and New revi
 its own way. `card_start` tells the start which run it waits for (the inbox start's `waits`,
 listed as `start_waits` and on GET .../start), and Cancel (`inbox.cancel`, DELETE .../start) takes it back before
 anything is made there: the PR waits for you again at once, and a start already handed over is not taken back. New
-review's Cancel or Escape takes its start back the same way. A card
+review's Cancel or Escape takes its start back the same way. **Runs on moves a waiting start**: New review's Runs on
+stays as it was, and the inbox preview shows it again while the start waits; changed, the start goes where it now
+says (Start review asked again, naming that machine: `inbox_start` keeps the start's `asked` machine, and the wait in
+`card_start` ends when it changes, so the start is placed again), at once if that machine has room, else waiting
+there with the line naming it. The picker shows the new machine at once. A start already handed over (`going`) is
+neither moved nor taken back: Flow says where it is being made ("it is already being made on build-box") and the
+picker goes back (Inbox.tsx `useStartMachine`, the one hook both pickers use). New change's Runs on closes with its
+form, so its change, once waiting, has Cancel only. 2026-12-22: the start kept the machine of the click, and a
+changed Runs on did nothing. A card
 being made on a machine holds a new update off until it is made (`card_start`). 2026-12-22: this
 used to be the app's own try (`autoFlow`), only for an app copy on a machine with an app copy, which a machine Flow
 put there from a pushed commit (a clone) never was, so machines stayed behind.
