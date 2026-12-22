@@ -9,15 +9,18 @@
 // machine's own connection (ssh.ts); the home folder; or a repository the app knows. Never a folder or a command line
 // of its own. What it sends after that is only the person's typing.
 import type { ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { IpcMain } from 'electron'
 import {
   nextNumber, paneOfWhere, SCROLLBACK_BYTES, tildePath, toWhere, type TermInfo, type TermWhere
 } from '../shared/terminal'
+import { keptName, needsUpdate } from '../shared/termfiles'
 import type { Repo } from '../shared/repos'
 import type { TaskStatus } from '../shared/types'
+import type { Upload } from './datasource'
 import { parseKey } from './homes'
 import { MachineError, shellQuote } from './ssh'
 
@@ -172,6 +175,9 @@ export async function resolveWhere(where: TermWhere, ctx: ResolveContext): Promi
 
 export interface TerminalsOptions {
   resolve: (where: TermWhere) => Promise<Launch>
+  /** Keeps a file pasted or dropped onto a terminal where its shell runs, and gives its absolute path there: a card's
+   * through the card's upload (on its machine), the others' on this computer (`keepHere`). Throws with a plain line. */
+  place?: (where: TermWhere, file: Upload) => Promise<string>
   /** Starts lib/flowpty.py with these arguments (stdin and stdout piped); throws with a plain line when it can't. */
   spawn: (args: string[]) => Promise<ChildProcess>
   /** To every window: `term-data` {id, at, data} and `term-state` (a TermInfo, or {id, closed: true}). */
@@ -336,6 +342,17 @@ export class Terminals {
     })
   }
 
+  /** A file pasted or dropped onto it, kept where its shell runs: its path there (design.md, "Terminals"). */
+  async place(id: string, file: { name?: unknown; type?: unknown; bytes?: unknown }): Promise<string> {
+    const t = this.terms.get(id)
+    if (!t) throw new Error('This terminal is closed.')
+    if (!this.opts.place) throw new Error('This copy of the app can’t send files to a terminal.')
+    const bytes = file?.bytes instanceof Uint8Array ? file.bytes : file?.bytes instanceof ArrayBuffer ? new Uint8Array(file.bytes) : null
+    const name = typeof file?.name === 'string' && file.name.trim() ? file.name.trim().slice(0, 200) : 'pasted'
+    if (!bytes) throw new Error(`${name} could not be read.`)
+    return this.opts.place(t.where, { name, type: typeof file?.type === 'string' ? file.type : '', bytes, anyKind: true })
+  }
+
   /** Starts it again in the same place (Try again, Start again): its earlier output stays above. */
   restart(id: string): TermInfo | null {
     const t = this.terms.get(id)
@@ -407,8 +424,53 @@ export function registerTerminalIpc(ipc: Pick<IpcMain, 'handle' | 'on'>, terms: 
   ipc.handle('term-busy', (_e, id: unknown) => (typeof id === 'string' ? terms.busy(id) : { busy: false, name: null }))
   ipc.handle('term-restart', (_e, id: unknown) => (typeof id === 'string' ? terms.restart(id) : null))
   ipc.handle('term-close', (_e, id: unknown) => void (typeof id === 'string' && terms.close(id)))
+  ipc.handle('term-place', async (_e, id: unknown, file: { name?: unknown; type?: unknown; bytes?: unknown }) => {
+    try {
+      if (typeof id !== 'string') throw new Error('No such terminal.')
+      return { ok: true, value: await terms.place(id, file) }
+    } catch (e) {
+      return { ok: false, error: String((e as Error)?.message ?? e) }
+    }
+  })
   ipc.on('term-input', (_e, id: unknown, data: unknown) => typeof id === 'string' && terms.input(id, data))
   ipc.on('term-resize', (_e, id: unknown, cols: unknown, rows: unknown) => typeof id === 'string' && terms.resize(id, cols, rows))
+}
+
+/** How long a file kept for a terminal on this computer stays: the program it was pasted into has read it by then. */
+const KEEP_MS = 14 * 24 * 3600 * 1000
+
+/**
+ * Keeps a file pasted into a terminal on this computer in `dir` (an app-owned folder, never a repository), named as
+ * lib/flowattach.py keeps one on a card's machine (shared/termfiles.ts keptName), and gives its path. Files kept
+ * longer than two weeks go as a new one comes, so the folder never grows without end.
+ */
+export function keepHere(dir: string, file: Pick<Upload, 'name' | 'bytes'>, now = new Date()): string {
+  const kept = keptName(file.name, file.bytes, now, randomBytes(2).toString('hex'))
+  if ('refused' in kept) throw new Error(kept.refused)
+  mkdirSync(dir, { recursive: true })
+  for (const f of readdirSync(dir)) {
+    try {
+      if (now.getTime() - statSync(join(dir, f)).mtimeMs > KEEP_MS) unlinkSync(join(dir, f))
+    } catch {
+      // gone already, or not ours to remove
+    }
+  }
+  const path = join(dir, kept.name)
+  writeFileSync(path, file.bytes)
+  return path
+}
+
+/**
+ * Where a file pasted into a terminal is kept, and its path there: a card's terminal sends it to the card, whose Flow
+ * keeps it as a chat's upload is kept (on the card's machine for a card elsewhere) and says where; the others' (home,
+ * a repository: always this computer) are kept in `dir`, the app's own folder. A card's Flow older than API level 29
+ * says nowhere: it then says plainly that Flow there needs an update, and nothing is typed.
+ */
+export async function placeFile(where: TermWhere, file: Upload, at: { dir: string; upload: (card: string, file: Upload) => Promise<{ path?: string }>; here: string }): Promise<string> {
+  if (where.kind !== 'card') return keepHere(at.dir, file)
+  const kept = await at.upload(where.card, { ...file, anyKind: true })
+  if (!kept.path) throw new Error(needsUpdate(parseKey(where.card).machine ?? at.here))
+  return kept.path
 }
 
 /** The helper's environment: the person's login environment, without the app's own variables. */

@@ -87,8 +87,9 @@ describe('no box has upload code of its own', () => {
     readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? files(join(d, f)) : /\.tsx?$/.test(f) ? [join(d, f)] : []))
   const sources = files(dir).map((f) => ({ name: f.slice(dir.length + 1), text: readFileSync(f, 'utf8') }))
 
-  it('only the shared hook prepares a file for upload', () => {
-    expect(sources.filter((s) => /\bprepare\(/.test(s.text)).map((s) => s.name)).toEqual(['attach.ts'])
+  it('only the shared hook prepares a file for upload, and the terminals’ files go through the same prepare', () => {
+    expect(sources.filter((s) => /\bprepare\(/.test(s.text)).map((s) => s.name).sort()).toEqual(['attach.ts', 'components/TermFiles.tsx'])
+    expect(sources.find((s) => s.name === 'components/TermFiles.tsx')!.text).toContain("import { prepare } from '../attach'")
   })
 
   it('every box that shows attached files keeps them with the shared hook', () => {

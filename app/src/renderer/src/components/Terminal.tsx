@@ -20,6 +20,7 @@ import { cn } from '../ui/cn'
 import { Confirm } from '../ui/confirm'
 import { useMenu } from '../ui/menu'
 import { TabStrip, type StripTab } from './PaneTabs'
+import { useTermFiles } from './TermFiles'
 import { useTermLinks } from './TermLinks'
 
 // ------------------------------------------------------------------------------------------------ what the main process has
@@ -195,7 +196,8 @@ export const monoFont = () => getComputedStyle(document.documentElement).getProp
 /**
  * One terminal, drawn. Stays mounted while its tab is hidden (the shell keeps running either way); fitted to its box
  * whenever that changes size, and the shell told the new size. The keyboard is the terminal's while it has focus: only
- * Ctrl+` (the terminals' own key), ⌘ shortcuts on a Mac, and Ctrl with a digit or a comma on Linux reach the app.
+ * Ctrl+` (the terminals' own key), ⌘ shortcuts on a Mac, and Ctrl with a digit or a comma on Linux reach the app. A
+ * picture or file pasted or dropped onto it is sent where its shell runs and its path typed (TermFiles.tsx).
  */
 export function TerminalView({ id, visible }: { id: string; visible: boolean }) {
   const box = useRef<HTMLDivElement>(null)
@@ -204,6 +206,8 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
   // Its links go by the card it belongs to (the terminals outside any card have none), known from its first state.
   const pane = info?.pane ?? null
   const { attach: linkUp, note: linkNote } = useTermLinks(pane === null || pane === HOME_PANE ? null : pane)
+  // Pictures and other files pasted or dropped onto it go where its shell runs (TermFiles.tsx).
+  const { attach: filesUp, paste: pasteKeys, note: filesNote } = useTermFiles(id, info?.machine ?? null, info?.state === 'running')
   const shown = useRef(visible)
   shown.current = visible
   // Attached: its size is the shell's to know from then on.
@@ -221,6 +225,7 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
     const fitter = new FitAddon()
     term.loadAddon(fitter)
     linkUp(term)
+    const filesOff = filesUp(term, el)
     const fit = () => {
       if (!alive || !shown.current || !el.clientWidth || !el.clientHeight) return
       try {
@@ -238,7 +243,13 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
         e.preventDefault()
         if (e.code === 'KeyC') {
           if (term.hasSelection()) void flow().copy(term.getSelection())
-        } else void navigator.clipboard.readText().then((t) => t && term.paste(t), () => {})
+        } else void pasteKeys(term, false).catch(() => {})
+        return false
+      }
+      // Ctrl+V on Linux sends the clipboard's picture; with none it is the shell's Ctrl+V, as before.
+      if (OS !== 'mac' && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.code === 'KeyV') {
+        e.preventDefault()
+        void pasteKeys(term, true).catch(() => {})
         return false
       }
       if (OS !== 'mac' && e.ctrlKey && !e.shiftKey && !e.altKey && /^(Digit\d|Comma)$/.test(e.code)) return false
@@ -298,12 +309,13 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
     return () => {
       alive = false
       off()
+      filesOff()
       ro.disconnect()
       scheme.removeEventListener('change', recolor)
       xterm.current = null
       term.dispose()
     }
-  }, [id, linkUp])
+  }, [id, linkUp, filesUp, pasteKeys])
 
   // Shown again: fitted to the box as it is now, and the keyboard.
   useEffect(() => {
@@ -338,6 +350,7 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
           </Button>
         </div>
       )}
+      {filesNote}
       {linkNote}
     </div>
   )

@@ -13,11 +13,12 @@ import { thisMachine } from '../shared/platform'
 import { reasonLine } from '../shared/reasons'
 
 const GB = 2 ** 30
-/** The Flow this demo app carries, at this release's level of routes (lib/flowops.py API_LEVEL: Keep it and Fine as is
- * on a choice worth a second look), and the older one inference-2 runs until it is updated: its level (`api`) is below
- * what Change what’s built, Keep both and Fix it with Flow need (shared/fleet.ts NEEDS_API), so a card there is not
- * offered them. flow home updates it by itself once the cards running there finish (`update`, design.md section 13). */
-const APP_FLOW = { commit: 'a3f9c2e17b5d4c08e6f1a2b3c4d5e6f708192a3b', bundled: true, app_version: '0.5.8', api: 28 }
+/** The Flow this demo app carries, at this release's level of routes (lib/flowops.py API_LEVEL: an upload's answer
+ * says where the file was kept, for a terminal there), and the older one inference-2 runs until it is updated: its
+ * level (`api`) is below what Change what’s built, Keep both and Fix it with Flow need (shared/fleet.ts NEEDS_API), so
+ * a card there is not offered them, and its uploads say nowhere. flow home updates it by itself once the cards running
+ * there finish (`update`, design.md section 13). */
+const APP_FLOW = { commit: 'a3f9c2e17b5d4c08e6f1a2b3c4d5e6f708192a3b', bundled: true, app_version: '0.5.8', api: 29 }
 const OLD_FLOW = { commit: '5b21d0e4c3a2f1908e7d6c5b4a39281706f5e4d3', bundled: true, app_version: '0.5.2', api: 16 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -80,6 +81,12 @@ export class DemoMachines implements MachinesApi {
   label(name: string): string | null | undefined {
     if (this.mode === 'one') return undefined
     return this.where.get(name) ?? null
+  }
+
+  /** The level of routes (`flow.api`) of the Flow a demo card runs on: the machine's it was placed on, else the app's. */
+  apiOf(name: string): number {
+    const at = this.label(name)
+    return (at && this.machines.find((m) => m.id === at)?.flow?.api) || APP_FLOW.api
   }
 
   async list(_fresh: boolean) {

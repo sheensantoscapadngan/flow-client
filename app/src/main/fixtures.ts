@@ -9,6 +9,7 @@ import { standInStatus } from './behaviour'
 import { readFileSync, existsSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
 import { join, normalize } from 'node:path'
 import { summarize } from '../shared/logic'
 import { servedTaskFile } from '../shared/taskfiles'
@@ -36,6 +37,7 @@ import type {
 import { toConnections, toTicket, type Ticket, type TicketRef } from '../shared/tickets'
 import { githubName, toBranches, toRepoSearch } from '../shared/repos'
 import { DemoMachines } from './fixtures-machines'
+import { demoName, keepHere } from './terminals'
 import { DemoInbox } from './fixtures-inbox'
 import { DemoAddress } from './fixtures-address'
 import { allSettled, decideStatus, demoDecide, demoFindingsCards, threadFinding } from './fixtures-decide'
@@ -982,11 +984,15 @@ export class FixtureSource implements DataSource {
     return c.transcript[session] ?? []
   }
 
-  async upload(_name: string, file: Upload): Promise<Attachment> {
+  async upload(name: string, file: Upload): Promise<Attachment> {
     const kind = file.type.startsWith('image/') ? 'image' : 'file'
     const id = `${Date.now()}-${this.files.size}-${file.name.replace(/[^\w.-]+/g, '_')}`
     this.files.set(id, { ...file, kind })
-    return { id, name: file.name, kind, size: file.bytes.length }
+    // A terminal's paste is kept on disk, as the engine keeps it in the card's attachments folder, and its answer says
+    // where (API level 29); a card on a machine whose Flow is older (inference-2, until it is updated) gives none.
+    if (!file.anyKind || this.machinesDemo.apiOf(name) < 29) return { id, name: file.name, kind, size: file.bytes.length }
+    const path = keepHere(join(tmpdir(), 'flow-demo-attachments', demoName(name || 'new-card')), file)
+    return { id: path.split('/').pop()!, name: file.name, kind, size: file.bytes.length, path }
   }
 
   async stopTurn(name: string, session: string) {

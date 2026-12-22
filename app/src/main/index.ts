@@ -18,10 +18,11 @@ import { chatFileRequest, chatFileResponse, lockDownFiles } from './chat-files'
 import { FILES_PARTITION } from '../shared/pane-tabs'
 import { MachineResolvers } from './preview-ssh'
 import { SshManager } from './ssh'
-import { helperScript, registerTerminalIpc, resolveWhere, terminalEnv, Terminals } from './terminals'
+import { helperScript, placeFile, registerTerminalIpc, resolveWhere, terminalEnv, Terminals } from './terminals'
 import { findPython, pythonProblem } from './python'
 import { spawn } from 'node:child_process'
 import { appCursorStore, Homes, machineSource, mergedSource } from './homes'
+import { thisMachine } from '../shared/platform'
 import { CatchUp } from './catchup'
 import { Feed, FeedHolds } from './feed'
 import { IMAGE_TYPES, MAX_IMAGE, offlineSource, type ChatOp, type DataSource, type SessionKind, type Upload } from './datasource'
@@ -1144,6 +1145,12 @@ app.whenReady().then(() => {
       task: async (key) => (await ds()).task(key),
       repos: async () => { const r = await (await ds()).repos('', readSettings().repos ?? []); return [...r.recent, ...r.local] },
       sshCommand: (host, command) => ssh.ttyCommand(host, command)
+    }),
+    // A file pasted into a terminal goes where its shell runs: a card's to the card (on its machine), kept by its Flow
+    // as a chat's upload is; the others' into the app's own folder here.
+    place: (where, file) => placeFile(where, file, {
+      dir: join(app.getPath('userData'), 'terminal-files'), here: thisMachine,
+      upload: async (card, f) => (await ds()).upload(card, f)
     }),
     spawn: async (args) => {
       const env = terminalEnv(await loginEnv())

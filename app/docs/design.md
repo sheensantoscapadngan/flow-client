@@ -874,7 +874,9 @@ normalised message model), so a Codex thread can use it later; no Codex chat in 
 ### Engine (E8)
 
 - **Attachments.** `POST /api/tasks/<t>/attachments` (raw bytes, `X-Filename`) stores the file under
-  `<task>/attachments/<time>-<name>` and returns `{id, name, kind: image|file, size}`. Turn bodies
+  `<task>/attachments/<time>-<name>` and returns `{id, name, kind: image|file, size, path}` (`path`: where it was
+  kept on that machine, absolute, since API level 29, for a terminal there; `X-Flow-Any-Kind: 1` keeps a file of any
+  kind, for a terminal's paste: section 39, "Pictures and files"). Turn bodies
   (`…/sessions/<kind>/turn`, `…/threads/<key>/turn`) take `attachments: [id]`; CLI `--attach FILE`
   (repeatable). Images (png, jpeg, gif, webp, ≤ 5 MB) go to Claude as **image content blocks** in a
   stream-json user message (`--input-format stream-json`), so Claude sees them directly; other files are
@@ -6404,7 +6406,47 @@ program is running there is not known, so closing a remote terminal never asks.
 **The keyboard.** While a terminal has focus the keys are its own: the app's letter shortcuts (J, K, A), Esc and, on
 Linux, Ctrl with a letter (Ctrl+K, Ctrl+N, Ctrl+T, Ctrl+B are the shell's) never reach the page. Ctrl+` stays the
 panels', ⌘ shortcuts stay the app's on a Mac, and Ctrl with a digit or a comma on Linux. Copy and paste are ⌘C and ⌘V
-on a Mac, Ctrl+Shift+C and Ctrl+Shift+V on Linux.
+on a Mac, Ctrl+Shift+C and Ctrl+Shift+V on Linux; on Linux Ctrl+V pastes a picture too, and is the shell's Ctrl+V when
+the clipboard holds none.
+
+**Pictures and files.** A picture, or any file, pasted (⌘V on a Mac; Ctrl+Shift+V or Ctrl+V on Linux; the paste
+event) or dropped onto a terminal goes to the machine where that terminal's shell runs, and Flow types its path there
+at the prompt, followed by a space, never Enter. Claude Code reads a pasted image path as the image, and any program
+can read the file. This is what makes a screenshot reach Claude Code in a card's terminal on another machine: Claude
+Code's own image paste reads the clipboard of the machine it runs on, which is empty on a headless server, and a
+terminal carries only text (2026-12-23). One way for every terminal (components/TermFiles.tsx, main/terminals.ts
+`placeFile`, shared/termfiles.ts):
+
+- a card's terminal, here or on another machine, sends the file to the card by the chat's own upload (routed by
+  main/homes.ts to the card's home), and its Flow keeps it in the task's attachments folder as lib/flowattach.py
+  `store` keeps a chat's (its type and name rules: a picture known by its bytes, a safe name after the time). The
+  upload's answer says where, as an absolute path on that machine (`path`, API level 29), and the terminal's upload
+  (X-Flow-Any-Kind) is kept whatever its kind, where a chat's takes only what the agent can be given. A machine whose
+  Flow is older gives no path: the paste then says "Flow on build-box needs an update to take files pasted into its
+  terminal." and types nothing;
+- a terminal outside any card (home, a repository) is always on this computer: the file is kept in the app's own
+  folder (`terminal-files` in the app's data, never a repository), named the same way, and a file kept there over two
+  weeks goes as a new one comes;
+- a file that is already on this computer (dropped or copied from Finder or a file manager), on a terminal whose shell
+  runs here, is typed as its own path: nothing is copied, whatever its size, as any terminal types a dropped file.
+
+The path is shell-quoted as a terminal types a dropped file: every character a shell treats as special gets a
+backslash (`Application\ Support`), so the shell and Claude Code read it as one path. Pictures are scaled as the
+chat's are (renderer/src/attach.ts `prepare`, 1568px on the long edge; a pasted screenshot named for when it was
+taken): Claude scales a larger one down anyway, a smaller file reaches another machine sooner, and a full-screen
+Retina screenshot then fits the 5 MB a picture can be instead of being refused. Other files go as they are. The
+limits are the engine's: a picture up to 5 MB, any other file up to 10 MB; one over says so plainly ("orders.log is
+14.2 MB; a file can be up to 10 MB.") before anything is sent.
+
+Text pastes exactly as before. When the clipboard holds a picture or files as well as text (apps put both), the text
+wins unless it only names the files: each line a web or file address, an absolute path, or a file's own name, which is
+what a browser puts beside a copied picture and a file manager beside a copied file. An office app that puts a picture
+of the cells or the paragraph beside their text pastes the text. A drop goes by the same rule.
+
+While a file goes, the terminal says so at once, in a small quiet note at its top right ("Sending picture…", "Sending
+2 files to build-box…"), the paste answering in the same frame as any click does. If it fails, the note says why in
+plain words with Try again (none for a reason sending again would not change, such as a size) and a ×; nothing of it
+is ever written into the shell. Pastes go one after another, so paths are typed in the order they were pasted.
 
 **Links.** A link in a terminal opens with a click, at once: there is no question from the system and no window of its
 own (2026-12-21: a link the program had marked asked "this link could be dangerous" in a native dialog and then opened

@@ -405,6 +405,9 @@ export interface Upload {
   name: string
   type: string
   bytes: Uint8Array
+  /** Kept whatever its kind (a file pasted into a card's terminal, X-Flow-Any-Kind): a chat's upload takes only what
+   * the agent can be given. An older Flow ignores it. */
+  anyKind?: boolean
 }
 
 /** What the agent can take: images it sees (png, jpeg, gif, webp up to 5 MB) and other files it reads by path. */
