@@ -30,7 +30,7 @@ import { RowText } from '../ui/row-text'
 import { Shot } from '../ui/shot'
 import { openInPane } from './BrowserPane'
 import { sendTurn, useChatSession } from './Chat'
-import { useInlineAsk } from './InlineAsk'
+import { useAskSource, useInlineAsk } from './InlineAsk'
 import { IntentLine } from './IntentLine'
 import { CopyValue } from './TestLogins'
 import { MediaViewer, VideoTile, type Media, type Zoomed } from './Media'
@@ -436,22 +436,26 @@ function UnblockRow({ u, onGo, onWalk, setUp }: { u: Unblock; onGo: (value?: str
 function SetupButton({ task, st, onDone, primary }: { task: string; st: YourStep; onDone: () => void; primary?: boolean }) {
   const inline = useInlineAsk()
   const session = setupSession(st.id)
+  const key = `step:${st.id}`
   // Read here so the conversation so far is loaded before the click.
   const snap = useChatSession(task, session)
   const state = setupState(snap.lines)
-  if (!inline) return null
-  const working = state.phase === 'planning' || state.phase === 'setting-up' || state.phase === 'testing' || selfSetupWorking(st.selfSetup)
+  const show = (from: Element) => inline?.open(from, {
+    key, task, quote: { text: st.name, where: 'Your step', about: null, item: null }, suggestions: [],
+    source: SETUP_LABEL,
+    conversation: { session, label: `${SETUP_LABEL}: ${st.name}`, end: <SetupEnd task={task} id={st.id} onDone={onDone} /> }
+  })
   const open = (from: Element) => {
-    inline.open(from, {
-      key: `step:${st.id}`, task, quote: { text: st.name, where: 'Your step', about: null, item: null }, suggestions: [],
-      source: SETUP_LABEL,
-      conversation: { session, label: `${SETUP_LABEL}: ${st.name}`, end: <SetupEnd task={task} id={st.id} onDone={onDone} /> }
-    })
+    show(from)
     // Flow's own attempt has its chat already: the person reads it, and never starts a second turn beside it.
     if (snap.loaded && !snap.lines.length && !snap.running && !st.selfSetup) void sendTurn(task, session, SETUP_FIRST)
   }
+  // Its chip on the dock reopens it as it is, through this button.
+  const button = useAskSource<HTMLButtonElement>(key, show)
+  if (!inline) return null
+  const working = state.phase === 'planning' || state.phase === 'setting-up' || state.phase === 'testing' || selfSetupWorking(st.selfSetup)
   return (
-    <Button variant={primary ? 'default' : 'outline'} size="sm" onClick={(e) => open(e.currentTarget)} data-testid="your-step-setup"
+    <Button ref={button} variant={primary ? 'default' : 'outline'} size="sm" onClick={(e) => open(e.currentTarget)} data-testid="your-step-setup"
       data-phase={state.phase} title="Flow says what it would set up for this change only; you talk it through, and it sets it up and tests it again">
       <Sparkles />{working ? 'Flow is setting it up…' : st.selfSetup || snap.lines.length ? 'Open its chat' : SETUP_LABEL}
     </Button>

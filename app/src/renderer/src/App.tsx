@@ -22,7 +22,10 @@ import type { CardSearchHit } from '../../shared/search'
 import { Board, type BoardKind, type BoardOffline } from './views/Board'
 import { Card, type CardNav } from './views/Card'
 import { Machine, shownChecks } from './views/Machine'
-import { ReviewCard } from './views/ReviewCard'
+import { ReviewCard, type ReviewShow } from './views/ReviewCard'
+import { AskDock } from './components/AskDock'
+import { useDocked } from './components/ask-dock'
+import type { AskPlace } from '../../shared/askdock'
 import { Settings, useSettingsEverywhere } from './views/Settings'
 import { useSettingsHeld } from './settings-data'
 import { laneRepos } from '../../shared/lanes'
@@ -58,7 +61,8 @@ const sidebarHiddenAtLaunch = () => {
 type Nav =
   | { view: 'board'; kind: BoardKind }
   | ({ view: 'card' } & CardNav)
-  | { view: 'review'; name: string }
+  /** `show`: a tab, or View changes (a minimized conversation's chip), also when the review is open already. */
+  | { view: 'review'; name: string; show?: ReviewShow }
   /** The Machines page, or one machine's (`id`: "local" for this Mac). */
   | { view: 'machine'; id?: string }
   /** One setup for every machine (design.md section 34): Models and Review lanes. */
@@ -232,6 +236,12 @@ export function App() {
     setNav({ view: 'new', req, title: body.title, run: (onLine) => flow().repoChats.build(chat.id, body, onLine) })
   }
   const open = (t: TaskSummary, tab?: TabId) => setNav(t.kind === 'review' ? { view: 'review', name: t.name } : { view: 'card', name: t.name, ...(tab ? { tab } : {}) })
+  // A minimized conversation's chip (design.md section 19): its page and tab, where its Ask host takes it.
+  const goTo = useCallback((p: AskPlace) => setNav(p.view === 'machine' ? { view: 'machine', ...(p.name ? { id: p.name } : {}) }
+    : p.view === 'review' ? { view: 'review', name: p.name, show: p.part === 'changes' ? { changes: true } : p.part ? {} : { tab: p.tab } }
+    : { view: 'card', name: p.name, ...(p.tab && !p.part ? { tab: p.tab } : {}) }), [])
+  // The dock of minimized conversations sits under the page, which makes room for it; the toast goes above it.
+  const docked = useDocked().length > 0
   // Merged and cleaned up: the change leaves the board, which it goes back to, and the toast keeps the way to its PR.
   // Deleted from its ⋯: back to its board, which no longer has it (a review's PR is in the inbox again).
   const deleted = (kind: BoardKind) => () => {
@@ -453,7 +463,7 @@ export function App() {
               }} />
           )}
           {nav.view === 'card' && <Card key={nav.name} nav={nav} onBack={() => setNav({ view: 'board', kind: 'build' })} onMerged={merged('build')} onDeleted={deleted('build')} toast={toast} />}
-          {nav.view === 'review' && <ReviewCard key={nav.name} name={nav.name} onBack={() => setNav({ view: 'board', kind: 'review' })} onDeleted={deleted('review')} toast={toast} />}
+          {nav.view === 'review' && <ReviewCard key={nav.name} name={nav.name} show={nav.show} onBack={() => setNav({ view: 'board', kind: 'review' })} onDeleted={deleted('review')} toast={toast} />}
           {nav.view === 'machine' && (
             <Machine key={nav.id ?? 'list'} id={nav.id} info={machine} setup={setupAuto} setupDone={setupDone} onChange={setMachine} tasks={tasks}
               onOpenMachine={(id) => setNav({ view: 'machine', ...(id ? { id } : {}) })} onOpenCard={(t) => open(t)}
@@ -489,8 +499,12 @@ export function App() {
         {/* A card's terminals dock at the foot of the card, below its page and its browser pane (Terminal.tsx). */}
         {cardTerminals && <TerminalPanel key={cardHere} pane={cardHere!} toast={toast} />}
         {terminals && <TerminalPanel pane={HOME_PANE} toast={toast} />}
+        {/* The conversations minimized on any page, along the window's foot: the page above makes room (AskDock.tsx). */}
+        <AskDock cards={tasks} machines={machines} onGo={goTo}
+          here={nav.view === 'card' || nav.view === 'review' ? { view: nav.view, name: nav.name } : nav.view === 'machine' ? { view: 'machine', name: nav.id ?? null } : null} />
         {toastText?.text.trim() && (
-          <div className="toast absolute right-4 bottom-4 z-30 flex w-[360px] max-w-[calc(100%-32px)] items-start gap-2.5 rounded-lg border border-border-strong bg-surface-raised py-2.5 pr-2 pl-3 text-[13px] leading-snug text-text shadow-[var(--shadow-raised)]"
+          <div className={cn('toast absolute right-4 z-30 flex w-[360px] max-w-[calc(100%-32px)] items-start gap-2.5 rounded-lg border border-border-strong bg-surface-raised py-2.5 pr-2 pl-3 text-[13px] leading-snug text-text shadow-[var(--shadow-raised)]',
+            docked ? 'bottom-15' : 'bottom-4')}
             role={toastText.tone === 'error' ? 'alert' : 'status'} data-testid="toast" data-tone={toastText.tone}>
             {toastText.tone === 'error' ? <CircleAlert className="mt-px size-4 flex-none text-failed" aria-hidden /> : <Check className="mt-px size-4 flex-none text-ready" aria-hidden />}
             <span className="min-w-0 flex-1">

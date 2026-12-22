@@ -17,7 +17,7 @@ import { repairWaitLine } from '../../../shared/waiting'
 import { flow } from '../api'
 import { Button } from '../ui/button'
 import { finishSession, resetSession, sendTurn, sessionLines, stopTurn, useChatSession } from './Chat'
-import { InlineAsk, useInlineAsk } from './InlineAsk'
+import { InlineAsk, useAskSource, useInlineAsk } from './InlineAsk'
 import { useCardEngine } from './Machines'
 
 /** What the first turn says for the person: the click is the request. */
@@ -45,24 +45,28 @@ export function RepairButton({ machine, where, problems, onEnded }: {
 }) {
   const inline = useInlineAsk()
   const task = repairTask(machine)
+  const key = `repair:${machine ?? 'this'}`
   // Read here so the conversation so far is loaded before the click.
   useChatSession(task, 'repair')
-  if (!inline) return null
+  const show = (from: Element) => inline?.open(from, {
+    key, task, quote: { text: problems, where, about: null, item: null }, suggestions: [],
+    conversation: { session: 'repair', label: `Repair ${where}`, end: <RepairEnd task={task} onEnded={onEnded} /> },
+    onClose: () => void endRepair(task, onEnded)
+  })
   const open = (from: Element) => {
     const stage = repairStage(sessionLines(task, 'repair'))
-    inline.open(from, {
-      key: `repair:${machine ?? 'this'}`, task, quote: { text: problems, where, about: null, item: null }, suggestions: [],
-      conversation: { session: 'repair', label: `Repair ${where}`, end: <RepairEnd task={task} onEnded={onEnded} /> },
-      onClose: () => void endRepair(task, onEnded)
-    })
+    show(from)
     // A repair under way reopens; otherwise this is a new one, from what the checks found now.
     if (!stage.started || stage.ended) {
       resetSession(task, 'repair')
       void sendTurn(task, 'repair', REPAIR_FIRST)
     }
   }
+  // Its chip on the dock reopens it as it is, through this button.
+  const button = useAskSource<HTMLButtonElement>(key, show)
+  if (!inline) return null
   return (
-    <Button variant="outline" size="sm" className="flex-none" onClick={(e) => open(e.currentTarget)} data-testid="repair"
+    <Button ref={button} variant="outline" size="sm" className="flex-none" onClick={(e) => open(e.currentTarget)} data-testid="repair"
       data-machine={machine ?? 'local'} data-palette={`Repair ${where}`} data-palette-icon="repair">
       Repair
     </Button>
@@ -73,8 +77,8 @@ export function RepairButton({ machine, where, problems, onEnded }: {
  * Where a card's Fix it with Flow can open: the Next panel's own panel host (the card's InlineAsk wraps only its tabs).
  * No highlighting to ask about here: the host has no card of its own (`task` null), as on the Machines page.
  */
-export function FixHost({ kind, children }: { kind: 'build' | 'review'; children: ReactNode }) {
-  return <InlineAsk task={null} kind={kind} session="discuss" place="Next">{children}</InlineAsk>
+export function FixHost({ kind, task, children }: { kind: 'build' | 'review'; task: string; children: ReactNode }) {
+  return <InlineAsk task={null} kind={kind} session="discuss" at={{ view: kind === 'review' ? 'review' : 'card', name: task, part: 'next' }} place="Next">{children}</InlineAsk>
 }
 
 /**
@@ -100,11 +104,10 @@ function FixWithFlowOffered<A>({ task, fix, says, onTryAgain, disabled }: FixWit
   const inline = useInlineAsk()
   // Read here so a conversation under way is loaded before the click.
   useChatSession(task, 'repair')
-  if (!inline) return null
   const title = `Fixing: ${fix.title}`
   const key = `fix:${task}`
-  const open = (from: Element) => {
-    const stage = repairStage(sessionLines(task, 'repair'))
+  const show = (from: Element) => {
+    if (!inline) return
     const retry = fix.retry
     // Try again: the panel closes (which ends the conversation), then the step that stopped runs again.
     const tryAgain = retry ? () => (inline.close(key), onTryAgain(retry)) : null
@@ -114,14 +117,21 @@ function FixWithFlowOffered<A>({ task, fix, says, onTryAgain, disabled }: FixWit
       onClose: () => void endRepair(task, () => {})
       // Anchored to the button itself, so only it is marked while the panel is open, not the whole Next panel.
     }, from)
+  }
+  const open = (from: Element) => {
+    const stage = repairStage(sessionLines(task, 'repair'))
+    show(from)
     // A conversation under way reopens; otherwise this is a new one, from the stop as it is now.
     if (!stage.started || stage.ended) {
       resetSession(task, 'repair')
       void sendTurn(task, 'repair', FIX_FIRST)
     }
   }
+  // Its chip on the dock reopens it as it is, through this button.
+  const button = useAskSource<HTMLButtonElement>(key, show)
+  if (!inline) return null
   return (
-    <Button variant="outline" size="sm" disabled={disabled} onClick={(e) => open(e.currentTarget)} data-testid="fix-with-flow"
+    <Button ref={button} variant="outline" size="sm" disabled={disabled} onClick={(e) => open(e.currentTarget)} data-testid="fix-with-flow"
       data-stop={fix.code} data-palette="Fix it with Flow" data-palette-icon="repair" title={`Flow looks into why ${fix.title}, and fixes what it can`}>
       Fix it with Flow
     </Button>

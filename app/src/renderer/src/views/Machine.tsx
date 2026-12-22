@@ -106,7 +106,7 @@ export function Machine({ id, info, setup, setupDone, tasks, onChange, onSetupDo
   return (
     <Page narrow data-testid="machine" data-page={id ?? 'list'}>
       {/* Repair with Claude opens here, over the page (InlineAsk). */}
-      <InlineAsk task={null} kind="build" session="discuss" place={remote ? machineName(remote) : local ? THIS_MACHINE : 'Machines'}>
+      <InlineAsk task={null} kind="build" session="discuss" at={{ view: 'machine', name: id ?? null }} place={remote ? machineName(remote) : local ? THIS_MACHINE : 'Machines'}>
       {!id ? (
         <>
           <PageHeader title="Machines">

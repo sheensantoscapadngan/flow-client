@@ -124,8 +124,7 @@ test('Ask: a row, a highlight, pinned, the narrow sheet, minimized, ⌘.', async
     await page.getByTestId('tab-decisions').click()
     await page.locator('[data-testid=decision][data-entity="plan:Q2#2"]').getByTestId('ask-row').click()
     await page.getByTestId('ask-minimize').click()
-    await page.getByTestId('ask-dock-button').click()
-  }, async () => void (await page.keyboard.press('Escape')))
+  }, async () => void (await page.getByTestId('ask-dock-close').click()))
   for (const t of THEMES) {
     await size(700, 800)
     await setTheme(t)

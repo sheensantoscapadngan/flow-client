@@ -1,52 +1,55 @@
 // Ask about anything on a card (design.md section 19): highlight text on any tab (Behaviour, Decisions,
 // How it's built, the PR) and an "Ask" pill appears (and "Raise as finding" on a review); `a` does the same, as does Ask on a row.
 // The thread opens in a floating panel anchored beside or below its source, over the page: nothing on the page moves.
-// The source stays marked while it is open. Esc (or –) minimizes it to a dock at the card's bottom right, as a chip
-// with its words and a dot when Claude answered meanwhile; the chip, the row's "n replies", or ⌘. reopens it. One
-// panel is open at a time; opening another minimizes the first. The pin keeps it on the card's right edge; a narrow
-// card gets a bottom sheet. A decision, piece of evidence or finding answers in its own thread (its row opens it); a
-// behaviour row has one thread for the row; any other passage has its own, by where it is and its words, and a small
-// marker in the margin beside it once it has replies. The thread is the card's agent with the card in view (flow's
-// thread turns), ending in the conversation's end slot.
+// The source stays marked while it is open. Esc (or –) minimizes it to the app's one dock of conversations (AskDock.tsx,
+// fed by every host through ask-dock.ts): a chip along the window's foot, on every page, with its words, its card when
+// that is not the one on screen, a mark while Flow answers and a dot when it answered meanwhile. Leaving the page with
+// a panel open minimizes it the same way. The chip or ⌘. reopens it at its source: the app goes to its page and tab,
+// this host takes it (claim) and opens it beside its source, found again by its row or its words, or at the card's top
+// right until the page draws it; the row's "n replies" reopens it too. A conversation opened from a button of its own
+// (Repair, Fix it with Flow, Let Flow set it up) is reopened through that button (useAskSource), with its live parts. One
+// panel is open at a time in the whole app; opening another minimizes the first. Closing (×) ends it: the chip goes,
+// and the thread leaves only its row's "n replies" or the marker in the margin. The pin keeps it on the card's right
+// edge; a narrow card gets a bottom sheet. A decision, piece of evidence or finding answers in its own thread (its row
+// opens it); a behaviour row has one thread for the row; any other passage has its own, by where it is and its words,
+// and a small marker in the margin beside it once it has replies. The thread is the card's agent with the card in
+// view (flow's thread turns), ending in the conversation's end slot.
 import { MessageSquare, MessageSquarePlus, Minus, PanelRight, X } from 'lucide-react'
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import type { AskAt, AskPlace, DockThread, SavedAsk } from '../../../shared/askdock'
 import { plain, type BehaviourRef, type RowKind } from '../../../shared/behaviour'
 import { passageKey, passageOf, passagePreface, repliesLine } from '../../../shared/record'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
-import { useMenu } from '../ui/menu'
-import { TopBarSlot } from '../ui/page'
-import { Chat, useChatSession } from './Chat'
+import { Chat } from './Chat'
 import { CommentSheet } from './behaviour/Side'
 import { useBehaviourSlots } from './behaviour/slots'
 import type { Quote } from './behaviour/context'
-import { keys } from '../os'
-import { askHosts } from './ask-hosts'
+import { askDock, useFrontHost, usePendingAsk } from './ask-dock'
 
-/** One thread to open: its key (a record uid, a finding's key, `ask:<hash>`), the card it belongs to, what it quotes. */
-export interface InlineTarget {
-  key: string
-  task: string
+/**
+ * One thread to open: its key (a record uid, a finding's key, `ask:<hash>`), the card it belongs to, what it quotes,
+ * and (SavedAsk) what the dock keeps of it; with the live parts only a page can give.
+ */
+export interface InlineTarget extends Omit<SavedAsk, 'quote' | 'conversation'> {
   quote: Quote
-  suggestions?: string[]
-  /** A passage thread's first message starts with the passage quoted. */
-  preface?: string
   /** The highlight, kept marked while the thread is open. */
   range?: Range | null
-  /** Its card's own conversation, when it is not this view's (a Record page row). */
-  session?: 'plan' | 'discuss'
   /**
    * A conversation of its own rather than a thread about something on the page (Repair with Claude on This Mac): its
    * session, and what sits above its box in place of the record's end slot. `title` heads the panel, over the quote
    * (Fix it with Flow's "Fixing: the app didn't start").
    */
-  conversation?: { session: string; label: string; end?: ReactNode; title?: string }
+  conversation?: NonNullable<SavedAsk['conversation']> & { end?: ReactNode }
   /** Closing the panel (×, not minimizing) ends it: Repair with Claude checks the machine again. */
   onClose?: () => void
-  /** A line over the quote saying where it is from, when the page does not show it beside the panel (a diagram's part). */
-  source?: string
+}
+
+/** What the dock keeps of a thread: all of it but its live parts. */
+function saved({ range: _range, onClose: _onClose, conversation, ...t }: InlineTarget): SavedAsk {
+  return { ...t, ...(conversation ? { conversation: { session: conversation.session, label: conversation.label, ...(conversation.title ? { title: conversation.title } : {}) } } : {}) }
 }
 
 interface InlineCtx {
@@ -64,12 +67,29 @@ interface InlineCtx {
   askAbout: (from: Element, text: string, o?: { where?: string; at?: Element; source?: string; range?: Range }) => boolean
   /** On a review, raises `q` as a finding of the reviewer's own, in the sheet a highlight's Raise as finding opens. */
   raise?: (q: Quote) => void
+  /** A conversation's own button answers for its thread (useAskSource), true when it opened it: returns the way to stop. */
+  source: (key: string, show: () => boolean) => () => void
 }
 
 const Ctx = createContext<InlineCtx | null>(null)
 
 /** The card's inline threads, when the view sits on a card (or the Record page); null elsewhere. */
 export const useInlineAsk = () => useContext(Ctx)
+
+/**
+ * A conversation opened from a button of its own (Repair, Fix it with Flow, Let Flow set it up) answers for its thread
+ * while the button is on the page: a chip or ⌘. reopens it through `show`, which opens its panel beside the button
+ * and starts nothing, so the panel has what only the page gives it (what sits above its box, what closing does), even
+ * after the page was left or the app restarted. The ref goes on the button.
+ */
+export function useAskSource<E extends HTMLElement>(key: string, show: (from: E) => void): RefObject<E | null> {
+  const register = useContext(Ctx)?.source
+  const button = useRef<E>(null)
+  const latest = useRef(show)
+  latest.current = show
+  useEffect(() => register?.(key, () => Boolean(button.current && (latest.current(button.current), true))), [register, key])
+  return button
+}
 
 /** Where a row, a highlighted passage or an Ask button sits: the block the panel is anchored to, and marked while open. */
 export function blockOf(el: Element, root: Element): HTMLElement {
@@ -121,7 +141,7 @@ function mark(range: Range | null | undefined) {
   else reg.delete('flow-ask')
 }
 
-/** The card's scroll area (App's `.content`), which the panel, the sheet and the dock sit over. */
+/** The card's scroll area (App's `.content`), which the panel and the sheet sit over. */
 function useArea(root: React.RefObject<HTMLElement | null>) {
   const [, bump] = useState(0)
   useEffect(() => {
@@ -148,16 +168,24 @@ type Mode = 'float' | 'pinned' | 'sheet'
 
 interface Entry {
   t: InlineTarget
-  block: HTMLElement
+  /** The block it is anchored to and marks; null while its source is not drawn on the page (yet). */
+  block: HTMLElement | null
   from: Element
+  /** Where it was opened: what the dock goes back to. */
+  place: AskPlace
 }
 
-export function InlineAsk({ task, kind, session, place, passages, threads, className, children }: {
+/** How long a thread reopened before its page drew its source looks for it as the page draws. */
+const PLACE_MS = 5000
+
+export function InlineAsk({ task, kind, session, at, place, passages, threads, className, children }: {
   /** The card's task; none on the Record page, where only the rows (each with its card) can be asked about. */
   task: string | null
   kind: 'build' | 'review'
   /** The card's own conversation: what a thread's end slot records a decision against. */
   session: 'plan' | 'discuss'
+  /** Where in the app this host is (its page, tab and part): what a minimized thread's chip goes back to. */
+  at: AskAt
   /** The tab, for a passage outside any Behaviour part ("Decisions", "Comments"). */
   place: string
   /** The card's passage threads and their first messages (status `passages`), for the markers. */
@@ -169,8 +197,6 @@ export function InlineAsk({ task, kind, session, place, passages, threads, class
   const root = useRef<HTMLDivElement>(null)
   const [entries, setEntries] = useState<Record<string, Entry>>({})
   const [open, setOpen] = useState<string | null>(null)
-  // Minimized threads, oldest first; the last is what ⌘. reopens.
-  const [dock, setDock] = useState<string[]>([])
   const [pinned, setPinned] = useState(false)
   const [pill, setPill] = useState<{ x: number; y: number } | null>(null)
   const [comment, setComment] = useState<Quote | null>(null)
@@ -182,15 +208,17 @@ export function InlineAsk({ task, kind, session, place, passages, threads, class
   // Flow's Try again is made in the same click that opens its panel): `entries` there is from an earlier render.
   const latest = useRef(entries)
   latest.current = entries
-  // ⌘. is one host's on a page with two (ask-hosts.ts): the one that minimized a thread last.
+  const here = useMemo<AskPlace>(() => ({ ...at, label: place }), [at.view, at.name, at.tab, at.part, place]) // eslint-disable-line react-hooks/exhaustive-deps
+  const hereRef = useRef(here)
+  hereRef.current = here
+  // This host, to the dock: which host has the panel open, app-wide.
   const [me] = useState(() => ({}))
-  const docked = useRef(0)
-  useEffect(() => {
-    if (dock.length > docked.current) askHosts.docked(me)
-    else if (!dock.length) askHosts.empty(me)
-    docked.current = dock.length
-  }, [dock, me])
-  useEffect(() => () => askHosts.empty(me), [me])
+  // The conversations' own buttons on the page, by thread (useAskSource).
+  const sources = useRef(new Map<string, () => boolean>())
+  const source = useCallback((key: string, answer: () => boolean) => {
+    sources.current.set(key, answer)
+    return () => void (sources.current.get(key) === answer && sources.current.delete(key))
+  }, [])
   // Pinned, the page moves over so the panel never covers what it is about (nothing floats over text).
   const push = open && mode === 'pinned' ? pinWidth(area) + 24 : 0
   useLayoutEffect(() => {
@@ -200,57 +228,105 @@ export function InlineAsk({ task, kind, session, place, passages, threads, class
     return () => void (el.style.paddingRight = '')
   }, [push])
 
-  // Opening one puts the one open before in the dock: one panel at a time.
-  const openAt = useCallback((el: Element, t: InlineTarget, at?: Element) => {
+  /** The thread `k` onto the app's dock, from where it was opened, with what closing it does. */
+  const toDock = useCallback((k: string) => {
+    const e = latest.current[k]
+    if (e) askDock.minimize({ ask: saved(e.t), place: e.place, seen: null }, e.t.onClose)
+  }, [])
+  // Opening one puts the one open before on the dock: one panel at a time. From the dock (`kept`): where it was asked,
+  // and, `unplaced`, its source is not on the page (yet), so the panel waits at the card's top right until it is.
+  const openAt = useCallback((el: Element, t: InlineTarget, anchor?: Element, kept?: { place: AskPlace; unplaced: boolean }) => {
     const r = root.current
     if (!r) return
-    const block = (at as HTMLElement | undefined) ?? blockOf(el, r)
+    const block = kept?.unplaced ? null : (anchor as HTMLElement | undefined) ?? blockOf(el, r)
     setPill(null)
-    setEntries((e) => ({ ...e, [t.key]: { t: { ...e[t.key]?.t, ...t, range: t.range ?? null }, block, from: el } }))
+    setEntries((e) => ({ ...e, [t.key]: { t: { ...e[t.key]?.t, ...t, range: t.range ?? null }, block, from: el, place: kept?.place ?? hereRef.current } }))
     const was = now.current
-    setDock((d) => [...d.filter((k) => k !== t.key && k !== was), ...(was && was !== t.key ? [was] : [])])
+    if (was && was !== t.key) toDock(was)
+    askDock.take(t.key)
+    askDock.front(me)
     setOpen(t.key)
-  }, [])
+  }, [toDock, me])
   /** Focus back on the row the thread came from, so `a` and `j`/`k` carry on. */
   const refocus = (k: string | null) => {
     const back = k ? latest.current[k]?.from.closest<HTMLElement>('[data-ask-row], [data-testid="finding"]') : null
     if (back?.isConnected) requestAnimationFrame(() => back.focus({ preventScroll: true }))
   }
-  const minimize = useCallback(() => {
+  /** The open thread onto the dock; `back`: focus goes back to its row (not when another host's panel took over). */
+  const minimize = useCallback((back = true) => {
     const k = now.current
     if (!k) return
-    setDock((d) => [...d.filter((x) => x !== k), k])
+    toDock(k)
     setOpen(null)
-    refocus(k)
+    askDock.back(me)
+    if (back) refocus(k)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries])
+  }, [toDock, me])
   const close = useCallback((k: string) => {
     latest.current[k]?.t.onClose?.()
-    setDock((d) => d.filter((x) => x !== k))
-    if (now.current === k) (setOpen(null), refocus(k))
+    askDock.take(k)
+    if (now.current === k) (setOpen(null), askDock.back(me), refocus(k))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-  // A chip (or ⌘.) reopens its thread at its source, brought into view; a source no longer on the page (another tab)
-  // is looked for again, and without one the panel opens at the card's top right.
-  const reopen = useCallback((k: string) => {
-    const e = entries[k]
+  }, [me])
+  // Leaving the page with a panel open minimizes it: nothing asked is lost from sight.
+  useEffect(() => () => {
+    if (now.current) toDock(now.current)
+    askDock.back(me)
+  }, [toDock, me])
+  // Another host opened its panel: this one's goes to the dock.
+  const front = useFrontHost()
+  useEffect(() => {
+    if (open && front && front !== me) minimize(false)
+  }, [front, open, me, minimize])
+
+  // A chip (or ⌘.) reopens its thread here, at its source, brought into view: through the conversation's own button
+  // when it has one; else as it was opened, found again on the page by its row or its words; else at the card's top
+  // right until the page draws it.
+  const reopen = useCallback((d: DockThread) => {
     const r = root.current
-    if (!e || !r) return
-    const id = k.includes('/') ? k.slice(k.indexOf('/') + 1) : null
-    const from = e.from.isConnected ? e.from
-      : (id && r.querySelector(`[data-ask-row="${CSS.escape(id)}"], [data-ask-row="${CSS.escape(k)}"]`)) || findText(r, e.t.quote.text) || r
-    if (from !== r) blockOf(from, r).scrollIntoView({ block: 'center' })
-    openAt(from, { ...e.t, range: e.t.range?.startContainer.isConnected ? e.t.range : null })
-  }, [entries, openAt])
+    const k = d.ask.key
+    if (!r || sources.current.get(k)?.()) return
+    const e = latest.current[k]
+    const t: InlineTarget = e?.t ?? d.ask
+    const from = e?.block && e.from.isConnected ? e.from : sourceIn(r, k, t)
+    if (from) blockOf(from, r).scrollIntoView({ block: 'center' })
+    openAt(from ?? r, { ...t, range: e?.t.range?.startContainer.isConnected ? e.t.range : null }, undefined, { place: d.place, unplaced: !from })
+  }, [openAt])
+  const waiting = usePendingAsk()
+  useEffect(() => {
+    const d = waiting && askDock.claim(here)
+    if (d) reopen(d)
+  }, [waiting, here, reopen])
 
   // The source stays marked while its panel is open: the highlight, or the row.
   const current = open ? entries[open] : null
   useEffect(() => {
     if (!current) return
     if (current.t.range?.startContainer.isConnected) mark(current.t.range)
-    else current.block.dataset.asking = ''
-    return () => (mark(null), void delete current.block.dataset.asking)
+    else if (current.block) current.block.dataset.asking = ''
+    return () => (mark(null), void (current.block && delete current.block.dataset.asking))
   }, [current])
+  // Reopened before the page drew its source (another card or tab): placed beside it as soon as it shows.
+  const unplaced = current && !current.block ? open : null
+  useEffect(() => {
+    const r = root.current
+    if (!r || !unplaced) return
+    let frame = 0
+    const look = () => {
+      frame = 0
+      const e = latest.current[unplaced]
+      const from = e && !e.block ? sourceIn(r, unplaced, e.t) : null
+      if (!from) return
+      const block = blockOf(from, r)
+      block.scrollIntoView({ block: 'center' })
+      setEntries((x) => (x[unplaced] ? { ...x, [unplaced]: { ...x[unplaced], from, block } } : x))
+    }
+    const watch = new MutationObserver(() => void (frame ||= requestAnimationFrame(look)))
+    watch.observe(r, { childList: true, subtree: true, characterData: true })
+    const enough = setTimeout(() => watch.disconnect(), PLACE_MS)
+    look()
+    return () => (watch.disconnect(), clearTimeout(enough), cancelAnimationFrame(frame))
+  }, [unplaced])
 
   // Ask about words in `el`: a decision, evidence or finding row answers in its own thread (the row's view opens it);
   // anything else is a passage thread.
@@ -281,10 +357,8 @@ export function InlineAsk({ task, kind, session, place, passages, threads, class
     return askAbout(s.el, s.text, { range: s.range })
   }, [place, askAbout])
 
-  // The pill follows a highlight made with the mouse; `a` asks about the highlight from the keyboard; ⌘. reopens the
-  // last thread minimized.
-  const topBar = useContext(TopBarSlot)
-  const last = dock[dock.length - 1]
+  // The pill follows a highlight made with the mouse; `a` asks about the highlight from the keyboard (⌘. is the
+  // dock's, AskDock.tsx).
   useEffect(() => {
     const r = root.current
     if (!r) return
@@ -297,7 +371,6 @@ export function InlineAsk({ task, kind, session, place, passages, threads, class
     })
     const clear = () => !window.getSelection()?.toString().trim() && setPill(null)
     const key = (e: KeyboardEvent) => {
-      if (e.key === '.' && (e.metaKey || e.ctrlKey) && last) return askHosts.owns(me) ? (e.preventDefault(), reopen(last)) : undefined
       if (e.key !== 'a' || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
       const t = e.target as HTMLElement
       if (t.closest?.('input, textarea, select, [contenteditable=true]')) return
@@ -307,10 +380,10 @@ export function InlineAsk({ task, kind, session, place, passages, threads, class
     document.addEventListener('selectionchange', clear)
     document.addEventListener('keydown', key, true)
     return () => (r.removeEventListener('mouseup', up), document.removeEventListener('selectionchange', clear), document.removeEventListener('keydown', key, true))
-  }, [task, askSelection, last, reopen, me])
+  }, [task, askSelection])
 
   const raise = useMemo(() => (kind === 'review' && task ? (q: Quote) => (setPill(null), setComment(q)) : undefined), [kind, task])
-  const ctx = useMemo<InlineCtx>(() => ({ open: openAt, current: open, close, askAbout, raise }), [openAt, open, close, askAbout, raise])
+  const ctx = useMemo<InlineCtx>(() => ({ open: openAt, current: open, close, askAbout, raise, source }), [openAt, open, close, askAbout, raise, source])
 
   return (
     <Ctx.Provider value={ctx}>
@@ -321,15 +394,9 @@ export function InlineAsk({ task, kind, session, place, passages, threads, class
       </div>
       {current && createPortal(
         <Panel key={open!} entry={current} session={current.t.session ?? session} mode={mode} area={area}
-          onMinimize={minimize} onClose={() => close(open!)} onPin={() => setPinned((p) => !p)} />,
+          onMinimize={() => minimize()} onClose={() => close(open!)} onPin={() => setPinned((p) => !p)} />,
         document.body
       )}
-      {/* Minimized threads live in the top bar, never over the page: one button with their count, a list under it. */}
-      {dock.length > 0 && (topBar ? createPortal(
-        <Dock dock={dock} entries={entries} onOpen={reopen} onClose={close} />, topBar
-      ) : createPortal(
-        <div className="fixed top-1 right-3 z-30"><Dock dock={dock} entries={entries} onOpen={reopen} onClose={close} /></div>, document.body
-      ))}
       {comment && task && <CommentSheet key={comment.text} task={task} quote={comment} onClose={() => setComment(null)} />}
     </Ctx.Provider>
   )
@@ -393,7 +460,7 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
   onPin: () => void
 }) {
   const { t, block } = entry
-  const anchor = () => (t.range?.startContainer.isConnected && t.range.getBoundingClientRect().width ? t.range.getBoundingClientRect() : block.isConnected ? block.getBoundingClientRect() : null)
+  const anchor = () => (t.range?.startContainer.isConnected && t.range.getBoundingClientRect().width ? t.range.getBoundingClientRect() : block?.isConnected ? block.getBoundingClientRect() : null)
   const [, bump] = useState(0)
   useLayoutEffect(() => {
     let frame = 0
@@ -407,7 +474,8 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
   const slotEnd = useBehaviourSlots().conversationEnd?.({ task: t.task, session, thread: t.key, quote: t.quote, kind: 'ask', about: t.quote.about ?? null })
   const end = t.conversation ? t.conversation.end : slotEnd
   const style: CSSProperties = mode === 'sheet'
-    ? { left: area.left, width: area.width, bottom: 0, maxHeight: Math.round(window.innerHeight * 0.6) }
+    // Over the card's foot, never over what sits below it (the terminals, the dock of conversations).
+    ? { left: area.left, width: area.width, bottom: Math.max(0, window.innerHeight - area.bottom), maxHeight: Math.round(window.innerHeight * 0.6) }
     : mode === 'pinned'
       ? { right: Math.max(12, window.innerWidth - area.right + 12), top: area.top + 12, bottom: Math.max(12, window.innerHeight - area.bottom + 12), width: pinWidth(area) }
       : { ...place(anchor(), area), width: WIDTH }
@@ -447,57 +515,6 @@ function HeadButton({ label, onClick, testid, on, children }: { label: string; o
         on && 'bg-hover text-text')}>
       {children}
     </button>
-  )
-}
-
-/** The top bar's conversations button: how many threads are minimized, a dot when one has a new reply, and the list. */
-function Dock({ dock, entries, onOpen, onClose }: { dock: string[]; entries: Record<string, Entry>; onOpen: (k: string) => void; onClose: (k: string) => void }) {
-  const m = useMenu()
-  const [unread, setUnread] = useState<Set<string>>(new Set())
-  const mark = useCallback((k: string, on: boolean) => setUnread((u) => (u.has(k) === on ? u : (on ? new Set(u).add(k) : new Set([...u].filter((x) => x !== k))))), [])
-  const shown = dock.filter((k) => entries[k])
-  return (
-    <div {...m.menu} className="relative flex-none [-webkit-app-region:no-drag]" data-testid="ask-dock" data-inline-ask="">
-      <Button variant="ghost" size="sm" aria-expanded={m.open} aria-haspopup="menu" onClick={m.toggle} data-testid="ask-dock-button"
-        title={`${shown.length} minimized ${shown.length === 1 ? 'conversation' : 'conversations'} (${keys('⌘.')} reopens the last)`}>
-        <MessageSquare />
-        <span className="tabular-nums">{shown.length}</span>
-        {unread.size > 0 && <span className="size-2 flex-none rounded-full bg-[var(--running)]" aria-label="New reply" data-testid="ask-dock-unread" />}
-      </Button>
-      {/* Kept mounted while closed, so each thread keeps watching for a reply. */}
-      <div role="menu" hidden={!m.open}
-        className="absolute top-full right-0 z-40 mt-1 flex w-[320px] flex-col gap-0.5 rounded-[10px] border border-border bg-surface-raised p-1 shadow-[var(--shadow-raised)]">
-        {shown.map((k) => (
-          <Chip key={k} k={k} e={entries[k]} onUnread={mark}
-            onOpen={() => (m.setOpen(false), onOpen(k))} onClose={() => onClose(k)} />
-        ))}
-      </div>
-    </div>
-  )
-}
-
-/** A minimized thread in the dock: its words, and a dot once Claude has said something since it was minimized. */
-function Chip({ k, e, onOpen, onClose, onUnread }: { k: string; e: Entry; onOpen: () => void; onClose: () => void; onUnread: (k: string, on: boolean) => void }) {
-  const snap = useChatSession(e.t.task, e.t.conversation?.session ?? `thread:${k}`)
-  const [seen] = useState(() => snap.lines.length)
-  const unread = !snap.running && snap.lines.length > seen
-  useEffect(() => {
-    onUnread(k, unread)
-    return () => onUnread(k, false)
-  }, [k, unread, onUnread])
-  return (
-    <div className="flex h-8 min-w-0 items-center rounded-md pr-1 hover:bg-hover" data-testid="ask-dock-chip" data-thread={k}>
-      <button type="button" role="menuitem" onClick={onOpen} title={`Reopen: ${plain(e.t.quote.text)}`}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md py-1 pr-1 pl-2 text-left text-[12px] text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-muted">
-        <MessageSquare aria-hidden />
-        <span className="min-w-0 truncate">{plain(e.t.quote.text).replace(/\s+/g, ' ')}</span>
-        {unread && <span className="size-2 flex-none rounded-full bg-[var(--running)]" aria-label="New reply" data-testid="ask-unread" />}
-      </button>
-      <button type="button" aria-label="Close" title="Close" onClick={onClose} data-testid="ask-dock-close"
-        className="inline-flex size-6 flex-none cursor-pointer items-center justify-center rounded-full text-muted outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3">
-        <X aria-hidden />
-      </button>
-    </div>
   )
 }
 
@@ -562,6 +579,12 @@ function Markers({ root, task, place, passages, threads, open, onOpen }: {
       ))}
     </div>
   )
+}
+
+/** Where a thread's source is on the page now: its row, else the first words it quotes; null when it is not drawn here. */
+function sourceIn(root: HTMLElement, key: string, t: SavedAsk): Element | null {
+  const id = key.includes('/') ? key.slice(key.indexOf('/') + 1) : null
+  return (id && root.querySelector(`[data-ask-row="${CSS.escape(id)}"], [data-ask-row="${CSS.escape(key)}"]`)) || findText(root, t.quote.text)
 }
 
 /** The element whose text holds the passage's first words, outside any thread or marker. */

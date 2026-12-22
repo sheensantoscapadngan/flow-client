@@ -134,7 +134,13 @@ function visibleTabs(v: ReviewView, record: { decisions: number; built: boolean;
   return tabs
 }
 
-export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; onBack: () => void; onDeleted?: () => void; toast: Toast }) {
+/** Where a review is sent as it opens, or while it is open (a minimized conversation's chip): a tab, or View changes. */
+export interface ReviewShow {
+  tab?: ReviewTab
+  changes?: boolean
+}
+
+export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: string; show?: ReviewShow; onBack: () => void; onDeleted?: () => void; toast: Toast }) {
   // The card's status, shared and kept (renderer/src/resources.ts): opened again, it shows what it last was at once;
   // a part the engine could not build this time stays as it was (shared/steady.ts).
   const status = useResource(taskStatus, name, { every: STATUS_MS, arg: undefined })
@@ -146,14 +152,20 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   // Flow unreachable: the card as it last was, its actions waiting. Said once reads keep failing, never for one
   // slow or failed read.
   const stale = status.note && Boolean(s)
-  const [tab, pickTab] = useState<ReviewTab | undefined>(() => storedTab(name) ?? undefined)
+  const [tab, pickTab] = useState<ReviewTab | undefined>(() => (show?.tab && tabOf(show.tab)) || (storedTab(name) ?? undefined))
   const setTab = (t: ReviewTab) => (pickTab(tabOf(t)), storeTab(name, tabOf(t)))
   // Show details on a review that did not finish: each failed review's log, under the panel.
   const [failLog, setFailLog] = useState(false)
   const [confirmStop, setConfirmStop] = useState(false)
   const [confirmAgain, setConfirmAgain] = useState(false)
   // View changes; `since`: opened on what changed since your last review.
-  const [changes, setChanges] = useState<false | 'all' | 'since'>(false)
+  const [changes, setChanges] = useState<false | 'all' | 'since'>(show?.changes ? 'all' : false)
+  // Sent to a tab or to View changes (a minimized conversation's chip): there, as its click would, also while open.
+  useEffect(() => {
+    if (show?.tab) setTab(show.tab)
+    if (show?.changes) setChanges('all')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [show])
   const [relating, setRelating] = useState(false)
   // Every PR's description and checks, on a review across repositories (PrSheet.tsx).
   const [readPr, setReadPr] = useState(false)
@@ -463,7 +475,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
 
       {ended ? <CardEnd s={s} stale={stale} onChanged={refresh} toast={toast} /> : (
         // Fix it with Flow beside a stop of Flow's own running (design.md section 13), as on a change.
-        <FixHost kind="review">
+        <FixHost kind="review" task={name}>
         <NextPanel view={shown} onAct={onAct} onNote={onNote} compact={chat} card={name} s={s} toast={toast}
           busy={starting} start={start} onRetryStart={retryStart} onDismissStart={dismissStart}
           fix={next.fix ? <FixWithFlowButton task={name} fix={next.fix} says={next.says} onTryAgain={onAct} disabled={stale} /> : null}
@@ -524,7 +536,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
 
       {/* Highlight anything on these tabs and ask about it in line, or raise it as a finding (design.md section 19). */}
       {!chat && (
-      <InlineAsk task={name} kind="review" session="discuss" place={TABS.find((t) => t.id === current)?.label ?? 'Review'} passages={s.passages} threads={s.threads}>
+      <InlineAsk task={name} kind="review" session="discuss" at={{ view: 'review', name, tab: current }} place={TABS.find((t) => t.id === current)?.label ?? 'Review'} passages={s.passages} threads={s.threads}>
       {/* One column under the tab bar; a view opened inside it (a behaviour's detail) takes all of it (ui/tab-view.tsx). */}
       <TabView>
       {/* What the review run is still writing waits for it (design.md "Progress, not machinery"): Do the step and the
@@ -603,7 +615,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
     )}
     {/* The diff takes Ask and Raise as finding on a highlight, as the tabs do. */}
     {changes && (
-      <InlineAsk task={name} kind="review" session="discuss" place="View changes" passages={s.passages} threads={s.threads}>
+      <InlineAsk task={name} kind="review" session="discuss" at={{ view: 'review', name, part: 'changes' }} place="View changes" passages={s.passages} threads={s.threads}>
         <Changes task={name} own={repos.find((r) => r.primary)?.name} onClose={() => setChanges(false)} round={reviewSince(v)} startSince={changes === 'since'} />
       </InlineAsk>
     )}

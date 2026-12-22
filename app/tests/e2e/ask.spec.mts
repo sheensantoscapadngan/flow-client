@@ -2,7 +2,8 @@
 // mouse, or `a` on the row in focus), a highlight anywhere on the card (the pill, or `a`), and a finding's thread that
 // opens with the cursor in its box. The thread opens in line, under the block it is about, with its words quoted; it
 // is the card's own agent (fake here); closing and coming back, the row or passage shows its replies and reopens with
-// them. Light and dark shots go to docs/ux/record-ask-*.png.
+// them. Minimized, it waits as a chip on the dock along the window's foot, on every page and across a restart, until
+// closed; its chip goes back to its card and tab. Light and dark shots go to docs/ux/record-ask-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -111,7 +112,7 @@ test('a decision row: Ask opens a panel over the page; it answers, minimizes to 
   await say('Why CSV and not XLSX?', 'This chose')
   await expect(thread().getByTestId('turn')).toHaveCount(1)
   expect(await next.boundingBox()).toEqual(before)
-  // Esc minimizes: a chip in the dock with its words, focus back on the row.
+  // Esc minimizes: a chip on the dock at the window's foot with its words, focus back on the row.
   await page.keyboard.press('Escape')
   await expect(thread()).toHaveCount(0)
   await expect(row).not.toHaveAttribute('data-asking', '')
@@ -132,7 +133,6 @@ test('a decision row: Ask opens a panel over the page; it answers, minimizes to 
   await expect(thread()).toContainText('Why CSV and not XLSX?')
   await expectFocused(thread().locator('textarea'))
   await page.keyboard.press('Escape')
-  await page.getByTestId('ask-dock-button').click()
   await chip.locator('button').first().click()
   await expect(thread()).toContainText('Why CSV and not XLSX?')
   await page.keyboard.press('Escape')
@@ -186,7 +186,6 @@ test('one panel at a time: opening another puts the first in the dock', async ()
   await expect(thread()).toHaveAttribute('data-mode', 'float')
   await expect.poll(() => page.locator('.content').evaluate((el) => (el as HTMLElement).style.paddingRight)).toBe('')
   await thread().getByTestId('inline-close').click()
-  await page.getByTestId('ask-dock-button').click()
   await page.getByTestId('ask-dock-chip').getByTestId('ask-dock-close').click()
   await expect(page.getByTestId('ask-dock')).toHaveCount(0)
 })
@@ -210,8 +209,6 @@ test('a reply that lands while the thread is minimized marks its chip', async ()
   await expect(chip.getByTestId('ask-unread')).toHaveCount(0)
   await expect(chip.getByTestId('ask-unread')).toHaveCount(1, { timeout: 15_000 })
   await app.evaluate(() => ((globalThis as unknown as { __flowFixtures: { speed: number } }).__flowFixtures.speed = 20))
-  await expect(page.getByTestId('ask-dock-unread')).toHaveCount(1)
-  await page.getByTestId('ask-dock-button').click()
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await page.waitForTimeout(150)
@@ -235,8 +232,100 @@ test('a narrow card gets a bottom sheet, which still minimizes to the dock', asy
     await expect(thread()).toHaveAttribute('data-mode', 'sheet')
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('ask-dock-chip')).toHaveCount(1)
-    await page.getByTestId('ask-dock-button').click()
     await page.getByTestId('ask-dock-chip').getByTestId('ask-dock-close').click()
+  } finally {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1100, 900))
+    await page.setViewportSize({ width: 1100, height: 900 })
+  }
+})
+
+/** The bottom of an element on the window. */
+async function bottom(el: Locator) {
+  const b = (await el.boundingBox())!
+  return b.y + b.height
+}
+
+test('a minimized thread waits on the dock at the window’s foot, on every page and after a restart, and its chip takes you back to it', async () => {
+  await setTheme('light')
+  await openCard('Export members as CSV')
+  await page.getByTestId('tab-decisions').click()
+  const row = page.getByTestId('decision').nth(1)
+  const id = await row.getAttribute('data-ask-row')
+  await row.focus()
+  await page.keyboard.press('a')
+  await say('What else was weighed?', 'This chose')
+  await page.keyboard.press('Escape')
+  // A chip on the dock along the window's foot; the page above makes room for it, so nothing is under it.
+  const dock = page.getByTestId('ask-dock')
+  const chip = page.locator(`[data-testid=ask-dock-chip][data-thread$="/${id}"]`)
+  await expect(chip).toHaveCount(1)
+  expect(await bottom(dock)).toBeCloseTo(900, 0)
+  expect(await bottom(page.locator('.content'))).toBeLessThanOrEqual((await dock.boundingBox())!.y + 1)
+  // On its own card it needs no card's name; anywhere else it names it.
+  await expect(chip.getByTestId('ask-dock-where')).toHaveCount(0)
+  await page.getByTestId('nav-review').click()
+  await expect(page.getByTestId('board')).toBeVisible()
+  await expect(chip.getByTestId('ask-dock-where')).toHaveText('Export members as CSV')
+  await expect(chip.getByRole('button', { name: /^Reopen the conversation about “.+”, on Export members as CSV$/ })).toBeVisible()
+  // Kept across a restart of the window.
+  await page.reload()
+  await expect(page.getByTestId('board')).toBeVisible()
+  await expect(chip).toHaveCount(1)
+  // The chip goes back to its card and tab and reopens it at its row, with what was said; the dock goes with it.
+  await chip.locator('button').first().click()
+  await expect(page.getByTestId('tab-decisions')).toHaveAttribute('aria-current', 'page')
+  await expect(thread()).toContainText('What else was weighed?')
+  await expect(page.locator(`[data-testid=decision][data-ask-row="${id}"]`)).toHaveAttribute('data-asking', '')
+  await expect(dock).toHaveCount(0)
+  expect(await bottom(page.locator('.content'))).toBeCloseTo(900, 0)
+  // Leaving the tab with the panel open minimizes it: the Chat tab has no panel, and the chip is there.
+  await page.getByTestId('tab-conversation').click()
+  await expect(thread()).toHaveCount(0)
+  await expect(chip).toHaveCount(1)
+  // ⌘. reopens it from there, back on Decisions.
+  await page.keyboard.press('ControlOrMeta+.')
+  await expect(page.getByTestId('tab-decisions')).toHaveAttribute('aria-current', 'page')
+  await expect(thread()).toContainText('What else was weighed?')
+  // Minimized again, × closes it: the dock goes, and the row still says it has a reply.
+  await page.keyboard.press('Escape')
+  await chip.getByTestId('ask-dock-close').click()
+  await expect(dock).toHaveCount(0)
+  await expect(page.locator(`[data-testid=decision][data-ask-row="${id}"]`).getByTestId('ask-replies')).toHaveText('1 reply')
+})
+
+test('one row of chips: what does not fit waits under “+n more”, and reopens from there', async () => {
+  await setTheme('light')
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(860, 900))
+  await page.setViewportSize({ width: 860, height: 900 })
+  try {
+    await openCard('Export members as CSV')
+    await page.getByTestId('tab-decisions').click()
+    // The choices on record too, for a third row.
+    const record = page.getByTestId('decisions-record-line')
+    if ((await record.getAttribute('aria-expanded')) !== 'true') await record.click()
+    const rows = page.getByTestId('decision')
+    // Three threads: each opened minimizes the one before; Esc the last.
+    for (const n of [0, 1, 2]) {
+      await rows.nth(n).focus()
+      await page.keyboard.press('a')
+      await expect(thread()).toHaveAttribute('data-thread', new RegExp(`/${await rows.nth(n).getAttribute('data-ask-row')}$`))
+    }
+    await page.keyboard.press('Escape')
+    const dock = page.getByTestId('ask-dock')
+    // Two fit beside "+1 more" in a window this narrow, the newest first; the row never wraps.
+    await expect(dock.getByTestId('ask-dock-chip').filter({ visible: true })).toHaveCount(2)
+    await expect(dock.getByTestId('ask-dock-more')).toHaveText('+1 more')
+    expect((await dock.boundingBox())!.height).toBeLessThanOrEqual(45)
+    await dock.getByTestId('ask-dock-more').click()
+    const oldest = dock.getByRole('menu').getByTestId('ask-dock-chip')
+    await expect(oldest).toHaveAttribute('data-thread', new RegExp(`/${await rows.nth(0).getAttribute('data-ask-row')}$`))
+    await oldest.getByRole('menuitem').click()
+    await expect(thread()).toHaveAttribute('data-thread', new RegExp(`/${await rows.nth(0).getAttribute('data-ask-row')}$`))
+    // Its thread open, the other two fit: no more "+n more".
+    await expect(dock.getByTestId('ask-dock-more')).toHaveCount(0)
+    await thread().getByTestId('inline-close').click()
+    for (let left = 2; left > 0; left--) await dock.getByTestId('ask-dock-close').first().click()
+    await expect(dock).toHaveCount(0)
   } finally {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1100, 900))
     await page.setViewportSize({ width: 1100, height: 900 })
