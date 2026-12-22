@@ -41,7 +41,8 @@ import { publishInbox } from './components/address/mine'
 import { Check, CircleAlert, GitPullRequest, Hammer, MessagesSquare, PanelLeft, RefreshCw, Search, Server, Settings as SettingsIcon, X } from 'lucide-react'
 import { plainError } from '../../shared/errors'
 import { appName, onlyStopped } from '../../shared/setup'
-import { active, furthest } from '../../shared/progress'
+import { furthest } from '../../shared/progress'
+import { runningCount, runsNow } from '../../shared/running'
 import type { ReactNode } from 'react'
 import { Button } from './ui/button'
 import { cn } from './ui/cn'
@@ -212,12 +213,11 @@ export function App() {
   const reviewersWaiting = (t: TaskSummary) => (mineFor(inbox.inbox, t)?.waiting ?? 0) > 0
   // Build counts the cards that need you; Review counts its "Your turn" column, as the board shows it,
   // and the PRs waiting for you.
-  // Cards whose command is working now, for the sidebar's running mark, and the Dock's bar for the furthest along.
-  // A blocked test Flow is setting up by itself counts as working too (its stop is left out of needsYou meanwhile).
-  const working = (kind: BoardKind) => (tasks ?? []).filter((t) => (t.kind ?? 'build') === kind
-    && ((active(t.working) && t.working.state !== 'stopped') || (t.settingUp ?? 0) > 0)).length
+  // The cards that run now, for the sidebar's running mark, counted as their tiles and their machine's page count them
+  // (shared/running.ts runsNow); the Dock's bar is the furthest along of their progress.
+  const working = (kind: BoardKind) => runningCount(tasks, kind)
   useEffect(() => {
-    const show = () => flow().dockProgress(furthest((tasks ?? []).map((t) => t.working)))
+    const show = () => flow().dockProgress(furthest((tasks ?? []).filter(runsNow).map((t) => t.working)))
     show()
     const t = setInterval(show, 10_000)
     return () => clearInterval(t)

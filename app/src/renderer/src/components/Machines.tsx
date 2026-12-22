@@ -189,7 +189,7 @@ export function MachineList({ list, error, local, localAction, tasks, onOpen, on
               <div className="flex min-w-0 flex-col gap-0.5 pl-[26px]">
                 {/* One that can't be reached says nothing of what it runs: Flow can't tell. */}
                 {(m.reachable || work.builds.length + work.reviews.length > 0) && <WorkLinks work={work} onOpenCard={onOpenCard} />}
-                {m.reachable && <LoadLine capacity={m.capacity} />}
+                {m.reachable && <LoadLine capacity={m.capacity} work={work} />}
                 {flowNow && <FlowLineRow host={m.id} name={machineName(m)} line={flowNow} to={m.update?.to} />}
               </div>
             </div>

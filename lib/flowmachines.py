@@ -524,6 +524,9 @@ RETRY_FAILED = 600
 # A machine's `update` while a run is updating it (Updates): asking which Flow it runs and what runs there, then
 # putting this Flow there.
 IN_FLIGHT = ("checking", "updating")
+# A machine's `update` that flow home is still to act on by itself (Updates.pending): its update waits for the cards
+# running there, for the machine to answer, or for the next try after one that failed, or it runs now.
+TO_COME = ("waiting", "away", "failed") + IN_FLIGHT
 
 
 def keeps_current(here):
@@ -689,10 +692,11 @@ CANCEL_CHECK = 0.5
 
 class Updates:
     """flow home's updates of the other machines' Flow (design.md section 13, "Every machine on this Mac's Flow"). Each
-    read of the machines (the registry the service reads anyway: as it starts, the app's look every minute, before a
-    card is placed) decides per machine with update_plan, and starts `flow machine update <host> --auto` for each one
-    that is due. One run per machine at a time: Update now or Try now while one runs follows that one. A card being made
-    on a machine waits for the run there to end and holds a new one off until it is made (card_start).
+    read of the machines (the registry: as the service starts, the app's look every minute, before a card is placed,
+    and the service's own read while one is still to be updated, `pending`) decides per machine with update_plan, and
+    starts `flow machine update <host> --auto` for each one that is due. One run per machine at a time: Update now or
+    Try now while one runs follows that one. A card being made on a machine waits for the run there to end and holds a
+    new one off until it is made (card_start).
 
     `start(host, flags)` runs `flow machine update <host> --json` with those flags and returns its lines; `ended(host,
     end)` hears of each run's end (its machine_updated line, or one made up for a run that ended without it)."""
@@ -704,6 +708,7 @@ class Updates:
         self._last = {}
         self._starting = {}
         self._here = {}
+        self._pending = set()
 
     def shown(self, data):
         """The registry `data` with each other machine's `update` as it is now, the ones that are due started first.
@@ -712,7 +717,17 @@ class Updates:
         here = next((m.get("flow") for m in machines if m.get("this")), None) or {}
         with self._lock:
             self._here = here
-        return dict(data or {}, machines=[m if m.get("this") else dict(m, update=self.state(here, m)) for m in machines])
+        shown = [m if m.get("this") else dict(m, update=self.state(here, m)) for m in machines]
+        with self._lock:
+            self._pending = {m.get("id") for m in shown if (m.get("update") or {}).get("state") in TO_COME}
+        return dict(data or {}, machines=shown)
+
+    def pending(self):
+        """The machines whose Flow is still to be updated by itself, as the last read found them (TO_COME): each one
+        goes on only at a read of the machines, so flow home reads them again on its own while any is left
+        (lib/flowapi.py Api.watch_machines), and none waits for someone to look."""
+        with self._lock:
+            return sorted(self._pending)
 
     def state(self, here, machine):
         """One machine's `update`: the run updating it now, else update_plan's (a due one started here)."""

@@ -4,7 +4,7 @@
 import { isDone } from './done'
 import { flowProblem, machineAction, machineState, type MachineEntry } from './machines'
 import { linkBroken, need } from './health'
-import { active } from './progress'
+import { runsNow } from './running'
 import type { DoctorItem, TaskSummary } from './types'
 import { THIS_MACHINE, thisMachine } from './platform'
 
@@ -62,23 +62,23 @@ export function cardEngine(machine: string | null, list: readonly MachineEntry[]
 /** What a feature the card's Flow is too old for says instead. */
 export const updateToUse = (machine: string) => `Update Flow on ${machine} to use this.`
 
-/** A card's command is working now (not stopped): the sidebar's running mark counts the same. */
-export const workingNow = (t: Pick<TaskSummary, 'working'>) => active(t.working) && t.working!.state !== 'stopped'
-
 export interface MachineWork {
   builds: TaskSummary[]
   reviews: TaskSummary[]
-  /** How many of them are working now. */
-  working: number
+  /** How many of them Flow runs something for now (shared/running.ts runsNow, as the sidebar and the tiles count): the
+   * one count of what runs there, on its page, its row and its Flow line. Never the machine's app copies in use
+   * (capacity `slots`): a card waiting for the person keeps its copy running. */
+  running: number
 }
 
-/** What a machine runs now: its changes and reviews that are not finished. */
+/** The cards on a machine: its changes and reviews that are not finished, a finished one only while Flow still runs
+ * something for it, and how many of them run now. */
 export function workOn(m: Named, tasks: readonly TaskSummary[] | undefined): MachineWork {
-  const here = (tasks ?? []).filter((t) => runsOn(t, m) && !isDone(t))
+  const here = (tasks ?? []).filter((t) => runsOn(t, m) && (!isDone(t) || runsNow(t)))
   return {
     builds: here.filter((t) => (t.kind ?? 'build') === 'build'),
     reviews: here.filter((t) => t.kind === 'review'),
-    working: here.filter(workingNow).length
+    running: here.filter(runsNow).length
   }
 }
 

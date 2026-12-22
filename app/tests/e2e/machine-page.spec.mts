@@ -1,9 +1,9 @@
 // A machine's own page (design.md section 13): the same page for This Mac and another machine. A head that says what
 // the machine is and how it is; its checks in one status vocabulary, what needs the person as rows of their own with
-// what fixes each, the rest one quiet line that opens to the areas; what runs there now and how busy it is. Demo data
-// with This Mac set up and checked (FLOW_APP_DEMO_DOCTOR: fine, look, ending, or "1" for three to fix) and the demo
-// machines (FLOW_APP_DEMO_MACHINES=1). Views go to docs/ux/machine-page-*.png in light and dark.
-import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
+// what fixes each, the rest one quiet line that opens to the areas; its cards, what runs there now and how busy it is.
+// Demo data with This Mac set up and checked (FLOW_APP_DEMO_DOCTOR: fine, look, ending, or "1" for three to fix) and
+// the demo machines (FLOW_APP_DEMO_MACHINES=1). Views go to docs/ux/machine-page-*.png in light and dark.
+import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -58,6 +58,14 @@ async function clipped(page: Page) {
   })
 }
 
+/** The cards a machine's page lists, the ones marked running, and the words beside them count what runs the same way:
+ * "N running" is the number of marks, and a machine with no cards runs nothing, whatever copies of the app are up. */
+async function countsAgree(scope: Locator) {
+  const said = Number((/^(\d+) running/.exec(await scope.getByTestId('machine-slots').innerText()) ?? [])[1])
+  expect(said).toBe(await scope.getByTestId('running-mark').count())
+  if (await scope.getByTestId('running-none').count()) expect(said).toBe(0)
+}
+
 async function openThisMac(page: Page) {
   await page.getByTestId('nav-machine').click()
   await page.locator('[data-testid=machine-row][data-machine=local]').getByTestId('machine-name').click()
@@ -79,11 +87,14 @@ test('a healthy Mac: what it is, everything fine in one line that opens to the a
     const rest = page.getByTestId('health-rest')
     await expect(rest).toHaveText(/^Everything is fine · Accounts and connections, Developer tools, Containers, Flow, Settings, Apps, Security, Testing/)
     await expect(page.getByTestId('check-group')).toHaveCount(0)
-    // What runs here, each a link to its card, and how loaded this Mac is: what Flow runs on the right, and CPU and
-    // memory as small labelled meters.
+    // Its cards, each a link to its card, and how loaded this Mac is: how many of them run and the room left on the
+    // right, and CPU and memory as small labelled meters. They all wait for the person, though a copy of the app is
+    // still up: nothing runs.
     const running = page.getByTestId('running-here')
+    await expect(running.locator('h2')).toHaveText('Cards here')
     await expect(running.getByTestId('running-card').first()).toBeVisible()
-    await expect(running.getByTestId('machine-slots')).toHaveText('1 running · room for 2 more')
+    await expect(running.getByTestId('machine-slots')).toHaveText('0 running · room for 2 more')
+    await countsAgree(running)
     await expect(running.getByTestId('machine-meter')).toHaveText(['CPU35%', 'Memory9.2 of 32 GB free'])
     for (const m of await running.getByTestId('machine-meter').all()) await expect(m).toHaveAttribute('data-high', 'false')
     await expect(running.getByTestId('machine-load')).toHaveCount(0)
@@ -120,12 +131,13 @@ test('a healthy Mac: what it is, everything fine in one line that opens to the a
     await expect(mini.getByTestId('machine-facts')).toHaveText('16 cores·16 GB memory')
     await expect(mini.getByTestId('problem')).toHaveText(['Codex account · Not signed in yet.Sign in', 'Containers · Installed, but not running.'])
     await expect(mini.getByTestId('health-rest')).toHaveText('Everything else is fine')
-    await expect(mini.getByTestId('running-none')).toHaveText('Nothing running here right now.')
+    await expect(mini.getByTestId('running-none')).toHaveText('No cards here right now.')
     // Its memory is nearly full: that meter is amber, its CPU isn't.
     await expect(mini.locator('[data-testid=machine-meter][data-kind=memory]')).toHaveAttribute('data-high', 'true')
     await expect(mini.locator('[data-testid=machine-meter][data-kind=memory]').getByTestId('machine-meter-value')).toHaveClass(/text-needs/)
     await expect(mini.locator('[data-testid=machine-meter][data-kind=cpu]')).toHaveAttribute('data-high', 'false')
     await expect(mini.getByTestId('machine-slots')).toHaveText('0 running · room for 2 more')
+    await countsAgree(mini)
     await expect(page.getByTestId('page-header').getByTestId('repair')).toBeVisible()
     expect(await clipped(page)).toEqual([])
     await shot(app, page, 'remote')
@@ -142,6 +154,13 @@ test('one warning: its own row with what to do, the rest folded, and the Machine
     await expect(page.locator('[data-testid=machine-row][data-machine=local]').getByTestId('machine-status')).toHaveText('1 to look at')
     await openThisMac(page)
     await expect(page.getByTestId('machine-summary')).toHaveText('Ready · 1 to look at')
+    // With only this Mac, the board's two cards Flow runs now are marked among its cards, and counted beside them.
+    const running = page.getByTestId('running-here')
+    await expect(running.getByTestId('machine-slots')).toHaveText('2 running · room for 3 more')
+    await countsAgree(running)
+    // The sidebar marks the same two cards, one change and one review (shared/running.ts runsNow).
+    await expect(page.getByTestId('nav-build').getByTestId('nav-working')).toHaveText('1')
+    await expect(page.getByTestId('nav-review').getByTestId('nav-working')).toHaveText('1')
     const problem = page.getByTestId('problem')
     await expect(problem).toHaveCount(1)
     await expect(problem).toHaveAttribute('data-id', 'docker.memory')

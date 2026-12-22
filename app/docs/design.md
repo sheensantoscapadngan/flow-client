@@ -1032,21 +1032,37 @@ running · Full" once every copy of the app it has room for runs). CPU and memor
 number, grey, amber once nearly full (CPU at 85% or more, under a tenth of the memory free). The load is only what
 the engine reports: `cpu_percent` (`flow capacity`, from `top -l 2 -n 0 -s 1` on a Mac and two `/proc/stat` readings
 a second apart on Linux, measured while the report's other probes run), memory `{total, available}`, and the stack
-slots in use of the total; nothing is estimated, and never worked out from the load average. A machine whose Flow is
-too old to report the CPU shows the rest. Another machine's numbers come the same way (`flow machines` runs `flow
-capacity` there over SSH), and the list is asked again every minute while it shows. The line never wraps (it is cut
-short at a narrow window). Add a machine is in the page header,
+slots in use of the total, which give only the room left; nothing is estimated, and never worked out from the load
+average. A machine whose Flow is too old to report the CPU shows the rest. Another machine's numbers come the same way
+(`flow machines` runs `flow capacity` there over SSH), and the list is asked again every minute while it shows. The
+line never wraps (it is cut short at a narrow window). Add a machine is in the page header,
 Check again in its ⋯. With no other machine, one plain line under the list: "Only this Mac so far. Add a machine to
 run changes on your servers too." The Connections group (each sign-in on every machine) ends the page once there are
 others. The logic is `shared/fleet.ts` and the load's words `shared/machines.ts` (`capacityLine`, `loadMeters`,
-`slotsLine`; unit-tested in `tests/unit/fleet.test.ts` and `machines.test.ts`).
+`slotsLine`; unit-tested in `tests/unit/fleet.test.ts`, `machines.test.ts` and `demo-machines.test.ts`).
+
+**What runs is counted once.** "2 running" is how many of the machine's cards Flow runs something for now. Whether a
+card runs has one answer, `shared/running.ts` `runsNow`, behind every running mark and count: the sidebar's mark on
+Build and Review, a tile's Running, a machine's row and page, and the Dock's bar. It comes from what holds the card: a
+Flow process there holding it for a run (its `running`), or Flow setting a blocked test up by itself (`settingUp`). These
+are the holders the engine finds on that machine (bin/flow `FLOW_THERE`) and that an update of its Flow waits for ("Will
+update when 2 cards finish"; the update waits for a chat's reply too, which the chat shows). Progress never decides it:
+it says what a run is doing, how far along and how long is left; a command's progress stays after it ends (a tile's
+bar shows where it stopped), and a run may write none. (Until 0.5.9 the sidebar went by progress, so a run that wrote
+none, as in the demo, had Running on its tile and no mark in the sidebar.) A card waiting for the person is not
+running and holds no update off; a finished card Flow still runs something for is listed on its machine until that
+ends. Its row, its page and the mark on each card count it from the one `workOn`, so they can't disagree.
+It is never the copies of the app in use: a card waiting for the person keeps its copy up, and one started by hand
+holds a place too, so those say only how much room is left. (Until 0.5.9 the line counted the copies, and a page with
+no cards said "1 running" beside its own "Nothing running here right now.") The demo counts the same way: inference-2
+waits for its two running cards, not for its two copies of the app.
 
 **A machine's page.** A row opens the machine's own page, with Machines as its way back. This Mac's is its checks
 (or, until it is set up, the setup checklist, "Set up this Mac", where the app opens on a Mac that isn't), then
-"Running here", the engine line last. Another machine's has Set up or Repair in its header, and Check
+"Cards here", the engine line last. Another machine's has Set up or Repair in its header, and Check
 again, Set up again and Forget in ⋯; a status panel with why it can't be reached (Details for what ssh said), what is
-wrong there, where its Flow stands with Update now or Try now; then "Running here", each card with its stage and a
-mark when it is working.
+wrong there, where its Flow stands with Update now or Try now; then "Cards here", each card with its stage and a
+mark while Flow runs it.
 A machine that answers but has no Flow is not "Not reachable": its status is Needs setup, and its row says "Flow
 isn't on this machine yet." with Put Flow there (`flow machine update`, as Set up's Flow step); one whose Flow fails
 says "Flow isn't answering", with what it said under Details. The engine's own text, written for `flow machines` in
@@ -1057,9 +1073,14 @@ The probe finds Flow on `~/bin/flow` or, without that link, in `~/flow` where Se
 never updates one by hand. The one place that decides is the engine's `lib/flowmachines.py` `update_plan` (per machine:
 whether to update it now, and to what), which `Updates` acts on inside flow home; the app only shows what it says (each
 entry's `update` in the registry, docs/shapes-machines.md; its words are `shared/machines.ts` `flowLine`). It looks
-whenever the machines are read anyway: as flow home starts (so after the app updates, whose new Flow restarts it), each
-time the app asks for the list (every minute while the window shows, every 5 s while an update runs), and before a card
-is placed; no loop of its own. Each machine's row and page say where its Flow stands:
+whenever the machines are read: as flow home starts (so after the app updates, whose new Flow restarts it), each time
+the app asks for the list (every minute while the window shows, every 5 s while an update runs), before a card is
+placed, and on its own while a machine is still to be updated. A machine that waits for its cards, wasn't reached or
+whose try failed goes on only at a read, so while any does, flow home reads the machines every minute by itself
+(`Api.watch_machines`, the same read a queued card's look for room makes, `Updates.pending`), and stops once none is
+left: a machine behind and idle is updated within a minute of its last card finishing, with the app closed and no one
+on Machines. (Until 0.5.9 only someone looking moved it on, so with the app closed one could stay behind for good.)
+Each machine's row and page say where its Flow stands:
 - **Up to date**: the same Flow as this Mac's.
 - **Updating to 0.5.8…** (first "Checking its version…" for a moment): `flow machine update <host> --auto` runs.
 - **Will update when 2 cards finish**: it is behind and cards run there. It is never updated under a card: the next
@@ -1146,10 +1167,12 @@ This Mac and every other machine get the same page (components/MachinePage.tsx),
   placement still sends work there: `security.root`, "Flow runs as root here, so its agents can change anything on
   this machine. A regular user is safer.", an amber row to look at on that machine's page while its status stays
   Ready (demo: inference-2).
-- **Running here.** What Flow runs there on the section's right ("1 running · room for 2 more"), CPU and memory as
+- **Cards here.** How many of them Flow runs now and the room left on the section's right ("1 running · room for 2
+  more", counted as on the list: "What runs is counted once"), CPU and memory as
   two small labelled meters under the heading (the name and the reading over a bar, "CPU 35%", "Memory 9.2 of 32 GB
-  free", amber when nearly full, as on the list; side by side, one under the other in a narrow window), then what
-  runs there, each opening its card, or "Nothing running here right now."
+  free", amber when nearly full, as on the list; side by side, one under the other in a narrow window), then the
+  machine's cards, each opening its card and marked while Flow runs it, or "No cards here right now." (Called
+  "Running here" until 0.5.9, though most of its cards wait for the person rather than run.)
 - **Top bar.** The one thing to do for the whole machine (Repair, Set up), and Check again in ⋯ on every
   machine's page, so nothing is cut at the window's edge. The Machines list says This Mac's status the same way ("1 to
   look at").

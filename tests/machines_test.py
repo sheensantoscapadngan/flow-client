@@ -1089,6 +1089,91 @@ def plan_test():
             check(out == ["made"] and told == [run] and not u._starting, "not cancelled, it is made once the update ends")
 
 
+def watch_test():
+    print("== flow home reads the machines again on its own while one of them is still to be updated")
+    import flowapi
+    ours, older = "c2" * 20, "c1" * 20
+    here = {"commit": ours, "bundled": True, "app_version": "0.5.8", "api": flowops.API_LEVEL}
+    running, there, reads, updated = ["card-a"], {"commit": older, "app_version": "0.5.7"}, [], []
+
+    def box(**over):
+        return dict({"id": "build-box", "host": "build-box", "name": "build-box", "this": False, "reachable": True,
+                     "flow": dict({"bundled": True, "api": flowops.API_LEVEL}, **there), "checked": fm.now(),
+                     "capacity": {"running": [{"task": t, "stage": "build", "command": "run", "heavy": False}
+                                              for t in running]}}, **over)
+
+    def until(cond, seconds=10):
+        deadline = time.time() + seconds
+        while time.time() < deadline and not cond():
+            time.sleep(0.05)
+        return bool(cond())
+
+    def service(start):
+        """flow home's API with the registry it reads (`flow machines --json`) and the updates it starts stood in."""
+        work = Path(tempfile.mkdtemp(dir=str(TMP), prefix="watch-"))
+        api = flowapi.Api([sys.executable, str(ROOT / "bin" / "flow")], work, "token", "test")
+
+        def registry(args, cwd, task=None, timeout=120):
+            reads.append(list(args))
+            return {"machines": [{"id": "local", "this": True, "flow": here}, box()]}
+        api.flow_json = registry
+        api._updates = fm.Updates(start, api.machine_updated)
+        return api
+
+    def start(host, flags):
+        updated.append((host, list(flags), list(running)))
+        there.update(commit=ours, app_version="0.5.8")
+        yield {"type": "flow", "event": "machine_updated", "host": host, "ok": True, "commit": ours,
+               "relation": "behind", "there": older}
+    saved = flowapi.MACHINES_CHECK
+    flowapi.MACHINES_CHECK = 0.2
+    try:
+        api = service(start)
+        first = {m["id"]: m.get("update") for m in api.machines(fresh=True)["machines"]}
+        check(first["build-box"] == {"state": "waiting", "to": "0.5.8", "cards": 1} and not updated
+              and api._updates.pending() == ["build-box"],
+              "a machine behind this Flow with a card running there waits for it (%r)" % first)
+        seen = len(reads)
+        time.sleep(1)
+        check(len(reads) > seen and not updated, "with no one reading the machines (the app closed), the service "
+              "reads them again on its own, and never updates a machine under a running card (%d reads)"
+              % (len(reads) - seen))
+        running.clear()
+        check(until(lambda: updated) and updated == [("build-box", ["--auto"], [])],
+              "once the card is done, the next read of its own updates it, with Flow's own update, which only ever "
+              "puts a newer Flow there (%r)" % updated)
+        check(until(lambda: api._machines_watch is None), "once it is on this Flow nothing waits, and the service "
+              "stops reading the machines")
+        seen = len(reads)
+        time.sleep(0.6)
+        check(len(reads) == seen and api._updates.pending() == [], "and reads them no more (%d reads)"
+              % (len(reads) - seen))
+
+        print("== the service reads them on its own only while a machine is still to be updated")
+        settled = service(lambda host, flags: iter(()))
+        for flow_there, state in ((dict(commit=ours, app_version="0.5.8"), "current"),
+                                  (dict(commit="c3" * 20, app_version="0.5.10"), "newer")):
+            there.clear()
+            there.update(flow_there)
+            shown = {m["id"]: m.get("update") for m in settled.machines(fresh=True)["machines"]}
+            check((shown["build-box"] or {}).get("state") == state and settled._machines_watch is None,
+                  "one that is %s leaves the service idle" % state)
+        u = fm.Updates(lambda host, flags: iter(()), clock=lambda: 1797933600.0)
+        there.update(commit=older, app_version=None)
+        u._last["build-box"] = {"at": 1797933600.0 - 5, "here": ours, "there": older, "relation": "behind"}
+        u.shown({"machines": [{"id": "local", "this": True, "flow": here}, box(reachable=False, flow=None,
+                                                                                 capacity=None)]})
+        check(u.pending() == ["build-box"], "one that needs this Flow and isn't reached is looked at again until "
+              "it answers")
+        u._last["build-box"] = {"at": 1797933600.0 - 5, "here": ours, "there": older, "relation": "behind",
+                                "error": "could not put", "reason": None}
+        u.shown({"machines": [{"id": "local", "this": True, "flow": here}, box()]})
+        check(u.pending() == ["build-box"], "and so is one whose last try failed, until its next try")
+    finally:
+        flowapi.MACHINES_CHECK = saved
+        there.clear()
+
+
 def autoupdate_test():
     print("== flow home keeps every machine on this computer's Flow")
     origin_head = lambda: git("rev-parse", "HEAD", cwd=CHECKOUT)  # noqa: E731
@@ -1250,7 +1335,7 @@ def autoupdate_test():
 
 
 SUITES = [place_test, registry_test, probe_test, remote_home_test, api_test, prepare_test, bundled_add_test, update_test,
-          plan_test, autoupdate_test, record_test]
+          plan_test, watch_test, autoupdate_test, record_test]
 try:
     for suite in SUITES:
         if len(sys.argv) < 2 or suite.__name__ in sys.argv[1:]:

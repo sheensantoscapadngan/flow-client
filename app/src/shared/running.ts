@@ -1,5 +1,5 @@
 // What is running on a task, as the card means it.
-import type { TaskStatus } from './types'
+import type { TaskStatus, TaskSummary } from './types'
 import { active, toWorking } from './progress'
 
 /**
@@ -9,6 +9,22 @@ import { active, toWorking } from './progress'
 const CHAT_COMMANDS = new Set(['plan', 'discuss', 'thread', 'chat'])
 
 export const runs = (s: Pick<TaskStatus, 'running'>) => (s.running ?? []).filter((r) => !CHAT_COMMANDS.has(r.command))
+
+/**
+ * Whether Flow runs something for a card now: the one answer behind every running mark and count (a board's mark in
+ * the sidebar, a tile's Running, a machine's page and row, the Dock's bar). It comes from what holds the card, as the
+ * engine records it: a run holding its lock (`running`, runs above), or Flow setting a blocked test up by itself
+ * (`settingUp`: its turns hold the card as a chat's reply does, so `running` leaves them out). The engine counts a
+ * machine's running cards from the same holders (bin/flow FLOW_THERE, lib/flowcapacity.py running), and an update of its
+ * Flow waits for them (and for a chat's reply, which the chat shows). Progress (`working`) never decides it: it says
+ * what a run is doing, how far along and how long is left. A command's progress stays after it ends (a tile's bar
+ * shows where it stopped), and a run may write none.
+ */
+export const runsNow = (t: Pick<TaskSummary, 'running' | 'settingUp'>): boolean => t.running === true || (t.settingUp ?? 0) > 0
+
+/** How many of these cards run now (runsNow), of one kind or of both: a board's mark in the sidebar. */
+export const runningCount = (tasks: readonly TaskSummary[] | undefined, kind?: TaskSummary['kind']): number =>
+  (tasks ?? []).filter((t) => (!kind || (t.kind ?? 'build') === kind) && runsNow(t)).length
 
 /** The same turns as the card's registry names them (an entry's `what`, lib/flowreasons.json), and the conversation
  * each is a turn of. */

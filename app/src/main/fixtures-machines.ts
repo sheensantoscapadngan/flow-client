@@ -5,8 +5,10 @@
 // Add a machine takes.
 import type { MachinesApi } from './machines'
 import type { FlowUpdate, MachineEntry, Placement, PlacedMachine, QueuedCard } from '../shared/machines'
-import type { CardRequest, StreamLine } from '../shared/types'
+import type { CardRequest, StreamLine, TaskSummary } from '../shared/types'
 import { placementRepos } from '../shared/machines'
+import { workOn } from '../shared/fleet'
+import { runsNow } from '../shared/running'
 import { thisMachine } from '../shared/platform'
 import { reasonLine } from '../shared/reasons'
 
@@ -42,7 +44,10 @@ export class DemoMachines implements MachinesApi {
   readonly where = new Map<string, string>()
   private n = 0
 
-  constructor(private mode: Mode, private speed: number, private make: (req: CardRequest, onLine: (l: StreamLine) => void) => Promise<string>) {
+  /** `cards`: the demo's boards, each card labelled with where it runs (src/main/fixtures.ts tasks), so what a machine
+   * runs is counted as the app and the engine count it (shared/running.ts runsNow). */
+  constructor(private mode: Mode, private speed: number, private make: (req: CardRequest, onLine: (l: StreamLine) => void) => Promise<string>,
+    private cards: () => Promise<TaskSummary[]>) {
     const full = mode === 'full'
     // Plausible readings: this Mac fairly busy, inference-2's processors nearly full with its two app copies, mini short
     // of memory, so the Machines page shows both amber bars.
@@ -60,9 +65,9 @@ export class DemoMachines implements MachinesApi {
     if (mode === 'many') for (const name of ['login-rate-limit', 'review-search-filters']) this.where.set(name, 'inference-2')
   }
 
-  static fromEnv(speed: number, make: (req: CardRequest, onLine: (l: StreamLine) => void) => Promise<string>) {
+  static fromEnv(speed: number, make: (req: CardRequest, onLine: (l: StreamLine) => void) => Promise<string>, cards: () => Promise<TaskSummary[]>) {
     const v = process.env.FLOW_APP_DEMO_MACHINES
-    return new DemoMachines(v === 'full' ? 'full' : v === '1' ? 'many' : 'one', speed, make)
+    return new DemoMachines(v === 'full' ? 'full' : v === '1' ? 'many' : 'one', speed, make, cards)
   }
 
   /** A machine's failing checks now (Repair with Claude fixed some, src/main/fixtures-repair.ts). */
@@ -79,19 +84,26 @@ export class DemoMachines implements MachinesApi {
 
   async list(_fresh: boolean) {
     // Only this Mac: the Machines page lists it alone, and nothing asks where a change runs.
-    return this.machines.map((m) => (m.this ? { ...m } : { ...m, update: this.updateOf(m) }))
+    const cards = await this.cards()
+    return this.machines.map((m) => (m.this ? { ...m } : { ...m, update: this.updateOf(m, this.runningOn(m, cards).length) }))
+  }
+
+  /** The names of the demo's cards Flow runs on a machine now, as the engine finds them there (bin/flow FLOW_THERE):
+   * the ones its page and row count as running. */
+  private runningOn(m: MachineEntry, cards: TaskSummary[]): string[] {
+    const work = workOn(m, cards)
+    return [...work.builds, ...work.reviews].filter(runsNow).map((t) => t.name)
   }
 
   /** Where a machine's Flow stands, as flow home says it: build-box couldn't be reached on its last try, inference-2
-   * waits for the cards running there (its app copies in use, the demo's own cards on it), and one with nothing running
-   * is updated now, as flow home does. */
-  private updateOf(m: MachineEntry): FlowUpdate | null {
+   * waits for the cards running there (`running`, the demo's own two), and one with nothing running is updated now, as
+   * flow home does. */
+  private updateOf(m: MachineEntry, running: number): FlowUpdate | null {
     const to = APP_FLOW.app_version
     if (this.updating.has(m.id)) return { state: 'updating', to }
     if (!m.reachable) return m.id === 'build-box' ? { state: 'away', to } : null
     if (m.flow?.commit === APP_FLOW.commit) return { state: 'current', to }
-    const cards = Math.max([...this.where.values()].filter((h) => h === m.id).length, m.capacity?.slots?.[0]?.in_use ?? 0)
-    if (cards) return { state: 'waiting', to, cards }
+    if (running) return { state: 'waiting', to, cards: running }
     void this.update(m.id, false, () => {}, true)
     return { state: 'updating', to }
   }
@@ -137,8 +149,8 @@ export class DemoMachines implements MachinesApi {
     if (this.mode !== 'one' && !this.machines.some((m) => m.id === host)) this.machines.push(entry(host, host, {}, [0, 4], [28, 32], [0.2, 3]))
   }
 
-  /** Update now: inference-2 moves onto the app's Flow; one with demo cards on it asks first (`running`). Try now on
-   * build-box: still not reached. */
+  /** Update now: inference-2 moves onto the app's Flow; one with demo cards running on it asks first (`running`). Try
+   * now on build-box: still not reached. */
   async update(host: string, force: boolean, onLine: (l: StreamLine) => void, _auto = false) {
     const say = (l: Record<string, unknown>) => onLine({ type: 'flow', host, ...l } as StreamLine)
     const m = this.machines.find((x) => x.id === host)
@@ -147,7 +159,7 @@ export class DemoMachines implements MachinesApi {
       say({ event: 'machine_updated', ok: false, error, reason: 'unreachable' })
       throw new Error(error)
     }
-    const running = [...this.where].filter(([, h]) => h === host).map(([name]) => name)
+    const running = m ? this.runningOn(m, await this.cards()) : []
     if (running.length && !force) {
       say({ event: 'machine_updated', ok: false, running, error: `cards are running on ${host}: ${running.join(', ')}` })
       return { running }

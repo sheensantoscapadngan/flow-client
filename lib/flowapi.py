@@ -315,8 +315,9 @@ CAPACITY_MAX_AGE = 10
 MACHINES_MAX_AGE = 30
 # How long GET /api/machine keeps `flow doctor`'s answer (its sign-in checks run claude, codex and the keychain).
 DOCTOR_MAX_AGE = 60
-# How often the service looks for room for a queued card, besides when a card's app stops.
-QUEUE_CHECK = 60
+# How often the service reads the machines again on its own while something waits on them (Api.watch_machines): a
+# queued card looks for room (besides when a card's app stops), and a machine behind this Flow for its update.
+MACHINES_CHECK = 60
 UPLOAD_MAX = flowattach.UPLOAD_MAX  # the largest attachment, checked before the service reads the body
 
 
@@ -528,7 +529,7 @@ class Api:
         self._clones = {}
         self._apps = None
         self._queue_lock = threading.Lock()
-        self._queue_watch = None
+        self._machines_watch = None
         # The other machines' Flow kept on this one's (machine_updates), made on first use.
         self._updates = None
         # Try it's terminal: the command running for each card (try_run), so Stop can end it.
@@ -2167,7 +2168,7 @@ class Api:
         """Every card (cards) with what a board card needs, newest first."""
         import flowtickets
         if self.card_queue().waiting():
-            self.watch_queue()
+            self.watch_machines()
         out = []
         dirs = self.cards()
 
@@ -4324,7 +4325,9 @@ class Api:
         """GET /api/machines: `flow machines --json` (lib/flowmachines.py), kept MACHINES_MAX_AGE seconds while Flow's
         links here stay the same (install_stamp: This Mac's doctor answer goes with them). Each other machine comes
         with `update`, where its Flow stands against this one's, and every read updates the ones that are behind it
-        (flowmachines.Updates): the machines are checked anyway, so no loop of its own does it."""
+        (flowmachines.Updates). While one is still to be updated (cards run there, it isn't reached, a try failed),
+        the service reads them again on its own (watch_machines), so it is updated once it can be, with no one
+        looking."""
         import flowmachines
         if fresh:
             with self._lock:
@@ -4332,7 +4335,11 @@ class Api:
         data = self.cached("machines", install_stamp(), lambda: self.flow_json(
             ["machines", "--json"], self.work if self.work.is_dir() else Path.home(),
             timeout=flowmachines.PROBE_TIMEOUT + flowmachines.REACH_TIMEOUT + 30), MACHINES_MAX_AGE)
-        return self.machine_updates().shown(data)
+        updates = self.machine_updates()
+        shown = updates.shown(data)
+        if updates.pending():
+            self.watch_machines()
+        return shown
 
     def check_machines(self):
         """As the service starts (and so after the app updated): the machines read once, so one behind this Flow is
@@ -4465,7 +4472,7 @@ class Api:
                 if not placed["queued"]:
                     raise ApiError(409, placed["reason"], "no_machine")
                 entry = self.card_queue().add(body, placed["repos"], placed["reason"])
-                self.watch_queue()
+                self.watch_machines()
                 return 202, {"queued": dict(flowmachines.public(entry), position=entry["position"]),
                              "placement": placed}
             machine = placed["choice"]
@@ -4478,7 +4485,7 @@ class Api:
                 repos, _, _ = flowmachines.card_repos(body, flowmulti.github_of)
                 entry = self.card_queue().add(body, [flowmachines.repo_name(r) for r in repos], "%s is updating its "
                                               "Flow%s" % (machine, " to %s" % run.to if run.to else ""), on=machine)
-                self.watch_queue()
+                self.watch_machines()
                 return 202, {"queued": dict(flowmachines.public(entry), position=entry["position"]), "placement": None}
         first = {"type": "flow", "event": "placed", "machine": machine, "auto": placed is not None,
                  "reason": placed["reason"] if placed else None}
@@ -4564,21 +4571,33 @@ class Api:
         except flowmachines.PlaceError as e:
             raise ApiError(e.code, str(e), e.reason)
 
-    def watch_queue(self):
-        """Looks for room every QUEUE_CHECK seconds while a card waits; a stopped app looks at once."""
-        with self._lock:
-            if self._queue_watch and self._queue_watch.is_alive():
-                return
+    def watch_machines(self):
+        """The service's own read of the machines, every MACHINES_CHECK seconds while something waits on them, so
+        nothing waits for the app to look: a queued card (queue_check starts the oldest that has room now; a stopped
+        app looks at once), and another machine whose Flow is still to be updated (Updates.pending), which the read
+        updates as soon as update_plan says it can be: nothing running there, never onto an older Flow. It ends once
+        nothing waits, and whatever waits next starts it again (a card queued, a read that leaves a machine pending)."""
+        def waits():
+            return bool(self.card_queue().waiting() or (self._updates is not None and self._updates.pending()))
 
-            def loop():
-                while self.card_queue().waiting():
-                    time.sleep(QUEUE_CHECK)
-                    try:
+        def loop():
+            while True:
+                with self._lock:
+                    if not waits():
+                        self._machines_watch = None
+                        return
+                time.sleep(MACHINES_CHECK)
+                try:
+                    if self.card_queue().waiting():
                         self.queue_check()
-                    except Exception:
-                        pass
-            self._queue_watch = threading.Thread(target=loop, daemon=True)
-            self._queue_watch.start()
+                    else:
+                        self.machines(fresh=True)
+                except Exception as e:  # noqa: BLE001 - the next read tries again
+                    print("flow home: the machines were not read: %s" % e, file=sys.stderr, flush=True)
+        with self._lock:
+            if self._machines_watch is None:
+                self._machines_watch = threading.Thread(target=loop, daemon=True, name="flow-machines-watch")
+                self._machines_watch.start()
 
     def queue_check(self):
         """POST /api/queue/check: starts the oldest queued card that now has room somewhere, at most one per check

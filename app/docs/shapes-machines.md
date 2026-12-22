@@ -46,7 +46,9 @@ Flow, or Flow there failing). `to` is this Mac's Flow, by its app version, else 
 - `away`: it needs this Flow and could not be reached; tried again at the next read.
 - `failed`: the last update failed; tried again after 10 minutes.
 Reading the list is what starts an update that is due (`flow machine update <host> --auto`, logged to
-`.app-logs/machine-update-<host>-<time>.log`); flow home reads it once as it starts.
+`.app-logs/machine-update-<host>-<time>.log`); flow home reads it once as it starts, and again every minute on its own
+while any machine's `update` is `waiting`, `away`, `failed`, `checking` or `updating` (lib/flowmachines.py `TO_COME`,
+lib/flowapi.py `watch_machines`), so none waits for the app to read it.
 
 ## Add a machine
 
