@@ -1,6 +1,6 @@
-// Settings' Troubleshooting (design.md section 34): Save logs for support opens the save dialog straight away, saves
-// the zip where the person picks and shows it in Finder; Copy diagnostics puts Flow's own text on the clipboard;
-// Open opens the app's logs folder. Demo data: the zip and the text are fixtures the engine made
+// Settings' Troubleshooting (design.md section 34), one row that opens to three: Save logs for support opens the save
+// dialog straight away, saves the zip where the person picks and shows it in Finder; Copy diagnostics puts Flow's own
+// text on the clipboard; Open opens the app's logs folder. Demo data: the zip and the text are fixtures the engine made
 // (fixtures/support); the save dialog, Finder and the folder are stand-ins, so nothing opens on the Mac.
 import { _electron as electron, expect, test } from '@playwright/test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -42,6 +42,10 @@ test("Settings' Troubleshooting: Save logs for support lists what is and isn't i
     const section = page.getByTestId('troubleshooting')
     await expect(section).toBeVisible()
     await expect(section.locator('h2')).toHaveText('Troubleshooting')
+    // One row until asked for: most people never need it.
+    await expect(section.getByTestId('support-more')).toHaveText(/^Logs for Flow's developer · Save logs for support, Copy diagnostics, Logs folder\s*Show$/)
+    await expect(section.getByTestId('support-save')).toHaveCount(0)
+    await section.getByTestId('support-more').click()
     await expect(section.getByTestId('support-save')).toHaveText('Save logs…')
     await expect(section.getByTestId('support-copy')).toHaveText('Copy')
     await expect(section.getByTestId('support-logs')).toHaveText('Open')

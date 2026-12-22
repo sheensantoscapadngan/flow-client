@@ -5516,8 +5516,9 @@ stored}`); a machine that didn't take it is one line with Try again. A machine t
 session (newly linked, or back from sleep) gets This Mac's setting without anyone opening Settings
 (`useSettingsEverywhere`). Machine pages keep only what is about the machine: its checks, its AI tools, what runs there.
 **Less on screen at first** (0.5.9): what most people never need on first open waits behind one closed row, the same
-`DisclosureRow` everywhere: the review lanes one by one (the presets are what shows). Models stays as it is, and
-nothing behind a row is disabled or out of reach: one click opens it.
+`DisclosureRow` everywhere: the review lanes one by one (the presets are what shows) and Troubleshooting. Models,
+Testing (one setting, its line saying what it does) and About Flow (one row) stay as they are, and nothing behind a row
+is disabled or out of reach: one click opens it.
 
 **Review lanes** are Flow's review stages: Bugs, Bugs (second look), Simplicity, Security, Impact, Robustness,
 Conventions, Maintainability, Usability, Integrations, Writing, Across repositories (`lib/flowlanes.py` BUILTIN, each
@@ -5565,7 +5566,9 @@ reads what runs when nobody chose). Tests: `tests/lanes_test.py`, `tests/run.py 
 `app/tests/unit/lanes.test.ts`, `app/tests/e2e/settings.spec.mts` (docs/ux/lanes-*.png).
 
 **Troubleshooting** sits between Review lanes and About Flow, for when something goes wrong and the person wants
-Flow's developer to look. Three rows. *Save logs for support* (Save logs…) opens a save dialog in Downloads named
+Flow's developer to look. Most people never need it, so it is one row until asked for, *Logs for Flow's developer ·
+Save logs for support, Copy diagnostics, Logs folder* (the same `DisclosureRow` as the lanes), which opens to three
+rows. *Save logs for support* (Save logs…) opens a save dialog in Downloads named
 `flow-logs-<date>.zip` straight away, with no list first (the zip's own README.txt says what it holds); once saved,
 the row says so with Show in Finder. *Copy diagnostics* puts the versions and the failing checks on the clipboard as text to paste in a
 message. *Logs folder* opens the app's own log folder (`main.log`, ~/Library/Logs/Flow). Both come from `flow
