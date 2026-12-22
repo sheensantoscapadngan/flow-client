@@ -992,6 +992,13 @@ function findingsSays(t: Tally): string {
   return tallyLine(t) ? `${tallyLine(t)}.` : `${plural(t.left, 'finding')} to go through.`
 }
 
+/** What waits on Comments once your review is up: "3 drafted replies and 1 new comment", or '' with nothing. */
+function waitingWords(v: ReviewView, list = reviewConversations(v)): string {
+  const replies = list.filter((x) => x.draft).length
+  const comments = v.drafts.filter((d) => !d.posted).length
+  return [replies && plural(replies, 'drafted reply', 'drafted replies'), comments && plural(comments, 'new comment')].filter(Boolean).join(' and ')
+}
+
 /** A review's stop: its sentence and the button that settles it. */
 function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number], s: TaskStatus): { says: string; act: ReviewAct | null; second?: ReviewAct | null; working?: boolean } {
   const many = n.items?.length ?? 1
@@ -999,8 +1006,6 @@ function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number], s: Task
     case 'review_failed':
       // Which reviews, and why; Try again is `flow review`, which reruns only the reviews that are not current.
       return { says: failedSays(failedReviews(n)), act: failedSwitch(failedReviews(n), 'review') ?? { kind: 'action', label: 'Try again', action: 'review' }, second: SHOW_DETAILS }
-    case 'pr_moved':
-      return { says: 'The pull request moved past the code you went through. Review the new commits before posting.', act: { kind: 'action', label: 'Review them', action: 'review' } }
     case 'test_needs_you': {
       const x = stepStopSays(s, n.scenarios, many)
       return { ...x, act: { kind: 'step', label: x.working ? 'See how it goes' : 'See what it needs' } }
@@ -1087,19 +1092,28 @@ function reviewStageView(v: ReviewView, primary: ReviewAct | null, author: strin
       return { state: 'ready', says: `Waiting on ${author}. Flow says when they push or reply.`, primary: url ? { kind: 'link', label: 'Open the pull request', url } : null }
     }
     case 'round': {
-      // Flow reviews what changed by itself once the push has settled (design.md section 18): nothing asked of the
-      // person, and what Flow will do later is not said (section 30). Doing it now stays a quiet second button.
-      if (v.followup.author_pushed && autoReviewSoon(v.followup)) return { state: 'ready', says: sinceLine(v), primary: null, secondary: primary }
-      if (v.followup.author_pushed) return { state: 'needs_you', says: sinceLine(v), primary }
+      // The author pushed. Flow reviews what changed by itself once the push has settled (design.md section 18):
+      // nothing asked of the person, and what Flow will do later is not said (section 30); doing it now stays a quiet
+      // second button. Your drafted comments and replies are never held by the push (section 31): with some to look
+      // at, the panel says so beside the push, and Read them leads there.
+      if (v.followup.author_pushed) {
+        const waiting = waitingWords(v)
+        const read: ReviewAct = { kind: 'tab', label: 'Read them', tab: 'comments' }
+        const round: ReviewAct = { kind: 'action', label: 'Review what changed', action: 'followup' }
+        if (primary?.kind === 'action' && primary.action === 'draft')
+          return { state: 'needs_you', says: `${sinceLine(v)} Flow didn't finish drafting your comments.`, primary, secondary: round }
+        const says = waiting ? `${sinceLine(v)} ${waiting} to look at.` : sinceLine(v)
+        if (autoReviewSoon(v.followup)) return waiting ? { state: 'needs_you', says, primary: read, secondary: primary }
+          : { state: 'ready', says, primary: null, secondary: primary }
+        return { state: 'needs_you', says, primary, secondary: waiting ? read : null }
+      }
       const list = reviewConversations(v)
       const c = stateCounts(list)
       const read = [c.fixed && `${c.fixed} fixed`, c.answered && `${c.answered} answered`, c.open && `${c.open} still open`, c.new && `${c.new} new`].filter(Boolean).join(', ')
       // What is left to look at: the round's new findings first (on Findings), then the drafted replies and new
       // comments on Comments, each posted from its own Post.
-      const replies = list.filter((x) => x.draft).length
-      const comments = v.drafts.filter((d) => !d.posted).length
       const found = news ? (news === 1 ? '1 new finding' : `${news} new findings`) : ''
-      const drafts = [replies && plural(replies, 'drafted reply', 'drafted replies'), comments && plural(comments, 'new comment')].filter(Boolean).join(' and ')
+      const drafts = waitingWords(v, list)
       const then = found ? `${found} to go through${drafts ? `, then ${drafts} to look at` : ''}.` : drafts ? `${drafts} to look at.` : 'Nothing left to look at.'
       const conversation: ReviewAct = { kind: 'tab', label: 'Read them', tab: 'comments' }
       return { state: 'needs_you', says: `Round ${currentRound(v)} is read${read ? `: ${read}` : ''}. ${then}`,

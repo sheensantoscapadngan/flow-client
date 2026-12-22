@@ -20,9 +20,15 @@ const COMMITS: CommitRef[] = [
 const FIXED = 'Returns 0 now, and the dashboard shows a dash for a new account.'
 const ANSWERED = 'Yes, on purpose: finance asked for banker’s rounding so the monthly totals match their ledger.'
 
+/** A third commit priya pushes after round 2 is read (`__flowDemoPushedAgain`, set by a test). */
+const PUSHED_AGAIN: CommitRef = { sha: 'e7f0c2d94b1a3c5e6f708192a3b4c5d6e7f80912', subject: 'Use the theme colour for the legend' }
+
 declare global {
   // eslint-disable-next-line no-var
   var __flowRoundPosts: RoundReply[][] | undefined
+  /** priya pushes again after round 2 is read: the new comment still goes up, on the commit its finding was found on. */
+  // eslint-disable-next-line no-var
+  var __flowDemoPushedAgain: boolean | undefined
 }
 
 interface State {
@@ -74,11 +80,13 @@ export class DemoRounds {
       point('CDX-1', 'calc.js', 25, thread(200), { thread: { resolved: false, outdated: false, comments: [reply(ANSWERED)], new: 1 } }),
       point('IMP-1', null, null, null, {})
     ]
+    // priya pushed again after the round (a test sets it): what the round read is now behind the PR's head.
+    const again = after && Boolean(globalThis.__flowDemoPushedAgain)
     const out: TaskStatus = { ...s, followup: {
       rounds: after ? [{ n: 1, at: '2026-12-13T10:30:00', from: ROUND_REVIEWED, to: HEAD, needs: 2, commits: COMMITS, findings: 1 }] : [],
       points,
-      author_pushed: !after,
-      since: { from: after ? HEAD : ROUND_REVIEWED, round: after ? 1 : 0, commits: after ? [] : COMMITS },
+      author_pushed: !after || again,
+      since: { from: after ? HEAD : ROUND_REVIEWED, round: after ? 1 : 0, commits: again ? [PUSHED_AGAIN] : after ? [] : COMMITS },
       findings: after ? [{ id: 'UX-7', key: ROUND_FINDING_KEY, review: 'review-ux', title: 'The chart legend turns unreadable on hover in dark mode',
         file: 'src/charts/legend.css', line: 14, severity: 'medium', kind: 'defect', question: 'looks',
         failure_scenario: 'In dark mode, hovering a legend item turns its label dark grey on the dark background, so the series name can’t be read.',
@@ -95,7 +103,9 @@ export class DemoRounds {
     if (kept && out.comments) {
       const draft: Draft = { n: out.comments.drafts.length + 1, ids: ['D1'], file: 'src/charts/legend.css', line: 14, posted: this.state.posted,
         body: 'In dark mode the hovered legend item turns dark grey on the dark background, so it can’t be read. Could it use the theme’s text colour, as the axis labels do?',
-        url: this.state.posted ? `https://github.com/acme/app/pull/${number}#pullrequestreview-2` : null }
+        url: this.state.posted ? `https://github.com/acme/app/pull/${number}#pullrequestreview-2` : null,
+        // Found by round 2's review of HEAD: it goes up there, whatever priya pushed since (bin/flow draft_anchor).
+        ...(this.state.posted ? {} : { commit: HEAD, behind: again }) }
       out.comments = { ...out.comments, drafts: [...out.comments.drafts, draft],
         posted: [...out.comments.posted, ...(this.state.posted ? [{ ids: ['D1'], file: draft.file, line: draft.line, body: draft.body, url: null, at: '2026-12-13T11:00:00', round: 2 }] : [])] }
     }
@@ -104,7 +114,7 @@ export class DemoRounds {
         file: 'src/charts/legend.css', line: 14, summary: 'The chart legend turns unreadable on hover in dark mode', note: this.state.note ?? undefined }] }
     // As bin/flow review_phase: the round's replies, then what is new to decide, then the new comment; then priya's turn.
     const replies = after && points.some((p) => p.history.at(-1)?.reply && !this.state.replied.has(p.id))
-    out.phase = !after ? 'round' : replies ? 'round' : !this.state.decision ? 'triage' : kept && !this.state.posted ? 'round' : 'waiting_on_author'
+    out.phase = !after || again ? 'round' : replies ? 'round' : !this.state.decision ? 'triage' : kept && !this.state.posted ? 'round' : 'waiting_on_author'
     const n = out.next as { state?: string } | undefined
     if (n?.state === 'ready' || n?.state === 'needs_you') n.state = out.phase === 'waiting_on_author' ? 'ready' : 'needs_you'
     return out

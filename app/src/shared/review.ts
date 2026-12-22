@@ -80,17 +80,22 @@ export function togetherReady(v: Pick<ReviewView, 'drafts'>, ids: readonly strin
   return [...new Map(drafts.filter((d): d is Draft => Boolean(d) && !d!.posted).map((d) => [d.n, d])).values()]
 }
 
-/** Whether the review's comments and replies can go up from the Comments tab now: while the review is yours to post,
- * and after a round, until the author pushes again. */
-export const postingOpen = (v: Pick<ReviewView, 'stage' | 'followup'>): boolean =>
-  (v.stage === 'comments' || v.stage === 'round') && !v.followup.author_pushed
+/** A drafted comment whose own Post can go up now: Flow is not drafting it again, and it is not up yet. Nothing else
+ * holds it (design.md section 31): it goes up on the commit its finding was found on, so the author's push, a follow-up
+ * round or a review running never does; only another post goes first. One going up at this moment still counts: it
+ * stays picked until it is up, and stays picked when it fails. */
+export const draftPostable = (d: Pick<Draft, 'posted' | 'stale'>): boolean => !d.stale && !d.posted
 
-/** A drafted comment whose own Post can go up now (Flow is not drafting it again, and it is not up yet). One going up
- * at this moment still counts: it stays picked until it is up, and stays picked when it fails. */
-export const draftPostable = (d: Pick<Draft, 'posted' | 'stale'>, open: boolean): boolean => open && !d.stale && !d.posted
+/** What a drafted comment says of where it goes up, once the PR moved past the commit it was found on, or that commit
+ * is gone (bin/flow draft_anchor): a quiet line, never a reason to hold it. Null while it is on the PR's head. */
+export function draftAnchorLine(d: Pick<Draft, 'posted' | 'behind' | 'gone' | 'commit'>, author = 'The author'): string | null {
+  if (d.posted) return null
+  if (d.gone) return `Can't go up: ${d.gone}.`
+  if (d.behind) return `${author} pushed since; this goes up on the commit it was found on${d.commit ? ` (${d.commit.slice(0, 7)})` : ''}, and GitHub marks it outdated if those lines changed.`
+  return null
+}
 
-/** The picked items still postable, in the order they were picked: an item posted, drafted again or no longer open
- * leaves the pick. */
+/** The picked items still postable, in the order they were picked: an item posted or drafted again leaves the pick. */
 export const keepPicked = (picked: readonly string[], postable: ReadonlySet<string>): string[] => picked.filter((k) => postable.has(k))
 
 const several = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
@@ -184,7 +189,6 @@ export interface ReviewView {
   drafts: Draft[]
   posted: PostedComment[]
   toDraft: string[]
-  moved: boolean
   followup: Followup
   pages: { name: string; href: string }[]
   rounds: number
@@ -289,7 +293,6 @@ export function reviewView(s: TaskStatus): ReviewView {
     drafts: s.comments?.drafts ?? [],
     posted: s.comments?.posted ?? [],
     toDraft: s.comments?.to_draft ?? [],
-    moved: Boolean(s.comments?.pr_moved),
     followup,
     pages: s.pages ?? [],
     rounds: followup.rounds.length
@@ -447,12 +450,12 @@ function draftAgain(s: TaskStatus, v: ReviewView): ReviewPrimary | null {
 }
 
 /**
- * Whether the comments can be drafted or posted now. They are text only, so they go beside a test pass or anything
- * else running on the card (each `flow comments` holds a lock of its own); they wait only for another `flow comments`,
- * and for the review or a follow-up round, which change what there is to draft.
+ * Whether the comments can be drafted or posted now. They are text only, so they go beside a test pass, a review or a
+ * follow-up round, or anything else running on the card (each `flow comments` holds a lock of its own, and each
+ * comment goes up on the commit its finding was found on): they wait only for another `flow comments`.
  */
 export function commentsFree(s: TaskStatus): boolean {
-  return !runs(s).some((r) => ['comments', 'review', 'followup'].includes(r.command))
+  return !runs(s).some((r) => r.command === 'comments')
 }
 
 /** The one thing next on a review. It never posts: each comment and reply goes up from its own Post on Comments
@@ -463,12 +466,13 @@ export const REVIEW_AGAIN = 'Review again'
 export function reviewPrimary(s: TaskStatus, v: ReviewView): ReviewPrimary {
   const none: ReviewPrimary = { kind: 'wait', label: '' }
   if (v.running) {
-    if (runs(s)[0]?.command === 'followup') return { kind: 'wait', label: 'Review what changed' }
-    // A test pass running: the comments still go up (commentsFree), only Flow's own next steps wait.
+    // A test pass, a review or a round running: the comments are still drafted and go up (commentsFree), so drafts that
+    // did not finish are offered again beside it; only Flow's own next steps wait.
     if (!commentsFree(s)) return none
-    if (v.stage === 'comments') return commentsPrimary(s, v)
-    if (v.stage === 'round' && !v.followup.author_pushed) return draftAgain(s, v) ?? none
-    return none
+    const again = draftAgain(s, v)
+    if (again) return again
+    if (runs(s)[0]?.command === 'followup') return { kind: 'wait', label: 'Review what changed' }
+    return v.stage === 'comments' ? commentsPrimary(s, v) : none
   }
   switch (v.stage) {
     case 'reviewing':
@@ -482,9 +486,10 @@ export function reviewPrimary(s: TaskStatus, v: ReviewView): ReviewPrimary {
     case 'waiting_on_author':
       return none
     case 'round':
-      // The author pushed: the next round reads only what changed. Otherwise the round is read and your replies wait.
-      if (v.followup.author_pushed) return { kind: 'action', label: 'Review what changed', action: 'followup' }
-      return draftAgain(s, v) ?? { kind: 'tab', label: 'Read them', tab: 'comments' }
+      // Drafts that did not finish come first, pushed or not. The author pushed: the next round reads only what changed
+      // (your comments still go up beside it, on Comments). Otherwise the round is read and your replies wait.
+      return draftAgain(s, v) ?? (v.followup.author_pushed ? { kind: 'action', label: 'Review what changed', action: 'followup' }
+        : { kind: 'tab', label: 'Read them', tab: 'comments' })
   }
 }
 

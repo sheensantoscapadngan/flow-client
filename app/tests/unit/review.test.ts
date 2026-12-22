@@ -13,7 +13,7 @@ import {
   togetherReady,
   draftPostable,
   keepPicked,
-  postingOpen,
+  draftAnchorLine,
   draftPictures,
   picturesNotPosted,
   postPickedAsk,
@@ -208,10 +208,10 @@ describe('review board and card', () => {
       state: 'running', says: 'Testing. 3 drafted comments to look at.',
       primary: { kind: 'tab', tab: 'comments', label: 'Read them' }, secondary: { kind: 'stop' } })
     expect(reviewNextView(drafted, v, { canStop: true }).working).toMatchObject({ command: 'test' })
-    // The review itself or a follow-up round running changes what there is to draft: the comments wait for those.
+    // The review itself or a follow-up round running never holds them: each goes up on the commit it was found on.
     for (const command of ['review', 'followup']) {
       const busy = { ...drafted, running: [{ lock: '.lock', command, pid: 1 }] }
-      expect(commentsFree(busy)).toBe(false)
+      expect(commentsFree(busy)).toBe(true)
     }
   })
   it('stays where it is, on the same tab, while one of the card\'s chats answers', () => {
@@ -341,20 +341,67 @@ describe('posting one comment at a time', () => {
   })
 })
 
-describe('posting several picked at once', () => {
-  const followup = { author_pushed: false } as Parameters<typeof postingOpen>[0]['followup']
-  it('posts from the Comments tab only while the review is yours to post, or after a round', () => {
-    expect(postingOpen({ stage: 'comments', followup })).toBe(true)
-    expect(postingOpen({ stage: 'round', followup })).toBe(true)
-    expect(postingOpen({ stage: 'round', followup: { ...followup, author_pushed: true } })).toBe(false)
-    expect(postingOpen({ stage: 'waiting_on_author', followup })).toBe(false)
-    expect(postingOpen({ stage: 'triage', followup })).toBe(false)
+describe('comments after the author pushed (design.md section 31)', () => {
+  // A comment you decided from a round's findings, drafted, not posted; then the author pushes again, and Review what
+  // changed runs. Each comment goes up on the commit its finding was found on, so neither holds it.
+  const found = 'abc1234def567890abc1234def567890abc12345'
+  const draft = { n: 9, ids: ['D9'], file: 'calc.js', line: 2, body: 'Guard the empty list.', posted: false, commit: found, behind: true }
+  const pushed = (more: Partial<TaskStatus> = {}): TaskStatus => {
+    const s = snap('7-author-pushed')
+    return { ...s, phase: 'round', comments: { ...s.comments!, drafts: [...s.comments!.drafts, draft] }, ...more }
+  }
+  const round: Partial<TaskStatus> = { running: [{ lock: '.lock-doc', command: 'followup', pid: 1 }] }
+
+  it('keeps a decided comment postable while the author pushed and a round runs', () => {
+    for (const s of [pushed(), pushed(round)]) {
+      const v = reviewView(s)
+      expect(v.followup.author_pushed).toBe(true)
+      expect(draftPostable(v.drafts.find((d) => d.n === 9)!)).toBe(true)
+      // Drafting and posting wait only for another `flow comments`, never for the round.
+      expect(commentsFree(s)).toBe(true)
+    }
+    expect(commentsFree(pushed({ running: [{ lock: '.lock-conversation-comments', command: 'comments', pid: 1 }] }))).toBe(false)
   })
+
+  it('offers Draft again for drafts that did not finish, pushed or not, and while the round runs', () => {
+    const due = (s: TaskStatus): TaskStatus => ({ ...s, comments: { ...s.comments!, to_draft: ['D10'] } })
+    expect(reviewPrimary(due(pushed()), reviewView(due(pushed())))).toMatchObject({ label: 'Draft again', action: 'draft' })
+    expect(reviewPrimary(due(pushed(round)), reviewView(due(pushed(round))))).toMatchObject({ label: 'Draft again', action: 'draft' })
+    // Nothing due: the round is what runs, and the button says so.
+    expect(reviewPrimary(pushed(round), reviewView(pushed(round)))).toMatchObject({ kind: 'wait', label: 'Review what changed' })
+  })
+
+  it('keeps the comments reachable beside the push: their tab, and both on the Next panel', () => {
+    const s = pushed()
+    const v = reviewView(s)
+    expect(v.stage).toBe('round')
+    expect(defaultReviewTab(v)).toBe('comments')
+    const next = reviewNextView(s, v)
+    expect(next.says).toMatch(/1 new comment to look at\.$/)
+    expect(next.primary).toMatchObject({ label: 'Review what changed', action: 'followup' })
+    expect(next.secondary).toMatchObject({ label: 'Read them', tab: 'comments' })
+    // Flow reviewing the push by itself: the comments lead, the round stays a quiet second button.
+    const soon = { ...s, followup: { ...s.followup!, auto: { state: 'waiting', command: 'followup' } } }
+    const quiet = reviewNextView(soon, reviewView(soon))
+    expect(quiet.state).toBe('needs_you')
+    expect(quiet.primary).toMatchObject({ label: 'Read them', tab: 'comments' })
+    expect(quiet.secondary).toMatchObject({ label: 'Review what changed', action: 'followup' })
+  })
+
+  it('says quietly where a draft goes up once the PR moved past it, and why when its commit is gone', () => {
+    expect(draftAnchorLine(draft, 'priya')).toBe('priya pushed since; this goes up on the commit it was found on (abc1234), and GitHub marks it outdated if those lines changed.')
+    expect(draftAnchorLine({ ...draft, behind: false })).toBeNull()
+    expect(draftAnchorLine({ ...draft, posted: true })).toBeNull()
+    expect(draftAnchorLine({ ...draft, gone: 'it was found on commit abc1234d, which is no longer part of the pull request' }))
+      .toBe("Can't go up: it was found on commit abc1234d, which is no longer part of the pull request.")
+  })
+})
+
+describe('posting several picked at once', () => {
   it('lets a draft be picked exactly when its own Post can go up', () => {
-    expect(draftPostable({ posted: false }, true)).toBe(true)
-    expect(draftPostable({ posted: false, stale: true }, true)).toBe(false)
-    expect(draftPostable({ posted: true }, true)).toBe(false)
-    expect(draftPostable({ posted: false }, false)).toBe(false)
+    expect(draftPostable({ posted: false })).toBe(true)
+    expect(draftPostable({ posted: false, stale: true })).toBe(false)
+    expect(draftPostable({ posted: true })).toBe(false)
   })
   it('drops from the pick what can no longer go up, keeping the order picked', () => {
     expect(keepPicked(['B', 'reply:X', 'A'], new Set(['A', 'B', 'C']))).toEqual(['B', 'A'])

@@ -1029,6 +1029,12 @@ export interface Draft {
   screenshot?: { id: string; name: string } | null
   /** The pictures the person attached to the findings it raises: Flow's context for drafting it, never posted. */
   pictures?: { id: string; name: string }[]
+  /** Not posted yet (bin/flow draft_anchor): the commit it goes up anchored to, the one its finding was found on;
+   * whether the PR's head moved past it since (the author pushed: it still goes up there, outdated where its lines
+   * changed); and, when that commit is no longer the PR's (a force-push), why it can't go up and what to do. */
+  commit?: string
+  behind?: boolean
+  gone?: string
 }
 
 /** The browser pane's "Comment on this screen" as a comment draft (POST /api/tasks/<id>/comment-drafts): the

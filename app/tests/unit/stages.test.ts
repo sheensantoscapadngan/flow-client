@@ -397,9 +397,8 @@ describe('the Next panel on a review', () => {
   it("a review's stops: one that holds it is the sentence, one that does not a note; no way to run it is the page's", () => {
     const s = review('5-comments')
     const at = (needs_you: TaskStatus['needs_you']) => nextReview({ ...s, needs_you }, reviewView({ ...s, needs_you }))
-    expect(at([{ code: 'pr_moved', title: 'The PR moved past the code you went through', action: 'review' }])).toMatchObject({
-      state: 'needs_you', says: 'The pull request moved past the code you went through. Review the new commits before posting.',
-      primary: { kind: 'action', label: 'Review them', action: 'review' } })
+    expect(at([{ code: 'added_test_failed', title: 'A case you added fails', action: 'decide', items: [{ key: 'H1', label: 'Saving an empty order' }] }])).toMatchObject({
+      state: 'needs_you', says: expect.stringMatching(/^A case you added fails/), primary: { kind: 'tab', label: 'See the finding', tab: 'decisions' } })
     const quiet = at([{ code: 'app_not_started', title: "It didn't start", action: 'test', blocks: false },
       { code: 'no_stack', title: "Flow can't run this yet", action: 'stack_init', blocks: false }])
     expect(quiet.primary?.label).toBe('Read them')

@@ -9,11 +9,11 @@ import {
   codeLink,
   drafting,
   draftsDue,
+  draftAnchorLine,
   draftPostable,
   draftWork,
   fillBlobLinks,
   keepPicked,
-  postingOpen,
   draftPictures,
   picturesNotPosted,
   postPickedAsk,
@@ -242,14 +242,13 @@ export function CommentsPanel({ s, v, toast, onDraft, posting, onViewChanges, ne
   const checkingRound = Boolean(s.running?.some((r) => r.command === 'followup'))
   const up = v.posted.length > 0 || v.drafts.some((d) => d.posted) || list.length > 0 || v.followup.rounds.length > 0
 
-  // What can go up now: the new comments while the review is yours to post, and the replies after a round.
-  const open = postingOpen(v)
+  // What can go up now: every drafted comment and reply not up yet, whatever the review is doing (design.md section 31).
   const unposted = drafts.filter((d) => !d.posted)
   // A comment posted from here stays where it was, as Posted with its link, until the card is opened again.
   const shown = drafts.filter((d) => !d.posted || draftKey(d) in posting.posted)
   const drafted = list.some((c) => c.draft)
   // The round is read and something waits on the person: the tab says what it is for at its top.
-  const replying = v.stage === 'round' && open && !checkingRound && (drafted || newFindings > 0 || unposted.length > 0)
+  const replying = v.stage === 'round' && !checkingRound && (drafted || newFindings > 0 || unposted.length > 0)
 
   const nothing = !shown.length && !up && !held
   const raisedOnly = !unposted.length && v.toDraft.length > 0 && v.stage === 'comments'
@@ -257,12 +256,12 @@ export function CommentsPanel({ s, v, toast, onDraft, posting, onViewChanges, ne
   // Picking several to post at once (opt-in): by draftKey and `reply:<id>`. What can be picked is what its own Post
   // could send; one going up now stays picked (and stays so when it fails), but is not sent twice.
   const pickable = new Map<string, { draft: Draft } | { reply: Conversation }>([
-    ...shown.filter((d) => draftPostable(d, open) && !(draftKey(d) in posting.posted)).map((d) => [draftKey(d), { draft: d }] as const),
-    ...(open ? list.filter((c) => c.draft && replyToPost(c, c.draft.text)).map((c) => [`reply:${c.id}`, { reply: c }] as const) : [])
+    ...shown.filter((d) => draftPostable(d) && !(draftKey(d) in posting.posted)).map((d) => [draftKey(d), { draft: d }] as const),
+    ...list.filter((c) => c.draft && replyToPost(c, c.draft.text)).map((c) => [`reply:${c.id}`, { reply: c }] as const)
   ])
   const [picks, setPicks] = useState<string[]>([])
   const picked = keepPicked(picks, new Set(pickable.keys()))
-  // What leaves the pick (posted, drafted again, no longer open) does not come back picked.
+  // What leaves the pick (posted, or drafted again) does not come back picked.
   useEffect(() => {
     if (picked.length !== picks.length) setPicks(picked)
   }, [picked.length, picks.length]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -357,18 +356,17 @@ export function CommentsPanel({ s, v, toast, onDraft, posting, onViewChanges, ne
           )) : nothing && !writing ? (
             <EmptyState title="No comments" line={v.triage.complete ? 'You dropped every finding.' : 'Comments are drafted for the findings you comment on.'} />
           ) : null}
-          {v.moved && v.stage === 'comments' && unposted.length > 0 && <Banner tone="needs">The PR moved since you went through the findings. Check the drafts still match the code.</Banner>}
           {shown.map((d) => {
             const key = draftKey(d)
             const st = posting.state[key]
             return (
-              <DraftCard key={d.n} task={task} d={d} v={v} editable={open && !d.stale && !d.posted} redrafting={writing}
-                pick={open && !d.posted && !(key in posting.posted) ? { on: picked.includes(key), can: pickable.has(key) && !st?.busy, set: (on) => pick(key, on) } : null}
+              <DraftCard key={d.n} task={task} d={d} v={v} editable={!d.stale && !d.posted} redrafting={writing}
+                pick={!d.posted && !(key in posting.posted) ? { on: picked.includes(key), can: pickable.has(key) && !st?.busy, set: (on) => pick(key, on) } : null}
                 postedUrl={key in posting.posted ? posting.posted[key] : undefined}
                 // Posting waits only while Flow is still drafting this comment (its words would change). Never while its
                 // own post goes up: a second press joins that post (intent.ts), so it stays a press, not a dead button.
-                canPost={open && !d.stale && !d.posted} posting={Boolean(st?.busy)}
-                why={!open ? 'Your review has moved on: nothing more goes up from here' : d.stale ? 'It goes up once Flow has drafted it again' : undefined}
+                canPost={!d.stale && !d.posted} posting={Boolean(st?.busy)}
+                why={d.stale ? 'It goes up once Flow has drafted it again' : undefined}
                 error={st && !st.busy ? st : null}
                 onPost={() => posting.postDrafts([d], key)}
                 onSave={(body) => void run('draft.edit', { n: d.n, body }, { target: `draft:${d.n}`, status: (x) => withDraft(x, d.n, body) })} />
@@ -395,7 +393,7 @@ export function CommentsPanel({ s, v, toast, onDraft, posting, onViewChanges, ne
           {list.length > 0 && (
             <div className="flex flex-col gap-3" data-testid="threads">
               {list.map((c) => (
-                <ConversationCard key={c.id} c={c} v={v} posting={posting} open={open}
+                <ConversationCard key={c.id} c={c} v={v} posting={posting}
                   pick={pickable.has(`reply:${c.id}`) ? { on: picked.includes(`reply:${c.id}`), can: !going(`reply:${c.id}`), set: (on) => pick(`reply:${c.id}`, on) } : null} />
               ))}
             </div>
@@ -534,6 +532,13 @@ function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedU
       ) : (
         <div className="min-w-0 text-[13px] [&_p:last-child]:mb-0" onDoubleClick={() => editable && edit()}><Markdown text={fillBlobLinks(d.body, v.pr)} /></div>
       )}
+      {/* Where it goes up, once the author pushed past the commit it was found on: a quiet line, never a hold. One whose
+          commit is gone (a force-push) says why it can't, and what to do. */}
+      {!editing && draftAnchorLine(d, v.pr?.author ?? undefined) && (
+        <p className={cn('m-0 mt-1.5 text-[12px]', d.gone ? 'text-needs' : 'text-muted')} data-testid="draft-anchor" data-gone={Boolean(d.gone) || undefined}>
+          {draftAnchorLine(d, v.pr?.author ?? undefined)}
+        </p>
+      )}
       {/* Why Post can't go, said where it is (a disabled button shows no tooltip). */}
       {!canPost && !posted && why && !editing && <p className="m-0 mt-1.5 text-[12px] text-muted" data-testid="draft-post-held">{why}.</p>}
       {error && (
@@ -607,11 +612,10 @@ function DraftShots({ task, d, posted, link }: { task: string; d: Draft; posted:
 // ------------------------------------------------------------------------------------------------ threads
 
 /** One thread: its state, where it is, the turns, and after a round Flow's drafted reply with its own Post. */
-function ConversationCard({ c, v, posting, open, pick }: {
+function ConversationCard({ c, v, posting, pick }: {
   c: Conversation
   v: ReviewView
   posting: Posting
-  open: boolean
   /** Its drafted reply's checkbox, while the reply can go up. */
   pick: Picking | null
 }) {
@@ -628,7 +632,7 @@ function ConversationCard({ c, v, posting, open, pick }: {
       </div>
       {places.list}
       <Turns c={c} />
-      {c.draft && open && <ReplyDraft c={c} posting={posting} pick={pick} />}
+      {c.draft && <ReplyDraft c={c} posting={posting} pick={pick} />}
       {!c.draft && c.answered && <ReplyDone answered={c.answered} />}
     </div>
   )

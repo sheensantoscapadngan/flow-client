@@ -470,8 +470,9 @@ The common part as for builds, plus:
 - `triage`: `groups` in triage's order: `judgment` (one at a time), `defect` (checked list, grouped by
   likelihood, serious first), `cleanup` and `unsure` (pick lists), each a list of finding keys; `decisions`
   from triage-notes.md (`{id, key, decision: comment|drop|ask, note, reason, file, line}`); `complete`.
-- `comments`: drafts from review-comments.md (`{n, ids, file, line, body, posted}`), `posted` keys, whether
-  the PR moved past the triaged commit.
+- `comments`: drafts from review-comments.md (`{n, ids, file, line, body, posted}`; one not posted yet with
+  `commit`, the one it goes up on, `behind` when the PR's head moved past it, and `gone` when that commit is no longer
+  the PR's: section 31), `posted` keys, whether the PR moved past the reviewed commit.
 - `followup`: rounds (`{n, at, commits, needs}`) and `points` from followup/ledger.json (`{id, body, file,
   line, raised, status: open|addressed|partly|pushed-back|reopened, history}`), and whether the author pushed
   since the last round.
@@ -544,8 +545,9 @@ they run beside a test pass or anything else running on the card: `flow comments
 (`conversation:comments`, section 43), never the code or the app, and a second `flow comments` waits for the first. Each state save merges what the other process wrote, field by field inside `review` too,
 so a test pass or a round saving its part keeps what was posted while it ran. While both run, the card's `working` is
 the test pass's and the Next panel says "Testing, and drafting your comments"; once the drafts are in, it says
-"Testing. 3 drafted comments to look at." with **Read them** and Stop (until 0.4.1: Post review (3)). They wait only for
-the review itself or a follow-up round, which change what there is to draft.
+"Testing. 3 drafted comments to look at." with **Read them** and Stop (until 0.4.1: Post review (3)). They never wait
+for the review itself or a follow-up round either (until 0.5.11 they did): each comment goes up on the commit its
+finding was found on (section 31).
 
 **Whose code Flow runs: trusted authors only.** Flow runs a PR's code (the test pass, its app in a
 slot, Try it, setting up how it runs) only when GitHub lists the PR's author as the repository's owner, a member or a
@@ -5269,12 +5271,47 @@ replies in one `followup/replies` call. Each item shows the post as its own Post
 with its link, or why it did not go up with Try again. A review goes up whole or not at all, so a refused one says
 why on each of its comments, and Try again sends them together again; the replies go up one after another and stop
 at the first GitHub refuses, so only that reply says why, and its Try again sends it alone. What failed stays picked.
-An item that can no longer go up (posted, being drafted again, the review moved on) leaves the pick, and editing an
+An item that can no longer go up (posted, or being drafted again) leaves the pick, and editing an
 item takes it out until it is picked again. Every item keeps its own Post. It is opt-in, never a queue: the person
 still goes through the items one at a time, and picking is for when they already know what they want to send.
 (`CommentsPanel`, `usePosting`; the words are `postPickedLabel` and `postPickedAsk`, shared/review.ts.)
 
-**Links to code are permalinks.** A drafted comment's link to the code names the PR's head commit
+**A comment goes up on the commit it was found on (0.5.11).** A comment on a finding belongs to the commit the finding
+was found on, so the author's push, a follow-up round, or a review running never holds it back, and never makes it
+wrong or unpostable: at most GitHub shows it as outdated where later commits changed its lines. Drafting and posting
+the comments you decided wait only for another `flow comments` (the comments conversation) and another post (`post`).
+Until 0.5.11 posting closed once the author pushed ("Your review has moved on: nothing more goes up from here"),
+drafting waited for any review or round, `flow comments` refused when the PR's head was not the triaged commit unless
+`--on-triaged-commit` was passed, and a `pr_moved` stop asked to review the new commits before posting; all of that
+is gone.
+- *Which commit.* Each draft carries its `commit` (bin/flow `comment_commit`, written when it is drafted): the one its
+  decision was found on (`found_on`): a follow-up round's own finding, the commit that round reviewed up to (its
+  `to`); the review's own findings (triage), the commit the review ran on (`review.head`); a finding of your own,
+  the commit it was placed on (kept on the point); a comment on a linked repository's file, that repository's code as
+  checked out. Its file, line and code links are of that commit. Posting sends one review per PR and commit, with
+  `commit_id` that commit and the inline lines GitHub takes there: GitHub's own diff at the PR's head, else the diff
+  from where that commit left the base branch (`commit_hunks`). It is the default; there is no flag to know about
+  (`--on-triaged-commit` is still taken and does nothing).
+- *Triage's decisions stand.* A round brings the worktree to the author's new head, so triage is no longer of the code
+  as it is; its decisions still stand while the reviews they decided are the ones on record (`triage_stands`): they
+  are still drafted and posted. Only reviews run again, which replace the findings, take them back to decide.
+- *What the draft says.* A draft the PR's head moved past says so quietly under its words: "priya pushed since; this
+  goes up on the commit it was found on (bd453b7), and GitHub marks it outdated if those lines changed."
+  (`draftAnchorLine`, shared/review.ts). Its Post, Edit and checkbox stay as they are.
+- *A commit gone.* When the author rewrote the branch (a force-push) and the commit is no longer one of the PR's, that
+  draft alone says so, "Can't go up: it was found on commit 1a2b3c4d, which is no longer part of the pull request (the
+  author rewrote its history, as a force-push does), so GitHub has nowhere to place it. Review again to see it on the
+  new code, or post it on GitHub yourself." The status reads it from the PR's last lookup (`draft_anchor`); a post
+  refuses it in the same words (`anchor_refusal`) and sends the others.
+- *Beside the push.* "Review what changed" stays offered after the push, beside the comments: with drafted comments or
+  replies waiting, the Next panel says both ("priya pushed 1 new commit since your last round: … 1 new comment to look
+  at.") with Review what changed and Read them; while Flow reviews the push by itself, Read them leads and Review what
+  changed is the quiet second button. Draft again, when drafting did not finish, comes first, pushed or not, and while
+  a round runs. Views: docs/ux/pushed-again-comments-*.png, pushed-again-posted-*.png.
+- *Not yet.* A follow-up round judges the comments you posted, not the ones decided and still unposted, so a draft
+  whose finding the author fixed since does not say so yet.
+
+**Links to code are permalinks.** A drafted comment's link to the code names the commit it goes up on
 (`https://github.com/o/r/blob/<sha>/<path>#L<line>`): the drafting prompt asks for that form, and bin/flow
 `fill_blob_links` fills any `blob//` left without the commit, when drafted and when posted (a reply's too). The app
 fills one in a comment an older Flow recorded (`fillBlobLinks`, shared/review.ts), and every comment and reply body
@@ -5364,10 +5401,14 @@ Code: `shared/rounds.ts` (conversations, states, the lines, the replies to post)
 FLOW_APP_DEMO_REVIEWERS=rounds; `main/fixtures-later.ts`, FLOW_APP_DEMO_LATER=<card> (a case that fails after
 posting). Posting one at a time: bin/flow `cmd_comments` `--only-draft` (`chosen_drafts`), `fill_blob_links`,
 `draft_heads`; lib/flowapi.py `post_comments`; the app's `usePosting` (components/review.tsx), `togetherReady`;
-demo: `__flowPostGate` / `__flowPostFail` in main/fixtures.ts hold a post or refuse one. Tests: `tests/run.py doc_test`
-(rounds) and `comments_later_batch_test`, `comments_one_test`, `tests/github_test.py`,
+demo: `__flowPostGate` / `__flowPostFail` in main/fixtures.ts hold a post or refuse one. On the commit it was found
+on: bin/flow `found_on`, `comment_commit`, `commit_hunks`, `anchor_refusal`, `draft_anchor`, `triage_stands`; the
+app's `draftAnchorLine`, `draftPostable` and `commentsFree` (shared/review.ts); demo: `__flowDemoPushedAgain` in
+main/fixtures-rounds.ts has priya push again after round 2. Tests: `tests/run.py doc_test`
+(rounds) and `comments_later_batch_test`, `comments_one_test`, `comments_after_push_test`, `tests/github_test.py`,
 `app/tests/unit/rounds.test.ts`, `findings.test.ts`, `stages.test.ts`, `review.test.ts`, `app/tests/e2e/rounds.spec.mts`
-(docs/ux/rounds-*.png), `later.spec.mts` (docs/ux/later-*.png) and `posting.spec.mts` (docs/ux/posting-*.png).
+(docs/ux/rounds-*.png), `later.spec.mts` (docs/ux/later-*.png), `posting.spec.mts` (docs/ux/posting-*.png) and
+`post-after-push.spec.mts` (docs/ux/pushed-again-*.png).
 
 ## 32. Findings: what goes into your review
 
