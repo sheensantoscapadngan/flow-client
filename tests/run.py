@@ -11442,6 +11442,10 @@ def lanes_run_test():
         e.flow("lanes", "set", json.dumps({"preset": "quick"}))
         check(json.loads(e.flow("status", "--json"))["phase"] != "reviewing",
               "a change to the settings leaves a finished review as it was")
+        items = {x["id"]: x for x in json.loads(e.flow("doctor", "--json", "--offline", expect=None))}
+        check(json.load(open(os.path.join(HOME, ".config", "flow", "machine.json")))["review_lanes"]["default"] == ["review-bugs"]
+              and items["settings.machine"]["level"] == "ok" and items["settings.config"]["level"] == "ok",
+              "doctor knows the lanes setting, kept in machine.json or config.json: never a key flow does not use")
         out = e.flow("review", "--no-triage", "--no-test")
         state = json.load(open(e.work + "/review-feature/state.json"))
         check(state["selected"] == ["review-bugs"] and "light: bug review only" not in out and e.n("review-bugs") == 1,

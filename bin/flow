@@ -29425,7 +29425,7 @@ def ops():
 KNOWN_SETTINGS = ("browser", "browser_ports", "browser_no_sandbox", "cdp_endpoint", "home_port",
                   "stack_state_dir", "stack_cache_dir", "stack_port_offset", "cache_dir", "codex_model", "codex_effort",
                   "agents", "agent_tools", "gemini_model",
-                  "fix_check_sessions", "fix_check_reviews", "doc_parallel", "sync_hosts")
+                  "fix_check_sessions", "fix_check_reviews", "doc_parallel", "sync_hosts", "review_lanes")
 
 
 def ops_context():
