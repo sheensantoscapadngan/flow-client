@@ -5790,12 +5790,13 @@ second look, which runs on the Second look. A lane of one's own picks: *Main rev
 Flow's own lanes") or *Second look* ("Another model than the main reviewer's: Claude Code"), kept as `runs_on:
 "second"` on the lane (only that is stored; anything else is refused). Each lane on the Second look says so under its
 line ("Runs on the Second look: Claude Code"). Where no tool other than Code review's is set up, that line reads
-"Needs a second AI tool: a review skips it until one is set up · Set up Codex", in words, never a disabled checkbox:
-it can stay on, and a review lists it as not run, with why. Set up adds the tool to This Mac's and opens its setup.
-The lanes one by one are closed at first, so the same is said under the presets for the lanes the choice runs there
-("Bugs, second look needs a second AI tool: a review skips it until one is set up · Set up Codex"; with more, "… and
-1 more lane need …"; `shared/lanes.ts` `onSecondLook`, `skippedHere`): a person with one AI tool on Standard sees
-that a lane of it won't run here without opening anything. A choice that runs none there (Quick) says nothing.
+"Needs a second AI tool: a review skips it until one is set up", in words, never a disabled checkbox: it can stay on,
+and a review lists it as not run, with why. The lanes one by one are closed at first, so the same is said under the
+presets for the lanes the choice runs there, with the section's one Set up ("Bugs, second look needs a second AI tool:
+a review skips it until one is set up · Set up Codex"; with more, "… and 1 more lane need …"; `shared/lanes.ts`
+`onSecondLook`, `skippedHere`): a person with one AI tool on Standard sees that a lane of it won't run here without
+opening anything, and with the lanes open there is still one Set up, not one per lane. A choice that runs none there
+(Quick) says nothing. Set up adds the tool to This Mac's and opens its setup.
 
 **When it applies.** From the next review on, and never to one already done: a review card keeps the lanes it ran
 (`selected`), a build the ones its first review ran (`lanes`; one reviewed before lanes existed ran every built-in

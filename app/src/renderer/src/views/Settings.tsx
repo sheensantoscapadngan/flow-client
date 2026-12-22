@@ -330,26 +330,22 @@ function useSecondLook() {
   return { ...look, title: AI_TOOLS.find((t) => t.id === tool)?.title ?? null, setUp, ...state }
 }
 
-/** Where a lane runs that runs on the Second look, in words: the tool, or that it needs a second one, with Set up. */
+/** Where a lane runs that runs on the Second look, in words: the tool, or that it needs a second one. Its Set up is the
+ * one under the presets (SkippedHere), never one per lane. */
 function SecondLookLine({ says }: { says: string }) {
   const look = useSecondLook()
   if (look.ready) return <span className="text-[12px] text-muted" data-testid="lane-runs-on">{says}{look.on ? `: ${look.on}` : ''}</span>
-  return <NeedsSecond look={look} says="Needs a second AI tool: a review skips it until one is set up" testid="lane-needs-second" />
+  return <span className="text-[12px] text-needs" data-testid="lane-needs-second">Needs a second AI tool: a review skips it until one is set up</span>
 }
 
 /** Under the presets, with the lanes one by one closed or open: the lanes chosen that a review skips here, for want of
- * a second AI tool, with Set up. */
+ * a second AI tool, with the section's one Set up. */
 function SkippedHere({ lanes }: { lanes: Lane[] }) {
   const look = useSecondLook()
   if (look.ready || !lanes.length) return null
-  return <NeedsSecond look={look} says={skippedHere(lanes)} testid="lanes-skipped" />
-}
-
-/** That something needs a second AI tool, in words, with Set up. */
-function NeedsSecond({ look, says, testid }: { look: ReturnType<typeof useSecondLook>; says: string; testid: string }) {
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px] text-needs" data-testid={testid}>
-      <span>{says}</span>
+    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px] text-needs" data-testid="lanes-skipped">
+      <span>{skippedHere(lanes)}</span>
       {look.setUp && (
         <>
           <span aria-hidden>·</span>
