@@ -22,6 +22,8 @@ You get one JSON file (its path is in your prompt):
 - `card_decisions`: the change's other current decisions, each with an `id`.
 - `card_conflicts`: the change's conflicts that still stand, each as `decision` and `with` (two ids)
   and the `why` flow gave when it found it. The new decision may be the person's answer to one.
+- `card_questions`: the plan's questions still open on this change, each with an `id`, the `question`
+  and its `options`. The new decision may close one (see "Questions it closes").
 - `behaviours`: the change's behaviours: the plan's intended ones and what was built.
 - `plan`: the path of the change's plan.md, when it has one. Read it only if the decision is about
   the plan's intended behaviour and the behaviours above leave it unclear.
@@ -75,6 +77,16 @@ Only this change's own decisions go in `replaces`, by an `id` from `card_decisio
 that only touches the same behaviour, or adds a detail to another, does not replace it. When in
 doubt, leave it out.
 
+## Questions it closes
+
+A choice can settle a question that is still open: it answers it ("exported files are deleted after
+30 days" answers "How long are exported files kept?"), or it makes it moot ("the export is a download,
+never an email" leaves nothing to decide in "Which address gets the export email?"). List each such
+question of `card_questions` in `closes`, with the answer the choice gives it in a few plain words: an
+option's own words when the choice picks one, else what follows for it ("Not needed: the export is
+never emailed"). A question the choice only touches, or one it leaves something to decide in, stays
+open: leave it out. When in doubt, leave it out: the person answers it themselves.
+
 ## A change after the build
 
 Only when the decision has `after_build`: the change is built, and the person decided something about
@@ -114,7 +126,7 @@ one.
 End your final message with one JSON block and nothing after it:
 
 ```json
-{"verdict": "conflict", "conflicts": [{"id": "org-invites/plan:Q2", "why": "‘Org invites’ decided invites never expire; this change makes them expire after 7 days."}], "replaces": [{"id": "rec:2", "why": "Both decide whether an empty export shows an error."}]}
+{"verdict": "conflict", "conflicts": [{"id": "org-invites/plan:Q2", "why": "‘Org invites’ decided invites never expire; this change makes them expire after 7 days."}], "replaces": [{"id": "rec:2", "why": "Both decide whether an empty export shows an error."}], "closes": [{"id": "plan:Q3", "answer": "Not needed: the export is never emailed"}]}
 ```
 
 - `verdict`: `clear` or `conflict`.
@@ -126,6 +138,9 @@ End your final message with one JSON block and nothing after it:
 - `replaces`: one entry per decision of this change the new one answers again (see "Answered
   again"), using its `id` from `card_decisions`; `why` names the question they both answer, in one
   plain sentence. Empty when there is none.
+- `closes`: one entry per open question the new decision answers or makes moot (see "Questions it
+  closes"), using its `id` from `card_questions`, with `answer`: the answer the choice gives it, in a
+  few plain words. Empty when there is none.
 - `conflicts`: one entry per contradicted decision, using an `id` exactly as the file gives it;
   `why` says in one sentence what cannot both be true, in plain words, naming the behaviour and not
   the code. Empty when the verdict is `clear`. The person reads it as it is: call the work a change

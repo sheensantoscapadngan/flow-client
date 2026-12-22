@@ -158,7 +158,7 @@ describe('the Decisions view', () => {
 
   it('names the conversation a decision came from, in plain words', () => {
     expect(fromLabel({ conversation: 'plan', turn: 6, quote: null })).toBe('While planning')
-    expect(fromLabel({ conversation: 'thread:BUG-1@69097f', turn: null, quote: null })).toBe('In a finding’s thread')
+    expect(fromLabel({ conversation: 'thread:BUG-1@69097f', turn: null, quote: null })).toBe('In conversation')
     expect(fromLabel({ conversation: 'discuss-2', turn: 1, quote: null })).toBe('In discussion')
     expect(fromLabel(null)).toBeNull()
     // A name, not a cut sentence: past a long subject, up to where a phrase ends.
@@ -869,9 +869,9 @@ it('a triage decision made in its finding’s thread keeps the thread and the pe
     status: 'current', at: '2026-12-12T10:00:00', from: { conversation: 'thread-BUG-1-69097f', turn: 2, quote: 'Is this real?' } }] } as unknown as TaskStatus
   const d = deriveRecord(s).decisions.find((x) => x.id === 'triage:BUG-1')!
   expect(d).toMatchObject({ chosen: 'Ask the author', from: { conversation: 'thread-BUG-1-69097f', turn: 2, quote: 'Is this real?' } })
-  expect(fromLabel(d.from)).toBe('In a finding’s thread')
+  expect(fromLabel(d.from)).toBe('In conversation')
   const hit = searchRecord(intoRepo(toRepoRecord({}), { behaviours: [], decisions: [d], evidence: [] }, { task: 'r', title: 'Fix average', pr: null, finished: false }), 'on purpose')[0]
-  expect(hit.from).toEqual({ label: 'In a finding’s thread', quote: 'Is this real?' })
+  expect(hit.from).toEqual({ label: 'In conversation', quote: 'Is this real?' })
 })
 
 describe('earlier thinking where new thinking happens', () => {

@@ -32,8 +32,10 @@ the decision. FAKE_DIRECTION=<words> makes the conflict check say a change decid
 them changes what the change is for.
 `chrome` stands in for the agent browser's headless Chrome. Screenshots are real PNGs; FAKE_REAL_MEDIA=1 makes the test
 video a real two-second webm (tests/fixtures/stand-in-video.webm). FAKE_TURN_FAIL fails a session turn; FAKE_THREAD_EDIT=1
-makes a finding thread's turn edit calc.js, and FAKE_THREAD_REPLY adds its words to a thread turn's reply.FAKE_TURN_TOOLS=1 (or a turn-tools file in the counter dir) makes a turn think
-and use tools; FAKE_TURN_SLEEP (or a turn-sleep file) keeps a turn running that long (SIGINT ends it); a turn with images records its stream-json input in stream-input.jsonl.
+makes a finding thread's turn edit calc.js, and FAKE_THREAD_REPLY adds its words to a thread turn's reply.
+FAKE_THREAD_DECIDE (JSON {choice, why}) makes a decision thread's turn call its record_decision tool, and
+FAKE_CHECK_VERDICT is more of check-decision's verdict (JSON).
+FAKE_TURN_TOOLS=1 (or a turn-tools file in the counter dir) makes a turn think and use tools; FAKE_TURN_SLEEP (or a turn-sleep file) keeps a turn running that long (SIGINT ends it); a turn with images records its stream-json input in stream-input.jsonl.
 FAKE_TURN_BROWSER=1 makes a turn drive the chat's browser (one Playwright MCP tool call), as a reply Flow carries on with
 the browser always does; FAKE_TURN_SAYS adds its words to a turn's reply (not to such a carried-on reply, unless
 FAKE_TURN_SAYS_AGAIN), and each turn notes how many findings checks had started by then (turn-confirms). FAKE_CONFIRM_UNTIL=<file>
@@ -779,6 +781,20 @@ UNDERNEATH = {"part": "underneath", "summary": "1 new column and 1 migration; 1 
               "criteria": []}]}
 
 
+def mcp_call(config, server, tool, arguments):
+    """One call of a tool on an MCP server named in a --mcp-config file: started, initialized, called, closed. Returns
+    the tool's text."""
+    spec = json.load(open(config))["mcpServers"][server]
+    proc = subprocess.Popen([spec["command"]] + list(spec.get("args") or []), stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, text=True)
+    sent = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}]
+    out, _ = proc.communicate("".join(json.dumps(m) + "\n" for m in sent), timeout=30)
+    replies = {r.get("id"): r for r in (json.loads(x) for x in out.splitlines() if x.strip())}
+    return "".join(c.get("text", "") for c in ((replies.get(2) or {}).get("result") or {}).get("content") or [])
+
+
 def fake_turn():
     """One turn of a session the desktop app holds (`claude -p ... --include-partial-messages`): answers in
     stream-json and does what the terminal session's stand-in does. Sessions are remembered by id in the counter dir,
@@ -885,6 +901,13 @@ def fake_turn():
         open("calc.js", "a").write("thread edit\n")
     if kind == "thread" and os.environ.get("FAKE_THREAD_REPLY"):
         reply += "\n\n" + os.environ["FAKE_THREAD_REPLY"]
+    if kind == "thread" and os.environ.get("FAKE_THREAD_DECIDE") and "--mcp-config" in args:
+        # The person chose in a decision's own thread: the agent records it through the turn's record_decision tool
+        # (bin/flow thread_decide), as a real agent would, by calling the MCP server Flow gave it.
+        said = mcp_call(args[args.index("--mcp-config") + 1], "decide", "record_decision",
+                        json.loads(os.environ["FAKE_THREAD_DECIDE"]))
+        bump("thread-decide")
+        reply += "\n\n" + said
     # A blocked test's own chat (Let Flow set it up): a turn writes Flow's plan; the go ahead "sets it up" (a marker in
     # its folder) and says how it went (FAKE_SETUP=fail: not ready; =edit: it edits the change's code too), and may
     # propose keeping it for the repository (FAKE_SETUP_REMEMBER=1). FAKE_PLAN: fields of the plan to say instead (JSON,
@@ -1439,6 +1462,10 @@ def fake_claude():
                 verdict["kind"] = "build" if re.search(r"background job|move it into", words) else "behaviour"
                 if os.environ.get("FAKE_ALREADY") and os.environ["FAKE_ALREADY"].lower() in words:
                     verdict["already"] = "The numbers are already averaged that way."
+        # FAKE_CHECK_VERDICT: more of the verdict (JSON), for a check that says the decision replaces or closes one.
+        if given and "link-behaviours" not in prompt and os.environ.get("FAKE_CHECK_VERDICT"):
+            verdict.update(json.loads(os.environ["FAKE_CHECK_VERDICT"]))
+            open(os.path.join(C, "check-input"), "w").write(open(given.group(1)).read())
         print("```json\n%s\n```" % json.dumps({"links": []} if "link-behaviours" in prompt else verdict))
         return
     if "discuss-change/SKILL.md" in prompt:

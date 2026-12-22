@@ -44,7 +44,7 @@ describe('a plan question answered on the card', () => {
     const ds = ids(s)
     expect(ds.filter((d) => d.subject === 'plan:Q1').map((d) => [d.id, d.chosen, d.who])).toEqual([['plan-answer:Q1', 'Round down', 'user']])
     // The row: folded to the answer, while the plan takes it in.
-    expect(planAnswers(s)).toEqual([{ key: 'plan:Q1', id: 'Q1', question: ROUND.question, chosen: 'Round down', decision: 'plan-answer:Q1', takingIn: true, planSays: null }])
+    expect(planAnswers(s)).toEqual([{ key: 'plan:Q1', id: 'Q1', question: ROUND.question, chosen: 'Round down', decision: 'plan-answer:Q1', takingIn: true, planSays: null, thread: false, settledBy: null }])
   })
 
   it('converges: once the engine shows the answer, the overlay leaves the status as it is', () => {
@@ -85,6 +85,35 @@ describe('a plan question answered on the card', () => {
   it('once the plan is approved, its answers are the record’s: no folded rows', () => {
     const s = withPlanAnswer(planning(), 'Q1', 'Round down')
     expect(planAnswers({ plan: { ...s.plan!, approved: true } })).toEqual([])
+  })
+})
+
+describe('a plan question settled in a conversation', () => {
+  /** The engine's status once a thread recorded Q1's answer, and its check closed Q2 as moot (bin/flow thread_decided,
+   * questions_closed). */
+  function settled(): TaskStatus {
+    const s = planning()
+    const from = { conversation: 'thread-7f3a', turn: 2, quote: 'Let us round down' }
+    return { ...s,
+      plan: { ...s.plan!, unanswered: [], open_decisions: [
+        { ...ROUND, answer: 'Round down', recorded: 'rec:1', taking_in: true, plan_says: null },
+        { ...BUTTON, answer: 'Not needed: the page is never empty', recorded: 'rec:2', taking_in: true, plan_says: null }] },
+      record: { decisions: [
+        { id: 'rec:1', subject: 'plan:Q1', question: ROUND.question, chosen: 'Round down', who: 'user', source: 'recorded', status: 'current', from },
+        { id: 'rec:2', subject: 'plan:Q2', question: BUTTON.question, chosen: 'Not needed: the page is never empty', who: 'user', source: 'recorded', status: 'current', from, settled_by: 'rec:1' }],
+      evidence: [], behaviours: [] } } as unknown as TaskStatus
+  }
+
+  it('folds to the answer, saying it was decided in conversation', () => {
+    expect(planAnswers(settled())[0]).toMatchObject({ key: 'plan:Q1', chosen: 'Round down', thread: true, settledBy: null })
+  })
+
+  it('a question another choice made moot says which choice settled it, and where that choice’s row is', () => {
+    expect(planAnswers(settled())[1]).toMatchObject({ key: 'plan:Q2', chosen: 'Not needed: the page is never empty', settledBy: { key: 'plan:Q1', chosen: 'Round down' } })
+  })
+
+  it('an answer given on its row is not from a conversation', () => {
+    expect(planAnswers(withPlanAnswer(planning(), 'Q1', 'Round down'))[0]).toMatchObject({ thread: false, settledBy: null })
   })
 })
 

@@ -16,7 +16,7 @@ import { usePublished, type RecordView } from './record/store'
 import { dividerText, planTimeline, type TimelineEntry, type TimelineMarks } from '../../../shared/timeline'
 import { DRAFT_SESSION } from '../../../shared/chats'
 import type { StreamLine } from '../../../shared/types'
-import { answerMessage, nameIds } from '../../../shared/display'
+import { answerMessage, displayText, nameIds } from '../../../shared/display'
 import { queuedText } from '../../../shared/planquestions'
 import { signedOutText, type SignInTool } from '../../../shared/signins'
 import { runsOn, useCardEngine, useOpenMachine } from './Machines'
@@ -39,7 +39,8 @@ import { Button } from '../ui/button'
 import { Confirm } from '../ui/confirm'
 import { cn } from '../ui/cn'
 import * as Collapsible from '@radix-ui/react-collapsible'
-import { ChevronRight, Clock } from 'lucide-react'
+import { ChevronRight, CircleCheck, Clock } from 'lucide-react'
+import { actOnRow } from './record/Followed'
 
 // ------------------------------------------------------------------------------------------------ session store
 // One store per (task, session) so a turn keeps streaming, and the queue keeps going, when the person switches tabs.
@@ -1029,6 +1030,15 @@ function Notes({ notes, onLink, task }: { notes: Note[]; onLink?: LinkHandler; t
           <WaitingNote key={n.id} text={n.text} behind={n.behind} task={task} />
         ) : n.kind === 'summary' ? (
           <SummaryNote key={n.id} summary={n.summary} />
+        ) : n.kind === 'recorded' ? (
+          // The person's choice here, recorded on the card: Change opens its row there, ready to answer again.
+          <span key={n.id} className="inline-flex min-w-0 items-center gap-1.5 text-[12px] text-muted" data-testid="chat-recorded" data-row={n.entity}>
+            <CircleCheck className="size-3 flex-none text-ready" aria-hidden />
+            <span className="min-w-0 [overflow-wrap:anywhere]">Recorded: <span className="text-text">{displayText(n.chosen)}</span></span>
+            <span aria-hidden className="text-faint">·</span>
+            <button type="button" onClick={() => (onLink?.('decisions', n.entity), actOnRow(n.entity, 'flow-change'))} data-testid="chat-recorded-change"
+              className="flex-none cursor-pointer font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:underline">Change</button>
+          </span>
         ) : n.kind === 'plan-updated' ? (
           <button key={n.id} type="button" onClick={() => onLink?.('plan', '')} data-testid="plan-updated"
             className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-border px-2.5 text-[11.5px] font-medium text-text transition-colors duration-150 hover:bg-hover [&_svg]:size-3">

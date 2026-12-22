@@ -460,7 +460,13 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
   onPin: () => void
 }) {
   const { t, block } = entry
-  const anchor = () => (t.range?.startContainer.isConnected && t.range.getBoundingClientRect().width ? t.range.getBoundingClientRect() : block?.isConnected ? block.getBoundingClientRect() : null)
+  // A row drawn again (answered and folded, or opened to change) is the same source: found again by its entity.
+  const again = () => {
+    const id = t.key.includes('/') ? t.key.slice(t.key.indexOf('/') + 1) : t.key
+    return [...document.querySelectorAll<HTMLElement>(`[data-ask-row="${CSS.escape(id)}"], [data-entity="${CSS.escape(id)}"]`)].find((el) => !el.closest('[data-inline-ask]')) ?? null
+  }
+  const anchor = () => (t.range?.startContainer.isConnected && t.range.getBoundingClientRect().width ? t.range.getBoundingClientRect()
+    : block?.isConnected ? block.getBoundingClientRect() : block ? again()?.getBoundingClientRect() ?? null : null)
   const [, bump] = useState(0)
   useLayoutEffect(() => {
     let frame = 0

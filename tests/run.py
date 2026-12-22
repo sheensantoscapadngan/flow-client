@@ -5440,6 +5440,106 @@ def plan_answer_now_test():
           "changed (%s)" % q)
 
 
+def thread_record_test():
+    print("== a decision settled in its own thread is recorded through the agent's call, with what it settles")
+    e = Env("thread-record")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-73")
+    task = os.path.join(e.work, "TEST-73")
+    subprocess.run([FLOW, "plan", "--turn", "--message", "export orders as CSV for shop acme"], cwd=e.repo, env=e.env,
+                   capture_output=True, text=True)
+    # Two open questions: the second is moot once the first is settled one way.
+    plan_md = os.path.join(task, "plan.md")
+    text = open(plan_md).read()
+    data = json.loads(re.findall(r"```json\n(.*?)\n```", text, re.S)[-1])
+    data["open_decisions"] = [
+        {"id": "Q1", "question": "How does the export reach the person?", "recommended": "An email with the file",
+         "options": ["An email with the file", "A download link"], "kind": "behaviour", "answer": None},
+        {"id": "Q2", "question": "Which address gets the export email?", "recommended": "The shop owner's",
+         "options": ["The shop owner's", "The person who asked"], "kind": "behaviour", "answer": None}]
+    open(plan_md, "w").write(text[:text.rindex("```json")] + "```json\n%s\n```\n" % json.dumps(data))
+
+    def turn(key, words, **env):
+        r = subprocess.run([FLOW, "thread", key, "--turn", "--message", words], cwd=e.repo, env=dict(e.env, **env),
+                           capture_output=True, text=True, timeout=FLOW_TIMEOUT_S)
+        return r, ndjson(r.stdout)
+
+    def mine(subject):
+        rec = json.loads(e.flow("status", "--json"))["record"]["decisions"]
+        return [x for x in rec if x.get("subject") == subject]
+
+    def question(qid):
+        return next(q for q in json.loads(e.flow("status", "--json"))["plan"]["open_decisions"] if q["id"] == qid)
+
+    r, lines = turn("TEST-73/plan:Q1", "Is a download link safer than an email?")
+    prompts = [json.loads(l) for l in open(e.count + "/thread-turn-prompts")]
+    check(r.returncode == 0 and "mcp__decide__record_decision" in prompts[0]["prompt"]
+          and "Call it only once they have chosen" in prompts[0]["prompt"] and "\"Which is safer?\"" in prompts[0]["prompt"]
+          and "--mcp-config" in open(e.count + "/thread-turn-args").read(),
+          "a plan question's thread gives its agent the record_decision tool, and says when to call it, with examples")
+    check(not flow_events(lines, "recorded") and question("Q1")["answer"] is None
+          and [x["status"] for x in mine("plan:Q1")] == ["open"] and e.n("thread-decide") == 0,
+          "while the person is still weighing it, the agent records nothing and the question stays open")
+
+    verdict = {"closes": [{"id": "plan:Q2", "answer": "Not needed: the export is never emailed"},
+                          {"id": "plan:Q9", "answer": "made up"}]}
+    r, lines = turn("TEST-73/plan:Q1", "Let's go with the download link, emails get lost",
+                    FAKE_THREAD_DECIDE=json.dumps({"choice": "a download link", "why": "emails get lost"}),
+                    FAKE_CHECK_VERDICT=json.dumps(verdict))
+    info = json.load(open(os.path.join(task, "threads", "TEST-73_plan_Q1.json")))
+    check(sorted(f for f in os.listdir(os.path.join(task, "threads")) if f.endswith(".json")) == ["TEST-73_plan_Q1.json"],
+          "the tool's own files are kept apart from the card's threads")
+    said = flow_events(lines, "recorded")
+    q1 = mine("plan:Q1")
+    current = [x for x in q1 if x["status"] == "current"]
+    check(r.returncode == 0 and len(said) == 1 and said[0]["chosen"] == "A download link" and said[0]["entity"] == "plan:Q1"
+          and flow_events(lines, "result")[-1]["recorded"] == said[0]["decision"],
+          "the agent's call records it: the turn says what was recorded, in the option's own words (%s)" % said)
+    check(len(current) == 1 and current[0]["id"] == said[0]["decision"] and current[0]["who"] == "user"
+          and current[0]["why"] == "emails get lost"
+          and (current[0].get("from") or {}).get("conversation") == "thread-%s" % info["session_id"]
+          and (current[0].get("from") or {}).get("turn") == 2,
+          "it is the person's decision, with their reason and this conversation's turn as its source (%s)" % current)
+    q = question("Q1")
+    check(q["answer"] == "A download link" and q.get("taking_in"), "the card shows the question answered at once (%s)" % q)
+    given = json.load(open(e.count + "/check-input"))
+    check([x["id"] for x in given["card_questions"]] == ["plan:Q2"],
+          "its check is given the plan's other open questions (%s)" % given["card_questions"])
+    q2 = [x for x in mine("plan:Q2") if x["status"] == "current"]
+    check(len(q2) == 1 and q2[0]["chosen"] == "Not needed: the export is never emailed"
+          and q2[0].get("settled_by") == current[0]["id"] and question("Q2")["answer"] == q2[0]["chosen"]
+          and not mine("plan:Q9"),
+          "the question it makes moot is closed by it, saying which choice settled it; a made-up one is ignored (%s)" % q2)
+    plan_now = json.loads(re.findall(r"```json\n(.*?)\n```", open(plan_md).read(), re.S)[-1])
+    check([x["id"] for x in plan_now["open_decisions"]] == ["Q1", "Q2"], "nothing is deleted from the plan")
+
+    r, lines = turn("TEST-73/plan:Q1", "Yes, the download link",
+                    FAKE_THREAD_DECIDE=json.dumps({"choice": "A download link", "why": "emails get lost"}))
+    check(r.returncode == 0 and not flow_events(lines, "recorded")
+          and len([x for x in mine("plan:Q1") if x["status"] == "current"]) == 1,
+          "the thread keeps working once answered, and the same choice said again records nothing")
+
+    last = lambda out: json.loads(([x for x in out.splitlines() if x.startswith("{")] or ["{}"])[-1])  # noqa: E731
+    kept = last(e.flow("record", "--add-decision", "-", "--json", "--no-check", stdin=json.dumps(
+        {"question": "How long are exported files kept?", "chosen": "30 days", "why": "space"})))
+    other = last(e.flow("record", "--add-decision", "-", "--json", "--no-check", stdin=json.dumps(
+        {"question": "Can staff download exports?", "chosen": "No, only the shop owner", "why": "privacy"})))
+    r, lines = turn("TEST-73/%s" % kept["id"], "Make it 90 days, people come back for them",
+                    FAKE_THREAD_DECIDE=json.dumps({"choice": "90 days", "why": "people come back for them"}),
+                    FAKE_CHECK_VERDICT=json.dumps({"replaces": [{"id": other["id"], "why": "made up for the test"}]}))
+    rec = {x["id"]: x for x in json.loads(e.flow("status", "--json"))["record"]["decisions"]}
+    new = flow_events(lines, "recorded")
+    check(r.returncode == 0 and len(new) == 1 and new[0]["entity"] == new[0]["decision"]
+          and rec[new[0]["decision"]]["chosen"] == "90 days" and rec[kept["id"]]["status"] == "superseded"
+          and rec[kept["id"]]["superseded_by"] == new[0]["decision"],
+          "a choice changed in its thread changes the decision: the earlier one is kept, marked changed by it")
+    check(rec[other["id"]]["status"] == "superseded" and rec[other["id"]]["superseded_by"] == new[0]["decision"],
+          "an earlier decision its check says it answers again is marked changed by it too (%s)" % rec[other["id"]])
+
+
 def plan_answer_test():
     print("== plan review findings: each answered on its row, the plan revised once all are, kept ones count")
     e = Env("plan-answer")
@@ -18505,7 +18605,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])

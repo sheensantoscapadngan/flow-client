@@ -1366,7 +1366,7 @@ export const WHO_LABEL: Record<Who, string> = { user: 'You', reviewer: 'Reviewer
 /** Who made it, as a row says it: the PR author for a choice the walkthrough inferred on a review. */
 export const whoLabel = (d: Pick<RecDecision, 'who' | 'chosenBy'>): string => (d.chosenBy === 'author' ? 'The author' : WHO_LABEL[d.who])
 
-const CONVERSATION: Record<string, string> = { plan: 'While planning', discuss: 'In discussion', triage: 'Going through findings', thread: 'In a finding’s thread' }
+const CONVERSATION: Record<string, string> = { plan: 'While planning', discuss: 'In discussion', triage: 'Going through findings', thread: 'In conversation' }
 
 /**
  * Where a decision was made, in words people use: "While planning", "In discussion". Not the
@@ -1728,7 +1728,7 @@ export interface RecordHit {
   tone: 'needs' | 'failed' | null
   /** Evidence's screenshots and video. */
   media: Media[]
-  /** Where a decision was made ("In a finding’s thread"), and what the person said there. */
+  /** Where a decision was made ("In conversation"), and what the person said there. */
   from?: { label: string; quote: string | null } | null
   /** A decision's status on its card. */
   followed?: FollowedState | null

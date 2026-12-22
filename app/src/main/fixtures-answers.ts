@@ -4,6 +4,10 @@
 // bin/flow questions_answered says it. FLOW_APP_DEMO_PLAN_QUESTIONS=1 gives a planning card a second question, and
 // makes the plan's turn for an answer take a few seconds, so an answer given meanwhile waits in the queue. This stands
 // in for the engine here. Invented demo data.
+//
+// A plan question's own thread (Ask about this on it) settles it when the person chooses there: the stand-in agent
+// records their choice through its tool, as bin/flow thread_decided does (threadChoice).
+import { decisionRequest, type DecisionRequest } from '../shared/record'
 import type { OpenDecision, TaskStatus } from '../shared/types'
 
 export const twoQuestions = (): boolean => process.env.FLOW_APP_DEMO_PLAN_QUESTIONS === '1'
@@ -69,4 +73,22 @@ export function takeBack(c: AnsweredCard & { recorded: { taken?: Record<string, 
   const before = c.recorded.decisions.find((d) => d.superseded_by === mine.id)
   if (before) Object.assign(before, { superseded_by: null, status: 'current' })
   return { id: mine.id, taken_back: subject }
+}
+
+/**
+ * What the thread agent records when the person chooses in a plan question's own thread (`<card>/plan:Q2`), standing in
+ * for its record_decision call (bin/flow thread_decided): a message that picks one of the question's options ("Let's go
+ * with …", "Go with …", "Yes, …"), with the reason after its comma. A message that only asks about them records
+ * nothing. Null when it records nothing.
+ */
+export function threadChoice(s: TaskStatus, task: string, key: string, message: string, turn: number): (DecisionRequest & { entity: string }) | null {
+  const id = key.startsWith(`${task}/`) ? /^plan:(Q\d+)$/.exec(key.slice(task.length + 1))?.[1] : undefined
+  const q = id ? s.plan?.open_decisions?.find((x) => x.id === id) : undefined
+  const said = message.trim()
+  if (!q || said.endsWith('?') || !/^(let['’]?s|go with|make it|yes\b)/i.test(said)) return null
+  const chosen = (q.options ?? []).find((o) => said.toLowerCase().includes(o.toLowerCase()))
+  if (!chosen || same(chosen, q.answer)) return null
+  const why = /,\s*(.+)$/.exec(said)?.[1]?.replace(/\.$/, '') ?? ''
+  const r = decisionRequest({ task, question: q.question, chosen, why, options: q.options ?? [], conversation: `thread:${key}`, turn, quote: said, subject: `plan:${q.id}` })
+  return 'error' in r ? null : { ...r, entity: `plan:${q.id}` }
 }

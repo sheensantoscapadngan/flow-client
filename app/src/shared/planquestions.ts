@@ -128,6 +128,11 @@ export interface PlanAnswer {
   takingIn: boolean
   /** What plan.md says instead, while taking in. */
   planSays: string | null
+  /** Chosen in a conversation about it (its own thread, bin/flow thread_decided), not on its row. */
+  thread: boolean
+  /** Closed by another choice that answered it or made it moot (check_decision `closes`): that choice, and its row's key
+   * (a plan question's key, else the decision's id). */
+  settledBy: { key: string; chosen: string } | null
 }
 
 /** The plan's questions the person answered on the card while it plans: each stays where it was on Decisions, folded
@@ -135,9 +140,18 @@ export interface PlanAnswer {
 export function planAnswers(s: Pick<TaskStatus, 'plan'> | null | undefined): PlanAnswer[] {
   const plan = s?.plan
   if (!plan || plan.approved) return []
-  return (plan.open_decisions ?? []).filter((q) => q.recorded && q.answer).map((q) => ({
-    key: planKey(q.id), id: q.id, question: q.question, chosen: q.answer!, decision: q.recorded!, takingIn: Boolean(q.taking_in), planSays: q.taking_in ? q.plan_says ?? null : null
-  }))
+  const ds = arr(obj((s as { record?: unknown }).record).decisions).map(obj)
+  const byId = new Map(ds.map((d) => [String(d.id), d]))
+  return (plan.open_decisions ?? []).filter((q) => q.recorded && q.answer).map((q) => {
+    const d = byId.get(q.recorded!)
+    const by = typeof d?.settled_by === 'string' ? byId.get(d.settled_by) : undefined
+    const byKey = by && typeof by.subject === 'string' && /^plan:Q\d+$/.test(by.subject) ? by.subject : by ? String(by.id) : ''
+    return {
+      key: planKey(q.id), id: q.id, question: q.question, chosen: q.answer!, decision: q.recorded!, takingIn: Boolean(q.taking_in), planSays: q.taking_in ? q.plan_says ?? null : null,
+      thread: /^thread-/.test(String(obj(d?.from).conversation ?? '')),
+      settledBy: by && typeof by.chosen === 'string' ? { key: byKey, chosen: by.chosen } : null
+    }
+  })
 }
 
 /** Where the plan chat's turn for an answer is (Chat.tsx answerState): running, waiting in the queue, failed, or none

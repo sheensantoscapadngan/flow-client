@@ -255,8 +255,9 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   const needs = open.length + choices + v.conflicts.length + faults.length
   const planRows = planFold.order.map((k) => {
     const a = planDone.get(k)
-    if (a && !planFold.isOpen(k)) return <PlanAnswerRow key={k} task={task} a={a} onChange={() => planFold.toggle(k, true)} onResend={() => onResendAnswer?.(a)} />
     const q = asked.find((x) => planKey(x.id) === k)
+    if (a && !planFold.isOpen(k)) return <PlanAnswerRow key={k} task={task} a={a} onChange={() => planFold.toggle(k, true)} onResend={() => onResendAnswer?.(a)}
+      onConversation={(el) => q && asking.ask({ kind: 'decision', e: askedAgain(q).d }, el)} />
     const e = planOpen.get(k) ?? (q ? askedAgain(q) : null)
     if (!e) return null
     const failed = intents.forTarget(k).find((i) => i.phase === 'failed') ?? null

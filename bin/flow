@@ -5846,7 +5846,9 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
                       guard=guard_settings() if claude else None, scratch=t.logs if hasattr(t, "logs") else None,
                       legacy={"blocks": json.dumps({"type": "user", "message": {"role": "user", "content": blocks}})
                               + "\n"} if blocks else {}, untrusted=untrusted_code(t),
-                      mcp=None if claude else mcp_servers(browser, off=CHAT_BROWSER_OFF if browser else ()))
+                      # A server in `extra` (a decision thread's record_decision, thread_decide) too.
+                      mcp=None if claude else mcp_servers(list(browser) + list(extra),
+                                                          off=CHAT_BROWSER_OFF if browser else ()))
     if not claude and not first and not native:
         raise FlowError("this conversation's %s session can't be found; start a new one" % r.title)
     command = r.command(made("kept" if live else "turn"))
@@ -12998,6 +13000,12 @@ def record_entity(t, key):
         for e in rec.get(field) or []:
             if isinstance(e, dict) and e.get("id") == eid:
                 return kind, e
+    # A plan question's thread (`plan:Q1`) once the question is answered: its answer, under the question's key.
+    if record_lib().PLAN_SUBJECT.match(eid):
+        e = next((d for d in rec.get("decisions") or [] if isinstance(d, dict) and d.get("subject") == eid
+                  and d.get("status") == "current"), None)
+        if e:
+            return "decision", e
     raise Gone("no decision or evidence %s in this card's record (`flow status --json` lists them under record)" % eid)
 
 
@@ -13020,11 +13028,34 @@ def record_thread_prompt(t, kind, e):
          "alternatives, what would change with another choice, and where the code does it." if kind == "decision" else
          "Read what it rests on (the test report, the screenshots, the code) before you answer, and answer plainly: "
          "what exactly it shows, what it does not cover, and whether it is still current for the code as it is.")
-        + " Do not edit any file. If the user settles something, state it in one line starting \"Decision:\" (what "
-        "was chosen, and why, in their words), so the app can record it with this conversation as its source."
+        + " Do not edit any file. "
+        + (DECIDE_RULE if kind == "decision" and decidable(t, e) else
+           "If the user settles something, state it in one line starting \"Decision:\" (what was chosen, and why, in "
+           "their words).")
         # An open decision is answered with its options' buttons (record/Decisions.tsx OpenDecision).
         + (" " + choose_rule(" or ".join("“%s”" % o for o in e.get("options") or []))
            if kind == "decision" and e.get("status") == "open" and e.get("options") else "")])
+
+
+# How a decision's own thread records what the person chooses there (thread_decide): the agent's call, with examples of
+# a choice and of weighing one, so nothing is recorded before they have chosen.
+DECIDE_RULE = (
+    "When the user makes the choice in this conversation, record it with the record_decision tool "
+    "(mcp__decide__record_decision; load it with ToolSearch if it is deferred): `choice` is what they chose, as a "
+    "short answer to the question (an option's own words when it is one), and `why` is their reason in their own "
+    "words. Then say in one line what was recorded. Call it only once they "
+    "have chosen: \"Let's keep exported files for 90 days\", \"Go with the download link\", or \"Yes\" to an answer "
+    "you put to them is a choice; \"What if we kept them for 90 days?\", \"Which is safer?\", or going over both "
+    "sides is not, so answer and record nothing. Never record your own recommendation unless they agreed to it. If "
+    "they change their mind later in the conversation, record the new choice: the newest counts.")
+
+
+def decidable(t, e):
+    """Whether a decision's thread records what the person chooses there (thread_decide): an open question of the
+    plan, or a choice or an answer on the person's own change; never a finding's call, a note or a fault, which their
+    own rows decide, nor a decision on a review of someone else's PR."""
+    return t.kind == "build" and e.get("role", "choice") in ("choice", "answer") and e.get("source") != "triage" \
+        and (e.get("status") == "open" and e.get("source") == "plan" or e.get("status") == "current")
 
 
 def thread_where(t):
@@ -13954,11 +13985,14 @@ def cmd_thread(t, args):
         prompt = opening + "\n\nThe user: " + (words or ATTACHED_ONLY)
     else:
         prompt = words or ATTACHED_ONLY
+    # A decision's own thread records what the person chooses there through the agent's call (thread_decide).
+    decide = thread_decide(t, path, entity[1]) if entity and entity[0] == "decision" and decidable(t, entity[1]) \
+        else None
     # findings.md is written while the agent starts (what was read ahead, else read now): never before the person's
     # message reaches it.
     code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown=words,
-                    label="thread-%s" % path.stem, extra=THREAD_TOOLS, attachments=attached, answered=True,
-                    meanwhile=[("findings", lambda: chat_findings(t))])
+                    label="thread-%s" % path.stem, extra=THREAD_TOOLS + (decide[1] if decide else []),
+                    attachments=attached, answered=True, meanwhile=[("findings", lambda: chat_findings(t))])
     if t.diff_hash(fresh=True) != before:
         stream.flow("warning", message="the code changed during this thread turn; flow reviews such edits only in a "
                                        "discussion")
@@ -13975,13 +14009,70 @@ def cmd_thread(t, args):
     info["suggested"] = choose_lines(reply)
     info["suggested_at"] = info["updated"]
     path.write_text(json.dumps(info, indent=1) + "\n")
+    # What the person chose in a decision's thread, recorded now, said under the reply ("Recorded: ... · Change").
+    recorded = thread_decided(t, entity[1], info, decide[0], stream) if decide and code == 0 else None
     current = [p for p in notes_json(t.p("discuss-notes.md"), "points") if isinstance(p, dict)
                and p.get("finding") == args.key] if t.p("discuss-notes.md").exists() else []
     stream.flow("result", thread=args.key, decision=current[-1] if current else None,
                 agreed_fix=info.get("agreed_fix"), suggested=info["suggested"],
                 item={k: item[k] for k in ("key", "kind", "part", "id", "title")} if item else None,
-                entity={"kind": entity[0], "id": entity[1].get("id")} if entity else None, passage=passage)
+                entity={"kind": entity[0], "id": entity[1].get("id")} if entity else None, passage=passage,
+                recorded=recorded["id"] if recorded else None)
     return 0 if code == 0 else 1
+
+
+def thread_decide(t, path, e):
+    """This turn's record_decision tool for a decision's own thread (lib/flowdecidemcp.py): its spec (a new token each
+    turn, so an earlier turn's call is never read again) and the --mcp-config that gives it to the agent. Returns
+    (spec path, extra arguments)."""
+    folder = path.parent / "decide"  # beside the thread, never read as one (thread_counts)
+    folder.mkdir(parents=True, exist_ok=True)
+    spec, config = folder / ("%s.json" % path.stem), folder / ("%s-mcp.json" % path.stem)
+    spec.write_text(json.dumps({"turn": str(uuid.uuid4()), "file": str(folder / ("%s-calls.json" % path.stem)),
+                                "question": e.get("question") or "",
+                                "options": [o for o in e.get("options") or [] if isinstance(o, str)]}, indent=1) + "\n")
+    config.write_text(json.dumps({"mcpServers": {"decide": {"command": sys.executable, "args": [
+        str(ROOT / "lib" / "flowdecidemcp.py"), "--spec", str(spec)]}}}, indent=2) + "\n")
+    return spec, ["--mcp-config", str(config)]
+
+
+def decide_lib():
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowdecidemcp
+    return flowdecidemcp
+
+
+def thread_decided(t, e, info, spec, stream):
+    """What the person chose in a decision's own thread, as the thread agent's record_decision call says it (the turn's
+    last): recorded as their decision, with this conversation and turn as its source, and checked as any decision is
+    (decision_recorded: what it contradicts, the open questions it closes). A plan question's answer goes under its key,
+    a walkthrough risk's or point's under theirs; a choice already made is changed by the new one (`supersedes`). The
+    same choice said again records nothing. Returns the decision, or None."""
+    calls = decide_lib().calls(str(spec))
+    if not calls:
+        return None
+    c, fr = calls[-1], record_lib()
+    if e.get("chosen") and fr.same_words(e["chosen"]) == fr.same_words(c["choice"]):
+        return None
+    subject = str(e.get("subject") or e.get("id") or "")
+    body = {"question": e.get("question") or "", "chosen": c["choice"], "why": c.get("why") or "", "who": "user",
+            "options": [o for o in e.get("options") or [] if isinstance(o, str)],
+            "from": {"conversation": "thread-%s" % info["session_id"], "turn": info["turns"]}}
+    if fr.PLAN_SUBJECT.match(subject) or fr.ANSWER_SUBJECT.match(subject):
+        body["subject"] = subject
+    elif e.get("chosen"):
+        body["supersedes"] = e["id"]
+
+    def said(d):
+        # Said as soon as it is recorded, before its check: the card shows it at once (a plan question's under its key).
+        stream.flow("recorded", decision=d["id"], chosen=d["chosen"],
+                    entity=d["subject"] if fr.PLAN_SUBJECT.match(str(d.get("subject") or "")) else d["id"])
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            return decision_recorded(t, fr, body, said=said)
+    except (FlowError, fr.RecordError) as x:
+        stream.flow("warning", message="Flow couldn't record your choice: %s" % x)
+        return None
 
 
 # ------------------------------------------------------------------------------------ chats
@@ -27570,12 +27661,12 @@ def check_decision(t, decision_id):
         raise FlowError("no decision %s on this card" % decision_id)
     cards = fr.load_cards([repo_record_dir(t.worktree)])
     given = fr.check_input(rec, decision, t.p("plan.md") if t.p("plan.md").exists() else None, cards, t.dir.name)
-    conflicts, details, replaces, kind = [], [], [], None
+    conflicts, details, replaces, kind, closes = [], [], [], None, []
     if decision.get("after_build"):
         # A change after the build: the check also reads the code, to say whether it already does what the decision
         # says (then nothing is made) and whether it is about how it's built. Where to start: the change's files.
         given["code"] = {"worktree": str(t.worktree), "changed_files": decision_files(t)}
-    if given["card_decisions"] or given["repo_decisions"] or given["plan"]:
+    if given["card_decisions"] or given["repo_decisions"] or given["plan"] or given["card_questions"]:
         folder = t.p("record-checks")
         folder.mkdir(exist_ok=True)
         stem = re.sub(r"[^A-Za-z0-9._-]", "-", decision_id)
@@ -27596,6 +27687,8 @@ def check_decision(t, decision_id):
             replaces = fr.parse_replaces(verdict, given)
             details = [x for x in details if x["id"] not in replaces]
             conflicts = [x for x in conflicts if x not in replaces]
+            # The plan's open questions the choice answers or makes moot: each closed by it (questions_closed).
+            closes = fr.parse_closes(verdict, given) if not decision.get("settled_by") else []
             # A change made after the build: in the same pass, whether it changes what the change is for (Flow then
             # suggests a new change for it: change_of_direction_stop), whether the code already does it (no fix), and
             # whether it is about how it's built (change_verdict).
@@ -27612,12 +27705,33 @@ def check_decision(t, decision_id):
                  **({"already": already} if already and not direction else {}))
     fr.set_check(t.dir, decision_id, check, conflicts, details, key=fr.decision_key(decision), replaces=replaces,
                  kind=kind)
+    questions_closed(t, decision, closes)
     if conflicts:
         labels = ["'%s'" % (d.get("chosen") or d["id"]) for d in details]
         notify("%s: the decision \"%s\" conflicts with %s." % (t.state.get("ticket") or t.branch, decision["chosen"],
                                                                ", ".join(labels)),
                t, "needs_you", code="decision_conflict", decision=decision_id, conflicts=conflicts)
     return check
+
+
+def questions_closed(t, decision, closes):
+    """The plan's open questions a recorded choice closes (check_decision `closes`: it answers them, or makes them
+    moot): each is answered as the choice settles it, under its key (lib/flowrecord.py PLAN_SUBJECT), saying which
+    choice settled it (`settled_by`), so the card shows it closed, "Settled by your choice: ...", linking to it. Nothing
+    is deleted: the question stays in the plan, answered, and the plan's conversation writes the answer in
+    (questions_answered). Not checked again: what settled it was."""
+    fr = record_lib()
+    asked = {str(q.get("id")): q for q in (last_json(t.p("plan.md")).get("open_decisions") or [])
+             if isinstance(q, dict)} if closes and t.p("plan.md").exists() else {}
+    for c in closes:
+        q = asked.get(c["id"].split(":", 1)[-1]) or {}
+        if not q:
+            continue
+        d = fr.add_decision(t.dir, {"question": q.get("question") or c["id"], "chosen": c["answer"],
+                                    "options": [o for o in q.get("options") or [] if isinstance(o, str)],
+                                    "subject": c["id"], "settled_by": decision["id"],
+                                    "who": decision.get("who") or "user", "from": decision.get("from")}, t.diff_hash())
+        emit(t, "decision", subject=d["id"], decision=d["chosen"], recorded="recorded", reason=d["why"], pending=False)
 
 
 def draft_lib():
@@ -28612,6 +28726,53 @@ def cmd_change(t, args):
     return 0
 
 
+def decision_recorded(t, fr, body, check=True, said=None):
+    """Records one decision the person made, whatever recorded it (Record a decision, an answer on its row, a chat's
+    proposal accepted, a decision settled in its own thread: thread_decided), and what follows from it: a change after
+    the build, a risk's fix, its conflict check (`check`). `said`: called with it as soon as it is recorded, before the
+    check. Returns it as stored, with `fix` when it is a fix to make."""
+    if isinstance(body, dict) and body.get("after_build"):
+        # Change what's built in the app (an app that sends it): only once it is built (design.md section 25).
+        if not built_change(t):
+            raise FlowError("this change isn't built yet, so change its plan instead, then approve it")
+        accept_wording_edit(t)
+    elif changes_after_build(t, body):
+        # Any other decision about what it does or how it's built, once it is built (Record a decision, Change the
+        # decision, a chat's proposal accepted): the engine decides it is a change, never the button.
+        accept_wording_edit(t)
+        body = dict(body, after_build="asked")
+    d = fr.add_decision(t.dir, body, t.diff_hash())
+    risk = is_risk_answer(d)
+    emit(t, "decision", subject=d["id"], decision=d["chosen"], recorded="recorded", reason=d["why"],
+         pending=(risk and makes_fix(d)) or bool(d.get("after_build")))
+    if said:
+        said(d)
+    # A risk answered Fix it first (a fault, Raise it) is a fix to make, with the findings' fixes: written into the
+    # discussion's notes now, or, while Flow works on the change, once that work ends (sync_risk_fixes). On a review, a
+    # fault answered Comment on it is a comment to draft (sync_fault_comments).
+    fix = None
+    if risk and t.kind == "build":
+        synced = sync_risk_fixes(t)
+        fix = None if not makes_fix(d) else "waiting" if synced is None else "pending"
+    elif risk and t.kind == "review" and answer_prefix(d) == "Fault":
+        sync_fault_comments(t)
+    if check:
+        with contextlib.redirect_stdout(sys.stderr):
+            if d["about"]:
+                keep_record(t)  # links the behaviours it is about first, so the check sees their history
+            check_decision(t, d["id"])
+    # Whether it says again one of the card's decisions is the same-decisions pass's (record_plain).
+    plain_later(t)
+    # Taken back while the check ran (Cancel on a plan question's answer): nothing more to say of it.
+    out = next((x for x in fr.own(t.dir)["decisions"] if x["id"] == d["id"]), d)
+    if fix:
+        out = dict(out, fix=fix)
+    if d.get("after_build"):
+        # Checked above (it may say it changes what the change is for); now its fix (sync_change_fixes).
+        out = change_recorded(t, d["id"], check=False)
+    return out
+
+
 def record_add(t, args, fr):
     body = None
     path = args.add_decision or args.add_evidence
@@ -28646,42 +28807,7 @@ def record_add(t, args, fr):
             emit(t, "decision_taken_back", subject=body["take_back"], decision=d.get("chosen"))
             out = {"id": d["id"], "taken_back": body["take_back"]}
         elif args.add_decision:
-            if isinstance(body, dict) and body.get("after_build"):
-                # Change what's built in the app (an app that sends it): only once it is built (design.md section 25).
-                if not built_change(t):
-                    raise FlowError("this change isn't built yet, so change its plan instead, then approve it")
-                accept_wording_edit(t)
-            elif changes_after_build(t, body):
-                # Any other decision about what it does or how it's built, once it is built (Record a decision, Change
-                # the decision, a chat's proposal accepted): the engine decides it is a change, never the button.
-                accept_wording_edit(t)
-                body = dict(body, after_build="asked")
-            d = fr.add_decision(t.dir, body, t.diff_hash())
-            risk = is_risk_answer(d)
-            emit(t, "decision", subject=d["id"], decision=d["chosen"], recorded="recorded", reason=d["why"],
-                 pending=(risk and makes_fix(d)) or bool(d.get("after_build")))
-            # A risk answered Fix it first (a fault, Raise it) is a fix to make, with the findings' fixes: written into
-            # the discussion's notes now, or, while Flow works on the change, once that work ends (sync_risk_fixes).
-            # On a review, a fault answered Comment on it is a comment to draft (sync_fault_comments).
-            fix = None
-            if risk and t.kind == "build":
-                synced = sync_risk_fixes(t)
-                fix = None if not makes_fix(d) else "waiting" if synced is None else "pending"
-            elif risk and t.kind == "review" and answer_prefix(d) == "Fault":
-                sync_fault_comments(t)
-            if not args.no_check:
-                with contextlib.redirect_stdout(sys.stderr):
-                    if d["about"]:
-                        keep_record(t)  # links the behaviours it is about first, so the check sees their history
-                    check_decision(t, d["id"])
-            # Whether it says again one of the card's decisions is the same-decisions pass's (record_plain).
-            plain_later(t)
-            out = next(x for x in fr.own(t.dir)["decisions"] if x["id"] == d["id"])
-            if fix:
-                out = dict(out, fix=fix)
-            if d.get("after_build"):
-                # Checked above (it may say it changes what the change is for); now its fix (sync_change_fixes).
-                out = change_recorded(t, d["id"], check=False)
+            out = decision_recorded(t, fr, body, check=not args.no_check)
         elif args.add_evidence:
             shot = body.get("screenshot") if isinstance(body, dict) else None
             if isinstance(shot, str) and os.path.isabs(shot):

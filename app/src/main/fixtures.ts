@@ -41,7 +41,7 @@ import { DemoAddress } from './fixtures-address'
 import { allSettled, decideStatus, demoDecide, demoFindingsCards } from './fixtures-decide'
 import { carriedOver } from './fixtures-carried'
 import { withDemoOpen } from './fixtures-open'
-import { ANSWER_TURN_MS, questionsLeft, takeBack, takeIn, twoQuestions, withPlanAnswers } from './fixtures-answers'
+import { ANSWER_TURN_MS, questionsLeft, takeBack, takeIn, threadChoice, twoQuestions, withPlanAnswers } from './fixtures-answers'
 import { demoPlanningCards, planningStatus } from './fixtures-planning'
 import { DemoReadMarks } from './fixtures-read'
 import { toAddress, type AddressDecision, type FixOptions } from '../shared/address'
@@ -1104,7 +1104,16 @@ export class FixtureSource implements DataSource {
     }
     if (session.startsWith('thread:step:')) return this.setupTurn(c, session.slice('thread:step:'.length), message, lines.length, push, play, end)
     if (session.startsWith('thread:')) {
-      if (await play(this.threadReply(c, session.slice('thread:'.length), message), 12)) end()
+      const key = session.slice('thread:'.length)
+      if (!(await play(this.threadReply(c, key, message), 12))) return
+      end()
+      // The person chose in a plan question's own thread: recorded through the agent's call, said under the reply.
+      const settled = threadChoice(this.status(c), c.name, key, message, lines.filter((l) => l.type === 'flow' && l.event === 'turn_start').length)
+      if (settled) {
+        const { entity, ...d } = settled
+        const r = await this.recordDecision(d)
+        push({ type: 'flow', event: 'recorded', decision: String((r.decision as { id?: unknown }).id ?? ''), chosen: d.chosen, entity, at: new Date().toISOString() })
+      }
       return
     }
     if (reply) {
@@ -1235,6 +1244,9 @@ export class FixtureSource implements DataSource {
       `The other options were ${((d.options as string[] | undefined) ?? []).filter((o) => o !== d.chosen).join(', ') || 'not written down'}. (Demo data: the stand-in answers from the record.)`
     const e = rec.evidence?.find((x) => x.id === id)
     if (e) return `It shows: ${String(e.observed || e.name || e.title || 'what the check saw')}. It covers ${((e.proves as string[] | undefined) ?? []).length || 'no'} behaviours, and it is ${e.fresh === false ? 'out of date' : 'current'} for this code. (Demo data: the stand-in answers from the record.)`
+    // A plan question of the demo's (fixtures-answers.ts), asked about before or after it is answered.
+    const q = this.status(c).plan?.open_decisions?.find((x) => `plan:${x.id}` === id)
+    if (q) return `${q.answer ? `You chose **${q.answer}**.` : 'This is still open.'} The options are ${(q.options ?? []).join(' or ') || 'not written down'}; the plan recommends ${q.recommended ?? 'none of them'}. (Demo data: the stand-in answers from the plan.)`
     return 'I could not find that in this change’s record.'
   }
 

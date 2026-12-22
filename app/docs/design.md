@@ -2363,6 +2363,24 @@ screen. Where it conflicts with an earlier section, it wins.
       Stop, reads "Your answer to “How are totals rounded?”: Round down" (shared/planquestions.ts `queuedText`, the one
       place a queued message is worded). The plan's conversation still gets the key with it, so it writes the answer
       under the right question.
+    - **Settled in its own thread, recorded there (0.5.9).** A plan question, or one of the person's own decisions on
+      their change, talked through in its thread (Ask about this) is answered there when the person chooses there: the
+      thread's agent records the choice through its tool (`record_decision`, lib/flowdecidemcp.py, given to that turn
+      only: bin/flow `thread_decide`), with their reason in their words and the conversation's turn as its source,
+      never read from what the agent wrote. It is told to call it only once they have chosen ("Let's keep them for 90
+      days", "Yes" to an answer it put to them), never while they weigh it ("Which is safer?"), and never for its own
+      recommendation they did not agree to. The engine records it as any decision is saved (bin/flow
+      `thread_decided`: a plan question's under its key, a choice already made changed by the new one, the same choice
+      said again nothing), and the chat says it under that reply, quietly: "Recorded: … · **Change**", Change opening
+      its row on Decisions to answer again. The card shows it at once: the row folds to the answer and says **Decided
+      in conversation**, which opens that conversation again; an open thread stays beside its row as the row is drawn
+      again (folded, or opened to change), found again by its entity.
+    - **What a choice settles for others.** A recorded choice's check (check-decision) is given the plan's questions
+      still open and says which it answers or makes moot (`closes`): each is answered as the choice settles it ("Not
+      needed: the export is never emailed"), under its key, saying which choice settled it (`settled_by`); its row folds
+      to that answer with "Settled by your choice: …", which goes to that choice's row. An earlier decision the choice
+      answers again is marked changed by it (`replaces`), and one it contradicts is a conflict, as before. Nothing is
+      deleted: the question stays in the plan, answered, and every answer recorded this way changes in one click.
 - **Conflicts are flagged automatically.** This is no longer deferred. Each new decision is checked against
   the card's current decisions, the plan, and the repo's record. It runs as a cheap agent pass with a
   structured verdict. A conflict is a needs-you item: "Conflicts with 'invites never expire' (decided

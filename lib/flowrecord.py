@@ -398,6 +398,10 @@ def add_decision(task_dir, body, diff_hash=None):
     after_build = body.get("after_build")
     if after_build is not None and after_build not in AFTER_BUILD:
         raise RecordError("after_build is one of %s" % ", ".join(AFTER_BUILD))
+    # The decision whose choice settled this question (an open plan question it closed, check_decision `closes`).
+    settled_by = _text(body, "settled_by", limit=200)
+    if settled_by and not (subject and PLAN_SUBJECT.match(subject)):
+        raise RecordError("settled_by is only for a plan question's answer (subject plan:Q1)")
 
     def change(data):
         d = {"id": _next_id(data["decisions"] + data["taken_back"], "rec"), "question": question, "options": [o.strip() for o in options or [] if o.strip()],
@@ -410,6 +414,8 @@ def add_decision(task_dir, body, diff_hash=None):
             d["subject"] = subject
         if after_build:
             d["after_build"] = after_build
+        if settled_by:
+            d["settled_by"] = settled_by
         if expect is not None:
             d["expect"] = [{"what": x["what"], "via": x["via"]} for x in expect_list(expect)]
         data["decisions"].append(d)
@@ -2189,9 +2195,14 @@ def check_input(record, decision, plan_file=None, repo_cards=(), card=None):
         why = {c.get("id"): c.get("why") for c in all_decisions[did].get("conflict_details") or [] if isinstance(c, dict)}
         standing += [{"decision": did, "with": other, "why": why.get(other)} for other in against
                      if decision["id"] not in (did, other)]
+    # The plan's questions still open, so the check can say the new decision closes one (`closes`): a question the
+    # choice answers or makes moot is closed by it, saying so (check_decision records its answer, `settled_by`).
+    asked = [{"id": d.get("id"), "question": d.get("question"), "options": d.get("options") or []}
+             for d in record.get("decisions") or [] if d.get("status") == "open" and d.get("source") == "plan"
+             and d.get("id") not in (decision["id"], decision.get("subject"))]
     return {"decision": {k: decision.get(k) for k in ("id", "question", "options", "chosen", "why", "about", "from",
                                                       "supersedes", "after_build")},
-            "card_decisions": mine, "card_conflicts": standing, "behaviours": behaviours,
+            "card_decisions": mine, "card_conflicts": standing, "card_questions": asked, "behaviours": behaviours,
             "plan": str(plan_file) if plan_file else None,
             "lineage_decisions": lineage, "repo_decisions": [d for d in others if d["id"] not in on_lineage][:300]}
 
@@ -2225,6 +2236,21 @@ def parse_replaces(data, given):
         rid = r.get("id") if isinstance(r, dict) else r
         if isinstance(rid, str) and rid in known and rid not in out:
             out.append(rid)
+    return out
+
+
+def parse_closes(data, given):
+    """The plan's open questions a verdict says the new decision closes (`closes`: it answers them, or makes them
+    moot), as ids it was given, each with the answer the choice gives it: [{id, answer}]. [] when none."""
+    known = {d["id"] for d in given.get("card_questions") or []}
+    items = data.get("closes") if isinstance(data, dict) else None
+    out = []
+    for r in items if isinstance(items, list) else []:
+        if not isinstance(r, dict) or r.get("id") not in known or any(x["id"] == r["id"] for x in out):
+            continue
+        said = re.sub(r"\s+", " ", str(r.get("answer") or "")).strip()[:300]
+        if said:
+            out.append({"id": r["id"], "answer": said})
     return out
 
 

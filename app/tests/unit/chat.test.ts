@@ -310,6 +310,21 @@ describe('flow\'s own lines', () => {
     ])
     expect(t.notes).toEqual([{ id: expect.any(String), kind: 'summary', summary: 'The person asked about tax.' }])
   })
+  it('says under the reply that recorded it what the person chose there, once, with the row Change opens', () => {
+    const [t] = toChat([
+      { type: 'user_message', text: 'Let us go with the download link, emails get lost' },
+      { type: 'assistant', message: { id: 'm', content: [{ type: 'text', text: 'Recorded: the download link.' }] } },
+      { type: 'flow', event: 'turn_end', code: 0 },
+      { type: 'flow', event: 'recorded', decision: 'rec:3', chosen: 'A download link', entity: 'plan:Q1' },
+      { type: 'flow', event: 'recorded', decision: 'rec:3', chosen: 'A download link', entity: 'plan:Q1' },
+      { type: 'flow', event: 'result', thread: 'ABC-123/plan:Q1', recorded: 'rec:3' }
+    ])
+    expect(t.notes).toEqual([{ id: expect.any(String), kind: 'recorded', chosen: 'A download link', entity: 'plan:Q1' }])
+    // Nothing recorded, nothing said: a reply while the person still weighs it.
+    const [weighing] = toChat([{ type: 'user_message', text: 'is a link safer?' }, { type: 'flow', event: 'turn_end', code: 0 },
+      { type: 'flow', event: 'result', thread: 'ABC-123/plan:Q1', recorded: null }])
+    expect(weighing.notes).toEqual([])
+  })
   it('reads a turn as answered at its result, with nothing shown for Flow\'s answered line or the bookkeeping after it', () => {
     const lines = [
       { type: 'user_message', text: 'and the empty list?' },
