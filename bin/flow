@@ -236,6 +236,15 @@ class Refusal(FlowError):
         FlowError.__init__(self, message or own)
 
 
+class Gone(Refusal):
+    """What a thread or a decision names is not on the card any more (a later pass worded it anew, replaced it, or
+    the walkthrough was written again): `failed.gone`, which the app says in its own words. `message` is the
+    terminal's, which names what was looked for."""
+
+    def __init__(self, message):
+        Refusal.__init__(self, "failed.gone", message)
+
+
 class ReadAheadWrite(RuntimeError):
     """A turn read ahead (prepared_turn, before the person sends) reached a write: never a FlowError, so nothing reads
     it as the card's trouble; the turn reads, and writes, once its message comes."""
@@ -7126,7 +7135,7 @@ def plan_review_thread_finding(t, key):
         findings = []
     f = next((x for x in findings if isinstance(x, dict) and x.get("id") == m.group(1)), None)
     if not f:
-        raise FlowError("the plan review has no finding %s" % m.group(1))
+        raise Gone("the plan review has no finding %s" % m.group(1))
     return f
 
 
@@ -12282,22 +12291,40 @@ def thread_passages(t):
 
 
 def find_finding(t, key):
-    found = [dict(f, key=finding_key(f)) for f in cached_findings(t)] if t.kind == "review" else \
-        open_findings(t, include_decided=True)
+    """The finding `key` names, with its key: on a review, the row its Findings tab lists (review_row); on the person's
+    own change, an open finding, a decided one, or a failing test. Refused as gone (Gone) when none has it."""
+    if t.kind == "review":
+        return review_row(t, key)[1]
     # A failing test is a finding only while its pass is current; the app may still show it (and take a decision on
     # it) after the code moved on or while a new pass runs, so it is found from the test report too.
-    if t.kind != "review":
-        found = found + [dict(f, key=finding_key(f)) for f in scenario_findings(t)]
-    for f in found:
-        if f["key"] == key:
-            return f
-    # A follow-up round's own finding (`round<n>:<key>`, round_key), as the Findings tab lists it under its round.
-    if t.kind == "review" and key.startswith("round"):
-        for r in ((t.state.get("review") or {}).get("followup") or {}).get("rounds") or []:
-            for f in round_file_findings(t, r.get("round")):
-                if round_key(r.get("round"), f) == key:
-                    return dict(f, key=key)
-    raise FlowError("no finding with key %s on this task (`flow status --json` lists them under findings)" % key)
+    found = open_findings(t, include_decided=True) + [dict(f, key=finding_key(f)) for f in scenario_findings(t)]
+    f = next((f for f in found if f["key"] == key), None)
+    if f is None:
+        raise Gone("no finding with key %s on this task (`flow status --json` lists them under findings)" % key)
+    return f
+
+
+def review_rows(t, findings=None):
+    """Every finding a review's Findings tab lists, by the key it is decided and asked about under: {key: (round,
+    finding)}. The review's own findings (cached_findings, `findings` when already read) by finding_key, round None,
+    and each follow-up round's own (round_file_findings) by round_key, with its round. `flow status` lists them under
+    the same keys (review_status, round_findings); a thread, its read-ahead and every decision look a key up here
+    (review_row), so a row the app shows is one the engine finds, while a round runs and after it too."""
+    rows = {finding_key(f): (None, f) for f in (cached_findings(t) if findings is None else findings)}
+    for r in ((t.state.get("review") or {}).get("followup") or {}).get("rounds") or []:
+        for f in round_file_findings(t, r.get("round")):
+            rows.setdefault(round_key(r.get("round"), f), (r.get("round"), f))
+    return rows
+
+
+def review_row(t, key, rows=None):
+    """The finding row `key` names on a review (review_rows): (its round or None, the finding with its key). Refused as
+    gone when the review lists none under it (a later pass worded it anew, or replaced it)."""
+    rows = review_rows(t) if rows is None else rows
+    if key not in rows:
+        raise Gone("no finding with key %s on this review (`flow status --json` lists them under findings)" % key)
+    n, f = rows[key]
+    return n, dict(f, key=key)
 
 
 def write_notes_points(notes, points, section=None):
@@ -12532,18 +12559,13 @@ def note_only(item, earlier):
         and earlier.get("decision") == item.get("decision")
 
 
-def round_decide(t, items):
+def round_decide(t, items, rows):
     """Decisions on follow-up rounds' own findings (keys `round<n>:...`, round_key), as the Findings tab makes them on
     any other finding: `comment` (or `ask`) keeps one as a comment to post, a discussion point as `flow followup
     --raise` records it, which `flow comments` drafts and posts with the others; `drop` lets it go; `undecided` takes
-    the decision back while its comment is not on the PR. Returns what was recorded, as triage_decide does."""
-    fu = t.state["review"].get("followup") or {}
-    by_key = {round_key(r.get("round"), f): (r.get("round"), f) for r in fu.get("rounds") or []
-              for f in round_file_findings(t, r.get("round"))}
-    for item in items:
-        if item.get("key") not in by_key:
-            raise FlowError("no finding with key %s in this review's rounds (`flow status --json` lists them)"
-                            % item.get("key"))
+    the decision back while its comment is not on the PR. `rows`: the review's rows (review_rows), each item's among
+    them. Returns what was recorded, as triage_decide does."""
+    by_key = {item["key"]: rows[item["key"]] for item in items}
     posted = {i for p in t.state["review"].get("posted") or [] for i in p.get("ids") or []}
     notes, recorded = t.p("discuss-notes.md"), []
     with notes_locked(t):
@@ -12553,7 +12575,8 @@ def round_decide(t, items):
             n, f = by_key[item["key"]]
             point = next((p for p in points if p.get("finding") == f["id"] and p.get("round") == n), None)
             if point and point.get("id") in posted:
-                raise FlowError("your comment on %s is already on the pull request" % item["key"])
+                raise Refusal("not_needed.posted_already", "your comment on %s is already on the pull request"
+                              % item["key"])
             if item["decision"] == TRIAGE_UNDO:
                 if point:
                     points.remove(point)
@@ -12606,14 +12629,15 @@ def triage_decide_now(t, items):
         if item.get("decision") not in TRIAGE_DECISIONS + (TRIAGE_UNDO,):
             raise FlowError("a triage decision is one of %s, not %r" % (", ".join(TRIAGE_DECISIONS + (TRIAGE_UNDO,)),
                                                                          item.get("decision")))
-    later = [i for i in items if ROUND_KEY.match(str(i.get("key") or ""))]
-    items = [i for i in items if i not in later]
     findings = [dict(f, key=finding_key(f)) for f in cached_findings(t)]
-    by_key = {f["key"]: f for f in findings}
+    rows = review_rows(t, findings)
     for item in items:
-        if item.get("key") not in by_key:
-            raise FlowError("no finding with key %s in this review (`flow status --json` lists them)" % item.get("key"))
-    from_rounds = round_decide(t, later) if later else []
+        review_row(t, str(item.get("key") or ""), rows)
+    # A follow-up round's own finding is decided as a discussion point (round_decide); the review's own in triage.
+    later = [i for i in items if rows[i["key"]][0] is not None]
+    items = [i for i in items if i not in later]
+    by_key = {f["key"]: f for f in findings}
+    from_rounds = round_decide(t, later, rows) if later else []
     if not items:
         # A round's decision, and the note on it, kept for a later round that restates it (remember_settled).
         keep_settled(t, findings)
@@ -12877,7 +12901,7 @@ def walkthrough_item(t, about):
     try:
         return fi.resolve(fi.load(t.dir), about)
     except fi.ItemError as e:
-        raise FlowError(str(e))
+        raise Gone(str(e)) if e.code == 404 else FlowError(str(e))
 
 
 def item_thread_prompt(t, item):
@@ -12933,8 +12957,7 @@ def record_entity(t, key):
         for e in rec.get(field) or []:
             if isinstance(e, dict) and e.get("id") == eid:
                 return kind, e
-    raise FlowError("no decision or evidence %s in this card's record (`flow status --json` lists them under record)"
-                    % eid)
+    raise Gone("no decision or evidence %s in this card's record (`flow status --json` lists them under record)" % eid)
 
 
 def record_thread_prompt(t, kind, e):
@@ -13001,7 +13024,7 @@ def review_thread(t, key):
     th = next((x for x in notes_json(address.p("comments.md"), "threads") if x.get("id") == m.group(1)), None) \
         if address.state else None
     if not th:
-        raise FlowError("no review thread %s on this card's PR; open Reviewers said again" % m.group(1))
+        raise Gone("no review thread %s on this card's PR; open Reviewers said again" % m.group(1))
     return address, th
 
 
@@ -14621,7 +14644,7 @@ def own_point(t, key):
         return None
     point = next((p for p in discuss_points(t) if p.get("id") == m.group(1)), None)
     if not point:
-        raise FlowError("no finding of your own %s on this review" % m.group(1))
+        raise Gone("no finding of your own %s on this review" % m.group(1))
     return point
 
 
@@ -28755,9 +28778,6 @@ def commits_after(live, seen, head):
     if not seen or seen not in shas:
         return [] if seen and seen == head else None
     return commits[shas.index(seen) + 1:]
-
-
-ROUND_KEY = re.compile(r"^round(\d+):(.+)$")
 
 
 def round_key(n, f):

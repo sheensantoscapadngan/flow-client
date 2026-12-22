@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { answerText, chatBusy, linkIds, liveStatus, splitTurn, toChat, workSummary, type ChatTurn, type Step } from '@shared/chat'
+import { answerText, chatBusy, linkIds, liveStatus, refusalWords, splitTurn, toChat, workSummary, type ChatTurn, type Step } from '@shared/chat'
+import { reasonLine } from '@shared/reasons'
 
 const FIX = join(__dirname, '..', '..', 'fixtures')
 type Line = Record<string, any> & { type: string }
@@ -155,7 +156,7 @@ describe('flow\'s own lines', () => {
       'info:Reviewing the plan…',
       'good:Plan review: approved',
       'good:The plan review approved the plan. It is ready to approve.',
-      'bad:flow stopped: flow: the plan is locked'
+      'bad:Flow stopped before it finished.'
     ])
   })
   it('says why a turn waits before it starts, on the same turn, and why one that never started failed', () => {
@@ -174,7 +175,23 @@ describe('flow\'s own lines', () => {
       waiting,
       { type: 'flow', event: 'exit', code: 1, error: 'flow: code or reports changed during confirmation; rerun' }
     ])
-    expect([failed.state, failed.error]).toEqual(['failed', 'flow stopped: flow: code or reports changed during confirmation; rerun'])
+    expect([failed.state, failed.error]).toEqual(['failed', 'Flow stopped before it finished.'])
+  })
+  it('says why a turn could not run in the app\'s words, never flow\'s own: those stay in the turn\'s log', () => {
+    const raw = 'flow: reading ahead failed\nflow: no finding with key risk:4 on this review (`flow status --json` lists them under findings)\nflow-reason: {"code": "failed.gone", "fields": {}}'
+    const [gone] = toChat([
+      { type: 'user_message', text: 'is this real?' },
+      { type: 'flow', event: 'exit', code: 1, error: raw, reason: { code: 'failed.gone', fields: {} }, log: '/home/tester/flow/shop/logs/thread-turn.log' }
+    ])
+    expect([gone.state, gone.error, gone.refused, gone.log]).toEqual(['failed', reasonLine('failed.gone'), true, '/home/tester/flow/shop/logs/thread-turn.log'])
+    expect(gone.error).not.toMatch(/risk:4|--json|flow status|flow-reason|`/)
+    // A reason the app has no words for, or none at all: that it stopped, with the log behind Details.
+    const [other] = toChat([
+      { type: 'user_message', text: 'is this real?' },
+      { type: 'flow', event: 'exit', code: 1, error: 'flow: a thread turn needs a message (--message)', log: '/tmp/x.log' }
+    ])
+    expect([other.error, other.refused, other.log]).toEqual(['Flow stopped before it finished.', undefined, '/tmp/x.log'])
+    expect(refusalWords({ code: 'failed.not_a_code' })).toBeNull()
   })
   it('shows nothing of a turn\'s timing (bin/flow turn_timing): it is for the logs', () => {
     const [t] = toChat([

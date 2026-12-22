@@ -69,6 +69,7 @@
   "failed.worktree_gone": {"fields": [], "terminal": "The change's folder is gone; reopen the card first."},
   "failed.no_browser": {"fields": [], "terminal": "Flow's browser isn't running; start it first."},
   "failed.not_replayable": {"fields": [], "terminal": "That test can't be replayed."},
+  "failed.gone": {"fields": [], "terminal": "That isn't on this card any more: it changed since it was listed."},
   "failed.too_many": {"fields": ["of"], "terminal": "Too many are already waiting on this card."},
   "failed.nothing_to_undo": {"fields": [], "terminal": "There is nothing to undo."},
   "failed.nothing_to_check": {"fields": [], "terminal": "No code changed, so there is nothing to check."},

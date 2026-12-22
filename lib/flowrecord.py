@@ -635,18 +635,9 @@ def walkthrough_data(task_dir):
 
 
 def section_block(section):
-    """A walkthrough section's JSON block: its `data`, else the block its raw Markdown ends with (a part written
-    before flow lifted it out), else None."""
-    if isinstance(section.get("data"), dict):
-        return section["data"]
-    raw = section.get("raw") or ""
-    i = raw.rfind("```json")
-    m = re.match(r"```json[ \t]*\n(.*?)\n```\s*$", raw[i:], re.S) if i >= 0 else None
-    try:
-        data = json.loads(m.group(1)) if m else None
-    except ValueError:
-        return None
-    return data if isinstance(data, dict) and data.get("part") == section.get("id") else None
+    """A walkthrough section's JSON block (lib/flowitems.py part_block)."""
+    import flowitems
+    return flowitems.part_block(section)
 
 
 def flow_headings(section):
@@ -1881,7 +1872,6 @@ def followed_stop(record):
             "action": "decisions", "items": items, "decisions": [i["key"] for i in items]}
 
 
-RISK_KEY = re.compile(r"^[A-Z]{1,3}\d+$")
 # A point worth raising that opens with what is at stake (skills/walkthrough-doc): its title is what follows.
 STAKES = ("Could take down the platform", "Reaches outside the feature", "Breaks existing clients",
           "Changes what people rely on")
@@ -1931,31 +1921,28 @@ def raise_title(point):
 
 def walk_choices(walk):
     """The walkthrough's choices as the app's changeChoices makes them ({id, kind, title, key, since}): each risk to
-    decide from the Risks part's block, each point worth raising. None when the risks are only a table with no block
-    (a page from before keys): the app matches those itself."""
+    decide, by the key the listing gives it (lib/flowitems.py risk_items), each point worth raising. None when the
+    risks are only a table with no block (a page from before keys): the app matches those itself."""
+    import flowitems
     sections = {s.get("id"): s for s in walk.get("sections") or [] if isinstance(s, dict)}
     out = []
     risk = sections.get("risk")
     if risk:
         block = section_block(risk)
-        rows = block.get("decide") if isinstance(block, dict) else None
-        if not isinstance(rows, list):
-            if re.search(r"needs a decision[^\n]*\n+\s*\|", risk.get("md") or "", re.I):
-                return None
-            rows = []
-        seen = set()
-        for i, r in enumerate(x for x in rows if isinstance(x, dict)):
-            k = str(r.get("id") or "").strip()
-            key = "risk:%s" % k if RISK_KEY.match(k) and k not in seen else None
-            seen.add(k)
-            # `stake`: it needs the person (the app's amber dot, behaviour.ts changeChoices): a risk whose level asks
-            # for attention.
-            out.append({"id": key or "risk:%d" % (i + 1), "kind": "risk", "title": plain_md(r.get("risk")),
-                        "key": key, "since": r.get("since") if isinstance(r.get("since"), str) else None,
-                        "detail": plain_md(r.get("what")) or None,
-                        "stake": bool(re.search(r"attention|high|medium", str(r.get("level") or ""), re.I))})
+        if not isinstance(block.get("decide") if isinstance(block, dict) else None, list) \
+                and flowitems.risk_table(risk.get("md") or ""):
+            return None
+        for r in flowitems.risk_items(walk):
+            # A keyed risk in its block's words (the writer's, which a rewrite keeps the key of); one the block does
+            # not name in its table row's. `stake`: it needs the person (the app's amber dot, behaviour.ts
+            # changeChoices): a risk whose level asks for attention.
+            row = r["row"] or r
+            out.append({"id": r["key"], "kind": "risk", "title": plain_md(row.get("risk")),
+                        "key": r["key"] if r["row"] else None,
+                        "since": row.get("since") if isinstance(row.get("since"), str) else None,
+                        "detail": plain_md(row.get("what")) or None,
+                        "stake": bool(re.search(r"attention|high|medium", str(row.get("level") or ""), re.I))})
     if sections.get("raise"):
-        import flowitems
         # A point's key is the one its block gives it (raise:RP1, kept across versions), else its place (raise:2),
         # which is no key at all: it is then known by its words.
         for key, _, p, row in flowitems.raise_items(walk):

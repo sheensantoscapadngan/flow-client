@@ -112,6 +112,8 @@ const WORDS: Record<string, (f: Fields) => string> = {
   'failed.worktree_gone': () => 'The change’s folder is gone. Reopen the card first.',
   'failed.no_browser': () => 'Flow’s browser isn’t running. Start it first.',
   'failed.not_replayable': () => 'That test can’t be replayed.',
+  // What a thread or a decision is about went from the card's list (a later pass worded it anew or replaced it).
+  'failed.gone': () => 'It isn’t on this card any more: the list changed since. Try again from the list as it is now.',
   'failed.too_many': () => 'Too many requests are already waiting on this card.',
   'failed.nothing_to_undo': () => 'There is nothing to undo.',
   'failed.nothing_to_check': () => 'No code changed, so there is nothing to check.',

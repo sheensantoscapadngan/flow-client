@@ -8107,6 +8107,152 @@ def round_stop_test():
         api.stop(main)
 
 
+def finding_rows_test():
+    print("== every finding row a review lists is one its thread, its read-ahead and each decision find, in every group, "
+          "while a follow-up round runs and after it")
+    risks = os.path.join(TMP, "finding-rows-risks.json")
+    # The Risks part as an edit can leave it: its table asks about a risk its block gives no key, so the page knows it
+    # by its place.
+    json.dump({"md": "### Needs a decision\n\n| Risk | Level | What happens |\n|---|---|---|\n"
+                     "| Slow imports on large shops | Needs attention | The import stops. |\n"
+                     "| Full access reaches beyond the shop | Needs attention | Another shop's orders can be read. |\n",
+               "block": {"part": "risk", "decide": [{"id": "RK1", "risk": "Slow imports on large shops",
+                                                    "level": "Needs attention", "what": "The import stops."}]}},
+              open(risks, "w"))
+    e = round_env("finding-rows", FAKE_RISKS=risks, FAKE_DOC_ITEMS="1", FAKE_CONFIRM_KIND=json.dumps({"SEC-1": "cleanup"}))
+    main = "review-feature"
+    e.flow("review", "--yes", "--no-triage", env={"FAKE_T2": "fail"})
+    about = os.path.join(TMP, "finding-rows-own.json")
+    json.dump({"own": True, "text": "The total stays grey after saving."}, open(about, "w"))
+    e.flow("comment-draft", "--json", "--about-file", about)
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=e.env)
+
+    def rows():
+        """The rows the Findings tab draws, by group, from what the app reads: the status and the walkthrough."""
+        st = status_json(e)
+        found = st["findings"]["open"]
+        later = (st.get("followup") or {}).get("findings") or []
+        items = (api.walkthrough(main).get("data") or {}).get("items") or []
+        claimed = set(((st.get("record") or {}).get("page") or {}).get("claimed_findings") or [])
+        groups = {"current": [f["key"] for f in found if f.get("kind") != "cleanup" and not f.get("same_as")],
+                  "tidy-ups": [f["key"] for f in found if f.get("kind") == "cleanup"],
+                  "a failing test's": [f["key"] for f in found if f["key"] in claimed or f.get("review") == "test"],
+                  "carried": [f["key"] for f in found + later if f.get("same_as")],
+                  "risks": [i["key"] for i in items if i.get("part") == "risk"],
+                  "points worth raising": [i["key"] for i in items if i.get("part") == "raise"],
+                  "yours": ["own:%s" % p["id"] for p in st["discuss"]["points"] if p.get("source") == "own"]}
+        for f in later:
+            if not f.get("same_as"):
+                groups.setdefault("round %d" % (f["round"] + 1), []).append(f["key"])
+        return st, groups
+
+    def read_ahead(key):
+        r = subprocess.run([FLOW, "thread", key, "--turn"], cwd=e.repo, env=dict(e.env, FLOW_TURN_AWAIT="1"), input="",
+                           capture_output=True, text=True, timeout=FLOW_TIMEOUT_S)
+        return r.returncode == 0 and "reading ahead failed" not in r.stderr
+
+    def asked(key):
+        r = subprocess.run([FLOW, "thread", key, "--turn", "--message", "Is this real?"], cwd=e.repo, env=e.env,
+                           capture_output=True, text=True, timeout=FLOW_TIMEOUT_S)
+        return r.returncode == 0 and flow_events(ndjson(r.stdout), "result")
+
+    kept = {}
+    batch = os.path.join(TMP, "finding-rows-batch.json")
+
+    def decided(keys):
+        """Drop it on every finding row, then Undo, as the rows' buttons do (one batch each): every key is found, or
+        the batch is refused. One decided for a later round to restate (`kept`) is dropped again with its reason."""
+        ok = True
+        for d in ("drop", "undecided"):
+            json.dump([dict({"key": k, "decision": d}, **({"note": kept[k]} if k in kept else {}))
+                       for k in keys if d == "drop" or k not in kept], open(batch, "w"))
+            r = subprocess.run([FLOW, "decide", "--json", "--batch", batch], cwd=e.repo, env=e.env, capture_output=True,
+                               text=True, timeout=FLOW_TIMEOUT_S)
+            ok = ok and r.returncode == 0
+            if r.returncode:
+                print("  " + r.stderr.strip()[-300:])
+        return ok
+
+    def reach(groups, turns=()):
+        """The rows, by group, that their thread's read-ahead or their thread (the groups in `turns`) does not find,
+        and "decisions" when a decision does not find a finding row. A walkthrough's risk or point, and one of your
+        own, is decided by its answer, not by its key; a row restating an earlier decision shows that decision."""
+        missed = {}
+        for g, keys in groups.items():
+            for k in keys:
+                if not read_ahead(k) or (g in turns and not asked(k)):
+                    missed.setdefault(g, []).append(k)
+        findings = [k for g, keys in groups.items() if g not in ("risks", "points worth raising", "yours", "carried")
+                    for k in keys]
+        if not decided(list(dict.fromkeys(findings))):
+            missed["decisions"] = findings
+        return missed
+
+    st, groups = rows()
+    table = [l for l in json.load(open(risks))["md"].splitlines() if l.startswith("| ") and not l.startswith("| Risk")]
+    cards = set(((st.get("record") or {}).get("choices") or {}).get("cards") or {})
+    check(len(groups["risks"]) == len(table) and "risk:RK1" in groups["risks"]
+          and set(groups["risks"] + groups["points worth raising"]) <= cards,
+          "the walkthrough lists every risk its table asks, the one its block has no key for by its place, and the "
+          "record places each under the same key (%r, %r)" % (groups["risks"], sorted(cards)))
+    check(all(groups[g] for g in ("current", "tidy-ups", "a failing test's", "risks", "points worth raising", "yours")),
+          "the review lists a row in each group (%r)" % groups)
+    # A thread's read-ahead looks its row up as the thread does (thread_target): Ask itself is tried on some.
+    missed = reach(groups, turns=("risks", "points worth raising", "yours"))
+    check(not missed, "every row the review lists is found by its read-ahead and its decisions, and Ask on a risk, a "
+          "point or your own answers (%r)" % missed)
+
+    # A round, a decision the next round's finding restates, and the next round held mid-way.
+    round_posted(e)
+    first = groups["current"][0]
+    kept[first] = "only admins see it"
+    e.flow("decide", first, "drop", "--reason", kept[first])
+    e.env["FAKE_SAME_AS"] = json.dumps({first.split("@")[0]: first.split("@")[0]})
+    round_push(e, "calc.js")
+    e.flow("followup", "--no-test")
+    round_push(e, "calc.js")
+    held = os.path.join(TMP, "finding-rows-held")
+    slow = flowapi.Api([sys.executable, FLOW], e.work, "t", "test",
+                       env=dict(e.env, FAKE_SLOW="review-impact", FAKE_SLOW_UNTIL=held, FAKE_SLOW_SECS="300"))
+    impact = e.n("review-impact")
+    try:
+        pid = slow.start(main, "followup", ["--no-test"])["pid"]
+        check(wait_for(lambda: e.n("review-impact") > impact, 120), "the next round is running, one review held")
+        _, during = rows()
+        check(during.get("round 2") and during["carried"],
+              "while it runs, the earlier round's findings and one restating a decided finding are listed (%r)" % during)
+        missed = reach(during, turns=("carried",))
+        check(not missed, "while a round runs, every row listed is found by its read-ahead and its decisions, and Ask "
+              "on the restating one answers (%r)" % missed)
+    finally:
+        open(held, "w").write("go\n")
+    check(wait_for(lambda: not flowapi.flowpid.alive(pid), 180)
+          and len(e.state(main)["review"]["followup"].get("rounds") or []) == 2, "the round finishes")
+    _, after = rows()
+    missed = reach(after, turns=("round 3", "risks"))
+    check(after.get("round 3") and not missed,
+          "after it, every row listed, the new round's too, is found by its read-ahead and its decisions, and Ask on "
+          "the new round's answers (%r)" % missed)
+
+    # A row no longer listed (another pass replaced it): refused as gone, in the app's words, never flow's.
+    gone = "round9:NOPE-1@000000"
+    r = subprocess.run([FLOW, "decide", "--json", gone, "drop"], cwd=e.repo, env=e.env, capture_output=True, text=True)
+    check(r.returncode == 1 and (flowapi.flow_reason(r) or {}).get("code") == "failed.gone",
+          "a decision on a row no longer listed is refused as gone (%s)" % r.stderr[-200:])
+    try:
+        api.decide(main, {"key": gone, "decision": "drop"})
+        x = None
+    except flowapi.ApiError as err:
+        x = err
+    check(x is not None and x.reason == "failed.gone", "and the app's answer carries the reason, for its own words")
+    lines = list(api.thread_turn(main, gone, {"message": "Is this real?"}))
+    end = flow_events(lines, "exit")[-1] if flow_events(lines, "exit") else {}
+    check(end.get("code") and end.get("reason") == {"code": "failed.gone", "fields": {}} and end.get("log"),
+          "Ask on it stops saying why as a reason code, flow's own words left in its log (%r)" % end)
+
+
 def round_owes_test():
     print("== follow-up round: the card's reviews stay current for the commits a round reviewed, and its steps name the work")
     e = round_env("round-owes")
@@ -18168,7 +18314,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])

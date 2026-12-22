@@ -1824,6 +1824,14 @@ Whatever needs deciding belongs in Decisions (2026-12-13).
   takes `risk:<key>` or a point worth raising's `raise:<key>` only); a later answer under the same subject replaces it, newest wins. Which earlier answer is
   about which card is the engine's, as for every kind ("Answered once", section 19): the record's `choices` carries
   each card's standing, and `matchChoices` reads it.
+  **One name per risk** (0.5.8). The risks are the rows of the "Needs a decision" table, each named once, by flow
+  (lib/flowitems.py `risk_items`): the block's key for the row in the same words (else in the same place, when both
+  list as many), and `risk:N` by its place for a row the block gives none, as an edit can leave the table ahead of
+  its block. The listing the app reads (walkthrough.json `items`), a thread's lookup (`resolve`, `is_item_key`) and
+  the record's cards (lib/flowrecord.py `walk_choices`) all take them from there, and the app takes each risk's key
+  from `items` (behaviour.ts `parseRisks`, `RiskRow.key`), never numbering one itself: a risk card's Ask, its
+  read-ahead and the engine's placing of it under a finding name the same risk. A by-place key is never a `subject`:
+  only a block's key carries an answer across rewrites.
   1. **By key** (tier a): the answer recorded under the card's subject, counted as answered with no click while the
      wordings still share a fifth of their meaning words; the writer was handed the earlier table and said it is the
      same risk, and the floor catches a key given to a different risk by mistake, which then asks as below.
@@ -4955,6 +4963,13 @@ null while not decided) and the discussion point that holds it. `flow decide rou
 and posting are round 1's: Comment on it is a comment to draft, Drop it is kept on disk, and `undecided` takes the
 point back while its comment is not up. `flow followup --raise` takes the round key too. Only the latest round's
 undecided findings count as new; one with `same_as` (section 32) is not new, its earlier decision stands.
+**One lookup** (0.5.8): every finding row a review lists, the review's own (current, tidy-ups, a failing test's,
+carried) and each round's, is found by the same table `flow status` lists them from (bin/flow `review_rows`:
+`cached_findings` by `finding_key`, each round's `round_file_findings` by `round_key`), and a thread, its read-ahead
+and every decision look a key up there (`review_row`), while a round runs and after it. A key no longer listed (a
+later pass worded it anew or replaced it) is refused as `failed.gone`, as is any other thread whose subject went
+(an own point, a walkthrough item, a record entry, a reviewer's thread). `finding_rows_test` lists every row of every
+group and checks each one is found.
 
 **Never waiting over something new.** Once your review is up, `review_phase` gives the author's turn only when nothing
 waits on you: the round's drafted replies (`followup.replies_due`) are `round`; anything new to decide
@@ -6523,7 +6538,11 @@ The engine says why something waits, what runs, why a request is not needed or w
 its fields (`lib/flowreasons.json`); the app writes the sentence (shared/reasons.ts `reasonLine`, `waitLine`,
 `entryLine`), and an API error with a code is said in the app's words (shared/errors.ts). A code the app does not
 know says "Flow couldn't do that. Try again.", never the code. `reasons.test.ts` checks every code has words and none
-leaks an engine name.
+leaks an engine name. A conversation's turn that flow refused carries its code on the stream's `exit` line
+(lib/flowapi.py `stream_of`, `reason`), and the decision and comment-draft answers carry theirs (`command_failed`): a
+failed turn says "Flow couldn't answer." with the app's words for the code under it (shared/chat.ts `refusalWords`,
+`refused`), and one with no known code says "Flow stopped before it finished." under Details. Flow's own words (keys,
+flags, `flow status --json` hints) stay in the turn's log, which Details opens.
 
 ### What still waits, and what is gone
 

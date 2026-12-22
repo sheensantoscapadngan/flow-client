@@ -5,6 +5,7 @@
 // agent adds its own reader beside `claudeLine` and the same model holds it.
 import { BROWSER_TOOL } from './pane-tabs'
 import { engineLine } from './display'
+import { isReason, reasonLine } from './reasons'
 
 export interface Attachment {
   id: string
@@ -70,6 +71,9 @@ export interface ChatTurn {
   state: 'running' | 'done' | 'stopped' | 'failed'
   /** Why the turn failed, in plain words. */
   error?: string
+  /** Flow refused the turn for a reason the app has words for (refusalWords): `error` says what to do, so it shows
+   * with the failure, not only under Details. */
+  refused?: boolean
   /** The turn's log (an absolute path on the card's machine) when flow kept one: Show log reads it. */
   log?: string
   /** The tool that refused the turn because it isn't signed in on the card's machine (flow's error `signin`). */
@@ -340,6 +344,14 @@ function dropBrowserAsk(t: ChatTurn): void {
   if (!step.text.trim()) t.steps.splice(i, 1)
 }
 
+/** Why a turn's command refused, as the person reads it: the app's words for the reason code on flow's exit line
+ * (`reason`, shared/reasons.ts), or null when it gave none the app knows. Never flow's own words, which name keys,
+ * flags and commands: those stay in the turn's log, which Details opens. */
+export function refusalWords(reason: unknown): string | null {
+  const code = reason && typeof reason === 'object' ? (reason as { code?: unknown }).code : null
+  return isReason(code) ? reasonLine(reason as { code: string; fields?: Record<string, unknown> }) : null
+}
+
 // ------------------------------------------------------------------------------------------------ the fold
 
 /**
@@ -416,10 +428,13 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
             t.notes = t.notes.filter((x) => !(x.kind === 'status' && x.tone === 'bad'))
             end(t, at, 'stopped')
           } else if (Number(line.code ?? 0)) {
-            const text = `flow stopped${line.error ? `: ${String(line.error).split('\n').pop()}` : ''}`
+            // Why, in the app's words (refusalWords); flow's own words stay in its log, which Details opens.
+            const why = refusalWords(line.reason)
+            const text = why ?? 'Flow stopped before it finished.'
             // A turn that was running failed; after one (flow's Done step), it is a note.
             if (t === turn) {
-              t.error ??= text
+              if (t.error === undefined) Object.assign(t, { error: text }, why ? { refused: true } : {})
+              if (typeof line.log === 'string' && line.log) t.log ??= line.log
               end(t, at, 'failed')
             } else if (!t.error) t.notes.push({ id: id('n'), kind: 'status', text, tone: 'bad' })
           } else if (turn) end(t, at)

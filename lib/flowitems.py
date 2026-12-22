@@ -6,8 +6,9 @@ Keys name an item the way the app does:
   across versions, so an answer, a thread or a comment draft stays on its point); `raise:N`, the Nth point (from 1),
   on a page from before those keys, and still found by place on any page;
 - `disputed:<part>:N`: the Nth "Disputed" note in a part (a section such as `rules`, or a chapter ID such as `G2`);
-- `<part>:<id>`: an item of a part's JSON block, by its stable id (`rules:R2`, `surface:S1`, `flows:J1`, `feel:FC1`,
-  `risk:RK2`, a risk to decide, which is also the subject its answer is recorded under).
+- `risk:RK2`: a risk the Risks part asks the person to decide, by the key its JSON block gives it (also the subject
+  its answer is recorded under); `risk:N`, the Nth, for one the block gives no key (risk_items);
+- `<part>:<id>`: an item of a part's JSON block, by its stable id (`rules:R2`, `surface:S1`, `flows:J1`, `feel:FC1`).
 The overview and the manual tests an older walkthrough.json still holds are no part of it: nothing shows them.
 An item can also be named by a quote from the page (`{"quote": ..., "part": ...}`).
 
@@ -26,8 +27,9 @@ ITEM_ID = re.compile(r"^[A-Z]{1,3}\d+$")
 # The parts whose JSON block holds items, and the lists in each block.
 DATA_LISTS = {"surface": ("inventory", "screens", "contracts", "existing_users", "outputs"),
               "flows": ("journeys", "decisions"), "rules": ("rules",), "feel": ("states", "copy"),
-              "underneath": ("schema", "migrations", "backfills", "json_keys", "routes", "also"),
-              "risk": ("decide",)}
+              "underneath": ("schema", "migrations", "backfills", "json_keys", "routes", "also")}
+# A risk to decide (risk_items): `risk:RK2` by its block's key, `risk:3` by its place.
+RISK_KEY = re.compile(r"^risk:(?:[A-Z]{1,3}\d+|[1-9]\d*)$")
 FILE_MAX = 1000000
 REV = re.compile(r"^(?!-)[A-Za-z0-9._/^~@{}-]{1,100}$")
 
@@ -116,6 +118,99 @@ def raise_items(data):
     durable = bool(points) and len(ids) == len(points) and len(set(ids)) == len(ids) and all(ITEM_ID.match(i) for i in ids)
     return [("raise:%s" % ids[i], ids[i], text, rows[i]) if durable else ("raise:%d" % (i + 1), str(i + 1), text, None)
             for i, text in enumerate(points)]
+
+
+def same_words(md):
+    """A wording as compared for "the same words" (the app's sameWords of its plain text): Markdown marks, case,
+    apostrophes, spaces and punctuation aside."""
+    s = re.sub(r"\[([^\[\]]*)\]\([^()]*\)", r"\1", str(md or ""))
+    s = re.sub(r"['\u2019]", "", re.sub(r"<[^<>]+>", " ", s.lower()))
+    return " ".join(re.findall(r"[a-z0-9]+", s))
+
+
+def table_cells(line):
+    """A Markdown table row's cells: split at each `|` that is not escaped, the outer ones dropped."""
+    cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip())]
+    return cells[1 if line.strip().startswith("|") else 0:len(cells) - (1 if line.strip().endswith("|") else 0)]
+
+
+def risk_table(text):
+    """The rows of the Risks part's "Needs a decision" table as the app reads them (shared/behaviour.ts parseRisks):
+    [{risk, level, what}], each cell's Markdown; None when the part has no such table ("None need a decision")."""
+    lines = (text or "").splitlines()
+    start = next((i for i, l in enumerate(lines)
+                  if re.match(r"^#{1,3}\s+(?:\d+\.\s*)?needs a decision", l.strip(), re.I)), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^#{1,3}\s", lines[i].strip())), len(lines))
+    rule = re.compile(r"^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$")
+    for i in range(start + 1, end - 1):
+        if "|" in lines[i] and rule.match(lines[i + 1].strip()):
+            head = table_cells(lines[i])
+            col = lambda pattern, fallback: next((n for n, h in enumerate(head) if re.search(pattern, h, re.I)),
+                                                 fallback)
+            risk, level, what = col(r"risk", 0), col(r"level|answer", 1), col(r"what happens|if it goes wrong|why", 2)
+            rows = []
+            for line in lines[i + 2:end]:
+                if "|" not in line or not line.strip():
+                    break
+                cells = table_cells(line)
+                cell = lambda n: cells[n] if n < len(cells) else ""
+                rows.append({"risk": cell(risk), "level": cell(level), "what": cell(what)})
+            return rows
+    return None
+
+
+def part_block(section):
+    """A walkthrough section's JSON block: its `data`, else the block its raw Markdown ends with (a part written
+    before flow lifted it out), else None."""
+    if isinstance(section.get("data"), dict):
+        return section["data"]
+    raw = section.get("raw") or ""
+    i = raw.rfind("```json")
+    m = re.match(r"```json[ \t]*\n(.*?)\n```\s*$", raw[i:], re.S) if i >= 0 else None
+    try:
+        data = json.loads(m.group(1)) if m else None
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) and data.get("part") == section.get("id") else None
+
+
+def risk_items(data):
+    """The risks the Risks part asks the person to decide, in its order, each with its key: [{key, id, risk, level,
+    what, row}]. One function names them for every reader: the listing the app takes its keys from, resolve, and the
+    record's choices (lib/flowrecord.py walk_choices), so a key the app shows is one flow finds again.
+
+    They are the rows of its "Needs a decision" table (the block's own rows when the part is its block alone), `risk`,
+    `level` and `what` as shown. Each takes the key its JSON block gives it (`decide`: the walkthrough-doc skill keeps
+    a risk's key across versions, and its answer is recorded under it): the block's row in the same words, else the
+    one in its place when the two list as many; an id given twice names its first risk only, and a malformed one none.
+    A risk with no key from the block (a page from before keys, or a table the block does not line up with) is
+    `risk:N` by its place. `row` is the block's row for it, or None."""
+    section = next((s for s in data.get("sections") or [] if isinstance(s, dict) and s.get("id") == "risk"), None)
+    if section is None:
+        return []
+    block = part_block(section) or {}
+    seen = set()
+    keyed = [r for r in block.get("decide") or [] if isinstance(r, dict) and ITEM_ID.match(str(r.get("id") or ""))
+             and not (r["id"] in seen or seen.add(r["id"]))] if isinstance(block.get("decide"), list) else []
+    shown = risk_table(section.get("md") or "")
+    if shown is None:
+        shown = [{"risk": str(r.get("risk") or ""), "level": str(r.get("level") or ""), "what": str(r.get("what") or "")}
+                 for r in block.get("decide") or [] if isinstance(r, dict)] if isinstance(block.get("decide"), list) else []
+    taken, rows = set(), [None] * len(shown)
+    for i, r in enumerate(shown):
+        rows[i] = next((k for k in keyed if k["id"] not in taken and same_words(k.get("risk")) == same_words(r["risk"])),
+                       None)
+        if rows[i]:
+            taken.add(rows[i]["id"])
+    if len(keyed) == len(shown):
+        for i, k in enumerate(keyed):
+            if rows[i] is None and k["id"] not in taken:
+                rows[i] = k
+                taken.add(k["id"])
+    return [dict(r, key="risk:%s" % (row["id"] if row else i + 1), id=row["id"] if row else str(i + 1), row=row)
+            for i, (r, row) in enumerate(zip(shown, rows))]
 
 
 def disputed_notes(text):
@@ -222,6 +317,13 @@ def resolve(data, about):
         text = points[n - 1]
         return {"key": key, "kind": "raise", "part": "raise", "part_title": part_title(data, "raise"), "id": str(n),
                 "title": point_title(text), "text": text, "item": None, "refs": refs_in(text)}
+    if RISK_KEY.match(key):
+        r = next((x for x in risk_items(data) if x["key"] == key), None)
+        if not r:
+            raise ItemError("Platform risk asks no risk %s" % bits[1])
+        item = r["row"] or {k: r[k] for k in ("risk", "level", "what")}
+        return {"key": key, "kind": "item", "part": "risk", "part_title": part_title(data, "risk"), "id": r["id"],
+                "title": r["risk"], "text": json.dumps(item, indent=1), "item": item, "refs": refs_in(item)}
     if bits[0] == "disputed" and len(bits) == 3 and bits[2].isdigit():
         text = part_text(data, bits[1])
         if text is None:
@@ -245,7 +347,8 @@ def resolve(data, about):
                             "id": bits[1], "title": item_title(item), "text": json.dumps(item, indent=1), "item": item,
                             "refs": refs_in(item)}
         raise ItemError("%s has no item %s" % (part_title(data, bits[0]), bits[1]))
-    raise ItemError("%s is not a walkthrough item key (raise:N, disputed:<part>:N, or <part>:<id>)" % key, 400)
+    raise ItemError("%s is not a walkthrough item key (raise:N, disputed:<part>:N, risk:N, or <part>:<id>)" % key,
+                    400)
 
 
 def point_title(text):
@@ -268,7 +371,8 @@ def page_parts(data):
 def listing(data):
     """Every item of the page with its key, as the app reads them from walkthrough.json's `items`, so the app never
     numbers them itself: [{key, kind, part, id, title, quote}]. `quote` is the item's text on the page (Worth
-    raising's point, or the Disputed note, with `claim` the passage it disputes); a JSON block's item has none."""
+    raising's point, the Disputed note, with `claim` the passage it disputes, or a risk to decide's row); any other
+    item of a JSON block has none."""
     out = []
     for key, ident, text, _ in raise_items(data):
         out.append({"key": key, "kind": "raise", "part": "raise", "id": ident, "title": point_title(text),
@@ -279,6 +383,9 @@ def listing(data):
                         "title": re.sub(r"\s+", " ", claim)[:120], "quote": note, "claim": claim})
     for section in data.get("sections") or []:
         part = section.get("id") if isinstance(section, dict) else None
+        if part == "risk":
+            out += [{"key": r["key"], "kind": "item", "part": "risk", "id": r["id"], "title": r["risk"],
+                     "quote": r["risk"]} for r in risk_items(data)]
         for name in DATA_LISTS.get(part, ()):
             for item in ((section.get("data") or {}).get(name) or []) if isinstance(section.get("data"), dict) else []:
                 if isinstance(item, dict) and ITEM_ID.match(str(item.get("id") or "")):
@@ -292,6 +399,7 @@ def listing(data):
 def is_item_key(key):
     bits = (key or "").split(":")
     return (bits[0] == "raise" and len(bits) == 2) or (bits[0] == "disputed" and len(bits) == 3) or \
+        bool(RISK_KEY.match(key or "")) or \
         (len(bits) == 2 and bits[0] in DATA_LISTS and bool(ITEM_ID.match(bits[1])))
 
 

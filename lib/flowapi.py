@@ -2583,7 +2583,11 @@ class Api:
                 with self._lock:
                     stopped = proc.pid in self._stopping
                     self._stopping.discard(proc.pid)
+                # Why it stopped as a reason code when the command refused with one (`flow-reason:`), which the app
+                # words itself; flow's own words stay in the log, which the app opens under Details.
+                found = flow_reason(type("Out", (), {"stderr": tail})()) if code and not stopped else None
                 yield {"type": "flow", "event": "exit", "code": code, "error": None if stopped else tail or None,
+                       "reason": flowreasons.public(found["code"], found.get("fields")) if found else None,
                        "log": str(log), "stopped": stopped}
             finally:
                 if not done:
@@ -3128,7 +3132,9 @@ class Api:
                 if p:
                     os.unlink(p)
         if r.returncode != 0:
-            raise ApiError(409, flow_error(r) or "flow decide failed")
+            # With its reason code when it refused with one (a finding no longer listed: failed.gone), which the app
+            # words; flow's own words name keys and commands.
+            raise command_failed(r, 409, "flow decide failed")
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -3215,7 +3221,7 @@ class Api:
                 or "not on the walkthrough" in message or "no screenshot" in message else \
                 400 if "is not an image" in message or "page, when given" in message \
                 or "cannot keep the pictures" in message else 409
-            raise ApiError(code, message)
+            raise command_failed(r, code, "flow comment-draft failed")
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):

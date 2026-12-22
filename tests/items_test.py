@@ -107,6 +107,72 @@ def listing_test():
           "an older walkthrough's overview and manual tests, which Flow no longer writes, list nothing")
 
 
+def risk_page(md, decide=None, raw=False):
+    """A page whose Risks part is `md` (its "Needs a decision" table) and a JSON block of `decide` rows, held as the
+    part's `data` or, for a part written before flow lifted it out (`raw`), at the end of its Markdown."""
+    block = {"part": "risk", "decide": decide} if decide is not None else None
+    section = {"id": "risk", "title": "Platform risk", "md": md, "data": None if raw else block}
+    if raw and block:
+        section["raw"] = md + "\n```json\n%s\n```\n" % json.dumps(block)
+    return {"sections": [section]}
+
+
+def risk_table(*rows):
+    return "### Needs a decision\n\n| Risk | Level | What happens |\n|---|---|---|\n" + "".join(
+        "| %s | Needs attention | %s |\n" % r for r in rows)
+
+
+def risk_items_test():
+    print("== each risk to decide by one key, for the listing, a thread and the record alike")
+    row = lambda i, r, w: {"id": i, "risk": r, "level": "Needs attention", "what": w}  # noqa: E731
+    keyed = risk_page(risk_table(("Slow imports on **large** shops", "The import stops."),
+                                 ("[Full access](https://example.com/scopes) reaches beyond the shop", "Orders leak.")),
+                      [row("RK2", "Full access reaches beyond the shop", "Orders leak."),
+                       row("RK1", "Slow imports on large shops", "The import stops.")])
+    check([(r["key"], r["risk"]) for r in flowitems.risk_items(keyed)]
+          == [("risk:RK1", "Slow imports on **large** shops"),
+              ("risk:RK2", "[Full access](https://example.com/scopes) reaches beyond the shop")],
+          "each row of the table takes its block's key by its words, Markdown aside, in the table's order")
+    # An edit changed the table and not the block: the row the block has no words for is known by its place.
+    edited = risk_page(risk_table(("Slow imports on large shops", "The import stops."),
+                                  ("Refunds over the limit email the wrong team", "Nobody sees them."),
+                                  ("Full access reaches beyond the shop", "Orders leak.")),
+                       [row("RK1", "Slow imports on large shops", "The import stops."),
+                        row("RK2", "Full access reaches beyond the shop", "Orders leak.")])
+    got = flowitems.risk_items(edited)
+    check([r["key"] for r in got] == ["risk:RK1", "risk:2", "risk:RK2"] and got[1]["row"] is None,
+          "a table row the block does not name is risk:N by its place, the others keep their keys (%r)"
+          % [r["key"] for r in got])
+    reworded = risk_page(risk_table(("Imports slow down on big shops", "The import stops."),
+                                    ("Access goes beyond the shop", "Orders leak.")),
+                         [row("RK1", "Slow imports on large shops", "x"), row("RK2", "Full access", "y")])
+    check([r["key"] for r in flowitems.risk_items(reworded)] == ["risk:RK1", "risk:RK2"],
+          "reworded rows, as many as the block's, take its keys by place")
+    twice = risk_page(risk_table(("Slow imports", "a"), ("Full access", "b"), ("Refunds", "c")),
+                      [row("RK1", "Slow imports", "a"), row("RK1", "Full access", "b"), row("rk3", "Refunds", "c")])
+    check([r["key"] for r in flowitems.risk_items(twice)] == ["risk:RK1", "risk:2", "risk:3"],
+          "an id given twice names its first risk only, and a malformed one none")
+    block_only = risk_page("### Needs a decision\n\nSee below.\n", [row("RK4", "Slow imports", "a")], raw=True)
+    table_only = risk_page(risk_table(("Slow imports", "a"), ("Full access", "b")))
+    check([r["key"] for r in flowitems.risk_items(block_only)] == ["risk:RK4"]
+          and [r["key"] for r in flowitems.risk_items(table_only)] == ["risk:1", "risk:2"]
+          and flowitems.risk_items(risk_page("None need a decision.\n")) == [] and flowitems.risk_items({}) == [],
+          "a part that is its block alone lists the block's rows; a table with no block, each row by its place")
+    for page, name in ((keyed, "keyed"), (edited, "edited"), (twice, "twice"), (table_only, "table only")):
+        listed = [i for i in flowitems.listing(page) if i["part"] == "risk"]
+        check([i["key"] for i in listed] == [r["key"] for r in flowitems.risk_items(page)]
+              and all(flowitems.is_item_key(i["key"]) and flowitems.resolve(page, i["key"])["title"] == i["title"]
+                      == i["quote"] for i in listed),
+              "every risk the listing names (%s) is an item key that resolves to the same risk" % name)
+    check(flowitems.resolve(edited, "risk:RK2")["item"]["id"] == "RK2"
+          and json.loads(flowitems.resolve(edited, "risk:2")["text"])["risk"] == "Refunds over the limit email the wrong team",
+          "a keyed risk resolves to its block's row; one by place to its row as the table shows it")
+    check(raises(lambda: flowitems.resolve(edited, "risk:RK9"), 404) and raises(lambda: flowitems.resolve(edited, "risk:4"), 404)
+          and not flowitems.is_item_key("risk:0") and not flowitems.is_item_key("risk:x")
+          and raises(lambda: flowitems.resolve(edited, "risk:x"), 400),
+          "a risk the part does not ask is not found, and a key of no risk's shape is no item key")
+
+
 def adjacent_disputes_test():
     print("== Disputed notes back to back each dispute the claim before them, not each other")
     data = {"sections": [{"id": "rules", "title": "Rules", "data": None, "md":
@@ -188,7 +254,7 @@ def file_test():
 
 
 try:
-    for suite in (resolve_test, listing_test, adjacent_disputes_test, anchor_test, file_test):
+    for suite in (resolve_test, listing_test, risk_items_test, adjacent_disputes_test, anchor_test, file_test):
         if len(sys.argv) < 2 or suite.__name__ in sys.argv[1:]:
             suite()
 finally:
