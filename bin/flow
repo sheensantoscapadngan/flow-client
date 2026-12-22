@@ -3377,8 +3377,11 @@ def next_action(t):
                         "with `flow plan --keep`")
     if not approved(t):
         try:
+            # An answer the person gave on the card answers its question before plan.md says it (approving writes
+            # it in: fill_answered_questions).
+            given = record_lib().plan_answers(t.dir)
             unanswered = [q.get("id") for q in validate_plan(t.p("plan.md"))["open_decisions"]
-                          if q.get("answer") in (None, "")]
+                          if q.get("answer") in (None, "") and q.get("id") not in given]
         except FlowError as e:
             return "plan", "plan.md is not complete yet: %s" % e
         if unanswered:
@@ -6159,8 +6162,9 @@ def plan_review_prompt(t):
 
 
 def plan_answered_told(t, told):
-    """A planning turn's words, with the plan's open questions the person already answered on this card another way
-    (questions_answered) added once: the plan writes those answers in and never asks them."""
+    """A planning turn's words, with the plan's open questions the person already answered on this card and plan.md
+    does not say yet (questions_answered: their own answer to it, or one given another way) added once: the plan
+    writes those answers in and never asks them."""
     try:
         data = last_json(t.p("plan.md")) if t.p("plan.md").exists() else {}
     except FlowError:
@@ -6179,10 +6183,11 @@ def plan_answered_told(t, told):
         return told
     st["answered_told"] = said
     t.save()
-    return "\n\n".join(x for x in (told, "The user already answered these open questions of the plan on this change, "
-                                         "in other words (a decision they recorded, or an answer elsewhere on the "
-                                         "card). Write each answer into plan.md now, and never ask them again:\n"
-                                   + "\n".join(lines)) if x)
+    return "\n\n".join(x for x in (told, "The user already answered these open questions of the plan on this change "
+                                         "(with the question's own buttons, in a decision they recorded, or elsewhere "
+                                         "on the card). Write each answer into plan.md now, word for word as the "
+                                         "question's `answer`, update what follows from it, and never ask them "
+                                         "again:\n" + "\n".join(lines)) if x)
 
 
 def plan_history_told(t, told):
@@ -9704,8 +9709,11 @@ def answered_decisions(t, key):
         points = notes_json(t.p("discuss-notes.md"), "points")
     except FlowError:
         points = []
+    # A question the person answered on the card is said once, as that recorded decision (below).
+    mine = {m.group(1) for m in (record_lib().PLAN_SUBJECT.match(str(d.get("subject") or "")) for d in own) if m}
     out = [("plan:%s" % q["id"], q.get("question"), q["answer"]) for q in plan.get("open_decisions") or []
-           if isinstance(q, dict) and q.get("id") and q.get("answer") not in (None, "") and q.get("kind") != "process"]
+           if isinstance(q, dict) and q.get("id") and q.get("answer") not in (None, "") and q.get("kind") != "process"
+           and q["id"] not in mine]
     # As decisions_view lists them: a point decided as a change, not one on a finding, a risk or a change after the build.
     out += [("discuss:%s" % p["id"], p.get("note") or p.get("summary"), p.get("summary") or p.get("note"))
             for p in points if isinstance(p, dict) and p.get("id") and p.get("decision") == "change"
@@ -25897,11 +25905,32 @@ def results_changed(t, written):
 
 
 def questions_answered(t, questions):
-    """Each open question of the plan the person already answered on this card another way (a decision recorded from
-    a chat, a risk or point answered), by lib/flowcarry.py's `question` kind against card_answers: the same question,
-    or alike words about the same criteria (tier b), is answered: `answer` is that answer and `answered_by` says where
-    it is from, so nothing asks it again; alike words only (tier c) stay open with `earlier` beside them, kept in one
-    click. A finding's or a conflict's answer is about that item: offered (tier c) at most, never filled in. `questions`: plan_view's open decisions, changed in place. Local files only."""
+    """Each open question of the plan the person already answered on this card, `questions` (plan_view's open
+    decisions) changed in place. Local files only.
+
+    First their own answer to it, given on the card (an option on Decisions, their own words, its thread: recorded under
+    the question's key, lib/flowrecord.py plan_answers): it is the answer from the moment they gave it, `recorded` its
+    decision. Until plan.md says the same, `taking_in` is set (with `plan_says`, what plan.md says instead, if
+    anything) and `answered_by` names it, so the plan's conversation is told to write it in (plan_answered_told) and
+    approving writes it (fill_answered_questions): the plan is not ready meanwhile (plan_view), and nothing claims it
+    follows the answer.
+
+    Then answers given another way (a decision recorded from a chat, a risk or point answered), by lib/flowcarry.py's
+    `question` kind against card_answers: the same question, or alike words about the same criteria (tier b), is
+    answered: `answer` is that answer and `answered_by` says where it is from, so nothing asks it again; alike words
+    only (tier c) stay open with `earlier` beside them, kept in one click. A finding's or a conflict's answer is about
+    that item: offered (tier c) at most, never filled in."""
+    own = record_lib().plan_answers(t.dir) if t.p("plan.md").exists() else {}
+    for q in questions:
+        mine = own.get(str(q.get("id")))
+        if not mine:
+            continue
+        d = mine["decision"]
+        q.update(answer=d["chosen"], recorded=d["id"])
+        if not mine["in_plan"]:
+            q.update(taking_in=True, plan_says=mine["plan_says"],
+                     answered_by={"id": d["id"], "kind": "decision", "question": d.get("question"),
+                                  "answer": d["chosen"], "at": d.get("at")})
     if not any(q["answer"] is None for q in questions):
         return questions
     fc = carry_lib()
@@ -26473,7 +26502,9 @@ def decisions_view(t, plan, run, points):
 
     plan_at = (t.state["stages"].get("plan") or {}).get("updated")
     for q in (plan or {}).get("open_decisions") or []:
-        if q["answer"] is not None:
+        # An answer the person gave on the card is the record's own decision (questions_answered `recorded`), never the
+        # plan's as well.
+        if q["answer"] is not None and not q.get("recorded"):
             add("plan:%s" % q["id"], "plan", q["question"], q["answer"], "", {"file": "plan.md", "anchor": q["id"]},
                 plan_at)
     review_at = ((t.state["stages"].get("plan-review") or {}).get("updated"))
@@ -28608,6 +28639,12 @@ def record_add(t, args, fr):
             out = fr.settle_conflict(t.dir, rec.get("decisions") or [], str(s.get("decision") or ""),
                                      str(s.get("with") or ""), s.get("how"), s.get("winner"), s.get("said"))
             emit(t, "conflict_settled", pair=out["pair"], how=out["how"], winner=out.get("winner"))
+        elif args.add_decision and isinstance(body, dict) and "take_back" in body:
+            # Cancel on an answer to a plan question that still waits for the plan's conversation: taken off the
+            # record, and the answer before it, if any, stands again (lib/flowrecord.py take_back).
+            d = fr.take_back(t.dir, body["take_back"])
+            emit(t, "decision_taken_back", subject=body["take_back"], decision=d.get("chosen"))
+            out = {"id": d["id"], "taken_back": body["take_back"]}
         elif args.add_decision:
             if isinstance(body, dict) and body.get("after_build"):
                 # Change what's built in the app (an app that sends it): only once it is built (design.md section 25).

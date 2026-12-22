@@ -17,6 +17,7 @@ import { dividerText, planTimeline, type TimelineEntry, type TimelineMarks } fro
 import { DRAFT_SESSION } from '../../../shared/chats'
 import type { StreamLine } from '../../../shared/types'
 import { answerMessage, nameIds } from '../../../shared/display'
+import { queuedText } from '../../../shared/planquestions'
 import { signedOutText, type SignInTool } from '../../../shared/signins'
 import { runsOn, useCardEngine, useOpenMachine } from './Machines'
 import { SignInAgain } from './SignInAgain'
@@ -47,7 +48,14 @@ interface Queued {
   key: string
   text: string
   files: Attachment[]
+  /** An answer to a plan question (its key, `plan:Q1`): its row on Decisions says where its turn is (answerTurnOf). */
+  answers?: string
+  /** Taken out of the queue (its ✕, or Cancel on its row): what else goes with it (the answer taken back). */
+  onUnqueue?: () => void
 }
+
+/** What sendTurn takes beside the words: an answer to a plan question, and what taking it out of the queue undoes. */
+export type TurnOptions = Pick<Queued, 'answers' | 'onUnqueue'>
 
 interface Session {
   task: string
@@ -63,6 +71,10 @@ interface Session {
   after: boolean
   error: string | null
   queue: Queued[]
+  /** The message whose turn runs now. */
+  current: Queued | null
+  /** The answers (their keys) whose turn ended in an error. */
+  failed: readonly string[]
   /** Set by Stop: the turn ends and the queue goes back to the box instead of going out. */
   stopped: boolean
   returned: Queued[]
@@ -83,6 +95,8 @@ interface Snapshot {
   after: boolean
   error: string | null
   queue: Queued[]
+  current: Queued | null
+  failed: readonly string[]
   returned: Queued[]
   loaded: boolean
 }
@@ -94,8 +108,8 @@ function sessionOf(task: string, session: string): Session {
   const key = `${task}\u0000${session}`
   let s = sessions.get(key)
   if (!s) {
-    const snapshot: Snapshot = { lines: [], running: false, answered: false, finishing: false, stopping: false, after: false, error: null, queue: [], returned: [], loaded: false }
-    s = { task, session, lines: [], running: false, answered: false, finishing: false, stopping: false, after: false, error: null, queue: [], stopped: false, returned: [], loaded: false, listeners: new Set(), snapshot }
+    const snapshot: Snapshot = { lines: [], running: false, answered: false, finishing: false, stopping: false, after: false, error: null, queue: [], current: null, failed: [], returned: [], loaded: false }
+    s = { task, session, lines: [], running: false, answered: false, finishing: false, stopping: false, after: false, error: null, queue: [], current: null, failed: [], stopped: false, returned: [], loaded: false, listeners: new Set(), snapshot }
     sessions.set(key, s)
     const ss = s
     // The box with no chat yet (shared/chats.ts DRAFT_SESSION) has nothing to read: sending starts a chat.
@@ -118,7 +132,7 @@ function sessionOf(task: string, session: string): Session {
 }
 
 function emit(s: Session) {
-  s.snapshot = { lines: s.lines, running: s.running, answered: s.answered, finishing: s.finishing, stopping: s.stopping, after: s.after, error: s.error, queue: s.queue, returned: s.returned, loaded: s.loaded }
+  s.snapshot = { lines: s.lines, running: s.running, answered: s.answered, finishing: s.finishing, stopping: s.stopping, after: s.after, error: s.error, queue: s.queue, current: s.current, failed: s.failed, returned: s.returned, loaded: s.loaded }
   for (const l of s.listeners) l()
 }
 
@@ -155,6 +169,8 @@ async function runTurn(s: Session, q: Queued) {
   // The person's words show at once; flow's turn_start for them is folded into this one.
   s.lines = [...s.lines, { type: 'user_message', text: q.text, at: new Date().toISOString(), attachments: q.files }]
   s.stopped = false
+  s.current = q
+  if (q.answers) s.failed = s.failed.filter((k) => k !== q.answers)
   // A card's chat may drive Flow's browser: the pane's page goes with the turn, and its browser steps open the pane's
   // live tab (chat-browser.ts).
   const r = await stream(s, (onLine) => {
@@ -162,11 +178,15 @@ async function runTurn(s: Session, q: Queued) {
     const at = drivesBrowser(s.session) ? paneAddress(s.task) : undefined
     return flow().turn(s.task, s.session, q.text, q.files.map((f) => f.id), turn.onLine, at).finally(turn.end)
   })
+  s.current = null
+  if (!r.ok && !s.stopped && q.answers) s.failed = [...s.failed, q.answers]
+  emit(s)
   if (s.stopped) {
-    // Stopped on purpose: what was queued goes back to the box, to send again or change.
+    // Stopped on purpose: what was queued goes back to the box, to send again or change. An answer to a plan question
+    // stays recorded, on its row, which offers to send it to the plan again (shared/planquestions.ts takingInLine).
     s.stopped = false
     if (s.queue.length) {
-      s.returned = [...s.returned, ...s.queue]
+      s.returned = [...s.returned, ...s.queue.filter((x) => !x.answers)]
       s.queue = []
       emit(s)
     }
@@ -180,12 +200,15 @@ async function runTurn(s: Session, q: Queued) {
   return r
 }
 
-/** Sends a message, or queues it while a turn runs. */
-export function sendTurn(task: string, session: string, text: string, files: Attachment[] = []) {
+/** Sends a message, or queues it while a turn runs. An answer to a plan question waiting in the queue already is
+ * answered again in its place: the newer answer goes instead. */
+export function sendTurn(task: string, session: string, text: string, files: Attachment[] = [], o: TurnOptions = {}) {
   const s = sessionOf(task, session)
-  const q = { key: `q${keys++}`, text, files }
+  const q: Queued = { key: `q${keys++}`, text, files, ...o }
   if (s.running) {
-    s.queue = [...s.queue, q]
+    const was = o.answers ? s.queue.findIndex((x) => x.answers === o.answers) : -1
+    s.queue = was < 0 ? [...s.queue, q] : s.queue.map((x, i) => (i === was ? q : x))
+    if (o.answers) s.failed = s.failed.filter((k) => k !== o.answers)
     emit(s)
     return Promise.resolve({ ok: true })
   }
@@ -224,8 +247,17 @@ function takeReturned(task: string, session: string): Queued[] {
 
 export function unqueue(task: string, session: string, key: string) {
   const s = sessionOf(task, session)
-  s.queue = s.queue.filter((q) => q.key !== key)
+  const q = s.queue.find((x) => x.key === key)
+  if (!q) return
+  s.queue = s.queue.filter((x) => x !== q)
   emit(s)
+  q.onUnqueue?.()
+}
+
+/** Cancel on a plan question's answer still waiting in the queue: out of the queue, and taken back with it. */
+export function unqueueAnswer(task: string, session: string, answers: string) {
+  const q = sessionOf(task, session).queue.find((x) => x.answers === answers)
+  if (q) unqueue(task, session, q.key)
 }
 
 // The box taking focus gets the conversation's next turn and its agent ready (design.md section 45), so Send pays no
@@ -269,6 +301,7 @@ export function resetSession(task: string, session: string) {
   if (s.running) return
   s.lines = []
   s.queue = []
+  s.failed = []
   s.returned = []
   s.error = null
   emit(s)
@@ -563,7 +596,7 @@ export function Chat({
   useEffect(() => {
     if (!snap.returned.length) return
     const back = takeReturned(task, session)
-    setDraft((d) => [d.trim(), ...back.map((q) => q.text.trim())].filter(Boolean).join('\n\n'))
+    setDraft((d) => [d.trim(), ...back.map((q) => queuedText(q.text).trim())].filter(Boolean).join('\n\n'))
     setFiles((fs) => [...fs, ...back.flatMap((q) => q.files.map((f) => ({ key: fileKey(), id: f.id, name: f.name, kind: f.kind, size: f.size, preview: f.preview, state: 'ready' as const })))])
     box.current?.focus()
   }, [snap.returned, task, session])
@@ -696,7 +729,7 @@ export function Chat({
                 {snap.queue.map((q) => (
                   <div key={q.key} className="group/q flex h-7 min-w-0 items-center gap-2 rounded-md bg-surface-2 pr-1 pl-2 text-[12px]" data-testid="queued">
                     <Clock className="size-3 shrink-0 text-muted" aria-label="Queued" />
-                    <span className="min-w-0 flex-1 truncate text-text">{q.text || q.files.map((f) => f.name).join(', ')}</span>
+                    <span className="min-w-0 flex-1 truncate text-text">{queuedText(q.text) || q.files.map((f) => f.name).join(', ')}</span>
                     {q.files.length > 0 && <span className="shrink-0 text-muted">{q.files.length === 1 ? '1 file' : `${q.files.length} files`}</span>}
                     <button type="button" aria-label="Remove from the queue" onClick={() => unqueue(task, session, q.key)}
                       className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-faint hover:bg-hover hover:text-text [&_svg]:size-3">

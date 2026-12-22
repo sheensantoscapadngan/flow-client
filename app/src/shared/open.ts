@@ -144,6 +144,39 @@ export const questionsOpen = (o: OpenView): number => needsOf(o, 'question')
 /** The items holding a step (approve, finish, pr). */
 export const blocking = (o: OpenView, gate: OpenGate): OpenItem[] => o.items.filter((i) => i.blocks.includes(gate))
 
+/** The card's status with one item of the open list answered at a click, as the engine will list it: out of the list
+ * and out of each count that held it (its kind's, its tab's, what needs the person, the steps it held up), so the
+ * tab's count drops in the frame of the click. Each click's overlay that answers an item goes through it (a fault's
+ * answer, a plan question's: shared/attention.ts withFaultAnswered, shared/planquestions.ts withPlanAnswer).
+ * Unchanged when no item matches. */
+export function withoutOpen<S extends Pick<TaskStatus, 'open'>>(s: S, match: (i: OpenItem) => boolean): S {
+  const o = openOf(s)
+  const item = o?.items.find(match)
+  return o && item ? { ...s, open: { ...o, items: o.items.filter((i) => i !== item), counts: counted(o.counts, item, -1) } } : s
+}
+
+/** The card's status with an item back on the open list (an answer taken back at a click), counted as withoutOpen
+ * stopped counting it. Unchanged when the list already has it, or there is no list (an older engine's status). */
+export function withOpen<S extends Pick<TaskStatus, 'open'>>(s: S, item: OpenItem): S {
+  const o = openOf(s)
+  return o && !o.items.some((i) => i.kind === item.kind && i.key === item.key)
+    ? { ...s, open: { ...o, items: [...o.items, item], counts: counted(o.counts, item, 1) } } : s
+}
+
+function counted(c: OpenCounts, item: OpenItem, by: 1 | -1): OpenCounts {
+  const n = (x: number | undefined) => Math.max(0, (x ?? 0) + by)
+  const k = c.kinds?.[item.kind] ?? { needs: 0, look: 0 }
+  const blocks = { ...c.blocks }
+  for (const g of item.blocks) blocks[g] = n(blocks[g])
+  return {
+    ...c, blocks,
+    kinds: { ...c.kinds, [item.kind]: item.needs ? { ...k, needs: n(k.needs) } : { ...k, look: n(k.look) } },
+    tabs: item.needs ? { ...c.tabs, [item.tab]: n(c.tabs?.[item.tab]) } : c.tabs,
+    needs: item.needs ? n(c.needs) : c.needs,
+    look: item.needs ? c.look : n(c.look)
+  }
+}
+
 /** What needs the person on a card, as every view counts it (design.md section 43, "One list of what needs you"). */
 export interface CardNeeds {
   /** Everything waiting on the person: the open list's, the comments on their pull request, and the stops that hold

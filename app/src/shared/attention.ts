@@ -8,7 +8,7 @@
 // no faults, no folding, no model verdicts. No Node, no DOM: unit-tested.
 import { decisionsModel, followedOf, isBuild, isProcess, searchWords, whoLabel, type CardRecord, type DecisionEntry, type RecDecision, type Role } from './record'
 import type { TaskStatus } from './types'
-import { openOf } from './open'
+import { openOf, withoutOpen } from './open'
 
 /** Why a made choice is worth a second look: not followed (W1), a live conflict (W2), made without the person and it
  * matters (W3), or Flow set aside a serious finding in its fix rounds (W3'). */
@@ -262,11 +262,12 @@ export function recordLine(v: Pick<AttentionView, 'rest' | 'notes' | 'unseen'>):
 }
 
 /** Every kind of row on Decisions that shows a decision where it is, apart from the record's one line: the decisions
- * made after the build (under their own label), a fault's answer (its folded row, FaultRow.tsx) and the walkthrough's
- * choices answered on the page (kept where they were while the list is up, behaviour/ToDecide.tsx). A new kind of row
- * that shows an answer in place is added here, and the view must then say which decisions it shows: the type asks for
- * every kind, and the guard test covers each (tests/unit/attention.test.ts). */
-export const IN_PLACE = ['changes', 'faults', 'choices'] as const
+ * made after the build (under their own label), a fault's answer (its folded row, FaultRow.tsx), the walkthrough's
+ * choices answered on the page (kept where they were while the list is up, behaviour/ToDecide.tsx) and the plan's
+ * questions answered on the card while it plans (PlanAnswerRow.tsx, shared/planquestions.ts). A new kind of row that
+ * shows an answer in place is added here, and the view must then say which decisions it shows: the type asks for every
+ * kind, and the guard test covers each (tests/unit/attention.test.ts). */
+export const IN_PLACE = ['changes', 'faults', 'choices', 'questions'] as const
 /** The ids of the decisions each kind of row shows in place. */
 export type InPlace = Record<(typeof IN_PLACE)[number], readonly string[]>
 
@@ -389,18 +390,7 @@ export function faultRequest(task: string, f: FaultItem, chosen: string): { task
  * its answer in the same frame and the tab's count drops with it; answered again (Change), the new answer takes the
  * place of the one before. Unchanged once the engine shows it. */
 export function withFaultAnswered(s: TaskStatus, key: string, chosen: string, title: string, at = new Date().toISOString()): TaskStatus {
-  let out = s
-  const o = openOf(s)
-  const item = o?.items.find((i) => i.kind === 'fault' && i.key === key)
-  if (o && item) {
-    const items = o.items.filter((i) => i !== item)
-    const kinds = { ...o.counts.kinds }
-    const k = kinds.fault
-    if (k && item.needs) kinds.fault = { ...k, needs: Math.max(0, k.needs - 1) }
-    const tabs = { ...o.counts.tabs }
-    if (item.needs) tabs[item.tab] = Math.max(0, (tabs[item.tab] ?? 0) - 1)
-    out = { ...out, open: { ...o, items, counts: { ...o.counts, kinds, tabs, needs: Math.max(0, o.counts.needs - (item.needs ? 1 : 0)) } } }
-  }
+  let out = withoutOpen(s, (i) => i.kind === 'fault' && i.key === key)
   const rec = obj((out as { record?: unknown }).record)
   const ds = arr(rec.decisions)
   const was = ds.map(obj).find((d) => d.subject === key && d.chosen != null && !d.superseded_by)

@@ -6,7 +6,7 @@
 import { BookMarked } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
-  citedAnswer,
+  citedWhy,
   decidedBefore,
   earlierThinking,
   mergeRecords,
@@ -88,7 +88,8 @@ export function DecidedBeforeHint({ repos, task, about, question, options, onUse
   about: string
   question: string
   options?: string[]
-  onUse: (answer: string) => void
+  /** Answers it with the earlier choice: the answer, and why (citing where it was decided). */
+  onUse: (answer: string, why: string) => void
   children: ReactNode
 }) {
   const record = useRecordFor(repos, question, 0)
@@ -99,7 +100,7 @@ export function DecidedBeforeHint({ repos, task, about, question, options, onUse
     <div className="flex min-w-0 flex-col gap-2" data-testid="decided-before">
       <p className="m-0 text-[13px] text-text" data-testid="decided-before-line">{found.line}</p>
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" onClick={() => onUse(citedAnswer(found))} data-testid="decided-before-use">Use this</Button>
+        <Button size="sm" onClick={() => onUse(found.answer, citedWhy(found))} data-testid="decided-before-use">Use this</Button>
         <Button variant="ghost" size="sm" onClick={() => setAgain(true)} data-testid="decided-before-again">Decide again</Button>
       </div>
     </div>

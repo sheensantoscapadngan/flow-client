@@ -41,6 +41,7 @@ import { DemoAddress } from './fixtures-address'
 import { allSettled, decideStatus, demoDecide, demoFindingsCards } from './fixtures-decide'
 import { carriedOver } from './fixtures-carried'
 import { withDemoOpen } from './fixtures-open'
+import { ANSWER_TURN_MS, questionsLeft, takeBack, takeIn, twoQuestions, withPlanAnswers } from './fixtures-answers'
 import { demoPlanningCards, planningStatus } from './fixtures-planning'
 import { DemoReadMarks } from './fixtures-read'
 import { toAddress, type AddressDecision, type FixOptions } from '../shared/address'
@@ -137,7 +138,8 @@ interface Card {
   created?: string // a card made in the app: now, not the recording's time
   proved?: Set<string> // scenarios rerun with Prove it (test --only): fresh again
   ticket?: TicketRef & Partial<Ticket> // the ticket a card was started from
-  recorded?: { decisions: Record<string, unknown>[]; evidence: Record<string, unknown>[] } // what the person recorded
+  recorded?: { decisions: Record<string, unknown>[]; evidence: Record<string, unknown>[]; taken?: Record<string, unknown>[] } // what the person recorded
+  planHas?: Record<string, string> // what the plan says to its questions once its conversation wrote an answer in
   kept?: Map<string, { at: string; key: string | null }> // choices kept as they are (Keep it, Fine as is), by decision id
   setup?: StackSetup // setting up how the repo runs (stack-init), as stack-setup.json holds it
   stack?: boolean // the stack profile is written
@@ -708,7 +710,8 @@ export class FixtureSource implements DataSource {
     // The card that set its app up says what the setup left for the person (the profile's left_for_you).
     if (c.setupDone) s.stack_setup = { left: ['Sign-in with Google needs real keys in the env file'], summary: c.setup?.summary ?? null }
     // The card's open list, as the engine sends it (fixtures-open.ts), for the cards FLOW_APP_DEMO_OPEN names.
-    return withDemoOpen(c.name, fixedHere(c, c.at === AT['5-needs-you'] ? decideStatus(c, carriedOver(c.name, s), demoFindingsCards().has(c.name)) : s))
+    // The plan's questions with the person's answers (fixtures-answers.ts).
+    return withDemoOpen(c.name, withPlanAnswers(c, fixedHere(c, c.at === AT['5-needs-you'] ? decideStatus(c, carriedOver(c.name, s), demoFindingsCards().has(c.name)) : s)))
   }
 
   /** A review card: its snapshot, renamed to its own PR, with the person's decisions, edits and holds laid over. */
@@ -1115,8 +1118,11 @@ export class FixtureSource implements DataSource {
     }
     // A turn that edits files, for "Fix …": the edits show as diffs.
     const turn = /^fix\b/i.test(message) ? (this.jsonl('chat/edit-turn.jsonl') as StreamLine[]).filter((l) => l.type !== 'flow') : this.turnLines
-    if (!(await play(turn, 8))) return
-    if (session === 'plan' && c.at === AT['1-planning-open-decision']) {
+    // The plan's turn for an answer takes a while with FLOW_APP_DEMO_PLAN_QUESTIONS: one given meanwhile waits.
+    const slow = session === 'plan' && twoQuestions() && /^Q\d+:/.test(message)
+    if (!(await play(slow ? [{ type: HOLD, ms: ANSWER_TURN_MS } as unknown as StreamLine, ...turn] : turn, 8))) return
+    if (session === 'plan') takeIn(c, message)
+    if (session === 'plan' && c.at === AT['1-planning-open-decision'] && !questionsLeft(c)) {
       push({ type: 'flow', event: 'plan_updated' })
       c.at = AT['2-plan-ready']
     }
@@ -2134,13 +2140,15 @@ export class FixtureSource implements DataSource {
       }
       return { recorded: true, decision: kept }
     }
+    if (d.take_back) return { recorded: true, decision: takeBack(c as typeof c & { recorded: NonNullable<Card['recorded']> }, d.take_back) }
     const { task: _task, ...rest } = d
     await new Promise((r) => setTimeout(r, 800))
     const at = new Date().toISOString()
     // The one it replaces is superseded, as the engine's newest-wins marks it (lib/flowrecord.py build_decisions): the
     // one it names, else the current one on its subject (a fault or a risk answered again).
     const earlier = c.recorded.decisions.find((e) => (d.supersedes ? e.id === d.supersedes : d.subject != null && e.subject === d.subject && !e.superseded_by))
-    const decision = { ...rest, id: `rec:${c.recorded.decisions.length + 1}`, uid: `${c.name}/rec:${c.recorded.decisions.length + 1}`, subject: d.subject ?? null, source: 'recorded',
+    const n = c.recorded.decisions.length + (c.recorded.taken?.length ?? 0) + 1
+    const decision = { ...rest, id: `rec:${n}`, uid: `${c.name}/rec:${n}`, subject: d.subject ?? null, source: 'recorded',
       status: 'current', at, supersedes: earlier?.id ?? d.supersedes ?? null, superseded_by: null, conflicts: [], conflict_details: [], check: { at, verdict: 'clear' }, pending: false }
     if (earlier) Object.assign(earlier, { superseded_by: decision.id, status: 'superseded' })
     c.recorded.decisions.push(decision)

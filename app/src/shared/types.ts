@@ -98,6 +98,13 @@ export interface OpenDecision {
   answered_by?: QuestionAnswer | null
   /** Open, but alike something the person answered on this card: offered in one click ("Use this answer"). */
   earlier?: QuestionAnswer | null
+  /** Answered by the person on the card (an option on Decisions, their own words, its thread): the record's decision
+   * that is its answer, from the click (bin/flow questions_answered, shared/planquestions.ts). */
+  recorded?: string | null
+  /** That answer is not in plan.md yet: the plan's conversation writes it in. */
+  taking_in?: boolean
+  /** While taking in: what plan.md says instead, if anything. */
+  plan_says?: string | null
   /** When the answer starts to matter and to whom (the plan-task skill); absent on a plan written before. */
   when?: string | null
   /** What each answer means, in the options' order (the plan-task skill); absent on a plan written before. */

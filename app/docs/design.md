@@ -2342,6 +2342,27 @@ screen. Where it conflicts with an earlier section, it wins.
       your own words") that sends what you type the way an option is sent: a plan question goes to the plan's
       conversation, any other is recorded. Enter sends, Shift+Enter starts a new line, Escape puts it away, and the
       field is disabled while the answer is sent.
+    - **A plan question's answer is the person's decision from the click (0.5.9).** Answering one (an option, your own
+      words, Use this, a suggested answer) records it at once, through the engine as any decision is saved, under the
+      question's key (`plan:Q1`, lib/flowrecord.py `PLAN_SUBJECT`), and the plan's conversation is told, as before, to
+      write it into the plan. The record never claims more than is true: the answer stands from the click (nothing asks
+      the question again: the open list, the stop, the Next panel and the next step leave it out, and approving writes it
+      in), while the question says the plan is *taking it in* until plan.md says the same words (bin/flow
+      `questions_answered`: `recorded`, `taking_in`, `plan_says`). The row folds at the click, where it was, to
+      "Your answer: …" with **Change** (shared/fold.ts), and says what becomes of it from the plan chat's own state:
+      "Flow is updating the plan with it…" while its turn runs; "Goes to the plan when Flow’s reply ends." with
+      **Cancel** while it waits in the queue (Cancel, or the queue's ✕, takes the answer back: the one before it stands
+      again, or the question is open again; `take_back`, kept in the record's `taken_back`, never deleted); "Flow
+      couldn’t update the plan with it." with **Try again** when its turn failed; and "The plan doesn’t say it yet." or
+      "The plan still says “…”." with **Update the plan** when its turn ended and plan.md does not say it. The line goes
+      once it does. While the card plans, these rows stay where they were (under **Answered** once nothing else needs
+      an answer), and the record's line leaves their decisions out (IN_PLACE `questions`); once the plan is approved
+      they are the record's (shared/planquestions.ts, components/record/PlanAnswerRow.tsx).
+      `docs/ux/plan-answers-taking-in.png`.
+    - A queued message never shows a question's id: an answer waiting in the composer's queue, or back in the box after
+      Stop, reads "Your answer to “How are totals rounded?”: Round down" (shared/planquestions.ts `queuedText`, the one
+      place a queued message is worded). The plan's conversation still gets the key with it, so it writes the answer
+      under the right question.
 - **Conflicts are flagged automatically.** This is no longer deferred. Each new decision is checked against
   the card's current decisions, the plan, and the repo's record. It runs as a cheap agent pass with a
   structured verdict. A conflict is a needs-you item: "Conflicts with 'invites never expire' (decided

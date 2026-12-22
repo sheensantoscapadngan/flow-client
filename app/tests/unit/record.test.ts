@@ -23,7 +23,7 @@ import {
   chipNames,
   chipsFor,
   conflictLine,
-  citedAnswer,
+  citedWhy,
   contentWords,
   conversationName,
   decidedBefore,
@@ -919,7 +919,7 @@ describe('earlier thinking where new thinking happens', () => {
     expect(found.d.id).toBe('invoice-export/plan:Q1')
     expect(found.answer).toBe('Only a link')
     expect(found.line).toBe('Decided before on ‘Export invoices as CSV’: Email a link because invoices can be large; links keep mailboxes small')
-    expect(citedAnswer(found)).toBe('Only a link, as decided before on ‘Export invoices as CSV’ because invoices can be large; links keep mailboxes small')
+    expect(`${found.answer}, ${citedWhy(found)}`).toBe('Only a link, as decided before on ‘Export invoices as CSV’ because invoices can be large; links keep mailboxes small')
     // A question that only shares a word is not the same question; the card's own decisions do not count.
     expect(decidedBefore(all, { question: 'Who can see the file?' })).toBeNull()
     expect(decidedBefore(all, { question: 'Where does the button go?' }, 'members-csv')).toBeNull()

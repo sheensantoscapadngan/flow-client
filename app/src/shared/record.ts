@@ -1659,6 +1659,9 @@ export interface DecisionRequest {
   after_build?: 'asked' | 'plan_edit'
   /** Settles a conflict without a new decision (settleConflictRequest): the other fields only describe it. */
   settle_conflict?: { decision: string; with: string; how: 'both' | 'wins'; winner?: string }
+  /** Takes back the person's newest answer to a plan question (`plan:Q1`) the plan has not taken in yet (Cancel while
+   * it waits, shared/planquestions.ts): the other fields are not sent. */
+  take_back?: string
 }
 
 /** The engine's name for one of the app's conversations: plan, discuss, or thread-<finding> (letters, digits, ._-). */
@@ -2571,9 +2574,10 @@ export function decidedBefore(r: RepoRecord, q: { question: string; options?: st
   return { d, answer, line: `Decided before${where}: ${displayText(d.chosen!)}${because(d.why)}` }
 }
 
-/** What Use this sends: the answer, citing the decision it comes from. */
-export function citedAnswer(x: DecidedBefore): string {
-  return `${x.answer}, as decided before${x.d.card ? ` on ‘${x.d.card.title}’` : ''}${because(x.d.why)}`
+/** Why an earlier decision's answer is used here (Use this): "as decided before on ‘…’ because …", its reason on the
+ * record, and said after the answer in the plan's conversation. */
+export function citedWhy(x: DecidedBefore): string {
+  return `as decided before${x.d.card ? ` on ‘${x.d.card.title}’` : ''}${because(x.d.why)}`
 }
 
 // ------------------------------------------------------------------------------------------------ ask about this

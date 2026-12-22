@@ -274,7 +274,8 @@ def own(task_dir):
     elsewhere (`flow decide`, plan answers): {decisions, evidence, checks: {decision id: {check, conflicts,
     conflict_details, key}}, stale: {evidence id: {basis, at}}, conflicts_kept: [the conflicts the person settled
     without a new decision: {pair, keys, how: both|wins, winner?, at}] (settle_conflict), accepted: [the choices made
-    without the person that they kept as they are: {id, key, at}] (keep_choice)}."""
+    without the person that they kept as they are: {id, key, at}] (keep_choice), taken_back: [answers to the plan's
+    questions taken back before the plan had them, kept as they were with `taken_back` (when)] (take_back)}."""
     data = read_json(Path(task_dir) / RECORD_FILE)
     data = data if isinstance(data, dict) else {}
     checks = data.get("checks") if isinstance(data.get("checks"), dict) else {}
@@ -286,7 +287,8 @@ def own(task_dir):
             "conflicts_kept": [c for c in data.get("conflicts_kept") or [] if isinstance(c, dict)
                                and isinstance(c.get("pair"), list) and len(c["pair"]) == 2],
             "accepted": [a for a in data.get("accepted") or [] if isinstance(a, dict) and isinstance(a.get("id"), str)
-                         and isinstance(a.get("key"), str)]}
+                         and isinstance(a.get("key"), str)],
+            "taken_back": [d for d in data.get("taken_back") or [] if isinstance(d, dict)]}
 
 
 def _next_id(items, prefix):
@@ -384,12 +386,13 @@ def add_decision(task_dir, body, diff_hash=None):
     expect = body.get("expect")
     if expect is not None and (not isinstance(expect, list) or len(expect_list(expect)) != len(expect)):
         raise RecordError("expect is a list of {what, via}: what you would see if this is followed")
-    # What it answers, kept however the question's words change: a walkthrough risk's key (`risk:RK2`). A later answer
-    # under the same subject supersedes this one (build_decisions).
+    # What it answers, kept however the question's words change: a walkthrough risk's key (`risk:RK2`), or a plan
+    # question's (`plan:Q1`). A later answer under the same subject supersedes this one (build_decisions).
     subject = body.get("subject")
-    if subject is not None and (not isinstance(subject, str) or not ANSWER_SUBJECT.match(subject)):
+    if subject is not None and (not isinstance(subject, str) or not (ANSWER_SUBJECT.match(subject)
+                                                                     or PLAN_SUBJECT.match(subject))):
         raise RecordError("subject is a walkthrough risk's, point's or fault's key, such as risk:RK2, raise:RP1 or "
-                          "fault:DC2")
+                          "fault:DC2, or a plan question's, such as plan:Q1")
     # A change in what the change does, made after it was built (design.md section 25): the person asked for it (Change
     # what it does) or edited the plan by hand and chose Make the code match. Flow makes the code follow it as a fix.
     after_build = body.get("after_build")
@@ -397,7 +400,7 @@ def add_decision(task_dir, body, diff_hash=None):
         raise RecordError("after_build is one of %s" % ", ".join(AFTER_BUILD))
 
     def change(data):
-        d = {"id": _next_id(data["decisions"], "rec"), "question": question, "options": [o.strip() for o in options or [] if o.strip()],
+        d = {"id": _next_id(data["decisions"] + data["taken_back"], "rec"), "question": question, "options": [o.strip() for o in options or [] if o.strip()],
              "chosen": chosen, "why": why, "about": about or [], "from": origin, "who": who, "at": now(),
              "supersedes": supersedes, "settles": settles, "diff": diff_hash, "conflicts": [], "conflict_details": [],
              "check": None}
@@ -411,6 +414,49 @@ def add_decision(task_dir, body, diff_hash=None):
             d["expect"] = [{"what": x["what"], "via": x["via"]} for x in expect_list(expect)]
         data["decisions"].append(d)
         return d
+    return _with_lock(task_dir, change)
+
+
+def plan_answers(task_dir, plan=None):
+    """The person's own answers to the plan's open questions on the record (PLAN_SUBJECT), by question id: the newest
+    under each question's key, while plan.md still asks it. Each is theirs and stands from the moment they gave it;
+    plan.md's answer is the plan's copy, which the plan's conversation writes in after. `in_plan`: plan.md says the
+    same (case and spacing aside); until then `plan_says` is what it says instead (None: nothing yet). {Q1: {decision,
+    in_plan, plan_says}}. `plan`: plan.md's JSON block, when the caller has read it."""
+    plan = plan_data(task_dir) if plan is None else plan
+    said = {str(q.get("id")): q.get("answer") for q in (plan or {}).get("open_decisions") or [] if isinstance(q, dict)}
+    newest = {}
+    for d in own(task_dir)["decisions"]:
+        m = PLAN_SUBJECT.match(str(d.get("subject") or ""))
+        if m and d.get("chosen") and m.group(1) in said:
+            newest[m.group(1)] = d
+    out = {}
+    for qid, d in newest.items():
+        says = said[qid] if said[qid] not in (None, "") else None
+        here = says is not None and same_words(says) == same_words(d["chosen"])
+        out[qid] = {"decision": d, "in_plan": here, "plan_says": None if here else says}
+    return out
+
+
+def take_back(task_dir, subject):
+    """Takes back the person's newest answer to a plan question (`plan:Q1`) the plan has not taken in yet: Cancel on an
+    answer still waiting to go to the plan's conversation. It leaves the decisions for `taken_back`, kept as it was, and
+    the answer before it, if any, stands again. Refused once plan.md says it (a new answer changes it then). Returns the
+    answer taken back."""
+    m = PLAN_SUBJECT.match(str(subject or ""))
+    if not m:
+        raise RecordError("take_back names a plan question's key, such as plan:Q1")
+    held = plan_answers(task_dir).get(m.group(1))
+
+    def change(data):
+        mine = [d for d in data["decisions"] if d.get("subject") == subject and d.get("chosen")]
+        if not mine:
+            raise RecordError("there is no answer to that question to take back")
+        if held and held["in_plan"] and held["decision"].get("id") == mine[-1].get("id"):
+            raise RecordError("the plan already has this answer; choose another one to change it")
+        data["decisions"].remove(mine[-1])
+        data["taken_back"].append(dict(mine[-1], taken_back=now()))
+        return mine[-1]
     return _with_lock(task_dir, change)
 
 
@@ -834,6 +880,11 @@ CHANGE_CHOICES = {"Raise": ({"Raise it", "Drop it"}, {"Comment on it", "Drop it"
 # raising's key in its block (`raise:RP1`), kept the same way; and a fault the Behaviour page does not show
 # (`fault:DC2`, the walkthrough row or behaviour that states it; lib/flowattention.py faults).
 ANSWER_SUBJECT = re.compile(r"^(?:(?:risk|raise):[A-Z]{1,3}\d{1,4}|fault:[A-Z]{1,3}\d{1,4})$")
+# The subject an answer to one of the plan's open questions is recorded under when the person gives it on the card (an
+# option on Decisions, their own words, the question's thread): the question's key, `plan:Q1`. It is their decision
+# from that moment, a choice like any other; the plan takes it in after, and until plan.md says it the question says so
+# (plan_answers `in_plan`, bin/flow questions_answered `taking_in`).
+PLAN_SUBJECT = re.compile(r"^plan:(Q\d{1,4})$")
 # How a decision made after the build came (add_decision's `after_build`): the person decided something about what it
 # does or how it's built, from any path (Change what's built, Record a decision, Change the decision, a proposal from a
 # chat accepted: bin/flow sets it on every decision about the product once the change is built), or edited plan.md by
@@ -862,8 +913,11 @@ def decision_kind(d, plan_questions):
     checks are put together, what scope the code takes) or `process` (about the work, not the product: which change a
     run builds). The plan's or the person's word, when given; the walkthrough's design choices are build; a plan or
     recorded question about the work is process, one about code build; the rest behaviour."""
-    given = (plan_questions.get(str(d.get("subject") or "").split(":", 1)[-1]) or {}).get("kind") \
-        if d.get("source") == "plan" else d.get("kind")
+    subject = str(d.get("subject") or "")
+    # A plan question's answer, from the plan or given on the card: the question's own kind, as the plan gives it.
+    asked = plan_questions.get(subject.split(":", 1)[-1]) or {} \
+        if d.get("source") == "plan" or PLAN_SUBJECT.match(subject) else {}
+    given = asked.get("kind") or (None if d.get("source") == "plan" else d.get("kind"))
     if given in ("behaviour", "build", "process"):
         return given
     if d.get("source") == "walkthrough":
@@ -1338,15 +1392,24 @@ def build_decisions(task_dir, status, walk, behaviours, asks=None):
                     "_against": c.get("against") if isinstance(c.get("against"), str) else None})
 
     for r in own(task_dir)["decisions"]:
+        # The person's answer to one of the plan's questions, given on the card (PLAN_SUBJECT): the question's own
+        # recommendation, what it is about and what it would show, as the plan's answer to it has them.
+        asked = pq.get(PLAN_SUBJECT.match(str(r.get("subject") or "")).group(1)) \
+            if PLAN_SUBJECT.match(str(r.get("subject") or "")) else None
         out.append({"id": r.get("id"), "subject": r.get("subject") or r.get("id"), "question": r.get("question"),
-                    "options": r.get("options") or [], "chosen": r.get("chosen"), "recommended": None,
+                    "options": r.get("options") or [], "chosen": r.get("chosen"),
+                    "recommended": asked.get("recommended") if asked else None,
                     "why": r.get("why") or "", "who": r.get("who") or "user", "at": r.get("at"), "source": "recorded",
                     "ref": {"file": RECORD_FILE, "anchor": r.get("id")}, "from": r.get("from"),
-                    "about": r.get("about") or [], "settles": r.get("settles"), "explicit_supersedes":
-                    r.get("supersedes"), "conflicts": r.get("conflicts") or [],
+                    "about": r.get("about") or (about_of(r["subject"], "plan") if asked else []),
+                    "settles": r.get("settles"), "explicit_supersedes": r.get("supersedes"),
+                    "conflicts": r.get("conflicts") or [],
                     "conflict_details": r.get("conflict_details") or [], "check": r.get("check"),
                     "replaces": r.get("replaces") or [],
-                    "kind": r.get("kind"), "_given_kind": r.get("kind"), "expect_given": expect_list(r.get("expect")),
+                    "kind": r.get("kind"), "_given_kind": r.get("kind"),
+                    "expect_given": expect_list(asked.get("expect") if asked and r.get("expect") is None
+                                                else r.get("expect")),
+                    **({"settled_by": r["settled_by"]} if r.get("settled_by") else {}),
                     **({"after_build": r["after_build"]} if r.get("after_build") else {})})
 
     # Newest wins: a later decision on the same subject, or one that names an earlier one, supersedes it.

@@ -5372,6 +5372,74 @@ def plan_review_test():
           "--skip-plan-review approves without Fable and says so")
 
 
+def plan_answer_now_test():
+    print("== a plan question answered on the card is the person's decision at once; the plan takes it in after")
+    e = Env("plan-answer-now")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-71")
+    task = os.path.join(e.work, "TEST-71")
+    turn = lambda words: subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e.repo, env=e.env,  # noqa: E731
+                                        capture_output=True, text=True)
+    turn("round order totals for shop acme")
+    answer = lambda chosen: json.dumps({"question": "Round?", "chosen": chosen, "subject": "plan:Q1",  # noqa: E731
+                                        "options": ["round half up", "down"], "from": {"conversation": "plan"}})
+
+    def seen():
+        d = json.loads(e.flow("status", "--json"))
+        q = d["plan"]["open_decisions"][0]
+        mine = [x for x in d["record"]["decisions"] if x.get("subject") == "plan:Q1"]
+        return d, q, mine
+
+    d, q, _ = seen()
+    check(q["answer"] is None and any(i["kind"] == "question" for i in d["open"]["items"]), "Q1 starts open")
+
+    e.flow("record", "--add-decision", "-", stdin=answer("down"))
+    d, q, mine = seen()
+    current = [x for x in mine if x["status"] == "current"]
+    check(q["answer"] == "down" and q.get("taking_in") and q.get("plan_says") is None and q.get("recorded"),
+          "the answer stands from the click, and the question says the plan has not taken it in yet (%s)" % q)
+    check(len(current) == 1 and current[0]["chosen"] == "down" and current[0]["who"] == "user"
+          and current[0]["recommended"] == "round half up" and not any(x["status"] == "open" for x in mine)
+          and not any(x.get("subject") == "plan:Q1" for x in d["decisions"]),
+          "it is the record's one decision for the question, the person's, never open and never the plan's as well "
+          "(%s)" % mine)
+    check(not any(i["kind"] == "question" for i in d["open"]["items"])
+          and "open decisions" not in d["next"]["why"],
+          "nothing asks it again: the open list and the next step leave it out")
+
+    out = json.loads(e.flow("record", "--add-decision", "-", "--json", stdin=json.dumps({"take_back": "plan:Q1"})))
+    d, q, mine = seen()
+    kept = json.load(open(os.path.join(task, "record.json")))
+    check(out.get("taken_back") == "plan:Q1" and q["answer"] is None and not q.get("taking_in")
+          and [x["status"] for x in mine] == ["open"] and any(i["kind"] == "question" for i in d["open"]["items"]),
+          "Cancel while it waits takes it back: the question is open again, as it was (%s)" % q)
+    check([x["chosen"] for x in kept.get("taken_back") or []] == ["down"] and kept["taken_back"][0].get("taken_back"),
+          "nothing is deleted: what was taken back is kept, and says when (%s)" % kept.get("taken_back"))
+
+    e.flow("record", "--add-decision", "-", stdin=answer("down"))
+    turn("Q1: down (for \u201cRound?\u201d)")
+    told = [json.loads(l) for l in open(e.count + "/plan-turn-prompts")][-1]["prompt"]
+    d, q, mine = seen()
+    check("- Q1 (Round?): down" in told and "word for word" in told,
+          "the plan's conversation is told the answer to write in")
+    check(q["answer"] == "down" and not q.get("taking_in") and len([x for x in mine if x["status"] == "current"]) == 1
+          and not any(x.get("subject") == "plan:Q1" for x in d["decisions"]),
+          "once plan.md says it, the line goes and it stays one decision (%s)" % q)
+    out = e.flow("record", "--add-decision", "-", stdin=json.dumps({"take_back": "plan:Q1"}), expect=1)
+    check("the plan already has this answer" in out, "an answer the plan took in is changed, never taken back")
+
+    e.flow("record", "--add-decision", "-", stdin=answer("round half up"))
+    d, q, mine = seen()
+    check(q["answer"] == "round half up" and q.get("taking_in") and q.get("plan_says") == "down"
+          and q["recorded"] == "rec:3" and [x["chosen"] for x in mine if x["status"] == "current"] == ["round half up"]
+          and [x["chosen"] for x in mine if x["status"] == "superseded"] == ["down"],
+          "a changed answer stands at once, says what the plan says until it is in, and keeps the earlier one as "
+          "changed (%s)" % q)
+
+
 def plan_answer_test():
     print("== plan review findings: each answered on its row, the plan revised once all are, kept ones count")
     e = Env("plan-answer")
@@ -18437,7 +18505,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])

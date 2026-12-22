@@ -21,6 +21,7 @@ import {
   chipNames,
   followedOf,
   ownQuote,
+  planOptions,
   quoteAdds,
   keptLine,
   settleConflictRequest,
@@ -52,6 +53,8 @@ import { cn } from '../../ui/cn'
 import { EmptyState } from '../../ui/feedback'
 import { DecisionContext } from './DecisionContext'
 import { FaultRow } from './FaultRow'
+import { PlanAnswerRow } from './PlanAnswerRow'
+import { planAnswers, planKey, type PlanAnswer } from '../../../../shared/planquestions'
 import { useDecideFold } from '../../decideFold'
 import { RecordDecision } from './RecordDecision'
 import { AskButton, Replies, useAskThread, useRowKeys } from './Ask'
@@ -64,7 +67,7 @@ import { CodeSheet, CommentSheet } from '../behaviour/Side'
 import { useCodePlaces, type CodePlace } from '../CodePlaces'
 import { useReadMarks } from './ReadMark'
 import { useCardEngine } from '../Machines'
-import type { TaskStatus } from '../../../../shared/types'
+import type { OpenDecision as PlanQuestion, TaskStatus } from '../../../../shared/types'
 
 export interface DecisionsProps {
   task: string
@@ -98,6 +101,8 @@ export interface DecisionsProps {
   /** The card, for what its walkthrough and other modules leave to decide (risks, points worth raising, the comments
    * on its pull request); without it, only the record's decisions. */
   change?: { s: TaskStatus; kind: 'build' | 'review' }
+  /** Sends a plan question's answer to the plan's conversation again (its row's Try again, Update the plan). */
+  onResendAnswer?: (a: PlanAnswer) => void
 }
 
 export function Decisions(props: DecisionsProps) {
@@ -154,7 +159,7 @@ export function useFocus(task: string) {
 
 const panel = 'rounded-[10px] border border-border bg-surface transition-shadow duration-150 data-[focused=true]:ring-2 data-[focused=true]:ring-ring/60'
 
-function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, onRecord, deciding, hideOpen, footer, session, onRecorded, answerOpen, threads, onShow = null, proving = [], change, extra }: DecisionsProps & { extra?: ToDecide }) {
+function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, onRecord, deciding, hideOpen, footer, session, onRecorded, answerOpen, threads, onShow = null, proving = [], change, onResendAnswer, extra }: DecisionsProps & { extra?: ToDecide }) {
   const kind = change?.kind ?? 'build'
   const s = change?.s
   const all = useMemo(() => attentionOf(record, attentionContext(s), kind), [record, s, kind])
@@ -162,14 +167,18 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   // Answered, each stays where it was, folded to its answer with Change (decideFold.ts); only those to answer count.
   const faults = useMemo(() => faultsOf(s, kind), [s, kind])
   const answered = useMemo(() => faultsAnswered(s, kind), [s, kind])
+  // The plan's questions the person answered here (shared/planquestions.ts): each stays where it was, folded to the
+  // answer with Change, saying while the plan takes it in.
+  const planned = useMemo(() => planAnswers(s), [s])
   // The decisions made after the build, each with its one status (shared/change.ts): in sight, under their own label,
   // never folded into the record's one line, until the card is done with. Every decision a row shows in place (these,
   // a fault's answer, a choice answered on the page) is that row's alone: the record's line leaves it out.
   const inPlace = extra?.inPlace
   const { v, changes } = useMemo(() => {
     const mine = kind === 'build' ? all.rest.filter((e) => changeStatus(e.d, s)) : []
-    return { v: recordApart(all, record, { changes: mine.map((e) => e.d.id), faults: answered.map((f) => f.answer), choices: inPlace ?? [] }), changes: mine }
-  }, [all, s, kind, answered, record, inPlace])
+    return { v: recordApart(all, record, { changes: mine.map((e) => e.d.id), faults: answered.map((f) => f.answer), choices: inPlace ?? [],
+      questions: planned.map((a) => a.decision) }), changes: mine }
+  }, [all, s, kind, answered, record, inPlace, planned])
   const root = useFocus(task)
   const faultFold = useDecideFold(task, [...faults.map((f) => ({ key: f.key, decided: null })), ...answered.map((f) => ({ key: f.key, decided: f.chosen }))], { root })
   const faultOf = new Map<string, FaultItem & { chosen?: string; answer?: string }>([...faults, ...answered].map((f) => [f.key, f]))
@@ -185,6 +194,14 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
     onAsk: () => asking.ask({ kind: 'decision', e: d })
   })
   const open = v.open.filter((e) => !hideOpen?.(e.d))
+  // The plan's questions, open and answered here, as one list in the plan's order: answering one folds its row where it
+  // is, and Cancel or a failed save opens it again.
+  const asked = s?.plan?.open_decisions ?? []
+  const planOpen = new Map(open.filter((e) => e.d.source === 'plan' && e.d.id.startsWith('plan:')).map((e) => [e.d.id, e]))
+  const planDone = new Map(planned.map((a) => [a.key, a]))
+  const planKeys = [...new Set([...asked.map((q) => planKey(q.id)), ...planOpen.keys()])].filter((k) => planOpen.has(k) || planDone.has(k))
+  const planFold = useDecideFold(task, planKeys.map((key) => ({ key, decided: planDone.get(key)?.chosen ?? null })), { root })
+  const intents = useIntent(task)
   // The record opens in place when it is what the view was sent to (a search hit, the Next panel), at a note under Notes.
   const [recordOpen, setRecordOpen] = useState<RecordFilter | null>(() => {
     const id = peekFocus(task)
@@ -236,12 +253,22 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
     </>
   )
   const needs = open.length + choices + v.conflicts.length + faults.length
+  const planRows = planFold.order.map((k) => {
+    const a = planDone.get(k)
+    if (a && !planFold.isOpen(k)) return <PlanAnswerRow key={k} task={task} a={a} onChange={() => planFold.toggle(k, true)} onResend={() => onResendAnswer?.(a)} />
+    const q = asked.find((x) => planKey(x.id) === k)
+    const e = planOpen.get(k) ?? (q ? askedAgain(q) : null)
+    if (!e) return null
+    const failed = intents.forTarget(k).find((i) => i.phase === 'failed') ?? null
+    return <OpenDecision key={k} e={e} about={aboutOf(e.d)} onChoose={onChoose} onBehaviour={onBehaviour} answerOpen={answerOpen} ask={askOf(e.d)}
+      failed={failed ? { line: failed.line, retry: failed.retry } : null} onKeep={a ? () => planFold.toggle(k, false) : undefined} />
+  })
   const faultRows = faultFold.order.map((k) => faultOf.get(k)).filter((f) => f !== undefined).map((f) => {
     const chosen = f.chosen ?? null
     return <FaultRow key={f.key} task={task} f={f} chosen={chosen} answer={f.answer ?? null} open={!chosen || faultFold.isOpen(f.key)}
       onToggle={(to) => faultFold.toggle(f.key, to)} onCode={setCode} />
   })
-  if (!needs && !answered.length && !v.look.length && !line && !deciding && !choosing && !changes.length)
+  if (!needs && !answered.length && !planned.length && !v.look.length && !line && !deciding && !choosing && !changes.length)
     return (
       // The comments on the pull request are something to decide: with them, "No decisions yet" would be wrong.
       <div ref={root} className="flex flex-col gap-6 [&:has([data-testid=reviewers-section])_[data-testid=decisions-empty]]:hidden" data-testid="decisions-view">
@@ -257,9 +284,10 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
       {extra?.top}
       {/* Once nothing needs an answer, the answered faults are under a heading that says so, apart from what follows;
           they were first in the list, so none moves. */}
-      {needs === 0 && answered.length > 0 && (
+      {needs === 0 && (answered.length > 0 || planned.length > 0) && (
         <section className="flex flex-col gap-2" data-testid="decisions-answered">
           <Label>Answered</Label>
+          {planRows}
           {faultRows}
         </section>
       )}
@@ -267,7 +295,8 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
         <section className="flex flex-col gap-2" data-testid="decisions-open">
           {/* On a review the findings list (deciding) needs no label. The tab counts what needs the person. */}
           {needs > 0 && <Label>Needs your answer</Label>}
-          {open.map((e) => <OpenDecision key={e.d.id} e={e} about={aboutOf(e.d)} onChoose={onChoose} onBehaviour={onBehaviour} answerOpen={answerOpen} ask={askOf(e.d)} />)}
+          {planRows}
+          {open.filter((e) => !planOpen.has(e.d.id)).map((e) => <OpenDecision key={e.d.id} e={e} about={aboutOf(e.d)} onChoose={onChoose} onBehaviour={onBehaviour} answerOpen={answerOpen} ask={askOf(e.d)} />)}
           {/* A conflict waits on the person's answer (settle it, or a newer decision): here, and only here. */}
           {v.conflicts.length > 0 && <div className={cn(panel, 'divide-y divide-border')} data-testid="decisions-conflicts">{v.conflicts.map((l) => row(l.e, l))}</div>}
           {/* Answered while others need an answer: folded where it was, as a decided finding is under its list's count. */}
@@ -513,13 +542,25 @@ function Why({ d }: { d: RecDecision }) {
   )
 }
 
-function OpenDecision({ e, about, onChoose, onBehaviour, answerOpen, ask }: {
+/** A plan question answered here, opened again with Change: asked as the plan asks it, answered as any open one. */
+function askedAgain(q: PlanQuestion): DecisionEntry {
+  const key = planKey(q.id)
+  return { d: { id: key, subject: key, title: q.question, question: null, options: planOptions(q.options ?? [], q.recommended), chosen: null, recommended: q.recommended,
+    when: q.when ?? null, outcomes: q.outcomes ?? [], why: '', who: 'user', at: null, from: null, about: [], supersedes: null, superseded_by: null, conflicts: [],
+    conflictsWith: [], source: 'plan', card: null }, was: [], conflicts: [], settles: [], kept: [] }
+}
+
+function OpenDecision({ e, about, onChoose, onBehaviour, answerOpen, ask, failed = null, onKeep }: {
   e: DecisionEntry
   about: RecBehaviour[]
   onChoose?: (d: RecDecision, o: string) => unknown
   onBehaviour?: (id: string) => void
   answerOpen?: DecisionsProps['answerOpen']
   ask: RowAsk
+  /** Its answer was not saved: why, with Try again (a plan question's, laid over at the click). */
+  failed?: { line: string | null; retry: () => void } | null
+  /** Opened again to change its answer: Cancel leaves the answer as it was. */
+  onKeep?: () => void
 }) {
   const d = e.d
   const [busy, setBusy] = useState<string | null>(null)
@@ -564,15 +605,23 @@ function OpenDecision({ e, about, onChoose, onBehaviour, answerOpen, ask }: {
               {onChoose && !own && (
                 <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => setOwn(true)} data-testid="decision-own">Your own answer</Button>
               )}
+              {onKeep && <Button variant="ghost" size="sm" onClick={onKeep} data-testid="decision-keep">Cancel</Button>}
             </div>
             {own && <OwnAnswer busy={busy !== null} onSend={send} onCancel={() => setOwn(false)} />}
           </div>
         )
         return <div className="min-w-0 pl-4">{answerOpen ? answerOpen(d, answers) : answers}</div>
       })()}
-      {/* A plan question goes to the plan's conversation; any other is recorded, after a check that takes seconds. */}
+      {/* A plan question's answer folds its row at the click (PlanAnswerRow); any other is recorded, after a check that
+          takes seconds. */}
       {busy !== null && !d.id.startsWith('plan:') && (
         <p className="m-0 pl-4 text-[12px] text-muted" role="status" data-testid="decision-checking">Checking it against earlier decisions…</p>
+      )}
+      {failed && (
+        <p className="m-0 flex flex-wrap items-center gap-2 pl-4 text-[12px] text-failed" role="alert" data-testid="decision-failed">
+          {failed.line}
+          <button type="button" onClick={failed.retry} className="cursor-pointer font-medium underline-offset-2 outline-none hover:underline focus-visible:underline">Try again</button>
+        </p>
       )}
       {about.length > 0 && <div className="pl-4"><About items={about} onBehaviour={onBehaviour} /></div>}
     </div>
