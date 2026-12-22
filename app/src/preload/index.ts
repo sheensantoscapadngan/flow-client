@@ -324,9 +324,10 @@ const api = {
   machines: {
     list: (fresh = false): Promise<Result & { value?: MachineEntry[] }> => ipcRenderer.invoke('machines', fresh),
     add: (host: string, onLine: (l: StreamLine) => void): Promise<Result> => streamed((id) => ipcRenderer.invoke('machine-add', id, host), onLine),
-    /** Puts a machine on this app's Flow; without `force`, `running` names the cards that stopped it. */
-    update: (host: string, force: boolean, onLine: (l: StreamLine) => void = () => {}): Promise<Result & { running?: string[] }> =>
-      streamed((id) => ipcRenderer.invoke('machine-update', id, host, force), onLine),
+    /** Puts a machine on this app's Flow; without `force`, `running` names the cards that stopped it. `auto`: flow
+     * home's own update (Try now), which never puts an older Flow there. */
+    update: (host: string, force: boolean, onLine: (l: StreamLine) => void = () => {}, auto = false): Promise<Result & { running?: string[] }> =>
+      streamed((id) => ipcRenderer.invoke('machine-update', id, host, force, auto), onLine),
     forget: (host: string): Promise<Result> => ipcRenderer.invoke('machine-forget', host),
     placement: (repos: string[]): Promise<Result & { value?: Placement | null }> => ipcRenderer.invoke('placement', repos),
     queue: (): Promise<Result & { value?: QueuedCard[] }> => ipcRenderer.invoke('queue'),

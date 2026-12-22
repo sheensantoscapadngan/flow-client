@@ -406,7 +406,7 @@ export function mergedSource(homes: Homes, local: DataSource, opts: MergedOption
   const queue = (base: MachinesApi): MachinesApi => ({
     list: (fresh) => base.list(fresh),
     add: (host, onLine) => base.add(host, onLine),
-    update: (host, force, onLine) => base.update(host, force, onLine),
+    update: (host, force, onLine, auto) => base.update(host, force, onLine, auto),
     forget: (host) => base.forget(host),
     placement: (repos) => base.placement(repos),
     queue: async () => {

@@ -83,9 +83,16 @@ export function Section({ title, aside, testid, children }: { title: string; asi
 export const PANEL = 'm-0 list-none divide-y divide-border overflow-hidden rounded-[10px] border border-border bg-surface p-0'
 
 /** Something that needs the person: what it is, in a sentence, and the one thing that fixes it on the right. */
-export function ProblemRow({ tone, id, children, action }: { tone: HealthTone; id?: string; children: ReactNode; action?: ReactNode }) {
+export function ProblemRow({ tone, id, children, action, testid = 'problem' }: {
+  tone: HealthTone | 'neutral'
+  id?: string
+  children: ReactNode
+  action?: ReactNode
+  /** "problem" for what may need the person; another for a row that only says how a thing is (its Flow, up to date). */
+  testid?: string
+}) {
   return (
-    <li className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2 text-[13px]" data-testid="problem" data-id={id} data-tone={tone}>
+    <li className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2 text-[13px]" data-testid={testid} data-id={id} data-tone={tone}>
       <StatusMark tone={tone} />
       {children}
       {action && <span className="flex flex-none items-center gap-2">{action}</span>}

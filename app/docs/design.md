@@ -1041,18 +1041,49 @@ others. The logic is `shared/fleet.ts` and the load's words `shared/machines.ts`
 (or, until it is set up, the setup checklist, "Set up this Mac", where the app opens on a Mac that isn't), then
 "Running here", the engine line last. Another machine's has Set up or Repair in its header, and Check
 again, Set up again and Forget in ⋯; a status panel with why it can't be reached (Details for what ssh said), what is
-wrong there, an older Flow with Update; then "Running here", each card with its stage and a mark when it is working.
+wrong there, where its Flow stands with Update now or Try now; then "Running here", each card with its stage and a
+mark when it is working.
 A machine that answers but has no Flow is not "Not reachable": its status is Needs setup, and its row says "Flow
 isn't on this machine yet." with Put Flow there (`flow machine update`, as Set up's Flow step); one whose Flow fails
 says "Flow isn't answering", with what it said under Details. The engine's own text, written for `flow machines` in
-a terminal, is never shown. Flow also does it by itself, once per machine and version, whenever the list comes: it puts
-Flow on a listed machine without one, and updates one on an older app's Flow (`shared/machines.ts` `autoFlow`); a
-machine on a newer app's or a checkout's Flow keeps its Update button, so two Macs never take turns replacing it.
-Its own try is never forced, so it stops while cards run there; it then tries once more as soon as the machine's
-report (`capacity.running`, in the list the app already asks for every minute) says nothing runs there any more, and
-again after each try that cards stopped, until one goes through or fails (`autoFlowDue`; 2026-12-17: such a machine
-used to stay on its older Flow until the app restarted or the person pressed Update).
+a terminal, is never shown. flow home puts Flow on a listed machine without one by itself (below).
 The probe finds Flow on `~/bin/flow` or, without that link, in `~/flow` where Set up puts it.
+
+**Every machine on this Mac's Flow.** flow home keeps every other machine on this Mac's Flow by itself, so a person
+never updates one by hand. The one place that decides is the engine's `lib/flowmachines.py` `update_plan` (per machine:
+whether to update it now, and to what), which `Updates` acts on inside flow home; the app only shows what it says (each
+entry's `update` in the registry, docs/shapes-machines.md; its words are `shared/machines.ts` `flowLine`). It looks
+whenever the machines are read anyway: as flow home starts (so after the app updates, whose new Flow restarts it), each
+time the app asks for the list (every minute while the window shows, every 5 s while an update runs), and before a card
+is placed; no loop of its own. Each machine's row and page say where its Flow stands:
+- **Up to date**: the same Flow as this Mac's.
+- **Updating to 0.5.8…** (first "Checking its version…" for a moment): `flow machine update <host> --auto` runs.
+- **Will update when 2 cards finish**: it is behind and cards run there. It is never updated under a card: the next
+  look after they finish updates it. Update now is still there, and asks first (Update anyway), as before.
+- **Couldn't reach it; will try again**, with Try now: a machine that needs this Flow and didn't answer is tried at the
+  next look; one whose update failed otherwise says "Couldn't update it; will try again" and is tried after 10 minutes.
+  What went wrong goes to Flow's logs (`.app-logs/machine-update-*.log`, and flow home's own log), never to the page.
+- **Newer than this Mac's; left as it is**: another computer put a newer Flow there. It is never taken back, so two
+  computers sharing a machine never take turns replacing it: the newer one wins, and the older one leaves it alone.
+- **Not the same version as on this Mac**, with Update now: Flow can't tell which is older (their histories diverged),
+  or this Mac's Flow is a checkout.
+
+Which is older is never told from the commits being different. Two app copies compare their app versions number by
+number (0.5.10 is after 0.5.8); otherwise the update asks the machine's own clone of Flow first (`flow machine update
+--auto` reads it with bin/flow `FLOW_THERE`: `git merge-base --is-ancestor` both ways, fetching first when it hasn't
+the commit), and leaves it as it is when it is not behind. Only the Flow app's copy keeps machines current by itself
+(`keeps_current`): with a checkout, the machines it set up follow their branch (`flow autoupdate`), so nothing is
+changed by itself and Update now is the person's (Flow is still put on a machine without it). A Flow that isn't where
+Flow put it (`~/flow`) is never fetched into: this Mac's own Linux VM, which runs this Mac's files, is left as it is.
+A machine added with `--no-sync` is kept current like any other: its Flow is Flow's code, not the person's settings.
+One update of a machine at a time: a second ask (Update now, Try now, another look) follows the one running
+(`Updates.run`), and Set up's Flow step or a terminal's `flow machine update` waits for it (a lock per machine). A card started on a machine while its
+Flow is updated waits in the queue with "<machine> is updating its Flow to 0.5.8" (New change: "Waiting for build-box
+to finish updating its Flow. It starts there by itself then."; its tile: "starts when build-box finishes updating its
+Flow", with Cancel), then starts there on the new Flow; placement gives that machine no room until it ends ("Updating
+its Flow"). A card being made on a machine holds a new update off until it is made (`card_start`). 2026-12-22: this
+used to be the app's own try (`autoFlow`), only for an app copy on a machine with an app copy, which a machine Flow
+put there from a pushed commit (a clone) never was, so machines stayed behind.
 
 **On the boards.** Each tile carries a small chip with the machine it runs on (the same icon and name as on
 Machines), "This Mac" included, so a glance says where every card is working (2026-12-15: it used to show only once
@@ -5528,9 +5559,9 @@ Flow updates itself from the public repository's GitHub Releases (`sheensantosca
   "Downloading version 0.1.1…" or "Version 0.1.1 is ready" with Restart, and Check now.
 - **The engine follows.** A new version carries its engine at its own commit, which the app copies to
   `engine/<commit>` on its first launch (section 9, step 1); `flow home` restarts on the new code because its version
-  differs. Linked machines then run another commit than This Mac, so their rows offer Update as before (section 13),
-  and `flow machine update` clones that commit from the public repository, which the release records as the engine's
-  origin.
+  differs. Linked machines then run an older Flow than This Mac, and flow home updates each by itself once nothing
+  runs there (section 13, "Every machine on this Mac's Flow"): `flow machine update` clones that commit from the public
+  repository, which the release records as the engine's origin.
 
 **Publishing** is the owner's step: bump `version` in `app/package.json`, commit, push to `flow-client`, then
 `npm run release` (README). It refuses a dirty tree, a version whose tag or release exists, and a commit that is not

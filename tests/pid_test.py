@@ -95,7 +95,7 @@ def main():
         lines = open(path).read().splitlines()
         for n, line in enumerate(lines, 1):
             if pattern.search(line):
-                # The one exception: the plain-Python script sent to another machine (bin/flow RUNNING_THERE), which
+                # The one exception: the plain-Python script sent to another machine (bin/flow FLOW_THERE), which
                 # cannot import flowpid on a machine running an older flow; it writes the same rule out itself.
                 near = "\n".join(lines[n:n + 12])
                 if "lib/flowpid.py's rule, written out" in near:

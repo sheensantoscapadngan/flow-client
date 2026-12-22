@@ -37,6 +37,22 @@ export interface MachineEntry {
    * warnings its page shows too (flowcapacity.REMOTE_WARNINGS: Flow runs as root there); they never make it not ok. */
   doctor: { ok: boolean; failing: string[]; signins?: Partial<Record<'claude' | 'codex' | 'gemini', SignInEnd>>; warnings?: string[] } | null
   capacity: Capacity | null
+  /** Where its Flow stands against this Mac's, as flow home keeps it (flowmachines.update_plan; flowLine says it). Null
+   * when there is nothing to say (this Mac, one not reached); missing from a Flow older than flow home's updates. */
+  update?: FlowUpdate | null
+}
+
+/**
+ * flow home keeps every other machine on this Mac's Flow by itself (design.md section 13, "Every machine on this
+ * Mac's Flow"): `current` the same; `newer` another computer put a newer one there, left as it is; `other` not known
+ * to be older (or this Mac's Flow is a checkout), left to Update now; `checking` and `updating` its update is under
+ * way; `waiting` for `cards` running there to finish; `away` it couldn't be reached and `failed` its update didn't
+ * finish, each tried again by itself; `due` about to start. `to`: the Flow it is put on ("0.5.8").
+ */
+export interface FlowUpdate {
+  state: 'current' | 'newer' | 'other' | 'checking' | 'updating' | 'waiting' | 'away' | 'failed' | 'due'
+  to?: string | null
+  cards?: number
 }
 
 export interface PlacedMachine {
@@ -51,6 +67,8 @@ export interface PlacedMachine {
   follow?: { clone: string[]; data: string[] }
   /** When Flow isn't linked into its terminal: the `flow` the terminal there finds, null for none. */
   terminal?: string | null
+  /** Its Flow is being updated: it takes a card once that ends (`room` is false until then). */
+  updating?: boolean
 }
 
 export interface Placement {
@@ -72,6 +90,8 @@ export interface QueuedCard {
   error: string | null
   ticket: string | null
   notes: string
+  /** The machine it was asked for, when it waits for that machine's Flow update rather than for room. */
+  on?: string | null
   position?: number
 }
 
@@ -278,10 +298,46 @@ export function machineAction(m: MachineEntry): 'setup' | 'repair' | null {
 /** The checks Set up's checklist settles: something not installed or not signed in. */
 const SETUP_CHECK = /^(signin\.|tool\.|install\.|git\.identity$|docker\.installed$)/
 
-/** Whether a machine runs another Flow than this Mac's app: its row says so and offers Update. */
-export function olderFlow(m: MachineEntry, list: MachineEntry[]): boolean {
-  const here = list.find((x) => x.this)?.flow?.commit
-  return !m.this && m.reachable && Boolean(here && m.flow?.commit && m.flow.commit !== here)
+/** Where a machine's Flow stands, in words for its row and its page; `action`: Update now (it asks first while cards run
+ * there) or Try now (Flow's own update, again at once); `busy` while an update runs there. */
+export interface FlowLine {
+  state: FlowUpdate['state']
+  words: string
+  tone: 'ready' | 'needs' | 'neutral'
+  action: 'update' | 'try' | null
+  busy: boolean
+}
+
+/** An update under way: "Updating to 0.5.8…", or without a version to name, "Updating…". */
+export const updatingWords = (to?: string | null) => (to ? `Updating to ${to}…` : 'Updating…')
+
+/**
+ * Where another machine's Flow stands against this Mac's, as flow home says it (`update`, flowmachines.update_plan):
+ * the app only says it. A Flow older than flow home's updates says nothing of it, and the line is then the commit
+ * alone: the same, or another with Update now. Null for this Mac and when there is nothing to say.
+ */
+export function flowLine(m: MachineEntry, list: MachineEntry[]): FlowLine | null {
+  if (m.this) return null
+  let u = m.update
+  if (u === undefined) {
+    const here = list.find((x) => x.this)?.flow?.commit
+    u = m.reachable && here && m.flow?.commit ? { state: m.flow.commit === here ? 'current' : 'other' } : null
+  }
+  if (!u) return null
+  const line = (words: string, tone: FlowLine['tone'], action: FlowLine['action'] = null, busy = false): FlowLine =>
+    ({ state: u!.state, words, tone, action, busy })
+  const n = u.cards ?? 0
+  switch (u.state) {
+    case 'current': return line('Up to date', 'ready')
+    case 'newer': return line(`Newer than ${thisMachine}’s; left as it is`, 'neutral')
+    case 'checking': return line('Checking its version…', 'neutral', null, true)
+    case 'updating':
+    case 'due': return line(updatingWords(u.to), 'neutral', null, true)
+    case 'waiting': return line(n ? `Will update when ${n} ${n === 1 ? 'card finishes' : 'cards finish'}` : 'Will update when its cards finish', 'neutral', 'update')
+    case 'away': return line('Couldn’t reach it; will try again', 'needs', 'try')
+    case 'failed': return line('Couldn’t update it; will try again', 'needs', 'try')
+    default: return line(`Not the same version as on ${thisMachine}`, 'needs', 'update')
+  }
 }
 
 /** What is wrong with a machine, in plain lines; nothing when it is fine. */
@@ -292,60 +348,14 @@ export function problems(m: MachineEntry): string[] {
 }
 
 /**
- * Why a machine that answers gives no report, in the app's words: Flow isn't there yet (`missing`: Flow puts it there
- * by itself, autoFlow), or it is there and didn't answer (`failed`; what it said goes under Details). Never the
+ * Why a machine that answers gives no report, in the app's words: Flow isn't there yet (`missing`: flow home puts it
+ * there by itself, flowLine), or it is there and didn't answer (`failed`; what it said goes under Details). Never the
  * engine's own text, which names commands for the terminal.
  */
 export function flowProblem(m: Pick<MachineEntry, 'flow_problem' | 'error'>): { kind: 'missing' | 'failed'; line: string; details: string | null } {
   const kind = m.flow_problem ?? (/^flow is not installed/i.test(m.error ?? '') ? 'missing' : 'failed')
   if (kind === 'missing') return { kind, line: 'Flow isn’t on this machine yet.', details: null }
   return { kind, line: 'Flow is on this machine but didn’t answer.', details: m.error?.trim() || null }
-}
-
-/** -1, 0 or 1 for two app versions ("0.3.0"); null when either isn't one. */
-export function compareVersions(a: string | null | undefined, b: string | null | undefined): number | null {
-  const parse = (v: string | null | undefined) => (v && /^\d+(\.\d+)*$/.test(v) ? v.split('.').map(Number) : null)
-  const x = parse(a)
-  const y = parse(b)
-  if (!x || !y) return null
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0)
-    if (d) return d < 0 ? -1 : 1
-  }
-  return 0
-}
-
-/**
- * What Flow does about a machine's Flow by itself, without asking (design.md section 13): puts this app's Flow on a
- * machine on the list that answers but has none (`put`), or updates one whose Flow came with an older app than this
- * one (`update`). Both are `flow machine update`, which keeps the machine's settings and cards and stops when cards
- * are running there. A machine on another Flow that isn't known to be older (a newer app's, or a checkout's) is left
- * to its Update button, so two Macs on different versions never take turns replacing it.
- */
-export function autoFlow(m: MachineEntry, list: MachineEntry[]): 'put' | 'update' | null {
-  if (m.this || !m.reachable) return null
-  if (!m.capacity && flowProblem(m).kind === 'missing') return 'put'
-  const here = list.find((x) => x.this)?.flow
-  if (!olderFlow(m, list) || !m.flow?.bundled || !here?.bundled) return null
-  return compareVersions(m.flow.app_version, here.app_version) === -1 ? 'update' : null
-}
-
-/**
- * How Flow's own try at a machine's Flow went, per machine and the Flow it runs: `tried` (it finished, or failed: never
- * again for that Flow there; the Update button is left), or `waiting` (it stopped because cards were running there).
- */
-export type AutoTry = 'tried' | 'waiting'
-
-/**
- * Whether Flow puts its Flow on a machine by itself now (autoFlow): the first time it sees one to update, and again,
- * once, after a try that cards running there stopped, when the machine's report (the list the app already asks for
- * every minute) says nothing runs there any more. Never with force: a card that starts in between stops it again.
- */
-export function autoFlowDue(m: MachineEntry, list: MachineEntry[], last: AutoTry | undefined): 'put' | 'update' | null {
-  const what = autoFlow(m, list)
-  if (!what || last === 'tried') return null
-  if (last === 'waiting' && !(Array.isArray(m.capacity?.running) && m.capacity.running.length === 0)) return null
-  return what
 }
 
 // The sign-ins the doctor checks on every machine, and the command it names for each (flowops.SIGN_INS). The app
@@ -461,7 +471,7 @@ export function linkFix(m: Pick<PlacedMachine, 'this' | 'eligible' | 'why_not'>)
 /** One machine's line in the Runs on menu, in plain words: why it can't, that it is full, or that it has room. */
 export function placeLine(m: PlacedMachine): string {
   if (!m.eligible) return plainWhyNot(m.why_not ?? '', m.terminal)
-  if (!m.room) return 'No room now'
+  if (!m.room) return m.updating ? 'Updating its Flow' : 'No room now'
   const gets = [...new Set([...(m.follow?.clone ?? []), ...(m.follow?.data ?? [])])]
   return gets.length ? `Has room · gets ${names(gets)} first` : 'Has room'
 }
@@ -483,12 +493,33 @@ function full(reason: string | null): { name: string; why: string }[] {
   })
 }
 
-/** What a queued change waits for: "a change on inference-2 finishes" (one or two machines), else "a machine has room". */
+/** The machine a queued change waits on while its Flow is updated: the one it was asked for ("build-box is updating
+ * its Flow to 0.5.8"), or the only one placement could pick ("No machine has room: build-box (updating its Flow …)"). */
+function updatingOne(reason: string | null): string | null {
+  const asked = reason?.match(/^(.+?) is updating its Flow\b/)
+  if (asked) return asked[1]
+  const list = full(reason)
+  return list.length === 1 && /^updating its Flow\b/.test(list[0].why) ? list[0].name : null
+}
+
+/** What a queued change waits for: "a change on inference-2 finishes" (one or two machines), "build-box finishes
+ * updating its Flow", else "a machine has room". */
 export function waitsFor(reason: string | null): string {
-  const names = full(reason).map((f) => f.name)
+  const updating = updatingOne(reason)
+  if (updating) return `${updating} finishes updating its Flow`
+  const list = full(reason)
+  const names = list.map((f) => f.name)
+  if (list.some((f) => /^updating its Flow\b/.test(f.why))) return 'a machine has room'
   if (names.length === 1) return `a change on ${names[0]} finishes`
   if (names.length === 2) return `a change on ${names[0]} or ${names[1]} finishes`
   return 'a machine has room'
+}
+
+/** New change's line while it waits in the queue: for room, or for the machine's Flow update to end. */
+export function queuedLine(reason: string | null): string {
+  const updating = updatingOne(reason)
+  return updating ? `Waiting for ${updating} to finish updating its Flow. It starts there by itself then.`
+    : `Waiting for room. It starts by itself when ${waitsFor(reason)}.`
 }
 
 /** The engine's reason without its machine talk, for a tooltip: "inference-2: all 6 app slots in use; this Mac: …". */

@@ -20,7 +20,8 @@ GET /api/machines[?fresh=1] is cached for 30 s:
 ```
 {machines: [{id: "local"|host, host|null, name, this, source: this|sync|added|settings, reachable, latency_ms,
              error, flow: {commit, bundled, dirty, app_version?, api}|null, flow_problem: missing|failed|null,
-             doctor: {ok, failing, signins?, terminal?, warnings?}|null, capacity: <flow capacity --json>|null, checked}], checked}
+             doctor: {ok, failing, signins?, terminal?, warnings?}|null, capacity: <flow capacity --json>|null, checked,
+             update?: {state, to, cards?}|null}], checked}
 ```
 
 Each machine is probed with two ssh calls, all machines in parallel. The calls use ControlMaster=auto,
@@ -30,10 +31,22 @@ there that end soon or have ended, `{claude?: {state: ends_soon|expired, from, e
 null when it finds none. `doctor.warnings` (when there are any): the warnings the machine's page shows too, by id
 (lib/flowcapacity.py REMOTE_WARNINGS: `security.root`, Flow runs as root there); they never make `ok` false.
 `capacity.running` lists what Flow runs there now, one `{task, stage, command, heavy}` per running stage, `[]` when
-nothing runs: the app waits for it to be empty before it tries again an update that running cards stopped (design.md
-section 13). `flow_problem` is set when the machine answers but gives no report: `missing` (no `flow` on
+nothing runs: flow home waits for it to be empty before it updates the machine's Flow (`update`). `flow_problem` is set when the machine answers but gives no report: `missing` (no `flow` on
 its PATH, which includes `~/flow/bin`, where Set up and `machine update` put it) or `failed` (flow there didn't
 answer; `error` has its last line). A second call that ssh itself fails on is `reachable: false`.
+
+`update` (flow home's answer only, on the other machines; lib/flowmachines.py `update_plan` and `Updates`): where the
+machine's Flow stands against this Mac's, null when there is nothing to say (not reached and not known to need this
+Flow, or Flow there failing). `to` is this Mac's Flow, by its app version, else its commit's first seven. `state`:
+- `current`: the same Flow.
+- `newer`: a newer one (another computer put it there): never taken back.
+- `other`: not known to be older (diverged, or the update could not tell), or this Mac's Flow is a checkout.
+- `checking`, `updating`: flow home's update runs there now (`checking` while it asks the machine which Flow it runs).
+- `waiting`: behind, with `cards` cards running there; updated once they finish.
+- `away`: it needs this Flow and could not be reached; tried again at the next read.
+- `failed`: the last update failed; tried again after 10 minutes.
+Reading the list is what starts an update that is due (`flow machine update <host> --auto`, logged to
+`.app-logs/machine-update-<host>-<time>.log`); flow home reads it once as it starts.
 
 ## Add a machine
 
@@ -57,12 +70,16 @@ neither says.
 
 ## Update a machine
 
-The app shows "Flow on X is older than this app" when a machine's `flow.commit` differs from this Mac's.
-POST /api/machines/<host>/update `{force?}`, or `flow machine update <host> [--force] [--json]`, streams
-`machine_step {step: 1, of: 1, id: update}`, `output`, then `machine_updated {ok, commit, error?, running?}`. It
-puts the machine on this copy's commit the way Add does, keeps its settings and cards, and stops its `flow home`
-so the next call starts the new code. While cards are running there it stops with `running: [task, ...]`, unless
-`force`.
+The app shows where a machine's Flow stands from its `update` (above), with Update now or Try now.
+POST /api/machines/<host>/update `{force?, auto?}`, or `flow machine update <host> [--force | --auto] [--json]`,
+streams `machine_step {step: 1, of: 1, id: update}`, `output`, then `machine_updated {ok, commit, relation?, there?,
+skipped?, error?, reason?, running?}`. It puts the machine on this copy's commit the way Add does, keeps its settings
+and cards, and stops its `flow home` so the next call starts the new code. While cards are running there it stops with
+`running: [task, ...]`, unless `force`. Without `force` it first reads which Flow runs there (`there`: its commit) and
+how it stands to this one (`relation`: same, behind, ahead, diverged, missing, or none when it can't tell); with
+`auto` (flow home's own update, and Try now) it leaves one that is not behind as it is (`ok`, `skipped`). An ssh
+failure says `reason: "unreachable"`. One update per machine at a time: through flow home a second POST follows the
+one running from its first line; `flow machine update` itself waits for one already running for that machine.
 
 ## Placement
 
@@ -91,6 +108,8 @@ Ranking:
 
 `why_not` reads plainly, for example "flow doctor fails on X: docker" or "app is not cloned on X". `terminal`, when
 Flow isn't linked into its terminal: the `flow` the terminal there finds (null for none), from `doctor.terminal`.
+A machine whose Flow is being updated is eligible without room until it ends: `updating: true`, reason "updating its
+Flow to 0.5.8".
 
 ## Remote home
 
@@ -124,7 +143,9 @@ What `"auto"` returns:
   task, error, ticket, notes, position}, placement}`.
 - No machine can run it at all: 409 with reason `no_machine`.
 
-An unknown host gives a 404.
+An unknown host gives a 404. A host whose Flow is being updated gives the same 202 `{queued, placement: null}`, the
+queued card with `on: <host>` and reason "<host> is updating its Flow to 0.5.8"; the queue starts it there once the
+update ends.
 
 The queue routes:
 - GET /api/queue returns `{cards: [... state: queued|starting|started|failed]}`.

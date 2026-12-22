@@ -12,8 +12,9 @@ export interface MachinesApi {
   /** Sets a machine up over SSH (`flow machine add`), streaming its steps. */
   add(host: string, onLine: (l: StreamLine) => void): Promise<void>
   /** Puts a machine on this Mac's Flow (`flow machine update`), streaming its step. Without `force` it stops when cards
-   * are running there and says which. */
-  update(host: string, force: boolean, onLine: (l: StreamLine) => void): Promise<{ running?: string[] }>
+   * are running there and says which. `auto`: flow home's own update (Try now), which leaves a machine that is not
+   * behind as it is. */
+  update(host: string, force: boolean, onLine: (l: StreamLine) => void, auto?: boolean): Promise<{ running?: string[] }>
   /** Takes a machine off the list. */
   forget(host: string): Promise<void>
   /** A machine Set up just put Flow on joins the list (flow's own list has it already: `flow machine update`). */
@@ -63,9 +64,9 @@ export function serviceMachines(c: Calls): MachinesApi {
       })
       if (failed) throw new Error(failed)
     },
-    update: async (host, force, onLine) => {
+    update: async (host, force, onLine, auto = false) => {
       let end: { ok?: unknown; error?: unknown; running?: unknown } | null = null
-      await c.stream(`/api/machines/${encodeURIComponent(host)}/update`, { force }, (l) => {
+      await c.stream(`/api/machines/${encodeURIComponent(host)}/update`, { force, auto }, (l) => {
         if (l.type === 'flow' && l.event === 'machine_updated') end = l as typeof end
         onLine(l)
       })
@@ -125,11 +126,11 @@ export function registerMachinesIpc(ds: () => Promise<DataSource>, streamed: Str
       await (await m()).add(h, onLine)
       return {}
     }))
-  ipcMain.handle('machine-update', (e, id: string, host: unknown, force: unknown) =>
+  ipcMain.handle('machine-update', (e, id: string, host: unknown, force: unknown, auto: unknown) =>
     streamed(e.sender, id, async (onLine) => {
       const h = String(host ?? '')
       if (!HOST.test(h)) throw new Error('Not a machine name.')
-      return (await m()).update(h, force === true, onLine)
+      return (await m()).update(h, force === true, onLine, auto === true)
     }))
   ipcMain.handle('machine-forget', (_e, host: unknown) => result(async () => (await m()).forget(String(host ?? ''))))
   ipcMain.handle('placement', (_e, repos: unknown) =>

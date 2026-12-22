@@ -17,7 +17,13 @@ repository's slots are not all in use and its headroom is above 0. The eligible 
 score (headroom, plus WARM_BONUS when every stack it needs has a fresh baseline, less FOLLOW_COST when something has
 to follow it there, less THIS_MAC_COST for this Mac), then the fastest connection. When no eligible machine has room,
 the card waits in the queue.
+
+Every other machine is kept on this computer's Flow (`update_plan`, `Updates`): flow home updates one whose Flow is
+older once nothing runs there, never one on a newer Flow, one machine at a time, and a card for a machine being updated
+waits for it.
 """
+import calendar
+import contextlib
 import fcntl
 import json
 import os
@@ -257,7 +263,8 @@ def judge(machine, names, present_anywhere, local_only=None, here=(), api=0, dat
     `api` is the route level this machine's flow needs another to have (its own flowops.API_LEVEL); `data_here` the
     repositories whose stack data this machine has to send. `follow` is {clone: [names], data: [names]}: the
     repositories cloned there when the card is made, and the stacks whose data is sent there first. `terminal`, on a
-    machine whose doctor fails because Flow isn't linked into its terminal: the `flow` the terminal finds there."""
+    machine whose doctor fails because Flow isn't linked into its terminal: the `flow` the terminal finds there.
+    `updating`, on one whose Flow is being updated (its `update`, Updates): no room until that ends."""
     cap = machine.get("capacity") or {}
     out = {"id": machine["id"], "name": machine.get("name"), "this": machine.get("this", False), "eligible": False,
            "room": False, "score": 0, "reason": None, "why_not": None, "warm": False, "slots": [],
@@ -272,7 +279,9 @@ def judge(machine, names, present_anywhere, local_only=None, here=(), api=0, dat
     if not machine.get("capacity"):
         out["why_not"] = machine.get("error") or "flow capacity did not answer"
         return out
-    if not machine.get("this") and ((machine.get("flow") or {}).get("api") or 0) < api:
+    update = machine.get("update") or {}
+    updating = update.get("state") in IN_FLIGHT
+    if not machine.get("this") and not updating and ((machine.get("flow") or {}).get("api") or 0) < api:
         out["why_not"] = "flow on %s is too old for this app; run `flow machine update %s`" % (label, machine["id"])
         return out
     doctor = machine.get("doctor") or cap.get("doctor")
@@ -280,6 +289,11 @@ def judge(machine, names, present_anywhere, local_only=None, here=(), api=0, dat
         out["why_not"] = "flow doctor fails on %s: %s" % (label, ", ".join(doctor.get("failing") or ["doctor"]))
         if "terminal" in doctor:
             out["terminal"] = doctor["terminal"]
+        return out
+    if updating:
+        # Its Flow is being updated (Updates): no room until that ends, so a card waits for it in the queue.
+        out.update(eligible=True, updating=True, reason="updating its Flow%s" % (
+            " to %s" % update["to"] if update.get("to") else ""))
         return out
     rows = {r.get("repo"): r for r in cap.get("repos") or []}
     slots = {r.get("repo"): r for r in cap.get("slots") or []}
@@ -407,7 +421,8 @@ def for_remote(body, github_of):
 
 class Queue:
     """Cards waiting for room, oldest first, in one JSON file: {cards: [{id, body, repos, reason, queued_at,
-    state: queued | starting | started | failed | cancelled, machine, task, error, started_at}]}."""
+    state: queued | starting | started | failed | cancelled, machine, task, error, started_at, on}]}. `on`: the
+    machine the person chose for it, which is being updated; it starts there once that ends (Updates)."""
 
     def __init__(self, path):
         self.path = Path(path)
@@ -437,11 +452,11 @@ class Queue:
     def waiting(self):
         return [c for c in self.cards() if c.get("state") == "queued"]
 
-    def add(self, body, repos, reason):
+    def add(self, body, repos, reason, on=None):
         def change(cards):
             numbers = [int(m.group(1)) for m in (re.match(r"Q(\d+)$", str(c.get("id"))) for c in cards) if m]
             entry = {"id": "Q%d" % (max(numbers or [0]) + 1), "body": body, "repos": repos, "reason": reason,
-                     "queued_at": now(), "state": "queued", "machine": None, "task": None, "error": None}
+                     "queued_at": now(), "state": "queued", "machine": None, "task": None, "error": None, "on": on}
             cards.append(entry)
             return dict(entry, position=sum(1 for c in cards if c.get("state") == "queued"))
         return self._locked(change)
@@ -482,9 +497,290 @@ def public(entry):
     """A queue entry as the API shows it: the card's words and repositories, not its whole body."""
     body = entry.get("body") or {}
     out = {k: entry.get(k) for k in ("id", "state", "reason", "repos", "queued_at", "started_at", "machine", "task",
-                                     "error")}
+                                     "error", "on")}
     out.update(ticket=body.get("ticket"), notes=(body.get("notes") or body.get("description") or "")[:200])
     return out
+
+
+# --------------------------------------------------------------------------------------- every machine on this Flow
+
+# A try that failed waits this long before a check tries again (Try now goes at once): about the next check when the
+# machine could not be reached, longer for anything else, which is likelier to fail the same way again.
+RETRY_UNREACHABLE = 60
+RETRY_FAILED = 600
+# A machine's `update` while a run is updating it (Updates): asking which Flow it runs and what runs there, then
+# putting this Flow there.
+IN_FLIGHT = ("checking", "updating")
+
+
+def keeps_current(here):
+    """Whether this computer's Flow keeps the other machines on itself: the Flow app's copy does. A checkout follows its
+    branch, and so do the machines it set up (`flow machine add` turns their `flow autoupdate` on), so with a checkout
+    no machine's Flow is changed by itself: Update now is the person's (one with no Flow yet is still given it)."""
+    return bool(here and here.get("bundled") and here.get("commit"))
+
+
+def flow_label(version):
+    """How a person names a Flow: the app version it came with ("0.5.8"), else its commit's first seven."""
+    v = version or {}
+    return v.get("app_version") or str(v.get("commit") or "")[:7] or None
+
+
+def compare_versions(a, b):
+    """-1, 0 or 1 for two app versions ("0.5.8" against "0.5.10"), number by number; None when either isn't one."""
+    def parts(v):
+        return [int(p) for p in v.split(".")] if isinstance(v, str) and re.match(r"^\d+(\.\d+)*$", v) else None
+    x, y = parts(a), parts(b)
+    if x is None or y is None:
+        return None
+    n = max(len(x), len(y))
+    x, y = x + [0] * (n - len(x)), y + [0] * (n - len(y))
+    return (x > y) - (x < y)
+
+
+def relation(here, there):
+    """Where another machine's Flow stands against this one's: "same", "behind" (older: it gets this one), "ahead"
+    (newer: another computer put it there, and it is never taken back), "diverged" (neither came first), or None when
+    what is known can't tell. `here` is flowops.version's answer; `there` what the machine says of its Flow: its `flow
+    version`, or what `flow machine update` reads there (bin/flow FLOW_THERE), whose `ancestry` says where its clone's
+    commit stands against ours in the history of the repository both came from."""
+    ours, theirs = (here or {}).get("commit"), (there or {}).get("commit")
+    if not ours or not theirs:
+        return None
+    if ours == theirs:
+        return "same"
+    order = compare_versions(there.get("app_version"), here.get("app_version"))
+    if order:
+        return "behind" if order < 0 else "ahead"
+    return there.get("ancestry") if there.get("ancestry") in ("behind", "ahead", "diverged") else None
+
+
+def probed_at(machine):
+    """When the registry's entry for a machine was read (its `checked`), in seconds since the epoch; 0 when unknown."""
+    try:
+        return calendar.timegm(time.strptime(machine.get("checked") or "", "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        return 0
+
+
+def running_cards(machine):
+    """The cards running on a machine, from its report (flowcapacity.running: a row per running stage of a card)."""
+    rows = (machine.get("capacity") or {}).get("running")
+    return sorted({r.get("task") for r in rows if isinstance(r, dict) and r.get("task")}) if isinstance(rows, list) else []
+
+
+def update_plan(here, machine, last=None, now=None):
+    """Whether flow home updates another machine's Flow now, and to what: the one place that decides (design.md section
+    13, "Every machine on this Mac's Flow"). {state, to, go, cards?}, or None for this machine and for one whose Flow
+    there is nothing to say about (not reached, and not known to need this Flow; or Flow there doesn't answer, which
+    Set up and Repair are for).
+
+    `here` is this computer's Flow (flowops.version), `machine` the registry's entry, `last` what the last update there
+    found (Updates keeps it: {at, here, there, relation, updated?, running?, error?, reason?}). The states:
+      current  the same Flow as here
+      newer    a newer Flow, which another computer put there: left as it is, never taken back
+      other    not known to be older (they diverged, or the update could not tell), or this Flow is a checkout
+               (whose machines follow its branch by themselves): left to Update now
+      waiting  older, with cards running there: updated once they finish, never under them (`cards`: how many)
+      away     it needs this Flow and could not be reached: tried again at the next check
+      failed   the last update failed: tried again a while later
+      due      older (from the app's copy here), or with no Flow yet (from any Flow here), and nothing running
+               there: `go`, flow home updates it now
+    A clone at another commit than ours is due too while what it is to ours isn't known: the update asks its git first
+    (`flow machine update --auto`) and leaves it as it is when it is not older; `last` then says so."""
+    if machine.get("this"):
+        return None
+    now = time.time() if now is None else now
+    to, auto, last = flow_label(here), keeps_current(here), last or {}
+
+    def plan(state, **fields):
+        return dict({"state": state, "to": to, "go": state == "due"}, **fields)
+    if not machine.get("reachable"):
+        wanted = last.get("relation") in ("behind", "missing") or last.get("reason") == "unreachable"
+        return plan("away") if auto and wanted and not last.get("updated") else None
+    flow = machine.get("flow") or {}
+    missing = machine.get("flow_problem") == "missing"
+    if not missing and not flow.get("commit"):
+        return None
+    # What the last update found holds while the machine runs the Flow it found there, and this one is the same.
+    theirs = None if missing else flow.get("commit")
+    known = last if "there" in last and last.get("there") == theirs and last.get("here") == here.get("commit") else {}
+    rel = "missing" if missing else relation(here, flow) or known.get("relation")
+    if rel == "same" or (known.get("updated") and probed_at(machine) <= known.get("at", 0)):
+        # (updated: what was read of it before the update ended still shows the Flow it replaced.)
+        return plan("current")
+    if rel == "ahead":
+        return plan("newer")
+    if not auto and not missing:
+        return plan("other")
+    if rel not in ("behind", "missing", None):
+        return plan("other")
+    cards = running_cards(machine)
+    if cards and rel == "behind":
+        return plan("waiting", cards=len(cards))
+    if last.get("error"):
+        wait = RETRY_UNREACHABLE if last.get("reason") == "unreachable" else RETRY_FAILED
+        if now - (last.get("at") or 0) < wait:
+            return plan("away" if last.get("reason") == "unreachable" else "failed")
+    return plan("due")
+
+
+class Run:
+    """One update of a machine's Flow (`flow machine update <host> --json`) as it goes: its lines, kept so whoever asks
+    while it runs follows the same one from its start, and its end (its machine_updated line)."""
+
+    def __init__(self, host, to):
+        self.host, self.to = host, to
+        self.lines, self.end, self.done = [], None, False
+        self._cond = threading.Condition()
+
+    def add(self, line):
+        with self._cond:
+            self.lines.append(line)
+            if isinstance(line, dict) and line.get("event") == "machine_updated":
+                self.end = line
+            self._cond.notify_all()
+
+    def finish(self):
+        with self._cond:
+            self.done = True
+            self._cond.notify_all()
+
+    def state(self):
+        """"updating" once Flow is being put there; "checking" while it is asked which Flow it runs and what runs there."""
+        with self._cond:
+            return "updating" if any(isinstance(l, dict) and l.get("event") == "machine_step" for l in self.lines) \
+                else "checking"
+
+    def follow(self):
+        """Its lines from the first, as they come, until it ends."""
+        i = 0
+        while True:
+            with self._cond:
+                while i >= len(self.lines) and not self.done:
+                    self._cond.wait()
+                batch, i, done = self.lines[i:], len(self.lines), self.done
+            for line in batch:
+                yield line
+            if done:
+                return
+
+    def wait(self, timeout=None):
+        with self._cond:
+            return self._cond.wait_for(lambda: self.done, timeout)
+
+
+class Updates:
+    """flow home's updates of the other machines' Flow (design.md section 13, "Every machine on this Mac's Flow"). Each
+    read of the machines (the registry the service reads anyway: as it starts, the app's look every minute, before a
+    card is placed) decides per machine with update_plan, and starts `flow machine update <host> --auto` for each one
+    that is due. One run per machine at a time: Update now or Try now while one runs follows that one. A card being made
+    on a machine waits for the run there to end and holds a new one off until it is made (card_start).
+
+    `start(host, flags)` runs `flow machine update <host> --json` with those flags and returns its lines; `ended(host,
+    end)` hears of each run's end (its machine_updated line, or one made up for a run that ended without it)."""
+
+    def __init__(self, start, ended=None, clock=time.time):
+        self._start, self._ended, self._clock = start, ended, clock
+        self._lock = threading.Lock()
+        self._runs = {}
+        self._last = {}
+        self._starting = {}
+        self._here = {}
+
+    def shown(self, data):
+        """The registry `data` with each other machine's `update` as it is now, the ones that are due started first.
+        `data` itself is left as it is (it is the service's cached answer)."""
+        machines = (data or {}).get("machines") or []
+        here = next((m.get("flow") for m in machines if m.get("this")), None) or {}
+        with self._lock:
+            self._here = here
+        return dict(data or {}, machines=[m if m.get("this") else dict(m, update=self.state(here, m)) for m in machines])
+
+    def state(self, here, machine):
+        """One machine's `update`: the run updating it now, else update_plan's (a due one started here)."""
+        host = machine.get("id")
+        with self._lock:
+            run = self._runs.get(host)
+            run = None if run is None or run.done else run
+            last, starting = self._last.get(host), self._starting.get(host, 0)
+        if run is None:
+            plan = update_plan(here, machine, last, self._clock())
+            if plan is None:
+                return None
+            if plan["go"] and starting:
+                # A card is being made there: it runs first, and the update waits for it as for any running card.
+                plan = dict(plan, state="waiting", go=False, cards=len(running_cards(machine)) + starting)
+            if not plan["go"]:
+                return {k: v for k, v in plan.items() if k != "go"}
+            run = self.run(host, auto=True)
+        return {"state": run.state(), "to": run.to}
+
+    def run(self, host, force=False, auto=False):
+        """The run updating `host`: the one in flight, or a new one: `--auto` for Flow's own and Try now (only onto a
+        newer Flow, never under running cards), plain for Update now, `--force` for Update anyway."""
+        with self._lock:
+            run = self._runs.get(host)
+            if run is not None and not run.done:
+                return run
+            run = self._runs[host] = Run(host, flow_label(self._here))
+        flags = ["--force"] if force else ["--auto"] if auto else []
+        threading.Thread(target=self._go, args=(run, flags), daemon=True, name="flow-machine-update").start()
+        return run
+
+    def busy(self, host):
+        """The run updating `host` now, or None."""
+        with self._lock:
+            run = self._runs.get(host)
+        return run if run is not None and not run.done else None
+
+    @contextlib.contextmanager
+    def card_start(self, host):
+        """While a card is being made on `host`: it first waits for a run updating it to end, so it is made on the new
+        Flow, and no run of Flow's own starts there until it is made."""
+        while True:
+            with self._lock:
+                run = self._runs.get(host)
+                if run is None or run.done:
+                    self._starting[host] = self._starting.get(host, 0) + 1
+                    break
+            run.wait()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._starting[host] -= 1
+                if not self._starting[host]:
+                    del self._starting[host]
+
+    def _go(self, run, flags):
+        try:
+            for line in self._start(run.host, flags):
+                run.add(line)
+        except Exception as e:  # noqa: BLE001 - a run that could not go on ends as one that failed
+            run.add({"type": "flow", "event": "exit", "code": 1, "error": "%s: %s" % (type(e).__name__, e)})
+        end = run.end
+        if end is None:
+            exit_line = next((l for l in reversed(run.lines) if isinstance(l, dict) and l.get("event") == "exit"), {})
+            end = {"type": "flow", "event": "machine_updated", "host": run.host, "ok": False,
+                   "error": last_line(exit_line.get("error")) or "it ended with exit %s" % exit_line.get("code")}
+        with self._lock:
+            self._last[run.host] = self._found(end)
+        run.finish()
+        if self._ended is not None:
+            self._ended(run.host, end)
+
+    def _found(self, end):
+        """What a run's end says for the next decision (update_plan's `last`)."""
+        found = {"at": self._clock(), "here": (self._here or {}).get("commit"), "there": end.get("there"),
+                 "relation": end.get("relation") or ("unknown" if end.get("skipped") else None)}
+        if end.get("ok") and not end.get("skipped"):
+            found["updated"] = True
+        elif end.get("running"):
+            found["running"] = list(end["running"])
+        elif not end.get("ok"):
+            found.update(error=end.get("error") or "it did not finish", reason=end.get("reason"))
+        return found
 
 
 # --------------------------------------------------------------------------------------- the record across machines

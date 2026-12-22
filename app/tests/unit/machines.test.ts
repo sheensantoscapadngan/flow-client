@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  addError, addProgress, autoFlow, autoFlowDue, capacityLine, compareVersions, flowProblem, checkWords, CPU_HIGH, loadMeters, MEMORY_LOW, slotsLine, machineAction, machineName, machineState, placementRepos, plainWhyNot,
-  names, olderFlow, problems, repairMachine, repairStage, repairTask, signIn, signInLines, reachProblem, roomDetails, runsOnLabel, placeLine, followingLine, toMachines, toPlacement, toQueue, waiting, waitsFor, linkFix, type MachineEntry,
+  addError, addProgress, capacityLine, flowLine, flowProblem, checkWords, CPU_HIGH, loadMeters, MEMORY_LOW, slotsLine, machineAction, machineName, machineState, placementRepos, plainWhyNot,
+  names, problems, queuedLine, repairMachine, repairStage, repairTask, signIn, signInLines, reachProblem, roomDetails, runsOnLabel, placeLine, followingLine, toMachines, toPlacement, toQueue, waiting, waitsFor, linkFix, type MachineEntry,
   type Placement
 } from '../../src/shared/machines'
 
@@ -113,15 +113,39 @@ describe('the registry', () => {
     expect(checkWords('git.identity')).toBe('Git has no name and email')
   })
 
-  it("says when a machine runs another Flow than this app's", () => {
-    const here = m({ id: 'local', this: true, flow: { commit: 'a'.repeat(40) } })
-    const same = m({ flow: { commit: 'a'.repeat(40) } })
-    const older = m({ id: 'box', flow: { commit: 'b'.repeat(40) } })
-    const list = [here, same, older]
-    expect([here, same, older].map((x) => olderFlow(x, list))).toEqual([false, false, true])
-    expect(olderFlow(m({ flow: null }), list)).toBe(false)
-    expect(olderFlow({ ...older, reachable: false }, list)).toBe(false)
-    expect(olderFlow(older, [{ ...here, flow: null }, older])).toBe(false)
+  it("says where a machine's Flow stands as flow home keeps it, with Update now or Try now", () => {
+    const here = m({ id: 'local', this: true, flow: { commit: 'a'.repeat(40), bundled: true, app_version: '0.5.8' } })
+    const at = (update: MachineEntry['update']) => flowLine(m({ update }), [here])
+    const said = (update: MachineEntry['update']) => {
+      const l = at(update)
+      return l && [l.words, l.action, l.busy]
+    }
+    expect(said({ state: 'current', to: '0.5.8' })).toEqual(['Up to date', null, false])
+    expect(at({ state: 'current', to: '0.5.8' })?.tone).toBe('ready')
+    expect(said({ state: 'checking', to: '0.5.8' })).toEqual(['Checking its version…', null, true])
+    expect(said({ state: 'updating', to: '0.5.8' })).toEqual(['Updating to 0.5.8…', null, true])
+    expect(said({ state: 'due', to: '0.5.8' })).toEqual(['Updating to 0.5.8…', null, true])
+    expect(said({ state: 'updating', to: null })).toEqual(['Updating…', null, true])
+    // Never under a card: it waits for them, and Update now (which asks first) is still the person's.
+    expect(said({ state: 'waiting', to: '0.5.8', cards: 2 })).toEqual(['Will update when 2 cards finish', 'update', false])
+    expect(said({ state: 'waiting', to: '0.5.8', cards: 1 })).toEqual(['Will update when 1 card finishes', 'update', false])
+    expect(said({ state: 'away', to: '0.5.8' })).toEqual(['Couldn’t reach it; will try again', 'try', false])
+    expect(said({ state: 'failed', to: '0.5.8' })).toEqual(['Couldn’t update it; will try again', 'try', false])
+    // A newer Flow, which another computer put there, is never taken back: nothing to press.
+    expect(said({ state: 'newer', to: '0.5.8' })).toEqual(['Newer than this Mac’s; left as it is', null, false])
+    expect(said({ state: 'other', to: '0.5.8' })).toEqual(['Not the same version as on this Mac', 'update', false])
+    // Nothing to say, and nothing for this Mac.
+    expect(at(null)).toBeNull()
+    expect(flowLine(here, [here])).toBeNull()
+    // From a Flow older than flow home's updates: the commit alone, the same or another with Update now.
+    const older = m({ flow: { commit: 'b'.repeat(40) } })
+    expect(flowLine(older, [here, older])?.words).toBe('Not the same version as on this Mac')
+    expect(flowLine(m({ flow: { commit: 'a'.repeat(40) } }), [here])?.words).toBe('Up to date')
+    expect(flowLine({ ...older, reachable: false }, [here, older])).toBeNull()
+    expect(flowLine(m({ flow: null }), [here])).toBeNull()
+    for (const update of [{ state: 'waiting' as const, cards: 2 }, { state: 'away' as const }, { state: 'updating' as const, to: '0.5.8' }]) {
+      expect(at(update)?.words).not.toMatch(/[0-9a-f]{7,}|--|flow machine|ssh/)
+    }
     expect(plainWhyNot('flow on box is too old for this app; run `flow machine update box`')).toBe('Its Flow is too old for this app: update it')
   })
 
@@ -139,48 +163,6 @@ describe('the registry', () => {
     expect(flowProblem({ error: 'flow is not installed there; run `flow machine add x`' }).kind).toBe('missing')
     expect(plainWhyNot('flow is not installed there; run `flow machine add build-box`')).toBe("Flow isn't on it yet")
     expect(plainWhyNot('flow did not answer there: boom')).toBe("Flow isn't answering there")
-  })
-
-  it('puts Flow on a machine by itself where that is safe: none there, or one from an older app', () => {
-    const here = m({ id: 'local', this: true, flow: { commit: 'a'.repeat(40), bundled: true, app_version: '0.3.0' } })
-    const flowOf = (commit: string, app_version: string | null, bundled = true) => ({ flow: { commit: commit.repeat(40), bundled, app_version } })
-    const list = (x: MachineEntry) => [here, x]
-    const bare = m({ capacity: null, flow: null, flow_problem: 'missing' })
-    expect(autoFlow(bare, list(bare))).toBe('put')
-    expect(autoFlow({ ...bare, reachable: false }, list(bare))).toBeNull()
-    expect(autoFlow({ ...bare, flow_problem: 'failed' }, list(bare))).toBeNull()
-    const older = m(flowOf('b', '0.2.1'))
-    expect(autoFlow(older, list(older))).toBe('update')
-    // A newer app's Flow, or a checkout's, or the same: left to the person's Update, so two Macs never take turns.
-    for (const x of [m(flowOf('b', '0.4.0')), m(flowOf('b', null, false)), m(flowOf('a', '0.3.0')), m(flowOf('b', '0.3.0'))]) {
-      expect(autoFlow(x, list(x))).toBeNull()
-    }
-    expect(autoFlow(here, [here])).toBeNull()
-    expect(compareVersions('0.2.10', '0.3.0')).toBe(-1)
-    expect(compareVersions('0.3.0', '0.3')).toBe(0)
-    expect(compareVersions('0.3.0-beta', '0.3.0')).toBeNull()
-  })
-
-  it('tries an older machine again once the cards that stopped its update have finished, and only then', () => {
-    const here = m({ id: 'local', this: true, flow: { commit: 'a'.repeat(40), bundled: true, app_version: '0.3.0' } })
-    const older = (running: NonNullable<MachineEntry['capacity']>['running']) =>
-      m({ flow: { commit: 'b'.repeat(40), bundled: true, app_version: '0.2.1' }, capacity: { ...m().capacity, running } })
-    const card = [{ task: 'fix-login', stage: 'implement', command: 'run', heavy: true }]
-    const idle = older([])
-    const busy = older(card)
-    // The first time: whatever runs there (the update itself stops for running cards, never forced).
-    expect(autoFlowDue(busy, [here, busy], undefined)).toBe('update')
-    // Stopped by running cards: not while they still run, then once they have finished.
-    expect(autoFlowDue(busy, [here, busy], 'waiting')).toBeNull()
-    expect(autoFlowDue(idle, [here, idle], 'waiting')).toBe('update')
-    // A report that doesn't say what runs there, or none at all: wait.
-    const unknown = older(undefined)
-    expect(autoFlowDue(unknown, [here, unknown], 'waiting')).toBeNull()
-    // Tried and done (or failed): never again for that Flow there, busy or not.
-    expect(autoFlowDue(idle, [here, idle], 'tried')).toBeNull()
-    // Once it runs this app's Flow there is nothing to do.
-    const same = m({ flow: { ...here.flow }, capacity: { ...m().capacity, running: [] } })
-    expect(autoFlowDue(same, [here, same], 'waiting')).toBeNull()
   })
 
   it("says why a machine can't be reached in a sentence with no SSH words, and keeps what ssh said for Details", () => {
@@ -250,6 +232,7 @@ describe('placement', () => {
     expect(placeLine(m)).toBe('Has room')
     expect(placeLine({ ...m, follow: { clone: ['app'], data: ['app', 'web'] } })).toBe('Has room · gets app and web first')
     expect(placeLine({ ...m, room: false })).toBe('No room now')
+    expect(placeLine({ ...m, room: false, updating: true, reason: 'updating its Flow to 0.5.8' })).toBe('Updating its Flow')
     expect(placeLine({ ...m, eligible: false, why_not: 'not reachable: timed out' })).toBe("Can't reach it")
     const f = (step: string, repo?: string) => ({ type: 'flow', event: 'following', machine: 'gpu-1', step, repo })
     expect(followingLine([])).toBeNull()
@@ -272,6 +255,12 @@ describe('the queue', () => {
     expect(waitsFor(two)).toBe('a change on inference-2 or this Mac finishes')
     expect(waitsFor(`${two}; mini (all 2 app slots in use)`)).toBe('a machine has room')
     expect(waitsFor(null)).toBe('a machine has room')
+    // One waiting for a machine's Flow update: the machine it was asked for, or the only one with a place for it.
+    expect(waitsFor('build-box is updating its Flow to 0.5.8')).toBe('build-box finishes updating its Flow')
+    expect(waitsFor('No machine has room: build-box (updating its Flow to 0.5.8)')).toBe('build-box finishes updating its Flow')
+    expect(waitsFor('No machine has room: build-box (updating its Flow to 0.5.8); this Mac (all 3 app slots in use)')).toBe('a machine has room')
+    expect(queuedLine('build-box is updating its Flow to 0.5.8')).toBe('Waiting for build-box to finish updating its Flow. It starts there by itself then.')
+    expect(queuedLine(one)).toBe('Waiting for room. It starts by itself when a change on inference-2 finishes.')
     expect(roomDetails(two)).toBe('inference-2: all 6 app slots in use; this Mac: all 3 app slots in use')
     expect(roomDetails('Something else')).toBe('Something else')
   })

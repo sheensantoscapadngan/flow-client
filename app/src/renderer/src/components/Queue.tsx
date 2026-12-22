@@ -1,5 +1,6 @@
-// Cards waiting for room (design.md section 13): on the Build board's first column, each with why it waits and its
-// place in line, and Cancel. Flow starts one by itself when a slot frees up; it then shows as a card like any other.
+// Cards waiting for room, or for their machine's Flow update (design.md section 13): on the Build board's first column,
+// each with why it waits and its place in line, and Cancel. Flow starts one by itself when a slot frees up or the
+// update ends; it then shows as a card like any other.
 import { useState } from 'react'
 import { roomDetails, waiting, waitsFor, type QueuedCard } from '../../../shared/machines'
 import { flow, usePoll } from '../api'

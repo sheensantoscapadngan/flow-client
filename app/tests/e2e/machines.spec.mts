@@ -1,6 +1,7 @@
 // Machines (design.md section 13): the sidebar's Machines with a badge for the machines that need a look; the Machines
-// page, a row per machine with its status, what it runs (each card a link) and its load, each opening the machine's own
-// page (its problems, Update, Set up or Repair, Forget in ⋯, what runs there); Add a machine as This Mac's setup
+// page, a row per machine with its status, what it runs (each card a link), its load and where its Flow stands (flow
+// home keeps it on this Mac's), each opening the machine's own page (its problems, its Flow with Update now or Try now,
+// Set up or Repair, Forget in ⋯, what runs there); Add a machine as This Mac's setup
 // checklist for that machine, sign-ins there from the app; New card's "Runs on: Auto · …" with a menu of machines; the
 // placed line; the machine chip on tiles and card heads (which opens the machine) and the boards' machine filter; and a
 // card queued when nothing has room, with Cancel, that starts by itself when a slot frees up. Demo data:
@@ -124,6 +125,15 @@ test.describe('machines', () => {
     await expect(row('local').getByTestId('machine-load')).toHaveText(/^CPU 35% · Memory 9\.2 of 32 GB free · 1 running · room for 2 more$/)
     await expect(row('mini').getByTestId('machine-load')).toHaveText('CPU 6% · Memory 1.4 of 16 GB free · 0 running · room for 2 more')
     await expect(meter('mini', 'memory')).toHaveAttribute('data-high', 'true')
+    // Where each one's Flow stands, as flow home keeps it: up to date, waiting for the cards running there (never
+    // updated under them, Update now is still the person's), or not reached and tried again by itself (Try now).
+    const flowOf = (id: string) => row(id).getByTestId('machine-flow-line')
+    await expect(flowOf('mini')).toHaveText('Flow · Up to date')
+    await expect(flowOf('inference-2')).toContainText('Flow · Will update when 2 cards finish')
+    await expect(flowOf('inference-2').getByTestId('machine-flow-action')).toHaveText('Update now')
+    await expect(flowOf('build-box')).toContainText('Flow · Couldn’t reach it; will try again')
+    await expect(flowOf('build-box').getByTestId('machine-flow-action')).toHaveText('Try now')
+    await expect(row('local').getByTestId('machine-flow-line')).toHaveCount(0)
     // The row's load stays one line inside its row, even in the narrowest window.
     const oneLine = async () => {
       for (const id of ['local', 'inference-2', 'mini']) {
@@ -155,8 +165,10 @@ test.describe('machines', () => {
     await expect(page.getByTestId('page-header')).toContainText('inference-2')
     await expect(detail.getByTestId('running-card')).toHaveCount(2)
     await expect(detail.getByTestId('running-card').first()).toContainText('Rate limit the login endpoint')
-    // inference-2 runs an older Flow than this app: its page says so, with Update; ready, so nothing to set up.
-    await expect(detail.getByTestId('machine-older')).toHaveText(`Flow · Not the same version as on ${thisMachine}.`)
+    // inference-2 runs an older Flow than this app: it is updated once its cards finish, with Update now meanwhile;
+    // ready, so nothing to set up.
+    await expect(detail.getByTestId('machine-flow-update')).toHaveText('Flow · Will update when 2 cards finish')
+    await expect(detail.getByTestId('machine-update')).toHaveText('Update now')
     await expect(page.getByTestId('machine-setup-open')).toHaveCount(0)
     // Flow runs as root there: a warning to look at, in plain words, never to fix; the machine stays ready for work.
     const root = detail.locator('[data-testid=problem][data-id="security.root"]')
@@ -181,6 +193,11 @@ test.describe('machines', () => {
     await expect(page.getByTestId('machine-setup-open')).toBeVisible()
     await away.getByTestId('machine-details').click()
     await expect(away.getByTestId('machine-details-text')).toHaveText('connect to host build-box port 22: Operation timed out')
+    // Its Flow is tried again by itself; Try now tries at once, and says plainly that it still can't be reached.
+    await expect(away.getByTestId('machine-flow-update')).toHaveText('Flow · Couldn’t reach it; will try again')
+    await away.getByTestId('machine-update').click()
+    await expect(away.getByTestId('machine-update-error')).toHaveText("Can't reach build-box. Is it on and on this network?")
+    await expect(away.getByTestId('machine-flow-update')).toContainText('Flow · Couldn’t reach it; will try again')
     await shot(app, page, 'detail-away')
     await page.getByTestId('back').click()
     // This Mac opens on its own checks, and what it runs.
@@ -497,8 +514,8 @@ test.describe('update', () => {
     rmSync(userData, { recursive: true, force: true })
   })
 
-  test('a machine on an older Flow: Update asks first while a card runs there, then puts it on this app’s', async () => {
-    // A card placed on inference-2, so Update has something running there to ask about.
+  test('a machine on an older Flow waits for its cards; Update now asks first while they run, then puts it on this app’s', async () => {
+    // A card placed on inference-2, so it has one more running there to wait for and Update now to ask about.
     await page.getByTestId('nav-build').click()
     await page.getByTestId('new').click()
     const dialog = page.getByTestId('new-card')
@@ -510,6 +527,7 @@ test.describe('update', () => {
     await page.getByTestId('nav-machine').click()
     await page.locator('[data-testid="machine-row"][data-machine="inference-2"]').getByTestId('machine-name').click()
     const row = page.getByTestId('machine-detail')
+    await expect(row.getByTestId('machine-flow-update')).toHaveText('Flow · Will update when 3 cards finish')
     await row.getByTestId('machine-update').click()
     const confirm = page.getByTestId('update-confirm')
     await expect(confirm).toContainText('Update Flow on inference-2 now?')
@@ -518,12 +536,12 @@ test.describe('update', () => {
     await shot(app, page, 'update-confirm')
     await confirm.getByRole('button', { name: 'Cancel' }).click()
     await expect(confirm).toHaveCount(0)
-    await expect(row.getByTestId('machine-older')).toBeVisible()
+    await expect(row.getByTestId('machine-flow-update')).toHaveText('Flow · Will update when 3 cards finish')
     await row.getByTestId('machine-update').click()
     await page.getByTestId('update-confirm-ok').click()
-    await expect(row.getByTestId('machine-older')).toHaveCount(0, { timeout: 15_000 })
+    await expect(row.getByTestId('machine-flow-update')).toHaveText('Flow · Up to date', { timeout: 15_000 })
     await expect(row.getByTestId('machine-update-error')).toHaveCount(0)
-    await expect(page.getByTestId('machine-older')).toHaveCount(0)
+    await expect(row.getByTestId('machine-update')).toHaveCount(0)
     await shot(app, page, 'updated')
   })
 })

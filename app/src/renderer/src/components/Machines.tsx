@@ -1,13 +1,14 @@
 // Machines (design.md section 13): every machine Flow runs on, this Mac first, each with its status, what it runs now
 // (its changes and reviews, each a link to the card) and how loaded it is; a row opens the machine's own page. Another
 // machine's page has Set up (This Mac's checklist for that machine, MachineSetup.tsx), Repair with Claude where its
-// checks fail (Repair.tsx, run by that machine's own Flow), Update, and Forget in ⋯. Also the machine a card runs on, as
-// a small chip on its tile and its head once there is more than this Mac.
+// checks fail (Repair.tsx, run by that machine's own Flow), where its Flow stands (flow home keeps it on this Mac's)
+// with Update now, and Forget in ⋯. Also the machine a card runs on, as a small chip on its tile and its head once
+// there is more than this Mac.
 import { Check, ChevronDown, ChevronRight, Laptop, Server } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import {
-  addError, autoFlowDue, flowProblem, machineAction, machineName, machineState, names, olderFlow, problems, reachProblem,
-  signInLines, SIGN_INS, type AutoTry, type MachineEntry, type SignInLine
+  addError, flowLine, flowProblem, machineAction, machineName, machineState, names, problems, reachProblem,
+  signInLines, SIGN_INS, updatingWords, type FlowLine, type MachineEntry, type SignInLine
 } from '../../../shared/machines'
 import {
   cardEngine, cardShort, LOCAL, machineIdOf, remoteStatus, workOn, type CardEngine, type MachineOption, type MachineStatus, type MachineWork,
@@ -42,7 +43,12 @@ import { THIS_MACHINE, thisMachine } from '../os'
 let known: MachineEntry[] | undefined
 const listeners = new Set<(m: MachineEntry[]) => void>()
 
-/** Every machine, this Mac first: asked once a minute while something shows them, and at once after a change. */
+/** While an update runs on a machine, the list is asked for this often, so its end shows soon after it ends. */
+const UPDATE_LOOK_MS = 5000
+
+/** Every machine, this Mac first: asked once a minute while something shows them (every few seconds while a machine's
+ * Flow is being updated), and at once after a change. Each look is also when flow home updates a machine that is
+ * behind (design.md section 13): the app only shows it. */
 export function useMachines(): [MachineEntry[] | undefined, (fresh?: boolean) => Promise<void>, string | null] {
   const [list, setList] = useState(known)
   const [error, setError] = useState<string | null>(null)
@@ -55,7 +61,8 @@ export function useMachines(): [MachineEntry[] | undefined, (fresh?: boolean) =>
     return () => void listeners.delete(setList)
   }, [])
   // Never two at once, however slow the machines are to answer (shared/poll.ts).
-  useRepeat(load, 60_000, [load])
+  const updating = Boolean(list?.some((m) => m.update?.state === 'checking' || m.update?.state === 'updating'))
+  useRepeat(load, updating ? UPDATE_LOOK_MS : 60_000, [load])
   return [list, load, error]
 }
 
@@ -65,48 +72,34 @@ export async function reloadMachines(fresh = false): Promise<string | null> {
   if (!r.ok || !r.value) return r.error ?? "Couldn't list the machines."
   known = r.value
   for (const l of listeners) l(r.value)
-  fixFlow(r.value)
   return null
 }
 
-// Putting this app's Flow on a machine (`flow machine update`): by its Update or Put Flow there, or by Flow itself
-// (shared/machines.ts autoFlowDue) once per machine and version it runs, each time the list comes, and once more when
-// cards running there stopped that try and have finished since. One at a time per machine; its page shows it wherever
-// it was started.
+// Putting this Mac's Flow on a machine (`flow machine update`) from its Update now, Try now or Put Flow there. flow home
+// does it by itself too (its `update`): one update of a machine at a time, which a click while one runs follows. The
+// page shows the click's progress wherever it was started.
 interface FlowRun { busy: boolean; progress: Working | null; error: string | null; running: string[] | null }
 const IDLE: FlowRun = { busy: false, progress: null, error: null, running: null }
 const flowRuns = new Map<string, FlowRun>()
 const runListeners = new Set<() => void>()
-const tried = new Map<string, AutoTry>()
 
 function setRun(host: string, run: FlowRun) {
   flowRuns.set(host, run)
   for (const l of runListeners) l()
 }
 
-/** Puts this app's Flow on `host`; whether cards running there stopped it. Without `force` it stops while cards run
- * there: from a button that asks first (`running`), and Flow's own try waits for them to finish (fixFlow). */
-export async function updateFlow(host: string, force: boolean, auto = false): Promise<boolean> {
-  if (flowRuns.get(host)?.busy) return false
+/** Puts this Mac's Flow on `host`. Update now (no `force`) stops while cards run there and asks first (`running`);
+ * Update anyway goes ahead (`force`); Try now (`auto`) is flow home's own update, again at once: it never goes back to
+ * an older Flow, and while cards run there it waits for them as before, without asking. */
+export async function updateFlow(host: string, force: boolean, auto = false): Promise<void> {
+  if (flowRuns.get(host)?.busy) return
   setRun(host, { ...IDLE, busy: true })
   const r = await flow().machines.update(host, force, (l) => {
     if (l.event === 'progress') setRun(host, { ...(flowRuns.get(host) ?? IDLE), progress: toWorking(l) })
-  })
+  }, auto)
   const running = r.ok && r.running?.length ? r.running : null
   setRun(host, { ...IDLE, error: r.ok ? null : addError(r.error ?? 'It did not finish.').line, running: auto ? null : running })
-  if (r.ok && !running) await reloadMachines(true)
-  return Boolean(running)
-}
-
-function fixFlow(list: MachineEntry[]) {
-  for (const m of list) {
-    const key = `${m.id} ${m.flow?.commit ?? ''}`
-    if (!autoFlowDue(m, list, tried.get(key))) continue
-    tried.set(key, 'tried')
-    void updateFlow(m.id, false, true).then((stopped) => {
-      if (stopped) tried.set(key, 'waiting')
-    })
-  }
+  await reloadMachines(true)
 }
 
 /** Each machine's run, kept current. */
@@ -131,7 +124,6 @@ export function useHasOtherMachines(): boolean {
   return (list ?? []).some((m) => !m.this)
 }
 
-const UPDATING: MachineStatus = { words: 'Updating Flow…', tone: 'neutral', attention: false }
 const STATE_TONE: Record<StatusTone, Tone> = { ready: 'ready', needs: 'needs', failed: 'failed', neutral: 'neutral' }
 
 /** This Mac when the registry lists nothing (a Flow without the machine routes, or only this Mac). */
@@ -155,7 +147,6 @@ export function MachineList({ list, error, local, localAction, tasks, onOpen, on
   onSetUp: (host: string) => void
 }) {
   const [, reload] = useMachines()
-  const runOf = useFlowRuns()
   if (!list && !error) return <Skeleton className="mb-4 h-24" />
   const shown = list?.length ? list : [THIS_MAC]
   return (
@@ -163,7 +154,8 @@ export function MachineList({ list, error, local, localAction, tasks, onOpen, on
       {error && <Banner className="mb-2">{error}</Banner>}
       <div className="divide-y divide-border overflow-hidden rounded-[10px] border border-border bg-surface">
         {shown.map((m) => {
-          const status = m.this ? local : runOf(m.id).busy ? UPDATING : remoteStatus(m)
+          const status = m.this ? local : remoteStatus(m)
+          const flowNow = flowLine(m, shown)
           const work = workOn(m, tasks)
           const action = machineAction(m)
           const wrong = m.this ? [] : problems(m)
@@ -198,12 +190,55 @@ export function MachineList({ list, error, local, localAction, tasks, onOpen, on
                 {/* One that can't be reached says nothing of what it runs: Flow can't tell. */}
                 {(m.reachable || work.builds.length + work.reviews.length > 0) && <WorkLinks work={work} onOpenCard={onOpenCard} />}
                 {m.reachable && <LoadLine capacity={m.capacity} />}
+                {flowNow && <FlowLineRow host={m.id} name={machineName(m)} line={flowNow} to={m.update?.to} />}
               </div>
             </div>
           )
         })}
       </div>
     </section>
+  )
+}
+
+/**
+ * A machine row's Flow line (shared/machines.ts flowLine): where its Flow stands against this Mac's, quiet while it is
+ * up to date, with Update now or Try now on it. A click there never opens the machine.
+ */
+function FlowLineRow({ host, name, line, to }: { host: string; name: string; line: FlowLine; to?: string | null }) {
+  const [run, clearRunning] = useFlowRun(host)
+  const busy = run.busy && !line.busy
+  return (
+    <div className={cn('flex min-w-0 items-center gap-1.5 text-xs', line.tone === 'ready' && !busy ? 'text-faint' : 'text-muted')}
+      data-testid="machine-flow-line" data-state={busy ? 'updating' : line.state}>
+      <span className="truncate">Flow · {busy ? updatingWords(to) : line.words}</span>
+      <span className="flex flex-none items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+        {line.action && !run.busy && (
+          <button type="button" onClick={() => void updateFlow(host, false, line.action === 'try')} data-testid="machine-flow-action"
+            className="cursor-pointer rounded-sm text-text underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
+            {line.action === 'try' ? 'Try now' : 'Update now'}
+          </button>
+        )}
+        {run.error && <span className="truncate text-failed" data-testid="machine-update-error">{run.error}</span>}
+        <UpdateConfirm host={host} name={name} running={run.running} onClose={clearRunning} />
+      </span>
+    </div>
+  )
+}
+
+/** Update now while cards run there: what runs, and Update anyway (it may stop them partway) or Cancel. */
+function UpdateConfirm({ host, name, running, onClose }: { host: string; name: string; running: string[] | null; onClose: () => void }) {
+  if (!running) return null
+  return (
+    <Confirm title={`Update Flow on ${name} now?`} action="Update anyway" testid="update-confirm"
+      onCancel={onClose}
+      onConfirm={() => {
+        onClose()
+        void updateFlow(host, true)
+      }}>
+      {running.length === 1
+        ? `${running[0]} is running there. Updating changes Flow under it, so it may stop partway; you can run it again after. Otherwise Flow updates it once it finishes.`
+        : `${running.join(', ')} are running there. Updating changes Flow under them, so they may stop partway; you can run them again after. Otherwise Flow updates it once they finish.`}
+    </Confirm>
   )
 }
 
@@ -235,8 +270,9 @@ function WorkLinks({ work, onOpenCard }: { work: MachineWork; onOpenCard: (t: Ta
 }
 
 /**
- * Another machine's page: its status and why, what it runs, how loaded it is, an older Flow with Update, and its one
- * thing to do (Set up, the same checklist as This Mac's, or Repair with Claude), with Try again and Forget in ⋯.
+ * Another machine's page: its status and why, what it runs, how loaded it is, where its Flow stands with Update now
+ * or Try now, and its one thing to do (Set up, the same checklist as This Mac's, or Repair with Claude), with Try
+ * again and Forget in ⋯.
  */
 export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
   m: MachineEntry
@@ -252,11 +288,11 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
   const [forgetError, setForgetError] = useState<string | null>(null)
   const [details, setDetails] = useState(false)
   const [trying, setTrying] = useState(false)
-  // Update (or Put Flow there): onto this app's Flow, its progress lines inside its button. With cards running there
-  // it asks first (`running`), and goes ahead only when confirmed.
+  // Update now, Try now (or Put Flow there): onto this Mac's Flow, its progress lines inside its button. With cards
+  // running there Update now asks first (`running`), and goes ahead only when confirmed.
   const [run, clearRunning] = useFlowRun(m.id)
-  const { busy: updating, progress: updateProgress, error: updateError, running: busyThere } = run
-  const update = (force: boolean) => updateFlow(m.id, force)
+  const { busy: updating, progress: updateProgress, error: updateError } = run
+  const flowNow = flowLine(m, list)
   const name = machineName(m)
   const state = machineState(m)
   const status = remoteStatus(m)
@@ -266,13 +302,17 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
   const wrong = away ? [] : problems(m)
   const work = workOn(m, tasks)
   const checks = health(remoteChecks(m))
-  const updateButton = (label: string) => (
-    <Button size="sm" loading={updating && !updateProgress} disabled={updating} onClick={() => void update(false)}
+  // Its progress inside the button while a click's update runs; a click then follows the same update (one at a time).
+  const updateButton = (label: string, auto = false) => (
+    <Button size="sm" onClick={() => void updateFlow(m.id, false, auto)} aria-busy={updating || undefined}
       className={updating && updateProgress ? 'relative overflow-hidden' : undefined} data-testid="machine-update">
       {updating ? 'Updating' : label}
       {updating && updateProgress && <ButtonProgress w={updateProgress} />}
     </Button>
   )
+  // flow home's own update runs there: its line says so, and there is nothing to press until it ends.
+  const flowAction = updating ? updateButton('') : flowNow?.action === 'try' ? updateButton('Try now', true)
+    : flowNow?.action === 'update' ? updateButton('Update now') : null
   const tryAgain = async () => {
     setTrying(true)
     await reload(true).finally(() => setTrying(false))
@@ -297,8 +337,8 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
         <MoreMenu label={`More for ${name}`} items={more} />
       </PageHeader>
       {forgetError && <Banner className="mb-3">{forgetError}</Banner>}
-      <MachineHead local={false} name={name} tone={trying || updating ? 'neutral' : status.tone}
-        status={trying ? 'Checking…' : updating ? UPDATING.words : status.words}
+      <MachineHead local={false} name={name} tone={trying ? 'neutral' : status.tone}
+        status={trying ? 'Checking…' : status.words}
         facts={machineFacts(m)} />
       {/* The same checks panel as This Mac's: what needs the person, each a row with what fixes it, then the rest. The
           one thing to do for the whole machine (Set up, Repair) is in the top bar. */}
@@ -321,9 +361,9 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
           )}
           {noFlow && (
             <ProblemRow tone={noFlow.kind === 'missing' ? 'needs' : 'failed'} id="flow"
-              action={noFlow.kind === 'missing' && updateButton('Put Flow there')}>
+              action={noFlow.kind === 'missing' && !flowNow?.busy && updateButton('Put Flow there')}>
               <span className="min-w-0 flex-1" data-testid="machine-flow" data-problem={noFlow.kind}>
-                <span>{updating && noFlow.kind === 'missing' ? `Putting Flow on ${name}…` : noFlow.line}</span>
+                <span>{noFlow.kind === 'missing' && (updating || flowNow?.busy) ? `Putting Flow on ${name}…` : noFlow.line}</span>
                 {noFlow.details && (
                   <button type="button" aria-expanded={details} onClick={() => setDetails((d) => !d)}
                     className="ml-1.5 cursor-pointer rounded px-0.5 text-muted underline decoration-border-strong underline-offset-2 outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60"
@@ -348,33 +388,24 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
               </ProblemRow>
             )
           })}
-          {olderFlow(m, list) && (
-            <ProblemRow tone="needs" id="flow.version" action={updateButton('Update')}>
-              <span className="min-w-0 flex-1" data-testid="machine-older">
+          {/* Where its Flow stands (shared/machines.ts flowLine): flow home keeps it on this Mac's by itself. */}
+          {flowNow && !noFlow && (
+            <ProblemRow tone={updating ? 'neutral' : flowNow.tone} id="flow.version" action={flowAction}
+              testid={flowNow.action ? 'problem' : 'fine'}>
+              <span className="min-w-0 flex-1" data-testid="machine-flow-update" data-state={updating && !flowNow.busy ? 'updating' : flowNow.state}>
                 <span className="font-medium">Flow</span>
-                <span className="text-muted"><span aria-hidden className="text-faint"> · </span>Not the same version as on {thisMachine}.</span>
+                <span className="text-muted"><span aria-hidden className="text-faint"> · </span>{updating && !flowNow.busy ? updatingWords(m.update?.to) : flowNow.words}</span>
                 {updateError && <span className="block text-[12px] text-failed" data-testid="machine-update-error">{updateError}</span>}
               </span>
             </ProblemRow>
           )}
-          {m.reachable && m.capacity && m.doctor && <FineRow others={checks.problems.length > 0 || olderFlow(m, list)} names={[]} />}
+          {m.reachable && m.capacity && m.doctor && <FineRow others={checks.problems.length > 0 || Boolean(flowNow)} names={[]} />}
         </ul>
       </Section>
       {m.reachable && m.capacity && <ModelsSection machine={m.id} where={name} toolsOnly onSettings={openSettings} onSetUp={() => onSetUp(m.id)} />}
       {/* One that can't be reached says nothing of what it runs: Flow can't tell. */}
       {(m.reachable || work.builds.length + work.reviews.length > 0) && <RunningHere work={work} capacity={m.reachable ? m.capacity : null} onOpenCard={onOpenCard} />}
-      {busyThere && (
-        <Confirm title={`Update Flow on ${name} now?`} action="Update anyway" testid="update-confirm"
-          onCancel={clearRunning}
-          onConfirm={() => {
-            clearRunning()
-            void update(true)
-          }}>
-          {busyThere.length === 1
-            ? `${busyThere[0]} is running there. Updating changes Flow under it, so it may stop partway; you can run it again after.`
-            : `${busyThere.join(', ')} are running there. Updating changes Flow under them, so they may stop partway; you can run them again after.`}
-        </Confirm>
-      )}
+      <UpdateConfirm host={m.id} name={name} running={run.running} onClose={clearRunning} />
       {forgetting && (
         <Confirm title={`Forget ${name}?`} action="Forget" busy={busy} testid="forget-confirm"
           onCancel={() => setForgetting(false)}
