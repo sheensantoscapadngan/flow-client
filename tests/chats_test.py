@@ -557,6 +557,34 @@ def build_test():
           "and only once")
 
 
+def upload_path_test():
+    print("== an upload's answer says where the file was kept on the card's machine, for a terminal there (API 29)")
+    e = rt.Env("upload-path")
+    rt.new_card(e, "TEST-81")
+    task = os.path.join(e.work, "TEST-81")
+    api = api_for(e)
+    from fake_agent_png import png
+    shot = png(24, 16)
+    code, att = api.route("POST", "/api/tasks/TEST-81/attachments", {}, {"raw": shot, "filename": "image.png"})
+    where = att.get("path") or ""
+    check(code == 201 and os.path.isabs(where) and os.path.isfile(where) and open(where, "rb").read() == shot
+          and os.path.realpath(where) == os.path.realpath(os.path.join(task, "attachments", att["id"]))
+          and set(att) == {"id", "name", "kind", "size", "path"} and att["kind"] == "image",
+          "POST /api/tasks/<task>/attachments answers with `path`: the kept file, absolute, on this machine")
+    code, att = api.route("POST", "/api/tasks/TEST-81/attachments", {}, {"raw": shot, "filename": "screen"})
+    check(code == 201 and att["path"].endswith("-screen.png") and os.path.isfile(att["path"]),
+          "a picture named without an image's suffix is kept under its own, and the path says so")
+    code, out = refused(api, "POST", "/api/tasks/TEST-81/attachments", {"raw": b"PK\x03\x04", "filename": "logs.zip"})
+    check(code == 415, "a chat's upload still refuses a kind of file it can't give the agent (%s)" % out)
+    code, att = api.route("POST", "/api/tasks/TEST-81/attachments", {},
+                          {"raw": b"PK\x03\x04", "filename": "logs.zip", "any_kind": True})
+    check(code == 201 and att["kind"] == "file" and att["path"].endswith("-logs.zip") and os.path.isfile(att["path"]),
+          "a terminal's paste (any_kind) keeps a file of any kind")
+    for name, data in (("huge.png", shot + b"\0" * (5 * 2 ** 20)), ("fake.png", b"plain words")):
+        code, out = refused(api, "POST", "/api/tasks/TEST-81/attachments", {"raw": data, "filename": name, "any_kind": True})
+        check(code in (413, 415), "a terminal's paste keeps a picture's rules: %s is refused (%s)" % (name, out))
+
+
 def browser_test():
     print("== a card's chat drives the browser in the card's pane: only while the card's app runs, held to its "
           "origins, never on a PR whose code Flow does not run; repository chats have none")
@@ -733,7 +761,8 @@ def repo_test():
     check(code == 201 and att["kind"] == "file" and os.path.isfile(os.path.join(folder, "attachments", att["id"])),
           "POST /api/chats/<id>/attachments keeps a file in the chat's folder")
     code, lines = stream(api, "/api/chats/%s/turn" % cid, {"message": "these numbers", "attachments": [att["id"]]})
-    check(code == 200 and events(lines, "turn_start")[0].get("attachments") == [att]
+    check(code == 200 and events(lines, "turn_start")[0].get("attachments") == [
+              {k: v for k, v in att.items() if k != "path"}]
           and os.path.join(folder, "attachments", att["id"]) in prompts(e, "repochat")[-1]["prompt"],
           "a turn sends the chat's attachments")
     code, got = api.route("POST", "/api/chats/%s/proposal/dismiss" % cid, {}, {})
@@ -894,6 +923,7 @@ def main():
             # Never the real Chrome: Flow's browser, wherever a test opens it, is the stand-in.
             os.environ["FLOW_AGENT_CHROME"] = os.path.join(rt.BIN, "chrome")
         if "card" in which:
+            upload_path_test()
             card_test()
         if "build" in which:
             build_test()

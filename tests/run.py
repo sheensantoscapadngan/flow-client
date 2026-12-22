@@ -11511,13 +11511,13 @@ def repos_api_test():
             e.flow("home", "stop")
 
 
-def api_upload(base, token, path, name, data):
+def api_upload(base, token, path, name, data, headers=None):
     import urllib.error
     import urllib.parse
     import urllib.request
-    req = urllib.request.Request(base + path, method="POST", data=data, headers={
+    req = urllib.request.Request(base + path, method="POST", data=data, headers=dict({
         "Authorization": "Bearer " + token, "X-Filename": urllib.parse.quote(name),
-        "Content-Type": "application/octet-stream"})
+        "Content-Type": "application/octet-stream"}, **(headers or {})))
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, json.loads(r.read().decode())
@@ -11552,7 +11552,8 @@ def chat_test():
             image = png(32, 20)
             code, img = api_upload(base, token, "/api/tasks/%s/attachments" % task, "screen shot.png", image)
             check(code == 201 and img["kind"] == "image" and img["name"] == "screen_shot.png" and img["size"] == len(image)
-                  and set(img) == {"id", "name", "kind", "size"}
+                  and set(img) == {"id", "name", "kind", "size", "path"}
+                  and os.path.realpath(img["path"]) == os.path.realpath(os.path.join(task_dir, "attachments", img["id"]))
                   and os.path.isfile(os.path.join(task_dir, "attachments", img["id"])),
                   "an uploaded image is kept in the task's attachments folder")
             code, txt = api_upload(base, token, "/api/tasks/%s/attachments" % task, "notes.txt", b"the numbers: 1, 2, 3\n")
@@ -11561,6 +11562,11 @@ def chat_test():
             check(code == 413 and out["reason"] == "too_large" and "5 MB" in out["error"], "an image over 5 MB is refused")
             code, out = api_upload(base, token, "/api/tasks/%s/attachments" % task, "setup.exe", b"MZ\x90\x00")
             check(code == 415 and out["reason"] == "unknown_type", "an unknown kind of file is refused")
+            code, kept = api_upload(base, token, "/api/tasks/%s/attachments" % task, "setup.exe", b"MZ\x90\x00",
+                                    {"X-Flow-Any-Kind": "1"})
+            check(code == 201 and kept["kind"] == "file" and os.path.isfile(kept["path"]),
+                  "a terminal's paste (X-Flow-Any-Kind: 1) keeps a file of any kind, and says where")
+            os.remove(kept["path"])
             code, out = api_upload(base, token, "/api/tasks/%s/attachments" % task, "photo.png", b"not really a png")
             check(code == 415 and out["reason"] == "unknown_type", "a file named like an image but not one is refused")
             code, out = api_upload(base, token, "/api/tasks/%s/attachments" % task, "big.log", b"x" * (10 * 2 ** 20 + 1))
@@ -11587,10 +11593,11 @@ def chat_test():
             check(os.path.join(task_dir, "attachments", txt["id"]) in blocks[1]["text"] and len(blocks) == 2,
                   "and an attached file is named by its path in the text")
             start = flow_events(lines, "turn_start")[-1]
-            check(start["attachments"] == [img, txt] and start["text"] == "Look at this",
+            named = [{k: v for k, v in a.items() if k != "path"} for a in (img, txt)]
+            check(start["attachments"] == named and start["text"] == "Look at this",
                   "the turn's start names its attachments")
             code, conv = api_call(base, token, "/api/tasks/%s/sessions/plan" % task)
-            check(any(x.get("event") == "turn_start" and x.get("attachments") == [img, txt] for x in conv["lines"]),
+            check(any(x.get("event") == "turn_start" and x.get("attachments") == named for x in conv["lines"]),
                   "and the transcript keeps them")
             inputs = len(open(os.path.join(e.count, "stream-input.jsonl")).read().splitlines())
             code, lines = api_stream(base, token, "/api/tasks/%s/sessions/plan/turn" % task,
