@@ -70,6 +70,7 @@ import { DemoFailed } from './fixtures-failed'
 import { DemoPlanReview } from './fixtures-planreview'
 import { DemoStopped } from './fixtures-stopped'
 import { CHANGE_CARD, changeCardOn, DemoChange, madeAfterBuild } from './fixtures-change'
+import { MANY_CARD, manyCardOn, manyFile, manyPage } from './fixtures-many'
 import { isBuilt } from '../shared/change'
 import { DemoPrNow, PR_NOW_CARD, prNowCardOn } from './fixtures-prnow'
 import { DemoSteps } from './fixtures-step'
@@ -452,6 +453,10 @@ export class FixtureSource implements DataSource {
     // (FLOW_APP_DEMO_CLI=1): fixtures/behaviour/shop-cli-export/, recorded by `flow rec` (scripts/make-demo-casts.py).
     if (process.env.FLOW_APP_DEMO_CLI === '1')
       this.cards.set('shop-cli-export', { kind: 'build', name: 'shop-cli-export', title: 'Export orders as JSON from the command line', at: AT['6-ready-to-test'], transcript: {}, decided: [] })
+    // The same shop's export, seen running in dozens of places, most of them terminal recordings (FLOW_APP_DEMO_MANY=1,
+    // fixtures-many.ts): how the Behaviour page feels with many items.
+    if (manyCardOn())
+      this.cards.set(MANY_CARD.name, { kind: 'build', name: MANY_CARD.name, title: MANY_CARD.title, at: AT['6-ready-to-test'], transcript: {}, decided: [] })
     // A built "Export orders as CSV" for the shop acme, to change what it does after the build (FLOW_APP_DEMO_CHANGE=1,
     // fixtures-change.ts).
     if (changeCardOn())
@@ -619,6 +624,7 @@ export class FixtureSource implements DataSource {
     const none = process.env.FLOW_APP_DEMO_NO_PAGE?.split(',') ?? []
     if (none.includes('newer')) return { v: 99 }
     if (none.includes(name)) return null
+    if (!this.pages.has(name) && name === MANY_CARD.name) this.pages.set(name, manyPage())
     if (!this.pages.has(name)) {
       const path = name === 'review-shop-orders' ? join(this.dir, 'record', 'shop-orders-page.json') : join(this.dir, 'record', 'pages', `${name}.json`)
       const page = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null
@@ -2042,6 +2048,8 @@ export class FixtureSource implements DataSource {
     // Uploaded attachments live in memory, at the path the engine keeps them under.
     const upload = path.startsWith('attachments/') ? this.files.get(path.slice('attachments/'.length)) : undefined
     if (upload) return new Response(upload.bytes as Uint8Array<ArrayBuffer>, { headers: { 'Content-Type': upload.type || 'application/octet-stream' } })
+    const made = name === MANY_CARD.name ? manyFile(path) : null
+    if (made) return made
     const target = this.taskPath(name, path)
     if (!target) return new Response('Not found', { status: 404 })
     const type = target.endsWith('.png') ? 'image/png' : target.endsWith('.webm') ? 'video/webm'

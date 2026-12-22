@@ -1,0 +1,174 @@
+// The Behaviour page of a change seen running in dozens of places (FLOW_APP_DEMO_MANY, main/fixtures-many.ts: 52 items,
+// most of them terminal recordings, half with their Before beside them) is there at once and takes a click at once
+// (design.md section 47, "A page of many is light"): its structure paints in the click's first frames, the main thread
+// is never held (long tasks, measured in the renderer), and only the frames near the part in view are drawn and read
+// (ui/near.tsx). An item opened and closed comes back from memory: nothing read again, no frame drawn again, scrolled
+// where it was. Another tab or another card and back: the page shows at once with nothing read again. Before 0.5.9 the
+// first open held the page for over a second on half these items and for over a minute on all of them, and each way
+// back drew every recording again.
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { closeApp } from '../helpers/close-app.mts'
+import { timeClick } from '../helpers/timing.mts'
+
+const root = join(import.meta.dirname, '..', '..')
+const CARD = 'Export orders in every format'
+// A click's first frame, as tabs-speed.spec allows one on a busy test machine.
+const FIRST = 150
+// The main thread held, in all, from a click until the page is still.
+const HELD = 300
+let app: ElectronApplication
+let page: Page
+let userData: string
+
+test.describe.configure({ mode: 'serial' })
+
+test.beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'flow-app-page-speed-'))
+  writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
+  app = await electron.launch({
+    args: [process.env.FLOW_APP_E2E_APP || root], cwd: root,
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20', FLOW_APP_DEMO_MANY: '1' } as Record<string, string>
+  })
+  page = await app.firstWindow()
+  page.on('pageerror', (e) => console.log('pageerror:', (e.stack ?? e.message).slice(0, 1500)))
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1200, 900))
+  await page.setViewportSize({ width: 1200, height: 900 })
+  await expect(page.getByTestId('board')).toBeVisible({ timeout: 15_000 })
+  // Every long task the renderer has, and every file of the card Flow is asked for.
+  await page.evaluate(() => {
+    const w = window as unknown as { __long: { start: number; ms: number }[] }
+    w.__long = []
+    new PerformanceObserver((l) => l.getEntries().forEach((e) => w.__long.push({ start: e.startTime, ms: e.duration }))).observe({ type: 'longtask', buffered: true })
+  })
+  await app.evaluate(() => {
+    const g = globalThis as unknown as { __flowFixtures: { file: (name: string, path: string) => Promise<Response> }; __reads: string[] }
+    g.__reads = []
+    const file = g.__flowFixtures.file.bind(g.__flowFixtures)
+    g.__flowFixtures.file = (name, path) => (name === 'shop-cli-many' && g.__reads.push(path), file(name, path))
+  })
+})
+
+test.afterAll(async () => {
+  await closeApp(app)
+  rmSync(userData, { recursive: true, force: true })
+})
+
+const grid = () => page.getByTestId('seen-grid')
+const rows = () => grid().locator('[data-testid="page-item"]')
+/** The files of the card read since the last call. */
+const reads = () => app.evaluate(() => (globalThis as unknown as { __reads: string[] }).__reads.splice(0))
+const now = () => page.evaluate(() => performance.now())
+/** The main thread held since `from` (ms, the renderer's clock), once the page has been still for a second. */
+async function held(from: number): Promise<number> {
+  await page.waitForTimeout(1000)
+  return page.evaluate((from) => (window as unknown as { __long: { start: number; ms: number }[] }).__long
+    .filter((t) => t.start + t.ms > from).reduce((a, t) => a + t.ms, 0), from)
+}
+/** The page's frame boxes (ui/near.tsx): drawn, all, and in view but not drawn yet. */
+const boxes = () => page.getByTestId('page-list').evaluate((el) => ({
+  drawn: el.querySelectorAll('[data-near="drawn"]').length,
+  all: el.querySelectorAll('[data-near]').length,
+  waiting: [...el.querySelectorAll('[data-near="waiting"]')].filter((b) => {
+    const r = b.getBoundingClientRect()
+    return r.bottom > 0 && r.top < innerHeight
+  }).length
+}))
+
+async function openCard() {
+  await page.getByTestId('nav-build').click()
+  await page.getByTestId('tile').filter({ hasText: CARD }).locator('.tile-title').click()
+  await expect(page.getByTestId('head-row')).toBeVisible()
+}
+
+test('the page of a change seen in dozens of places paints at once, takes a click at once, and draws only what is near', async () => {
+  await reads()
+  await openCard()
+  await page.getByTestId('tab-conversation').click()
+  const from = await now()
+  const open = await timeClick(page, () => page.getByTestId('tab-behaviour').click(), '[data-testid="seen-grid"]')
+  expect(open.ms, 'the page paints').not.toBeNull()
+  expect(open.ms!).toBeLessThanOrEqual(FIRST)
+  // A click while the frames near the part in view are still being drawn: its item shows at once.
+  const item = await timeClick(page, () => page.locator('[data-testid="broken-list"] [data-testid="page-item"]').first().click(), '[data-testid="item-pane"]')
+  expect(item.ms).not.toBeNull()
+  expect(item.ms!).toBeLessThanOrEqual(FIRST)
+  await page.getByTestId('item-back').click()
+  await expect(grid()).toBeVisible()
+  expect(await held(from), 'the main thread held (ms)').toBeLessThanOrEqual(HELD)
+  // Only what is near is drawn, and only its recordings are read.
+  await expect.poll(async () => (await boxes()).waiting, { message: 'every frame in view drawn' }).toBe(0)
+  const b = await boxes()
+  expect(b.all).toBeGreaterThan(40)
+  expect(b.drawn).toBeLessThan(b.all / 2)
+  // Each recording drawn read once, with its Before: none of those not drawn.
+  const casts = (await reads()).filter((p) => p.endsWith('.cast'))
+  expect(casts.length).toBeGreaterThan(0)
+  expect(casts.length).toBeLessThanOrEqual(2 * b.drawn)
+  expect(new Set(casts).size).toBe(casts.length)
+})
+
+test('an item opened and closed comes back from memory: nothing read or drawn again, scrolled where it was', async () => {
+  await rows().nth(20).scrollIntoViewIfNeeded()
+  await expect.poll(async () => (await boxes()).waiting).toBe(0)
+  // Every frame drawn now is marked: the way back must find the same ones, with none drawn again.
+  await page.getByTestId('page-list').evaluate((el) => {
+    for (const f of el.querySelectorAll('[data-testid="frame"]')) (f as unknown as { __kept: boolean }).__kept = true
+    const w = window as unknown as { __added: number }
+    w.__added = 0
+    new MutationObserver((list) => list.forEach((m) => m.addedNodes.forEach((n) => {
+      if (n instanceof Element) w.__added += n.querySelectorAll('[data-testid="frame"]').length + (n.matches('[data-testid="frame"]') ? 1 : 0)
+    }))).observe(el, { subtree: true, childList: true })
+  })
+  const kept = await page.getByTestId('page-list').evaluate((el) => el.querySelectorAll('[data-testid="frame"]').length)
+  const top = await page.evaluate(() => document.querySelector('.content')!.scrollTop)
+  expect(top).toBeGreaterThan(0)
+  const from = await now()
+  const open = await timeClick(page, () => rows().nth(20).click(), '[data-testid="item-pane"]')
+  expect(open.ms!).toBeLessThanOrEqual(FIRST)
+  // The item from its top, right under the tab bar, the bar in view.
+  const bar = (await page.locator('.tabs').boundingBox())!
+  const head = (await page.getByTestId('item-back').boundingBox())!
+  expect(head.y - (bar.y + bar.height)).toBeGreaterThanOrEqual(0)
+  expect(head.y - (bar.y + bar.height)).toBeLessThan(40)
+  await page.waitForTimeout(500)
+  await reads()
+  const back = await timeClick(page, () => page.getByTestId('item-back').click(), '[data-testid="seen-grid"]')
+  expect(back.ms).not.toBeNull()
+  expect(back.ms!).toBeLessThanOrEqual(FIRST)
+  expect(await held(from), 'the main thread held (ms)').toBeLessThanOrEqual(HELD)
+  expect(await page.evaluate(() => document.querySelector('.content')!.scrollTop)).toBe(top)
+  expect(await page.evaluate(() => (window as unknown as { __added: number }).__added), 'frames drawn again').toBe(0)
+  expect(await page.getByTestId('page-list').evaluate((el) => [...el.querySelectorAll('[data-testid="frame"]')]
+    .filter((f) => (f as unknown as { __kept?: boolean }).__kept).length)).toBe(kept)
+  expect(await reads(), 'files read again').toEqual([])
+})
+
+test('another tab or another card and back: the page shows at once, with nothing read again', async () => {
+  await page.evaluate(() => document.querySelector('.content')!.scrollTo(0, 0))
+  await expect.poll(async () => (await boxes()).waiting).toBe(0)
+  await page.getByTestId('tab-conversation').click()
+  await reads()
+  let from = await now()
+  const tab = await timeClick(page, () => page.getByTestId('tab-behaviour').click(), '[data-testid="seen-grid"]')
+  expect(tab.ms!).toBeLessThanOrEqual(FIRST)
+  await expect.poll(async () => (await boxes()).waiting, { timeout: 1000 }).toBe(0)
+  expect(await held(from), 'the main thread held (ms)').toBeLessThanOrEqual(HELD)
+  expect((await reads()).filter((p) => p.endsWith('.cast')), 'recordings read again').toEqual([])
+  // Another card, and back to this one from the board.
+  await page.getByTestId('nav-build').click()
+  await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
+  await expect(page.getByTestId('head-row')).toBeVisible()
+  await page.getByTestId('nav-build').click()
+  await reads()
+  from = await now()
+  const card = await timeClick(page, () => page.getByTestId('tile').filter({ hasText: CARD }).locator('.tile-title').click(), '[data-testid="seen-grid"]')
+  // A card opens within half a second each time (open-speed.spec's ceiling), this one with its page.
+  expect(card.ms).not.toBeNull()
+  expect(card.ms!).toBeLessThanOrEqual(500)
+  await expect.poll(async () => (await boxes()).waiting, { timeout: 1000 }).toBe(0)
+  expect(await held(from), 'the main thread held (ms)').toBeLessThanOrEqual(HELD)
+  expect((await reads()).filter((p) => p.endsWith('.cast')), 'recordings read again').toEqual([])
+})
