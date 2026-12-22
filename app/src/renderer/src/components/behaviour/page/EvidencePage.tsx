@@ -10,7 +10,7 @@
 // A row is a title and what was seen; everything else (every frame, the recording, each check, before and after, the
 // code, the finding's choices) is in its detail (ItemPane.tsx), read from the page already in hand, which a click shows
 // in the page's place in the card's column; back, the page is as it was: scrolled where it was, its groups opened as
-// they were, the item just seen marked.
+// they were, the item just seen marked. So it is after another tab or card too (ui/kept.ts).
 //
 // Only what was seen is here (the person's decision, 2026-12-19): what was only read in the code is on Findings or
 // Decisions, and a finding a seen failure shows is decided on its broken row here, so it is listed in one place; the
@@ -21,12 +21,14 @@
 // no counter. ⌘F finds the words of every item, the detail's included (shared/search.ts pageDocs): going to one opens
 // its detail, its line unfolded for the way back when it is in a folded group, and the words are marked where they show.
 import { ChevronRight, Play } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { changedSinceLook, goneKey, goneLine, isPicture, lookHash, lookKey, pageEntity, pageItems, rowSeenOn, shiftMark, shiftNumber, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
 import { displayText } from '../../../../../shared/display'
 import { rowLeft, rowLeftLine } from '../../../../../shared/findings'
 import type { CardRecord } from '../../../../../shared/record'
 import { cn } from '../../../ui/cn'
+import { keep, kept, useKept } from '../../../ui/kept'
+import { Near } from '../../../ui/near'
 import { ProofRunTests, useProof } from '../../record/Evidence'
 import { useReadMarks } from '../../record/ReadMark'
 import { peekFocus, scroller, takeFocus, watchFocus } from '../../record/store'
@@ -35,8 +37,11 @@ import { ItemPane } from './ItemPane'
 
 export function EvidencePage({ task, page, record, ended, pr }: { task: string; page: Page; record: CardRecord | null; ended: boolean; pr: boolean }) {
   const items = useMemo(() => pageItems(page), [page])
-  // The item opened, or last opened and marked on the page (`detail` false: back on the page).
-  const [open, setOpen] = useState<{ key: string; watch: boolean; detail: boolean } | null>(null)
+  // The page as it was left (ui/kept.ts): another tab or card and back shows it the same, groups, marks and scroll.
+  const view = `${task}:behaviour`
+  // The item opened, or last opened and marked on the page (`detail` false: back on the page). A recording asked to
+  // play does not play again by itself on the way back to it.
+  const [open, setOpen] = useKept<{ key: string; watch: boolean; detail: boolean } | null>(view, 'open', null, (o) => o && { ...o, watch: false })
   // The item a key opened is gone after a new round: the page shows rather than something else.
   const at = open && items.some((x) => x.key === open.key) ? open : null
   const detail = at?.detail ? at : null
@@ -52,7 +57,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
     if (marks[lookKey(row)] !== hash) void look.current({ key: lookKey(row), hash }, true)
   }, [detail, rows, marks, page])
   // The page's own state, kept while an item is open: which folded groups are open (and the shift shown, below).
-  const [unfolded, setUnfolded] = useState<{ unseen: boolean; unchanged: boolean; gone: boolean }>({ unseen: false, unchanged: false, gone: false })
+  const [unfolded, setUnfolded] = useKept<{ unseen: boolean; unchanged: boolean; gone: boolean }>(view, 'unfolded', { unseen: false, unchanged: false, gone: false })
   const unfold = useCallback((group: 'unseen' | 'unchanged' | 'gone', on = true) => setUnfolded((u) => (u[group] === on ? u : { ...u, [group]: on })), [])
   // Where the page was scrolled when an item opened, for the way back (the detail scrolls the same column).
   const self = useRef<HTMLDivElement>(null)
@@ -63,17 +68,21 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
     if (onPage.current && self.current) {
       const box = scroller(self.current)
       scrolled.current = { box, top: box.scrollTop }
+      keep(view, 'back', box.scrollTop)
     }
     setOpen({ key, watch, detail: true })
-  }, [])
+  }, [view, setOpen])
   const back = useCallback(() => {
     setOpen((o) => o && { ...o, watch: false, detail: false })
     // An item the arrow keys reached in a folded group: its line shows, marked, on the way back.
     const it = items.find((x) => x.key === at?.key)
     if (it && it.kind !== 'row') unfold(it.kind)
-  }, [items, at, unfold])
+  }, [items, at, unfold, setOpen])
+  const was = useRef(Boolean(detail))
   useLayoutEffect(() => {
-    if (detail) return
+    const from = was.current
+    was.current = Boolean(detail)
+    if (detail || !from) return
     const s = scrolled.current
     scrolled.current = null
     if (s) s.box.scrollTop = s.top
@@ -81,6 +90,22 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
     // Only on the way back from an item, never as the page changes under the mark.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [Boolean(detail)])
+  // Shown again: scrolled where it was left, and an item left open goes back to the page where the page was. The
+  // column's scroll is kept as it moves.
+  useLayoutEffect(() => {
+    const el = self.current
+    if (!el) return
+    const box = scroller(el)
+    const back = kept<number>(view, 'back')
+    if (!onPage.current && back !== undefined) scrolled.current = { box, top: back }
+    const top = kept<number>(view, 'top')
+    if (top !== undefined) box.scrollTop = top
+    const save = (e: Event) => {
+      if (e.target instanceof Element && e.target.contains(el)) keep(view, 'top', e.target.scrollTop)
+    }
+    document.addEventListener('scroll', save, { capture: true, passive: true })
+    return () => document.removeEventListener('scroll', save, { capture: true })
+  }, [view])
   // Gone to from ⌘F (or anything that opens Behaviour at an item, `page:<key>`): the item opens, and a line of a folded
   // group unfolds, so its words show where they are on the way back.
   useEffect(() => {
@@ -104,7 +129,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
   const action = page.action ? rows.get(page.action.row) ?? null : null
   // The shift whose rows are marked: chosen in The change, cleared by choosing it again. One the page no longer has
   // (a new round) marks nothing.
-  const [shown, setShown] = useState<string | null>(null)
+  const [shown, setShown] = useKept<string | null>(view, 'shift', null)
   const shift = page.change.find((s) => s.id === shown) ?? null
   const showShift = (s: PageShift) => {
     const on = shown === s.id ? null : s.id
@@ -114,10 +139,12 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
   const lit = (r: PageRow) => (shift ? (shift.rows.includes(r.key) ? 'on' : 'off') : undefined)
   return (
     <div ref={self} className="flex flex-col gap-5 pt-4" data-testid="evidence-page">
-      {detail ? (
+      {detail && (
         <ItemPane task={task} page={page} items={items} at={detail.key} watch={detail.watch} record={record} ended={ended}
           onMove={(key) => setOpen({ key, watch: false, detail: true })} onClose={back} />
-      ) : (<>
+      )}
+      {/* The page stays while an item is open, hidden: the way back shows it as it was, with nothing drawn again. */}
+      <div hidden={Boolean(detail)} className="flex flex-col gap-5" data-testid="page-list">
       <ProofRunTests />
       <div className="flex flex-col gap-2">
         {page.change.length > 0
@@ -151,7 +178,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
             {(page.action.frames.length ? page.action.frames : action.frames).map((f, i) => (
               <li key={i} className="w-[200px] flex-none">
                 <button type="button" onClick={() => openItem(action.key)} className="flex w-full cursor-pointer flex-col gap-1 rounded-md p-0 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60" data-testid="action-frame">
-                  <span className="block aspect-[16/10] w-full overflow-hidden rounded-md border border-border"><FrameView task={task} f={f} /></span>
+                  <Near fixed className="aspect-[16/10] w-full overflow-hidden rounded-md border border-border"><FrameView task={task} f={f} /></Near>
                   <span className="line-clamp-2 text-[12px] text-muted">{displayText(f.caption)}</span>
                 </button>
               </li>
@@ -167,7 +194,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
               <button key={r.key} type="button" onClick={() => openItem(r.key)} data-testid="page-item" data-key={r.key} data-entity={pageEntity(r.key)} data-open={at?.key === r.key || undefined} data-shift={lit(r)}
                 className={cn('flex min-w-0 cursor-pointer items-start gap-3 p-3 text-left outline-none transition-[background-color,opacity] duration-150 first:rounded-t-[10px] last:rounded-b-[10px] hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60',
                   (at?.key === r.key || lit(r) === 'on') && 'bg-hover', lit(r) === 'off' && 'opacity-50')}>
-                <span className="block aspect-[16/10] w-36 flex-none overflow-hidden rounded-md border border-border"><Cover task={task} f={r.frames[0] ?? null} /></span>
+                <Near fixed className="aspect-[16/10] w-36 flex-none overflow-hidden rounded-md border border-border"><Cover task={task} f={r.frames[0] ?? null} /></Near>
                 <span className="flex min-w-0 flex-1 flex-col gap-1 text-[13px]">
                   <span className="font-medium" data-testid="item-title">{displayText(r.title)}</span>
                   <span data-testid="item-saw"><span className="text-muted">Saw: </span>{displayText(r.seen)}</span>
@@ -196,7 +223,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
               <button key={r.key} type="button" onClick={() => openItem(r.key)} data-testid="page-item" data-key={r.key} data-entity={pageEntity(r.key)} data-open={at?.key === r.key || undefined} data-shift={lit(r)}
                 className={cn('flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-[10px] border border-border bg-surface p-0 text-left outline-none transition-[border-color,opacity] duration-150 hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/60',
                   (at?.key === r.key || lit(r) === 'on') && 'border-ring', lit(r) === 'off' && 'opacity-50')}>
-                <span className="block aspect-[16/10] w-full overflow-hidden border-b border-border"><Cover task={task} f={r.frames[0] ?? null} /></span>
+                <Near fixed className="aspect-[16/10] w-full overflow-hidden border-b border-border"><Cover task={task} f={r.frames[0] ?? null} /></Near>
                 <span className="flex min-h-[3.5rem] flex-col gap-1 px-2.5 py-2">
                   <span className="line-clamp-2 text-[13px] leading-snug" data-testid="item-title">{displayText(r.title)}</span>
                   <Marks row={r} changed={changed(r)} shows={shiftMark(page, r)} />
@@ -209,7 +236,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
       {page.unseen.length > 0 && <NeverSeen page={page} open={at?.key ?? null} onOpen={openItem} shown={unfolded.unseen} onToggle={() => unfold('unseen', !unfolded.unseen)} />}
       {page.unchanged.items.length > 0 && <Unchanged page={page} open={at?.key ?? null} onOpen={openItem} shown={unfolded.unchanged} onToggle={() => unfold('unchanged', !unfolded.unchanged)} />}
       {page.gone.length > 0 && <Gone page={page} pr={pr} open={at?.key ?? null} onOpen={openItem} shown={unfolded.gone} onToggle={() => unfold('gone', !unfolded.gone)} />}
-      </>)}
+      </div>
     </div>
   )
 }
@@ -267,9 +294,10 @@ function TheChange({ task, shifts, shown, onShow }: { task: string; shifts: Page
               {s.seen && (
                 <>
                   <span />
-                  {/* A screen as a picture in its box; a command or a call as itself, played or opened in place. */}
+                  {/* A screen as a picture in its box, drawn once near the part in view; a command or a call as itself,
+                      played or opened in place. */}
                   <span className={cn('mt-1 block w-full max-w-[640px]', isPicture(s.seen) && 'aspect-[16/7] overflow-hidden rounded-md border border-border')} data-testid="shift-seen">
-                    <FrameView task={task} f={s.seen} size={isPicture(s.seen) ? 'cell' : 'full'} />
+                    {isPicture(s.seen) ? <Near fixed className="size-full"><FrameView task={task} f={s.seen} /></Near> : <FrameView task={task} f={s.seen} size="full" />}
                   </span>
                 </>
               )}

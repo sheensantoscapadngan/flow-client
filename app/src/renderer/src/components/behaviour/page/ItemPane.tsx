@@ -20,6 +20,7 @@ import { fileUrl } from '../../../api'
 import { Badge, type Tone } from '../../../ui/badge'
 import { Button } from '../../../ui/button'
 import { cn } from '../../../ui/cn'
+import { Near } from '../../../ui/near'
 import { MediaViewer, Recording, type Zoomed } from '../../Media'
 import { RetestLink } from '../../record/Retest'
 import { ShowItSlot } from '../../record/ShowIt'
@@ -30,7 +31,7 @@ import { YourStepPanel } from '../../YourStep'
 import { useBehaviour } from '../context'
 import { BeforeAfter } from '../Parts'
 import { typingIn, useEscape } from '../../../ui/escape'
-import { FULL_VIEW } from '../../../ui/tab-view'
+import { useFullView } from '../../../ui/tab-view'
 import { scroller } from '../../record/store'
 import { FrameView } from './Frame'
 import { TerminalRunView } from './CastPlayer'
@@ -68,6 +69,8 @@ export function ItemPane({ task, page, items, at, record, watch, ended, onMove, 
   // Esc goes back to the page, after anything opened over the detail (the viewer, the code, a thread); Esc in one of its
   // fields ("Also check that…", a login) only leaves the field.
   useEscape(onClose, true, { fields: 'leave', el: self })
+  // The whole tab while it shows (ui/tab-view.tsx): what the card renders above the page belongs to the page.
+  useFullView(self)
   const move = useRef(onMove)
   move.current = onMove
   useEffect(() => {
@@ -81,12 +84,14 @@ export function ItemPane({ task, page, items, at, record, watch, ended, onMove, 
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   }, [items, at])
-  // Another item reads from its top: scrolled into the last one, the column goes back up to where this one starts.
+  // Opened, or another item: it reads from its top, right under the tab bar. Scrolled further down (the page it was
+  // opened from, the last item), the column goes back up to the tab bar (`.tabs`, ui/card-parts.tsx `TabRow`), or to
+  // where this one starts in a column without one.
   useLayoutEffect(() => {
     const el = self.current
     if (!el) return
     const box = scroller(el)
-    const off = el.getBoundingClientRect().top - box.getBoundingClientRect().top
+    const off = (box.querySelector('.tabs') ?? el).getBoundingClientRect().top - box.getBoundingClientRect().top
     if (off < 0) box.scrollTop += off
   }, [at])
   const i = items.findIndex((x) => x.key === at)
@@ -100,8 +105,7 @@ export function ItemPane({ task, page, items, at, record, watch, ended, onMove, 
     c.ask({ text: q.text, where: q.where, about: q.about, thread: q.thread }, 'ask')
   }
   return (
-    // The whole tab while it shows (ui/tab-view.tsx): what the card renders above the page belongs to the page.
-    <section ref={self} aria-label={displayText(title)} className="flex min-w-0 flex-col" data-testid="item-pane" {...FULL_VIEW}>
+    <section ref={self} aria-label={displayText(title)} className="flex min-w-0 flex-col" data-testid="item-pane">
       {/* In view as the detail scrolls: the way back, what this is and where it is among the items. The item's place for
           a link to it (Card.tsx cursorTo) is its head, so going there shows it from the top. */}
       <header className="sticky top-0 z-10 -mt-4 flex flex-col gap-1 border-b border-border bg-bg pt-4 pb-3" data-entity={pageEntity(at)}>
@@ -228,10 +232,11 @@ function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
     <>
       <Label>What it showed</Label>
       <div className={cn('flex w-full flex-col gap-3', FRAME_MAX)} data-testid="pane-frames">
-        {/* The commands one test ran next to each other are one terminal session (shared/session.ts frameGroups). */}
+        {/* The commands one test ran next to each other are one terminal session (shared/session.ts frameGroups), plain
+            lines until played; a picture or a call is drawn once near the part in view (ui/near.tsx). */}
         {groups.map((g) => (
           <figure key={g.key} className="m-0 flex flex-col gap-1" data-testid="pane-frame">
-            {g.kind === 'run' ? <TerminalRunView task={task} run={g.run} size="full" /> : <FrameView task={task} f={g.frame} size="full" onOpen={open} />}
+            {g.kind === 'run' ? <TerminalRunView task={task} run={g.run} size="full" /> : <Near><FrameView task={task} f={g.frame} size="full" onOpen={open} /></Near>}
             {(g.kind === 'run' ? g.run.captions : [g.frame.caption].filter(Boolean)).map((c, i) => <figcaption key={i} className="text-[12px] text-muted">{displayText(c)}</figcaption>)}
           </figure>
         ))}

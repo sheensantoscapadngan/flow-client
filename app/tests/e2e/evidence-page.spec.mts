@@ -78,6 +78,11 @@ async function settled() {
       if (!img.complete) await new Promise((r) => ((img.onload = r), (img.onerror = r)))
     }
   })
+  // Every frame in view has drawn: each mounts once it is near the part in view (ui/near.tsx).
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-near="waiting"]')].every((el) => {
+    const r = el.getBoundingClientRect()
+    return r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth
+  }))
   await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
     .map((a) => a.finished.catch(() => null))))
 }
@@ -173,13 +178,14 @@ test('an item opens in the page’s place, back to the page in one step, each sh
   await setTheme('light')
   await openPage()
   await settled()
-  // The detail takes the page's place on the same tab: the page's groups are gone, the card's tabs stay; "Behaviour"
-  // goes back to the page, the item just seen marked.
+  // The detail takes the page's place on the same tab: the page's groups are hidden, kept as they were for the way
+  // back; the card's tabs stay; "Behaviour" goes back to the page, the item just seen marked.
   for (const key of ['scenario:T1', 'scenario:T5', `problem:${BUG}`]) {
     await item(key).click()
     await expect(pane()).toHaveCount(1)
     await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', key)
-    await expect(view().locator('section[data-group]')).toHaveCount(0)
+    await expect(view().getByTestId('page-list')).toBeHidden()
+    await expect(view().locator('section[data-group]').first()).toBeHidden()
     await expect(page.getByTestId('tab-read')).toBeVisible()
     await expect(pane().getByTestId('item-back')).toHaveText('Behaviour')
     await pane().getByTestId('item-back').click()
@@ -228,8 +234,10 @@ test('↓ moves to the next item from its top; Esc goes back to the page where i
   await openPage()
   await settled()
   const scrollTop = () => page.evaluate(() => document.querySelector<HTMLElement>('.content')!.scrollTop)
-  // The page scrolled down to the broken row, and the never-seen line opened: both as they were on the way back.
-  await page.getByTestId('never-seen-toggle').click()
+  // The page scrolled down to the broken row, and the never-seen line opened (an earlier test may have left it open:
+  // the page is as it was left): both as they were on the way back.
+  const never = page.getByTestId('never-seen-toggle')
+  if ((await never.getAttribute('aria-expanded')) !== 'true') await never.click()
   await view().getByTestId('broken-list').evaluate((el) => el.scrollIntoView({ block: 'start' }))
   const was = await scrollTop()
   expect(was).toBeGreaterThan(0)
@@ -664,8 +672,9 @@ for (const theme of ['light', 'dark'] as const) {
     await seen.getByTestId('terminal-play').click()
     await expect(seen).toHaveAttribute('data-state', 'ended', { timeout: 15_000 })
     await expect(seen.locator('.xterm-rows')).toContainText(/unknown\sformat\s'json'/)
-    // The tile: the window at rest with its command, nothing to press, nothing played.
+    // The tile: the window at rest with its command, nothing to press, nothing played (drawn once near the view).
     const tile = item('scenario:T1').locator('[data-testid="terminal"][data-size="cell"]')
+    await item('scenario:T1').scrollIntoViewIfNeeded()
     await expect(tile.getByTestId('terminal-command')).toHaveText('$ ./bin/shop orders export --format json')
     await expect(tile.locator('button, .xterm')).toHaveCount(0)
     // The pane: the command after its prompt, Play, and the facts in a quiet line under the window, not in it.

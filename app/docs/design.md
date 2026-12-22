@@ -6897,6 +6897,9 @@ Targets, measured in the renderer on busy demo cards (`FLOW_APP_DEMO_BUSY`: a wr
 every card, progress moving): a click shows its answer within 100 ms with Flow slowed to five seconds
 (`instant.spec.mts`), a tab seen once shows again within 50 ms with no placeholder (`tabs-speed.spec.mts`), a card
 opens from the board within 200 ms (`open-speed.spec.mts`), a pushed change shows within 300 ms (`push.spec.mts`).
+A Behaviour page of 52 items, most of them terminal recordings (`FLOW_APP_DEMO_MANY`), shows its first frame and takes
+a click within 150 ms, with under 300 ms of long tasks, and comes back from an item, a tab or a card from memory
+(`page-speed.spec.mts`; section 47, "A page of many is light").
 
 ### One list of what needs you, whatever runs
 
@@ -7432,10 +7435,12 @@ Never seen running is never a fault or a finding: what was only read in the code
 - **An opened item is the whole tab.** Whatever a card renders in the tab around the page belongs to the page: on a
   review, "The author says", Run their code's notice and the line that says a later round runs. None of it shows
   above an opened item, whose header starts right under the tab bar, so the detail reads as its own view and never as
-  one more block of the list. One rule for every card and every tab (`TabView` and `FULL_VIEW` in ui/tab-view.tsx, a
-  line of CSS in styles.css): the tab's content is one column, and while something in it is marked as a full view
-  (the item's detail), the column's other blocks are hidden, not removed, so the way back finds them as they were,
-  at the same scroll position. Tests: `app/tests/e2e/item-view.spec.mts`.
+  one more block of the list. One rule for every card and every tab (`TabView` and `useFullView` in ui/tab-view.tsx,
+  a line of CSS in styles.css): the tab's content is one column, and while a full view (the item's detail) is shown,
+  it marks the tab and its own block, and the column's other blocks are hidden, not removed, so the way back finds
+  them as they were, at the same scroll position. The page's own list stays too, hidden while the detail shows. Never
+  a `:has()` over the tab: with one, every change inside the tab made the browser look through the whole tab again.
+  Tests: `app/tests/e2e/item-view.spec.mts`, `app/tests/unit/tab-view.test.ts`.
 - **Video first** (0.5.8). When a test of the item has a recording, the player is the first thing its detail shows,
   above Test again and Replay and above what the test showed ("What it showed"), ready to play: its poster (or first
   frame) with the player's controls, never playing by itself; "Watch the recording" on the page opens the detail with
@@ -7444,9 +7449,27 @@ Never seen running is never a fault or a finding: what was only read in the code
   (shared/page.ts `rowMedia`). One component does this everywhere a recording is the proof of what is open
   (components/Media.tsx `Recording`: the item's detail, a check's pictures, Your step's details), so none puts it
   behind a click again. Page weight: its box has a video's shape from the start, so nothing below it moves when it
-  loads, and the player is made only once its box is on screen, reading the file's length and first frame (`preload`
-  metadata) until it plays: a page of recordings reads only the ones scrolled to. Lists keep the small poster.
-  Tests: `app/tests/unit/page.test.ts`, `app/tests/e2e/evidence-page.spec.mts`.
+  loads, and the player is made only once its box is near the part in view (below), reading the file's length and
+  first frame (`preload` metadata) until it plays: a page of recordings reads only the ones scrolled near. Lists keep
+  the small poster. Tests: `app/tests/unit/page.test.ts`, `app/tests/e2e/evidence-page.spec.mts`.
+- **A page of many is light** (0.5.9). A page of dozens of recordings, pictures and requests shows its structure at
+  once and takes a click at any moment. Each heavy thing (a terminal recording, a picture, a request and its answer,
+  a video's player) is made only near the part in view: what is in view first, then what is within half a screen of
+  it, one at a time, each in a slice of the main thread of its own, so no single task holds the window however many
+  there are; once made it stays. Until its turn it is its box, at its size, shaded. One helper does this for every
+  frame on the page and in the detail and for `Recording` (`ui/near.tsx`: `Near`, `useNear`). A tile holds its thing
+  in a contained box (`contain: strict`), so a terminal measuring its letters lays out that box alone, never the page.
+  Coming back draws nothing again: Back from an item shows the page that stayed, hidden, while the item was open, at
+  its scroll, with no frame made or file read again; a tab or a card left and come back to shows the page from what
+  was read (the recordings from memory), its frames filling in near the view, and as it was left: scrolled where it
+  was, its groups open or folded and its item marked or open as they were (`ui/kept.ts`, per card and tab, for the
+  last 50; only those few values, never the page itself, so many cards cost no more memory than one). Before, a page
+  of 52 items held the window for seconds on every open and every Back, sometimes until it crashed: every recording
+  was made at once, and the tab's `:has()` rule made each of a terminal's letter measurements look through the whole
+  tab. Tests: `app/tests/unit/near.test.ts`, `app/tests/unit/kept.test.ts`, `app/tests/e2e/page-speed.spec.mts` (the
+  tab's first frame and a click within 150 ms, under 300 ms of long tasks; into an item and back the same, at the same
+  scroll, no frame added, no file read; a tab or a card and back with no recording read again, scrolled and folded as
+  left).
 - **A seen failure is decided on its row.** A finding a broken row shows (`claimed_findings`, and each broken row's own
   `finding`) is decided in that row's detail with Comment on it, Drop it and Ask, by the Findings tab's own code
   (`FindingChoices`); the Findings tab (reviews) and Decisions (builds, `shared/rungate.ts` `buildFindings`) leave it
@@ -7561,7 +7584,9 @@ the review "Search your orders", the engine's own page fixture (`tests/fixtures/
 `fixtures/record/shop-orders-page.json` from `python3 tests/page_test.py --write-app-fixture`). `FLOW_APP_DEMO_CLI=1` adds
 "Export orders as JSON from the command line", whose tests are real terminal recordings with a before on the base
 branch, made by `flow rec` (`scripts/make-demo-casts.py`); eight of them try the export's options with JSON for one
-behaviour, and one of those fails, so its page has a behaviour proven by many commands and a command that fails. Tests:
+behaviour, and one of those fails, so its page has a behaviour proven by many commands and a command that fails.
+`FLOW_APP_DEMO_MANY=1` adds "Export orders in every format", a page of 52 items, most of them terminal recordings
+(`src/main/fixtures-many.ts`), for the page's speed. Tests:
 `tests/unit/page.test.ts`, `tests/unit/worddiff.test.ts`, `tests/e2e/evidence-page.spec.mts` (an item's detail in the
 page's place, in the card's column and never over the browser pane, under 100 ms from the click; the arrow keys and
 Esc, back at the same scroll with the item marked; the finding decided in the detail and absent from Findings; before

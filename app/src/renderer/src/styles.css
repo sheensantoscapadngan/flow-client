@@ -132,8 +132,9 @@
 
 /* A view that takes its tab over (ui/tab-view.tsx): while one shows, whatever else the tab renders around it belongs
    to the list it came from and is not shown. Hidden, not removed: going back finds it as it was. Outside the layers,
-   so it holds whatever utilities a block of the tab lays itself out with. */
-.tab-view:has([data-full-view]) > :not([data-full-view]):not(:has([data-full-view])) { display: none; }
+   so it holds whatever utilities a block of the tab lays itself out with. The view marks the tab and its own block:
+   never a `:has()` over the tab, which made every change in the tab look through all of it again. */
+.tab-view[data-full] > :not([data-full-holder]) { display: none; }
 
 @layer base {
   html, body, #root { height: 100%; margin: 0; }
