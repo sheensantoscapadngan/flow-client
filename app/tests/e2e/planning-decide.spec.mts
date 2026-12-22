@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { screenshot } from '../helpers/screenshot.mts'
+import { expectShownOnce } from '../helpers/shown-once.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = process.env.FLOW_APP_UX_SHOTS || join(root, 'docs', 'ux')
@@ -101,7 +102,6 @@ test('Fix it first says what it does, shows at once that it took, and the card s
   await expect(page.getByTestId('next').getByTestId('primary')).toHaveText('Make the fixes')
   await choice.scrollIntoViewIfNeeded()
   await shot('decide-planning-fix')
-  // Recorded: on the record, with the decided ones.
-  await page.getByTestId('decisions-record-line').click()
-  await expect(page.getByTestId('decisions-record-rows').getByTestId('decision').filter({ hasText: 'Fix it first' })).toBeVisible()
+  // Recorded: shown where it was answered, and so not in the record's line as well while it is (each shows once).
+  await expectShownOnce(page)
 })
