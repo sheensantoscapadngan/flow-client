@@ -291,6 +291,9 @@ const stepSays = (n: number, tried = false) =>
 function stepStopSays(s: TaskStatus, ids: string[] | undefined, n: number): { says: string; working: boolean } {
   const busy = settingUp(s, ids ?? [])
   const rest = (ids ?? []).filter((id) => !busy.includes(id))
+  // One that passed with a stand-in passed, and says what is left (shared/page.ts standInLine).
+  const stoodIn = n === 1 && s.test?.scenarios?.find((x) => x.id === rest[0])?.stand_in
+  if (stoodIn && !busy.length) return { says: `A test passed with a stand-in for ${stoodIn}; the real check waits on you.`, working: false }
   if (!busy.length) return { says: stepSays(n, allTried(s, ids)), working: false }
   if (!rest.length)
     return { says: busy.length === 1 ? "Flow is setting up a test it couldn't finish by itself." : `Flow is setting up ${busy.length} tests it couldn't finish by itself.`, working: true }

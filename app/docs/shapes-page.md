@@ -80,6 +80,9 @@ row: {key, group: "working" | "broken", title, seen, expected: text | null,
   observations, each on its first such row only; they are in `decisions` too, and nowhere else on Decisions
   (record.attention). The pane leads with them ("Goes against: <chosen>").
 - `cause` (broken rows): where the row's failures and findings are, each place once.
+- `waits` (working rows): the scenario of this row that waits on the person, when only part of the row's proof is such a
+  test; `stand_in` names what it passed with, or is `null`. The row says so and its pane has the step. A row all of
+  whose observations are of tests that wait is not a working row at all: it is that test's line in `unseen`, once.
 - `shifts`: the shifts of the change whose `rows` name this row, in the change's order; `[]` when it shows none. A row
   has no before or after of its own: what changed is said once, in the change.
 
@@ -217,6 +220,8 @@ twin: {kind: "shot" | "exchange" | "cast", src, caption,                   // a 
 unseen: {key, title, why: "read_in_code" | "not_tested" | "waits_on_you" | "couldnt_run" | "skipped" | "code_not_run",
          scenario: "H1" | null,              // the test it is, on a line for a test (its pane's step and Test again)
          items: [behaviour ids], refs: ["path:line"], action: "show" | "retest" | "step" | null,
+         stand_in?: "Acme Cloud",            // waits_on_you: what it passed with, while the real check waits
+         obs?: [observation ids],            // waits_on_you: what held so far, still in `observations`
          parts: [part keys]}                 // the changed parts the line is about (code_not_run)
 ```
 

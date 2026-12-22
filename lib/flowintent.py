@@ -71,8 +71,10 @@ class Kind:
     waits for besides its resources (Held), or None."""
 
     def __init__(self, name, route, wants=None, path_args=(), target=None, merge=None, revalidate=None,
-                 card=True, check=None, body=None, run=None, slow=False, held=None):
+                 card=True, check=None, body=None, run=None, slow=False, held=None, secret=()):
         self.name = name
+        # The args only the person's click carries (a key, a login): dropped once it is carried out (save).
+        self.secret = tuple(secret)
         self._held = held
         # The Api method that carries it out instead of its route ((name, args) -> result), and whether that takes
         # long enough (a post to GitHub) to be called in the background.
@@ -361,7 +363,8 @@ kind("go_ahead", ("POST", "/api/tasks/{card}/threads/{thread}/turn"), path_args=
      revalidate=lambda api, name, a: _not_waiting(api, name, {"case": str(a.get("thread")).split(":", 1)[-1]})
      if str(a.get("thread")).startswith("step:") else None)
 kind("step.unblock", ("POST", "/api/tasks/{card}/scenarios/{case}/unblock"), path_args=("case",), wants=TEST,
-     target=lambda a: "unblock:" + str(a.get("case")), merge=lambda saved, new: new, revalidate=_not_waiting)
+     target=lambda a: "unblock:" + str(a.get("case")), merge=lambda saved, new: new, revalidate=_not_waiting,
+     secret=("value",))
 kind("fix.make", ("POST", "/api/tasks/{card}/fix"), wants={"code": "write", "conversation:discuss": "turn"},
      target=lambda a: "fix", merge=lambda saved, new: dict(saved, keys=list(dict.fromkeys(
          list(saved.get("keys") or ([saved["key"]] if saved.get("key") else [])) +
@@ -499,6 +502,14 @@ def load(card_dir):
     return [i for i in items or [] if isinstance(i, dict) and i.get("id") and i.get("kind")]
 
 
+def _kept(intent):
+    """An intent as its file keeps it: one that is settled no longer holds what was secret in it."""
+    kind, args = KINDS.get(intent.get("kind")), intent.get("args")
+    if not kind or not isinstance(args, dict) or intent.get("state") not in ("done", "cancelled", "not_needed"):
+        return intent
+    return dict(intent, args={k: v for k, v in args.items() if k not in kind.secret})
+
+
 def save(card_dir, items):
     """Writes the card's intents whole (a temp file renamed over it), keeping every open one and the newest
     finished ones."""
@@ -515,7 +526,7 @@ def save(card_dir, items):
         return
     fd, tmp = tempfile.mkstemp(prefix=".intents-", suffix=".json", dir=str(card_dir))
     with os.fdopen(fd, "w") as f:
-        json.dump({"intents": items}, f, indent=1)
+        json.dump({"intents": [_kept(i) for i in items]}, f, indent=1)
     os.replace(tmp, str(path))
 
 

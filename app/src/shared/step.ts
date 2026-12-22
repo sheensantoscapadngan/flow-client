@@ -5,7 +5,9 @@
 // to leave untested (`by: "you"`) is not asked again.
 // Users shouldn't have to do anything, so a step is never just handed over. Each one is told as
 //   blocker  why Flow couldn't finish it, in one plain line ("Flow can't reach a real inbox to read the email.");
-//   unblock  the one thing that removes that blocker so Flow takes over and runs the test again: Let Flow do it (a step
+//   unblock  the one thing that removes that blocker so Flow takes over and runs the test again: Give Flow access to
+//            Acme Cloud (what the pass said the real check needs, StepAsks: a sign-in the person does on this computer,
+//            the names only they know, a secret); Let Flow do it (a step
 //            Flow can do with its own copy of the app), Give Flow a test inbox (a stand-in), Give Flow a login (a key
 //            the person pastes once); null when only the person can (a code from their phone, a security key, a
 //            judgement);
@@ -14,11 +16,12 @@
 // A step Flow can do itself (a slot reset) is the person's to hand over (Let Flow do it): Flow never reruns a test by
 // itself (design.md section 18).
 import { plainReason } from './display'
+import { thisMachine } from './platform'
 import { testRows, type TestRow } from './tests'
-import type { Scenario, SelfSetup, StepGroupView, TaskStatus } from './types'
+import type { Scenario, SelfSetup, StepAsks, StepGroupView, TaskStatus } from './types'
 
 /** Why Flow couldn't finish the step. */
-export type BlockerKind = 'flow' | 'inbox' | 'login' | 'code' | 'device' | 'judge' | 'other'
+export type BlockerKind = 'signin' | 'details' | 'flow' | 'inbox' | 'login' | 'code' | 'device' | 'judge' | 'other'
 
 export interface Blocker {
   kind: BlockerKind
@@ -34,6 +37,8 @@ export type Unblock =
   | { kind: 'stand-in'; label: string }
   /** The person gives a key or login once, kept privately for this change. */
   | { kind: 'login'; label: string; placeholder: string }
+  /** The real check needs what the pass named (StepAsks): a sign-in on this computer, a project, a secret. */
+  | { kind: 'access'; label: string; asks: StepAsks }
 
 export interface YourStep {
   id: string
@@ -67,6 +72,8 @@ export interface YourStep {
   seen: string | null
   /** Flow's own words for the step, unedited (for the chat, which can explain them). */
   note: string | null
+  /** What stood in for the real thing where the test passed with it; null when nothing did. */
+  standIn: string | null
   /** Flow setting it up by itself after its pass, while it does and after; null when it hasn't (shared/unblock.ts). */
   selfSetup: SelfSetup | null
 }
@@ -123,7 +130,9 @@ function toStep(r: TestRow, sc: Scenario | undefined): YourStep {
   const how = r.steps.length ? r.steps.map((x, i) => (i ? lowerFirst(x.text) : x.text)).join('; ') : r.did
   const start = startPath(sc?.start) ?? (tried ? startPath(how) ?? startPath(note) : startPath(note) ?? startPath(r.did))
   const done = r.checks.filter((c) => c.result === 'pass' || c.result === 'fail').map((c) => ({ what: c.what, result: c.result as 'pass' | 'fail' }))
-  const blocker = tried ? triedBlocker(note, sc?.buildable) : blockerOf(note, sc?.buildable)
+  const asks = asksOf(sc?.asks)
+  const standIn = sc?.stand_in?.trim() || null
+  const blocker = asks ? asksBlocker(asks) : tried ? triedBlocker(note, sc?.buildable) : blockerOf(note, sc?.buildable)
   return {
     id: r.id,
     name: r.name,
@@ -133,8 +142,8 @@ function toStep(r: TestRow, sc: Scenario | undefined): YourStep {
     blocker,
     // A test Flow couldn't run is unblocked like any step when what stopped it was an inbox or a login (its blocker is
     // never Flow's own: Try again is Flow's other go).
-    unblock: unblockOf(blocker, note),
-    summary: tried && !done.length ? 'Flow couldn’t run this test here.' : summaryOf(done),
+    unblock: asks ? { kind: 'access', label: asks.service ? `Give Flow access to ${asks.service}` : 'Give Flow what it needs', asks } : unblockOf(blocker, note),
+    summary: tried && !done.length ? 'Flow couldn’t run this test here.' : standIn ? standInSummary(standIn, done) : summaryOf(done),
     todo: tried ? plainTodo(how) : plainTodo(note),
     start,
     inApp: Boolean(start) || /\bui\b|browser/i.test(r.via ?? ''),
@@ -146,11 +155,35 @@ function toStep(r: TestRow, sc: Scenario | undefined): YourStep {
     video: r.video,
     seen: r.ranAt,
     note,
+    standIn,
     selfSetup: sc?.self_setup ?? null
   }
 }
 
 // ------------------------------------------------------------------------------------------------ the blocker
+
+/** What the pass said the real check needs, read strictly; null when it named nothing the person can give. */
+function asksOf(v: unknown): StepAsks | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  // One line each: the command is typed into a terminal, where a line break would run it.
+  const word = (x: unknown) => (typeof x === 'string' && x.trim() ? x.replace(/\s+/g, ' ').trim() : undefined)
+  const details = (Array.isArray(o.details) ? o.details : []).flatMap((d: Record<string, unknown> | null) => {
+    const id = word(d?.id)
+    const label = word(d?.label)
+    return id && label ? [{ id, label, ...(word(d?.value) ? { value: word(d?.value) } : {}) }] : []
+  })
+  const [service, sign_in, secret] = [word(o.service), word(o.sign_in), word(o.secret)]
+  return sign_in || secret || details.length ? { ...(service ? { service } : {}), ...(sign_in ? { sign_in } : {}), ...(secret ? { secret } : {}), details } : null
+}
+
+/** Why the real check waits, from what it needs (kept in step with lib/flowcarry.py step_blocker). */
+function asksBlocker(a: StepAsks): Blocker {
+  const where = a.service ?? 'the service it needs'
+  if (a.sign_in) return { kind: 'signin', why: `Flow isn’t signed in to ${where}.` }
+  if (a.secret) return { kind: 'login', why: `Flow needs a key or login for ${where}.` }
+  return { kind: 'details', why: `Flow needs you to say what to use${a.service ? ` in ${a.service}` : ''}.` }
+}
 
 // What only a person can do: a real third-party sign-in, a code on their own phone, a physical device, a judgement.
 const PERSON = /\b(phone|sms|text message|authenticator|2fa|two-factor|hardware|security key|yubikey|passkey|device|your own|their own|own (inbox|account|phone|email|login)|real (account|provider|inbox|email)|judge|decide|looks right to you)\b/i
@@ -264,6 +297,12 @@ export function plainTodo(note: string | null | undefined): string | null {
 const lowerFirst = (s: string) => s.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())
 const clause = (s: string) => lowerFirst(s.trim().replace(/[.\s]+$/, ''))
 
+/** What Flow did on a test that passed only with a stand-in: what held, and against what. */
+function standInSummary(name: string, done: { what: string; result: 'pass' | 'fail' }[]): string {
+  const ok = done.filter((c) => c.result === 'pass').length
+  return `${ok ? `${ok === 1 ? '1 check' : `${ok} checks`} passed` : 'It passed'} with a stand-in for ${name}; the real ${name} has not been tried.`
+}
+
 /** What Flow did, in one line: what it checked, and that it couldn't finish the rest. */
 export function summaryOf(done: { what: string; result: 'pass' | 'fail' }[]): string {
   const ok = done.filter((c) => c.result === 'pass').map((c) => clause(c.what))
@@ -338,12 +377,28 @@ export interface StepMark {
 
 /** What removes a step's blocker (POST /api/tasks/<id>/scenarios/<id>/unblock): Flow then runs the test again. */
 export interface StepUnblock {
-  kind: 'stand-in' | 'login'
-  /** The key or login, for `login`: kept privately for this change, never shown again. */
+  kind: 'stand-in' | 'login' | 'sign-in' | 'details'
+  /** The key or login, for `login`, or one given with a sign-in: kept privately for this change, never shown again. */
   value?: string
+  /** What it asked the person to name, by id (StepAsks `details`; `use` where it named nothing): never a secret. */
+  details?: Record<string, string>
   /** The other scenarios the same blocker holds up (one ask per blocker): unblocked alike, run again in the same pass. */
   scenarios?: string[]
 }
+
+/**
+ * What giving Flow access sends: the person's sign-in on the card's computer when the check uses one, else the secret, else
+ * the names alone; each with what goes beside it. Null while something it asks for is still empty.
+ */
+export function accessOf(a: StepAsks, values: Record<string, string>, secret: string): Pick<StepUnblock, 'kind' | 'value' | 'details'> | null {
+  const details = Object.fromEntries(a.details.map((d) => [d.id, (values[d.id] ?? '').trim()]))
+  const value = a.secret ? secret.trim() : ''
+  if (Object.values(details).some((v) => !v) || (a.secret && !value)) return null
+  return { kind: a.sign_in ? 'sign-in' : a.secret ? 'login' : 'details', ...(value ? { value } : {}), ...(a.details.length ? { details } : {}) }
+}
+
+/** The computer a sign-in has to be done on, as the person names it: the card's machine, or the one in front of them. */
+export const signInWhere = (machine: string | null): string => machine ?? thisMachine
 
 /** Walk me through it: what goes in the chat's composer, for the person to send. */
 export function stepMessage(step: YourStep): string {

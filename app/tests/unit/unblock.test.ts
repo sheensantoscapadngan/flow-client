@@ -9,7 +9,7 @@ import { canGoAhead, canSetUp, goAhead, selfSetupLine, selfSetupWorking, setupKe
 const step = (note: string): YourStep => ({
   id: 'T2', name: 'A refund marks the order refunded', want: null, tried: false, proves: ['A1'], blocker: blockerOf(note),
   unblock: null, summary: '', todo: null, start: '/orders/42', inApp: true, open: [], did: null, saw: null, done: [], shots: [],
-  video: null, seen: null, note, selfSetup: null
+  video: null, seen: null, note, standIn: null, selfSetup: null
 })
 const flow = (event: string, more: Record<string, unknown> = {}): StreamLine => ({ type: 'flow', event, ...more })
 const planned = (feasible: string | null, more: Record<string, unknown> = {}) =>

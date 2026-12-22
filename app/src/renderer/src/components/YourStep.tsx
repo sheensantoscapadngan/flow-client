@@ -14,15 +14,15 @@
 // itself after a pass when what the test lacks is something it can build (SelfSetupRow, status `self_setup`): the step
 // says what Flow is doing or built, with Stop, and its chat opens from Open its chat; checking it by hand stays. Once
 // set up it stops there (2026-12-19): the step says so and offers Test again, the person's click.
-import{ ArrowUpRight, Check, ChevronRight, CircleDashed, CircleX, Hand, Loader2, MessageSquare, Play, Sparkles, Square } from 'lucide-react'
-import { cardNeeds, openOf } from '../../../shared/open'
+import { ArrowUpRight, Check, ChevronRight, CircleDashed, CircleX, Hand, Loader2, MessageSquare, Play, Sparkles, Square, SquareTerminal } from 'lucide-react'
+import { cardSteps, openOf } from '../../../shared/open'
 import { pageEntity, pageOf, stepPageKey } from '../../../shared/page'
 import { setFocus } from './record/store'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { pathEnds, stepGroups, yourSteps, type Unblock, type YourStep } from '../../../shared/step'
-import type { TaskStatus } from '../../../shared/types'
+import { accessOf, pathEnds, signInWhere, stepGroups, yourSteps, type StepUnblock, type Unblock, type YourStep } from '../../../shared/step'
+import type { StepAsks, TaskStatus } from '../../../shared/types'
 import { canGoAhead, canSetUp, GO_AHEAD, selfSetupLine, selfSetupWorking, SETUP_FIRST, SETUP_LABEL, setupLine, setupSession, setupState } from '../../../shared/unblock'
-import { fileUrl } from '../api'
+import { fileUrl, flow } from '../api'
 import { useIntent } from '../intent'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -34,7 +34,9 @@ import { useAskSource, useInlineAsk } from './InlineAsk'
 import { IntentLine } from './IntentLine'
 import { CopyValue } from './TestLogins'
 import { MediaViewer, Recording, type Media, type Zoomed } from './Media'
+import { runsOn } from './Machines'
 import { Replay } from './Replay'
+import { openTerminal, togglePanel, usePanelShown } from './Terminal'
 
 interface Pane {
   layout: string
@@ -54,10 +56,11 @@ export function useYourStep(task: string, s: TaskStatus | null | undefined, pane
   const steps = useMemo(() => {
     if (!s) return []
     // Which tests wait on the person: the engine's one list (shared/open.ts cardNeeds), the same the Next panel's
-    // sentence and the tab counts read, so Your step never disagrees with them (#84). An older engine's: its stop,
-    // less the tests a run going on tests again.
+    // sentence and the tab counts read, so Your step never disagrees with them (#84); the ones Open the PR now passed
+    // over too, which ask for nothing and stay there to do. An older engine's: its stop, less the tests a run going on
+    // tests again.
     const open = openOf(s)
-    const ids = open ? cardNeeds(s).steps : null
+    const ids = open ? cardSteps(open) : null
     const listed = ids ? (ids.length ? yourSteps(s.test, ids) : []) : stop ? yourSteps(s.test, stop.scenarios) : []
     const tried = yourSteps(s.test, null).filter((x) => x.tried && !listed.some((l) => l.id === x.id))
     return [...listed, ...tried].filter((x) => open || !run || (run.only !== null && !run.only.includes(x.id)))
@@ -167,14 +170,18 @@ const testing = (ids: string[]) => (s: TaskStatus): TaskStatus =>
 const setupStopped = (id: string) => (s: TaskStatus): TaskStatus =>
   s.test ? { ...s, test: { ...s.test, scenarios: s.test.scenarios.map((sc) => (sc.id === id && sc.self_setup ? { ...sc, self_setup: { ...sc.self_setup, state: 'stopped' as const, why: null } } : sc)) } } : s
 
-/** Hands these tests to Flow (a stand-in allowed, a login given): they show running again at once; a request that
- * waits for the app says so on the row (IntentLine). */
+/** What the person gives with an unblock, beside its kind: a login's value, or what the real check asked for. */
+type Given = Pick<StepUnblock, 'kind' | 'value' | 'details'>
+
+/** Hands these tests to Flow (a stand-in allowed, a login given, access to the real service): they show running again
+ * at once; a request that waits for the app says so on the row (IntentLine). */
 function useUnblock(task: string, unblock: Unblock | null, onRerun: ((ids: string[]) => Promise<void>) | null) {
   const { run } = useIntent(task)
-  return (ids: string[], value?: string) => {
+  return (ids: string[], given?: Given) => {
     if (!unblock) return
     if (unblock.kind === 'flow') return void onRerun?.(ids)
-    run('step.unblock', { case: ids[0], kind: unblock.kind, ...(value ? { value } : {}), ...(ids.length > 1 ? { scenarios: ids.slice(1) } : {}) },
+    if (!given && unblock.kind !== 'stand-in') return
+    run('step.unblock', { case: ids[0], ...(given ?? { kind: 'stand-in' }), ...(ids.length > 1 ? { scenarios: ids.slice(1) } : {}) },
       { target: ids[0], line: true, status: testing(ids) })
   }
 }
@@ -208,7 +215,7 @@ function StepGroup({ task, steps, onZoom, onWalk, onRerun, onMarked }: {
             {steps.map((x) => <li key={x.id} data-testid="your-step-group-test" data-id={x.id}><RowText text={x.name} /></li>)}
           </ul>
         </Part>
-        {unblock && <UnblockRow u={unblock} onGo={(v) => give(ids, v)} onWalk={() => onWalk(lead)} setUp={null} />}
+        {unblock && <UnblockRow task={task} u={unblock} onGo={(v) => give(ids, v)} onWalk={() => onWalk(lead)} setUp={null} />}
         <IntentLine views={forTarget(lead.id)} testid="your-step-error" />
       </div>
       <div className="divide-y divide-border/50 border-l-2 border-border/70 ml-4">
@@ -260,7 +267,7 @@ function Step({ task, st, grouped, onZoom, onWalk, onRerun, onMarked }: {
       )}
       {st.selfSetup && <SelfSetupRow task={task} st={st} onRerun={onRerun} />}
 
-      {ask && <UnblockRow u={ask} onGo={(v) => give([st.id], v)} onWalk={onWalk}
+      {ask && <UnblockRow task={task} u={ask} onGo={(v) => give([st.id], v)} onWalk={onWalk}
         setUp={canSetUp(st) ? <SetupButton task={task} st={st} onDone={onMarked} /> : null} />}
       {/* With no one thing that unblocks Flow here, Let Flow set it up leads, above checking it by hand. */}
       {!ask && canSetUp(st) && (
@@ -391,27 +398,112 @@ function WalkButton({ onWalk }: { onWalk: () => void }) {
   )
 }
 
+const FIELD = 'h-8 w-full min-w-0 rounded-md border border-border bg-bg px-2.5 text-[13px] outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60'
+
+/**
+ * What the real check needs, in the order the person does it: sign in on this computer with the service's own command
+ * (to copy, or typed ready in this change's terminal: they press Enter, Flow never signs in for them), the names only
+ * they know, the secret in a field of its own. Then Flow runs this test again, and nothing else.
+ */
+function AccessForm({ task, asks, onGive, onLeave }: { task: string; asks: StepAsks; onGive: (g: Given) => void; onLeave: () => void }) {
+  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(asks.details.map((d) => [d.id, d.value ?? ''])))
+  const [secret, setSecret] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [missing, setMissing] = useState(false)
+  const shown = usePanelShown(task)
+  const self = useRef<HTMLFormElement>(null)
+  useEffect(() => {
+    self.current?.querySelector<HTMLElement>('input, button')?.focus()
+  }, [])
+  const given = accessOf(asks, values, secret)
+  const type = async () => {
+    setError(null)
+    const { info, error: why } = await openTerminal({ kind: 'card', card: task })
+    if (!info) return setError(why)
+    if (!shown) togglePanel(task)
+    // Typed, never run: signing in is the person's own.
+    flow().terminal.input(info.id, asks.sign_in!)
+  }
+  return (
+    <form ref={self} className="flex max-w-[560px] flex-col gap-3 rounded-md border border-border p-3" data-testid="your-step-access" data-intent-region=""
+      onKeyDown={(e) => e.key === 'Escape' && onLeave()}
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (given) onGive(given)
+        else {
+          setMissing(true)
+          self.current?.querySelector<HTMLInputElement>('input:placeholder-shown')?.focus()
+        }
+      }}>
+      {asks.sign_in && (
+        <Part title={`Sign in on ${signInWhere(runsOn(task))}`} testid="your-step-signin">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <code className="min-w-0 rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[12px] break-words" data-testid="your-step-signin-command">{asks.sign_in}</code>
+            <CopyValue text={asks.sign_in} label="Copy the command" testid="your-step-signin-copy" />
+            <Button type="button" variant="outline" size="sm" onClick={() => void type()} data-testid="your-step-signin-terminal"
+              title="Opens this change’s terminal with the command typed; press Enter there to sign in">
+              <SquareTerminal />Open in a terminal
+            </Button>
+          </div>
+          {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}
+        </Part>
+      )}
+      {asks.details.map((d) => (
+        <label key={d.id} className="flex flex-col gap-1 text-[12px] text-muted">
+          {d.label}
+          <input value={values[d.id] ?? ''} onChange={(e) => setValues((v) => ({ ...v, [d.id]: e.target.value }))} placeholder=" " maxLength={200}
+            autoComplete="off" spellCheck={false} data-testid="your-step-detail" data-id={d.id} className={cn(FIELD, 'text-text')} />
+        </label>
+      ))}
+      {asks.secret && (
+        <label className="flex flex-col gap-1 text-[12px] text-muted">
+          {asks.secret}
+          <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder=" " autoComplete="off" spellCheck={false}
+            data-testid="your-step-secret" className={cn(FIELD, 'text-text')} />
+          <span>Kept privately for this change, and never shown.</span>
+        </label>
+      )}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button type="submit" variant="default" size="sm" data-testid="your-step-access-give" data-intent="step.unblock" title="Flow runs only this test again, for real">
+          <Play />{asks.sign_in ? 'I’m signed in, test it again' : 'Test it again'}
+        </Button>
+        <Button type="button" variant="ghost" size="sm" onClick={onLeave} data-testid="your-step-access-cancel">Cancel</Button>
+        {missing && !given && <span className="text-[12px] text-needs" role="status" data-testid="your-step-access-missing">Fill in what it asks for first.</span>}
+      </div>
+    </form>
+  )
+}
+
+/** What the person says of a sign-in they did themselves, for a test that only asked for a login in words. */
+const SIGNED_IN: StepAsks = { sign_in: '', details: [{ id: 'use', label: 'What Flow should use there: an account, a project' }] }
+
 /** The one thing that lets Flow take over, Let Flow set it up, and Walk me through it. A login opens a field to paste
- * it in first. */
-function UnblockRow({ u, onGo, onWalk, setUp }: { u: Unblock; onGo: (value?: string) => void; onWalk: () => void; setUp: ReactNode }) {
+ * it in first, or to say they signed in where the card runs; access to a service opens what it asks for. */
+function UnblockRow({ task, u, onGo, onWalk, setUp }: { task: string; u: Unblock; onGo: (given?: Given) => void; onWalk: () => void; setUp: ReactNode }) {
   const [asking, setAsking] = useState(false)
+  const [signedIn, setSignedIn] = useState(false)
   const [value, setValue] = useState('')
   const field = useRef<HTMLInputElement>(null)
   useEffect(() => {
     if (asking) field.current?.focus()
   }, [asking])
-  const give = () => value.trim() && onGo(value.trim())
+  const give = () => value.trim() && onGo({ kind: 'login', value: value.trim() })
+  const opens = u.kind === 'login' || u.kind === 'access'
+  const form = u.kind === 'access' && asking ? u.asks : u.kind === 'login' && signedIn ? SIGNED_IN : null
   return (
     <div className="flex flex-col gap-2" data-testid="your-step-unblock-row">
+      {form && <AccessForm task={task} asks={form} onLeave={() => (setAsking(false), setSignedIn(false))}
+        onGive={(g) => onGo(u.kind === 'login' ? { ...g, kind: 'sign-in' } : g)} />}
       <div className="flex flex-wrap items-center gap-1.5">
-        {!(u.kind === 'login' && asking) && (
-          <Button variant="default" size="sm" data-testid="your-step-unblock" data-kind={u.kind} data-intent={u.kind === 'login' ? undefined : 'step.unblock'}
-            onClick={() => (u.kind === 'login' ? setAsking(true) : onGo())}
-            title={u.kind === 'login' ? 'Kept privately for this change; Flow then runs the test again' : 'Flow runs this test again by itself'}>
+        {!(opens && asking) && (
+          <Button variant="default" size="sm" data-testid="your-step-unblock" data-kind={u.kind} data-intent={opens ? undefined : 'step.unblock'}
+            onClick={() => (opens ? setAsking(true) : onGo())}
+            title={u.kind === 'login' ? 'Kept privately for this change; Flow then runs the test again'
+              : u.kind === 'access' ? 'What the real check needs; Flow then runs only this test again' : 'Flow runs this test again by itself'}>
             <Play />{u.label}
           </Button>
         )}
-        {u.kind === 'login' && asking && (
+        {u.kind === 'login' && asking && !signedIn && (
           <>
             <input ref={field} type="password" value={value} onChange={(e) => setValue(e.target.value)} aria-label={u.placeholder}
               onKeyDown={(e) => (e.key === 'Enter' ? give() : e.key === 'Escape' && setAsking(false))} placeholder={u.placeholder} data-testid="your-step-login"
@@ -420,12 +512,16 @@ function UnblockRow({ u, onGo, onWalk, setUp }: { u: Unblock; onGo: (value?: str
             <Button variant="default" size="sm" disabled={!value.trim()} title={value.trim() ? undefined : 'Paste the key or login first'} onClick={give} data-testid="your-step-login-give" data-intent="step.unblock">
               Give it to Flow
             </Button>
+            <Button variant="ghost" size="sm" onClick={() => setSignedIn(true)} data-testid="your-step-signed-in"
+              title="Flow uses the sign-in you did in the service’s own tool, for this test only">
+              I’m signed in on {signInWhere(runsOn(task))}
+            </Button>
           </>
         )}
         {setUp}
         <WalkButton onWalk={onWalk} />
       </div>
-      {u.kind === 'login' && asking && <p className="m-0 text-[12px] text-muted">Kept privately for this change. Flow uses it to run the test again, and never shows it.</p>}
+      {u.kind === 'login' && asking && !signedIn && <p className="m-0 text-[12px] text-muted">Kept privately for this change. Flow uses it to run the test again, and never shows it.</p>}
     </div>
   )
 }

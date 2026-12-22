@@ -329,6 +329,8 @@ class Builder:
             parts = fact.get("parts", [])
             how = "aimed" if parts else None
             skipped = flowscenarios.person_skipped(sc)
+            # Part of it held and the rest waits on the person: what held is no proof of the whole (cell).
+            waits = {"waits": sid, "stand_in": flowscenarios.stand_in(sc)} if flowscenarios.your_step(sc) else {}
             video = view.get("video") if isinstance(view.get("video"), str) else None
             poster = poster_of(self.folder, reg, sid, video)
             shots = [p for p in sc.get("screenshots") or [] if isinstance(p, str)
@@ -382,7 +384,7 @@ class Builder:
                     if isinstance(sc.get("file"), str) and sc["file"] else None,
                     "on_base": fact.get("on_base"), "main": fact.get("main") is True,
                     "at": ev.get("at") or view.get("ran_at"), "fresh": bool(ev.get("fresh", True)),
-                    **({"older": True} if ev.get("older") else {}),
+                    **({"older": True} if ev.get("older") else {}), **(waits if result == "works" else {}),
                     **({"commit": ev["commit"]} if ev.get("commit") else {}),
                     **({"kept": ev["kept"]} if ev.get("kept") else {}),
                     **({"accepted": ev["accepted"]} if ev.get("accepted") else {})}
@@ -654,11 +656,14 @@ class Builder:
 
     def cell(self, key, title, obs, faults):
         lead = next((o for o in obs if not o.get("slow")), obs[0])
+        # A test it rests on passed only in part (with a stand-in, when it names one): the row says so.
+        part = next((o for o in obs if o.get("stand_in")), None) or next((o for o in obs if o.get("waits")), None)
         return {"key": key, "group": "working", "title": title, "seen": lead["caption"], "expected": None,
                 "obs": [o["id"] for o in obs], "frames": [f for o in obs for f in o["frames"]],
                 "items": [i for i in dict.fromkeys(i for o in obs for i in o["items"]) if i not in faults],
                 "findings": [], "decisions": [], "fresh": all(o["fresh"] for o in obs),
                 **({"older": True} if any(o.get("older") for o in obs) else {}),
+                **({"waits": part["waits"], "stand_in": part["stand_in"]} if part else {}),
                 **seen_on(obs),
                 "parts": list(dict.fromkeys(p for o in obs for p in o["parts"]))}
 
@@ -715,6 +720,7 @@ class Builder:
             why = {"waits": "waits_on_you", "couldnt": "couldnt_run", "skipped": "skipped"}[o["result"]]
             out.append({"key": "scenario:%s" % sid, "title": said(sc.get("name")) or o["what"], "why": why,
                         "scenario": sid, "items": o["items"], "refs": [], "parts": [],
+                        **({"stand_in": flowscenarios.stand_in(sc)} if flowscenarios.stand_in(sc) else {}),
                         "action": {"waits_on_you": "step", "couldnt_run": "retest"}.get(why)})
         if self.parts is not None:
             reached = {p for o in self.obs.values() for p in o["parts"] if o["result"] in ("works", "broken")}
@@ -907,7 +913,14 @@ class Builder:
         # about, joins that failure's row (joins, absorb, below). Every other cell keeps what is its own: a fact is in
         # one place, so what a failure is about is in its broken row, not also in a passing case's cell.
         joined = [(c, self.joins(c, broken)) for c in working]
-        working = [c for c, into in joined if not into]
+        # What held of a test that waits on the person is no proof of the behaviour (its real check, or its rest, never
+        # ran): a cell with nothing else is that test's line among the never seen, with what held so far.
+        part = {o for c, into in joined if not into and all(self.obs[o].get("waits") for o in c["obs"]) for o in c["obs"]}
+        working = [c for c, into in joined if not into and not set(c["obs"]) <= part]
+        for u in unseen:
+            held = [o for o in self.obs if o in part and self.obs[o]["scenario"] == u["scenario"]]
+            if held:
+                u["obs"] = held
         in_broken = {i for r in broken for i in r["items"]}
         for r in working:
             r["items"] = [i for i in r["items"] if i not in in_broken]
@@ -972,6 +985,11 @@ def build(task_dir, status, walk, behaviours, evidence, decisions, asks=None):
     return Builder(task_dir, status, walk, behaviours, evidence, decisions, asks).build()
 
 
+def stand_in_line(name):
+    """What a row says of a test that passed only with a stand-in (app/src/shared/page.ts standInLine)."""
+    return "Passed with the %s stand-in; the real check waits for setup" % name
+
+
 WHY = {"read_in_code": "read in the code", "not_tested": "no test went through it", "waits_on_you": "waits on your step",
        "couldnt_run": "couldn't run", "skipped": "you skipped it", "code_not_run": "changed code no test went through"}
 
@@ -1002,6 +1020,9 @@ def text(page):
         lines += ["", "Seen working:"] + ["  - %s%s" % (r["title"], " (last seen working on %s; changed since)" % r["commit"]
                                                          if r.get("commit") and not r.get("fresh", True) else
                                                          " (ran on older code)" if r.get("older") else "")
+                                         + (" (%s)" % ("part of it: " + stand_in_line(r["stand_in"]).lower()
+                                                       if r.get("stand_in") else "part of it waits on your step")
+                                            if r.get("waits") else "")
                                          for r in page["working"]]
     if page["broken"]:
         lines += ["", "Doesn't work:"]
@@ -1012,7 +1033,8 @@ def text(page):
             if r["expected"]:
                 lines.append("      Expected: %s" % r["expected"])
     if page["unseen"]["items"]:
-        lines += ["", "Never seen running:"] + ["  - %s (%s)" % (u["title"], WHY[u["why"]])
+        lines += ["", "Never seen running:"] + ["  - %s (%s)" % (u["title"], stand_in_line(u["stand_in"])
+                                                                 if u.get("stand_in") else WHY[u["why"]])
                                                 for u in page["unseen"]["items"]]
     if un["count"]:
         lines += ["", "Nothing else changed: %d check%s on existing behaviour, %s." % (

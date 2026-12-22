@@ -152,6 +152,9 @@ export interface PageRow {
   parts: string[]
   /** The shifts of The change this row shows (its items hold what a shift proves). */
   shifts: string[]
+  /** One of the tests it rests on that waits on the person, and what stood in for the real thing in it, if anything. */
+  waits: string | null
+  standIn: string | null
 }
 
 /**
@@ -184,6 +187,10 @@ export interface PageUnseen {
   scenario: string | null
   /** The changed parts it is (a line of changed code no test went through): their places are its `refs`. */
   parts: string[]
+  /** What stood in for the real thing in a test that passed with it, its real check still open; null otherwise. */
+  standIn: string | null
+  /** What held so far of a test that waits on the person: its observations. */
+  obs: string[]
 }
 
 /** Something the change no longer does (lib/flowpage.py `gone`): off the story and out of every count, with why and
@@ -347,7 +354,9 @@ function toRow(v: unknown, group: 'working' | 'broken'): PageRow | null {
     fresh: o.fresh !== false,
     commit: strOrNull(o.commit),
     parts: strs(o.parts),
-    shifts: strs(o.shifts)
+    shifts: strs(o.shifts),
+    waits: strOrNull(o.waits),
+    standIn: strOrNull(o.stand_in)
   }
 }
 
@@ -384,7 +393,9 @@ function toUnseen(v: unknown): PageUnseen | null {
     refs: strs(o.refs),
     action: oneOf(o.action, ['show', 'retest', 'step'] as const, null as never) ?? null,
     scenario: strOrNull(o.scenario),
-    parts: strs(o.parts)
+    parts: strs(o.parts),
+    standIn: strOrNull(o.stand_in),
+    obs: strs(o.obs)
   }
 }
 
@@ -430,10 +441,19 @@ export function toPage(raw: unknown): Page | null {
     return r.obs.length > 0
   }
   // What needs the person's eye comes first: a row whose code changed since it was last seen, before the current ones.
-  const seenWorking = unique(arr(o.working).map((x) => toRow(x, 'working')).filter(seenRow))
+  const unseen = unique(arr(obj(o.unseen).items).map(toUnseen).filter((x): x is PageUnseen => x !== null))
+  const lines = new Map(unseen.map((u) => [u.key, u]))
+  // A test that waits on the person is one line, among the never seen, with what held so far: an engine before 0.5.12
+  // also listed what held as a row of the same key, which read as proven and hid the step.
+  const seenWorking = unique(arr(o.working).map((x) => toRow(x, 'working')).filter(seenRow)).filter((r) => {
+    const u = lines.get(r.key)
+    if (u?.why !== 'waits_on_you') return true
+    u.obs = r.obs
+    return false
+  })
   const working = [...seenWorking.filter((r) => !r.fresh), ...seenWorking.filter((r) => r.fresh)]
   const broken = unique(arr(o.broken).map((x) => toRow(x, 'broken')).filter(seenRow))
-  const unseen = unique(arr(obj(o.unseen).items).map(toUnseen).filter((x): x is PageUnseen => x !== null))
+  for (const u of unseen) u.obs = u.obs.filter((id) => observations[id])
   // Never a line for something a row still shows: gone is off the story.
   const shown = new Set([...working, ...broken].map((r) => r.key))
   const gone = unique(arr(obj(o.gone).items).map(toGone).filter((x): x is PageGone => x !== null && !shown.has(x.key)))
@@ -661,8 +681,19 @@ export const UNSEEN_TAG: Record<UnseenWhy, string> = {
   code_not_run: 'Changed code no test ran'
 }
 
+/** What a test that passed only with a stand-in says, both things together (lib/flowpage.py stand_in_line). */
+export const standInLine = (name: string): string => `Passed with the ${name} stand-in; the real check waits for setup`
+
 /** A never-seen line's tag: why it was not seen. */
-export const unseenTag = (u: Pick<PageUnseen, 'why'>): string => UNSEEN_TAG[u.why]
+export const unseenTag = (u: Pick<PageUnseen, 'why'> & { standIn?: string | null }): string => (u.standIn ? standInLine(u.standIn) : UNSEEN_TAG[u.why])
+
+/** Why a line was never seen running, in a sentence, for its detail. */
+export const unseenWhy = (u: Pick<PageUnseen, 'why' | 'standIn'>): string =>
+  u.standIn ? `What it checked held against a stand-in for ${u.standIn}. The real ${u.standIn} has not been tried yet.` : UNSEEN_WHY[u.why]
+
+/** What a row seen working says when one of the tests it rests on waits on the person; null otherwise. */
+export const partWaits = (r: Pick<PageRow, 'waits' | 'standIn'>): string | null =>
+  r.standIn ? `Part of it passed with the ${r.standIn} stand-in; the real check waits for setup` : r.waits ? 'Part of it waits on your step' : null
 
 // ------------------------------------------------------------------------------------------------ changed since you looked
 
@@ -744,7 +775,7 @@ export function itemLines(p: Page, item: PageItem): string[] {
     ? [...(item.row.group === 'broken' ? [`Saw: ${item.row.seen}`, ...(item.row.expected ? [`Expected: ${item.row.expected}`] : [])] : []),
         ...rowObservations(p, item.row).flatMap(checkLines), ...detailLines(p, item.row.items)]
     : item.kind === 'unseen'
-      ? [`${unseenTag(item.unseen)}. ${UNSEEN_WHY[item.unseen.why]}`, ...detailLines(p, item.unseen.items)]
+      ? [`${unseenTag(item.unseen)}. ${unseenWhy(item.unseen)}`, ...detailLines(p, item.unseen.items)]
       : item.kind === 'gone'
         ? [item.gone.why, ...rowObservations(p, item.gone).flatMap(checkLines)]
         : checkLines(item.obs)

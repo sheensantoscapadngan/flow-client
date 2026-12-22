@@ -61,7 +61,7 @@ def read(task_dir):
         data = {k: v for k, v in _block(Path(task_dir) / "test-report.md").items() if k != "report"}
         if not isinstance(data.get("scenarios"), list):
             return {}
-    data["scenarios"] = [s for s in data["scenarios"] if isinstance(s, dict) and s.get("id")]
+    data["scenarios"] = [flowscenarios.settled(s) for s in data["scenarios"] if isinstance(s, dict) and s.get("id")]
     if not isinstance(data.get("gone"), dict):
         data.pop("gone", None)
     return dict(data, v=V)

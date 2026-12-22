@@ -439,10 +439,11 @@ def emit(t, kind, **fields):
         return
     try:
         if kind == "needs_you" and fields.get("code") in PR_NOW_SKIPPED_STOPS and getattr(t, "state", None) \
-                and pr_now_marked(t, opened=True):
+                and pr_now_marked(t, opened=True) and event_passed_over(t, fields):
             # The person opened the PR before this step ended (Open the PR now), accepting what it had not done: what
             # it says now is a quiet line on the card, never a stop. Only once it is open: an opening that fails or
-            # stops part-way leaves the stop as it was.
+            # stops part-way leaves the stop as it was. Work they asked for after opening it was not passed over
+            # (event_passed_over), so what that needs still reaches them.
             kind = "notice"
     except Exception:  # noqa: BLE001 - an event is never worth failing the command
         pass
@@ -983,6 +984,7 @@ class Task:
                 if isinstance(mine, dict) and mine.get("status") == "running" and (
                         began.get("status") != "running" or began.get("started") != mine.get("started")):
                     mine["runner"] = {"pid": os.getpid(), "command": running_as()}
+                    stamp_asked(mine)
             tmp = self.state_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(self.state, indent=2) + "\n")
             os.replace(str(tmp), str(self.state_path))
@@ -7741,7 +7743,15 @@ def cmd_run(t, args):
     if pr_now_marked(t):
         # The person opened the PR before this run ended (Open the PR now): what it found waits on the card, to decide.
         # Nothing it passed over stops the card or asks again. The count is the open list's (finding_items).
-        left = len(finding_items(t))
+        # A run they asked for since is one they wait on: a serious finding of it is said to them, holding nothing.
+        items = finding_items(t)
+        left, serious = len(items), [i for i in items if i["needs"]]
+        if serious:
+            notify("%s needs you: %d serious finding%s from the checks you asked for after opening the pull request: %s."
+                   % (t.state["ticket"], len(serious), "" if len(serious) == 1 else "s",
+                      "; ".join(i["title"] for i in serious[:5])),
+                   t, "needs_you", code="high_findings", keys=[i["key"] for i in serious])
+            return 0
         notify("%s: what was still running when you opened the pull request is done%s." % (
             t.state["ticket"], "; %d finding%s wait%s on the card" % (left, "" if left == 1 else "s", "s" if left == 1
                                                                       else "") if left else ""),
@@ -19592,7 +19602,8 @@ def cmd_pr_additions(t, args):
 # it. A fix the person makes afterwards is committed and pushed to the PR once its check ends (push_after_early_pr).
 
 PR_NOW_QUESTION = "Open the pull request before Flow's checks finish?"
-# Stops about what Open the PR now passed over: none holds anything once the PR is open, so none shows after it.
+# Stops about what Open the PR now passed over: none holds anything once the PR is open, and none shows after it but for
+# work the person asked for since (passed_over).
 PR_NOW_SKIPPED_STOPS = ("high_findings", "fixes_pending", "rework_alarm", "test_needs_you", "app_not_started",
                         "added_test_failed", "verify_failed", "review_failed", "merges_unchecked", "no_stack")
 # The commit a fix made after the PR opened goes up as.
@@ -19624,13 +19635,96 @@ def pr_now_state(t):
     return data if isinstance(data, dict) and not pr_now_stale(t, state) else {}
 
 
+def pr_now_of(t):
+    """`pr_now` of this change, or of the change a check of fixes belongs to (pr_now_state); {} when never chosen."""
+    build = t if t.kind == "build" else own_build_task(t) if t.kind == "fixes" else None
+    return pr_now_state(build) if build and build.state else {}
+
+
 def pr_now_marked(t, opened=False):
     """Whether the person chose Open the PR now on this change, or on the change a check of fixes belongs to: from then
     on nothing Flow runs by itself edits the code. `opened`: only once that PR is open (what it passed over stops
     nothing from then on, emit)."""
-    build = t if t.kind == "build" else own_build_task(t) if t.kind == "fixes" else None
-    mine = pr_now_state(build) if build and build.state else {}
+    mine = pr_now_of(t)
     return bool(mine.get("opened")) if opened else bool(mine)
+
+
+# What Open the PR now passed over is the work asked for before it: whatever that work still finds stays quiet. Work the
+# person asks for afterwards (a test run again, a review started again) was never passed over, so what it needs reaches
+# them, though it holds nothing: the PR is open. Each result therefore keeps when the person last asked for it: a
+# stage's `asked` (Task.save, skip_test) and a test's `scenario_asked`; work Flow starts by itself leaves them as they
+# are.
+COMMAND_STARTED = time.time()
+
+
+def asked_here():
+    """When the person asked for what this command does, as now() writes it: the click it carries out (FLOW_INTENT_AT),
+    else when it started. None for work Flow started by itself."""
+    if os.environ.get("FLOW_BY") == "flow" or os.environ.get(AUTO_SETUP_ENV):
+        return None
+    try:
+        at = int(os.environ.get("FLOW_INTENT_AT") or 0) / 1e9
+    except ValueError:
+        at = 0
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(at or COMMAND_STARTED))
+
+
+def stamp_asked(st, ids=None):
+    """Keeps on stage `st` that the person asked for its work now, or on the test stage for the results of the tests
+    `ids`; nothing when Flow started it by itself."""
+    at = asked_here()
+    if ids is None:
+        if at:
+            st["asked"] = max(at, st.get("asked") or "")
+        return
+    was = dict(st.get("scenario_asked") or {})
+    st["scenario_asked"] = dict(was, **({str(i): max(at, was.get(str(i)) or "") for i in ids} if at else {}))
+
+
+def since_early_pr(mine, at):
+    """Whether work the person asked for at `at` is newer than Open the PR now (`mine`, its pr_now)."""
+    return bool(at and (mine or {}).get("requested")) and str(at) >= str(mine["requested"])
+
+
+def passed_over(t, stage=None, scenario=None, mine=None):
+    """Whether Open the PR now passed over what stage `stage`, or the test `scenario`, says on this card: it was chosen,
+    and the person has not asked for that work since. Always False on a card where it was not. `mine`: its pr_now, for a
+    command that loaded the card before it was chosen."""
+    mine = mine or (t.state or {}).get("pr_now")
+    if not mine:
+        return False
+    st = t.state["stages"].get("test" if scenario is not None else stage) or {}
+    if scenario is None:
+        return not since_early_pr(mine, st.get("asked"))
+    if "scenario_asked" not in st and str(scenario) in [str(i) for i in st.get("only") or []]:
+        # A pass from before Flow kept this: one of some tests only is always one the person asked for.
+        return not since_early_pr(mine, st.get("started"))
+    return not since_early_pr(mine, (st.get("scenario_asked") or {}).get(str(scenario)))
+
+
+def event_passed_over(t, fields):
+    """passed_over for an event (emit): by the tests or the findings it names, as the card's own stops go, so a command
+    run after the PR opened never asks again about what was there before. One that names none is about its command's
+    own stage, and goes by when the person asked for the command. The rework alarm is about rounds of fixes Flow no
+    longer makes by itself."""
+    mine, code = pr_now_of(t), fields.get("code")
+    if code == "rework_alarm":
+        return True
+    if t.kind == "build" and code == "test_needs_you":
+        return all(passed_over(t, scenario=i, mine=mine) for i in fields.get("scenarios") or [])
+    if t.kind == "build" and code == "high_findings":
+        named = set(fields.get("keys") or [])
+        return all(finding_passed_over(t, f, mine) for f in open_findings(t) if f.get("key") in named)
+    return not since_early_pr(mine, asked_here())
+
+
+def finding_passed_over(t, f, mine=None):
+    """passed_over for a finding: by the test or the review it is from. One that was on the card when the PR was opened
+    stays passed over when a review started again finds it again."""
+    if f.get("review") == "test":
+        return passed_over(t, scenario=f.get("scenario"), mine=mine)
+    known = (mine or (t.state or {}).get("pr_now") or {}).get("findings") or []
+    return bool(f.get("stale")) or f.get("key") in known or passed_over(t, stage=f.get("review"), mine=mine)
 
 
 def pr_now_running(t, locks):
@@ -19882,10 +19976,13 @@ def cmd_pr_now(t, args):
         return 0
     points = notes_json(t.p("discuss-notes.md"), "points") if t.p("discuss-notes.md").exists() else []
     stops = [merges_unchecked_stop(t) or {}]
-    left = pr_now_left(t, task_locks(t), open_findings(t), [p for p in points if isinstance(p, dict)], stops)
+    found = open_findings(t)
+    left = pr_now_left(t, task_locks(t), found, [p for p in points if isinstance(p, dict)], stops)
     # From here what runs by itself only reports (pr_now_marked), so no new round of fixes starts while the PR opens.
     # `from`: the stage it was opened from, so the stages it passed over show as skipped (the strip only goes forward).
-    t.state["pr_now"] = {"requested": now(), "left": left, "waiting": None, "from": reached_stage(t)}
+    # `findings`: the open findings it passes over (finding_passed_over).
+    t.state["pr_now"] = {"requested": now(), "left": left, "waiting": None, "from": reached_stage(t),
+                         "findings": [f["key"] for f in found if f.get("key")]}
     t.save()
     print("Opening the pull request now%s." % (" (not done yet: %s)" % ", ".join(left) if left else ""))
     code = 1
@@ -21108,6 +21205,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     diffs = dict(st.get("scenario_diffs") or {})
     diffs.update({i: t.diff_hash() for i in redone})
     st["scenario_ran"] = dict(st.get("scenario_ran") or {}, **{i: now() for i in redone})
+    stamp_asked(st, redone)
     # The commit each scenario's result is from, and why a kept one was not run again (status `kept`).
     codes = dict(st.get("scenario_code") or {})
     codes.update({i: code_now for i in redone} if code_now else {})
@@ -21131,7 +21229,8 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     t.save()
     if suites and st["has_app"]:
         emit(t, "needs_you", **no_stack_stop(t))
-    waiting = waiting_on_you(t)
+    # A rerun of some asks for what those need, never again for what another test was already waiting on.
+    waiting = [sc for sc in waiting_on_you(t) if not only or str(sc.get("id")) in redone]
     # What Flow can build for a blocked test, it sets up by itself first, in the background (the person in this
     # terminal is asked at once instead).
     setting_up = [] if hand_off and sys.stdin.isatty() and sys.stdout.isatty() else set_up_later(t, waiting)
@@ -22345,6 +22444,7 @@ def results_landed(t, ids):
     st["failed"] = [str(sc.get("id")) for sc in found if sc.get("result") == "fail"]
     if ids:
         st["scenario_ran"] = dict(st.get("scenario_ran") or {}, **{i: now() for i in ids})
+        stamp_asked(st, ids)
         if st.get("scenario_diffs") or all(str(sc.get("id")) in ids for sc in found):
             code = test_code(t)
             st["scenario_diffs"] = dict(st.get("scenario_diffs") or {}, **{i: t.diff_hash() for i in ids})
@@ -22374,6 +22474,7 @@ def skip_test(t, why, code, cause=None):
     st = t.stage("test")
     st.update({"status": "done", "skipped": why, "skipped_code": code, "skipped_cause": cause,
                "inputs": current_inputs(t, "test"), "finished": now()})
+    stamp_asked(st)
     if not results_stand(t):
         st.update({"failed": [], "scenario_diffs": {}, "tested": None, "suite_only": False, "has_app": None})
     t.save()
@@ -22412,11 +22513,35 @@ def your_step(sc):
     return scenarios_lib().your_step(sc)
 
 
-def waiting_on_you(t):
-    """The scenarios of the current test pass waiting on the person (your_step); none when the pass is not current."""
-    if not tested_now(t):
+def current_results(t, which):
+    """The card's tests `which` picks whose own last result is current (seen_on): whether a test needs the person, or
+    fails, belongs to its latest result, never to the pass around it, so a rerun of one test counts while the last full
+    pass is out of date. Every result of a pass that is current (tested_now) is, one it kept for a reason included.
+    Left out: a test a pass running now runs again, one the person took off the card, and one whose behaviour the
+    change no longer has."""
+    found = [sc for sc in record_scenarios(t) if isinstance(sc, dict) and which(sc)]
+    if not found:
         return []
-    return [sc for sc in record_scenarios(t) if your_step(sc)]
+    st = t.state["stages"].get("test") or {}
+    if st.get("status") == "running" and run_live(t, st):
+        if not st.get("only"):
+            return []
+        found = [sc for sc in found if str(sc.get("id")) not in st["only"]]
+    fs, fp = scenarios_lib(), proof_lib()
+    if any(fs.SCENARIO_ID.match(str(sc.get("id"))) for sc in found):
+        # Drafts too: a case is off the card only once it is removed (test_view).
+        cases = {s["id"] for s in fs.view(t.dir)["scenarios"]}
+        found = [sc for sc in found if not fs.SCENARIO_ID.match(str(sc.get("id"))) or str(sc.get("id")) in cases]
+    if not found or tested_now(t):
+        return found
+    ctx, record = rests_ctx(t), test_record(t)
+    in_diff = change_files(t) if any(fp.covers(sc) for sc in found) else None
+    return [sc for sc in found if seen_on(t, st, str(sc.get("id")), ctx)["fresh"] and not fp.gone(record, sc, in_diff)]
+
+
+def waiting_on_you(t):
+    """The tests whose own current result waits on the person (your_step, current_results)."""
+    return current_results(t, your_step)
 
 
 def hand_off_test(t):
@@ -22582,10 +22707,15 @@ def print_test_summary(t):
 
 
 def test_findings(t):
-    """Failing scenarios of the current end-to-end pass, as findings for triage, the walk, and address."""
-    if not tested_now(t):
-        return []
-    return scenario_findings(t)
+    """The failing scenarios of the current end-to-end pass, as findings for triage, the walk, and address, and those
+    a rerun saw fail on this very code while that pass is out of date."""
+    found = scenario_findings(t)
+    if not found or tested_now(t):
+        return found
+    diffs = (t.state["stages"].get("test") or {}).get("scenario_diffs") or {}
+    failing = {str(sc.get("id")) for sc in current_results(t, lambda sc: sc.get("result") == "fail")
+               if diffs.get(str(sc.get("id"))) == t.diff_hash()}
+    return [f for f in found if str(f.get("scenario")) in failing]
 
 
 def scenario_findings(t):
@@ -25106,7 +25236,8 @@ def print_findings(title, found):
 # failure, a question answered another way), what is placed under another item (a repeat folded under its lead, a
 # choice restating a finding), an early finding (the reviews still run: listed apart in `early`, counted nowhere), and
 # a candidate not checked yet. Once the person chose Open the PR now (pr_now), nothing it passed over blocks or needs
-# them: findings are to look at, fixes and steps hold nothing.
+# them: findings are to look at, fixes hold nothing, and a test's step is there to do (`needs` false). What comes of work
+# they asked for since (passed_over) needs them as before, and still holds nothing.
 # `replay`: a replay of a test couldn't do a step (design.md section 41, "A replay that broke"): the person looks at
 # where it broke and chooses; nothing retries it by itself. It needs them, on Behaviour, and holds no gate.
 # `comment`: a review comment on the person's own PR (address_open), on Decisions: it needs them while not decided, or
@@ -25165,9 +25296,9 @@ def open_items(t, src=None, kinds=OPEN_KINDS):
                 if early:
                     early_keys.append(f["key"])
                     continue
-                serious = f.get("severity") == "high" and holds_pr(f) and not skip
+                serious = f.get("severity") == "high" and holds_pr(f) and not (skip and finding_passed_over(t, f))
                 items.append(open_item("finding", f["key"], f.get("title"), "decisions", f.get("found_in") or "current",
-                                       needs=serious, blocks=SHIP_GATES if serious else (),
+                                       needs=serious, blocks=SHIP_GATES if serious and not skip else (),
                                        severity=f.get("severity"), verified=verified_of(f)))
     if "fix" in want:
         for p in points:
@@ -25175,7 +25306,8 @@ def open_items(t, src=None, kinds=OPEN_KINDS):
                 key = p.get("finding") or p.get("id")
                 items.append(open_item("fix", key, titles.get(key) or p.get("summary") or p.get("note"), "decisions",
                                        "change" if p.get("change_of") else "discuss", needs=False,
-                                       blocks=() if skip else SHIP_GATES, point=p.get("id")))
+                                       blocks=() if skip else SHIP_GATES, point=p.get("id"),
+                                       since_pr=since_early_pr(t.state.get("pr_now"), p.get("decided")) or None))
         if built:
             for d in walk_fixes(t):
                 items.append(open_item("fix", "walk:%s" % d.get("id"), d.get("title") or d.get("note") or d.get("id"),
@@ -25203,8 +25335,11 @@ def open_items(t, src=None, kinds=OPEN_KINDS):
                                    if revise == "running" else "Flow revises the plan with your answers", "decisions",
                                    "plan-review", needs=False, blocks=() if plan.get("approved") else ("approve",),
                                    status=revise))
-    if "step" in want and built and not skip:
-        items += open_steps(src["waiting"] if "waiting" in src else waiting_on_you(t))
+    if "step" in want and built:
+        # A step the early PR passed over stays there to do, on its test's row, and asks for nothing.
+        waiting = src["waiting"] if "waiting" in src else waiting_on_you(t)
+        over = [sc for sc in waiting if skip and passed_over(t, scenario=sc.get("id"))]
+        items += open_steps([sc for sc in waiting if sc not in over]) + open_steps(over, needs=False)
     if "replay" in want:
         items += open_replays(t)
     if "comment" in want and t.kind == "build" and t.state:
@@ -25212,12 +25347,12 @@ def open_items(t, src=None, kinds=OPEN_KINDS):
     return {"items": items, "counts": open_counts(items), "early": early_keys, "skipped": skip}
 
 
-def open_steps(waiting):
+def open_steps(waiting, needs=True):
     """The open list's `step` items for the tests `waiting` on the person's step: one ask per blocker, as Your step
     asks it (lib/flowcarry.py step_groups: the same login, the same inbox), an item per group, keyed by its first
-    scenario, its scenarios listed."""
+    scenario, its scenarios listed. `needs` False for the ones Open the PR now passed over."""
     names = {str(sc.get("id")): sc.get("name") for sc in waiting if isinstance(sc, dict)}
-    return [open_item("step", g["scenarios"][0], names.get(g["scenarios"][0]), "evidence", "test",
+    return [open_item("step", g["scenarios"][0], names.get(g["scenarios"][0]), "evidence", "test", needs=needs,
                       id=g["scenarios"][0], scenarios=g["scenarios"] if len(g["scenarios"]) > 1 else None)
             for g in carry_lib().step_groups(waiting)]
 
@@ -25822,6 +25957,7 @@ def mark_step_now(t, sid, result, saw):
     st = t.stage("test")
     st["failed"] = [str(x.get("id")) for x in data.get("scenarios") or [] if isinstance(x, dict) and x.get("result") == "fail"]
     st["scenario_ran"] = dict(st.get("scenario_ran") or {}, **{sid: now()})
+    stamp_asked(st, [sid])
     # Each scenario's own code, when the pass keeps them: the person did the step on the code as it is now.
     if st.get("scenario_diffs"):
         st["scenario_diffs"] = dict(st["scenario_diffs"], **{sid: t.diff_hash()})
@@ -26113,7 +26249,7 @@ def added_test_lines(t, only, suites):
 def waiting_step_lines(t, only):
     """For a rerun of scenarios the last pass left waiting on the person: the steps Flow can do itself, to do this
     time, and what the person did to unblock the others (lib/flowscenarios.py step_lines)."""
-    last = record_scenarios(t) if only else []
+    last = record_scenarios(t)
     return scenarios_lib().step_lines(t.dir, last, only) if last else []
 
 
@@ -26195,7 +26331,7 @@ def cmd_test(t, args):
             t.save()
     elif only:
         pass_alone(t, hand_off=True, only=only)
-    elif waiting_on_you(t) and not args.again:
+    elif tested_now(t) and waiting_on_you(t) and not args.again:
         print("The last pass is current and waiting on you; picking up those scenarios. `flow test --again` reruns it all.")
         hand_off_test(t)
         print_test_summary(t)
@@ -26810,7 +26946,7 @@ def test_view(t):
     scenarios = record.get("scenarios") or []
     out, links = [], plan_scenario_links(t) if scenarios else {}
     fs = scenarios_lib()
-    cases = fs.view(t.dir)
+    cases, given = fs.view(t.dir), fs.unblocked(t.dir)
     # Who added each case: the person, or Flow writing a test itself to show a behaviour working.
     added = {s["id"]: s.get("added_by") or "you" for s in cases["scenarios"]}
     ctx = rests_ctx(t)
@@ -26830,6 +26966,15 @@ def test_view(t):
         fields = ("id", "name", "via", "did", "expected", "actual", "seen", "why", "result", "note", "file", "line",
                   "start", "by", "buildable")
         item = {k: sc.get(k) for k in fields if sc.get(k) not in (None, "")}
+        asked, stood_in = fs.asks(sc), fs.stand_in(sc)
+        if stood_in:
+            item["stand_in"] = stood_in
+        if asked and your_step(sc):
+            # What its real check needs of the person, each name they gave before beside it.
+            before = {d.get("id"): d.get("value") for d in (given.get(str(sc.get("id"))) or {}).get("details") or []
+                      if isinstance(d, dict)}
+            item["asks"] = dict(asked, details=[dict(d, **({"value": before[d["id"]]} if before.get(d["id"]) else {}))
+                                                for d in asked["details"]])
         item["screenshots"] = [p for p in sc.get("screenshots") or [] if isinstance(p, str) and (t.dir / p).is_file()]
         before = [p for p in sc.get("before_screenshots") or [] if isinstance(p, str) and (t.dir / p).is_file()]
         if before:
@@ -26995,13 +27140,12 @@ def test_owed(t, locks):
 
 
 def added_failed_stop(t):
-    """A case the person added that fails in the current test pass: a stop that does not hold the card. On a build
-    card they start a fix from it; on a review card it is already one of the findings to raise. A failure the person
-    accepted (accepted_failures) is not one to stop on."""
-    if not tested_now(t):
-        return None
+    """A case the person added whose own current result fails (current_results): a stop that does not hold the card. On
+    a build card they start a fix from it; on a review card it is already one of the findings to raise. A failure the
+    person accepted (accepted_failures) is not one to stop on, nor one Open the PR now passed over."""
     added = {s["id"] for s in scenarios_lib().kept(t.dir)[0]}
-    failed = [sc for sc in scenarios_with(t, "fail") if str(sc.get("id")) in added]
+    failed = [sc for sc in current_results(t, lambda sc: sc.get("result") == "fail" and str(sc.get("id")) in added)
+              if not passed_over(t, scenario=sc.get("id"))]
     if failed:
         accepted = accepted_failures(t)
         failed = [sc for sc in failed if str(sc.get("id")) not in accepted]
@@ -27194,10 +27338,11 @@ def needs_you_view(t, plan, run, findings, blocking, opened=None):
                       "detail": imp.get("error") or run.get("blocked") or "", "action": "plan"})
     # A review of the build that did not finish, while nothing runs on the card: which, why, and Try again (`flow run`
     # runs only the reviews that are not current, then goes on).
-    failed = failed_reviews(t) if fresh(t, "implement") and not others(t, *FINDINGS_WRITERS) else []
+    failed = [f for f in failed_reviews(t) if not passed_over(t, stage=f["lane"])] \
+        if fresh(t, "implement") and not others(t, *FINDINGS_WRITERS) else []
     if failed:
         stops.append(failed_reviews_stop(t, failed, "run"))
-    if run.get("alarm"):
+    if run.get("alarm") and not t.state.get("pr_now"):
         stops.append({"code": "rework_alarm", "title": "The fixes keep needing fixes",
                       "detail": "keep patching that code, or rethink it", "action": "discuss"})
     # The serious findings still to decide: one whose fix is decided and waits, or whose decision is saved while Flow
@@ -27209,13 +27354,14 @@ def needs_you_view(t, plan, run, findings, blocking, opened=None):
                       "action": "discuss", "items": [stop_item(i["key"], i["title"], "A serious finding") for i in serious]})
     # A walk's fix (`flow walk`, the terminal's) is made in a discussion, not by Make the fixes: it holds finishing
     # (open_items) but is no item of this stop.
-    pending = [i for i in of("fix") if i["source"] != "walk"]
+    early = bool(t.state.get("pr_now"))
+    pending = [i for i in of("fix") if i["source"] != "walk" and (i.get("since_pr") or not early)]
     if pending:
         stops.append({"code": "fixes_pending", "title": "Fixes you decided are not made yet",
                       "detail": ", ".join(i["key"] for i in pending),
                       "points": [i.get("point") for i in pending], "action": "discuss",
                       "items": [stop_item(i["key"], i["title"], "A fix you decided") for i in pending]})
-    waiting = of("step")
+    waiting = [i for i in of("step") if i["needs"]]
     if waiting:
         stops.append({"code": "test_needs_you", "title": "Test scenarios need a step only you can do",
                       "detail": ", ".join(s for i in waiting for s in i.get("scenarios") or [i["id"]]),
@@ -27229,9 +27375,10 @@ def needs_you_view(t, plan, run, findings, blocking, opened=None):
                       "title": "A replay couldn't do a step" if len(broke) == 1 else "Replays couldn't do a step",
                       "detail": ", ".join(i["id"] for i in broke), "scenarios": [i["id"] for i in broke],
                       "items": [stop_item(i["id"], i["title"], "A test whose replay broke") for i in broke]})
-    if no_stack_now(t) and not stop_dismissed(t, "no_stack"):
+    untested = not passed_over(t, stage="test")
+    if untested and no_stack_now(t) and not stop_dismissed(t, "no_stack"):
         stops.append(no_stack_stop(t))
-    if app_not_started_now(t):
+    if untested and app_not_started_now(t):
         stops.append(app_not_started_stop(t))
     if added_failed_stop(t):
         stops.append(added_failed_stop(t))
@@ -27242,12 +27389,16 @@ def needs_you_view(t, plan, run, findings, blocking, opened=None):
     if waiting:
         stops.append(waiting)
     fin = t.state["stages"].get("finish") or {}
-    if fin.get("status") == "failed" and fin.get("failed_diff") and fin["failed_diff"] == t.diff_hash():
+    if fin.get("status") == "failed" and fin.get("failed_diff") and fin["failed_diff"] == t.diff_hash() \
+            and not passed_over(t, stage="finish"):
         stops.append({"code": "verify_failed", "title": "Final verification failed", "detail": "see finish-report.md",
                       "action": "finish"})
-    if t.state.get("pr_now"):
-        # Open the PR now accepted what the checks had not done: nothing it passed over stops the card afterwards.
-        stops = [s for s in stops if s.get("code") not in PR_NOW_SKIPPED_STOPS]
+    for s in stops:
+        # With the PR open, a test's step waits beside it: it never holds the card or takes it back a stage. Nor does
+        # anything else about the work asked for after Open the PR now (what it passed over is no stop at all, above).
+        if s["code"] in PR_NOW_SKIPPED_STOPS and early or s["code"] == "test_needs_you" and (
+                t.state["stages"].get("pr") or {}).get("status") == "done":
+            s["blocks"] = False
     return labelled_stops(stops)
 
 

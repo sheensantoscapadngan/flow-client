@@ -221,5 +221,12 @@ export function cardNeeds(s: Pick<TaskStatus, 'open' | 'needs_you'> | null | und
   return { total, byTab, comments, steps, nothingNeeded: total === 0 }
 }
 
+/** Every test with a step to do, those that need the person first: cardNeeds' `steps`, then the ones Open the PR now
+ * passed over, which ask for nothing and can still be done from their row. */
+export function cardSteps(o: OpenView): string[] {
+  const ids = (needs: boolean) => o.items.filter((i) => i.kind === 'step' && i.needs === needs).flatMap((i) => (i.scenarios?.length ? i.scenarios : [i.key]))
+  return [...ids(true), ...ids(false)]
+}
+
 /** "Nothing needed from you", said only when it is true. */
 export const nothingNeeded = (n: CardNeeds): string => (n.nothingNeeded ? ' Nothing needed from you.' : '')
