@@ -4417,6 +4417,10 @@ def owner_asked_test():
     check(status_json(e)["next"]["state"] == "needs_you",
           "Flow's reply in a chat is not the card's work, while it starts as while it runs")
     c.release()
+    c = ask(d, "case.draft", {"words": "an empty list gives 0"})
+    check(status_json(e)["next"]["state"] == "needs_you",
+          "drafting a test case the person described is not the card's work: its own row says it")
+    c.release()
 
     r = Env("owner-asked-review")
     r.env["FAKE_PR_BRANCH"] = "feature"

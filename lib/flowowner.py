@@ -921,12 +921,15 @@ class Owner:
 
 # ----------------------------------------------------------------------------------------------- helpers
 
+# The running code of each kind's work, as its place on the card says it. Drafting a test case the person described is
+# Flow's reply in that case's own conversation, as a chat's is: the case's row says it, never the card (bin/flow
+# CHAT_LOCKS), as nothing counts drafting a case as a test pass.
 WHAT = {"test.again": "running.test", "test.show": "running.test", "go_ahead": "running.setup",
         "step.unblock": "running.test", "fix.make": "running.chat", "post.replies": "running.post",
         "post.comments": "running.post", "address.redraft": "running.address_prepare",
         "address.push_back": "running.address_prepare",
         "check.edits": "running.fixes.check", "chat.card_done": "running.fixes.check", "chat.send": "running.chat",
-        "chat.card_send": "running.chat", "case.draft": "running.other", "replay.start": "running.replay",
+        "chat.card_send": "running.chat", "case.draft": "running.chat", "replay.start": "running.replay",
         "repair.send": "running.repair", "done.mark": "running.other", "done.merge": "running.other"}
 
 

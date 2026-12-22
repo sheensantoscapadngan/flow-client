@@ -4886,7 +4886,11 @@ page does not say how or when.
   any other shows as its own progress line on the Next panel when the card's own has none (`besideWork`,
   shared/review.ts), in its words ("Posting the comments", "Opening the pull request", "Posting your replies"). Every
   command Flow runs with progress has words (`commandWords`); one the app does not know is "Working on it", never its
-  key. A drafting that stopped says the last thing it did ("Last: Writing the comments"), never its raw output.
+  key. So has every request that starts work on a card, from the click until its command holds the card: "Setting up
+  the test step", "Replaying the test", "Checking your edits", "Marking it done" (a request whose running code names no
+  command of its own is named by its kind; a unit test fails for any kind left on "Working on it"). Drafting a test
+  case the person described is Flow's reply in that case's conversation, said on its row, never the card's work. A
+  drafting that stopped says the last thing it did ("Last: Writing the comments"), never its raw output.
 - **The Behaviour tab's count reads true.** "Testing 4 behaviours again (2 of 4 done)" counts this pass's results only,
   from the step's own progress: nothing while it sets up, even when the test file still holds the last pass's
   (`thisPass`, shared/autoprove.ts); an older engine's count is the file's, as before.

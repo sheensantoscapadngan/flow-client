@@ -368,7 +368,8 @@ export function recentActions(w: Working, now = Date.now(), most = 8): { text: s
 }
 
 // What each command Flow runs with progress is, in the card's words (lib/flowprogress.py STEPS, and the commands that
-// keep their own: delete, done, stack-teardown).
+// keep their own: delete, done, stack-teardown), and what each request that starts work on a card starts, from the
+// click until its command holds the card (shared/intent.ts asked): every one has its own words.
 const COMMANDS: Record<string, string> = {
   plan: 'Planning', approve: 'Reviewing the plan', 'revise-plan': 'Revising the plan with your answers', run: 'Building', test: 'Testing', finish: 'Final checks', doc: 'Updating Behaviour and How it’s built',
   review: 'Reviewing', 'stack-init': 'Setting up how it runs', 'stack-up': 'Starting it', 'stack-teardown': 'Stopping the app', app: 'Starting it', 'review-start': 'Starting the review', 'machine-add': 'Adding the machine',
@@ -376,7 +377,12 @@ const COMMANDS: Record<string, string> = {
   'draft-comments': 'Drafting comments', 'update-base': 'Bringing in the base branch', followup: 'Checking the new commits', 'run-code': 'Trying their code end to end',
   pr: 'Opening the pull request', 'pr-now': 'Opening the pull request', comments: 'Posting the comments', replies: 'Posting your replies', post: 'Posting to the pull request',
   'replies-push': 'Pushing your fixes and posting your replies', done: 'Cleaning up', delete: 'Deleting the card', 'merge-check': 'Checking the merge',
-  change: 'Changing what it does', discuss: 'Working on it'
+  change: 'Changing what it does', discuss: 'Working on it', next: 'Building',
+  // Requests whose work has no progress of its own to name it, until it shows.
+  setup: 'Setting up the test step', replay: 'Replaying the test', fixes: 'Checking your edits', 'address-prepare': 'Drafting your reply',
+  repair: 'Repairing Flow’s setup', 'done-mark': 'Marking it done', 'done-merge': 'Merging the pull request',
+  'change-match': 'Making the code match the plan', 'change-here': 'Making the change here', 'change-undo': 'Undoing your edit',
+  'change-new-card': 'Setting it aside for a new change'
 }
 /** A command in the card's words; one it does not know is "Working on it", never its key. */
 export const commandWords = (command: string) => COMMANDS[command] ?? 'Working on it'

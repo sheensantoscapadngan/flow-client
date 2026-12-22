@@ -49,8 +49,10 @@ export interface RegistryEntry {
   /** How Stop stops it, and whether it confirms first (an interactive session in a terminal). */
   stop?: { how?: string; confirm?: boolean } | null
   yields?: boolean
-  /** The request it carries out, when it came from one. */
+  /** The request it carries out, when it came from one, and its kind: on the place the card's owner keeps for it
+   * (lib/flowowner.py), and on the app's own pending entry. */
   intent?: string | null
+  kind?: string | null
   label?: string | null
   command?: string | null
   /** A place the owner keeps for a request that is starting: no process of its own yet. */
@@ -178,7 +180,7 @@ export function withPending<S extends Pick<TaskStatus, 'entries'>>(s: S, kind: I
   const code = startsWork(kind)
   if (!code) return s
   if ((s.entries ?? []).some((e) => e.intent === id)) return s
-  const entry: RegistryEntry = { id: `pending-${id}`, what: { code }, by: 'you', intent: id, pending: true, where: { kind: 'service' } }
+  const entry: RegistryEntry = { id: `pending-${id}`, what: { code }, by: 'you', intent: id, kind, pending: true, where: { kind: 'service' } }
   return { ...s, entries: [...(s.entries ?? []), entry] }
 }
 
@@ -253,13 +255,19 @@ export interface Asked { command: string; intent: string | null }
  * (shared/running.ts isReply).
  */
 export function asked(s: Pick<TaskStatus, 'entries' | 'intents'> | undefined): Asked[] {
-  const starting = runningEntries(s).filter((e) => e.pending || e.reserve).map((e) => ({ code: e.what?.code, intent: e.intent ?? null }))
-  const saved = savedIntents(s).map((i) => ({ code: startsWork(i.kind as IntentKind), intent: i.id }))
-  return [...starting, ...saved].flatMap(({ code, intent }) => (code && !isReply({ what: { code } }) ? [{ command: commandOf(code), intent }] : []))
+  const starting = runningEntries(s).filter((e) => e.pending || e.reserve).map((e) => ({ code: e.what?.code, kind: e.kind, intent: e.intent ?? null }))
+  const saved = savedIntents(s).map((i) => ({ code: startsWork(i.kind as IntentKind), kind: i.kind, intent: i.id }))
+  return [...starting, ...saved].flatMap(({ code, kind, intent }) =>
+    (code && !isReply({ what: { code } }) ? [{ command: commandOf(code, kind), intent }] : []))
 }
 
-/** The command a running code is ("running.update_base" is "update-base"). */
-const commandOf = (code: string) => code.replace(/^running\./, '').split('.')[0].replace(/_/g, '-')
+/** The command a request starts, as its running code names it ("running.update_base" is "update-base"), so it is
+ * said in that command's words (shared/progress.ts commandWords); one whose code names none of its own (Mark done, a
+ * change's way on: running.other) by its kind ("done.mark" is "done-mark"). */
+const commandOf = (code: string, kind?: string | null) => {
+  const command = code.replace(/^running\./, '').split('.')[0].replace(/_/g, '-')
+  return command === 'other' && kind ? actionOfKind(kind).replace(/[._]/g, '-') : command
+}
 
 /** What runs on the card now (the registry), the person's work before Flow's own: Flow's work on the change (a review,
  * a follow-up, a test pass), never its reply in a conversation, which that conversation shows and stops itself
