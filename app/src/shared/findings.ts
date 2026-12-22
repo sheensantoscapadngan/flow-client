@@ -550,14 +550,14 @@ export function stepsToReach(f: Pick<Finding, 'who' | 'trigger'> | null | undefi
 
 /** The other places a merged finding was found (its repeats', bin/flow fold_findings), each once and none where the
  * finding itself is. */
-export function otherPlaces(f: Pick<Finding, 'file' | 'line' | 'merged'>): { file: string; line: number | null }[] {
+export function otherPlaces(f: Pick<Finding, 'file' | 'line' | 'merged'>): { file: string; line: number | null; link: string | null }[] {
   const seen = new Set([`${f.file ?? ''}:${f.line ?? ''}`])
-  const out: { file: string; line: number | null }[] = []
+  const out: { file: string; line: number | null; link: string | null }[] = []
   for (const m of f.merged ?? []) {
     const at = `${m.file ?? ''}:${m.line ?? ''}`
     if (!m.file || seen.has(at)) continue
     seen.add(at)
-    out.push({ file: m.file, line: m.line ?? null })
+    out.push({ file: m.file, line: m.line ?? null, link: m.link ?? null })
   }
   return out
 }

@@ -138,6 +138,33 @@ def files_test():
           "and finishing it removes the base and changes nothing")
 
 
+def commits_test():
+    """A turn on a review: what it adds is kept with the commit its place is of, whatever the agent writes."""
+    d = TMP / "shop-commits"
+    d.mkdir()
+    path = d / "discuss-notes.md"
+    path.write_text(notes("# Discussion notes", [{"id": "D1", "file": "a.js", "line": 2, "note": "one", "commit": "c1"},
+                                                 {"id": "D2", "file": "a.js", "line": 3, "note": "two"},
+                                                 {"id": "D3", "file": "a.js", "line": 4, "note": "three", "commit": "c1"}]))
+    staged = fn.stage(path, "turn-1", {"": "c2", "D6": "c0"})
+    # The agent writes the file whole: a commit dropped, one made up, one point moved, two added.
+    staged.write_text(notes("# Discussion notes", [{"id": "D1", "file": "a.js", "line": 2, "note": "one, said better"},
+                                                   {"id": "D2", "file": "a.js", "line": 3, "note": "two", "commit": "zz"},
+                                                   {"id": "D3", "file": "a.js", "line": 40, "note": "three", "commit": "c1"},
+                                                   {"id": "D5", "note": "in general"},
+                                                   {"id": "D6", "file": "b.js", "line": 1, "note": "six"}]))
+    fn.finish(path, "turn-1")
+    got = {p["id"]: p.get("commit") for p in points_of(path.read_text())}
+    check(got == {"D1": "c1", "D2": None, "D3": "c2", "D5": "c2", "D6": "c0"},
+          "a point left in its place keeps its commit, one moved or added takes the turn's (%r)" % got)
+    check(not list((d / fn.STAGED).iterdir()), "and nothing of the turn is left beside the notes")
+    # A turn that died is merged later, with the commit it started on.
+    fn.stage(path, "turn-2", {"": "c3"}).write_text(path.read_text().replace("in general", "in general, twice"))
+    check(fn.pending_turns(path) == ["turn-2"], "its commits are no turn of their own")
+    fn.finish(path, "turn-2")
+    check([p["commit"] for p in points_of(path.read_text()) if p["id"] == "D5"] == ["c2"], "and keep a point's own")
+
+
 def concurrent_test():
     """20 writers at once through update(): no decision is lost."""
     d = TMP / "shop-many"
@@ -157,7 +184,7 @@ def concurrent_test():
 
 
 try:
-    for suite in (table_test, prose_test, address_test, files_test, concurrent_test):
+    for suite in (table_test, prose_test, address_test, files_test, commits_test, concurrent_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

@@ -25,6 +25,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import flowattach
+import flowcommits
 import flowintent
 import flowmeaning
 import flowpid
@@ -1412,8 +1413,7 @@ class Api:
         rp = review.get("pr") or {}
         # Also once the PR's head moved past the code last gone through: the new commits' dates say when the author
         # last pushed (lib/flowautoreview.py pushed_at).
-        done = (review.get("followup") or {}).get("rounds") or []
-        seen = (done[-1].get("to") if isinstance(done[-1], dict) else None) if done else review.get("head")
+        seen = flowcommits.read_to(state)
         head = (value.get("pr") or {}).get("headRefOid")
         moved = bool(seen and head and head != seen)
         if (review.get("posted_comments") or moved) and rp.get("owner") and rp.get("number"):
@@ -1687,7 +1687,9 @@ class Api:
     def walkthrough(self, name):
         """GET /api/tasks/<t>/walkthrough: {walkthrough: status's {json, generated, diff, fresh, code_fresh, parts, code,
         commits_since, repos_commits_since}, data: the walkthrough's data (title, sections, chapters, tests, items...)};
-        404 before one is written. A walkthrough written before `items` gets them here."""
+        404 before one is written. A walkthrough written before `items` gets them here, and one an older Flow wrote
+        after a follow-up round has its code links (`linkBase`) opened on the commit it was written on, not the first
+        review's."""
         import flowitems
         d = self.task_dir(name)
         try:
@@ -1696,7 +1698,10 @@ class Api:
             raise ApiError(404, "this task has no walkthrough yet", "no_walkthrough")
         if isinstance(data, dict) and "items" not in data:
             data["items"] = flowitems.listing(data)
-        return {"walkthrough": self.status(name).get("walkthrough"), "data": data}
+        view = self.status(name).get("walkthrough")
+        if isinstance(data, dict) and data.get("linkBase") and (view or {}).get("commit"):
+            data["linkBase"] = re.sub(r"/blob/[^/]+/$", "/blob/%s/" % view["commit"], data["linkBase"])
+        return {"walkthrough": view, "data": data}
 
     def refresh_ticket(self, name):
         self.ticket_lookup(name, force=True)

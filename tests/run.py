@@ -4688,6 +4688,178 @@ def comments_after_push_test():
           "posting it alone is refused the same way, and nothing goes up")
 
 
+def review_commits_test():
+    print("== review: how far it has read, and the commit each finding was found on, are two things")
+    rows = {"review-bugs": ("BUG-1", "orders.js", "an order with no items is still charged"),
+            "review-security": ("SEC-1", "coupons.js", "a coupon code is accepted twice"),
+            "review-impact": ("IMP-1", "calc.js", "a total is rounded twice")}
+
+    def found(line, **more):
+        """What the reviews find, each at `line` of its file."""
+        return json.dumps(dict({lane: [{"id": i, "file": f, "line": line, "severity": "medium", "title": words}]
+                                for lane, (i, f, words) in rows.items()}, **dict({"*": []}, **more)))
+    e = Env("review-commits")
+    root = os.path.join(TMP, "review-commits", "github")
+    # GitHub is a repository on disk, so the author's pushes, a rewritten branch among them, are fetched as they are.
+    e.env.update(FAKE_PR_BRANCH="feature", FAKE_REVIEW_FINDINGS=found(30), GIT_CONFIG_COUNT="1",
+                 GIT_CONFIG_KEY_0="url.file://%s/.insteadOf" % root, GIT_CONFIG_VALUE_0="https://github.com/")
+    names = ("orders.js", "coupons.js", "calc.js")
+    e.git("init", "-q", "-b", "main")
+    for name in names:
+        open(os.path.join(e.repo, name), "w").write("".join("%s line %d\n" % (name, i) for i in range(1, 61)))
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    for name in names:
+        text = open(os.path.join(e.repo, name)).read()
+        open(os.path.join(e.repo, name), "w").write(text.replace("%s line 30\n" % name, "%s as the pull request has it\n" % name))
+    e.commit("change")
+    bare, author = os.path.join(root, "acme", "app.git"), os.path.join(TMP, "review-commits", "author")
+    subprocess.run(["git", "clone", "-q", "--bare", e.repo, bare], check=True, capture_output=True)
+    subprocess.run(["git", "clone", "-q", "-b", "feature", bare, author], check=True, capture_output=True)
+    task = os.path.join(e.work, "review-feature")
+
+    def pushes(words, amend=False):
+        """The author pushes: five new lines on top of each file, or (`amend`) the same change with its last message
+        reworded, which rewrites the branch. GitHub's last lookup knows it. Returns the PR's new head."""
+        g = lambda *a: subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t"] + list(a), cwd=author,  # noqa: E731
+                                      capture_output=True, text=True, check=True).stdout.strip()
+        for name in () if amend else names:
+            text = open(os.path.join(author, name)).read()
+            open(os.path.join(author, name), "w").write("a new first line\n" * 5 + text)
+        g("commit", "-qam", words, *(["--amend"] if amend else []))
+        g("push", "-qf", "origin", "HEAD:refs/pull/7/head")
+        commits = g("log", "--reverse", "--format=%H", "origin/main..HEAD").splitlines()
+        e.env.update(FAKE_PR_HEAD=commits[-1], FAKE_PR_COMMITS=",".join(commits))
+        looked_up(commits)
+        return commits[-1]
+
+    def looked_up(commits):
+        json.dump({"at": time.time(), "pr": {"url": "https://github.com/acme/app/pull/7", "number": 7,
+                                             "headRefOid": commits[-1], "state": "OPEN"},
+                   "rounds": {"commits": [{"sha": c, "subject": "a commit"} for c in commits], "threads": []}},
+                  open(task + "/.pr.json", "w"))
+    at = lambda link: re.search(r"/blob/([0-9a-f]+)/", link or "").group(1) if "/blob/" in (link or "") else link  # noqa: E731
+    links = lambda items: {(i.get("id") or "+".join(i["ids"])): at(i["link"]) for i in items}  # noqa: E731
+    sent = lambda: [json.loads(x) for x in open(e.count + "/posted-reviews").read().splitlines()]  # noqa: E731
+    block = lambda name: json.loads(re.findall(r"```json\n(.*?)\n```", open(os.path.join(task, name)).read(), re.S)[-1])  # noqa: E731
+    drafts = lambda d: {"+".join(x["ids"]): x for x in d["comments"]["drafts"]}  # noqa: E731
+    keys = lambda d: {f["id"]: f["key"] for f in d["findings"]["open"]}  # noqa: E731
+
+    e.flow("review", "--yes", "--no-triage", "--no-test")
+    first = e.git("rev-parse", "HEAD")
+    for fid, how in (("BUG-1", "comment"), ("SEC-1", "comment"), ("IMP-1", "drop")):
+        e.flow("decide", keys(status_json(e))[fid], how)
+    e.flow("comments", "--draft-only")
+    e.flow("comments", "--yes", "--only-draft", "BUG-1")
+    e.flow("discuss", "the", "name", "is", "unclear")
+    check([p.get("commit") for p in block("discuss-notes.md")["points"]] == [first],
+          "a point made in a discussion keeps the commit it was made on")
+
+    # The author pushes, and a follow-up round reads it: the review is at the PR's head, its findings where they were.
+    second = pushes("address review")
+    st = status_json(e)
+    check(st["followup"]["new_commits"] and st["followup"]["author_pushed"] and st["followup"]["seen"] == first,
+          "after the push, the status says the PR has commits the review has not read")
+    e.flow("followup", "--no-test", env={"FAKE_REVIEW_FINDINGS": found(35, **{"review-security": [], "review-impact": [],
+        "review-bugs": [{"id": "BUG-1", "file": "orders.js", "line": 36, "severity": "medium", "title": "a new hole"}]})})
+
+    def after_round(st, told):
+        fu, mine = st["followup"], drafts(st)
+        check(not fu["new_commits"] and not fu["author_pushed"] and fu["seen"] == fu["head"] == second
+              and not st["pr"]["new_commits"] and "pr_moved" not in json.dumps(st),
+              "%s: the review is at the PR's head, and nothing says the PR moved (%r)" % (told, fu["seen"]))
+        check(links(st["findings"]["open"]) == {"BUG-1": first, "SEC-1": first, "IMP-1": first}
+              and links(fu["findings"]) == {"BUG-1": second},
+              "%s: each finding's link opens the commit its line is of, the first review's and the round's own (%r, %r)"
+              % (told, links(st["findings"]["open"]), links(fu["findings"])))
+        check(links(st["comments"]["posted"]) == {"BUG-1": first} and links(fu["points"]) == {"BUG-1": first}
+              and at(mine["SEC-1"]["link"]) == mine["SEC-1"]["commit"] == first and not mine["SEC-1"].get("gone")
+              and not mine["SEC-1"]["stale"],
+              "%s: so do a posted comment's, its thread's and a draft's, and the draft is still to post (%r, %r, %r)"
+              % (told, links(st["comments"]["posted"]), links(fu["points"]), mine["SEC-1"]))
+    check(e.git("rev-parse", "HEAD") == second, "the round brings the code to the author's commit")
+    after_round(status_json(e), "after a round")
+    check(at(json.load(open(task + "/walkthrough.json"))["linkBase"] + "x") == second,
+          "the walkthrough the round updated links the code it is of now")
+    e.flow("test")
+    after_round(status_json(e), "after testing again")
+
+    # The same card as an older Flow left it: none of the new values, and `head` moved by the test pass.
+    saved = {n: open(os.path.join(task, n)).read() for n in ("state.json", "triage-notes.md", "discuss-notes.md", "review-comments.md")}
+    old = json.loads(saved["state.json"])
+    for k in ("reads", "same_code", "brought_to"):
+        old["review"].pop(k, None)
+    for p in old["review"]["posted"]:
+        p.pop("commit")
+    old["review"]["head"] = second
+    json.dump(old, open(task + "/state.json", "w"))
+    for n in ("triage-notes.md", "discuss-notes.md", "review-comments.md"):
+        open(os.path.join(task, n), "w").write(re.sub(r',\s*"commit": "[0-9a-f]+"', "", saved[n].replace('"sources"', '"was"')))
+    after_round(status_json(e), "a card from an older Flow")
+    e.flow("comments", "--draft-only")
+    check(drafts(status_json(e))["D1"]["commit"] == first, "a discussed point an older Flow kept goes where it was made")
+    for n, text in saved.items():
+        open(os.path.join(task, n), "w").write(text)
+
+    e.flow("comments", "--draft-only")
+    e.flow("comments", "--yes", "--only-draft", "D1")
+    e.flow("comments", "--yes", "--only-draft", "SEC-1")
+    check([r["commit_id"] for r in sent()] == [first] * 3,
+          "after the round, a discussed point and an earlier draft go up on the commit they were found on")
+
+    # The author rewords the last commit: the branch is rewritten, its change is not.
+    reworded = pushes("address the review", amend=True)
+    bugs = e.n("review-bugs")
+    out = e.flow("review", "--yes", "--no-triage", "--no-test", "--no-doc")
+    st = status_json(e)
+    check("force-pushed; moved to its new head" in out and e.git("rev-parse", "HEAD") == reworded
+          and e.n("review-bugs") == bugs and not st["followup"]["new_commits"],
+          "after a round too, a review follows the branch the author rewrote, and reads no commit twice (%s)" % out[-300:])
+    check(links(st["followup"]["findings"]) == {"BUG-1": reworded} and links(st["findings"]["open"])["BUG-1"] == first,
+          "what was found on the commit rewritten stands on the one that replaced it (%r)" % links(st["followup"]["findings"]))
+
+    # Another push, and the whole review runs again, stopped before any reviewer is done.
+    third = pushes("more")
+    st = status_json(e)
+    check(st["followup"]["new_commits"] and st["followup"]["seen"] == reworded
+          and [c["sha"] for c in st["followup"]["since"]["commits"]] == [third],
+          "after another push the status says so again, counting from what the review has read")
+    p = subprocess.Popen([FLOW, "review", "--yes", "--no-triage", "--no-doc", "--no-test"], cwd=e.repo,
+                         env=dict(e.env, FAKE_SLEEP="300"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        wait_for(lambda: p.poll() is not None
+                 or e.state("review-feature")["stages"]["review-impact"].get("status") == "running", 120)
+        check(p.poll() is None and e.git("rev-parse", "HEAD") == third, "the review runs again on the author's new code")
+        e.flow("decide", keys(status_json(e))["IMP-1"], "comment", "--note", "Round it once.")
+        e.flow("comments", "--draft-only")
+        st = status_json(e)
+        check(drafts(st)["IMP-1"]["commit"] == at(drafts(st)["IMP-1"]["link"]) == first
+              and links(st["findings"]["open"]) == {"BUG-1": first, "SEC-1": first, "IMP-1": first},
+              "a comment drafted while the review runs again is on the commit its finding came from (%r)"
+              % drafts(st)["IMP-1"].get("commit"))
+    finally:
+        p.send_signal(signal.SIGINT)
+        p.communicate(timeout=FLOW_TIMEOUT_S)
+    e.flow("decide", keys(status_json(e))["IMP-1"], "comment", "--note", "Round the total once, at the end.")
+    e.flow("comments", "--draft-only")
+    e.flow("comments", "--yes", "--only-draft", "IMP-1")
+    check(sent()[-1]["commit_id"] == first and [(c["path"], c["line"]) for c in sent()[-1]["comments"]] == [("calc.js", 30)],
+          "and so is one drafted after that review was stopped: inline, on its own line of that commit (%r)" % sent()[-1])
+
+    # The review finishes: its reports are of the new code, and so are its findings.
+    e.flow("review", "--yes", "--no-triage", "--no-test", "--no-doc", env={"FAKE_REVIEW_FINDINGS": found(40)})
+    st = status_json(e)
+    check(links(st["findings"]["open"]) == {"BUG-1": third, "SEC-1": third, "IMP-1": third}
+          and not st["followup"]["new_commits"] and st["followup"]["seen"] == third
+          and links(st["comments"]["posted"]) == {"BUG-1": first, "SEC-1": first, "IMP-1": first, "D1": first},
+          "once the new reports are in, the findings are of the new commit, and what went up stays where it is (%r)"
+          % links(st["findings"]["open"]))
+    check("No new commits since your review" in e.flow("followup"),
+          "a round after that review starts from what it read, not from the last round")
+
+
 def comments_one_test():
     print("== comments: the app posts one drafted comment at once, as it is, beside a drafting run, and says why not")
     e = Env("comments-one")
@@ -19208,7 +19380,7 @@ def pid_alive(pid):
 
 suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
+          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:
