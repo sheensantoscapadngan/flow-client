@@ -2079,7 +2079,9 @@ cut with "Show all · N more lines". A request with no body is one line over the
 seen before the change too has Before and After as a toggle on its line over the same view, the words that differ
 marked on each side. Nothing is formatted until it is opened, so a page of calls costs a line each. A test with no
 checks of its own shows every call it made, each its own line in the order made, so the one that proves it (the second
-export, refused with 409) is never left out behind the first (lib/flowpage.py `observations`). Three layouts were
+export, refused with 409) is never left out behind the first. Nothing a test captured is left out: a screenshot or a
+call no check names is the test's own, on its line after its checks', in the test's words; checks that name none take
+one each, in order, only when there are exactly as many (lib/flowpage.py `case_frames`). Three layouts were
 compared on the demo data: tabs (Request, Response, Headers) hid the request and put Before and After two toggles deep;
 a "what changed" list of fields was quickest for one flat JSON object with a Before but said nothing for most calls,
 which have none, nor for nested or text bodies; side by side shows the whole call at once, and the word marks give it

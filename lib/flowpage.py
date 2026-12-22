@@ -187,17 +187,35 @@ def with_twin(frame, twin, stale, steps=None, before=None):
     return dict(frame, base=dict(twin, stale=bool(stale), steps=steps, before=before))
 
 
-def fallback_frames(sc, shots, poster, n_cases, casts=None):
-    """The frames a scenario gives cases that name none: its screenshots in order, then its exchanges (recorded or
-    written down), then its video's poster."""
-    if shots:
-        return [{"kind": "shot", "src": shots[min(i, len(shots) - 1)]} for i in range(n_cases)]
-    ex = flowscenarios.exchanges(sc, casts)
-    if ex:
-        return [frame_of(ex[min(i, len(ex) - 1)]) for i in range(n_cases)]
-    if poster:
-        return [{"kind": "poster", "src": poster}] * n_cases
-    return [None] * n_cases
+def case_frames(found, shots, exchanges, poster):
+    """What a scenario captured, given to its cases ({case id: [frame]}), and the frames that are the test's own, no
+    check's ([frame]); nothing it captured is left out. A scenario with no checks is one case that saw all of it: each
+    screenshot, then each request and command, in the order made, else its video's poster. Otherwise a check has the
+    screenshot and the exchange it names. The frames no check names go one a check, in order, to the checks that name
+    none, only when there are exactly as many of a kind (screenshots first) as such checks: one taken a check. Every
+    other frame is the test's own, in order. A check left with none has the video's poster when the test captured
+    nothing else."""
+    if [c["id"] for c in found] == ["c0"]:
+        every = [{"kind": "shot", "src": src} for src in shots] + [frame_of(x) for x in exchanges]
+        return {"c0": every or ([{"kind": "poster", "src": poster}] if poster else [])}, []
+    by = {c["id"]: ([{"kind": "shot", "src": c["shot"]}] if c["shot"] else []) + (
+        [frame_of(exchanges[c["exchange"]])] if c["exchange"] is not None else []) for c in found}
+    named_shots = {c["shot"] for c in found if c["shot"]}
+    named_ex = {c["exchange"] for c in found if c["exchange"] is not None}
+    left = [("shot", {"kind": "shot", "src": src}) for src in shots if src not in named_shots] + [
+        ("exchange", frame_of(x)) for i, x in enumerate(exchanges) if i not in named_ex]
+    bare = [c["id"] for c in found if not by[c["id"]]]
+    for kind in ("shot", "exchange"):
+        pool = [f for k, f in left if k == kind]
+        if bare and len(pool) == len(bare):
+            for cid, f in zip(bare, pool):
+                by[cid] = [f]
+            left = [(k, f) for k, f in left if k != kind]
+            bare = []
+    if poster and not shots and not exchanges:
+        for cid in bare:
+            by[cid] = [{"kind": "poster", "src": poster}]
+    return by, [f for _, f in left]
 
 
 def pending(task_dir):
@@ -318,10 +336,10 @@ class Builder:
             # A recording counts as a screenshot does: only when made once the scenario's id meant what it means now.
             casts = flowcast.reader(self.folder, lambda p, sid=sid: media_ok(self.folder, reg, sid, p))
             found = flowscenarios.cases(dict(sc, screenshots=shots), poster, casts)
-            backs = fallback_frames(sc, shots, poster, len(found), casts)
             exchanges = flowscenarios.exchanges(sc, casts)
+            given_frames, extra = case_frames(found, shots, exchanges, poster)
             steps = [s for s in sc.get("steps") or [] if isinstance(s, dict)]
-            for case, back in zip(found, backs):
+            for case in found:
                 raw = case.get("result") or sc.get("result")
                 result = "skipped" if skipped else RESULT.get(raw, "couldnt")
                 oid = "%s/%s" % (sid, case["id"])
@@ -336,23 +354,18 @@ class Builder:
                                # What should have held is never what a failure was seen doing.
                                case["what"] if result != "broken" else None) or SAID_NOTHING[result]
                 what = said(case["what"]) or caption
-                if case["id"] == "c0":
-                    # A scenario with no checks of its own is one case, and what it saw is everything it captured:
-                    # each screenshot, then each request and command, in the order made; its video's poster when none.
-                    shown = [{"kind": "shot", "src": src} for src in shots] + [frame_of(x) for x in exchanges] or [back]
-                elif case["shot"]:
-                    shown = [{"kind": "shot" if case["shot"] != poster else "poster", "src": case["shot"]}]
-                elif case["exchange"] is not None:
-                    shown = [frame_of(exchanges[case["exchange"]])]
-                else:
-                    shown = [back]
                 # The Before pass's check a case repeats is its first frame's twin; each recorded command has its own
                 # run on the base branch.
                 shown = [self.twin(f, case if n == 0 else dict(case, before=None), sid, any_file)
-                         for n, f in enumerate(shown) if f]
+                         for n, f in enumerate(given_frames[case["id"]])]
                 twinned = next((f for f in shown if f.get("base")), None)
                 self.paired[oid] = flowbefore.linked(self.befores, case.get("before"), case.get("before_pass"))
                 frames = [dict(f, caption=caption, obs=oid) for f in shown]
+                if case is found[-1] and extra:
+                    # What the test captured that no check names is its own: on its last check, said in its words.
+                    words = said(sc.get("seen"), fr.plain_words(ev.get("saw_plain")), sc.get("name")) or caption
+                    frames += [dict(self.twin(f, dict(case, before=None), sid, any_file), caption=words, obs=oid)
+                               for f in extra]
                 step = steps[case["step"]] if case["step"] is not None else None
                 self.obs[oid] = {
                     "id": oid, "scenario": sid, "case": case["id"], "source": "test", "kind": kind, "result": result,

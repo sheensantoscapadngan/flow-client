@@ -1306,14 +1306,7 @@
    "what": "Older opens the ten before them",
    "caption": "Older opens the ten before them",
    "expected": null,
-   "frames": [
-    {
-     "kind": "shot",
-     "src": "test-shots/X2-1-list.png",
-     "caption": "Older opens the ten before them",
-     "obs": "X2/c2"
-    }
-   ],
+   "frames": [],
    "video": null,
    "before": null,
    "step": null,
@@ -1341,14 +1334,7 @@
    "what": "Newer comes back to the first ten",
    "caption": "Newer comes back to the first ten",
    "expected": null,
-   "frames": [
-    {
-     "kind": "shot",
-     "src": "test-shots/X2-1-list.png",
-     "caption": "Newer comes back to the first ten",
-     "obs": "X2/c3"
-    }
-   ],
+   "frames": [],
    "video": null,
    "before": null,
    "step": null,

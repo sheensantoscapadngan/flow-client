@@ -251,7 +251,10 @@ detail: {kind, title, before, after, why, refs: ["path:line"], decisions: [decis
    case `c0` from its `expected`, `seen` and `actual`, whose frames are everything the scenario captured: each
    screenshot, then each exchange, in the order made), the person's observations (record.json `evidence`, kind
    `observation`), slow steps and changed known text. The repository's own checks (lint, its test suite) are left
-   out.
+   out. Nothing a test captured is left out (`case_frames`): a check has the screenshot and the exchange it names; the
+   frames no check names go one a check, in order, to the checks that name none only when there are exactly as many
+   of a kind (screenshots first), and every other is the test's own, after its last check's frames, captioned in the
+   test's words. A check left with no frame has the video's poster when the test captured nothing else.
 2. **Doesn't work**: every `broken` observation about the change, folded by problem:
    - existing links: a failing test's finding (`scenario`), a finding's `scenarios` and `also` entries;
    - the place of the fault: two causes in the same file within 15 lines of each other (`same_place`; a changed

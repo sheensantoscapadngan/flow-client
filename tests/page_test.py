@@ -665,6 +665,51 @@ def older_report_test():
           % page["counts"])
 
 
+def frames_kept_test():
+    print("== nothing a test captured is left out: a frame a check, in order, only where that holds")
+    d, status = task("frames")
+    report = fr.last_block(d / "test-report.md")
+    by = {s["id"]: s for s in report["scenarios"]}
+    call = lambda q: {"kind": "http", "request": "GET /orders/search?q=%s" % q,  # noqa: E731
+                      "response": "HTTP/1.1 200 OK\n\n{\"orders\": []}", "status": 200}
+    # The sign search: its two checks name their calls, and it made a third that no check names.
+    by["T5"]["exchanges"].append(call("%25%25"))
+    # The paging API test: its checks name no call, and it made as many calls as it has checks.
+    for c in by["T6"]["checks"]:
+        c.pop("exchange", None)
+    # The list without a search: one check names its screenshot, two name none, and it took no other.
+    (d / "test-report.md").write_text("# Test report\n\n```json\n%s\n```\n" % json.dumps(report))
+    _, page = build(d, status)
+    obs = page["observations"]
+    req = lambda o: [f["exchange"]["request"].split("\n")[0] for f in obs[o]["frames"]]  # noqa: E731
+    check(req("T5/c1") == ["GET /orders/search?q=%25"] and req("T5/c2") == ["GET /orders/search?q=_",
+                                                                             "GET /orders/search?q=%25%25"]
+          and obs["T5/c2"]["frames"][1]["caption"] != obs["T5/c2"]["caption"],
+          "a call no check names is the test's own, on its line after the checks', said in the test's words (%r)"
+          % req("T5/c2"))
+    check(req("T6/c1") == ["GET /orders/search?q=lamp"] and req("T6/c2") == ["GET /orders/search?q=lamp&cursor=c2"],
+          "checks that name no call take one each, in order, when there are as many calls as checks (%r, %r)"
+          % (req("T6/c1"), req("T6/c2")))
+    check([f["src"] for f in obs["X2/c1"]["frames"]] == ["test-shots/X2-1-list.png"]
+          and obs["X2/c2"]["frames"] == [] and obs["X2/c3"]["frames"] == [],
+          "a screenshot one check names is never given to the others as well (%r)"
+          % [(o, [f.get("src") for f in obs[o]["frames"]]) for o in ("X2/c1", "X2/c2", "X2/c3")])
+    every = {f["exchange"]["request"].split("\n")[0] for r in rows(page) for f in r["frames"] if f.get("exchange")}
+    check({"GET /orders/search?q=%25", "GET /orders/search?q=_", "GET /orders/search?q=%25%25"} <= every,
+          "and every call the test made is on the page (%r)" % sorted(every))
+    # More calls than checks that name none: no position is guessed; every call is the test's own.
+    for c in by["T6"]["checks"]:
+        c.pop("exchange", None)
+    by["T6"]["exchanges"].append(call("lamp&cursor=c3"))
+    (d / "test-report.md").write_text("# Test report\n\n```json\n%s\n```\n" % json.dumps(report))
+    _, page = build(d, status)
+    obs = page["observations"]
+    check(req("T6/c1") == [] and req("T6/c2") == ["GET /orders/search?q=lamp", "GET /orders/search?q=lamp&cursor=c2",
+                                                  "GET /orders/search?q=lamp&cursor=c3"],
+          "with more calls than such checks, none is matched by position, and none is left out (%r, %r)"
+          % (req("T6/c1"), req("T6/c2")))
+
+
 def no_report_test():
     print("== before any test: nothing seen, everything never seen running")
     d, status = task("none")
@@ -759,6 +804,7 @@ def main():
         on_base_test()
         new_file_test()
         older_report_test()
+        frames_kept_test()
         no_report_test()
         raw_words_test()
         page = app_page_test()

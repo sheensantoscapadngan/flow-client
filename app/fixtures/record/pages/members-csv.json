@@ -43,14 +43,14 @@
    {
     "kind": "shot",
     "src": "test-shots/T1-2-after.png",
-    "caption": "The export is queued at once",
-    "obs": "T1/c1"
+    "caption": "An admin exports 2,400 members and gets the link",
+    "obs": "T1/c3"
    },
    {
     "kind": "shot",
     "src": "test-shots/T1-3-dialog.png",
-    "caption": "The email arrives with a download link",
-    "obs": "T1/c2"
+    "caption": "An admin exports 2,400 members and gets the link",
+    "obs": "T1/c3"
    }
   ],
   "video": "test-videos/T1.webm",
@@ -73,19 +73,13 @@
     {
      "kind": "shot",
      "src": "test-shots/T1-2-after.png",
-     "caption": "The export is queued at once",
-     "obs": "T1/c1"
+     "caption": "An admin exports 2,400 members and gets the link",
+     "obs": "T1/c3"
     },
     {
      "kind": "shot",
      "src": "test-shots/T1-3-dialog.png",
-     "caption": "The email arrives with a download link",
-     "obs": "T1/c2"
-    },
-    {
-     "kind": "shot",
-     "src": "test-shots/T1-3-dialog.png",
-     "caption": "members.csv has every member, one row each",
+     "caption": "An admin exports 2,400 members and gets the link",
      "obs": "T1/c3"
     }
    ],
@@ -124,19 +118,13 @@
     {
      "kind": "shot",
      "src": "test-shots/T2-1-loading.png",
-     "caption": "The page says the export failed",
-     "obs": "T2/c1"
+     "caption": "An export that fails says so, and can be tried again",
+     "obs": "T2/c3"
     },
     {
      "kind": "shot",
      "src": "test-shots/T2-2-error.png",
-     "caption": "No email is sent",
-     "obs": "T2/c2"
-    },
-    {
-     "kind": "shot",
-     "src": "test-shots/T2-2-error.png",
-     "caption": "Try again starts a new export",
+     "caption": "An export that fails says so, and can be tried again",
      "obs": "T2/c3"
     }
    ],
@@ -464,14 +452,7 @@
    "what": "The export is queued at once",
    "caption": "The export is queued at once",
    "expected": null,
-   "frames": [
-    {
-     "kind": "shot",
-     "src": "test-shots/T1-2-after.png",
-     "caption": "The export is queued at once",
-     "obs": "T1/c1"
-    }
-   ],
+   "frames": [],
    "video": "test-videos/T1.webm",
    "before": null,
    "step": null,
@@ -501,14 +482,7 @@
    "what": "The email arrives with a download link",
    "caption": "The email arrives with a download link",
    "expected": null,
-   "frames": [
-    {
-     "kind": "shot",
-     "src": "test-shots/T1-3-dialog.png",
-     "caption": "The email arrives with a download link",
-     "obs": "T1/c2"
-    }
-   ],
+   "frames": [],
    "video": "test-videos/T1.webm",
    "before": null,
    "step": null,
@@ -541,8 +515,14 @@
    "frames": [
     {
      "kind": "shot",
+     "src": "test-shots/T1-2-after.png",
+     "caption": "An admin exports 2,400 members and gets the link",
+     "obs": "T1/c3"
+    },
+    {
+     "kind": "shot",
      "src": "test-shots/T1-3-dialog.png",
-     "caption": "members.csv has every member, one row each",
+     "caption": "An admin exports 2,400 members and gets the link",
      "obs": "T1/c3"
     }
    ],
@@ -609,14 +589,7 @@
    "what": "The page says the export failed",
    "caption": "The page says the export failed",
    "expected": null,
-   "frames": [
-    {
-     "kind": "shot",
-     "src": "test-shots/T2-1-loading.png",
-     "caption": "The page says the export failed",
-     "obs": "T2/c1"
-    }
-   ],
+   "frames": [],
    "video": null,
    "before": null,
    "step": null,
@@ -643,14 +616,7 @@
    "what": "No email is sent",
    "caption": "No email is sent",
    "expected": null,
-   "frames": [
-    {
-     "kind": "shot",
-     "src": "test-shots/T2-2-error.png",
-     "caption": "No email is sent",
-     "obs": "T2/c2"
-    }
-   ],
+   "frames": [],
    "video": null,
    "before": null,
    "step": null,
@@ -680,8 +646,14 @@
    "frames": [
     {
      "kind": "shot",
+     "src": "test-shots/T2-1-loading.png",
+     "caption": "An export that fails says so, and can be tried again",
+     "obs": "T2/c3"
+    },
+    {
+     "kind": "shot",
      "src": "test-shots/T2-2-error.png",
-     "caption": "Try again starts a new export",
+     "caption": "An export that fails says so, and can be tried again",
      "obs": "T2/c3"
     }
    ],
