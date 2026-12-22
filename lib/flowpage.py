@@ -418,13 +418,14 @@ class Builder:
             oid = "copy:%s" % c["id"]
             caption = '%s now reads "%s" (was "%s")' % (said(c.get("where")) or "It", clean(c["text"]),
                                                         clean(c["before"]))
-            first = next((f for o in self.obs.values() if o["scenario"] == sid for f in o["frames"]
-                          if f["kind"] == "shot"), None)
+            # The scenario's first screenshot, seen when its check was (`at`: the app's address of it carries that).
+            first, at = next(((f, o["at"]) for o in self.obs.values() if o["scenario"] == sid for f in o["frames"]
+                              if f["kind"] == "shot"), (None, None))
             self.obs[oid] = {"id": oid, "scenario": sid, "case": None, "source": "test", "kind": "change",
                              "result": "works", "what": caption, "caption": caption, "expected": None,
                              "frames": [dict(first, caption=caption, obs=oid)] if first else [], "video": None,
                              "before": None, "step": None, "input": None, "items": [str(c["id"])], "parts": [],
-                             "parts_how": None, "finding": None, "related": True, "words": True, "at": None,
+                             "parts_how": None, "finding": None, "related": True, "words": True, "at": at,
                              "fresh": True}
 
     def observed_by_you(self):
@@ -709,21 +710,28 @@ class Builder:
         return out
 
     def action(self, rows):
-        """The change in action: the main scenario's row, else the first change scenario with a video, else the
-        first with a frame; its key frames in step order."""
+        """The change in action: one test, the main scenario, else the first change scenario with a video, else the
+        first with a frame, and the row it shows in; that test's key frames in step order and its own recording, so
+        the strip never shows one test's frames with another's video (or one pass's with another's)."""
         test_rows = [r for r in rows if any(self.obs[o]["source"] == "test" for o in r["obs"])]
+
+        def first(has):
+            # The first test, in the rows' order, with an observation that `has` what is asked, and its row.
+            return next(((r, self.obs[o]["scenario"]) for r in test_rows for o in r["obs"]
+                         if self.obs[o]["source"] == "test" and self.obs[o]["scenario"] and has(self.obs[o])),
+                        (None, None))
+
         main = next((str(s["id"]) for s in self.report if flowscenarios.scenario_facts(s).get("main")), None)
-        pick, how = None, "first"
-        if main:
-            pick = next((r for r in test_rows if any(self.obs[o]["scenario"] == main for o in r["obs"])), None)
-            how = "main" if pick else how
+        pick, sid = first(lambda o: o["scenario"] == main) if main else (None, None)
+        how = "main" if pick else "first"
         if not pick:
-            pick = next((r for r in test_rows if any(self.obs[o]["video"] for o in r["obs"])), None) or next(
-                (r for r in test_rows if r["frames"]), None)
+            pick, sid = first(lambda o: o["video"])
+        if not pick:
+            pick, sid = first(lambda o: o["frames"])
         if not pick:
             return None
-        sid = main if how == "main" else next(self.obs[o]["scenario"] for o in pick["obs"] if self.obs[o]["scenario"])
-        own = [o for o in self.obs.values() if o["scenario"] == sid and o["source"] == "test" and o["frames"]]
+        mine = [o for o in self.obs.values() if o["scenario"] == sid and o["source"] == "test"]
+        own = [o for o in mine if o["frames"]]
         steps = [s for s in next((s for s in self.report if str(s["id"]) == sid), {}).get("steps") or []
                  if isinstance(s, dict)]
         names = [said(s.get("name")) or "A step" for s in steps]
@@ -736,7 +744,7 @@ class Builder:
                 if mark not in seen:
                     seen.add(mark)
                     frames.append(f)
-        video = next((self.obs[o]["video"] for o in pick["obs"] if self.obs[o]["video"]), None)
+        video = next((o["video"] for o in mine if o["video"]), None)
         return {"row": pick["key"], "frames": frames, "video": video, "from": how}
 
     def headline(self, action_rows):

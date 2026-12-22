@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots'), 'chat-plan')
@@ -41,7 +42,7 @@ async function shot(name: string) {
       }, theme)
       await page.emulateMedia({ colorScheme: theme })
       await page.waitForTimeout(150)
-      await page.screenshot({ path: join(shots, `${theme}-${width}-${name}.png`) })
+      await screenshot(page, join(shots, `${theme}-${width}-${name}.png`))
     }
   }
   await page.setViewportSize({ width: 1100, height: 800 })

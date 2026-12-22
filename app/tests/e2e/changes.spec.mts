@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -42,7 +43,7 @@ async function shot(name: string) {
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await page.waitForTimeout(200)
-    await page.screenshot({ path: join(shots, `changes-${name}-${theme}.png`) })
+    await screenshot(page, join(shots, `changes-${name}-${theme}.png`))
   }
   await setTheme('light')
 }

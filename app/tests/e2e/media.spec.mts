@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -62,7 +63,7 @@ test('Behaviour: a test’s screenshots open in the viewer, page through, and cl
   await expect(viewer().getByTestId('viewer-caption')).toContainText('1 of 3')
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
-    await page.screenshot({ path: join(shots, `media-viewer-behaviour-${theme}.png`), animations: 'disabled' })
+    await screenshot(page, join(shots, `media-viewer-behaviour-${theme}.png`))
   }
   await setTheme('light')
   // → and ← move through that test's screenshots, and wrap.

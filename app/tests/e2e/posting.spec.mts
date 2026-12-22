@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -106,7 +107,7 @@ test('a posted comment reads as on GitHub, its link to the code at the PR’s he
   expect((await opened()).at(-1)).toBe('https://github.com/acme/app/pull/7#pullrequestreview-1')
   for (const t of ['light', 'dark'] as const) {
     await theme(t)
-    await page.screenshot({ path: join(shots, `posting-together-${t}.png`) })
+    await screenshot(page, join(shots, `posting-together-${t}.png`))
   }
   await theme('light')
 

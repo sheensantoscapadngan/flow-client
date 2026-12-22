@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -129,7 +130,7 @@ test('a decided finding says what happens, and says each thing once', async () =
     await expect(plan.getByTestId('decision-was')).toHaveText('Was 7 days, as for invoices, changed because member lists hold personal data')
 
     await dropped.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: join(shots, `decisions-findings-${theme}.png`), animations: 'disabled' })
+    await screenshot(page, join(shots, `decisions-findings-${theme}.png`))
     await page.getByTestId('back').click()
   }
 

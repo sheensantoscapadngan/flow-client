@@ -13,6 +13,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -128,7 +129,7 @@ async function shoot(name: string) {
   await size(1100, Math.max(height, 900))
   await page.evaluate(() => (document.querySelector('.content')!.scrollTop = 0))
   await page.waitForTimeout(150)
-  await page.screenshot({ path: join(shots, `${name}.png`), animations: 'disabled' })
+  await screenshot(page, join(shots, `${name}.png`))
   await size(1100, 900)
 }
 

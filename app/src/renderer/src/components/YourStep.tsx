@@ -236,7 +236,7 @@ function Step({ task, st, grouped, onZoom, onWalk, onRerun, onMarked }: {
   // In a group the one way to unblock Flow is the group's: here only checking it by hand, and setting it up.
   const ask = grouped ? null : unblock
   const [manual, setManual] = useState(!unblock)
-  const media: Media[] = [...(st.video ? [{ src: fileUrl(task, st.video), video: true, caption: st.name }] : []), ...st.shots.map((p) => ({ src: fileUrl(task, p), caption: st.name }))]
+  const media: Media[] = [...(st.video ? [{ src: fileUrl(task, st.video, st.seen), video: true, caption: st.name }] : []), ...st.shots.map((p) => ({ src: fileUrl(task, p, st.seen), caption: st.name }))]
   const shots = media.filter((m) => !m.video)
   // The step goes from Your step at once, set to how it went; a failure brings it back with its reason and Try again.
   const mark = (result: 'pass' | 'fail' | 'skip') =>
@@ -293,7 +293,7 @@ function Step({ task, st, grouped, onZoom, onWalk, onRerun, onMarked }: {
               </ul>
             )}
             {/* Its recording first, ready to play (Media.tsx Recording), then its screenshots, then Replay. */}
-            {st.video && <Recording src={fileUrl(task, st.video)} label={st.name} className="mt-1 max-w-[480px]" />}
+            {st.video && <Recording src={fileUrl(task, st.video, st.seen)} label={st.name} className="mt-1 max-w-[480px]" />}
             {shots.length > 0 && (
               <div className="mt-1 flex flex-wrap gap-2">
                 {shots.map((m) => <Shot key={m.src} src={m.src} onOpen={() => onZoom({ ...m, items: media })} />)}

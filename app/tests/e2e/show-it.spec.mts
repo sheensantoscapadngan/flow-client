@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { openItem } from '../helpers/item.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -40,7 +41,7 @@ async function shoot(name: string) {
     await app.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
     await page.emulateMedia({ colorScheme: theme })
     await page.waitForTimeout(150)
-    await page.screenshot({ path: join(shots, `${name}-${theme}.png`), animations: 'disabled' })
+    await screenshot(page, join(shots, `${name}-${theme}.png`))
   }
   await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
   await page.emulateMedia({ colorScheme: 'light' })

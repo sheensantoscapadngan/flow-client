@@ -7,6 +7,7 @@ import { mkdtempSync,  rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -120,7 +121,7 @@ async function shootBuilt(name: string, target?: Locator) {
   })
   await size(1100, Math.max(height, 860))
   await settled(view)
-  await (target ?? page).screenshot({ path: join(shots, `${name}.png`), animations: 'disabled' })
+  await screenshot(target ?? page, join(shots, `${name}.png`))
   await size(1100, 860)
 }
 
@@ -140,7 +141,7 @@ async function shoot(name: string, target?: Locator) {
     await page.evaluate(() => {
       for (let a = document.querySelector('[data-testid="behaviour"]')?.parentElement; a; a = a.parentElement) a.scrollTop = 0
     })
-  await (target ?? page).screenshot({ path: join(shots, `${name}.png`), animations: 'disabled' })
+  await screenshot(target ?? page, join(shots, `${name}.png`))
   await size(1100, 860)
 }
 
@@ -219,7 +220,7 @@ for (const theme of ['light', 'dark'] as const) {
     // Above the wait, so the tab is never only a wait (design.md section 32).
     expect((await page.getByTestId('author-says').boundingBox())!.y).toBeLessThan((await page.getByTestId('run-gate').boundingBox())!.y)
     expect(await overflow(page)).toEqual([])
-    await page.screenshot({ path: join(shots, `behaviour-review-reading-${theme}.png`), animations: 'disabled' })
+    await screenshot(page, join(shots, `behaviour-review-reading-${theme}.png`))
   })
 }
 
@@ -235,7 +236,7 @@ test("a review's walkthrough written before the latest changes says so on How it
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await page.waitForTimeout(100)
-    await mark.screenshot({ path: join(shots, `behaviour-review-stale-${theme}.png`) })
+    await screenshot(mark, join(shots, `behaviour-review-stale-${theme}.png`))
   }
   await setTheme('light')
   // No versions: a round changes the rows, and each says what changed since you read it.
@@ -292,7 +293,7 @@ test('Update writes a stale walkthrough again, and How it’s built follows', as
   const view = page.getByTestId('how-built')
   await view.getByTestId('update').click()
   await expect(view.getByTestId('updating')).toBeVisible()
-  await page.screenshot({ path: join(shots, 'behaviour-updating-light.png') })
+  await screenshot(page, join(shots, 'behaviour-updating-light.png'))
   await expect(view.getByTestId('updating')).toBeHidden({ timeout: 10_000 })
   await expect(view.getByTestId('stale-mark')).toHaveCount(0)
 })
@@ -316,7 +317,7 @@ test('Comment on it, on Findings, keeps a walkthrough point as your comment', as
   await expect(kept).toHaveAttribute('data-state', 'comment')
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
-    await page.screenshot({ path: join(shots, `behaviour-comment-${theme}.png`) })
+    await screenshot(page, join(shots, `behaviour-comment-${theme}.png`))
   }
   await setTheme('light')
 })
@@ -342,7 +343,7 @@ test('a point worth raising and a disputed claim each have their own thread', as
   // The reply names the point by its title (its claim, not the stake it opens with), never by its key.
   await expect(thread).toContainText('On the walkthrough this is “The invoices export queues a second export', { timeout: 10_000 })
   await expect(thread).not.toContainText('raise:1')
-  await page.screenshot({ path: join(shots, 'behaviour-thread-light.png') })
+  await screenshot(page, join(shots, 'behaviour-thread-light.png'))
   await page.keyboard.press('Escape')
   // Raised, it is recorded, and says so in place.
   await expect(choice).toHaveAttribute('data-chosen', 'Raise it')
@@ -385,7 +386,7 @@ for (const theme of ['light', 'dark'] as const) {
     const code = page.getByTestId('code-sheet')
     await expect(code.getByTestId('file-note')).toContainText('Unchanged on this branch')
     await expect(code.getByTestId('file-lines').locator('[data-hit]').first()).toBeVisible()
-    await page.screenshot({ path: join(shots, `behaviour-code-file-${theme}.png`) })
+    await screenshot(page, join(shots, `behaviour-code-file-${theme}.png`))
     await page.keyboard.press('Escape')
   })
 }

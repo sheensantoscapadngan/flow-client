@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots'), 'github')
@@ -41,7 +42,7 @@ const themes = ['light', 'dark'] as const
 async function shot(name: string) {
   for (const t of themes) {
     await page.emulateMedia({ colorScheme: t })
-    await page.screenshot({ path: join(shots, `${t}-${name}.png`) })
+    await screenshot(page, join(shots, `${t}-${name}.png`))
   }
 }
 /** The views where the PR's parts live since its tab went (2026-12-18), kept in docs/ux in both themes. */
@@ -50,7 +51,7 @@ async function docShot(name: string) {
     await app.evaluate(({ nativeTheme }, x) => (nativeTheme.themeSource = x), t)
     await page.emulateMedia({ colorScheme: t })
     await page.waitForTimeout(250)
-    await page.screenshot({ path: join(root, 'docs', 'ux', `pr-parts-${name}-${t}.png`), animations: 'disabled' })
+    await screenshot(page, join(root, 'docs', 'ux', `pr-parts-${name}-${t}.png`))
   }
   await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
   await page.emulateMedia({ colorScheme: 'light' })

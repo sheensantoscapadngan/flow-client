@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -83,7 +84,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(next).not.toContainText('Nothing needed from you')
     await expect(next.getByTestId('primary')).toHaveText('Try again')
     await expect(next.getByTestId('progress')).toHaveCount(0)
-    await next.screenshot({ path: join(shots, `app-not-started-${theme}.png`), animations: 'disabled' })
+    await screenshot(next, join(shots, `app-not-started-${theme}.png`))
     // A narrow window keeps the sentence and the button.
     await page.setViewportSize({ width: 760, height: 860 })
     await expect(next.getByTestId('next-says')).toBeVisible()

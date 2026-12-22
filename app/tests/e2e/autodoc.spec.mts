@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -77,7 +78,7 @@ test("a stale walkthrough is a quiet mark beside How it's built's lead, with whe
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await page.waitForTimeout(150)
-    await lead().screenshot({ path: join(shots, `autodoc-waiting-${theme}.png`) })
+    await screenshot(lead(), join(shots, `autodoc-waiting-${theme}.png`))
   }
   await setTheme('light')
   expect(await docRuns()).toEqual([])
@@ -107,7 +108,7 @@ test('once the code has been quiet for the window, the update starts by itself a
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await page.waitForTimeout(100)
-    await lead().screenshot({ path: join(shots, `autodoc-writing-${theme}.png`) })
+    await screenshot(lead(), join(shots, `autodoc-writing-${theme}.png`))
   }
   await setTheme('light')
   await expect(view.getByTestId('updating')).toBeHidden({ timeout: 10_000 })

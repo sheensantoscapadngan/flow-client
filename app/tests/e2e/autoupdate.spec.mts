@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots')
@@ -30,7 +31,7 @@ test('a downloaded version shows the restart bar and the About Flow row, and Res
     const page = await app.firstWindow()
     await expect(page.getByTestId('board')).toBeVisible()
     await expect(page.getByTestId('update-bar')).toHaveText(/^A new version of Flow is ready\.\s*Restart$/)
-    await page.screenshot({ path: join(shots, 'update-ready-bar.png') })
+    await screenshot(page, join(shots, 'update-ready-bar.png'))
 
     await page.getByTestId('nav-settings').click()
     const about = page.getByTestId('about')
@@ -38,7 +39,7 @@ test('a downloaded version shows the restart bar and the About Flow row, and Res
     await expect(about.getByTestId('about-version')).toHaveText(/^Flow \d+\.\d+\.\d+$/)
     await expect(about.getByTestId('about-update')).toHaveText('Version 0.1.1 is ready')
     await expect(about.getByTestId('about-check')).toHaveCount(0)
-    await about.screenshot({ path: join(shots, 'update-about-ready.png') })
+    await screenshot(about, join(shots, 'update-about-ready.png'))
 
     // A window opened later (a reload) still knows.
     await page.reload()
@@ -64,7 +65,7 @@ test('Check now checks, says so while it does, and then says Up to date', async 
     await expect(about.getByTestId('about-check')).toBeDisabled()
     await expect(about.getByTestId('about-update')).toHaveText('Up to date')
     await expect(about.getByTestId('about-check')).toBeEnabled()
-    await about.screenshot({ path: join(shots, 'update-about-current.png') })
+    await screenshot(about, join(shots, 'update-about-current.png'))
     await expect(page.getByTestId('update-bar')).toHaveCount(0)
   } finally {
     await closeApp(app)

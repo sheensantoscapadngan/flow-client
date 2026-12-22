@@ -13,6 +13,7 @@ import { _electron as electron, expect, test, type ElectronApplication, type Pag
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const dir = process.env.FLOW_MULTI_LIVE ?? ''
 test.skip(!dir, 'FLOW_MULTI_LIVE names a folder tests/multi_live.py --keep left')
@@ -34,7 +35,7 @@ async function shot(name: string) {
     await app.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
     await page.emulateMedia({ colorScheme: theme })
     await page.waitForTimeout(300)
-    await page.screenshot({ path: join(shots, `${prefix}${name}-${theme}.png`) })
+    await screenshot(page, join(shots, `${prefix}${name}-${theme}.png`))
   }
   await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
   await page.emulateMedia({ colorScheme: 'light' })

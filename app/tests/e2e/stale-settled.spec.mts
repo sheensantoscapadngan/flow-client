@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -114,7 +115,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(newer.getByTestId('decision-settles')).toHaveText('Settles a conflict: it replaces ‘Yes, an error that says there is nobody to export’, which went against ‘Kept an empty export as a file with only the header row’.')
     // What it replaced folds under it.
     await expect(newer.getByTestId('decision-was')).toBeVisible()
-    await newer.screenshot({ path: join(shots, `decision-settled-${theme}.png`), animations: 'disabled' })
+    await screenshot(newer, join(shots, `decision-settled-${theme}.png`))
     // A narrow window wraps the line and crosses nothing.
     await page.setViewportSize({ width: 560, height: 860 })
     const box = await newer.boundingBox()

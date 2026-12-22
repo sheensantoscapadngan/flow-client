@@ -33,8 +33,7 @@ export interface PageCastFile {
   exit: number | null
   duration: number | null
   cut: CastCut | null
-  /** When the check it shows was seen (its observation's `at`): a retest that writes the same file again is a new
-   * recording to read. */
+  /** When the check it shows was seen, as every file of the page carries it (PageFrame `seen`). */
   seen?: string | null
 }
 
@@ -53,6 +52,10 @@ export interface PageFrame {
   obs: string
   /** The same check seen before the change, shown beside this frame as Before and After. */
   base: PageBefore | null
+  /** When the check it shows was seen (its observation's `at`, the result's own time, lib/flowpage.py), on every file
+   * of the page whatever its kind (toPage): a rerun writes its files again under the same names, so the address carries
+   * it (api.ts fileUrl) and a new result is read again, never shown from what the window kept of the old one. */
+  seen?: string | null
 }
 
 /** What the same check showed before the change (lib/flowpage.py with_twin): a frame of its own kind (a screenshot, a
@@ -446,12 +449,10 @@ export function toPage(raw: unknown): Page | null {
   const change = toShifts(o.change, [...working, ...broken])
   const detail: Record<string, PageDetail> = {}
   for (const [id, x] of Object.entries(obj(o.detail))) detail[id] = toDetail(x)
-  // Each recording knows when its check was seen, so one written again by a retest is read again (CastPlayer.tsx).
+  // Every file a frame shows knows when its check was seen, whatever its kind (PageFrame `seen`).
   const stamp = (f: PageFrame | null | undefined) => {
-    if (!f?.cast) return
-    const at = observations[f.obs]?.at ?? null
-    f.cast.seen = at
-    if (f.cast.base) f.cast.base.seen = at
+    const seen = (f && observations[f.obs]?.at) ?? null
+    for (const x of [f, f?.base?.frame, f?.cast, f?.cast?.base]) if (x) x.seen = seen
   }
   for (const f of [...Object.values(observations).flatMap((x) => x.frames), ...working.flatMap((r) => r.frames), ...broken.flatMap((r) => r.frames),
     ...(action?.frames ?? []), ...change.map((c) => c.seen)]) stamp(f)
@@ -617,11 +618,16 @@ export const leadFrame = (row: Pick<PageRow, 'frames'>, p?: Page, obs?: string[]
 /** The poster flow keeps beside a video (`T1.jpg` by `T1.mp4`, bin/flow video_poster), as a path or an address. */
 export const posterOf = (video: string): string => video.replace(/\.(mp4|webm|mov)(?=$|[?#])/i, '.jpg')
 
-/** A recording that shows a row or a check, and the test it is of. */
+/** A recording that shows a row or a check, the test it is of, and when that was seen (PageFrame `seen`). */
 export interface PageVideo {
   src: string
   scenario: string | null
+  seen: string | null
 }
+
+/** When the check a recording shows was seen (PageFrame `seen`): every check of a test shares its recording. */
+export const videoSeen = (p: Page, src: string): string | null =>
+  Object.values(p.observations).find((o) => o.video === src)?.at ?? null
 
 /** Frames shown under recordings: less the posters of those recordings (the player shows its poster itself), unless a
  * poster has a Before beside it. */
@@ -635,7 +641,7 @@ export function rowMedia(p: Page, row: PageRow): { videos: PageVideo[]; frames: 
   const obs = rowObservations(p, row)
   const videos: PageVideo[] = []
   const add = (src: string | null | undefined, scenario: string | null) => {
-    if (src && !videos.some((v) => v.src === src)) videos.push({ src, scenario })
+    if (src && !videos.some((v) => v.src === src)) videos.push({ src, scenario, seen: videoSeen(p, src) })
   }
   if (p.action?.row === row.key) add(p.action.video, obs.find((o) => o.video === p.action!.video)?.scenario ?? null)
   for (const o of obs) add(o.video, o.scenario)

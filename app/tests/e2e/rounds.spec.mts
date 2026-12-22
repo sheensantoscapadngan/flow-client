@@ -11,6 +11,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -46,7 +47,7 @@ async function shoot(name: string) {
     await app.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
     await page.emulateMedia({ colorScheme: theme })
     await page.waitForTimeout(200)
-    await page.screenshot({ path: join(shots, `rounds-${name}-${theme}.png`), animations: 'disabled' })
+    await screenshot(page, join(shots, `rounds-${name}-${theme}.png`))
   }
   await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
   await page.emulateMedia({ colorScheme: 'light' })

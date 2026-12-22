@@ -153,7 +153,9 @@ observation: {id: "T3/c2" | "obs:4" | "T1/slow1" | "T1/wait-FW2" | "copy:FC6",
            stale: bool,                      // Before pass's check it names, or null for the command recorded on the
            steps: "same" | "changed" | null} // base branch; out of date; whether the test took the before's steps
           | null,
-  at, fresh, older?, kept?, accepted?}
+  at,                                        // when its result was seen: when the pass that gave it landed it (a
+                                             // test pass, finish's verify pass, a step finished with the person)
+  fresh, older?, kept?, accepted?}
 
 frame: {kind: "shot" | "exchange" | "cast" | "poster", src?: task-relative path,
         exchange?: {kind, request, status?, response, http?},             // written down, or made by `flow http`
@@ -171,6 +173,9 @@ twin: {kind: "shot" | "exchange" | "cast", src, caption,                   // a 
 - A case's frame is its own screenshot (`shot`), exchange (`exchange`) or recording (`cast`). A scenario that names
   none gives each case its screenshots in order (the last one repeats), then its exchanges, then its video's poster
   (`<id>.jpg`).
+- A rerun writes its files under the same names, so the app's address of every file a check shows (its frames, their
+  Befores, its video and poster) carries the check's `at` (app `shared/page.ts` stamps each, `api.ts` `fileUrl` puts it
+  in the address): a check with a new result is read again, never shown from what the window kept of the old one.
 - A `cast` is a command-line test recorded with `flow rec` (lib/flowcast.py): `src` its asciicast v2 file
   (test-casts/T3-export.cast), `exit` the command's exit code, `duration` how long it ran in seconds, `cut` why the
   recording stops early (`size`, `time`, `stopped`, else null), `command` the command line, and `base` the same
@@ -266,8 +271,9 @@ detail: {kind, title, before, after, why, refs: ["path:line"], decisions: [decis
 3. **Seen working**: one cell per `change` scenario from its passing cases. Two scenarios that each show exactly one
    and the same item are one cell. A change with no `change` scenarios takes its `existing` ones that went through a
    changed part.
-4. **In action**: the `main` scenario's row, else the first `change` scenario with a video, else the first with a
-   frame. Its frames are that scenario's key frames in step order.
+4. **In action**: one scenario, the `main` one, else the first `change` scenario with a video, else the first with a
+   frame, and the row it shows in. Its frames are that scenario's key frames in step order and its `video` that
+   scenario's own recording, never another test's in the same row (0.5.9; `tests/page_test.py` `action_one_test`).
 5. **Unchanged**: every `existing` observation that is not in a cell. A broken one is also a Doesn't work row.
 6. **Never seen running**: as listed above.
 7. **Counts** are the lengths of 2, 3 and 6 and the count of 5.

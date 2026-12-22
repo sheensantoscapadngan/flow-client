@@ -12,6 +12,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const fakeSsh = join(root, 'tests', 'helpers', 'fake-ssh')
@@ -156,7 +157,7 @@ async function shot(name: string) {
       await app.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
       await page.emulateMedia({ colorScheme: theme })
       await page.waitForTimeout(150)
-      await page.screenshot({ path: join(shots, `${theme}-${width}-${name}.png`) })
+      await screenshot(page, join(shots, `${theme}-${width}-${name}.png`))
     }
   }
   await page.setViewportSize({ width: 1100, height: 800 })

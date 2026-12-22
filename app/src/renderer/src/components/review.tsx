@@ -26,7 +26,7 @@ import { heldLine, leftLine, type Left } from '../../../shared/findings'
 import { replyToPost, reviewConversations, reviewSince, roundLine, type Conversation, type RoundReply } from '../../../shared/rounds'
 import { ThreadStateBadge, Turns } from './Conversation'
 import type { Draft, TaskStatus } from '../../../shared/types'
-import { fileUrl, flow } from '../api'
+import { fileUrl, flow, WRITTEN_ONCE } from '../api'
 import { Behaviour } from './behaviour/Behaviour'
 import type { ProofSetup } from './record/Evidence'
 import { Markdown } from './Markdown'
@@ -558,7 +558,7 @@ function DraftShots({ task, d, posted, link }: { task: string; d: Draft; posted:
   const [copied, setCopied] = useState<{ id: string; ok: boolean } | null>(null)
   const copy = async (id: string) => {
     try {
-      let blob = await (await fetch(fileUrl(task, `attachments/${id}`))).blob()
+      let blob = await (await fetch(fileUrl(task, `attachments/${id}`, WRITTEN_ONCE))).blob()
       if (blob.type !== 'image/png') {
         // The clipboard takes PNG only.
         const img = await createImageBitmap(blob)
@@ -579,7 +579,7 @@ function DraftShots({ task, d, posted, link }: { task: string; d: Draft; posted:
       <div className="flex min-w-0 flex-wrap items-start gap-2">
         {shots.map((shot, i) => (
           <div key={shot.id} className="flex min-w-0 flex-col items-start gap-1" data-testid="draft-picture">
-            <OpenableImage src={fileUrl(task, `attachments/${shot.id}`)} alt={i === 0 && d.screenshot ? `Screenshot of ${d.page ?? 'the page'}` : shot.name}
+            <OpenableImage src={fileUrl(task, `attachments/${shot.id}`, WRITTEN_ONCE)} alt={i === 0 && d.screenshot ? `Screenshot of ${d.page ?? 'the page'}` : shot.name}
               label={i === 0 && d.screenshot ? undefined : `Open ${shot.name}`}
               className={cn('block max-w-full rounded-md border border-border object-contain', shots.length === 1 ? 'max-h-56' : 'max-h-28')} />
             {posted && (

@@ -7,6 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -68,7 +69,7 @@ test('a point worth raising placed under the risk it restates is not asked on it
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await risk.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: join(shots, `choices-under-${theme}.png`) })
+    await screenshot(page, join(shots, `choices-under-${theme}.png`))
   }
   await setTheme('light')
   // A narrow window: nothing crosses the page's edge.

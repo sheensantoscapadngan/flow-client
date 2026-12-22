@@ -148,6 +148,11 @@ against `out/` and `test-results/`, but shares them with everyone else. Screensh
 `docs/ux/` keeps only the screenshots the docs show. Its `.gitignore` ignores every other PNG a run writes there, so
 an e2e run leaves no clutter; to show a new one in a doc, `git add -f` it.
 
+A spec takes every screenshot with `screenshot(page or element, path)` from `tests/helpers/screenshot.mts`, never with
+Playwright's `.screenshot()` itself: the helper finishes every animation and transition first, one that starts while
+it captures too, so no screenshot catches a control half faded in under the pointer. `tests/unit/screenshots.test.ts`
+fails on a spec that takes one itself.
+
 `packaged.spec.mts` opens the package in `release/` and never rebuilds it (it is often the copy someone is running).
 Its version check skips when the package was built before the app's latest committed changes; `npm run package`
 brings it up to date.

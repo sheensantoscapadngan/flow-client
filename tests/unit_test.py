@@ -685,6 +685,75 @@ def test_video_test():
           "a recording ffmpeg cannot read is kept as recorded")
 
 
+def land_media_test():
+    print("== a pass's media land with its results, so a test never shows two passes' media at once")
+    flow = load_flow()
+    t = types.SimpleNamespace(dir=TMP / "land", pending=TMP / "land" / ".pending")
+    t.p = lambda name: t.dir / name
+
+    def put(path, text):
+        (t.dir / path).parent.mkdir(parents=True, exist_ok=True)
+        (t.dir / path).write_text(text)
+
+    def read(path):
+        return (t.dir / path).read_text() if (t.dir / path).is_file() else None
+
+    # What an earlier pass left for T1 and T2: screenshots, videos cut with their posters, replay steps.
+    for sid in ("T1", "T2"):
+        for path in ("test-shots/%s-1.png", "test-videos/%s.mp4", "test-videos/%s.jpg", "test-replays/%s.json"):
+            put(path % sid, "earlier")
+    # This pass gives T1 and a new T3. It recorded no video of T1, and took T2 too, whose result it doesn't give.
+    for path in ("test-shots/T1-1.png", "test-shots/T2-1.png", "test-shots/loose.png", "test-videos/T2.webm",
+                 "test-videos/T3.webm"):
+        put(".pending/" + path, "this pass")
+    record = {"scenarios": [{"id": "T1", "screenshots": ["test-shots/T1-1.png"]},
+                            {"id": "T2", "screenshots": ["test-shots/T2-1.png"]}, {"id": "T3"}]}
+    landed = flow.land_test_media(t, record, ["T1", "T3"])
+    check(read("test-shots/T1-1.png") == "this pass" and read("test-videos/T3.webm") == "this pass"
+          and read("test-shots/loose.png") == "this pass",
+          "the pass's media of the results it gives land over the earlier ones")
+    check(not any(read(p) for p in ("test-videos/T1.mp4", "test-videos/T1.jpg", "test-replays/T1.json")),
+          "a test it ran without recording it keeps none of an earlier pass's recordings: its video, poster and "
+          "replay steps go with its earlier result")
+    check(read("test-shots/T2-1.png") == "earlier" and read("test-videos/T2.mp4") == "earlier"
+          and read("test-videos/T2.jpg") == "earlier" and read("test-replays/T2.json") == "earlier"
+          and read("test-videos/T2.webm") is None,
+          "a test whose result it doesn't give keeps all of its earlier pass's media; what this pass took of it is "
+          "dropped")
+    check(not [f for f in t.pending.rglob("*") if f.is_file()]
+          and landed == {"test-shots": {"T1-1.png", "loose.png"}, "test-videos": {"T3.webm"}, "test-casts": set(),
+                         "test-http": set()},
+          "nothing of the pass waits behind once its report is in (%r)" % landed)
+    put(".pending/test-videos/T1.webm", "a pass of every test")
+    flow.land_test_media(t, record, ["T1", "T2", "T3"])
+    left = sorted(str(f.relative_to(t.dir)) for f in t.dir.rglob("*") if f.is_file())
+    check(left == ["test-videos/T1.webm"],
+          "a pass with a result for every test replaces all of their media: only what it took stays (%s)" % left)
+    # The commands it recorded (`flow rec`) and the requests it sent (`flow http`) land the same way, by the names its
+    # exchanges give, a command's base branch recording with it.
+    for path in ("test-casts/T1-run.cast", "test-casts/T2-run.cast", "test-casts/T2-run.base.cast",
+                 "test-http/T2-order.http", "test-casts/B1-export.base.cast"):
+        put(path, "earlier")
+    for path in ("test-casts/T1-run.cast", "test-casts/T1-run.base.cast", "test-casts/T2-run.cast",
+                 "test-casts/T2-run.base.cast", "test-http/T2-order.http", "test-http/T3-list.http"):
+        put(".pending/" + path, "this pass")
+    record = {"scenarios": [{"id": "T1", "exchanges": [{"kind": "cli", "cast": "test-casts/T1-run.cast"}]},
+                            {"id": "T2", "exchanges": [{"kind": "cli", "cast": "test-casts/T2-run.cast"},
+                                                       {"kind": "http", "http": "test-http/T2-order.http"}]},
+                            {"id": "T3", "exchanges": [{"kind": "http", "http": "test-http/T3-list.http"}, "typed"]}]}
+    flow.land_test_media(t, record, ["T1", "T3"])
+    check(read("test-casts/T1-run.cast") == "this pass" and read("test-casts/T1-run.base.cast") == "this pass"
+          and read("test-http/T3-list.http") == "this pass",
+          "a command's recording, with its base branch's, and a request land with the result that names them")
+    check(read("test-casts/T2-run.cast") == "earlier" and read("test-casts/T2-run.base.cast") == "earlier"
+          and read("test-http/T2-order.http") == "earlier" and not [f for f in t.pending.rglob("*") if f.is_file()],
+          "those of a result the card keeps stay as they were, and what this pass made of them is dropped")
+    flow.land_test_media(t, record, ["T1", "T2", "T3"])
+    check(read("test-casts/B1-export.base.cast") == "earlier" and read("test-casts/T2-run.cast") == "earlier",
+          "a pass of every test removes no recording it did not make: the Before pass keeps its own beside them")
+    check(flow.recorded_by_id(t, "../T1") == [], "an id that is not a plain name finds no file to remove")
+
+
 # Drives lib/flowvideo-url.js on a stand-in for the Playwright MCP's page: its events, goto, screencast and screenshots.
 VIDEO_ADDRESS_HARNESS = r"""
 const EventEmitter = require('events')
@@ -2169,7 +2238,7 @@ def run_out(fn):
 
 
 try:
-    for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, no_ids_test, stop_labels_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test, walkthrough_keys_test,
+    for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, no_ids_test, stop_labels_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, land_media_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test, walkthrough_keys_test,
               doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test, finding_thread_buttons_test, decision_skills_test, answered_decisions_test, push_refused_test, threads_unread_test):
         t()
 finally:

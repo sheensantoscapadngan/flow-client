@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { THIS_MACHINE } from '../helpers/os.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -40,7 +41,7 @@ async function shot(app: ElectronApplication, page: Page, name: string, testid =
     // A section taller than the window is shown from its top, as the page shows it, never cut under the top bar.
     const tall = await el.evaluate((e) => e.getBoundingClientRect().height > window.innerHeight - 80)
     if (tall) await el.evaluate((e) => e.scrollIntoView({ block: 'start' }))
-    await (tall ? page : el).screenshot({ path: join(shots, `${testid === 'models' ? 'models' : testid}-${name}-${theme}.png`) })
+    await screenshot(tall ? page : el, join(shots, `${testid === 'models' ? 'models' : testid}-${name}-${theme}.png`))
   }
   await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
   await page.emulateMedia({ colorScheme: 'light' })

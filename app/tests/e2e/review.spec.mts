@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots')
@@ -54,7 +55,7 @@ test('the review board has a column per phase and PR chips that open on GitHub',
   await expect(chip).toHaveText('#7')
   await expect(chip).toHaveClass(/open/)
   await expect(chip).toHaveAttribute('title', /Fix average/)
-  await page.screenshot({ path: join(shots, 'r1-review-board.png') })
+  await screenshot(page, join(shots, 'r1-review-board.png'))
 
   // In a tile the chip only shows: the tile opens the card.
   await expect(chip).not.toHaveAttribute('role', 'link')
@@ -118,7 +119,7 @@ test('a review opens on Behaviour under the author\'s words; the size opens the 
   await expect(page.getByTestId('changes')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('changes')).toHaveCount(0)
-  await page.screenshot({ path: join(shots, 'r2-review-behaviour-top.png') })
+  await screenshot(page, join(shots, 'r2-review-behaviour-top.png'))
   // The chip opens the PR on GitHub and leaves the tab where it is (issue #12).
   const before = (await opened()).length
   await page.locator('.card-head').getByTestId('pr-chip').click()
@@ -138,7 +139,7 @@ test('Findings: Go through findings opens the first one; Comment on it and Drop 
   await expect(page.getByTestId('next').getByRole('button', { name: /read/i })).toHaveCount(0)
   for (const t of ['light', 'dark'] as const) {
     await theme(t)
-    await page.screenshot({ path: join(shots, `r3-findings-before-${t}.png`) })
+    await screenshot(page, join(shots, `r3-findings-before-${t}.png`))
   }
   await theme('light')
   await page.getByTestId('primary').click()
@@ -216,7 +217,7 @@ test('Findings: Go through findings opens the first one; Comment on it and Drop 
   await expect(page.getByTestId('findings-tally')).toHaveText(/^Your review so far: 2 comments · 1 dropped · \d+ to go$/)
   for (const t of ['light', 'dark'] as const) {
     await theme(t)
-    await page.screenshot({ path: join(shots, `r3-findings-after-${t}.png`) })
+    await screenshot(page, join(shots, `r3-findings-after-${t}.png`))
   }
   await theme('light')
   await imp.getByTestId('finding-undo').click()
@@ -252,7 +253,7 @@ test('a finding of your own: from the box on Findings, from ⌘K, from a highlig
   // It lands at the top of Your comments, which opens for it.
   await expect(page.getByTestId('findings-comments').getByTestId('finding-row').first()).toHaveAttribute('data-source', 'own')
   await expect(box).toHaveValue('')
-  await page.screenshot({ path: join(shots, 'r3b-findings-yours.png') })
+  await screenshot(page, join(shots, 'r3b-findings-yours.png'))
 
   // ⌘K from another tab: the Findings tab, the cursor in the box.
   await page.getByTestId('tab-read').click()
@@ -291,7 +292,7 @@ test('a finding of your own: from the box on Findings, from ⌘K, from a highlig
   await sheet.getByTestId('comment-text').fill('This line rounds before it sums.')
   await sheet.getByTestId('comment-send').click()
   await expect(sheet.getByTestId('comment-done')).toContainText(/Added to your findings\. /)
-  await page.screenshot({ path: join(shots, 'r3c-findings-from-diff.png') })
+  await screenshot(page, join(shots, 'r3c-findings-from-diff.png'))
   await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('changes')).toHaveCount(0)
@@ -332,20 +333,20 @@ test('every finding decided: Flow drafts the comments by itself, where they will
   await expect(page.getByTestId('primary')).toHaveCount(0)
   await expect(page.getByTestId('next-says')).toHaveText('Drafting your comments. Nothing needed from you.')
   await expect(page.getByTestId('next').getByTestId('progress-line')).toHaveCount(0)
-  await page.screenshot({ path: join(shots, 'r4b-drafting.png') })
+  await screenshot(page, join(shots, 'r4b-drafting.png'))
   await page.getByTestId('tab-read').click()
   // Behaviour is the evidence page (0.5.0): what the review's tests were seen doing, each test a cell with its picture.
   const overview = page.getByTestId('read').getByTestId('evidence-page')
   const cells = overview.getByTestId('seen-grid').getByTestId('page-item')
   await expect(cells).toHaveCount(2, { timeout: 15_000 })
   await expect(overview).toContainText('average')
-  await page.screenshot({ path: join(shots, 'r5-read-walkthrough.png') })
+  await screenshot(page, join(shots, 'r5-read-walkthrough.png'))
   // Each test opens in the pane with what it checked and its result (issue 29).
   await cells.first().click()
   const pane = page.getByTestId('item-pane-body')
   await expect(pane.getByTestId('pane-case').first()).toHaveAttribute('data-result', 'works')
   await expect(pane.getByTestId('pane-case').first()).toContainText('The average page shows the mean of the numbers entered')
-  await page.screenshot({ path: join(shots, 'r6-read-test-report.png') })
+  await screenshot(page, join(shots, 'r6-read-test-report.png'))
   await page.keyboard.press('Escape')
   await expect(pane).toHaveCount(0)
 })
@@ -426,7 +427,7 @@ test('comments: edit a draft, then post each one by itself, at once', async () =
   await expect(drafts.nth(1).getByTestId('draft-stale')).toHaveText('Drafting it again…')
   await expect(drafts.nth(1).getByTestId('draft-edit')).toHaveCount(0)
   await expect(page.getByTestId('primary')).toHaveCount(0)
-  await page.screenshot({ path: join(shots, 'r7a-redrafting.png') })
+  await screenshot(page, join(shots, 'r7a-redrafting.png'))
   await expect(page.getByTestId('drafting')).toHaveCount(0, { timeout: 10_000 })
   await expect(drafts.nth(1)).toHaveAttribute('data-stale', 'false')
   expect(await drafts.first().textContent()).toContain('Could it return 0 when')
@@ -471,7 +472,7 @@ test('comments: edit a draft, then post each one by itself, at once', async () =
   await drafts.first().getByTestId('draft-post').click()
   await expect(drafts.first().getByTestId('draft-post')).toHaveAttribute('aria-busy', 'true')
   await expect(drafts.nth(1).getByTestId('draft-post')).toBeEnabled()
-  await page.screenshot({ path: join(shots, 'r7-comments.png') })
+  await screenshot(page, join(shots, 'r7-comments.png'))
   // Its own Post is never a dead button while it goes up: a second press joins that post, nothing is sent twice.
   await expect(drafts.first().getByTestId('draft-post')).toBeEnabled()
   await drafts.first().getByTestId('draft-post').click()
@@ -499,7 +500,7 @@ test('comments: edit a draft, then post each one by itself, at once', async () =
   await expect(drafts.nth(1).getByTestId('draft-post-why')).toHaveText("Couldn't post it: GitHub did not accept the review: the pull request is locked.")
   await expect(drafts.nth(1).getByTestId('draft-post-retry')).toHaveText('Try again')
   await expect(drafts.nth(1)).toHaveAttribute('data-posted', 'false')
-  await page.screenshot({ path: join(shots, 'r8-post-failed.png') })
+  await screenshot(page, join(shots, 'r8-post-failed.png'))
 
   // The two left, picked and posted together: one Post names them, one confirm sends them as one review. A posted
   // comment has no checkbox; Cancel posts nothing and keeps the pick.
@@ -584,7 +585,7 @@ test('follow-up: Review what changed once the author pushed; each comment says w
   await expect(page.getByTestId('round-head')).toContainText('Reply to priya')
   await expect(page.getByTestId('round-intro')).toContainText('Each goes to GitHub when you post it.')
   await expect(page.getByTestId('post-button')).toHaveCount(0)
-  await page.screenshot({ path: join(shots, 'r9-followup.png'), fullPage: true })
+  await screenshot(page, join(shots, 'r9-followup.png'), { fullPage: true })
   await threads.first().getByTestId('code-places-toggle').click()
   await threads.first().getByTestId('thread-where').getByTestId('code-place').click()
   // A comment opens its thread on GitHub.
@@ -663,7 +664,7 @@ test('a new review from the waiting list starts and lands ready to read', async 
   await expect(waiting).toHaveCount(2)
   await expect(waiting.first()).toContainText('Cache the pricing table')
   await expect(waiting.first()).toContainText('devon · acme/app')
-  await page.screenshot({ path: join(shots, 'r10-new-review.png') })
+  await screenshot(page, join(shots, 'r10-new-review.png'))
   await waiting.first().click()
   await expect(page.getByTestId('where')).toHaveText('Reviews in /fixture/repo')
   // A pasted link picks the PR and its repository; one not on this Mac is cloned first.
@@ -692,7 +693,7 @@ test('build cards show their PR too', async () => {
   // A click opens the PR on GitHub (issue #12).
   await page.locator('.card-head').getByTestId('pr-chip').click()
   await expect.poll(async () => (await opened()).at(-1)).toBe('https://github.com/acme/app/pull/42')
-  await page.screenshot({ path: join(shots, 'r11-build-pr-chip.png') })
+  await screenshot(page, join(shots, 'r11-build-pr-chip.png'))
 })
 
 // A review card splits as a change's does (2026-12-14): Behaviour answers "what does it do for people?" with what was
@@ -712,7 +713,7 @@ test("a review's Behaviour is what was seen running, and How it's built starts w
   for (const gone of ['reference', 'ref-works', 'rule-folds', 'underneath-fold', 'what-it-touches', 'contracts', 'existing'])
     await expect(page.getByTestId('read').getByTestId(gone), gone).toHaveCount(0)
   await expect(view.getByText(/^(How it works|The rules|What changes for existing users|What changed underneath)$/)).toHaveCount(0)
-  await page.screenshot({ path: join(shots, 'r12-review-behaviour-split.png') })
+  await screenshot(page, join(shots, 'r12-review-behaviour-split.png'))
   // How it's built: what it touches first, the contracts there with their request and response.
   await page.getByTestId('tab-built').click()
   const built = page.getByTestId('how-built')
@@ -721,5 +722,5 @@ test("a review's Behaviour is what was seen running, and How it's built starts w
   const fold = touches.getByTestId('underneath-fold')
   if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('show-row').first().click()
   await expect(touches).toContainText('POST /api/onboarding/preview')
-  await page.screenshot({ path: join(shots, 'r13-review-how-built.png') })
+  await screenshot(page, join(shots, 'r13-review-how-built.png'))
 })

@@ -162,7 +162,7 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
         <div className={cn('mb-3 flex w-full flex-col gap-3', FRAME_MAX)} data-testid="pane-recordings">
           {media.videos.map((v, n) => (
             <figure key={v.src} className="m-0 flex flex-col gap-1">
-              <Recording src={fileUrl(task, v.src)} play={watch && n === 0} label={nameOf(v.scenario) || displayText(row.title)} testid="pane-video" />
+              <Recording src={fileUrl(task, v.src, v.seen)} play={watch && n === 0} label={nameOf(v.scenario) || displayText(row.title)} testid="pane-video" />
               {media.videos.length > 1 && nameOf(v.scenario) && <figcaption className="text-[12px] text-muted">{displayText(nameOf(v.scenario))}</figcaption>}
             </figure>
           ))}
@@ -210,8 +210,8 @@ function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
   const [zoom, setZoom] = useState<Zoomed | null>(null)
   if (!frames.length) return null
   // Pictures open full size; a recording plays where it is.
-  const media = picturesOf(frames).map((f) => ({ src: fileUrl(task, f.src!), caption: f.caption }))
-  const open = (f: PageFrame) => setZoom({ src: fileUrl(task, f.src!), caption: f.caption, items: media })
+  const media = picturesOf(frames).map((f) => ({ src: fileUrl(task, f.src!, f.seen), caption: f.caption }))
+  const open = (f: PageFrame) => setZoom({ src: fileUrl(task, f.src!, f.seen), caption: f.caption, items: media })
   return (
     <>
       <Label>What it showed</Label>
@@ -245,7 +245,7 @@ function ObservationList({ task, obs, pictures = true }: { task: string; obs: Pa
           {o.input && <div className="mt-0.5 text-[12px] text-muted">With: {displayText(o.input)}</div>}
           {o.step && <div className="mt-0.5 text-[12px] text-muted" data-testid="pane-step">{displayText(o.step.name)}{o.step.ms != null ? ` · ${seconds(o.step.ms)}` : ''}</div>}
           {obsSeenOn(o) && <div className="mt-0.5 text-[12px] text-needs" data-testid="obs-older">{obsSeenOn(o)}</div>}
-          {pictures && firstWith(o) && <Recording src={fileUrl(task, o.video!)} label={displayText(o.caption)} className={cn('mt-2', FRAME_MAX)} />}
+          {pictures && firstWith(o) && <Recording src={fileUrl(task, o.video!, o.at)} label={displayText(o.caption)} className={cn('mt-2', FRAME_MAX)} />}
           {pictures && framesBeside(o.frames, o.video ? [o.video] : []).length > 0 && (
             <div className="mt-2"><Frames task={task} frames={framesBeside(o.frames, o.video ? [o.video] : [])} /></div>
           )}

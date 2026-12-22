@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -143,7 +144,7 @@ for (const theme of ['light', 'dark'] as const) {
     const label = 'Members page → Acme API: asks for a members export'
     await expect(full.getByTestId('diagram-hint')).toHaveText(`Click to ask about ${label}`)
     await expect(full.locator('svg [data-hot]')).toHaveCount(2)
-    await page.screenshot({ path: join(shots, `diagram-full-${theme}.png`) })
+    await screenshot(page, join(shots, `diagram-full-${theme}.png`))
 
     // A click asks about exactly that message, quoted with which diagram it is from; the view stays open under it.
     await message.click()
@@ -154,7 +155,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(thread.locator('textarea')).toBeFocused()
     await expect(full).toBeVisible()
     await expect(full.locator('svg [data-picked]')).toHaveCount(2)
-    await page.screenshot({ path: join(shots, `diagram-ask-${theme}.png`) })
+    await screenshot(page, join(shots, `diagram-ask-${theme}.png`))
 
     // Esc minimizes the question first, then closes the view.
     await page.keyboard.press('Escape')
@@ -234,7 +235,7 @@ test('on a review, a diagram\'s part offers Ask and Raise as finding, as a highl
   const barBox = (await bar.boundingBox())!
   const nodeBox = (await node.boundingBox())!
   expect(Math.abs(barBox.x + barBox.width / 2 - (nodeBox.x + nodeBox.width / 2))).toBeLessThan(4)
-  await page.screenshot({ path: join(shots, 'diagram-review-bar-light.png') })
+  await screenshot(page, join(shots, 'diagram-review-bar-light.png'))
   // Esc puts the bar away and leaves the view open; so does moving the drawing.
   await page.keyboard.press('Escape')
   await expect(bar).toBeHidden()
@@ -266,7 +267,7 @@ test('on a review, a diagram\'s part offers Ask and Raise as finding, as a highl
   await expect(full).toBeVisible()
   await topBarInReach()
   await sheet.getByTestId('comment-text').fill('Welcome should say what the first project is for.')
-  await page.screenshot({ path: join(shots, 'diagram-review-raise-light.png') })
+  await screenshot(page, join(shots, 'diagram-review-raise-light.png'))
   await sheet.getByTestId('comment-send').click()
   await expect(sheet.getByTestId('comment-done')).toContainText(/Added to your findings\. /)
   await page.keyboard.press('Escape')

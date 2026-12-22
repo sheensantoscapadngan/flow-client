@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { openStep } from '../helpers/step.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = process.env.FLOW_APP_UX_SHOTS || join(root, 'docs', 'ux')
@@ -44,7 +45,7 @@ async function shot(name: string) {
     await app!.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
     await page.emulateMedia({ colorScheme: theme })
     await page.waitForTimeout(300)
-    await page.screenshot({ path: join(shots, `tried-step-${name}-${theme}.png`) })
+    await screenshot(page, join(shots, `tried-step-${name}-${theme}.png`))
   }
   await app!.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
   await page.emulateMedia({ colorScheme: 'light' })

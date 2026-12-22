@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -46,7 +47,7 @@ async function shoot(name: string) {
     await app.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
     await page.emulateMedia({ colorScheme: theme })
     await page.waitForTimeout(250)
-    await page.screenshot({ path: join(shots, `fix-with-flow-${name}-${theme}.png`), animations: 'disabled' })
+    await screenshot(page, join(shots, `fix-with-flow-${name}-${theme}.png`))
   }
   await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
   await page.emulateMedia({ colorScheme: 'light' })
@@ -102,7 +103,7 @@ test("Fix it with Flow on an app that didn't start: the conversation fixes it, T
     expect(next && b && b.x >= next.x && b.x + b.width <= next.x + next.width + 1, id).toBe(true)
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-  await page.screenshot({ path: join(shots, 'fix-with-flow-narrow-light.png'), animations: 'disabled' })
+  await screenshot(page, join(shots, 'fix-with-flow-narrow-light.png'))
   await size(1200)
 
   // Closing it without Try again ends the conversation and leaves the card at its stop.

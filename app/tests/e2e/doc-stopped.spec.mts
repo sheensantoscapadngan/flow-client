@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -55,7 +56,7 @@ test('a chapter flow could not save: How it’s built says which, the chapter sa
   await expect(stopped.getByTestId('walk-rerun')).toHaveText('Rerun')
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
-    await stopped.screenshot({ path: join(shots, `doc-stopped-part-${theme}.png`), animations: 'disabled' })
+    await screenshot(stopped, join(shots, `doc-stopped-part-${theme}.png`))
   }
   await setTheme('light')
 
@@ -65,7 +66,7 @@ test('a chapter flow could not save: How it’s built says which, the chapter sa
   const missing = built.getByTestId('chapter-missing')
   await expect(missing).toHaveText("This chapter could not be written. Flow could not save it: AttributeError: 'str' object has no attribute 'removesuffix'. Rerun writes it again.")
   await expect(built.getByText('Rerun `flow doc` to try again')).toHaveCount(0)
-  await missing.screenshot({ path: join(shots, 'doc-stopped-chapter-light.png'), animations: 'disabled' })
+  await screenshot(missing, join(shots, 'doc-stopped-chapter-light.png'))
 
   // Rerun: Flow writes it again (the stand-in takes 3 s), and the walkthrough is whole.
   await built.getByTestId('walk-rerun').click()
@@ -85,6 +86,6 @@ test('a build that stopped says so in plain words with Rerun, and fits a narrow 
   expect(box.x + box.width).toBeLessThanOrEqual(640)
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
-    await stopped.screenshot({ path: join(shots, `doc-stopped-whole-${theme}.png`), animations: 'disabled' })
+    await screenshot(stopped, join(shots, `doc-stopped-whole-${theme}.png`))
   }
 })

@@ -3049,13 +3049,35 @@ def rec_test():
           "Before pass's check stands for (%r)" % f)
     check(c2 and "elsewhere" not in json.dumps(page) and "typed by hand" not in json.dumps(page),
           "a case pointing at a recording outside the card never shows it, nor the typed text beside it")
+    # A pass keeps its recordings beside the card's until its results join the card: one that stops, or keeps T2's
+    # earlier result, leaves T2's recordings as they were; one that reruns T2 brings its own.
+    def held():
+        return {n: open(task + "/test-casts/" + n).read() for n in sorted(os.listdir(task + "/test-casts"))}
+
+    def waiting():
+        return sorted(os.listdir(task + "/.pending/test-casts")) if os.path.isdir(task + "/.pending/test-casts") else []
+    kept = held()
+    e.flow("test", env={"FAKE_TEST_STOP": "1", "FAKE_REC": "echo stopped-pass", "FAKE_REC_BASE": "1"}, expect=1)
+    check(held() == kept and waiting() == ["T2-run.base.cast", "T2-run.cast"],
+          "a pass that stops leaves the card's recordings as they were, its own waiting beside them (%r)" % waiting())
+    e.flow("test", "--only", "T1", env={"FAKE_REC": "echo other-pass", "FAKE_REC_BASE": "1"})
+    check(held() == kept and waiting() == [],
+          "a pass that keeps T2's earlier result keeps its recordings too, and drops the ones it made (%r)" % waiting())
+    e.flow("test", env={"FAKE_REC": "echo new-pass"})
+    t2 = {s["id"]: s for s in json.loads(e.flow("status", "--json"))["test"]["scenarios"]}.get("T2") or {}
+    ex = t2.get("exchanges") or [{}]
+    check(ex[0].get("request") == "echo new-pass" and "new-pass" in held().get("T2-run.cast", "")
+          and held().get("T2-run.base.cast") == kept["T2-run.base.cast"],
+          "a pass that reruns T2 shows its own recording, beside the base branch's until one replaces it (%r)" % ex[0])
     # Run again on the same base, the checkout is reused; then the card's cleanup removes it, from git's list too.
     checkouts = os.listdir(task + "/base-checkout") if os.path.isdir(task + "/base-checkout") else []
     out = subprocess.run([FLOW, "rec", "--base", "--as", "T2-again", "--", "python3", "shop.py"], cwd=e.repo + "/cli",
                          env=dict(e.env, FLOW_TASK_DIR=task), capture_output=True, text=True, stdin=subprocess.DEVNULL)
     check(out.returncode == 0 and "checked out" not in out.stderr and "Exported 3 orders" in out.stdout
-          and sorted(os.listdir(task + "/base-checkout")) == checkouts and len([c for c in checkouts if c[0] != "."]) == 1,
-          "a second recording on the base reuses its checkout, from a folder inside the repository (%s)" % out.stderr)
+          and sorted(os.listdir(task + "/base-checkout")) == checkouts and len([c for c in checkouts if c[0] != "."]) == 1
+          and os.path.exists(task + "/test-casts/T2-again.base.cast"),
+          "a second recording on the base reuses its checkout, from a folder inside the repository, and outside a "
+          "pass it goes straight into the card's folder (%s)" % out.stderr)
     out = subprocess.run([FLOW, "rec", "--as", "../escape", "--", "true"], cwd=e.repo, env=dict(e.env, FLOW_TASK_DIR=task),
                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
     check(out.returncode != 0 and not os.path.exists(e.work + "/escape.cast"), "a recording's name never leaves the card")
@@ -15889,6 +15911,20 @@ def http_cmd_test():
         r4 = http_in(dict(env, FLOW_HTTP_SESSION="../x"), "--as", "T6", "GET", "/api/orders/42")
         check(r4.returncode != 0 and not os.path.exists(task + "/test-http/T6.http"),
               "a session name Flow did not make is refused")
+        # In a pass whose results join the card with its report (FLOW_PASS_PENDING), a request waits beside the card's
+        # until a result that names it joins; a name Flow gives is free in both places. The Before pass's stays apart.
+        http("GET", "/api/orders/42")
+        in_pass = dict(new_pass, FLOW_PASS_PENDING="1")
+        p1 = http_in(in_pass, "GET", "/api/orders/42")
+        p2 = http_in(in_pass, "--as", "T1-order", "GET", "/api/orders/42")
+        p3 = http_in(dict(in_pass, FLOW_BEFORE_PASS="1"), "--as", "B1-again", "GET", "/api/orders/42")
+        check(p1.returncode == p2.returncode == p3.returncode == 0 and os.path.exists(task + "/test-http/req-1.http")
+              and os.path.exists(task + "/.pending/test-http/req-2.http") and "kept test-http/req-2.http" in p1.stderr
+              and os.path.exists(task + "/.pending/test-http/T1-order.http")
+              and open(task + "/test-http/T1-order.http").read() == order
+              and os.path.exists(task + "/before-http/B1-again.http"),
+              "a test pass's request waits beside the card's, never over it, and the Before pass's is kept as before "
+              "(%s)" % p1.stderr[-200:])
     finally:
         server.shutdown()
 
@@ -18045,6 +18081,8 @@ def results_kept_test():
           "a report and a walkthrough cut short mid-write are never read: the last whole ones stand")
 
     # A new pass replaces only the scenarios it has results for.
+    open(task + "/test-shots/T1-1-end.png", "w").write("earlier")
+    open(task + "/" + video, "w").write("earlier")
     e.flow("test", "--only", "T2", env={"FAKE_T2": "fail"}, expect=None)
     got = rows(status())
     now = e.git("rev-parse", "HEAD")[:12]
@@ -18053,12 +18091,35 @@ def results_kept_test():
           and os.path.exists(task + "/test-shots/T1-9-extra.png") and now != full,
           "a rerun of one scenario replaces that scenario's result; the other keeps its own, its pictures and its "
           "commit (%r)" % [(x["id"], x["result"], x["fresh"], x.get("commit")) for x in got.values()])
+    check(open(task + "/test-shots/T1-1-end.png", "rb").read() == b"earlier"
+          and open(task + "/" + video, "rb").read() == b"earlier" and got["T1"]["video"] == video
+          and not os.listdir(task + "/.pending/test-shots"),
+          "what the pass took of T1, whose result it doesn't give, never lands over the picture and video T1's kept "
+          "result shows")
     e.flow("test")
     got = rows(status())
     check(all(x["fresh"] and "commit" not in x for x in got.values()) and got["T1"]["screenshots"] == ["test-shots/T1-1-end.png"]
           and not os.path.exists(task + "/test-shots/T1-9-extra.png"),
           "a pass of every scenario replaces them all, and only then do the pictures it did not take go (%r)"
           % sorted(os.listdir(task + "/test-shots")))
+
+    # A pass that records no video of a test it ran (in the terminal, verify mode, or its recording failed): what the
+    # card shows of it is all that pass's, never the earlier pass's recording, poster or replay steps beside its result,
+    # and the test says plainly that its steps weren't kept.
+    open(task + "/test-videos/T1.jpg", "w").write("poster")
+    os.makedirs(task + "/test-replays", exist_ok=True)
+    json.dump({"replay": 1, "id": "T1", "name": "average", "recorded": "2026-12-01T10:00:00", "replayable": False,
+               "reason": "cant_replay.dialog"}, open(task + "/test-replays/T1.json", "w"))
+    e.flow("test", "--only", "T1", env={"FAKE_NO_VIDEO": "1"})
+    got = rows(status())
+    view = json.loads(e.flow("replay", "review-feature", "--status", "--json"))["tests"]
+    check(got["T1"]["fresh"] and got["T1"]["video"] is None and got["T1"]["screenshots"] == ["test-shots/T1-1-end.png"]
+          and not [f for f in os.listdir(task + "/test-videos") if f.startswith("T1.")]
+          and not os.path.exists(task + "/test-replays/T1.json"),
+          "a rerun that records no video of T1 takes T1's earlier video, poster and replay steps with its result (%r, %s)"
+          % (got["T1"].get("video"), sorted(os.listdir(task + "/test-videos"))))
+    check((view.get("T1") or {}).get("reason") == {"code": "cant_replay.not_kept", "fields": {}},
+          "and its Replay says Flow didn't keep its steps (%r)" % view.get("T1"))
 
     # A card where a Flow before this rule skipped a pass (and so before the card kept a record of its tests): the
     # report it wrote in the results' place is no result.

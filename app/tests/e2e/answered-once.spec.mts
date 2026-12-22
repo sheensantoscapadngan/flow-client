@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -133,7 +134,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(row.getByTestId('decision-kept')).toHaveText('You kept both: this and ‘Kept an empty export as a file with only the header row’ stand together.')
     expect(await app.evaluate(() => (globalThis as unknown as { __k: K }).__k.settled)).toEqual([{ decision: 'rec:21', with: 'deviation:1', how: 'both' }])
     await expect(page.getByTestId('next')).not.toContainText('goes against')
-    await row.screenshot({ path: join(shots, `decision-kept-both-${theme}.png`), animations: 'disabled' })
+    await screenshot(row, join(shots, `decision-kept-both-${theme}.png`))
     await page.getByTestId('back').click()
   })
 
@@ -148,7 +149,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(questions).not.toContainText('Round?')
     await expect(questions.getByTestId('plan-question-earlier')).toContainText('You answered this already: Nothing billed yet.')
     await expect(questions.getByTestId('plan-question-use-earlier')).toHaveText('Use this answer')
-    await sheet.screenshot({ path: join(shots, `plan-question-answered-${theme}.png`), animations: 'disabled' })
+    await screenshot(sheet, join(shots, `plan-question-answered-${theme}.png`))
     await page.keyboard.press('Escape')
     await page.getByTestId('back').click()
   })
@@ -170,7 +171,7 @@ test('a proposal that adds to a decision says what was decided beside it', async
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await page.waitForTimeout(200)
-    await card.screenshot({ path: join(shots, `record-proposal-decided-${theme}.png`), animations: 'disabled' })
+    await screenshot(card, join(shots, `record-proposal-decided-${theme}.png`))
   }
   await setTheme('light')
 })

@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -119,7 +120,7 @@ test.describe('after the push, the review started again and was stopped once one
       await app.evaluate(({ nativeTheme }, x) => (nativeTheme.themeSource = x), t)
       await page.emulateMedia({ colorScheme: t })
       await page.waitForTimeout(250)
-      await page.getByTestId('findings').screenshot({ path: join(shots, `findings-kept-${t}.png`) })
+      await screenshot(page.getByTestId('findings'), join(shots, `findings-kept-${t}.png`))
     }
     await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
     await page.emulateMedia({ colorScheme: 'light' })

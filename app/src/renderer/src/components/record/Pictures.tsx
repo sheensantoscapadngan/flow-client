@@ -2,7 +2,7 @@
 // card's folder, each opening full size. Where the entry can still change, each has Remove. They are Flow's context
 // for the models that read the entry, and never go to GitHub.
 import { X } from 'lucide-react'
-import { fileUrl } from '../../api'
+import { fileUrl, WRITTEN_ONCE } from '../../api'
 import { cn } from '../../ui/cn'
 import { OpenableImage } from '../Media'
 
@@ -20,7 +20,7 @@ export function Pictures({ task, pictures, small, onRemove, testid = 'pictures' 
     <div className={cn('flex min-w-0 flex-wrap items-center', small ? 'flex-none gap-1' : 'gap-2')} data-testid={testid}>
       {pictures.map((p) => (
         <span key={p.id} className="group/pic relative inline-flex flex-none" data-testid="picture" data-picture={p.id}>
-          <OpenableImage src={fileUrl(task, `attachments/${p.id}`)} alt={p.name} label={`Open ${p.name}`}
+          <OpenableImage src={fileUrl(task, `attachments/${p.id}`, WRITTEN_ONCE)} alt={p.name} label={`Open ${p.name}`}
             className={cn('block rounded-md border border-border object-cover', small ? 'size-6' : 'size-14')} />
           {onRemove && (
             <button type="button" aria-label={`Remove ${p.name}`} title="Remove this picture" onClick={(e) => (e.stopPropagation(), onRemove(p.id))}

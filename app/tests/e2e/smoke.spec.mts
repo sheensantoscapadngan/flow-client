@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { findChrome, launchChrome, serveTestPage, type TestChrome } from '../helpers/chrome.mts'
 import { closeApp } from '../helpers/close-app.mts'
 import { THIS_MACHINE } from '../helpers/os.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots')
@@ -52,7 +53,7 @@ test('board shows every card in its column', async () => {
   await expect(page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).getByTestId('tile-needs')).toBeVisible()
   await expect(page.getByTestId('column-planning').getByTestId('tile')).toHaveCount(2)
   await expect(page.getByTestId('source-note')).toContainText('Demo data')
-  await page.screenshot({ path: join(shots, '1-board.png') })
+  await screenshot(page, join(shots, '1-board.png'))
 })
 
 test('a card that needs you says so in the Next panel, and its one button opens the decision', async () => {
@@ -63,7 +64,7 @@ test('a card that needs you says so in the Next panel, and its one button opens 
   await next.getByTestId('primary').click()
   const finding = page.getByTestId('finding').filter({ hasText: 'Off by one in average()' })
   await expect(finding.getByTestId('decide-fix')).toBeEnabled()
-  await page.screenshot({ path: join(shots, '2-card-needs-you.png') })
+  await screenshot(page, join(shots, '2-card-needs-you.png'))
   // Drop asks why first; saving it moves the card on.
   await finding.getByTestId('decide-drop').click()
   await finding.getByLabel('Reason').fill('callers check for empty lists first')
@@ -76,7 +77,7 @@ test('a card that needs you says so in the Next panel, and its one button opens 
   const cells = view.getByTestId('seen-grid').getByTestId('page-item')
   await expect(cells).toHaveCount(2)
   await expect(cells.first().locator('img').first()).toBeVisible()
-  await page.screenshot({ path: join(shots, '3-behaviour-proof.png') })
+  await screenshot(page, join(shots, '3-behaviour-proof.png'))
   await page.getByTestId('back').click()
 })
 
@@ -86,7 +87,7 @@ test('planning: answer the open decision, the turn streams, the plan panel shows
   await expect(page.getByTestId('next').getByTestId('next-says')).toContainText('1 question')
   const question = page.getByTestId('decision-open')
   await expect(question).toContainText('Round?')
-  await page.screenshot({ path: join(shots, '4-planning-decision.png') })
+  await screenshot(page, join(shots, '4-planning-decision.png'))
   // An earlier invoices card already decided it; Decide again keeps the plan's own answers (record.spec covers Use this).
   await expect(question.getByTestId('decided-before-line')).toHaveText(/^Decided before on ‘Round totals on the invoices page’: round half up/)
   await question.getByTestId('decided-before-again').click()
@@ -95,7 +96,7 @@ test('planning: answer the open decision, the turn streams, the plan panel shows
   await expect(page.getByTestId('user-message').last()).toContainText('round half up')
   await expect(page.getByTestId('work-row').last()).toBeVisible()
   await expect(page.locator('[data-testid=turn][data-state=done]').last()).toBeVisible({ timeout: 15000 })
-  await page.screenshot({ path: join(shots, '5-conversation.png') })
+  await screenshot(page, join(shots, '5-conversation.png'))
   await expect(page.getByTestId('primary')).toContainText('Approve plan', { timeout: 5000 })
   await page.getByTestId('read-plan').click()
   await expect(page.getByTestId('plan-review')).toContainText('Misses the empty list')
@@ -103,7 +104,7 @@ test('planning: answer the open decision, the turn streams, the plan panel shows
   await expect(page.getByTestId('plan-questions')).toHaveCount(0)
   await expect(page.getByTestId('plan-decisions')).toContainText(/decisions? · in Decisions/)
   await expect(page.getByTestId('plan-panel')).not.toContainText('Fable')
-  await page.screenshot({ path: join(shots, '6-plan-panel.png') })
+  await screenshot(page, join(shots, '6-plan-panel.png'))
   await page.keyboard.press('Escape')
   // A refusal reads as one sentence where the click was (the Next panel's line), never the engine's JSON.
   await app.evaluate(() => {
@@ -133,7 +134,7 @@ test('planning: answer the open decision, the turn streams, the plan panel shows
       const [a, b] = [lum(getComputedStyle(el).color), lum(getComputedStyle(box ?? document.body).backgroundColor)].sort((x, y) => y - x)
       return (a + 0.05) / (b + 0.05)
     })).toBeGreaterThan(4.5)
-    await page.screenshot({ path: join(shots, `refused-${theme}.png`) })
+    await screenshot(page, join(shots, `refused-${theme}.png`))
   }
   await line.getByTestId('starting-dismiss').click()
   await expect(line).toHaveCount(0)
@@ -143,7 +144,7 @@ test('planning: answer the open decision, the turn streams, the plan panel shows
   await expect(page.getByTestId('primary')).toHaveText('Decide')
   // What stopped it is the Next panel's, with its button: there is no history tab to look in (2026-12-18).
   await expect(page.getByTestId('tab-activity')).toHaveCount(0)
-  await page.screenshot({ path: join(shots, '7-stopped.png') })
+  await screenshot(page, join(shots, '7-stopped.png'))
 })
 
 test('a new card streams its first planning turn, then opens', async () => {
@@ -154,7 +155,7 @@ test('a new card streams its first planning turn, then opens', async () => {
   await expect(page.getByRole('heading', { name: 'Let people archive old projects' })).toBeVisible()
   await expect(page.locator('[data-testid=turn][data-state=done]').last()).toBeVisible({ timeout: 15000 })
   await expect(page.getByTestId('user-message').first()).toContainText('Let people archive old projects')
-  await page.screenshot({ path: join(shots, '8-new-card.png') })
+  await screenshot(page, join(shots, '8-new-card.png'))
 })
 
 test('browser pane: Try it (⌘B) beside the card starts it, never a port', async () => {
@@ -194,7 +195,7 @@ test('live pane: while Claude tests, frames stream, take over drives the agent p
   await expect(pane.getByTestId('claude-driving')).toHaveText('Flow is trying it', { timeout: 10_000 })
   const img = pane.getByTestId('live-surface').locator('img')
   await expect(img).toBeVisible()
-  await page.screenshot({ path: join(shots, '11-live-pane.png') })
+  await screenshot(page, join(shots, '11-live-pane.png'))
   // Before taking over, a click does nothing to the agent's page.
   const box = (await img.boundingBox())!
   const natural = await img.evaluate((el: HTMLImageElement) => ({ w: el.naturalWidth, h: el.naturalHeight }))
@@ -210,7 +211,7 @@ test('live pane: while Claude tests, frames stream, take over drives the agent p
   await page.keyboard.type('hi')
   await expect.poll(title).toBe('typed:hi')
   await page.waitForTimeout(300)
-  await page.screenshot({ path: join(shots, '12-live-taken-over.png') })
+  await screenshot(page, join(shots, '12-live-taken-over.png'))
   await pane.getByTestId('takeover').click()
   await expect(pane.getByTestId('claude-driving')).toBeVisible()
   await page.keyboard.type('zz')
@@ -227,5 +228,5 @@ test('machine screen lists flow doctor results', async () => {
   await expect(page.getByRole('heading', { name: 'Machines' })).toBeVisible()
   await page.locator('[data-testid=machine-row][data-machine=local]').getByTestId('machine-name').click()
   await expect(page.getByTestId('page-header')).toContainText(THIS_MACHINE)
-  await page.screenshot({ path: join(shots, '13-machine.png') })
+  await screenshot(page, join(shots, '13-machine.png'))
 })

@@ -10,6 +10,7 @@ import { createServer as createHttpServer, type Server } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const checkout = join(root, '..')
@@ -60,7 +61,7 @@ const freePort = () =>
   })
 
 const sh = (cmd: string, args: string[], cwd = join(S, 'repo')) => execFileSync(cmd, args, { cwd, env, encoding: 'utf8' }).trim()
-const shot = (name: string) => page.screenshot({ path: join(shots, `${name}.png`) })
+const shot = (name: string) => screenshot(page, join(shots, `${name}.png`))
 
 test.beforeAll(async () => {
   S = mkdtempSync(join(tmpdir(), 'flow-app-live-'))

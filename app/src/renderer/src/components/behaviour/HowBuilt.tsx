@@ -15,6 +15,7 @@ import { builtPartsOf, builtReadItems, choiceKey, codeKeysOf, contractKey, contr
 import { howItWorksPending, type BuildChoice, type Deviation, type HowItWorksPending } from '../../../../shared/built'
 import { displayText } from '../../../../shared/display'
 import { followedOf, type CardRecord } from '../../../../shared/record'
+import { testsSeen } from '../../../../shared/tests'
 import { attentionContext, attentionOf, reasonLabel } from '../../../../shared/attention'
 import { Badge } from '../../ui/badge'
 import type { TaskStatus } from '../../../../shared/types'
@@ -114,7 +115,7 @@ export function HowBuilt({ task, kind, s, session, record }: {
       </div>
     )
   return (
-    <Shell task={task} kind={kind} session={session} w={w} ended={ended} testid="how-built" record={record}>
+    <Shell task={task} kind={kind} session={session} w={w} seen={testsSeen(s)} ended={ended} testid="how-built" record={record}>
       <BuiltReads.Provider value={readsValue}>
         <div ref={root}>
           {/* Sent here from a row on another tab (store.ts jumpTo): the way back to it. */}

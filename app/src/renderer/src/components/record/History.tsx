@@ -8,17 +8,15 @@ import { createPortal } from 'react-dom'
 import {
   evidenceLine,
   historyAnswers,
-  mediaSource,
   RELATION_WORD,
   toHistory,
-  type CardLink,
   type HistoryStep,
   type LineageLink,
   type Relation
 } from '../../../../shared/record'
 import { displayText } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
-import { fileUrl, flow } from '../../api'
+import { flow, mediaUrl } from '../../api'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { Banner, Skeleton } from '../../ui/feedback'
@@ -50,14 +48,6 @@ export function HistoryFor({ repo, uid, fallback }: { repo: string | null; uid: 
     return fallback ?? <Banner testid="history-error" action={<Button variant="outline" size="sm" onClick={retry}>Retry</Button>}>{error}</Banner>
   if (!steps) return <div className="flex flex-col gap-2 px-4 py-3" data-testid="history-loading"><Skeleton className="h-12" /><Skeleton className="h-12" /></div>
   return <History steps={steps} current={uid} />
-}
-
-/** Where a piece of evidence's file loads from: the record's store once its card is finished, its folder while live. */
-export function mediaUrl(card: CardLink | null, path: string): string | null {
-  const at = mediaSource(card, path)
-  if (!at) return null
-  if ('task' in at) return fileUrl(at.task, path)
-  return `flow-file://record/${encodeURIComponent(at.store.card)}/${path.split('/').map(encodeURIComponent).join('/')}?${new URLSearchParams({ repo: at.store.repo })}`
 }
 
 const day = (at: string | null) => (at ? new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : null)
@@ -133,8 +123,8 @@ function Step({ s, current, onZoom }: { s: HistoryStep; current: boolean; onZoom
           {s.evidence.map((e) => {
             // As a Behaviour row's proof shows them: the video's first frame, played on a click, then up to three screenshots.
             const video = e.media.find((m) => m.kind === 'video')
-            const videoSrc = video ? mediaUrl(s.card, video.path) : null
-            const shots = e.media.filter((m) => m.kind === 'image').map((m) => mediaUrl(s.card, m.path)).filter((x): x is string => x !== null).slice(0, 3)
+            const videoSrc = video ? mediaUrl(s.card, video.path, e.at) : null
+            const shots = e.media.filter((m) => m.kind === 'image').map((m) => mediaUrl(s.card, m.path, e.at)).filter((x): x is string => x !== null).slice(0, 3)
             return (
               <div key={e.uid} className="flex min-w-0 flex-col gap-1.5 text-[12px]" data-testid="history-evidence">
                 <span className="min-w-0"><span className="text-text">{displayText(e.title)}</span><span className="text-muted"> · {evidenceLine(e)}</span></span>

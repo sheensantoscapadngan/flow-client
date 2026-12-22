@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots'), 'plan-sheet')
@@ -69,7 +70,7 @@ test('the plan opens at half the window, wraps its text, and drags wider by its 
   const box = (await sheet().boundingBox())!
   const pre = (await sheet().locator('.md pre').first().boundingBox())!
   expect(pre.x + pre.width).toBeLessThanOrEqual(box.x + box.width)
-  await page.screenshot({ path: join(shots, 'plan-half.png') })
+  await screenshot(page, join(shots, 'plan-half.png'))
 
   // A drag of the left edge 150 px to the left makes it 150 px wider.
   const h = (await handle().boundingBox())!
@@ -79,7 +80,7 @@ test('the plan opens at half the window, wraps its text, and drags wider by its 
   await page.mouse.move(h.x + h.width / 2 - 150, h.y + 200, { steps: 4 })
   await page.mouse.up()
   expect(Math.abs((await width()) - (WIDTH / 2 + 150))).toBeLessThan(3)
-  await page.screenshot({ path: join(shots, 'plan-dragged.png') })
+  await screenshot(page, join(shots, 'plan-dragged.png'))
 
   // Dragged all the way, it stops short, leaving the card beside it.
   const h2 = (await handle().boundingBox())!

@@ -218,3 +218,9 @@ export function addedChecks(test: TaskStatus['test'] | null | undefined, scenari
     kept: mine.filter((c) => c.status === 'kept' && !ran(c))
   }
 }
+
+/** When the card's newest test result was seen: a file a test pass writes changes only when a result lands, so a
+ * picture named by its path alone (in the walkthrough's words) is addressed with it (api.ts fileUrl). */
+export function testsSeen(s: TaskStatus | null | undefined): string | null {
+  return (s?.test?.scenarios ?? []).reduce<string | null>((a, sc) => (sc.ran_at && (!a || sc.ran_at > a) ? sc.ran_at : a), null)
+}

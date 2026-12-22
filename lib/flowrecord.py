@@ -1156,9 +1156,14 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests=No
                     # What an API or command-line test sent and got back: its proof to look at, as a screenshot is.
                     "exchanges": flowscenarios.exchanges(sc, casts),
                     "decisions": ids(sc.get("decisions")),
+                    # When its result was seen: when the pass that gave it landed it (a test pass, finish's verify
+                    # pass, a step finished with the person: bin/flow scenario_ran), never just when the last test
+                    # pass ended. The page's addresses of its media carry it (app shared/page.ts), so a rerun that
+                    # writes the same file again is read again.
+                    "at": view.get("ran_at") or test_at,
                     # Current while what it rests on stands (bin/flow test_rests); `older`: it ran on other code that
                     # does not reach it, which the app counts in its one line over the list.
-                    "at": test_at, "fresh": view["fresh"] if isinstance(view.get("fresh"), bool) else test_fresh,
+                    "fresh": view["fresh"] if isinstance(view.get("fresh"), bool) else test_fresh,
                     **({"older": True} if view.get("older") else {}),
                     # The commit it was seen on, once the code is no longer that (bin/flow seen_on).
                     **({"commit": view["commit"]} if isinstance(view.get("commit"), str) else {}),
@@ -1170,9 +1175,8 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests=No
                     # stays, off the story.
                     **({"gone": view["gone"]} if isinstance(view.get("gone"), dict) else {}),
                     # Kept from an earlier pass by one that reran only what the changes could affect: why, and the
-                    # commit it ran on (bin/flow test_view), with when it ran rather than when the last pass ended.
-                    **({"kept": view["kept"], "at": view.get("ran_at") or test_at}
-                       if isinstance(view.get("kept"), dict) else {})})
+                    # commit it ran on (bin/flow test_view).
+                    **({"kept": view["kept"]} if isinstance(view.get("kept"), dict) else {})})
 
     wt = status.get("walkthrough") or {}
     # The walkthrough's checks and the contracts are about the code: a test pass since the page was built does not age them.

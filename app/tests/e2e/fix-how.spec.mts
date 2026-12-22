@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = process.env.FLOW_APP_UX_SHOTS || join(root, 'docs', 'ux')
@@ -37,7 +38,7 @@ async function shot(name: string) {
     await page.emulateMedia({ colorScheme: theme })
     await app.evaluate(({ nativeTheme }, t) => { nativeTheme.themeSource = t }, theme)
     await page.waitForTimeout(150)
-    await page.screenshot({ path: join(shots, `${name}-${theme}.png`) })
+    await screenshot(page, join(shots, `${name}-${theme}.png`))
   }
   await page.emulateMedia({ colorScheme: 'light' })
   await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'light' })

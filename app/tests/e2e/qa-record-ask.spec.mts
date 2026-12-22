@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const out = process.env.FLOW_QA_SHOTS ?? ''
 test.skip(!out, 'QA capture: set FLOW_QA_SHOTS')
@@ -63,7 +64,7 @@ async function scene(name: string, set: () => Promise<void>, after?: () => Promi
       await setTheme(t)
       await set()
       await page.waitForTimeout(250)
-      await page.screenshot({ path: join(out, `${name}-${w}-${t}.png`), animations: 'disabled' })
+      await screenshot(page, join(out, `${name}-${w}-${t}.png`))
       await after?.()
     }
 }
@@ -132,7 +133,7 @@ test('Ask: a row, a highlight, pinned, the narrow sheet, minimized, ⌘.', async
     await page.getByTestId('tab-decisions').click()
     await page.locator('[data-testid=decision][data-entity="plan:Q2#2"]').getByTestId('ask-row').click()
     await page.waitForTimeout(250)
-    await page.screenshot({ path: join(out, `ask-sheet-700-${t}.png`), animations: 'disabled' })
+    await screenshot(page, join(out, `ask-sheet-700-${t}.png`))
     await page.getByTestId('inline-close').click()
   }
 })

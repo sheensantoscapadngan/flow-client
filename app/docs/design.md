@@ -2487,6 +2487,8 @@ minimised and opened again.
   cards missing) or whose machine Flow no longer lists leaves, and at launch one whose thread has nothing said in it
   leaves too. Every Ask host (renderer InlineAsk) feeds the one dock (components/ask-dock.ts,
   drawn by AskDock.tsx in the shell) and says where it is (its page, tab and part), so any floating chat has it.
+  Shot: `docs/ux/record-ask-dock-{light,dark}.png` (a minimized conversation's chip at the window's foot, marked with a
+  reply that landed after it was minimized; `tests/e2e/ask.spec.mts`).
 - **Pinned, or a sheet.** The pin keeps the panel on the card's right edge, full height, its box at the foot, and
   the page moves over to make room, so the panel never covers what it is about. A card narrower than 860 px has no
   pin (there is no room for both); one narrower than 760 px gets a bottom sheet instead, which minimizes the same way.
@@ -3513,12 +3515,36 @@ version and takes its place only when it is complete.
   (`scenario_diffs`, `scenario_code`, `failed`, the counts) stay as they are. A card whose first pass could not run
   has no report and no test rows, only why.
 - **A pass writes beside what is shown.** Its report goes to the card's pending folder, and so do its screenshots and
-  recordings (`test_media`: `.pending/test-shots`, `.pending/test-videos`). When the report is accepted
-  (`accept_pending`), the pictures move into place first, each over the one of the same name, then the report, each
-  in one move, and its results join the card's record ("The story of the change" above). Only a pass with a result
-  for every scenario of the record then removes the pictures it did not take. A pass that fails or stops
-  leaves every earlier result with its pictures; what it took waits in the pending folder for the pass that continues
-  it.
+  recordings (`test_media`: `.pending/test-shots`, `.pending/test-videos`), and the commands and requests it keeps
+  with `flow rec` and `flow http` (`.pending/test-casts`, `.pending/test-http`; `pass_folder`, for a test, hand-off or
+  verify pass, which sets `FLOW_PASS_PENDING`). When the report is accepted (`accept_pending`), its results are merged
+  into the card's record ("The story of the change" above), the pictures of the results that join it move into place
+  first, each over the one of the same name, then the report and the record, each in one move (`land_test_media`,
+  "One pass's media" below). Only a pass with a result for every scenario of the record then removes the pictures it
+  did not take; commands and requests stay, since the Before pass keeps its base branch recordings beside them. A
+  pass that fails or stops leaves every earlier result with its pictures, recordings and requests; what it took waits
+  in the pending folder for the pass that continues it. Outside a pass (`flow rec` in a terminal, and the Before pass)
+  they go straight into the card's folder.
+- **One pass's media (0.5.9).** Everything the card shows of a test is of the pass whose result it shows, never a mix
+  of two. A screenshot, a command's recording (with the base branch's beside it) and a request are a result's by
+  their paths (the result lists them, `result_files`). A video (`test-videos/<ID>.mp4`, or `.webm` as
+  recorded), its poster (`<ID>.jpg`) and its replay steps (`test-replays/<ID>.json`) are the test's by its id, so a
+  result that lands takes with it every one of them an earlier pass left (`recorded_by_id`), whether or not its own
+  pass recorded one. A pass that keeps no recordings (in the terminal, the hand-off of a step, finish's verify pass)
+  or recorded no video of a test leaves no older video or steps beside its result, and the test says plainly that
+  Flow didn't keep its steps (`cant_replay.not_kept`, section 41) with Test again, which records it. What a pass took
+  of a test whose result it doesn't give (a video under its id, a file by a name that result shows) is dropped,
+  never landed over the kept result's. A rerun writes its files under the same names, so the address of every file
+  the Behaviour page shows (a screenshot, its Before, a poster, a video, a command's recording) carries when the result
+  that shows it was seen (the observation's `at`: when its pass landed it, which finish's verify pass and a step
+  finished with the person move too; `shared/page.ts` stamps each, `api.ts` `fileUrl` puts it in the address): an
+  open card reads a new result's files again, never the window's copy of the old ones. So does every other place a
+  test's file shows: a step waiting on you (its `ran_at`), the evidence on Decisions and in a behaviour's history (its
+  `at`, `api.ts` `mediaUrl`), and a picture the walkthrough's words name (the card's newest result, `testsSeen`). Every
+  address of a task file says its stamp, or why its file needs none (`WRITTEN_ONCE`: an attachment, kept by its id;
+  `READ_EACH_TIME`: a log or a report's text, read with fetch each time). Tests: tests/unit_test.py
+  `land_media_test`, tests/run.py `results_kept_test`, `rec_test`, `http_cmd_test`, tests/play_test.py `view_test`,
+  tests/page_test.py `stamp_test`, app `tests/unit/media-address.test.ts`.
 - **One result per scenario, as old as its own pass.** A scenario's result is replaced only by a pass that has a
   result for it. `seen_on` is the one place that says how a result stands: `fresh`, and `commit`, the commit it was
   seen on, once the code is no longer that. The status's test rows, the record's evidence and the Behaviour page's
@@ -6305,7 +6331,8 @@ password field that is not one of the report's `logins` makes the test not repla
 recordings, and one it recorded no video for loses its old one. A malformed file is dropped, never fatal, as a
 malformed login in a report is; so is a malformed `setup` or `needs` in the report (`validate_test_report`), which
 stays valid without them. Only a headless pass records: a pass in the terminal, the hand-off of a step to the person,
-and verify mode (`flow finish`, Claude in Chrome) keep the recordings as they were. raise-pr never includes them.
+and verify mode (`flow finish`, Claude in Chrome) keep none, and each test they give a result for loses the recording
+and video an earlier pass made of it (section 19, "One pass's media", 0.5.9). raise-pr never includes them.
 
 Decided here: a test that relied on an earlier test's sign-in gets the pass's last sign-in before it at the start of
 its lead-in; going back, reload, getByAltText and getByTitle are outside the accepted forms (the plan's list), so a test
@@ -6390,9 +6417,10 @@ first, as a test pass does, and says so: the test's state and the view's `now` h
 start ends the replay as a setup that didn't work ("the app didn't start. Try it starts it and shows why").
 
 **Why it can't be replayed** is a reason code, never words to read (0.5.8): a test whose recording has a step Flow
-can't repeat (its recording's own code, above), one with a video but no kept steps (`cant_replay.not_kept`: recorded
-by an older Flow, or last run by a pass that keeps recordings as they were, in the terminal or verify mode), one that
-only looked (`no_steps`), one with no recording at all (`not_browser`), and a machine with no Flow browser to play in
+can't repeat (its recording's own code, above), a browser test with no kept steps (`cant_replay.not_kept`: one with a
+video recorded by an older Flow, or one last run in the browser by a pass that keeps no recordings, in the terminal or
+verify mode, whose result took the earlier video and steps with it; `flowplay.no_recording`), one that only looked
+(`no_steps`), one that isn't a browser test (`not_browser`), and a machine with no Flow browser to play in
 (`no_browser`; `chrome_extension` in the terminal). The view sends each test's code with the engine's words for older
 apps (`reason`, `why`), and the view's own when this machine can't replay at all; a refused start says the code
 (the request's reason, flowowner `reason_of`), and the terminal says lib/flowreasons.json's sentence. Test again is the
@@ -7369,7 +7397,8 @@ Never seen running is never a fault or a finding: what was only read in the code
   your 2 comments once every finding is decided. 3 are still to decide." with Go through them (never hidden with no
   reason), and the decided row says "Flow drafts it once every finding is decided." in place of "Flow is drafting it".
   Tests: `app/tests/unit/left.test.ts` (and its guard that each place reads the shared functions),
-  `tests/page_test.py` `new_file_test`.
+  `tests/page_test.py` `new_file_test`. Shot: `docs/ux/findings-on-behaviour-{light,dark}.png` (Needs you, with "And 3
+  on Behaviour, under Doesn't work:" under its own rows).
   A build card is the same (`buildLeft`, from the card's open list, else its serious findings not decided): a serious
   finding a failing test shows leaves Decisions for its Doesn't work row, whose detail decides it with the choices
   Decisions has (`panels.tsx` `ClaimedFinding`, through the same `ProofSetup.finding` a review's choices come by); the

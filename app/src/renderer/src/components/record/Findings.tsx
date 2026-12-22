@@ -27,7 +27,7 @@ import { codeLink, picturesNotPosted, type ReviewView } from '../../../../shared
 import { blocked, FINDING_PICTURES, sentOf } from '../../../../shared/attachments'
 import type { FindingScenario, TaskStatus } from '../../../../shared/types'
 import { checkMark, EXPLAINED_LINE, NOT_CONFIRMED } from '../../../../shared/verified'
-import { fileUrl, flow } from '../../api'
+import { fileUrl, flow, WRITTEN_ONCE } from '../../api'
 import { useAttachments, type Upload } from '../../attach'
 import { pastedFiles, PromptInputAddFiles, PromptInputAttachments } from '../../ai-elements/prompt-input'
 import { useIntent } from '../../intent'
@@ -659,7 +659,7 @@ function RowDetail({ task, r }: { task: string; r: FindingRow }) {
         </dl>
       )}
       {r.point?.screenshot && (
-        <OpenableImage src={fileUrl(task, `attachments/${r.point.screenshot.id}`)} alt={`Screenshot of ${r.point.page ?? 'the page'}`} testid="finding-screenshot"
+        <OpenableImage src={fileUrl(task, `attachments/${r.point.screenshot.id}`, WRITTEN_ONCE)} alt={`Screenshot of ${r.point.page ?? 'the page'}`} testid="finding-screenshot"
           className="block max-h-56 max-w-full rounded-md border border-border object-contain" />
       )}
       {mine.length > 0 && (

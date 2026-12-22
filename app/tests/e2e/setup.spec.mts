@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { OS, thisMachine } from '../helpers/os.mts'
+import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const standins = join(import.meta.dirname, 'setup-standins')
@@ -59,7 +60,7 @@ for (const theme of ['light', 'dark'] as const) {
           const steps = [...document.querySelectorAll('.setup-step')].filter((el) => el.scrollWidth > el.clientWidth + 1)
           return [c.scrollWidth > c.clientWidth + 1 ? 'page' : '', ...steps.map((el) => el.getAttribute('data-testid'))].filter(Boolean)
         }), name).toEqual([])
-        await page.screenshot({ path: join(shots, `${theme}-${name}.png`) })
+        await screenshot(page, join(shots, `${theme}-${name}.png`))
       }
       const done = (id: string) => expect(step(id)).toHaveAttribute('data-status', 'done', { timeout: 20_000 })
 

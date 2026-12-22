@@ -3,7 +3,7 @@
 // that is where a tool's last words are.
 import { Check, Copy } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { fileUrl, flow } from '../api'
+import { fileUrl, flow, READ_EACH_TIME } from '../api'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 
@@ -25,7 +25,7 @@ export function LogView({ task, log, reason, testid = 'log-view', reasonTestid, 
     if (!log) return
     let alive = true
     const name = log.split('/').pop() ?? ''
-    const read = task && name ? fetch(fileUrl(task, `logs/${name}`)).then((r) => (r.ok ? r.text() : null)) : Promise.resolve(null)
+    const read = task && name ? fetch(fileUrl(task, `logs/${name}`, READ_EACH_TIME)).then((r) => (r.ok ? r.text() : null)) : Promise.resolve(null)
     void read.catch(() => null).then((t) => alive && setText(t ?? ''))
     return () => {
       alive = false

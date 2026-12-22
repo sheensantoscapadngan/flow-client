@@ -54,7 +54,7 @@ as Codex does. A prompt with "- Mode: echo" prints a known message (ECHO; FAKE_E
 its exit), so a test can compare a run's output with what text mode printed.
 FAKE_REC=<command> makes the test pass record that command with `flow rec` (FAKE_REC_BASE=1: on the base branch too)
 and give T2 an exchange that names the recording, with typed text beside it that Flow must not show, and one that
-names a recording outside the card folder.
+names a recording outside the card folder. A pass that stops (FAKE_TEST_STOP) records it before it stops.
 """
 import glob
 import json
@@ -1709,13 +1709,16 @@ def fake_claude():
                     {"type": "text", "text": "Now testing T1.\nT1 passed: the average shows."}]}}))
                 sys.stdout.flush()
             open(os.path.join(shots, "T1-0-setup.png"), "w").write("png")
+            if os.environ.get("FAKE_REC"):
+                record_cli([])  # what it recorded before it stopped
             open(re.search(r"^- Progress file \([^\n]*\): (\S+)$", prompt, re.M).group(1), "w").write("set up flow-test-fixture\n")
             return
         if shots and "T1" not in left:
             open(os.path.join(shots, "T1-1-end.png"), "wb").write(png_bytes())
             if os.environ.get("FAKE_BEFORE_SHOTS"):
                 open(os.path.join(shots, "T1-1-before-default.png"), "wb").write(png_bytes())
-        videos = after("- Videos folder:")
+        # FAKE_NO_VIDEO=1: a pass that records no video of T1.
+        videos = None if os.environ.get("FAKE_NO_VIDEO") else after("- Videos folder:")
         if videos and os.environ.get("FAKE_REAL_MEDIA") and "T1" not in left:
             # A real two-second recording, for an app's evidence view; ffmpeg, when installed, cuts it to an mp4.
             shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "stand-in-video.webm"), os.path.join(videos, "T1.webm"))
