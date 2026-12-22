@@ -38,7 +38,7 @@ import { githubName, toBranches, toRepoSearch } from '../shared/repos'
 import { DemoMachines } from './fixtures-machines'
 import { DemoInbox } from './fixtures-inbox'
 import { DemoAddress } from './fixtures-address'
-import { allSettled, decideStatus, demoDecide, demoFindingsCards } from './fixtures-decide'
+import { allSettled, decideStatus, demoDecide, demoFindingsCards, threadFinding } from './fixtures-decide'
 import { carriedOver } from './fixtures-carried'
 import { withDemoOpen } from './fixtures-open'
 import { ANSWER_TURN_MS, questionsLeft, takeBack, takeIn, threadChoice, twoQuestions, withPlanAnswers } from './fixtures-answers'
@@ -1115,6 +1115,13 @@ export class FixtureSource implements DataSource {
         push({ type: 'flow', event: 'recorded', decision: String((r.decision as { id?: unknown }).id ?? ''), chosen: d.chosen, why: d.why, question: d.question,
           entity, to_plan: !this.status(c).plan?.approved, at: new Date().toISOString() })
       }
+      // The person decided a finding in its own thread: recorded as its row's button would be, said under the reply.
+      const decided = c.kind === 'build' ? threadFinding(this.status(c), key, message) : null
+      if (decided) {
+        const out = await this.decide(c.name, key, decided.choice, decided.reason, 'thread')
+        push({ type: 'flow', event: 'recorded', chosen: decided.chosen, why: decided.reason, entity: key, review: false,
+          finding: { key, decision: decided.choice, note: decided.reason, decided_in: 'thread' }, fixes_due: Boolean(out?.fixes_due), at: new Date().toISOString() })
+      }
       return
     }
     if (reply) {
@@ -1885,7 +1892,7 @@ export class FixtureSource implements DataSource {
     return this.planReview.answer(name, id, answer, text)
   }
 
-  async decide(name: string, subject: string, choice: DecisionChoice, reason: string) {
+  async decide(name: string, subject: string, choice: DecisionChoice, reason: string, from?: 'thread') {
     const c = this.card(name)
     // Held while an e2e test sets `globalThis.__flowDemoDecideHold`, so it can see what a click shows before the engine
     // answers.
@@ -1899,7 +1906,7 @@ export class FixtureSource implements DataSource {
     // answer says when the fixes are due (fixtures-decide.ts).
     const extra = demoFindingsCards().has(c.name)
     const raw = c.at === AT['5-needs-you'] ? structuredClone(this.snapshots[c.at]) : null
-    const out = demoDecide(c, raw, subject, choice, reason, extra)
+    const out = demoDecide(c, raw, subject, choice, reason, extra, from)
     if (raw && allSettled(c, raw, extra)) c.at = AT['6-ready-to-test']
     return out
   }

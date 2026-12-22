@@ -56,6 +56,8 @@ export interface FindingRow {
   /** It restates a finding dropped in an earlier round: that drop stands for it, with its note or reason. Kept as
    * decided; nothing to undo or note on it. */
   carried: CarriedDecision | null
+  /** Decided in its own conversation, not on the row (bin/flow finding_decided): the row says so. */
+  inConversation?: boolean
 }
 
 export interface FindingsModel {
@@ -242,7 +244,8 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
     else alone.push(c)
   }
   const rows: FindingRow[] = []
-  const foundRow = (f: Finding, state: RowState, note: string | null | undefined, round: number, draftId: string, said?: string | null): FindingRow => {
+  const foundRow = (f: Finding, state: RowState, note: string | null | undefined, round: number, draftId: string, said?: string | null,
+    decidedIn?: 'thread'): FindingRow => {
     const ps = under.get(f.key) ?? []
     return {
       key: f.key, source: 'found', title: f.title, what: f.failure_scenario || f.consequence || f.problem || null,
@@ -250,7 +253,8 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
       tidy: f.kind === 'cleanup', unsure: Boolean(f.unsure), clear: f.kind === 'defect' && !f.unsure,
       finding: f, scenarios: f.scenarios ?? [], points: ps, choice: null, point: null, state,
       comment: state === 'comment' ? comment(draftId, note, f.title) : null,
-      suggested: suggestComment(f, ps, f.title), round, draftId, said: said?.trim() || null, carried: null
+      suggested: suggestComment(f, ps, f.title), round, draftId, said: said?.trim() || null, carried: null,
+      ...(state !== 'open' && decidedIn === 'thread' ? { inConversation: true } : {})
     }
   }
   // One that restates an earlier round's finding (`same_as`) is not new: the earlier decision stands, so it is not shown
@@ -272,12 +276,12 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
     }
     const d = v.decisions.get(f.key)
     const state: RowState = !d ? 'open' : d.decision === 'drop' ? 'drop' : 'comment'
-    rows.push(foundRow(f, state, d?.note, f.round ?? 1, f.id, d?.said))
+    rows.push(foundRow(f, state, d?.note, f.round ?? 1, f.id, d?.said, d?.decided_in))
   }
   // A follow-up round's own findings: the round after the one that found them, each decided as any other.
   for (const rf of laterFindings(v.followup?.findings ?? [])) {
     const state: RowState = rf.decision === 'drop' ? 'drop' : rf.decision || rf.raised ? 'comment' : 'open'
-    rows.push(foundRow(roundAsFinding(rf), state, null, rf.round + 1, rf.point ?? rf.id, rf.said))
+    rows.push(foundRow(roundAsFinding(rf), state, null, rf.round + 1, rf.point ?? rf.id, rf.said, rf.decided_in))
   }
   const latest = Math.max(0, ...(v.followup?.findings ?? []).map((f) => f.round))
   for (const rf of (v.followup?.findings ?? []).filter((f) => f.same_as && f.round === latest)) carriedDrop(roundAsFinding(rf), rf.round + 1, rf.point ?? rf.id)

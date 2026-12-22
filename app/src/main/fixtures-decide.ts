@@ -8,7 +8,8 @@ import { settleStops } from '../shared/logic'
 import type { DecisionChoice, Finding, TaskStatus } from '../shared/types'
 
 export interface DecideCard {
-  decided: { subject: string; choice: DecisionChoice; reason: string }[]
+  /** `from`: decided in the finding's own conversation (threadFinding), not on its row. */
+  decided: { subject: string; choice: DecisionChoice; reason: string; from?: 'thread' }[]
   /** The fixes the demo's Fix it stream has made. */
   made?: Set<string>
 }
@@ -34,8 +35,8 @@ const busy = () => Boolean((globalThis as { __flowDemoBusy?: boolean }).__flowDe
 const latest = (c: DecideCard) => new Map(c.decided.map((d) => [d.subject, d]))
 
 /** Records one decision as `flow decide` would, busy or not; says whether the fixes are due. */
-export function demoDecide(c: DecideCard, s: TaskStatus | null, subject: string, choice: DecisionChoice, reason: string, extra: boolean) {
-  c.decided.push({ subject, choice, reason })
+export function demoDecide(c: DecideCard, s: TaskStatus | null, subject: string, choice: DecisionChoice, reason: string, extra: boolean, from?: 'thread') {
+  c.decided.push({ subject, choice, reason, ...(from ? { from } : {}) })
   return { finding: subject, choice, fixes_due: s ? Boolean(decideStatus(c, s, extra).findings?.fixes_due) : false }
 }
 
@@ -58,12 +59,14 @@ export function decideStatus(c: DecideCard, s: TaskStatus, extra: boolean): Task
     const d = last.get(f.key)
     const isMade = d?.choice === 'fix' && made.has(f.key)
     return d && (d.choice === 'drop' || d.choice === 'note' || d.choice === 'defer' || isMade)
-      ? [{ ...f, pending_fix: false, decided: { choice: d.choice as 'drop' | 'note' | 'defer' | 'fix', reason: d.reason.trim() || null, ...(isMade ? { made: true } : {}) } }] : []
+      ? [{ ...f, pending_fix: false, decided: { choice: d.choice as 'drop' | 'note' | 'defer' | 'fix', reason: d.reason.trim() || null, ...(isMade ? { made: true } : {}) },
+          ...(d.from ? { decided_in: d.from } : {}) }] : []
   })
   const open = all.filter((f) => !settled(f.key)).map((f) => {
     const note = pending(f.key) ? last.get(f.key)!.reason.trim() : ''
     const how = note ? { text: note, from: 'you' as const } : f.agreed_fix ? { text: f.agreed_fix, from: 'thread' as const } : undefined
-    return { ...f, pending_fix: pending(f.key), ...(note ? { fix_note: note } : {}), ...(how ? { fix_how: how } : {}) }
+    const from = pending(f.key) ? last.get(f.key)!.from : undefined
+    return { ...f, pending_fix: pending(f.key), ...(note ? { fix_note: note } : {}), ...(how ? { fix_how: how } : {}), ...(from ? { decided_in: from } : {}) }
   })
   const blocking = [...(s.findings.blocking ?? []), ...(extra ? MORE_FINDINGS.map((f) => f.key) : [])].filter((k) => !settled(k))
   const waiting = open.filter((f) => f.pending_fix)
@@ -72,4 +75,16 @@ export function decideStatus(c: DecideCard, s: TaskStatus, extra: boolean): Task
   if (waiting.length) stops.push({ code: 'fixes_pending', title: 'Fixes you decided are not made yet', detail: waiting.map((f) => f.key).join(', '), action: 'discuss' })
   return settleStops({ ...s, running, needs_you: stops,
     findings: { ...s.findings, open, decided, blocking, fixes_due: waiting.length > 0 && blocking.every(pending) } })
+}
+
+/** A finding decided in its own thread on the demo data, as the thread agent's call records it (bin/flow
+ * finding_decided): "Drop it, <reason>" and "Fix it" decide it, as its row's Drop and Fix it would; a question, or
+ * anything else, decides nothing. */
+export function threadFinding(s: TaskStatus, key: string, message: string): { choice: 'fix' | 'drop'; chosen: string; reason: string } | null {
+  if (!s.findings?.open.some((f) => f.key === key)) return null
+  const said = message.trim()
+  const m = said.endsWith('?') ? null : /^(?:ok,?\s*)?(drop it|fix it)\b[,.:]?\s*(.*)$/i.exec(said)
+  if (!m) return null
+  const drop = /^drop/i.test(m[1])
+  return { choice: drop ? 'drop' : 'fix', chosen: drop ? 'Drop' : 'Fix it', reason: drop ? m[2].replace(/\.$/, '') : '' }
 }

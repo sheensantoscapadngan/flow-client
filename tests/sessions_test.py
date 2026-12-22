@@ -461,11 +461,37 @@ def card_live(e, api, task, keys):
           "a finding decided since the group's last message is one line in the next one (%s)"
           % (r.stdout + r.stderr)[-300:])
 
+    print("== deciding in the pass: the group's agent records it through its tool, for the finding asked about")
+    argv = json.loads(open(os.path.join(e.count, "live-argv")).read().splitlines()[-1])
+    config = argv[argv.index("--mcp-config") + 1] if "--mcp-config" in argv else "{}"
+    check("pass-%s.json" % group in config and "mcp__decide__record_decision" in first
+          and "In `about`, name the finding by its title" in first,
+          "the group's agent has the group's record_decision tool, and the pass's opening says how to name the finding")
+    starts = counter(e.count, "live-start")
+    open(os.path.join(e.count, "thread-decide.json"), "w").write(json.dumps(
+        {"choice": "Drop", "why": "made up", "about": "Free shipping kept after the discount"}))
+    lines = turn_lines(api, name, keys["BUG-3"], "and drop the shipping one too")
+    refused = open(os.path.join(e.count, "thread-decide-said")).read().splitlines()[-1]
+    check("only the finding the user's message is about" in refused and not flow_events(lines, "recorded"),
+          "a call about another finding of the group than the one asked about is refused (%s)" % refused)
+    open(os.path.join(e.count, "thread-decide.json"), "w").write(json.dumps(
+        {"choice": "Drop", "why": "tax rules differ by shop", "about": "Tax charged before the discount"}))
+    lines = turn_lines(api, name, keys["BUG-3"], "ok, drop it, tax rules differ by shop")
+    rec = flow_events(lines, "recorded")
+    decided = {f["key"]: f for f in e.json("status", "--json", cwd=e.repo)["findings"].get("decided") or []}
+    check(rec and rec[0]["entity"] == keys["BUG-3"] and rec[0]["finding"]["decision"] == "drop"
+          and decided.get(keys["BUG-3"], {}).get("decided_in") == "thread"
+          and decided[keys["BUG-3"]]["decided"]["reason"] == "tax rules differ by shop"
+          and counter(e.count, "live-start") == starts,
+          "the finding asked about is decided through its row's path, in the same running agent (%s)" % rec)
+
     print("== rollover: past the budget, a summary on the cheap model, and the next message starts a fresh session")
     open(os.path.join(e.count, "turn-context"), "w").write("150000")
     turn_lines(api, name, keys["BUG-3"], "remind me what tax does here")
     os.unlink(os.path.join(e.count, "turn-context"))
-    rolled = wait_for(lambda: sessions_file(task)[s3].get("seed"), 60)
+    # The summarised line goes into the transcripts just after the new session is noted: wait for both.
+    rolled = wait_for(lambda: sessions_file(task)[s3].get("seed") and '"summarised"' in open(os.path.join(
+        task, "conversations", "thread-%s.jsonl" % s3)).read(), 60)
     check(rolled and counter(e.count, "summarise-chat") == 1, "the conversation was summarised in the background")
     model = json.loads(open(os.path.join(e.count, "summarise-chat-args")).read())
     check("--model" in model and model[model.index("--model") + 1] == "sonnet",
@@ -654,6 +680,15 @@ def review_findings_test():
               and "Decided since: “Free shipping kept after the discount” → drop it" in said
               and "Brief for the finding “Tax charged before the discount”" in said,
               "the next finding shares the session, told the decision since in one line")
+        open(os.path.join(e.count, "thread-decide.json"), "w").write(json.dumps(
+            {"choice": "Comment on it", "why": "ask why tax comes first", "about": "Tax charged before the discount"}))
+        lines = turn_lines(api, "review-feature", keys["BUG-3"], "Ask the author why tax comes first")
+        rec = flow_events(lines, "recorded")
+        d = {x["key"]: x for x in e.json("status", "--json", cwd=where)["triage"]["decisions"]}.get(keys["BUG-3"], {})
+        check("Comment on it or Drop it (asking the author something is Comment on it)" in first
+              and rec and rec[0]["finding"]["decision"] == "comment" and d.get("decision") == "comment"
+              and d.get("said") == "ask why tax comes first" and d.get("decided_in") == "thread",
+              "deciding in the review's pass records it as the row's Comment on it, with the person's note (%s)" % d)
     finally:
         api.live_close()
 

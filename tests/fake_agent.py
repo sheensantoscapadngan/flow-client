@@ -33,7 +33,8 @@ them changes what the change is for.
 `chrome` stands in for the agent browser's headless Chrome. Screenshots are real PNGs; FAKE_REAL_MEDIA=1 makes the test
 video a real two-second webm (tests/fixtures/stand-in-video.webm). FAKE_TURN_FAIL fails a session turn; FAKE_THREAD_EDIT=1
 makes a finding thread's turn edit calc.js, and FAKE_THREAD_REPLY adds its words to a thread turn's reply.
-FAKE_THREAD_DECIDE (JSON {choice, why}) makes a decision thread's turn call its record_decision tool, and
+FAKE_THREAD_DECIDE (JSON {choice, why[, about]}, or a thread-decide.json file in the counter dir for the next turn)
+makes a thread's turn call its record_decision tool, and
 FAKE_CHECK_VERDICT is more of check-decision's verdict (JSON).
 FAKE_TURN_TOOLS=1 (or a turn-tools file in the counter dir) makes a turn think and use tools; FAKE_TURN_SLEEP (or a turn-sleep file) keeps a turn running that long (SIGINT ends it); a turn with images records its stream-json input in stream-input.jsonl.
 FAKE_TURN_BROWSER=1 makes a turn drive the chat's browser (one Playwright MCP tool call), as a reply Flow carries on with
@@ -784,7 +785,7 @@ UNDERNEATH = {"part": "underneath", "summary": "1 new column and 1 migration; 1 
 def mcp_call(config, server, tool, arguments):
     """One call of a tool on an MCP server named in a --mcp-config file: started, initialized, called, closed. Returns
     the tool's text."""
-    spec = json.load(open(config))["mcpServers"][server]
+    spec = (json.loads(config) if config.lstrip().startswith("{") else json.load(open(config)))["mcpServers"][server]
     proc = subprocess.Popen([spec["command"]] + list(spec.get("args") or []), stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, text=True)
     sent = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
@@ -901,12 +902,18 @@ def fake_turn():
         open("calc.js", "a").write("thread edit\n")
     if kind == "thread" and os.environ.get("FAKE_THREAD_REPLY"):
         reply += "\n\n" + os.environ["FAKE_THREAD_REPLY"]
-    if kind == "thread" and os.environ.get("FAKE_THREAD_DECIDE") and "--mcp-config" in args:
-        # The person chose in a decision's own thread: the agent records it through the turn's record_decision tool
-        # (bin/flow thread_decide), as a real agent would, by calling the MCP server Flow gave it.
-        said = mcp_call(args[args.index("--mcp-config") + 1], "decide", "record_decision",
-                        json.loads(os.environ["FAKE_THREAD_DECIDE"]))
+    # A file in the counter dir does it for the next turn only (a live session's agent keeps the env it started with).
+    decided = os.environ.get("FAKE_THREAD_DECIDE")
+    if kind == "thread" and os.path.exists(os.path.join(C, "thread-decide.json")):
+        decided = open(os.path.join(C, "thread-decide.json")).read()
+        os.unlink(os.path.join(C, "thread-decide.json"))
+    if kind == "thread" and decided and "--mcp-config" in args:
+        # The person chose in the thread: the agent records it through the turn's record_decision tool (bin/flow
+        # thread_tool), as a real agent would, by calling the MCP server Flow gave it. What the tool said is kept
+        # (thread-decide-said), a refusal included.
+        said = mcp_call(args[args.index("--mcp-config") + 1], "decide", "record_decision", json.loads(decided))
         bump("thread-decide")
+        open(os.path.join(C, "thread-decide-said"), "a").write(said + "\n")
         reply += "\n\n" + said
     # A blocked test's own chat (Let Flow set it up): a turn writes Flow's plan; the go ahead "sets it up" (a marker in
     # its folder) and says how it went (FAKE_SETUP=fail: not ready; =edit: it edits the change's code too), and may

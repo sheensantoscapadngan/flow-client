@@ -5544,6 +5544,145 @@ def thread_record_test():
           "an earlier decision its check says it answers again is marked changed by it too (%s)" % rec[other["id"]])
 
 
+# Findings of an invented shop change, for the finding threads' tests: each one left to the person.
+SHOP_FINDINGS = [
+    {"id": "BUG-1", "file": "calc.js", "line": 1, "severity": "high", "title": "An empty cart totals to nothing",
+     "problem": "The total of no items is undefined.", "fix": "Start the sum at 0.", "who": "every new shopper"},
+    {"id": "BUG-2", "file": "calc.js", "line": 1, "severity": "medium", "title": "Tax charged before the discount",
+     "problem": "Tax uses the subtotal.", "fix": "Tax the discounted amount.", "who": "every order with a code"},
+]
+
+
+def finding_thread_record_test():
+    print("== a finding decided in its own thread is recorded as its button would be, through the agent's call")
+    e = Env("finding-thread-record")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-74")
+    build = {"FAKE_PLAN_ANSWER": "yes", "FAKE_AUTOFIX_DEFER": "BUG-1,BUG-2", "FAKE_AUTOFIX": "",
+             "FAKE_REVIEW_FINDINGS": json.dumps({"review-bugs": SHOP_FINDINGS, "*": []})}
+    e.flow("plan", "TEST-74", env=build)
+    e.flow("approve", env=build)
+    e.flow("run", env=build)
+    folder = os.path.join(e.work, "TEST-74")
+    where = None
+    keys = {f["id"]: f["key"] for f in json.loads(e.flow("status", "--json"))["findings"]["open"]}
+    check(sorted(keys) == ["BUG-1", "BUG-2"], "the card has two findings to decide (%s)" % sorted(keys))
+    if sorted(keys) != ["BUG-1", "BUG-2"]:
+        return
+
+    def turn(at, key, words, decide=None):
+        r = subprocess.run([FLOW, "thread", key, "--turn", "--message", words], cwd=at.repo if at is e else where,
+                           env=dict(at.env, **({"FAKE_THREAD_DECIDE": json.dumps(decide)} if decide else {})),
+                           capture_output=True, text=True, timeout=FLOW_TIMEOUT_S)
+        return r, ndjson(r.stdout)
+
+    def finding(key):
+        f = json.loads(e.flow("status", "--json"))["findings"]
+        return next((dict(x, open=True) for x in f["open"] if x["key"] == key), None) or next(
+            (x for x in f.get("decided") or [] if x["key"] == key), None)
+
+    def point(key):
+        notes = open(os.path.join(folder, "discuss-notes.md")).read()
+        return [p for p in json.loads(re.findall(r"```json\n(.*?)\n```", notes, re.S)[-1])["points"]
+                if p.get("finding") == key][-1]
+
+    key = keys["BUG-1"]
+    r, lines = turn(e, key, "Is this worth fixing?")
+    prompt = [json.loads(l) for l in open(e.count + "/thread-turn-prompts")][-1]["prompt"]
+    check(r.returncode == 0 and "mcp__decide__record_decision" in prompt and "Fix it, Say how, Drop, Note or Later" in prompt
+          and "Call it only once they have decided" in prompt and "\"Is this worth fixing?\"" in prompt
+          and "--mcp-config" in open(e.count + "/thread-turn-args").read(),
+          "a finding's thread gives its agent the record_decision tool with the finding's buttons, and says when to "
+          "call it, with examples")
+    check(not flow_events(lines, "recorded") and finding(key).get("open") and not finding(key).get("pending_fix")
+          and e.n("thread-decide") == 0,
+          "while the person is still weighing it, the agent records nothing and the finding stays open")
+
+    r, lines = turn(e, key, "Just ignore it", decide={"choice": "Ignore it", "why": "not now"})
+    said = open(e.count + "/thread-decide-said").read()
+    check(r.returncode == 0 and "one of the finding's buttons" in said and "Fix it; Say how; Drop; Note; Later" in said
+          and not flow_events(lines, "recorded") and finding(key).get("open"),
+          "a choice that is not one of its buttons is refused, saying which they are, and nothing is recorded (%s)"
+          % said.strip())
+
+    r, lines = turn(e, key, "Drop it, nobody checks out an empty cart",
+                    decide={"choice": "drop", "why": "nobody checks out an empty cart"})
+    rec = flow_events(lines, "recorded")
+    f = finding(key)
+    check(r.returncode == 0 and len(rec) == 1 and rec[0]["chosen"] == "Drop" and rec[0]["entity"] == key
+          and rec[0]["finding"] == {"key": key, "decision": "drop", "note": "nobody checks out an empty cart",
+                                    "decided_in": "thread"}
+          and rec[0]["review"] is False and rec[0]["fixes_due"] is False,
+          "the agent's call is said under the reply, as the decision the row's Drop would send, in the button's own "
+          "words (%s)" % rec)
+    check(f and not f.get("open") and f["decided"] == {"choice": "drop", "reason": "nobody checks out an empty cart"}
+          and f.get("decided_in") == "thread" and point(key).get("decided_in") == "thread"
+          and point(key)["source"] == "app" and flow_events(lines, "result")[-1]["decision"]["decision"] == "drop",
+          "it is recorded through the row's own path: the finding is decided, with their reason, marked as decided in "
+          "its conversation (%s)" % f)
+    events = [json.loads(l) for l in open(os.path.join(folder, "events.jsonl"))]
+    check([x for x in events if x["type"] == "decision" and x["subject"] == key and x["decision"] == "drop"]
+          and "decided in its conversation" in open(os.path.join(folder, "discuss-notes.md")).read(),
+          "it is a decision event, and the notes say where it was decided")
+    e.flow("decide", key, "note", "--reason", "worth a line in the docs")
+    f = finding(key)
+    check(f["decided"]["choice"] == "note" and "decided_in" not in f and "decided_in" not in point(key),
+          "decided again with the row's buttons, it no longer says it was decided in conversation")
+
+    other = keys["BUG-2"]
+    r, lines = turn(e, other, "Fix it by taxing after the discount",
+                    decide={"choice": "Say how", "why": "tax the discounted amount"})
+    rec = flow_events(lines, "recorded")
+    f = finding(other)
+    check(r.returncode == 0 and rec and rec[0]["finding"]["decision"] == "fix" and f.get("pending_fix")
+          and f.get("fix_note") == "tax the discounted amount" and f.get("decided_in") == "thread"
+          and rec[0]["fixes_due"] is True,
+          "Say how decides the fix with their line on how, and says the fixes are due now that nothing is left (%s)"
+          % rec)
+
+    print("== a review finding decided in its own thread: Comment on it, with the person's note")
+    v = Env("finding-thread-review")
+    v.env["FAKE_PR_BRANCH"] = "feature"
+    v.git("init", "-q", "-b", "main")
+    open(v.repo + "/calc.js", "w").write("orig\n")
+    v.git("add", ".")
+    v.commit("init")
+    v.git("checkout", "-qb", "feature")
+    open(v.repo + "/calc.js", "a").write("total\n")
+    v.commit("change")
+    v.git("checkout", "-q", "main")
+    v.flow("review", "https://github.com/acme/app/pull/7", "--no-triage", "--no-test", "--no-doc",
+           env={"FAKE_REVIEW_FINDINGS": json.dumps({"review-bugs": SHOP_FINDINGS, "*": []})})
+    task = os.path.join(v.work, "review-feature")
+    where = json.load(open(os.path.join(task, "state.json")))["worktree"]
+    st = json.loads(subprocess.run([FLOW, "status", "--json"], cwd=where, env=v.env, capture_output=True,
+                                   text=True).stdout)
+    rkeys = {f["id"]: f["key"] for f in st["findings"]["open"]}
+    check(sorted(rkeys) == ["BUG-1", "BUG-2"], "the review has two findings to decide (%s)" % sorted(rkeys))
+    if sorted(rkeys) != ["BUG-1", "BUG-2"]:
+        return
+    r, lines = turn(v, rkeys["BUG-1"], "Ask the author why an empty cart is allowed",
+                    decide={"choice": "Comment on it", "why": "ask why an empty cart is allowed"})
+    prompt = [json.loads(l) for l in open(v.count + "/thread-turn-prompts")][-1]["prompt"]
+    rec = flow_events(lines, "recorded")
+    st = json.loads(subprocess.run([FLOW, "status", "--json"], cwd=where, env=v.env, capture_output=True,
+                                   text=True).stdout)
+    d = next((x for x in st["triage"]["decisions"] if x["key"] == rkeys["BUG-1"]), {})
+    check("Comment on it or Drop it (asking the author something is Comment on it)" in prompt
+          and "mcp__decide__record_decision" in prompt,
+          "a review finding's thread says its buttons are the tool's choices, asking the author being a comment")
+    check(r.returncode == 0 and rec and rec[0]["review"] is True
+          and rec[0]["finding"] == {"key": rkeys["BUG-1"], "decision": "comment", "note": "",
+                                    "said": "ask why an empty cart is allowed", "decided_in": "thread"}
+          and d.get("decision") == "comment" and d.get("said") == "ask why an empty cart is allowed"
+          and d.get("decided_in") == "thread" and rkeys["BUG-1"] not in st["triage"]["undecided"],
+          "it is recorded as the row's Comment on it with their note, marked as decided in its conversation (%s %s)"
+          % (rec, d))
+
+
 def plan_answer_test():
     print("== plan review findings: each answered on its row, the plan revised once all are, kept ones count")
     e = Env("plan-answer")
@@ -18609,7 +18748,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])

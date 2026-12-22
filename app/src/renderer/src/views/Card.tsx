@@ -109,6 +109,7 @@ import { mod } from '../os'
 import { FailedReviews } from '../components/FailedReviews'
 import { LogView } from '../components/LogView'
 import { failedReviews } from '../../../shared/failed'
+import { useThreadFixes } from '../threadDecide'
 
 export interface CardNav {
   name: string
@@ -397,6 +398,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       if (fresh.length && s.findings?.fixes_due) void fix(null)
     }
   }, [s, fix])
+  // A finding decided in its own conversation starts the fixes as its button would (threadDecide.ts).
+  const fixAll = useCallback(() => fix(null), [fix])
+  useThreadFixes(name, fixAll)
 
   if (!s || !primary)
     return (

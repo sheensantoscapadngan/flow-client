@@ -347,6 +347,9 @@ export interface Finding {
   /** A build finding decided (`findings.decided`, bin/flow decided_views): what was chosen other than with a fix, and
    * the reason given; or a fix made (`made`), with the person's line on how. */
   decided?: { choice: 'drop' | 'note' | 'defer' | 'fix'; reason?: string | null; made?: boolean }
+  /** Where its decision (a fix waiting, or `decided`) was made when not on its row: in its own conversation
+   * (bin/flow finding_decided), which the row says. */
+  decided_in?: 'thread'
   /** How the person wants the pending fix made, in their words (Fix it's line). */
   fix_note?: string
   /** The way to fix it the finding's thread settled, in one line (its "Say how:" line, bin/flow cmd_thread). */
@@ -967,6 +970,8 @@ export interface TriageDecision {
   reason?: string
   /** The person's own note on it, in a line: how the comment should read, or why they dropped it. */
   said?: string
+  /** Decided in the finding's own conversation (bin/flow finding_decided), not on its row. */
+  decided_in?: 'thread'
   verdict?: string
   file?: string | null
   line?: number | null
@@ -1134,6 +1139,8 @@ export interface RoundFinding extends Omit<Partial<Finding>, 'key' | 'id' | 'tit
   raised: boolean
   /** The person's decision on it; absent from an engine older than deciding it on Findings (API level 15). */
   decision?: 'comment' | 'drop' | 'ask' | null
+  /** Decided in its own conversation (bin/flow finding_decided), not on its row. */
+  decided_in?: 'thread'
   /** The discussion point that holds the decision, and the comment's draft. */
   point?: string | null
 }

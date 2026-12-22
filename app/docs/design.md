@@ -248,6 +248,25 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   still there; nothing goes to a toast, and a thread's suggested choice that sent it says it there only while its
   line is the one that sent it, so it is never said twice. One mechanism for all of them:
   shared/fold.ts (the fold, pure, tests/unit/fold.test.ts) through renderer/src/decideFold.ts `useDecideFold`.
+- **Decided in conversation (0.5.9).** A finding decided in its own thread is decided as its buttons would decide it.
+  The thread's agent has the record_decision tool (lib/flowdecidemcp.py, bin/flow `thread_tool`), whose choices are
+  the row's buttons word for word: Fix it, Say how, Drop, Note and Later on the person's own change, Comment on it and
+  Drop it on someone else's PR (asking the author is a comment). It calls it once the person has decided ("Drop it,
+  nobody checks out an empty cart", "Yes" to a fix it put to them), never while they weigh it ("Is this worth
+  fixing?"), with `why` as the row would take it: the reason, the line on how for Say how, the person's note on a
+  review. Flow records the call through the path the buttons take (`decide_items`, the same as `flow decide` and the
+  app's route), marked `decided_in: thread` on the decision (a later decision on the row drops it), and says it under
+  the reply ("Recorded: Drop · **Change**", Change opening the row on its choices). The app lays that decision on the
+  row as the click's request, already answered (renderer/src/threadDecide.ts), so the row folds where it is and the
+  next one opens, exactly as after a click, and the fixes start once they are due, as after a click. The folded row
+  says **Decided in conversation**, which opens it on that conversation. A finding's thread in a pass (section 45)
+  has the tool too: the group's agent is given one for the whole group, named by its title in `about`, and a call
+  records only the finding the person's message is about (the others are refused, so the agent never says it recorded
+  one it did not). Nothing reads the agent's words for a decision: the old "Decision:" line is gone from every
+  thread. A thread with nothing of its own to record (a walkthrough item, a passage, a decision its own row answers)
+  says plainly what the person settled, and Flow offers to keep it on the record from the conversation
+  (skills/draft-record), for them to confirm. The reviewers' threads on the person's own PR are decided on their
+  rows: their Fix it and Reply carry words the person writes or checks before anything is posted.
 - **How it will be fixed, before the fixes start.** Each open finding gives `fix_how: {text, from: you|thread}`
   (bin/flow `open_finding_view`, local files only): the person's Say how line, or the way the finding's thread
   settled (the thread file's `agreed_fix`, below), the newer of the two. A fix that waits shows it under **How you want
@@ -2366,7 +2385,7 @@ screen. Where it conflicts with an earlier section, it wins.
     - **Settled in its own thread, recorded there (0.5.9).** A plan question, or one of the person's own decisions on
       their change, talked through in its thread (Ask about this) is answered there when the person chooses there: the
       thread's agent records the choice through its tool (`record_decision`, lib/flowdecidemcp.py, given to that turn
-      only: bin/flow `thread_decide`), with their reason in their words and the conversation's turn as its source,
+      only: bin/flow `thread_tool`), with their reason in their words and the conversation's turn as its source,
       never read from what the agent wrote. It is told to call it only once they have chosen ("Let's keep them for 90
       days", "Yes" to an answer it put to them), never while they weigh it ("Which is safer?"), and never for its own
       recommendation they did not agree to. The engine records it as any decision is saved (bin/flow
