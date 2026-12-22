@@ -3579,7 +3579,9 @@ class Api:
         the inbox or New review: the repository's checkout here (cloned first when there is none, as New card does),
         then start_review. `machine` "auto" or a host runs it on another machine (its own start, over SSH, `related`
         going with it); with no other machine it runs here. `related`: as for POST /api/reviews. Answers at once
-        (202); the PR is `starting` in the inbox until its card exists, or carries `start_error`."""
+        (202); the PR is `starting` in the inbox until its card exists, or carries `start_error`. Asked again naming
+        another machine (Runs on changed while it waits) before it is handed over, the start goes there instead: at
+        once if that machine has room, else it waits there; once handed over it can't move (409)."""
         import flowmachines
         import flowmulti
         owner, name, number = self.inbox_pr(parts)
@@ -3597,36 +3599,72 @@ class Api:
         except flowmulti.MultiError as e:
             raise ApiError(e.code, str(e), e.reason)
         with self._lock:
-            if (self._inbox_starts.get(key) or {}).get("running"):
+            running = self._inbox_starts.get(key) or {}
+            if running.get("running"):
+                if (body or {}).get("machine") and machine != running["asked"]:
+                    if running.get("going"):
+                        raise ApiError(409, "it is already being made on %s" % (
+                            flowmachines.HERE if running["going"] == flowmachines.LOCAL else running["going"]))
+                    # Placed again by its own thread (work), there; until then it waits for nothing.
+                    running["asked"] = machine
+                    running.pop("waits", None)
                 return 202, {"starting": key}
             # How far along the start is (lib/flowprogress.py), for the tile and the button until the card exists;
-            # what it waits for, when it waits (`waits`), and Cancel's mark while it does (inbox_start_cancel).
+            # the machine asked for (`asked`, which Runs on can change until it is handed over); what it waits for,
+            # when it waits (`waits`), and Cancel's mark while it does (inbox_start_cancel); where it was handed over
+            # (`going`), after which it is neither moved nor taken back.
             progress = flowprogress.Progress("review-start", flowprogress.STEPS["review-start"])
             cancel = threading.Event()
-            start = self._inbox_starts[key] = {"running": True, "error": None, "progress": progress, "cancel": cancel}
+            start = self._inbox_starts[key] = {"running": True, "error": None, "progress": progress, "cancel": cancel,
+                                               "asked": machine}
         self.inbox()
 
-        def waits(run):
-            # Said on the PR's tile with Cancel while the machine's Flow is updated (never a silent wait).
+        def waits(run, asked):
+            # Said on the PR's tile with Cancel while the machine's Flow is updated (never a silent wait), unless it
+            # was moved meanwhile.
             with self._lock:
-                start["waits"] = {"machine": run.host, "to": run.to}
+                if start["asked"] == asked:
+                    start["waits"] = {"machine": run.host, "to": run.to}
+
+        def given_up(asked):
+            # Taken back (Cancel), or moved to another machine (Runs on): this placing ends before anything is made.
+            return cancel.is_set() or start["asked"] != asked
+
+        def hand_over(asked, where):
+            # Atomically with Cancel and a move: from here on it is made at `where`.
+            with self._lock:
+                if given_up(asked):
+                    raise flowmachines.StartCancelled()
+                start.pop("waits", None)
+                start["going"] = where
 
         def work():
             try:
-                where = self.inbox_machine(machine, "%s/%s" % (owner, name))
-                if where == flowmachines.LOCAL:
-                    self.inbox_start_here(owner, name, url, progress, related)
-                else:
-                    # Made on the Flow there now: after an update running there, and before any of Flow's own.
-                    with self.machine_updates().card_start(where, waits, cancel.is_set):
-                        with self._lock:
-                            start.pop("waits", None)
-                        for _ in self.follow_to(where, {"github": "%s/%s" % (owner, name)}):
-                            pass
-                        r = self.call_with_body(where, "/api/reviews/inbox/%s/%s/%d/start" % (owner, name, number),
-                                                {"related": related} if related else None)
-                    if r.returncode != 0:
-                        raise ApiError(502, "%s could not start it: %s" % (where, (r.stderr or r.stdout).strip()[-300:]))
+                while True:
+                    with self._lock:
+                        asked = start["asked"]
+                    try:
+                        where = self.inbox_machine(asked, "%s/%s" % (owner, name))
+                        if where == flowmachines.LOCAL:
+                            hand_over(asked, where)
+                            self.inbox_start_here(owner, name, url, progress, related)
+                            break
+                        # Made on the Flow there now: after an update running there, and before any of Flow's own.
+                        with self.machine_updates().card_start(where, lambda run: waits(run, asked),
+                                                               lambda: given_up(asked)):
+                            hand_over(asked, where)
+                            for _ in self.follow_to(where, {"github": "%s/%s" % (owner, name)}):
+                                pass
+                            r = self.call_with_body(where, "/api/reviews/inbox/%s/%s/%d/start" % (owner, name, number),
+                                                    {"related": related} if related else None)
+                        if r.returncode != 0:
+                            raise ApiError(502, "%s could not start it: %s" % (
+                                where, (r.stderr or r.stdout).strip()[-300:]))
+                        break
+                    except flowmachines.StartCancelled:
+                        if cancel.is_set():
+                            raise
+                        # Moved: placed again, on the machine asked for now.
                 progress.step(2)
                 done = {"running": False, "error": None, "machine": where, "at": time.time(), "progress": progress}
             except flowmachines.StartCancelled:
@@ -3657,14 +3695,15 @@ class Api:
     def inbox_start_cancel(self, parts):
         """DELETE /api/reviews/inbox/<owner>/<name>/<number>/start: Cancel on a start that waits for its machine's Flow
         update: taken back before anything is made there, and the PR waits for you again ({cancelled: true}). One not
-        waiting is not taken back: nothing was starting ({cancelled: false}), or it is being made there already (409)."""
+        waiting is not taken back: nothing was starting ({cancelled: false}), or it was handed over and is being made
+        there already (409)."""
         owner, name, number = self.inbox_pr(parts)
         key = "%s/%s#%d" % (owner, name, number)
         with self._lock:
             s = self._inbox_starts.get(key)
             if not s or not s.get("running"):
                 return {"cancelled": False}
-            if not s.get("waits"):
+            if s.get("going"):
                 raise ApiError(409, "it is being made there already, so it can't be taken back now")
             s["cancel"].set()
             del self._inbox_starts[key]

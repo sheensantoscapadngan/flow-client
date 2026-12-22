@@ -11,6 +11,7 @@ install, sign in or clone for real, or stand in for a machine with a given load.
 """
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -329,12 +330,20 @@ def place_test():
     check(q.claim("Q1")["state"] == "starting" and q.claim("Q1") is None and [c["id"] for c in q.waiting()] == ["Q2"],
           "a card is claimed once")
     check(q.cancel("Q2")["state"] == "cancelled" and not q.waiting(), "a queued card can be cancelled")
-    try:
-        q.cancel("Q1")
-        bad = False
-    except fm.PlaceError as e:
-        bad = e.code == 409
-    check(bad, "a card that already started cannot be cancelled")
+
+    def refusal(qid):
+        try:
+            q.cancel(qid)
+        except fm.PlaceError as e:
+            return e.code, e.reason, str(e)
+    started, again, missing = refusal("Q1"), refusal("Q2"), refusal("Q9")
+    check(started == (409, "failed.queue_started", "It already started, so it can't be cancelled from the queue."),
+          "a card that already started cannot be cancelled, and the refusal says why with a reason the app words (%r)"
+          % (started,))
+    check(again[:2] == (409, "failed.queue_gone") and missing[:2] == (404, "failed.queue_gone"),
+          "one cancelled already, or not in the queue at all, is gone from it (%r, %r)" % (again, missing))
+    check(not any(re.search(r"\bQ\d+\b", r[2]) for r in (started, again, missing)),
+          "no refusal names the queue's id (%r)" % [r[2] for r in (started, again, missing)])
     check(fm.public(dict(a, body={"notes": "n" * 300, "ticket": "ENG-1"}))["notes"] == "n" * 200
           and "body" not in fm.public(a), "the API shows a card's words, not its whole body")
 
@@ -567,7 +576,9 @@ def api_test():
         check(code == 202 and out["queued"]["position"] == 2, "a second card waits behind it")
         check(api("/api/queue/Q2", "DELETE")[1].get("state") == "cancelled" and api("/api/queue/Q9", "DELETE")[0] == 404,
               "a queued card can be cancelled")
-        check(api("/api/queue/Q2", "DELETE")[0] == 409, "a cancelled card cannot be cancelled again")
+        code, out = api("/api/queue/Q2", "DELETE")
+        check(code == 409 and out == {"error": "It isn't in the queue any more.", "reason": "failed.queue_gone"},
+              "a cancelled card cannot be cancelled again, and the answer's reason is for the app to word (%r)" % out)
         check(api("/api/queue/check", "POST")[1] == {"started": [], "waiting": 1}, "still no room: nothing starts")
         stub("box-b", [card, capacity_stub("inference-2", in_use=5)])
         if body_file.exists():
@@ -583,6 +594,9 @@ def api_test():
         check(cards["Q1"]["state"] == "started" and cards["Q1"]["task"] == "x" and cards["Q1"]["machine"] == "box-b"
               and "Q2" not in cards and json.loads(body_file.read_text()) == {"github": "acme/app", "notes": "Queued one"},
               "the queue shows where it started, and as which task")
+        code, out = api("/api/queue/Q1", "DELETE")
+        check(code == 409 and out.get("reason") == "failed.queue_started" and "Q1" not in out.get("error", ""),
+              "Cancel once it started is refused with the reason, not the queue's id (%r)" % out)
 
         print("== POST /api/machines: flow machine add, with its progress as it goes")
         new = host("box-new", [

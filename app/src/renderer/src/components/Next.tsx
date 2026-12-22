@@ -56,8 +56,10 @@ const TONE: Record<NextView['state'], string> = {
   stopped: 'border-failed/50'
 }
 
-/** A button on a change's panel or a review's. */
-type Act = NextAct | ReviewAct
+/** A button on a change's panel or a review's, or Cancel on a change that waits its turn to be made (New change's
+ * page, components/NewCard.tsx). */
+type Act = NextAct | ReviewAct | CancelAct
+export type CancelAct = { kind: 'cancel'; label: string }
 
 /**
  * The Next panel, a change's or a review's. `onAct` does what a button says; `busy` names the action on its way (its

@@ -940,7 +940,10 @@ the Record) order by the moment, not by the text of the time.
   no other machine it runs here as before. A change's head and
   its board tile name the machine as a small chip once there is another machine (see "Machines: what runs where").
 - If nothing has room, the change waits in a "Queued" state and starts when a slot frees up, instead of
-  overloading a machine.
+  overloading a machine. Its tile and its page have Cancel. A Cancel Flow refuses says why in plain words, never
+  the queue's id: "It already started, so it can’t be cancelled from the queue. Stop it or delete it from its card on
+  the Build board." (`failed.queue_started`), or "It isn’t in the queue any more" (`failed.queue_gone`). 2026-12-22:
+  it showed the engine's "Q1 is starting, not queued".
 
 **Repos, settings and stack data follow the change.** A machine is never ruled out for lacking a repository or
 a stack's data. Placement says what would follow (`follow: {clone, data}` on each machine), and before the change
@@ -1079,16 +1082,26 @@ Flow put it (`~/flow`) is never fetched into: this Mac's own Linux VM, which run
 A machine added with `--no-sync` is kept current like any other: its Flow is Flow's code, not the person's settings.
 One update of a machine at a time: a second ask (Update now, Try now, another look) follows the one running
 (`Updates.run`), and Set up's Flow step or a terminal's `flow machine update` waits for it (a lock per machine). A card started on a machine while its
-Flow is updated waits in the queue with "<machine> is updating its Flow to 0.5.8" (New change: "Waiting for build-box
-to finish updating Flow. It starts there by itself then."; its tile: "starts when build-box finishes updating its
-Flow", with Cancel), then starts there on the new Flow; placement gives that machine no room until it ends ("Updating
-its Flow"). A review started from the inbox on that machine waits the same way, never silently: its tile and its
-preview say "Waiting for build-box to finish updating Flow." with Cancel (the words are shared/waiting.ts
-`updateWaitLine`, the queue's too). `card_start` tells the start which run it waits for (the inbox start's `waits`,
+Flow is updated waits in the queue with "<machine> is updating its Flow to 0.5.8", then starts there on the new Flow;
+placement gives that machine no room until it ends ("Updating its Flow"). A review started from the inbox on that
+machine waits the same way, never silently. **One line says a start waits for an update, wherever it is said**:
+"Waiting for build-box to finish updating Flow." on a tile (the Build board's queued tile, the inbox tile), and with
+"It starts there by itself then." where there is room (New change's page, the inbox preview, New review's dialog, in
+place of "Starting…"), always with Cancel beside it. The words are shared/waiting.ts `updateWaitLine` and
+`updateWaitThen` only; no view words this wait itself (tests/unit/start-waits.test.ts guards it). 2026-12-22: the
+queued tile said "starts when build-box finishes updating its Flow" and New review "The review starts there…", each
+its own way. `card_start` tells the start which run it waits for (the inbox start's `waits`,
 listed as `start_waits` and on GET .../start), and Cancel (`inbox.cancel`, DELETE .../start) takes it back before
 anything is made there: the PR waits for you again at once, and a start already handed over is not taken back. New
-review's start waits the same way: the dialog says it in place of "Starting…" ("… The review starts there by itself
-then.", `reviewWaitLine`, the preview's words), and its Cancel or Escape takes the start back. A card
+review's Cancel or Escape takes its start back the same way. **Runs on moves a waiting start**: New review's Runs on
+stays as it was, and the inbox preview shows it again while the start waits; changed, the start goes where it now
+says (Start review asked again, naming that machine: `inbox_start` keeps the start's `asked` machine, and the wait in
+`card_start` ends when it changes, so the start is placed again), at once if that machine has room, else waiting
+there with the line naming it. The picker shows the new machine at once. A start already handed over (`going`) is
+neither moved nor taken back: Flow says where it is being made ("it is already being made on build-box") and the
+picker goes back (Inbox.tsx `useStartMachine`, the one hook both pickers use). New change's Runs on closes with its
+form, so its change, once waiting, has Cancel only. 2026-12-22: the start kept the machine of the click, and a
+changed Runs on did nothing. A card
 being made on a machine holds a new update off until it is made (`card_start`). 2026-12-22: this
 used to be the app's own try (`autoFlow`), only for an app copy on a machine with an app copy, which a machine Flow
 put there from a pushed commit (a clone) never was, so machines stayed behind.

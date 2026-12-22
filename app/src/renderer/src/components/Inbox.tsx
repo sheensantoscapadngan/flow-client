@@ -15,12 +15,12 @@ import { Button } from '../ui/button'
 import { Banner, Skeleton } from '../ui/feedback'
 import { Page, PageHeader } from '../ui/page'
 import { cn } from '../ui/cn'
-import { plainError } from '../../../shared/errors'
+import { couldnt, plainError } from '../../../shared/errors'
 import type { IntentAnswer, IntentKind } from '../../../shared/intent'
 import { reasonLine } from '../../../shared/reasons'
 import { active, progressLine } from '../../../shared/progress'
 import { GLANCE_ASIDE } from '../../../shared/verified'
-import { reviewWaitLine, updateWaitLine } from '../../../shared/waiting'
+import { updateWaitLine, updateWaitThen } from '../../../shared/waiting'
 import { ButtonProgress, LiveLine, ProgressBar, TileProgress, useNow } from './Progress'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -83,6 +83,27 @@ export function cancelStart(pr: Pick<InboxPr, 'key' | 'title'>) {
       markFailed = `Couldn’t cancel starting “${pr.title}”: ${r.error}`
     })
   })
+}
+
+/**
+ * Runs on for a review's start (the inbox's preview, New review). Before the start it is only the choice. Changed once
+ * the start is on its way (`starting`), the start moves there (Start review asked again, naming that machine:
+ * lib/flowapi.py inbox_start): it goes at once if that machine has room, else it waits there, and the picker shows the
+ * new machine at once. A start already handed over can't move: the picker goes back and `onRefused` says why.
+ */
+export function useStartMachine(key: string | null, starting: boolean, initial: string, onRefused: (why: string) => void): [string, (m: string) => void] {
+  const [machine, setMachine] = useState(initial)
+  const pick = (m: string) => {
+    const was = machine
+    setMachine(m)
+    if (!key || !starting || m === was) return
+    void inboxIntent(key, 'inbox.start', { machine: m }).then((r) => {
+      if (r.ok) return
+      setMachine((now) => (now === m ? was : now))
+      onRefused(couldnt('move it', r.error))
+    })
+  }
+  return [machine, pick]
 }
 
 /** A PR as shown while a Cancel on its start is on its way: waiting for you again. */
@@ -352,7 +373,8 @@ export function InboxPreviewPage({ pr, onBack, onStarted, onOpenCard, onHidden }
   const [preview, setPreview] = useState<InboxPreview | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<'start' | null>(null)
-  const [machine, setMachine] = useState('auto')
+  // Opened on a start that waits for its machine's Flow update: that machine, which Runs on can still change.
+  const [machine, pickMachine] = useStartMachine(pr.key, busy === 'start' || pr.starting, pr.startWaits ?? 'auto', setError)
   const [allFiles, setAllFiles] = useState(false)
   const [showFiles, setShowFiles] = useState(false)
   const others = useHasOtherMachines()
@@ -429,8 +451,9 @@ export function InboxPreviewPage({ pr, onBack, onStarted, onOpenCard, onHidden }
           {p && <span>{p.conversation ? `${p.conversation} comment${p.conversation === 1 ? '' : 's'} so far` : 'No comments yet'}</span>}
           {!pr.sso && <span>Nothing is checked out until you start the review.</span>}
         </div>
-        {/* Where it runs is asked before it starts; once started, the start's own line says where it waits. */}
-        {others && !card && !pr.sso && !pr.starting && <RunsOn repos={[pr.repo]} value={machine} onChange={setMachine} />}
+        {/* Where it runs is asked before it starts, and can change while the start waits (it moves there); once
+            handed over, the start's own progress says how it goes. */}
+        {others && !card && !pr.sso && (!pr.starting || pr.startWaits) && <RunsOn repos={[pr.repo]} value={machine} onChange={pickMachine} />}
       </div>
       {pr.sso && (
         <Banner tone="needs" className="mb-3" testid="preview-sso"
@@ -444,7 +467,7 @@ export function InboxPreviewPage({ pr, onBack, onStarted, onOpenCard, onHidden }
       {pr.starting && pr.startWaits && (
         <Banner tone="needs" busy className="mb-3" testid="preview-start-waits"
           action={<Button size="sm" onClick={() => cancelStart(pr)} data-intent="inbox.cancel" data-testid="preview-start-cancel">Cancel</Button>}>
-          {reviewWaitLine(pr.startWaits)}
+          {updateWaitThen(pr.startWaits)}
         </Banner>
       )}
 

@@ -138,6 +138,9 @@ than the hide.
   `start_review`, as `POST /api/reviews` does. Until the card exists the PR carries `starting: true`, or
   `start_error`. A start on a machine whose Flow is being updated waits for the update to end first, and carries
   `start_waits: {machine, to}` meanwhile (GET .../start has it as `waits`).
+- Asked again while it starts, naming another machine (Runs on changed while it waits): `202 {starting: key}`, and the
+  start goes there instead, at once when that machine has room, else waiting for its update. Once handed over to a
+  machine it is not moved: 409 "it is already being made on <machine>". The same machine, or none named: `202`, as is.
 - `DELETE /api/reviews/inbox/<owner>/<name>/<number>/start` (Cancel, intent kind `inbox.cancel`) → `{cancelled: true}`
   for a start that waits: taken back before anything is made there, and the PR waits for you again; `{cancelled:
   false}` when nothing is starting; 409 when it is being made there already.

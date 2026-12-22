@@ -643,6 +643,50 @@ def inbox_test():
                       "not cancelled, it goes there once the update ends (%r)" % done)
                 code, late = API.route("DELETE", "/api/reviews/inbox/acme/app/13/start", {}, None)
                 check(late == {"cancelled": False}, "Cancel once it was handed over takes nothing back (%r)" % late)
+
+        print("== Runs on changed while the start waits: it goes where it was asked now, waiting there only if it must")
+        API.inbox_machine = lambda machine, repo: "box-a" if machine == "auto" else machine
+
+        def waits_on(key, host):
+            deadline = time.time() + 10
+            while time.time() < deadline and ((API._inbox_starts.get(key) or {}).get("waits") or {}).get("machine") != host:
+                time.sleep(0.05)
+            return API.route("GET", "/api/reviews/inbox/%s/start" % key.replace("#", "/"), {}, None)[1]
+        hold.clear()
+        API._updates.run("box-a", force=True)
+        API._updates.run("box-c", force=True)
+        before = len(sent)
+        API.route("POST", "/api/reviews/inbox/acme/app/14/start", {}, {"machine": "box-a"})
+        waits_on("acme/app#14", "box-a")
+        code, r = API.route("POST", "/api/reviews/inbox/acme/app/14/start", {}, {"machine": "box-c"})
+        state = waits_on("acme/app#14", "box-c")
+        check(code == 202 and state["running"] and state["waits"]["machine"] == "box-c" and len(sent) == before,
+              "moved to a machine whose Flow is being updated too, it waits there now, and says so (%r)" % state)
+        code, r = API.route("POST", "/api/reviews/inbox/acme/app/14/start", {}, {"machine": "box-b"})
+        done = wait_start("acme/app#14")
+        check(code == 202 and done.get("machine") == "box-b" and not done.get("error") and len(sent) == before + 1
+              and sent[-1][0] == ["machine", "call", "box-b", "POST", "/api/reviews/inbox/acme/app/14/start"],
+              "moved to a machine with room, it starts there at once, and nothing goes where it was first asked (%r, %r)"
+              % (done, sent[before:]))
+        hold.set()
+        gate = threading.Event()
+        API.flow = lambda args, cwd, timeout=None: (gate.wait(10), fake_flow(args, cwd, timeout))[1]
+        API.route("POST", "/api/reviews/inbox/acme/app/15/start", {}, {"machine": "box-b"})
+        deadline = time.time() + 10
+        while time.time() < deadline and not (API._inbox_starts.get("acme/app#15") or {}).get("going"):
+            time.sleep(0.05)
+        code, same = API.route("POST", "/api/reviews/inbox/acme/app/15/start", {}, {"machine": "box-b"})
+        try:
+            API.route("POST", "/api/reviews/inbox/acme/app/15/start", {}, {"machine": "box-c"})
+            refused = None
+        except flowapi.ApiError as e:
+            refused = e
+        gate.set()
+        done = wait_start("acme/app#15")
+        check(code == 202 and same == {"starting": "acme/app#15"} and refused is not None and refused.code == 409
+              and str(refused) == "it is already being made on box-b" and done.get("machine") == "box-b",
+              "once handed over it is not moved: asked again for the same machine it goes on, for another it says "
+              "where it is being made (%r, %r)" % (refused, done))
     finally:
         for n, v in saved.items():
             setattr(API, n, v)

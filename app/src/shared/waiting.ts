@@ -35,11 +35,12 @@ export function deleteAfterCheck(check: DeleteCheck | null | undefined): 'delete
   return check.pending ? 'confirm' : 'delete'
 }
 
-/** A start that waits for a machine's Flow to be updated (a review started from the inbox, a change queued for that
- * machine): said where it waits, with Cancel, never a silent wait. */
+/** A start that waits for a machine's Flow to be updated: a change queued for that machine, a review started there
+ * from the inbox or New review. Said where it waits, with Cancel beside it, never a silent wait, and in these words
+ * only: no view words it itself (tests/unit/start-waits.test.ts). This line on a tile. */
 export const updateWaitLine = (machine: string): string => `Waiting for ${machine} to finish updating Flow.`
-/** A review's start that waits there, wherever it was started (the inbox's preview, New review). */
-export const reviewWaitLine = (machine: string): string => `${updateWaitLine(machine)} The review starts there by itself then.`
+/** The same, where there is room to say what happens next: New change's page, the inbox's preview, New review. */
+export const updateWaitThen = (machine: string): string => `${updateWaitLine(machine)} It starts there by itself then.`
 
 /** A command typed in Try it's terminal while another runs: it runs next, in order. */
 export const queuedCommandLine = (n: number): string => (n > 1 ? `Then, in order, when this one ends:` : 'Then, when this one ends:')

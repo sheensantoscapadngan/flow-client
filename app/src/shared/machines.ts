@@ -3,7 +3,7 @@
 import { lineWords, type SignInEnd } from './signins'
 import { HERE, THIS_MACHINE, thisMachine } from './platform'
 import { homePath, TERMINAL } from './checks'
-import { updateWaitLine } from './waiting'
+import { updateWaitLine, updateWaitThen } from './waiting'
 
 export interface Capacity {
   host?: string
@@ -503,11 +503,9 @@ function updatingOne(reason: string | null): string | null {
   return list.length === 1 && /^updating its Flow\b/.test(list[0].why) ? list[0].name : null
 }
 
-/** What a queued change waits for: "a change on inference-2 finishes" (one or two machines), "build-box finishes
- * updating its Flow", else "a machine has room". */
-export function waitsFor(reason: string | null): string {
-  const updating = updatingOne(reason)
-  if (updating) return `${updating} finishes updating its Flow`
+/** The room a queued change waits for: "a change on inference-2 finishes" (one or two machines), else "a machine has
+ * room". One waiting for its machine's Flow update says the shared line instead (queuedLine, queuedTileLine). */
+function waitsFor(reason: string | null): string {
   const list = full(reason)
   const names = list.map((f) => f.name)
   if (list.some((f) => /^updating its Flow\b/.test(f.why))) return 'a machine has room'
@@ -519,8 +517,16 @@ export function waitsFor(reason: string | null): string {
 /** New change's line while it waits in the queue: for room, or for the machine's Flow update to end. */
 export function queuedLine(reason: string | null): string {
   const updating = updatingOne(reason)
-  return updating ? `${updateWaitLine(updating)} It starts there by itself then.`
-    : `Waiting for room. It starts by itself when ${waitsFor(reason)}.`
+  return updating ? updateWaitThen(updating) : `Waiting for room. It starts by itself when ${waitsFor(reason)}.`
+}
+
+const place = (n: number) => (n === 1 ? 'Next in line' : `${n}${n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'} in line`)
+
+/** A queued change's line on its Build board tile: the shared line while it waits for its machine's Flow update, else
+ * its place in line and the room it waits for ("Next in line · starts when a change on inference-2 finishes"). */
+export function queuedTileLine(c: Pick<QueuedCard, 'reason' | 'position'>): string {
+  const updating = updatingOne(c.reason)
+  return updating ? updateWaitLine(updating) : `${place(c.position ?? 1)} · starts when ${waitsFor(c.reason)}`
 }
 
 /** The engine's reason without its machine talk, for a tooltip: "inference-2: all 6 app slots in use; this Mac: …". */

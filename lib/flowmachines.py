@@ -35,6 +35,8 @@ import threading
 import time
 from pathlib import Path
 
+import flowreasons
+
 LOCAL = "local"
 CONNECT_TIMEOUT = 5
 REACH_TIMEOUT = 15
@@ -485,15 +487,22 @@ class Queue:
         return self._locked(change)
 
     def cancel(self, qid):
-        """Takes a waiting card out of the queue, or clears one that failed to start."""
+        """Takes a waiting card out of the queue, or clears one that failed to start. Refused with a reason the app words
+        (lib/flowreasons.json), never the queue's id: one that already started (failed.queue_started: its card is
+        stopped or deleted instead), or one no longer in the queue (failed.queue_gone)."""
+        def refused(code, status):
+            return PlaceError(flowreasons.terminal(code), status, code)
+
         def change(cards):
             for c in cards:
                 if c.get("id") == qid:
+                    if c.get("state") in ("starting", "started"):
+                        raise refused("failed.queue_started", 409)
                     if c.get("state") not in ("queued", "failed"):
-                        raise PlaceError("%s is %s, not queued" % (qid, c.get("state")), 409, "not_queued")
+                        raise refused("failed.queue_gone", 409)
                     c["state"] = "cancelled"
                     return dict(c)
-            raise PlaceError("no queued card %s" % qid, 404)
+            raise refused("failed.queue_gone", 404)
         return self._locked(change)
 
 

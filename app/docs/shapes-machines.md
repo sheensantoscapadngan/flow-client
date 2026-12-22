@@ -149,8 +149,10 @@ update ends.
 
 The queue routes:
 - GET /api/queue returns `{cards: [... state: queued|starting|started|failed]}`.
-- DELETE /api/queue/<id> cancels a waiting card or clears one that failed to start, and gives a 409 for any
-  other state.
+- DELETE /api/queue/<id> cancels a waiting card or clears one that failed to start. It refuses with a reason the app
+  words (lib/flowreasons.json), never the queue's id: 409 `failed.queue_started` for a card that is starting or
+  started (its card is stopped or deleted instead), 409 `failed.queue_gone` for one cancelled already, and 404
+  `failed.queue_gone` for one not in the queue.
 - POST /api/queue/check returns `{started: [{id, machine}], waiting}`.
 
 The queue file is `work/.card-queue.json`. The service checks the queue in three cases:

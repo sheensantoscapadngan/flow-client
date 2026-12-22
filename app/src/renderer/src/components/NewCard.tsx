@@ -13,9 +13,9 @@ import { useAttachments, type Upload } from '../attach'
 import { PromptInput, PromptInputAddFiles, PromptInputAttachments, PromptInputFooter, PromptInputTextarea } from '../ai-elements/prompt-input'
 import { Button } from '../ui/button'
 import { Page, PageHeader } from '../ui/page'
-import { BUILD_STAGES, steps, type NextView } from '../../../shared/stages'
-import { NextPanel, Stepper } from './Next'
-import { couldnt } from '../../../shared/errors'
+import { BUILD_STAGES, steps, type NextAct, type NextView } from '../../../shared/stages'
+import { NextPanel, Stepper, type CancelAct } from './Next'
+import { couldnt, plainError } from '../../../shared/errors'
 import { Transcript } from './Chat'
 import { MediaViewer, type Zoomed } from './Media'
 import { Message, MessageContent } from '../ai-elements/message'
@@ -483,16 +483,21 @@ function cloneState(lines: StreamLine[]): { repo: string; percent: number } | nu
 
 /**
  * A change being made reads like the change it becomes (design.md section 24): its name, where it runs, the stages
- * at Planning, and the Next panel saying what is happening (the clone, with its bar; waiting for room; or why it
- * wasn't made). Nothing is needed from the person until Claude's first turn.
+ * at Planning, and the Next panel saying what is happening (the clone, with its bar; waiting for room or for its
+ * machine's Flow update, with Cancel beside it; or why it wasn't made). Nothing is needed from the person until
+ * Claude's first turn.
  */
-function pendingView(error: string | null, queued: { reason?: string } | undefined, says: string): NextView {
+function pendingView(error: string | null, queued: Queued | undefined, says: string, cancelError: string | null): PendingView {
   const none = { notes: [], primary: null, secondary: null, working: null }
   if (error) return { ...none, state: 'stopped', says: couldnt('create the change', error) }
-  if (queued) return { ...none, state: 'running', says: queuedLine(queued.reason ?? null),
-    primary: { kind: 'tab', label: 'Back to Build', tab: 'behaviour' } }
+  if (queued) return { ...none, state: 'running', says: queuedLine(queued.reason ?? null), notes: cancelError ? [{ text: cancelError, needs: true }] : [],
+    primary: { kind: 'tab', label: 'Back to Build', tab: 'behaviour' }, secondary: { kind: 'cancel', label: 'Cancel' } }
   return { ...none, state: 'running', says }
 }
+
+/** The queue's entry for a change that waits its turn (the `queued` line). */
+type Queued = { id: string; reason?: string }
+type PendingView = Omit<NextView, 'primary' | 'secondary'> & { primary: NextAct | CancelAct | null; secondary: NextAct | CancelAct | null }
 
 export function NewCardProgress({ req, title, onReady, onBack, run, onMade }: {
   req: CardRequest
@@ -509,7 +514,20 @@ export function NewCardProgress({ req, title, onReady, onBack, run, onMade }: {
   const started = useRef(false)
   // Placed on another machine, or waiting for room on one (design.md section 13).
   const placed = lines.find((l) => l.type === 'flow' && l.event === 'placed') as { machine?: string } | undefined
-  const queued = (lines.find((l) => l.type === 'flow' && l.event === 'queued') as { queued?: { reason?: string } } | undefined)?.queued
+  const queued = (lines.find((l) => l.type === 'flow' && l.event === 'queued') as { queued?: Queued } | undefined)?.queued
+  // Cancel on a change that waits its turn takes it out of the queue, as its Build board tile's Cancel does.
+  const [cancelling, setCancelling] = useState(false)
+  const [cancelError, setCancelError] = useState<string | null>(null)
+  const cancel = async () => {
+    if (!queued) return
+    setCancelling(true)
+    setCancelError(null)
+    const r = await flow().machines.cancel(queued.id)
+    setCancelling(false)
+    // Why, in plain words, as on the tile (Flow's reason), never the queue's id.
+    if (!r.ok) return setCancelError(plainError(r.error))
+    onBack()
+  }
   // The person may go elsewhere while Claude takes the first turn; then the card is not opened over what they are doing.
   const here = useRef(true)
   useEffect(() => () => void (here.current = false), [])
@@ -552,7 +570,8 @@ export function NewCardProgress({ req, title, onReady, onBack, run, onMade }: {
         <Stepper steps={steps(BUILD_STAGES, 'planning', false)} className="mt-1" />
       </header>
       <div data-testid={queued ? 'queued' : 'clone-progress'} data-done={!clone}>
-        <NextPanel view={pendingView(error, queued, detail)} onAct={onBack} onNote={() => {}}
+        <NextPanel view={pendingView(error, queued, detail, cancelError)} onAct={(a) => (a.kind === 'cancel' ? void cancel() : onBack())} onNote={() => {}}
+          busy={cancelling ? 'cancel' : null}
           extra={clone && !error ? <CloneBar percent={clone.percent} /> : null} />
       </div>
       {queued || error ? null : clone ? (

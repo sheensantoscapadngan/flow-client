@@ -126,6 +126,9 @@ const WORDS: Record<string, (f: Fields) => string> = {
   // A pull request's review comments GitHub did not give (bin/flow fetch_threads): why, never gh's own words.
   'failed.threads_unread': (f) => threadsUnread(f),
   'failed.engine': () => UNKNOWN_REASON,
+  // A Cancel on a queued change Flow refused (lib/flowmachines.py Queue.cancel): why, and what to do instead.
+  'failed.queue_started': () => 'It already started, so it can’t be cancelled from the queue. Stop it or delete it from its card on the Build board.',
+  'failed.queue_gone': () => 'It isn’t in the queue any more, so there is nothing to cancel.',
   // The app's own, for a request the main process could not get to Flow (the outbox gave up).
   'failed.offline': () => 'Couldn’t reach Flow. Try again.',
   // Why a test can't be replayed (shared/replay.ts, which also says what the person can do about it): a Replay the

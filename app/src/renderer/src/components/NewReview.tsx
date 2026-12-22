@@ -13,8 +13,8 @@ import { Picker, type PickerItem, type PickerSection } from './Picker'
 import { RelatedPrList } from './RelatedPr'
 import { RunsOn } from './RunsOn'
 import { useHasOtherMachines } from './Machines'
-import { cancelStart } from './Inbox'
-import { reviewWaitLine } from '../../../shared/waiting'
+import { cancelStart, useStartMachine } from './Inbox'
+import { updateWaitThen } from '../../../shared/waiting'
 import { useEscape } from '../ui/escape'
 import { mod } from '../os'
 
@@ -50,7 +50,8 @@ export function NewReview({ onClose, onStarted, onPlaced, onSignIn, initial }: {
   const [error, setError] = useState<string | null>(null)
   const [home, setHome] = useState('')
   const others = useHasOtherMachines()
-  const [machine, setMachine] = useState('auto')
+  // Changed while the start is on its way, the start moves there (Inbox.tsx useStartMachine), as in the inbox preview.
+  const [machine, pickMachine] = useStartMachine(chosen ? `${chosen.repo}#${chosen.number}` : null, Boolean(busy), 'auto', setError)
 
   useEffect(() => {
     flow().reviewsWaiting().then((r) => {
@@ -142,7 +143,7 @@ export function NewReview({ onClose, onStarted, onPlaced, onSignIn, initial }: {
       const r = await flow().inboxStart(pr.key, machine, urls.length ? urls : undefined, (l) => {
         if (l.type !== 'flow' || l.event !== 'waits') return
         waits.current = typeof l.machine === 'string' ? pr : null
-        setBusy(typeof l.machine === 'string' ? reviewWaitLine(l.machine) : 'Starting…')
+        setBusy(typeof l.machine === 'string' ? updateWaitThen(l.machine) : 'Starting…')
       })
       waits.current = null
       if (takenBack.current) return
@@ -200,7 +201,7 @@ export function NewReview({ onClose, onStarted, onPlaced, onSignIn, initial }: {
             sections={sections} onPick={pick} loading={waiting === null || looking}
             empty={link ? 'Looking for that PR…' : 'Nothing is waiting on your review'} />
           {chosen && others && chosen.repo && (
-            <div className="mt-1.5"><RunsOn repos={[chosen.repo]} value={machine} onChange={setMachine} /></div>
+            <div className="mt-1.5"><RunsOn repos={[chosen.repo]} value={machine} onChange={pickMachine} /></div>
           )}
           {chosen && !(others && chosen.repo) && (
             <p className="m-0 mt-1.5 text-[12px] text-muted" data-testid="where">
