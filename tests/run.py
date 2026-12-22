@@ -4941,10 +4941,12 @@ def risk_keys_test():
           and choices["cards"].get("risk:RK3") == {} and choices.get("orphans") == [],
           "the record carries each risk card's standing: the reworded one answered by its key, the new one open (%r)"
           % choices)
-    out = e.flow("record", "--add-decision", "-", "--json", "--no-check", expect=1,
-                 stdin=body("Risk: anything", "Accept it", subject="plan:Q1"))
-    check("subject is a walkthrough risk's, point's or fault's key" in out,
-          "a subject that is not a risk's, a point's or a fault's key is refused")
+    # A plan question's key (`plan:Q1`) is a subject too, since a plan answer is recorded at the click; anything else
+    # is refused, a bare key and a plan key of another shape alike.
+    outs = [e.flow("record", "--add-decision", "-", "--json", "--no-check", expect=1,
+                   stdin=body("Risk: anything", "Accept it", subject=subject)) for subject in ("RK1", "plan:anything")]
+    check(all("subject is a walkthrough risk's, point's or fault's key" in out for out in outs),
+          "a subject that is not a risk's, a point's, a fault's or a plan question's key is refused")
 
 
 def doc_test():
