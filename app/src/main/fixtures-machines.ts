@@ -8,6 +8,7 @@ import type { FlowUpdate, MachineEntry, Placement, PlacedMachine, QueuedCard } f
 import type { CardRequest, StreamLine } from '../shared/types'
 import { placementRepos } from '../shared/machines'
 import { thisMachine } from '../shared/platform'
+import { reasonLine } from '../shared/reasons'
 
 const GB = 2 ** 30
 /** The Flow this demo app carries, at this release's level of routes (lib/flowops.py API_LEVEL: Keep it and Fine as is
@@ -243,10 +244,11 @@ export class DemoMachines implements MachinesApi {
     return this.queued.filter((c) => c.state !== 'cancelled').map(({ req: _r, at: _a, ...c }) => c)
   }
 
+  /** As flow home refuses it (lib/flowmachines.py Queue.cancel), in the words the app has for its reason. */
   async cancel(id: string) {
     const c = this.queued.find((x) => x.id === id)
-    if (!c) throw new Error(`no queued card ${id}`)
-    if (c.state !== 'queued' && c.state !== 'failed') throw new Error(`${id} is ${c.state}, not queued`)
+    if (c?.state === 'starting' || c?.state === 'started') throw new Error(reasonLine('failed.queue_started'))
+    if (!c || (c.state !== 'queued' && c.state !== 'failed')) throw new Error(reasonLine('failed.queue_gone'))
     c.state = 'cancelled'
   }
 }

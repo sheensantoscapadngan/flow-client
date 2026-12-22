@@ -9,10 +9,13 @@ import { describe, expect, it, vi } from 'vitest'
 import type { QueuedCard } from '../../src/shared/machines'
 import { queuedLine, queuedTileLine } from '../../src/shared/machines'
 import { updateWaitLine, updateWaitThen } from '../../src/shared/waiting'
+import { apiError, plainError } from '../../src/shared/errors'
+import REASONS from '../../../lib/flowreasons.json'
 
 vi.mock('../../src/renderer/src/api', () => ({ flow: () => ({}), usePoll: () => [[], () => {}] }))
 const { QueuedTile } = await import('../../src/renderer/src/components/Queue')
 const { DemoInbox } = await import('../../src/main/fixtures-inbox')
+const { DemoMachines } = await import('../../src/main/fixtures-machines')
 
 const SRC = join(import.meta.dirname, '../../src')
 const files = (dir: string): string[] =>
@@ -102,6 +105,46 @@ describe('Runs on changed while a start waits', () => {
     for (const f of starts) {
       expect(read(f), f).toMatch(/\[machine, pickMachine\] = useStartMachine\(/)
       expect(read(f), f).toMatch(/<RunsOn [^>]*value=\{machine\} onChange=\{pickMachine\}/)
+    }
+  })
+})
+
+describe('a Cancel on a waiting change that Flow refuses', () => {
+  const STARTED = 'It already started, so it can’t be cancelled from the queue. Stop it or delete it from its card on the Build board.'
+  const GONE = 'It isn’t in the queue any more, so there is nothing to cancel.'
+  const ID = /\bQ\d+\b/
+
+  it('says why, and what to do instead, in plain words, never the queue’s id', async () => {
+    // flow home's answers (lib/flowmachines.py Queue.cancel), as its tile and New change's page show them.
+    const answer = (status: number, reason: 'failed.queue_started' | 'failed.queue_gone') =>
+      plainError(apiError(status, JSON.stringify({ error: REASONS[reason].terminal, reason })))
+    const said = [answer(409, 'failed.queue_started'), answer(409, 'failed.queue_gone'), answer(404, 'failed.queue_gone')]
+    expect(said).toEqual([STARTED, GONE, GONE])
+    // The demo's queue refuses the same way: one that started, one cancelled already, one never queued.
+    vi.stubEnv('FLOW_APP_DEMO_FREE_MS', '1')
+    try {
+      const demo = new DemoMachines('full', 50, async () => 'archive-old-orders')
+      for (const description of ['Archive old orders', 'Rename teams'])
+        await demo.create({ repo: '/src/shop', github: 'acme/shop', description, machine: 'auto' } as never, () => {})
+      await new Promise((r) => setTimeout(r, 5))
+      const [first, second] = await demo.queue()
+      expect([first.state, second.state]).toEqual(['starting', 'queued'])
+      const refused = (id: string) => demo.cancel(id).then(() => null, (e: Error) => plainError(e.message))
+      expect(await refused(first.id)).toBe(STARTED)
+      expect(await refused(second.id)).toBeNull()
+      expect(await refused(second.id)).toBe(GONE)
+      expect(await refused('Q9')).toBe(GONE)
+      expect([...said, STARTED, GONE].filter((t) => ID.test(t))).toEqual([])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('guard: its tile and New change’s page show Flow’s reason as said, never the raw answer', () => {
+    for (const f of ['renderer/src/components/Queue.tsx', 'renderer/src/components/NewCard.tsx']) {
+      expect(read(f), f).toMatch(/flow\(\)\.machines\.cancel\(/)
+      expect(read(f), f).toMatch(/Error\(plainError\(r\.error\)\)/)
+      expect(read(f), f).not.toMatch(/\$\{r\.error\}|couldnt\('cancel/)
     }
   })
 })

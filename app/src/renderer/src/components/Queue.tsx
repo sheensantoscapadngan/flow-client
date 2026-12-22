@@ -3,6 +3,7 @@
 // update ends; it then shows as a card like any other.
 import { useState } from 'react'
 import { queuedTileLine, roomDetails, waiting, type QueuedCard } from '../../../shared/machines'
+import { plainError } from '../../../shared/errors'
 import { flow, usePoll } from '../api'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
@@ -25,7 +26,8 @@ export function QueuedTile({ c, onChange }: { c: QueuedCard; onChange: () => voi
     setBusy(true)
     const r = await flow().machines.cancel(c.id)
     setBusy(false)
-    if (!r.ok) setError(`Couldn't cancel: ${r.error}`)
+    // Why, in plain words (Flow's reason: it already started, or it is gone from the queue), never the queue's id.
+    if (!r.ok) setError(plainError(r.error))
     onChange()
   }
   return (

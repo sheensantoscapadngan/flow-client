@@ -940,7 +940,10 @@ the Record) order by the moment, not by the text of the time.
   no other machine it runs here as before. A change's head and
   its board tile name the machine as a small chip once there is another machine (see "Machines: what runs where").
 - If nothing has room, the change waits in a "Queued" state and starts when a slot frees up, instead of
-  overloading a machine.
+  overloading a machine. Its tile and its page have Cancel. A Cancel Flow refuses says why in plain words, never
+  the queue's id: "It already started, so it can’t be cancelled from the queue. Stop it or delete it from its card on
+  the Build board." (`failed.queue_started`), or "It isn’t in the queue any more" (`failed.queue_gone`). 2026-12-22:
+  it showed the engine's "Q1 is starting, not queued".
 
 **Repos, settings and stack data follow the change.** A machine is never ruled out for lacking a repository or
 a stack's data. Placement says what would follow (`follow: {clone, data}` on each machine), and before the change

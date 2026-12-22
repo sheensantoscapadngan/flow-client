@@ -15,7 +15,7 @@ import { Button } from '../ui/button'
 import { Page, PageHeader } from '../ui/page'
 import { BUILD_STAGES, steps, type NextAct, type NextView } from '../../../shared/stages'
 import { NextPanel, Stepper, type CancelAct } from './Next'
-import { couldnt } from '../../../shared/errors'
+import { couldnt, plainError } from '../../../shared/errors'
 import { Transcript } from './Chat'
 import { MediaViewer, type Zoomed } from './Media'
 import { Message, MessageContent } from '../ai-elements/message'
@@ -524,7 +524,8 @@ export function NewCardProgress({ req, title, onReady, onBack, run, onMade }: {
     setCancelError(null)
     const r = await flow().machines.cancel(queued.id)
     setCancelling(false)
-    if (!r.ok) return setCancelError(couldnt('cancel it', r.error))
+    // Why, in plain words, as on the tile (Flow's reason), never the queue's id.
+    if (!r.ok) return setCancelError(plainError(r.error))
     onBack()
   }
   // The person may go elsewhere while Claude takes the first turn; then the card is not opened over what they are doing.
