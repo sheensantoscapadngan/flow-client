@@ -1,5 +1,6 @@
-// The demo's Review lanes (design.md section 34): the engine's own lanes and presets (fixtures/lanes.json, written by
-// lib/flowlanes.py's view()), with each change kept for the session as `flow lanes set` keeps it in machine.json.
+// The demo's Review lanes (design.md section 34): the engine's own lanes, presets and what runs when nobody chose
+// (fixtures/lanes.json, written by lib/flowlanes.py's view() with nothing set), with each change kept for the session as
+// `flow lanes set` keeps it in machine.json.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Lane, LanePreset, LanesPatch, LanesView } from '../shared/lanes'
@@ -9,14 +10,17 @@ interface Own { id: string; name: string; look_for: string }
 export class DemoLanes {
   private builtin: Lane[]
   private presets: LanePreset[]
+  /** What runs where nobody chose: the engine's default preset's lanes. */
+  private fallback: string[]
   private max: number
   private chosen: { default: string[] | null; repos: Record<string, string[]> } = { default: null, repos: {} }
   private own: Own[] = []
 
   constructor(dir: string) {
-    const data = JSON.parse(readFileSync(join(dir, 'lanes.json'), 'utf8')) as { lanes: Lane[]; presets: LanePreset[]; custom_max: number }
+    const data = JSON.parse(readFileSync(join(dir, 'lanes.json'), 'utf8')) as Pick<LanesView, 'lanes' | 'presets' | 'default' | 'custom_max'>
     this.builtin = data.lanes
     this.presets = data.presets
+    this.fallback = data.default.on
     this.max = data.custom_max
   }
 
@@ -32,7 +36,7 @@ export class DemoLanes {
     const key = repo ? Object.keys(this.chosen.repos).find((k) => k.toLowerCase() === repo.toLowerCase()) : undefined
     const list = key ? this.chosen.repos[key] : this.chosen.default
     const ids = list ? this.clean(list) : []
-    return ids.length ? ids : this.builtin.map((l) => l.id)
+    return ids.length ? ids : [...this.fallback]
   }
 
   private presetOf(ids: string[]): string | null {

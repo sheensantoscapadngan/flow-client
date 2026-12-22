@@ -1259,8 +1259,9 @@ class Task:
 
 def configured_lanes(t):
     """The lanes this change's reviews run (lib/flowlanes.py): its repository's choice, else this machine's default,
-    else every built-in lane; in the order they run. A review keeps the lanes it started with (`selected`), a build the
-    ones its first review ran (`lanes`). Asked many times per status, so worked out once per Task."""
+    else Flow's default preset (Standard); in the order they run. A review keeps the lanes it started with
+    (`selected`), a build the ones its first review ran (`lanes`). Asked many times per status, so worked out once per
+    Task."""
     if getattr(t, "_lanes", None) is None:
         t._lanes = lanes_now(t)
     return list(t._lanes)
@@ -33552,7 +33553,7 @@ LANES_USAGE = """Usage: flow lanes [--repo owner/name ...] [--json]
        flow lanes set '<json>' [--json]
 
 Which of Flow's reviews run on a change (design.md section 34): the lanes (bugs, simplicity, security, impact, ...),
-for every repository and for one, and lanes of your own. Nothing set runs every built-in lane, as Flow always has.
+for every repository and for one, and lanes of your own. Nothing set runs the Standard preset.
 
 `set` takes one change:
   {"preset": "thorough" | "standard" | "quick", "scope": "default" | "owner/name"}

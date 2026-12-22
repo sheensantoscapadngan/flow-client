@@ -11408,6 +11408,27 @@ def renumber_test():
 
 def lanes_run_test():
     print("== review lanes: a review runs the lanes chosen for it and one of the person's own; a build skips the gate")
+    d = Env("lanes-default")
+    d.env["FAKE_PR_BRANCH"] = "feature"
+    d.git("init", "-q", "-b", "main")
+    open(d.repo + "/calc.js", "w").write("one\n")
+    d.git("add", ".")
+    d.commit("init")
+    d.git("checkout", "-qb", "feature")
+    open(d.repo + "/calc.js", "w").write("two\n")
+    d.commit("change")
+    # A machine where nobody chose (the shared test settings choose Thorough, so this machine's own file says nothing).
+    with machine_settings({"review_lanes": {}}):
+        check(d.flow("lanes").startswith("Every repository  Standard"),
+              "flow lanes says Standard runs when nobody chose")
+        d.flow("review", "--no-triage", "--no-test")
+        check(d.state("review-feature")["selected"] == ["gate", "review-bugs", "review-bugs-codex", "review-security",
+                                                        "review-impact", "review-robustness", "review-cross-repo"]
+              and all(d.n(r) == 1 for r in ("simplicity-gate", "review-bugs", "review-bugs-codex", "review-security",
+                                            "review-impact", "review-robustness"))
+              and all(d.n(r) == 0 for r in ("review-conventions", "review-maintainability", "review-usability",
+                                            "review-integration", "review-writing")),
+              "a review where nobody chose runs Standard's lanes, and none of the rest")
     e = Env("lanes")
     e.env["FAKE_PR_BRANCH"] = "feature"
     e.git("init", "-q", "-b", "main")

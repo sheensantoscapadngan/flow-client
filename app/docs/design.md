@@ -5518,9 +5518,14 @@ session (newly linked, or back from sleep) gets This Mac's setting without anyon
 
 **Review lanes** are Flow's review stages: Bugs, Bugs (second look), Simplicity, Security, Impact, Robustness,
 Conventions, Maintainability, Usability, Integrations, Writing, Across repositories (`lib/flowlanes.py` BUILTIN, each
-with a line saying what it looks at). Three presets: *Thorough* (all of them, and what nothing set means: today's
-review exactly), *Standard* (bugs both ways, simplicity, security, impact, robustness, across repositories) and
-*Quick* (the bug review alone). The section: For [Every repository | each repository from the cards, by owner/name or
+with a line saying what it looks at). Three presets: *Thorough* (all of them), *Standard* (bugs both ways, simplicity,
+security, impact, robustness, across repositories) and *Quick* (the bug review alone). **Standard is the default**
+(`DEFAULT_PRESET`, the one place it is said): what runs for a person who never chose, and for a setting that names no
+lane that exists. Choosing Standard for every repository is kept as nothing set; Thorough is kept as chosen. (Until
+0.5.9 nothing set meant Thorough, and choosing Thorough for every repository was kept as nothing set, so a machine
+where nobody chose, or where Thorough was chosen for every repository, runs Standard from 0.5.9 on; a repository's own
+choice stays as it was.) The engine's own tests run every lane: the shared test settings (`tests/fixtures/config.json`)
+choose Thorough. The section: For [Every repository | each repository from the cards, by owner/name or
 folder name], the preset as a segmented control with its line, then every lane with a checkbox (the last one on can't
 be turned off), then Add a lane. A repository follows every repository's choice until something is changed for it;
 Follow every repository's puts it back. **A lane of one's own** is a name and what to look for, in plain words (at
@@ -5542,8 +5547,9 @@ answering for the first time get only what This Mac has set, so a Mac with nothi
 Code: `lib/flowlanes.py`, `bin/flow` (`configured_lanes`, `CUSTOM_LANES`, `cmd_lanes`), `lib/flowapi.py`; app
 `shared/lanes.ts`, `views/Settings.tsx`, `views/settings-open.ts`, `components/Models.tsx` (toolsOnly),
 `settings-data.ts` (what Settings shows, held for the session: section 42), demo
-`main/fixtures-lanes.ts` from `fixtures/lanes.json`. Tests: `tests/lanes_test.py`, `tests/run.py lanes_run_test`,
-`app/tests/e2e/settings.spec.mts` (docs/ux/lanes-*.png).
+`main/fixtures-lanes.ts` from `fixtures/lanes.json` (the engine's `view()` with nothing set, which is also where the demo
+reads what runs when nobody chose). Tests: `tests/lanes_test.py`, `tests/run.py lanes_run_test`,
+`app/tests/unit/lanes.test.ts`, `app/tests/e2e/settings.spec.mts` (docs/ux/lanes-*.png).
 
 **Troubleshooting** sits between Review lanes and About Flow, for when something goes wrong and the person wants
 Flow's developer to look. Three rows. *Save logs for support* (Save logs…) opens a save dialog in Downloads named

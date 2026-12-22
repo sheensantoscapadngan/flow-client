@@ -35,18 +35,27 @@ def with_lanes(value):
 
 
 def defaults_test():
-    print("== nothing set is today's review: every built-in lane, none of one's own")
-    check(fl.lanes_for({}) == fl.BUILTIN_IDS and fl.lanes_for({}, "acme/app") == fl.BUILTIN_IDS,
-          "every built-in lane runs, for every repository")
+    print("== nothing set is Standard: what breaks and what it can break elsewhere, none of one's own")
+    standard = ["review-bugs", "review-bugs-codex", "gate", "review-security", "review-impact", "review-robustness",
+                "review-cross-repo"]
+    check(fl.DEFAULT_PRESET == "standard" and fl.DEFAULT_LANES == standard,
+          "the default preset is Standard, its lanes in the order they run")
+    check(fl.lanes_for({}) == standard and fl.lanes_for({}, "acme/app") == standard,
+          "Standard's lanes run, for every repository")
     check(fl.BUILTIN_IDS[:2] == ["review-bugs", "review-bugs-codex"] and "gate" in fl.BUILTIN_IDS
           and len(fl.BUILTIN_IDS) == 12, "twelve built-in lanes, bugs first")
     v = fl.view({}, ["acme/app"])
-    check(v["default"] == {"on": fl.BUILTIN_IDS, "preset": "thorough"}
-          and v["repos"] == [{"repo": "acme/app", "own": False, "on": fl.BUILTIN_IDS, "preset": "thorough"}],
-          "the page shows Thorough as the default, and a repository following it")
+    check(v["default"] == {"on": standard, "preset": "standard"}
+          and v["repos"] == [{"repo": "acme/app", "own": False, "on": standard, "preset": "standard"}],
+          "the page shows Standard as the default, and a repository following it")
     check(all(x["name"] and x["says"] and not x["custom"] for x in v["lanes"]), "each lane has a name and a line")
-    check(fl.lanes_for(with_lanes({"default": ["nope"]})) == fl.BUILTIN_IDS and fl.lanes_for(with_lanes("x")) == fl.BUILTIN_IDS,
-          "a setting naming no lane that exists, or not a setting at all, is every built-in lane")
+    check(fl.lanes_for(with_lanes({"default": ["nope"]})) == standard and fl.lanes_for(with_lanes("x")) == standard
+          and fl.lanes_for(with_lanes({"repos": {"acme/app": ["nope"]}}), "acme/app") == standard,
+          "a setting naming no lane that exists, or not a setting at all, is Standard too")
+    # The engine's own tests run every lane, so each review stage is exercised: the shared test settings choose
+    # Thorough, and a lane added to Flow must be added there too.
+    shared = json.load(open(os.path.join(HERE, "fixtures", "config.json")))
+    check(shared.get("review_lanes") == {"default": fl.BUILTIN_IDS}, "the test settings run every built-in lane")
 
 
 def choose_test():
@@ -74,7 +83,11 @@ def choose_test():
           "never another owner's repository of the same name")
     back = fl.apply(with_lanes(some), {"scope": "acme/app", "inherit": True})
     check(back == {"default": ["review-bugs"]}, "a repository can follow the default again")
-    check(fl.apply(with_lanes(quick), {"preset": "thorough"}) == {}, "Thorough for every repository is kept as nothing set")
+    check(fl.apply(with_lanes(quick), {"preset": "standard"}) == {},
+          "Standard for every repository is kept as nothing set")
+    check(fl.apply(with_lanes(quick), {"preset": "thorough"}) == {"default": fl.BUILTIN_IDS}
+          and fl.lanes_for(with_lanes(fl.apply({}, {"preset": "thorough"}))) == fl.BUILTIN_IDS,
+          "Thorough is kept as chosen: every built-in lane")
     check(refused({}, {"on": []}) == "keep at least one lane on", "at least one lane stays on")
     check(refused({}, {"on": ["review-nope"]}) == "no lane called review-nope", "an unknown lane is refused")
     check(refused({}, {"scope": "../x", "on": ["review-bugs"]}) is not None and refused({}, {"preset": "max"}) is not None
@@ -88,8 +101,8 @@ def custom_test():
     c = fl.custom(with_lanes(one))
     check([(x["id"], x["stage"], x["prefix"], x["name"]) for x in c] == [("rate-limits", "review-lane-rate-limits", "LNA", "Rate limits")],
           "it gets a stage, review-lane-<name>, and a finding prefix of its own")
-    check(fl.lanes_for(with_lanes(one)) == fl.BUILTIN_IDS + ["review-lane-rate-limits"],
-          "added for every repository, it runs after the built-in lanes there")
+    check(fl.lanes_for(with_lanes(one)) == fl.DEFAULT_LANES + ["review-lane-rate-limits"],
+          "added for every repository, it runs after the lanes already on there")
     two = fl.apply(with_lanes(one), {"scope": "acme/app", "add": {"name": "Feature flags", "look_for": "New behaviour sits behind a flag."}})
     check([x["prefix"] for x in fl.custom(with_lanes(two))] == ["LNA", "LNB"]
           and fl.lanes_for(with_lanes(two), "acme/app")[-2:] == ["review-lane-rate-limits", "review-lane-feature-flags"]

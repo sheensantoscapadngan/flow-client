@@ -229,11 +229,11 @@ test('Settings\' Review lanes: a preset for every repository, one repository its
     const lanes = page.getByTestId('lanes')
     await expect(lanes).toBeVisible()
     const lane = (id: string) => lanes.locator(`[data-testid=lane][data-lane=${id}]`)
-    // Nothing set: every lane runs, which is Thorough.
-    await expect(lanes.locator('[data-testid=lanes-preset][aria-checked=true]')).toHaveText('Thorough')
+    // Nothing set: Standard, what breaks and what it can break elsewhere.
+    await expect(lanes.locator('[data-testid=lanes-preset][aria-checked=true]')).toHaveText('Standard')
     await expect(lanes.getByTestId('lane')).toHaveCount(12)
-    await expect(lanes.locator('[data-testid=lane][data-on]')).toHaveCount(12)
-    await shot(app, page, 'thorough', 'lanes')
+    await expect(lanes.locator('[data-testid=lane][data-on]')).toHaveCount(7)
+    await shot(app, page, 'standard', 'lanes')
 
     // Quick for every repository: the bug review alone, and the last lane on can't be turned off.
     await lanes.locator('[data-testid=lanes-preset][data-preset=quick]').click()
@@ -327,7 +327,7 @@ test('Settings shows Models and Review lanes at once while a slow read catches u
     await expect(models.getByTestId('models-tool')).toHaveText(['Claude Code', 'Codex'], AT_ONCE)
     await expect(models.getByTestId('models-role')).toHaveCount(6, AT_ONCE)
     await expect(lanes.getByTestId('lanes-scope')).toHaveValue('default', AT_ONCE)
-    await expect(lanes.locator('[data-testid=lanes-preset][aria-checked=true]')).toHaveText('Thorough', AT_ONCE)
+    await expect(lanes.locator('[data-testid=lanes-preset][aria-checked=true]')).toHaveText('Standard', AT_ONCE)
     await expect(lanes.getByTestId('lane')).toHaveCount(12, AT_ONCE)
     await expect(page.getByTestId('testing-auto-setup')).toBeVisible(AT_ONCE)
     // A read went out behind them; while it runs, what was read shows.
