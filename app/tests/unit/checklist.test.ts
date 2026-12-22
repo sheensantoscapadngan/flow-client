@@ -86,6 +86,18 @@ describe('the first lines shown', () => {
   })
 })
 
+describe('the demo’s test with no checks of its own', () => {
+  const page = toPage(JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'record', 'pages', 'members-csv.json'), 'utf8')))!
+  const row = page.working.find((r) => r.key === 'scenario:T5')!
+
+  it('is one line holding every call it made, each its own, in the order made', () => {
+    const media = rowMedia(page, row)
+    const lines = checklistLines(rowObservations(page, row), media.frames)
+    expect(lines).toHaveLength(1)
+    expect(lines[0].frames.map(frameLine)).toEqual(['POST /api/members/export → 202 Accepted', 'POST /api/members/export → 409 Conflict', 'GET /api/exports/exp_8f2k → 200 OK'])
+  })
+})
+
 describe('the demo’s behaviour proven by many commands', () => {
   const page = toPage(JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'record', 'pages', 'shop-cli-export.json'), 'utf8')))!
   // One behaviour, one row (lib/flowpage.py absorb): its failing test and every one that passed.

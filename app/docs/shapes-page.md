@@ -248,7 +248,8 @@ detail: {kind, title, before, after, why, refs: ["path:line"], decisions: [decis
 ## How the rows are made
 
 1. **Observations** come from the latest test report (each `checks[]` entry is a case; a scenario with none is one
-   case `c0` from its `expected`, `seen` and `actual`), the person's observations (record.json `evidence`, kind
+   case `c0` from its `expected`, `seen` and `actual`, whose frames are everything the scenario captured: each
+   screenshot, then each exchange, in the order made), the person's observations (record.json `evidence`, kind
    `observation`), slow steps and changed known text. The repository's own checks (lint, its test suite) are left
    out.
 2. **Doesn't work**: every `broken` observation about the change, folded by problem:

@@ -653,6 +653,14 @@ def older_report_test():
     check(obs["T1/c0"]["frames"] and obs["T1/c0"]["frames"][0]["src"] == "test-shots/T1-1-orders.png"
           and obs["T5/c0"]["frames"][0]["kind"] == "exchange",
           "a case with no picture of its own takes its scenario's first screenshot, else its first exchange")
+    # A scenario with no checks is one case, and it saw everything it captured: every call, each its own frame, in the
+    # order made, and every screenshot.
+    calls = [(f["kind"], f["exchange"]["request"].split("\n")[0]) for f in obs["T6/c0"]["frames"]]
+    check(calls == [("exchange", "GET /orders/search?q=lamp"), ("exchange", "GET /orders/search?q=lamp&cursor=c2")]
+          and [f["src"] for f in obs["T1/c0"]["frames"]] == ["test-shots/T1-1-orders.png", "test-shots/T1-2-results.png"]
+          and all(f["obs"] == "T6/c0" for f in obs["T6/c0"]["frames"]),
+          "a scenario with no checks shows every call it made, in order, and every screenshot (%r, %r)"
+          % (calls, [f.get("src") for f in obs["T1/c0"]["frames"]]))
     check(page["counts"]["broken"] >= 2 and page["counts"]["working"] >= 4, "and the page still stands (%r)"
           % page["counts"])
 

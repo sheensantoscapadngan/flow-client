@@ -34,6 +34,12 @@
     "src": "test-shots/T1-1-v1-valid-name.png",
     "caption": "admin and Acme org created, admin signed in",
     "obs": "T1/c0"
+   },
+   {
+    "kind": "shot",
+    "src": "test-shots/T1-2-v1-signed-in-setup.png",
+    "caption": "admin and Acme org created, admin signed in",
+    "obs": "T1/c0"
    }
   ],
   "video": null,
@@ -54,6 +60,12 @@
     {
      "kind": "shot",
      "src": "test-shots/T1-1-v1-valid-name.png",
+     "caption": "admin and Acme org created, admin signed in",
+     "obs": "T1/c0"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-v1-signed-in-setup.png",
      "caption": "admin and Acme org created, admin signed in",
      "obs": "T1/c0"
     }
@@ -153,6 +165,12 @@
      "src": "test-shots/T4-1-v1-blank-error.png",
      "caption": "\"Organization name is required\"",
      "obs": "T4/c0"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T4-2-v2-blank-error.png",
+     "caption": "\"Organization name is required\"",
+     "obs": "T4/c0"
     }
    ],
    "items": [
@@ -184,6 +202,12 @@
      "src": "test-shots/T5-1-v1-too-long.png",
      "caption": "\"Name must be 64 or fewer characters\"",
      "obs": "T5/c0"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T5-2-v2-too-long.png",
+     "caption": "\"Name must be 64 or fewer characters\"",
+     "obs": "T5/c0"
     }
    ],
    "items": [
@@ -210,6 +234,12 @@
     {
      "kind": "shot",
      "src": "test-shots/T6-1-v1-bad-char.png",
+     "caption": "allowed-characters message",
+     "obs": "T6/c0"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T6-2-v2-bad-char.png",
      "caption": "allowed-characters message",
      "obs": "T6/c0"
     }
@@ -273,6 +303,10 @@
    }
   ]
  },
+ "gone": {
+  "count": 0,
+  "items": []
+ },
  "unchanged": {
   "count": 0,
   "works": 0,
@@ -295,6 +329,12 @@
     {
      "kind": "shot",
      "src": "test-shots/T1-1-v1-valid-name.png",
+     "caption": "admin and Acme org created, admin signed in",
+     "obs": "T1/c0"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-v1-signed-in-setup.png",
      "caption": "admin and Acme org created, admin signed in",
      "obs": "T1/c0"
     }
@@ -431,6 +471,12 @@
      "src": "test-shots/T4-1-v1-blank-error.png",
      "caption": "\"Organization name is required\"",
      "obs": "T4/c0"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T4-2-v2-blank-error.png",
+     "caption": "\"Organization name is required\"",
+     "obs": "T4/c0"
     }
    ],
    "video": null,
@@ -463,6 +509,12 @@
      "src": "test-shots/T5-1-v1-too-long.png",
      "caption": "\"Name must be 64 or fewer characters\"",
      "obs": "T5/c0"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T5-2-v2-too-long.png",
+     "caption": "\"Name must be 64 or fewer characters\"",
+     "obs": "T5/c0"
     }
    ],
    "video": null,
@@ -493,6 +545,12 @@
     {
      "kind": "shot",
      "src": "test-shots/T6-1-v1-bad-char.png",
+     "caption": "allowed-characters message",
+     "obs": "T6/c0"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T6-2-v2-bad-char.png",
      "caption": "allowed-characters message",
      "obs": "T6/c0"
     }
@@ -735,7 +793,7 @@
  "claimed_findings": [],
  "sections": [],
  "from": {
-  "report": "1c16e59d354b6fb1",
+  "report": "2c7aa33511923ec5",
   "walkthrough": "2026-12-12 14:15"
  }
 }

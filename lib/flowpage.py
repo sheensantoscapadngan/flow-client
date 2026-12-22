@@ -336,15 +336,23 @@ class Builder:
                                # What should have held is never what a failure was seen doing.
                                case["what"] if result != "broken" else None) or SAID_NOTHING[result]
                 what = said(case["what"]) or caption
-                if case["shot"]:
-                    frame = {"kind": "shot" if case["shot"] != poster else "poster", "src": case["shot"]}
+                if case["id"] == "c0":
+                    # A scenario with no checks of its own is one case, and what it saw is everything it captured:
+                    # each screenshot, then each request and command, in the order made; its video's poster when none.
+                    shown = [{"kind": "shot", "src": src} for src in shots] + [frame_of(x) for x in exchanges] or [back]
+                elif case["shot"]:
+                    shown = [{"kind": "shot" if case["shot"] != poster else "poster", "src": case["shot"]}]
                 elif case["exchange"] is not None:
-                    frame = frame_of(exchanges[case["exchange"]])
+                    shown = [frame_of(exchanges[case["exchange"]])]
                 else:
-                    frame = back
-                frame = self.twin(frame, case, sid, any_file)
+                    shown = [back]
+                # The Before pass's check a case repeats is its first frame's twin; each recorded command has its own
+                # run on the base branch.
+                shown = [self.twin(f, case if n == 0 else dict(case, before=None), sid, any_file)
+                         for n, f in enumerate(shown) if f]
+                twinned = next((f for f in shown if f.get("base")), None)
                 self.paired[oid] = flowbefore.linked(self.befores, case.get("before"), case.get("before_pass"))
-                frames = [dict(frame, caption=caption, obs=oid)] if frame else []
+                frames = [dict(f, caption=caption, obs=oid) for f in shown]
                 step = steps[case["step"]] if case["step"] is not None else None
                 self.obs[oid] = {
                     "id": oid, "scenario": sid, "case": case["id"], "source": "test", "kind": kind, "result": result,
@@ -352,8 +360,7 @@ class Builder:
                     "frames": frames, "video": video,
                     # What the same check showed before the change, when it was seen there: the Before pass's check it
                     # repeats, or the base branch's recording of its command (app/docs/shapes-page.md).
-                    "before": {k: frame["base"][k] for k in ("before", "stale", "steps")}
-                    if (frame or {}).get("base") else None,
+                    "before": {k: twinned["base"][k] for k in ("before", "stale", "steps")} if twinned else None,
                     "step": {"name": said(step.get("name")) or "A step", "ms": step.get("ms")} if step else None,
                     "input": said(case["input"]), "items": items_of.get(sid, []), "parts": parts, "parts_how": how,
                     "finding": None, "related": True,

@@ -229,6 +229,28 @@
      },
      "caption": "The second answers 409 export_running.",
      "obs": "T5/c0"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "POST /api/members/export\nAuthorization: Bearer <hidden>\nContent-Type: application/json\n\n{ \"include_deactivated\": false }",
+      "response": "HTTP/1.1 409 Conflict\nContent-Type: application/json\n\n{\n  \"error\": \"export_running\",\n  \"message\": \"An export is already running for this organisation\"\n}",
+      "status": 409
+     },
+     "caption": "The second answers 409 export_running.",
+     "obs": "T5/c0"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /api/exports/exp_8f2k\nAuthorization: Bearer <hidden>",
+      "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"ready\",\n  \"rows\": 2400,\n  \"url\": \"https://files.acme.dev/exp_8f2k.csv\",\n  \"expires_at\": \"2026-12-13T10:00:00Z\"\n}",
+      "status": 200
+     },
+     "caption": "The second answers 409 export_running.",
+     "obs": "T5/c0"
     }
    ],
    "items": [
@@ -419,6 +441,10 @@
     "action": "show"
    }
   ]
+ },
+ "gone": {
+  "count": 0,
+  "items": []
  },
  "unchanged": {
   "count": 0,
@@ -764,6 +790,28 @@
      },
      "caption": "The second answers 409 export_running.",
      "obs": "T5/c0"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "POST /api/members/export\nAuthorization: Bearer <hidden>\nContent-Type: application/json\n\n{ \"include_deactivated\": false }",
+      "response": "HTTP/1.1 409 Conflict\nContent-Type: application/json\n\n{\n  \"error\": \"export_running\",\n  \"message\": \"An export is already running for this organisation\"\n}",
+      "status": 409
+     },
+     "caption": "The second answers 409 export_running.",
+     "obs": "T5/c0"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /api/exports/exp_8f2k\nAuthorization: Bearer <hidden>",
+      "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"ready\",\n  \"rows\": 2400,\n  \"url\": \"https://files.acme.dev/exp_8f2k.csv\",\n  \"expires_at\": \"2026-12-13T10:00:00Z\"\n}",
+      "status": 200
+     },
+     "caption": "The second answers 409 export_running.",
+     "obs": "T5/c0"
     }
    ],
    "video": null,
@@ -1101,7 +1149,7 @@
  "claimed_findings": [],
  "sections": [],
  "from": {
-  "report": "7721537ac090507e",
+  "report": "b4d3ebeba6bb1f84",
   "walkthrough": "2026-12-12 10:40"
  }
 }
