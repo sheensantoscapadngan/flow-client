@@ -9912,8 +9912,7 @@ def answered_decisions(t, key):
         own = [d for d in record_lib().own(t.dir)["decisions"] if isinstance(d, dict)]
     except Exception:  # noqa: BLE001 - an unreadable record leaves the plan's and the discussion's answers
         own = []
-    gone = {d.get("supersedes") for d in own} | {r.get("id") for d in own for r in d.get("replaces") or []
-                                                 if isinstance(r, dict)}
+    gone = record_lib().replaced_ids(own)
     try:
         plan = last_json(t.p("plan.md")) if t.p("plan.md").exists() else {}
     except FlowError:
@@ -14460,6 +14459,8 @@ def thread_decided(t, key, e, info, asked, stream):
             "from": {"conversation": "thread-%s" % info["session_id"], "turn": info["turns"]}}
     if fr.PLAN_SUBJECT.match(subject) or fr.ANSWER_SUBJECT.match(subject):
         body["subject"] = subject
+        if e.get("covers"):
+            body["covers"] = e["covers"]  # changed here, it is changed for every item it answered
     elif e.get("chosen"):
         body["supersedes"] = e["id"]
 
@@ -27947,12 +27948,18 @@ def fold_choices(t, rec, out, targets=None, asks=None):
     """Marks each walkthrough choice that restates something already asked (lib/flowattention.py place_choices,
     design.md "Answered once"): a risk or a point worth raising linked to one of the card's findings, or one the
     same-decisions pass said is that finding, goes under it (`under: {finding: key}`), on both cards, so the person
-    decides it once there; a point that restates a risk goes under the risk (`under: {choice: id}`). The findings are
+    decides it once there; a point that restates a risk goes under the risk (`under: {choice: id}`). A fault the page
+    does not show that still waits on the person goes under a finding by the same rule (`fault_of`, record.attention);
+    beside the risks, the points and the other faults the record placed it (fold_problems). The findings are
     `targets` (a build card's, decided ones too, and the findings decided under a key no longer listed), else the
     status's own (a review's, with its rounds'). Local files only; a choice it cannot place stays a card of its own.
     `asks`, when a dict, gathers the pairs the same-decisions pass has no answer for yet (`same_decisions`)."""
     cards = ((rec.get("choices") or {}).get("cards")) if isinstance(rec.get("choices"), dict) else None
-    if not isinstance(cards, dict) or not cards:
+    cards = cards if isinstance(cards, dict) else {}
+    att = rec.get("attention") if isinstance(rec.get("attention"), dict) else {}
+    # The faults that wait on the person (one they answered keeps its own row, saying the answer).
+    faults = {o["key"]: o for o in att.get("off_page") or [] if o["key"] in (att.get("needs") or [])}
+    if not cards and not faults:
         return
     try:
         fr, fa = record_lib(), attention_lib()
@@ -27961,16 +27968,23 @@ def fold_choices(t, rec, out, targets=None, asks=None):
             targets = choice_findings(out)
         found = [f for f in targets if isinstance(f, dict) and f.get("key")]
         shown = {c["id"]: c for c in listed if c["id"] in cards}
+        shown.update({k: {"id": k, "kind": "fault", "title": o.get("title"), "detail": o.get("detail"),
+                          "ref": next(iter(o.get("refs") or []), None)} for k, o in faults.items()})
         on = {}
         for cid, where in fa.place_choices(list(shown.values()), found, fa.kept(t.dir, fa.SAME_FILE), asks).items():
-            cards[cid] = dict(cards.get(cid) or {}, under=where)
+            if cid in faults:
+                faults[cid]["fault_of"] = where["finding"]
+            else:
+                cards[cid] = dict(cards.get(cid) or {}, under=where)
             if where.get("finding"):
-                on.setdefault(where["finding"], []).append({"id": cid, "kind": shown[cid]["kind"],
-                                                            "title": shown[cid]["title"]})
-        # Each open finding lists the walkthrough's choices that restate it, so its row says so once.
+                # With what goes under it in turn (lib/flowattention.py fold_problems).
+                on.setdefault(where["finding"], []).extend(
+                    [{"id": cid, "kind": shown[cid]["kind"], "title": shown[cid]["title"]}]
+                    + list((faults.get(cid) or cards.get(cid) or {}).get("choices") or []))
+        # Each open finding lists the walkthrough's choices and faults that restate it, so its row says so once.
         for f in (out.get("findings") or {}).get("open") or []:
             if isinstance(f, dict) and on.get(f.get("key")):
-                f["choices"] = on[f["key"]]
+                f["choices"] = list({c["id"]: c for c in on[f["key"]]}.values())
     except Exception as e:  # noqa: BLE001 - placing a choice is worth having, never worth a broken status
         print("note: the walkthrough's choices were not placed under the findings: %s" % e, file=sys.stderr)
 
@@ -28179,7 +28193,8 @@ def check_decision(t, decision_id):
             verdict = agent_json(out)
             conflicts, details = fr.parse_verdict(verdict, given)
             # An earlier decision this one answers again is replaced, not contradicted: the record supersedes it,
-            # which settles a conflict it stood in (lib/flowattention.py answered_again).
+            # which settles a conflict it stood in (lib/flowattention.py answered_again). Another item's answer is
+            # kept here too, as a sign that the two items are one problem; it stands all the same (same_item).
             replaces = fr.parse_replaces(verdict, given)
             details = [x for x in details if x["id"] not in replaces]
             conflicts = [x for x in conflicts if x not in replaces]
@@ -28673,9 +28688,10 @@ def makes_fix(d):
 def sync_risk_fixes(t):
     """Keeps the discussion's notes in step with the person's newest answer to each risk and each fault the page does
     not show: Fix it first (Raise it on a fault) adds a pending fix (once per risk), and another answer before the fix
-    is made takes it out again. Written at once: a turn that rewrites the notes meanwhile has its own copy
-    (staged_notes). Returns the pending risk fixes, or None when they could not be written. Never fails the command
-    that calls it."""
+    is made takes it out again. An answer that also covers other items (`covers`, lib/flowattention.py fold_problems) is
+    the newest on each: one fix for them all, which names them. Written at once: a turn that rewrites the notes
+    meanwhile has its own copy (staged_notes). Returns the pending risk fixes, or None when they could not be written.
+    Never fails the command that calls it."""
     if not t.state or t.kind != "build":
         return None
     try:
@@ -28695,6 +28711,11 @@ def sync_risk_fixes(t):
         answers = {}
         for d in given:
             if d["id"] not in newer and not d.get("superseded_by"):
+                for c in d.get("covers") or []:
+                    answers.pop(c["id"], None)
+                    for e in given[:given.index(d)]:
+                        if risk_key(e) == c["id"]:
+                            newer.setdefault(e["id"], d)  # its fix, if any, is this answer's
                 answers[risk_key(d)] = d  # the newest answer to each risk
         by_id = {d["id"]: d for d in given}
         notes = t.p("discuss-notes.md")
@@ -28728,8 +28749,11 @@ def sync_risk_fixes(t):
                 numbers.append(int(pid[1:]))
                 prefix, title = d["question"].split(": ", 1)
                 said = ((d.get("from") or {}).get("quote") or "").strip()
+                covers = "; ".join(c["title"] for c in d.get("covers") or [] if c.get("title"))
                 note = "fix this %s before the change goes on: %s%s" % (prefix.lower(), title,
                                                                          " (%s)" % said if said else "")
+                if covers:
+                    note = "%s. The same problem, also said as: %s" % (note.rstrip("."), covers)
                 kept.append({"id": pid, "decision": "change", "status": "pending", "risk": key, "record": d.get("id"),
                              "note": note, "source": "app", "decided": d.get("at") or now()})
                 sections.append("## %s (decided in the app)\n\n%s: %s\n\nDecision: %s. %s"
@@ -28750,7 +28774,8 @@ def sync_fault_comments(t):
     """On a review, keeps the discussion's notes in step with the person's newest answer to each fault the Behaviour
     page does not show (lib/flowattention.py, subject fault:<id>): Comment on it adds a comment point (`decision:
     comment`, `fault`: its key, at the fault's place), which `flow comments` drafts and posts with the others
-    (to_post); another answer before it is posted takes it out. Returns the comment points, or None when they could not
+    (to_post); another answer before it is posted takes it out. An answer that also covers other faults (`covers`) is
+    the newest on each: one comment for them all. Returns the comment points, or None when they could not
     be written. Never fails the command that calls it."""
     if not t.state or t.kind != "review":
         return None
@@ -28758,7 +28783,8 @@ def sync_fault_comments(t):
         newest = {}
         for d in record_lib().own(t.dir)["decisions"]:
             if is_risk_answer(d) and answer_prefix(d) == "Fault" and d.get("chosen") and d.get("subject"):
-                newest[d["subject"]] = d  # oldest first: the last under a subject is its answer now
+                for key in record_lib().items_answered(d):
+                    newest[key] = d  # oldest first: the last under a subject is its answer now
         off = {o["key"]: o for o in ((status_json(t).get("record") or {}).get("attention") or {}).get("off_page")
                or [] if isinstance(o, dict) and o.get("key")}
         posted = set(t.state["review"].get("posted_comments", []))
@@ -28768,8 +28794,9 @@ def sync_fault_comments(t):
             kept, have = [], set()
             for p in points:
                 f = p.get("fault")
+                answer = newest.get(f) or {}
                 if f and comment_key(p) not in posted and (
-                        (newest.get(f) or {}).get("chosen") != FAULT_COMMENT or f in have):
+                        answer.get("chosen") != FAULT_COMMENT or answer.get("subject") != f or f in have):
                     continue
                 if f:
                     have.add(f)
@@ -28777,7 +28804,7 @@ def sync_fault_comments(t):
             numbers = [int(m.group(1)) for m in (re.match(r"D(\d+)$", str(p.get("id") or "")) for p in points) if m]
             sections = []
             for key, d in newest.items():
-                if d["chosen"] != FAULT_COMMENT or key in have:
+                if d["chosen"] != FAULT_COMMENT or d["subject"] != key or key in have:
                     continue
                 pid = "D%d" % (max(numbers or [0]) + 1)
                 numbers.append(int(pid[1:]))
@@ -28882,8 +28909,7 @@ def sync_change_fixes(t):
         mine = [d for d in every if d.get("after_build")]
         if not mine and not notes.exists():
             return []
-        gone = {x.get("supersedes") for x in every if x.get("supersedes")} \
-            | {r for x in every for r in x.get("replaces") or []}
+        gone = fr.replaced_ids(every)
         # A question of its own answered again: the newer answer replaces the older one (as the record reads it:
         # lib/flowattention.py answered_again). Change what's built's shared question is never one: each is its own.
         last = {}
@@ -29137,7 +29163,7 @@ def held_changes(t):
     """The current decisions made after the build that wait as a change of direction (change_held), from the record's
     own file: no agent."""
     every = [d for d in record_lib().own(t.dir)["decisions"] if isinstance(d, dict)] if t.state else []
-    gone = {x.get("supersedes") for x in every if x.get("supersedes")} | {r for x in every for r in x.get("replaces") or []}
+    gone = record_lib().replaced_ids(every)
     return [d for d in every if d.get("after_build") and d["id"] not in gone and change_held(d)]
 
 

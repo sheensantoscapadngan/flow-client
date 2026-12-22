@@ -71,6 +71,12 @@ describe('a risk’s key', () => {
     const req = decisionRequest({ task: 'shop', question: 'Risk: Slow imports', chosen: 'Accept it', why: '', conversation: 'discuss', subject: 'risk:RK2', supersedes: 'rec:1' })
     expect(req).toMatchObject({ subject: 'risk:RK2', supersedes: 'rec:1' })
     expect(decisionRequest({ task: 'shop', question: 'Risk: Slow imports', chosen: 'Accept it', why: '', conversation: 'discuss' })).not.toHaveProperty('subject')
+    // What its row also covers goes with an answer under a key, never with one that has none.
+    const covers = [{ id: 'fault:R1', kind: 'fault' as const, title: 'Imports time out' }]
+    const risk = { task: 'shop', question: 'Risk: Slow imports', chosen: 'Accept it', why: '', conversation: 'discuss', covers }
+    expect(decisionRequest({ ...risk, subject: 'risk:RK2' })).toMatchObject({ covers })
+    expect(decisionRequest(risk)).not.toHaveProperty('covers')
+    expect(decisionRequest({ ...risk, subject: 'risk:RK2', covers: [] })).not.toHaveProperty('covers')
     expect(toDecision({ id: 'rec:3', subject: 'risk:RK2', question: 'Risk: Slow imports', chosen: 'Accept it' })).toMatchObject({ subject: 'risk:RK2' })
     // The engine names every other decision by itself: no subject worth keeping.
     expect(toDecision({ id: 'rec:4', subject: 'rec:4', question: 'Risk: Slow imports', chosen: 'Accept it' })).not.toHaveProperty('subject')

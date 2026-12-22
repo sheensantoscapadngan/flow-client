@@ -1,7 +1,7 @@
 // The same problem from several sources, folded under one finding (bin/flow fold_sources, design.md "Answered once"):
 // what its row says of the others, once, in plain words. The engine folds; this only words what it sends.
 import { stageName } from './logic'
-import type { Finding, FindingAlso } from './types'
+import type { Finding, FindingAlso, Restated } from './types'
 
 const lowerFirst = (t: string) => (/^[A-Z][a-z]/.test(t) ? t.charAt(0).toLowerCase() + t.slice(1) : t)
 
@@ -35,16 +35,30 @@ export function alsoFoundBy(f: Pick<Finding, 'also' | 'review' | 'stale'>): stri
 }
 
 /**
- * "The walkthrough also raises this as a risk: Slow imports on large shops.": the walkthrough's choices that restate
- * the finding (bin/flow fold_choices), decided with it. Null when none does.
+ * "The walkthrough also raises this as a risk: Slow imports on large shops.": the walkthrough's risks, points and
+ * faults that restate a finding, or a risk or a fault asked on its own (bin/flow fold_choices, lib/flowattention.py
+ * fold_problems), decided with it. Null when none does.
  */
 export function restatedBy(f: Pick<Finding, 'choices'>): string | null {
   const cs = f.choices ?? []
   if (!cs.length) return null
-  const risks = cs.filter((c) => c.kind === 'risk').map((c) => c.title)
-  const points = cs.filter((c) => c.kind === 'raise').map((c) => c.title)
-  const parts = [risks.length ? `as ${risks.length === 1 ? 'a risk' : 'risks'}: ${risks.join('; ')}` : '',
-    points.length ? `as ${points.length === 1 ? 'a point worth raising' : 'points worth raising'}: ${points.join('; ')}` : ''].filter(Boolean)
+  const part = (kind: Restated['kind'], one: string, many: string) => {
+    // Several titles in a line: each without its own full stop.
+    const titles = cs.filter((c) => c.kind === kind).map((c) => c.title.replace(/\.$/, ''))
+    return titles.length ? `as ${titles.length === 1 ? one : many}: ${titles.join('; ')}` : ''
+  }
+  const parts = [part('risk', 'a risk', 'risks'), part('raise', 'a point worth raising', 'points worth raising'), part('fault', 'a fault', 'faults')].filter(Boolean)
+  if (!parts.length) return null
   const said = parts.join(', and ')
   return `The walkthrough also raises this ${said}${/[.!?]$/.test(said) ? '' : '.'}`
+}
+
+/** The items the engine says a row covers (`choices`, `covers`), read; one that is not one is left out. */
+export function toRestated(v: unknown): Restated[] {
+  return (Array.isArray(v) ? v : []).flatMap((x): Restated[] => {
+    const o = x && typeof x === 'object' ? (x as Record<string, unknown>) : {}
+    const id = typeof o.id === 'string' ? o.id : ''
+    const kind = id.split(':')[0]
+    return kind === 'risk' || kind === 'raise' || kind === 'fault' ? [{ id, kind, title: typeof o.title === 'string' ? o.title : '' }] : []
+  })
 }

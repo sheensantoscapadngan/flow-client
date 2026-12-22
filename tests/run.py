@@ -5824,6 +5824,18 @@ def thread_record_test():
     check(rec[other["id"]]["status"] == "superseded" and rec[other["id"]]["superseded_by"] == new[0]["decision"],
           "an earlier decision its check says it answers again is marked changed by it too (%s)" % rec[other["id"]])
 
+    # An answer whose row covered another item too (the same problem in other words) covers it still.
+    covers = [{"id": "fault:R2", "title": "Two exports share one file"}]
+    both = last(e.flow("record", "--add-decision", "-", "--json", "--no-check", stdin=json.dumps(
+        {"question": "Fault: An export can hold another shop's rows", "subject": "fault:R1", "covers": covers,
+         "options": ["Raise it", "Drop it"], "chosen": "Raise it"})))
+    r, lines = turn("TEST-73/%s" % both["id"], "Drop it, each shop has its own folder",
+                    FAKE_THREAD_DECIDE=json.dumps({"choice": "Drop it", "why": "each shop has its own folder"}))
+    now = [x for x in json.loads(e.flow("status", "--json"))["record"]["decisions"]
+           if x.get("subject") in ("fault:R1", "fault:R2") and x["status"] == "current"]
+    check(r.returncode == 0 and [(x["chosen"], x.get("covers")) for x in now] == [("Drop it", covers)],
+          "an answer that covered two items, changed in its thread, is changed for both (%s)" % now)
+
 
 # Findings of an invented shop change, for the finding threads' tests: each one left to the person.
 SHOP_FINDINGS = [
@@ -14489,6 +14501,77 @@ def fold_sources_test():
           is None, "words alone place it under no finding")
 
 
+def one_problem_test():
+    print("== one problem, one row: a fault no test showed goes under the finding it restates, and one answer makes one "
+          "fix or one comment for every item its row covered")
+    flow = flow_module("flow_one_problem_test")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowattention as fa
+    import flowrecord as fr
+    t = stand_in_task("one-problem")
+    finding = {"key": "BUG-1@aaaaaa", "id": "BUG-1", "title": "An order can be refunded twice",
+               "problem": "Two refunds of one order at the same moment are both paid.", "file": "src/refunds/pay.js", "line": 90}
+    off = lambda key, title, ref, **kw: dict({"key": key, "item": key[6:], "title": title, "detail": None,  # noqa: E731
+                                              "refs": [ref], "fault_of": None}, **kw)
+
+    def folded(asks=None, needs=("fault:J1", "fault:J2")):
+        faults = [off("fault:J1", "A shopper who clicks Refund two times gets the money back twice", "src/refunds/pay.js:12",
+                      choices=[{"id": "fault:R3", "kind": "fault", "title": "Nothing locks an order while its refund is paid"}]),
+                  off("fault:J2", "The export leaves out the time zone of each date", "src/export.js:8")]
+        out = {"findings": {"open": [dict(finding)]}}
+        rec = {"choices": None, "attention": {"needs": list(needs), "off_page": faults}}
+        flow.fold_choices(t, rec, out, asks=asks)
+        return {o["key"]: o["fault_of"] for o in faults}, out["findings"]["open"][0].get("choices")
+    asks = {}
+    placed, _ = folded(asks)
+    asked = asks.get("same_decisions") or []
+    check(placed == {"fault:J1": None, "fault:J2": None} and [a["given"]["id"] for a in asked] == ["fault:J1|BUG-1@aaaaaa"],
+          "a fault in a finding's file is asked of the same-decisions pass, one with nothing in common is not (%s)"
+          % [a["given"]["id"] for a in asked])
+    fa.keep(t.dir, fa.SAME_FILE, {fa.input_key(asked[0]["given"]): {"same": "decision", "why": "x"}})
+    placed, said = folded()
+    check(placed == {"fault:J1": "BUG-1@aaaaaa", "fault:J2": None} and [c["id"] for c in said or []] == [
+        "fault:J1", "fault:R3"],
+          "once it says they are one, the fault is decided with the finding, whose row says so, with what was folded "
+          "under the fault (%s, %s)" % (placed, said))
+    placed, _ = folded(needs=("fault:J2",))
+    check(placed["fault:J1"] is None, "a fault the person already answered keeps its row and its answer")
+
+    # One fix for one problem.
+    def say(t, key, title, chosen, covers=(), options=("Raise it", "Drop it")):
+        d = fr.add_decision(t.dir, dict({"subject": key, "question": "Fault: %s" % title, "options": list(options),
+                                         "chosen": chosen}, **({"covers": [{"id": k, "title": v} for k, v in covers]}
+                                                               if covers else {})))
+        return d["id"]
+    pending = lambda t: [(p["risk"], p["record"]) for p in flow.sync_risk_fixes(t)]  # noqa: E731
+    a, b = "A shopper who clicks Refund two times gets the money back twice.", "Nothing locks an order while its refund is paid"
+    one, two = say(t, "fault:J1", a, "Raise it"), say(t, "fault:R3", b, "Raise it")
+    check(pending(t) == [("fault:J1", one), ("fault:R3", two)], "two faults answered on their own rows are two fixes")
+    both = say(t, "fault:J1", a, "Raise it", [("fault:R3", b)])
+    check(len(pending(t)) == 1, "answered again on one row that covers both, one fix is left (%s)" % pending(t))
+    say(t, "fault:J1", a, "Drop it", [("fault:R3", b)])
+    check(pending(t) == [], "dropped on that row, neither has a fix to make")
+    t = stand_in_task("one-problem-fix")
+    both = say(t, "fault:J1", a, "Raise it", [("fault:R3", b)])
+    notes = flow.notes_json(t.p("discuss-notes.md"), "points") if pending(t) else []
+    check([(p["risk"], p["record"]) for p in notes] == [("fault:J1", both)] and notes[0]["note"].endswith(
+        "gets the money back twice. The same problem, also said as: %s" % b),
+          "one answer that covers two makes one fix, which names both (%s)" % [p.get("note") for p in notes])
+
+    # One comment for one problem, on a review.
+    t = stand_in_task("one-problem-review", kind="review")
+    t.state = {"stages": {}, "review": {"posted_comments": []}}
+    flow.status_json = lambda t: {}
+    comment = lambda *args: say(t, *args, options=("Comment on it", "Drop it"))  # noqa: E731
+    comment("fault:J1", a, "Comment on it")
+    comment("fault:R3", b, "Comment on it")
+    check([p["fault"] for p in flow.sync_fault_comments(t)] == ["fault:J1", "fault:R3"], "two rows, two comments")
+    comment("fault:J1", a, "Comment on it", [("fault:R3", b)])
+    check([p["fault"] for p in flow.sync_fault_comments(t)] == ["fault:J1"], "one row that covers both, one comment")
+    comment("fault:J1", a, "Drop it", [("fault:R3", b)])
+    check(flow.sync_fault_comments(t) == [], "dropped there, no comment is left")
+
+
 def open_parity_test():
     print("== one list of what needs you: the status's open list, its stops, the chat's count and the approve and finish "
           "gates agree on the same items and numbers")
@@ -19206,7 +19289,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])

@@ -6,7 +6,7 @@
 import { outcomeOf, rowReason } from './decided'
 import { displayText, isInternalName, nameOf, plainText } from './display'
 import { toCardRepos, type CardRepo } from './multi'
-import type { Decision, DecisionOutcome, Exchange, Finding, OpenDecision, QuestionAnswer, Scenario, TaskStatus } from './types'
+import type { Decision, DecisionOutcome, Exchange, Finding, OpenDecision, QuestionAnswer, Restated, Scenario, TaskStatus } from './types'
 import type { KeptResult } from './tests'
 import { toReplayBroke, type ReplayBroke } from './replay'
 
@@ -1653,6 +1653,8 @@ export interface DecisionRequest {
   kind?: 'behaviour' | 'build' | 'process'
   /** What it answers, kept however its words change: a walkthrough risk's key (`risk:RK2`, ChangeChoice.subject). */
   subject?: string
+  /** The other items its row said it also covers (the same problem, folded under it): this answers them too. */
+  covers?: Restated[]
   /** A change after the build (Change what's built, shared/change.ts): Flow makes the code follow it as a fix and
    * brings the plan in line (design.md section 25). On a built change the engine marks any decision about the product
    * so itself, from whatever path it was recorded. */
@@ -1670,7 +1672,7 @@ export function conversationName(session: string): string {
   return (thread ? `thread-${thread}` : session).replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 120)
 }
 
-export function decisionRequest(input: { task: string; question: string; chosen: string; why: string; options?: string[]; settles?: Question | null; about?: string[]; conversation: string; turn?: number | null; quote?: string | null; supersedes?: string | null; kind?: DecisionRequest['kind']; subject?: string | null }): DecisionRequest | { error: string } {
+export function decisionRequest(input: { task: string; question: string; chosen: string; why: string; options?: string[]; settles?: Question | null; about?: string[]; conversation: string; turn?: number | null; quote?: string | null; supersedes?: string | null; kind?: DecisionRequest['kind']; subject?: string | null; covers?: Restated[] }): DecisionRequest | { error: string } {
   const question = input.question.trim()
   const chosen = input.chosen.trim()
   if (!question) return { error: 'Say what was decided about.' }
@@ -1683,7 +1685,8 @@ export function decisionRequest(input: { task: string; question: string; chosen:
     about: [...new Set(input.about ?? [])],
     ...(input.supersedes ? { supersedes: input.supersedes } : {}),
     ...(input.kind ? { kind: input.kind } : {}),
-    ...(input.subject ? { subject: input.subject } : {})
+    ...(input.subject ? { subject: input.subject } : {}),
+    ...(input.subject && input.covers?.length ? { covers: input.covers } : {})
   }
 }
 

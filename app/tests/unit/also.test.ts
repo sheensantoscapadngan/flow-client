@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { alsoFoundBy, alsoPlace, restatedBy } from '../../src/shared/also'
+import { alsoFoundBy, alsoPlace, restatedBy, toRestated } from '../../src/shared/also'
 import { behaviourModel, changeChoices, engineChoices, matchChoices, toWalkthrough } from '../../src/shared/behaviour'
 
 const raw = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'behaviour', 'members-csv', 'walkthrough.json'), 'utf8'))
@@ -29,11 +29,31 @@ describe('also found by', () => {
       .toBe('The walkthrough also raises this as a risk: Archived orders are left out of totals.')
     expect(restatedBy({ choices: [{ id: 'risk:RK1', kind: 'risk', title: 'A' }, { id: 'raise:RP1', kind: 'raise', title: 'B' }, { id: 'raise:RP2', kind: 'raise', title: 'C' }] }))
       .toBe('The walkthrough also raises this as a risk: A, and as points worth raising: B; C.')
+    // A fault is a sentence of its own: in the line, one full stop, at its end.
+    expect(restatedBy({ choices: [{ id: 'fault:R1', kind: 'fault', title: 'A refund is paid twice.' }, { id: 'fault:R2', kind: 'fault', title: 'Nothing locks the order.' }] }))
+      .toBe('The walkthrough also raises this as faults: A refund is paid twice; Nothing locks the order.')
     expect(restatedBy({})).toBeNull()
   })
 })
 
+describe('what a row covers', () => {
+  it('reads the engine’s list, and drops what it cannot show', () => {
+    expect(toRestated([{ id: 'fault:R1', kind: 'fault', title: 'A refund is paid twice' }, { id: 'risk:RK1', title: 'Slow refunds' }, { kind: 'fault', title: 'no key' }, 'x', { id: 'BUG-1@a', title: 'a finding' }]))
+      .toEqual([{ id: 'fault:R1', kind: 'fault', title: 'A refund is paid twice' }, { id: 'risk:RK1', kind: 'risk', title: 'Slow refunds' }])
+    expect(toRestated(undefined)).toEqual([])
+  })
+})
+
 describe('walkthrough choices placed by the engine', () => {
+  it('says all that one answer to a choice settles: the points under it, the faults it restates, and theirs', () => {
+    const choices = [{ id: 'risk:RK1', kind: 'risk' as const, title: 'A refund is paid twice' }, { id: 'raise:RP1', kind: 'raise' as const, title: 'Lock the order first' }, { id: 'raise:RP2', kind: 'raise' as const, title: 'Another' }]
+    const f = (id: string) => ({ id, kind: 'fault', title: `t ${id}` })
+    const m = engineChoices({ cards: { 'risk:RK1': { choices: [f('fault:R1')] }, 'raise:RP1': { under: { choice: 'risk:RK1' }, choices: [f('fault:R2'), f('fault:R1')] }, 'raise:RP2': {} }, orphans: [] }, choices)!
+    expect(m.covers!.get('risk:RK1')!.map((c) => c.id)).toEqual(['fault:R1', 'raise:RP1', 'fault:R2'])
+    expect(m.covers!.has('raise:RP2')).toBe(false)
+    expect(engineChoices({ cards: { 'risk:RK1': {} }, orphans: [] }, choices.slice(0, 1))!.covers).toBeUndefined()
+  })
+
   it('reads where each choice goes, beside its standing', () => {
     const choices = [{ id: 'risk:RK1' }, { id: 'raise:RP1' }, { id: 'raise:RP2' }]
     const m = engineChoices({ cards: { 'risk:RK1': { under: { finding: 'BUG-1@a' } }, 'raise:RP1': { under: { choice: 'risk:RK1' }, isNew: true }, 'raise:RP2': {} }, orphans: [] }, choices)!

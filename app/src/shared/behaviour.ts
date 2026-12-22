@@ -13,7 +13,8 @@ import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { toString } from 'mdast-util-to-string'
 import { gfm } from 'micromark-extension-gfm'
-import type { Decision, DecisionOutcome, Scenario, StageInfo, TaskStatus } from './types'
+import { toRestated } from './also'
+import type { Decision, DecisionOutcome, Restated, Scenario, StageInfo, TaskStatus } from './types'
 import { contentHash, type MeaningAsk, type MeaningMap, type MeaningWords } from './readmarks'
 
 // ------------------------------------------------------------------------------------------------ the walkthrough
@@ -1030,7 +1031,8 @@ export type ChoiceStanding =
 export const choiceChecking = (s: ChoiceStanding | undefined): boolean => s?.state === 'earlier' && Boolean(s.meaning)
 
 /** Where a choice that restates something already asked goes (the engine's `under`, bin/flow fold_choices): under a
- * finding (its key), which the person decides once, or a point worth raising under the risk it restates (its id). */
+ * finding (its key), which the person decides once, or a point worth raising under the risk it restates (its id), or
+ * either under the fault it restates that the person already answered (`fault:J1`). */
 export interface ChoiceUnder {
   finding?: string
   choice?: string
@@ -1039,8 +1041,11 @@ export interface ChoiceUnder {
 export interface ChoiceMatches {
   /** Each choice's standing, by its id. */
   of: Map<string, ChoiceStanding>
-  /** The choices the engine placed under a finding or a risk, by id: not asked on their own. */
+  /** The choices the engine placed under a finding, a risk or a fault, by id: not asked on their own. */
   under?: Map<string, ChoiceUnder>
+  /** What else each choice covers, by its id: the points and the faults that are the same problem. One answer settles
+   * them all, and says so (`covers`). */
+  covers?: Map<string, Restated[]>
   /** Earlier answers no choice on the page is about any more. */
   orphans: ChoiceAnswer[]
 }
@@ -1126,7 +1131,7 @@ function engineAsk(v: unknown): MeaningAsk | null {
  * {carried, by} | {earlier} | {isNew} | {}}, orphans}. Null when it is absent, malformed, or not about every choice on
  * the page (another walkthrough than the one the page shows): the app matches them itself then.
  */
-export function engineChoices(given: unknown, choices: Pick<ChangeChoice, 'id'>[]): ChoiceMatches | null {
+export function engineChoices(given: unknown, choices: (Pick<ChangeChoice, 'id'> & Partial<Pick<ChangeChoice, 'kind' | 'title'>>)[]): ChoiceMatches | null {
   const g = given && typeof given === 'object' ? (given as { cards?: unknown; orphans?: unknown }) : null
   const cards = g?.cards && typeof g.cards === 'object' ? (g.cards as Record<string, Record<string, unknown> | undefined>) : null
   if (!cards || !Array.isArray(g!.orphans) || !choices.every((c) => cards[c.id] && typeof cards[c.id] === 'object')) return null
@@ -1147,7 +1152,13 @@ export function engineChoices(given: unknown, choices: Pick<ChangeChoice, 'id'>[
       under.set(c.id, typeof u.finding === 'string' ? { finding: u.finding } : { choice: u.choice as string })
     }
   }
-  return { of, under, orphans: (g!.orphans as unknown[]).map(engineAnswer).filter((a): a is ChoiceAnswer => a !== null) }
+  const covers = new Map<string, Restated[]>()
+  for (const c of choices) {
+    const points = choices.filter((x) => under.get(x.id)?.choice === c.id)
+    const all = [...toRestated(cards[c.id]!.choices), ...points.flatMap((x) => [{ id: x.id, kind: x.kind ?? 'raise', title: x.title ?? '' }, ...toRestated(cards[x.id]!.choices)])]
+    if (all.length) covers.set(c.id, [...new Map(all.map((x) => [x.id, x])).values()])
+  }
+  return { of, under, ...(covers.size ? { covers } : {}), orphans: (g!.orphans as unknown[]).map(engineAnswer).filter((a): a is ChoiceAnswer => a !== null) }
 }
 
 /** The record's decisions that answer the given choices now (each one's current answer): what a choice kept in place

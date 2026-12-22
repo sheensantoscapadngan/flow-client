@@ -7,7 +7,8 @@
 // (an older engine, a stored card, the app's own derived record) the same rules run here, minus what needs the engine:
 // no faults, no folding, no model verdicts. No Node, no DOM: unit-tested.
 import { decisionsModel, followedOf, isBuild, isProcess, searchWords, whoLabel, type CardRecord, type DecisionEntry, type RecDecision, type Role } from './record'
-import type { TaskStatus } from './types'
+import type { Restated, TaskStatus } from './types'
+import { toRestated } from './also'
 import { openOf, withoutOpen } from './open'
 
 /** Why a made choice is worth a second look: not followed (W1), a live conflict (W2), made without the person and it
@@ -331,6 +332,9 @@ export interface FaultItem {
   /** Where it is in the code (`path:line`). */
   refs: string[]
   ask: 'decision' | 'finding'
+  /** What the walkthrough raises that is the same problem (another fault, a risk, a point), folded under it by the
+   * engine: the row says so, and one answer settles them all. Absent when nothing is. */
+  choices?: Restated[]
 }
 
 /** The answers a fault takes: on a build, a fix Flow makes, or nothing; on a review, a comment for the author, or
@@ -338,10 +342,23 @@ export interface FaultItem {
 export const FAULT_ANSWERS: Record<FaultItem['ask'], [string, string]> = { decision: ['Raise it', 'Drop it'], finding: ['Comment on it', 'Drop it'] }
 
 /** The off-page faults the engine placed (`record.attention.off_page`), by key. */
-function offPage(record: unknown): Map<string, { title: string; detail: string | null; refs: string[]; of: string | null }> {
+function offPage(record: unknown): Map<string, { title: string; detail: string | null; refs: string[]; of: string | null; covers: { choices?: Restated[] } }> {
   const att = obj(obj(record).attention)
-  return new Map(arr(att.off_page).map(obj).filter((o) => str(o.key)).map((o) => [str(o.key), { title: str(o.title), detail: str(o.detail) || null, refs: strs(o.refs), of: str(o.fault_of) || null }]))
+  return new Map(arr(att.off_page).map(obj).filter((o) => str(o.key)).map((o) => [str(o.key), { title: str(o.title), detail: str(o.detail) || null, refs: strs(o.refs), of: str(o.fault_of) || null, covers: withRestated(o.choices) }]))
 }
+
+/** The items a row of the record says it covers, as `{choices}`, or nothing when it covers none. */
+function withRestated(v: unknown): { choices?: Restated[] } {
+  const choices = toRestated(v)
+  return choices.length ? { choices } : {}
+}
+
+/** Every item an answer on the record answers: the one it was given on, and those its row said it also covers. */
+const answeredBy = (d: O): string[] => [str(d.subject), ...toRestated(d.covers).map((c) => c.id)].filter(Boolean)
+
+/** The current answers on the record, by each item they answer, the newest winning. */
+const currentAnswers = (record: unknown): Map<string, O> =>
+  new Map(arr(obj(record).decisions).map(obj).filter((d) => d.chosen != null && !d.superseded_by).flatMap((d) => answeredBy(d).map((k): [string, O] => [k, d])))
 
 /** The faults that need the person's answer now: the open list's `fault` items; without an open list (an older
  * engine's status, the demo data), the engine's own `record.attention` (an off-page fault with nothing at its place,
@@ -351,23 +368,28 @@ export function faultsOf(s: Partial<Pick<TaskStatus, 'open'>> & { record?: unkno
   const o = openOf(s)
   if (o) return o.items.filter((i) => i.kind === 'fault' && i.needs && i.tab === 'decisions').map((i) => {
     const p = off.get(i.key)
-    return { key: i.key, title: i.title, detail: i.detail ?? p?.detail ?? null, refs: i.refs ?? p?.refs ?? [], ask: i.ask ?? (kind === 'review' ? 'finding' : 'decision') }
+    return { key: i.key, title: i.title, detail: i.detail ?? p?.detail ?? null, refs: i.refs ?? p?.refs ?? [], ask: i.ask ?? (kind === 'review' ? 'finding' : 'decision'), ...p?.covers }
   })
   const needs = new Set(strs(obj(obj(s?.record).attention).needs))
-  const answered = new Set(arr(obj(s?.record).decisions).map(obj).filter((d) => d.chosen != null && !d.superseded_by).map((d) => str(d.subject)))
+  const answered = currentAnswers(s?.record)
   return [...off].filter(([k, p]) => p.of === null && needs.has(k) && !answered.has(k))
-    .map(([key, p]) => ({ key, title: p.title, detail: p.detail, refs: p.refs, ask: kind === 'review' ? 'finding' : 'decision' }))
+    .map(([key, p]) => ({ key, title: p.title, detail: p.detail, refs: p.refs, ask: kind === 'review' ? 'finding' : 'decision', ...p.covers }))
 }
 
 /** The faults already answered, each with its answer (the record's current decision under its key): their rows stay
  * where they were, folded, saying it, with Change (renderer/src/decideFold.ts). The engine's off-page faults
- * (`record.attention.off_page`), as faultsOf reads them, less those that need an answer now. */
-export function faultsAnswered(s: Partial<Pick<TaskStatus, 'open'>> & { record?: unknown } | null | undefined, kind: 'build' | 'review'): (FaultItem & { chosen: string; answer: string })[] {
-  const current = new Map(arr(obj(s?.record).decisions).map(obj).filter((d) => d.chosen != null && !d.superseded_by).map((d) => [str(d.subject), d]))
+ * (`record.attention.off_page`), as faultsOf reads them, less those that need an answer now. `also`: the answers its
+ * folded items were given on their own, which its row stands for too. */
+export function faultsAnswered(s: Partial<Pick<TaskStatus, 'open'>> & { record?: unknown } | null | undefined, kind: 'build' | 'review'): (FaultItem & { chosen: string; answer: string; also?: string[] })[] {
+  const current = currentAnswers(s?.record)
   const needs = new Set(faultsOf(s, kind).map((f) => f.key))
   return [...offPage(s?.record)].filter(([k, p]) => p.of === null && current.has(k) && !needs.has(k))
-    .map(([key, p]) => ({ key, title: p.title, detail: p.detail, refs: p.refs, ask: kind === 'review' ? 'finding' : 'decision', chosen: str(current.get(key)!.chosen),
-      answer: str(current.get(key)!.id) }))
+    .map(([key, p]) => {
+      const answer = str(current.get(key)!.id)
+      const also = [...new Set((p.covers.choices ?? []).map((c) => str(current.get(c.id)?.id)).filter((id) => id && id !== answer))]
+      return { key, title: p.title, detail: p.detail, refs: p.refs, ask: kind === 'review' ? 'finding' : 'decision', ...p.covers, chosen: str(current.get(key)!.chosen),
+        answer, ...(also.length ? { also } : {}) }
+    })
 }
 
 /** What a fault's folded row says it was answered (FAULT_ANSWERS), as a finding's row says its decision. */
@@ -381,25 +403,29 @@ export function recordOnlyNeeds(record: CardRecord | null | undefined, s: Partia
   return { faults: faultsOf(s, kind).length, conflicts: attentionOf(record, attentionContext(s), kind).conflicts.length }
 }
 
-/** What answering a fault records (POST /api/decisions, intent `record.decision`): "Fault: <title>" under its key. */
-export function faultRequest(task: string, f: FaultItem, chosen: string): { task: string; question: string; options: string[]; chosen: string; subject: string } {
-  return { task, question: `Fault: ${f.title}`, options: [...FAULT_ANSWERS[f.ask]], chosen, subject: f.key }
+/** What answering a fault records (POST /api/decisions, intent `record.decision`): "Fault: <title>" under its key, with
+ * what its row said it also covers. */
+export function faultRequest(task: string, f: FaultItem, chosen: string): { task: string; question: string; options: string[]; chosen: string; subject: string; covers?: Restated[] } {
+  return { task, question: `Fault: ${f.title}`, options: [...FAULT_ANSWERS[f.ask]], chosen, subject: f.key, ...(f.choices?.length ? { covers: f.choices } : {}) }
 }
 
 /** The card's status with a fault answered, as the engine will show it: laid over at the click, so the row folds to
  * its answer in the same frame and the tab's count drops with it; answered again (Change), the new answer takes the
- * place of the one before. Unchanged once the engine shows it. */
-export function withFaultAnswered(s: TaskStatus, key: string, chosen: string, title: string, at = new Date().toISOString()): TaskStatus {
+ * place of the one before, on what its row covers (`covers`) too. Unchanged once the engine shows it. */
+export function withFaultAnswered(s: TaskStatus, key: string, chosen: string, title: string, at = new Date().toISOString(), covers: Restated[] = []): TaskStatus {
   let out = withoutOpen(s, (i) => i.kind === 'fault' && i.key === key)
   const rec = obj((out as { record?: unknown }).record)
   const ds = arr(rec.decisions)
-  const was = ds.map(obj).find((d) => d.subject === key && d.chosen != null && !d.superseded_by)
+  const was = currentAnswers(rec).get(key)
   if (Object.keys(rec).length && was?.chosen !== chosen) {
+    const items = new Set([key, ...covers.map((c) => c.id)])
     // On the record at once: the answer the engine is recording, so the view that derives its faults has it too.
     const id = was ? `fault-answer:${key}@${at}` : `fault-answer:${key}`
     const d = { id, subject: key, question: `Fault: ${title}`, chosen, options: [], who: 'user', at, source: 'recorded', role: 'answer', kind: 'process',
-      about: [], conflicts: [], status: 'current', ...(was ? { supersedes: was.id } : {}) }
-    const kept = ds.map((x) => (obj(x) === was ? { ...was, superseded_by: id } : x))
+      about: [], conflicts: [], status: 'current', ...(was ? { supersedes: was.id } : {}), ...(covers.length ? { covers } : {}) }
+    // Replaced once every item it answered has the newer answer (lib/flowrecord.py build_decisions).
+    const replaced = (x: O) => x.chosen != null && !x.superseded_by && answeredBy(x).length > 0 && answeredBy(x).every((k) => items.has(k))
+    const kept = ds.map((x) => (replaced(obj(x)) ? { ...obj(x), superseded_by: id } : x))
     out = { ...out, record: { ...rec, decisions: [...kept, d] } } as TaskStatus
   }
   return out

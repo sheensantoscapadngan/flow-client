@@ -307,6 +307,21 @@ describe('your note on Comment on it or Drop it', () => {
     expect(m.rows.filter((r) => r.source === 'point').map((r) => r.key)).toEqual(['raise:RP2'])
   })
 
+  it('a row says the faults that are the same problem, on a finding and on a choice of its own', () => {
+    const v = reviewView(snap('3-triage'))
+    const [first, second] = [...v.findings.values()]
+    const fault = (id: string) => ({ id, kind: 'fault' as const, title: `Coupons stack, said again (${id})` })
+    v.findings.set(first.key, { ...first, choices: [{ id: 'risk:RK1', kind: 'risk', title: 'Coupons stack at checkout' }, fault('fault:R1')] })
+    const point = { id: 'raise:RP2', kind: 'raise' as const, title: 'Nothing like any finding', ask: '', question: 'Raise: Nothing like any finding',
+      detail: null, options: ['Comment on it', 'Drop it'] as [string, string], md: 'x', stake: true }
+    const m = findingsModel({ v, choices: [point], under: new Map(), covers: new Map([['raise:RP2', [fault('fault:R2')]]]) })
+    const covers = (key: string) => m.rows.find((r) => r.key === key)!.covers?.map((c) => c.id)
+    // A finding's risks and points are its `points`, already said in full on its row.
+    expect(covers(first.key)).toEqual(['fault:R1'])
+    expect(covers('raise:RP2')).toEqual(['fault:R2'])
+    expect(covers(second.key)).toBeUndefined()
+  })
+
   it('says where the drop was made, with the note or else the reason', () => {
     expect(carriedLine({ decision: 'drop', source: 'review', said: 'the author already said it’s intended' })).toBe('Dropped in round 1: The author already said it’s intended.')
     expect(carriedLine({ decision: 'drop', source: 'round1', reason: 'cleanup, not picked from the list' })).toBe('Dropped in round 2: Cleanup, not picked from the list.')

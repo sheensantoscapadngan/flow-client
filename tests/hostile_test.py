@@ -398,12 +398,22 @@ def record_decision(m, s):
     for body in ({"question": s, "chosen": s, "why": s, "options": [s], "about": [s], "supersedes": s[:100],
                   "from": {"conversation": "discuss-1", "turn": 1}, "expect": [{"what": s, "via": s}]},
                  {"question": "Keep the old export?", "chosen": "Yes", "from": {"conversation": s, "turn": 1, "quote": s}},
-                 {"question": "Keep the old export?", "chosen": "Yes", "subject": s}):
+                 {"question": "Keep the old export?", "chosen": "Yes", "subject": s},
+                 {"question": "Fault: " + s, "chosen": "Raise it", "subject": "fault:R1",
+                  "covers": [{"id": s, "title": s}, {"id": "fault:R2", "title": s}]}):
         try:
             out.append(m.add_decision(record_card(s, "decision-card"), body))
         except m.RecordError:
             pass
     return out
+
+
+def items(m, s):
+    """The items the recorded decisions answer: keys, and what a row and a check said, that are text."""
+    ds = [{"id": "rec:1", "subject": s, "chosen": s, "covers": [{"id": s}, s]},
+          {"id": "rec:2", "subject": "fault:" + s, "chosen": s, "replaces": ["rec:1", s, {"id": s}]}]
+    return ([m.item_of(d) for d in ds], [m.items_answered(d) for d in ds], m.same_item(ds[1], ds[0]),
+            sorted(m.answers_now(ds)), sorted(m.replaced_ids(ds)))
 
 
 def plan_answers(m, s):
@@ -502,6 +512,7 @@ READERS = {
     "flowrecord.last_block": lambda m, s: (m.last_block(as_file(s)), m.last_block(as_file("```json\n%s\n```\n" % s))),
     "flowrecord.code_refs": lambda m, s: m.code_refs({"ref": s, "refs": [s], "evidence": {"refs": [s, "cart.js:12"]}}),
     "flowrecord.quote_turn": lambda m, s: (m.quote_turn(record_card(s), "discuss-1", 1), m.quote_turn(record_card(s), s, 1)),
+    "flowrecord.item_of": items,
     "flowrecord.normal_from": record_decision,
     "flowrecord.add_decision": record_decision,
     "flowrecord.own_answer": lambda m, s: (m.own_answer({"quote": s}, "Q1"), m.own_answer({"quote": "Q1: yes %s Q2: no %s" % (s, s)}, "Q2")),

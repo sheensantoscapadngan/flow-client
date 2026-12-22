@@ -96,6 +96,12 @@ arrives as a decision too, with its title as the question and its problem as wha
 finding's title stands as a question in the same way ("Clear the search when Older is pressed" asks
 whether the search should clear), so judge it as you would any decision.
 
+Or both can be problems the person is asked about: a risk, a point worth raising, or a fault read in the
+code. Each arrives the same way, its title as the question and what goes wrong as what was chosen. They
+are one `decision` when both come from the same faulty behaviour and one fix settles both, even when one
+names the cause and the other what a person sees, or they point at different files. They are `different`
+when fixing one would leave the other broken. Two problems never `disagree`.
+
 The idea of "the same" here, put as one question: **if one answer settles both, they are one
 decision; if they answer the same question differently, they disagree.**
 

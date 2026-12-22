@@ -372,6 +372,33 @@ describe('what needs the person’s answer, in one place', () => {
     expect(Object.keys(FAULT_ANSWERED).sort()).toEqual([...new Set(Object.values(FAULT_ANSWERS).flat())].sort())
   })
 
+  it('one answer settles a fault and what its row covers, at the click; two answered on their own rows stay one row', () => {
+    // The engine folded a second fault and a risk under DC2: the same problem in other words.
+    const covers = [{ id: 'fault:R9', kind: 'fault' as const, title: 'Older keeps an old search' }, { id: 'risk:RK4', kind: 'risk' as const, title: 'A search outlives its page' }]
+    const base = status('review')
+    const rec = shop.review.record as { attention: { off_page: Record<string, unknown>[] }; decisions: Record<string, unknown>[] }
+    const off = (o: Record<string, unknown>) => (o.key === 'fault:DC2' ? { ...o, choices: covers } : o)
+    const twin = { key: 'fault:R9', item: 'R9', title: 'Older keeps an old search', detail: null, refs: [], fault_of: 'fault:DC2' }
+    const record = { ...rec, attention: { ...rec.attention, off_page: [...rec.attention.off_page.map(off), twin] } }
+    const s = { ...base, record } as unknown as TaskStatus
+    const [f, ...more] = faultsOf(s, 'review')
+    expect([f.key, f.choices, more]).toEqual(['fault:DC2', covers, []])
+    expect(faultsOf({ record } as unknown as TaskStatus, 'review').map((x) => x.key)).toEqual(['fault:DC2'])
+    expect(faultRequest('t', f, 'Drop it')).toMatchObject({ subject: 'fault:DC2', covers })
+    const once = withFaultAnswered(s, f.key, 'Drop it', f.title, '2026-12-19T10:00:00Z', covers)
+    expect(faultsOf(once, 'review')).toEqual([])
+    expect(faultsAnswered(once, 'review').map((x) => [x.key, x.chosen, x.also])).toEqual([['fault:DC2', 'Drop it', undefined]])
+
+    // Both answered on rows of their own, before Flow knew they are one: one row, which stands for both answers.
+    const answer = (id: string, subject: string) => ({ id, subject, question: 'Fault: x', chosen: 'Comment on it', status: 'current' })
+    const both = { ...once, record: { ...record, decisions: [...rec.decisions, answer('rec:8', 'fault:DC2'), answer('rec:9', 'fault:R9')] } } as unknown as TaskStatus
+    expect(faultsAnswered(both, 'review').map((x) => [x.key, x.answer, x.also])).toEqual([['fault:DC2', 'rec:8', ['rec:9']]])
+    // Changed there, the new answer takes the place of both; an answer that covers more is not lost to a narrower one.
+    const by = (st: TaskStatus) => (st as unknown as { record: { decisions: { id: string; superseded_by?: string }[] } }).record.decisions.filter((d) => /^rec:[89]$|^fault-answer/.test(d.id)).map((d) => !!d.superseded_by)
+    expect(by(withFaultAnswered(both, 'fault:DC2', 'Drop it', f.title, '2026-12-19T10:05:00Z', covers))).toEqual([true, true, false])
+    expect(by(withFaultAnswered(once, 'fault:R9', 'Comment on it', twin.title, '2026-12-19T10:05:00Z'))).toEqual([false, false])
+  })
+
   it('shows a fault’s answer once, laid over at the click too: on its folded row, never in the record’s line as well', () => {
     const s = withFaultAnswered(status('review'), 'fault:DC2', 'Drop it', 'Clear the search when Older is pressed', '2026-12-19T10:00:00Z')
     const rec = toRecord((s as unknown as { record: unknown }).record)!

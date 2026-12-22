@@ -12,7 +12,7 @@ import { planAnswered } from '../../../shared/deciding'
 import { displayText } from '../../../shared/display'
 import { planReviewSection } from '../../../shared/planreview'
 import type { CardRecord, RecDecision } from '../../../shared/record'
-import type { DecisionChoice, TaskStatus } from '../../../shared/types'
+import type { DecisionChoice, Restated, TaskStatus } from '../../../shared/types'
 import { Button } from '../ui/button'
 import { recordChoice } from './behaviour/ToDecide'
 
@@ -72,7 +72,7 @@ export function useCardChoose({ task, s, record, choices, session, decide, answe
   /** Absent while the card loads: nothing to suggest yet. */
   s: TaskStatus | undefined
   record: CardRecord | null
-  choices: { c: ChangeChoice; open: boolean; answer: string | null; earlier: ChoiceAnswer | null }[]
+  choices: { c: ChangeChoice; open: boolean; answer: string | null; earlier: ChoiceAnswer | null; covers?: Restated[] }[]
   session: string
   /** Records a finding's decision (Card.tsx decide): a request whose target is the finding's key. */
   decide: (key: string, choice: DecisionChoice, reason: string) => unknown
@@ -127,7 +127,7 @@ export function useCardChoose({ task, s, record, choices, session, decide, answe
         target: t.key,
         via: async () => {
           if (choice) {
-            const r = await recordChoice(choice.c, option, reason, { task, session, earlier: choice.earlier })
+            const r = await recordChoice(choice.c, option, reason, { task, session, earlier: choice.earlier, covers: choice.covers })
             refresh()
             return 'error' in r ? { ok: false, error: r.error } : { ok: true }
           }

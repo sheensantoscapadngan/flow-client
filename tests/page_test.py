@@ -653,10 +653,12 @@ def new_file_test():
                                    found("FAR-1", 120, "Exported dates leave out the time zone"),
                                    found("FAR-2", 210, "A cancelled order is exported twice"),
                                    found("FAR-3", 290, "The export file name has no shop in it")]
-    # A fault the walkthrough states, far down the same file: no failure showed it.
+    # A fault the walkthrough states, far down the same file, in words nothing else on the page uses: no failure showed
+    # it.
     walk = json.loads((d / "walkthrough.json").read_text())
     rule = next(r for s in walk["sections"] for r in (s.get("data") or {}).get("rules") or [] if r["id"] == "R9")
     rule["evidence"]["refs"] = ["%s:250" % new]
+    rule["statement"] = "An export opened twice at once writes its rows into one file"
     (d / "walkthrough.json").write_text(json.dumps(walk))
     rec, page = build(d, status)
     row = next((r for r in page["broken"] if "T4/c2" in r["obs"]), None)
